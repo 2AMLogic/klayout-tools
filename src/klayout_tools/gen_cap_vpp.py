@@ -18,6 +18,7 @@ import functools
 import os
 from typing import Any
 
+from ._c_stdout import read_layout
 from .gen_base import GenError
 from .gen_snap import _grid_snapped
 
@@ -65,7 +66,7 @@ def _inspect_gds(
     import klayout.db as kdb
 
     layout = kdb.Layout()
-    layout.read(path)
+    read_layout(layout, path)
     cells: dict[str, Any] = {}
     for cell in layout.each_cell():
         if not cell.name.startswith(prefix):

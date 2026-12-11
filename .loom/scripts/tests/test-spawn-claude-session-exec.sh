@@ -74,6 +74,8 @@ cat > bin/claude <<'CLI'
 set -eu
 if [[ "$1" = auth && "$2" = status ]]; then echo '{"loggedIn":true}'; exit 0; fi
 [[ "$1" = -p && "$2" = "/loom:builder 42" ]]
+[[ "$CLAUDE_CODE_PROMPT_CACHE_TTL" = 1h && "$CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL" = 1h ]]
+[[ "$LOOM_CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT" = 0 ]]
 [[ "$CLAUDE_CODE_OAUTH_TOKEN" = "fixture-oauth-$LOOM_TOKEN_NAME" ]]
 [[ -f source.txt && "$(cat source.txt)" = before ]]
 printf 'after\n' > result.txt
@@ -108,6 +110,8 @@ run() {
     # SELF_BIN swaps only the binary the seat path resolves (the real daemon
     # still selects the token); SUBJECT runs a variant copy of the scripts dir.
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LOOM_WORKSPACE="$LOOM_WORKSPACE" \
+        CLAUDE_CODE_PROMPT_CACHE_TTL=1h CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h \
+        LOOM_CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT=0 \
         LOOM_DAEMON_SELF_BIN="${SELF_BIN:-$daemon}" LOOM_DAEMON_BIN="$daemon" LOOM_TOKEN_SPREAD_TOP_N=1 \
         LOOM_SWEEP_CPU_QUOTA=0 LOOM_SWEEP_NICE=0 LOOM_SWEEP_CONTAINERIZED="$LOOM_SWEEP_CONTAINERIZED" \
         LOOM_SWEEP_CREDENTIAL_PROXY="${LOOM_SWEEP_CREDENTIAL_PROXY:-0}" \

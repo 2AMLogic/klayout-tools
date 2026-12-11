@@ -1,0 +1,137 @@
+"""Valueless foundry-style ``R`` cards (issue #4670): the model-name tables
+the plain-card rewrite consults.
+
+A card such as ``R_RCG NC GND_VCO GND_VCO ppolyf_u_3k W=1.0u L=5.6u`` carries
+a model name and geometry but no value token, which ``NetlistSpiceReader``
+rejects ("Can't find a value for a R, C or L device"). Under a reference
+``form: "subckt-call"`` with a ``deck``, ``klt lvs`` rewrites it into the
+value-bearing shape (:func:`~klayout_tools.netlist_normalize._convert_plain_r_card`),
+:func:`deck_plain_resistor_classes` decides which model tokens that rewrite
+accepts, and :func:`deck_two_terminal_resistor_classes` which of those
+classes have no bulk terminal for a bare ``0`` to name (issue #9293). A model
+the deck does not cover is left untouched; the parse error then names the
+card the reader rejected (:mod:`~klayout_tools.lvs_reference_parse_hint`).
+
+Split out of :mod:`~klayout_tools.netlist_normalize` (file-size ratchet, the
+same discipline as :mod:`~klayout_tools.netlist_normalize_scan`).
+"""
+
+from __future__ import annotations
+
+from . import _spice_number as spice_number
+from .pdk_models import ModelBindingError, build_device_binding_map
+
+
+def is_spice_value_token(token: str) -> bool:
+    """Whether ``token`` is a SPICE number or a ``{expr}``/``'expr'``
+    expression -- the value slot of an ``R``/``C`` card."""
+    return token[:1] in "{'" or spice_number.parse(token) is not None
+
+
+def is_r_value_token(token: str) -> bool:
+    """Whether ``token`` is an ``R`` card's value (a SPICE number or a
+    ``{expr}``/``'expr'`` expression) rather than a third terminal. The bare
+    ``0`` stays a node name here: it is ground, a plausible bulk terminal. A
+    class with no bulk terminal (:func:`deck_two_terminal_resistor_classes`)
+    reads it as the value instead."""
+    return token != "0" and is_spice_value_token(token)
+
+
+def deck_plain_resistor_classes(deck: str | None) -> dict[str, str]:
+    """``deck``'s lower-cased resistor model name -> canonical device class,
+    used to give a valueless foundry-style ``R`` card its value token (issue
+    #4670). Empty without ``deck`` or for an unresolvable deck.
+
+    A class answers to its own name *and* to its foundry model name
+    ``<prefix><class>`` (issue #9293). A class with no ``.subckt`` to bind
+    -- sky130's drawn metal resistors ``res_generic_m1``..``m5`` -- is
+    instantiated as a primitive ``R`` card carrying the ``.model`` name
+    instead (``R1 a b sky130_fd_pr__res_generic_m1 W=0.14 L=1000``), so the
+    bare class name never appears on the card and the rewrite would miss it.
+    The prefix is not configured: it is read off the deck's own curated
+    resistor bindings (:func:`build_device_binding_map`) as the part a bound
+    subcircuit name has in front of its class name -- sky130's
+    ``res_generic_po -> sky130_fd_pr__res_generic_po`` yields
+    ``sky130_fd_pr__``. A deck whose bindings are identity names (gf180mcu,
+    sg13g2) yields no alias, so its table is unchanged. A class's own name
+    always wins over an alias that happens to spell another class.
+    """
+    if deck is None:
+        return {}
+    from .decks import (
+        InvalidDeckOptionError,
+        UnknownExtractionDeckError,
+        get_extraction_deck,
+    )
+    from .netlist_capacitor_recovery import resistor_classes_for_deck
+
+    try:
+        resolved = get_extraction_deck(deck)
+    except (UnknownExtractionDeckError, InvalidDeckOptionError):
+        return {}
+    classes = {
+        name.lower(): canonical
+        for name, canonical in resistor_classes_for_deck(resolved).items()
+    }
+    try:
+        bindings = build_device_binding_map(deck)
+    except ModelBindingError:
+        bindings = {}
+    prefixes = {
+        subckt[: -len(lookup.device_class)].lower()
+        for subckt, lookup in bindings.items()
+        if lookup.kind == "resistor"
+        and lookup.device_class
+        and subckt != lookup.device_class
+        and subckt.endswith(lookup.device_class)
+    }
+    aliases = {
+        prefix + name: canonical
+        for prefix in prefixes
+        for name, canonical in classes.items()
+    }
+    aliases.update(classes)
+    return aliases
+
+
+def deck_two_terminal_resistor_classes(deck: str | None) -> frozenset[str]:
+    """Lower-cased names of ``deck``'s resistor classes a card cannot give a
+    bulk terminal (issue #9293), so a bare ``0`` in the fourth slot of
+    ``R<name> n1 n2 0 <model>`` is the explicit value zero and not a grounded
+    bulk pin.
+
+    A class has no bulk terminal when the deck does not extract it with one
+    (``bulk_to_substrate`` unset) *and* it has no curated ``.subckt`` binding
+    that could carry a bulk pin: sky130's drawn metal resistors
+    ``res_generic_m1``..``m5`` and sg13g2's ``res_metal1``/``res_metal2``,
+    which a netlist instantiates only as primitive two-terminal ``R`` cards.
+    sky130's ``res_generic_po`` and every gf180mcu class are bound to a
+    subcircuit, so for them ``0`` stays a possible bulk node. Empty without
+    ``deck``, for an unresolvable deck, or one with no curated bindings --
+    nothing is known to be two-terminal then.
+    """
+    if deck is None:
+        return frozenset()
+    from .decks import (
+        InvalidDeckOptionError,
+        UnknownExtractionDeckError,
+        get_extraction_deck,
+    )
+
+    try:
+        resolved = get_extraction_deck(deck)
+        bindings = build_device_binding_map(deck)
+    except (UnknownExtractionDeckError, InvalidDeckOptionError, ModelBindingError):
+        return frozenset()
+    bound = {
+        lookup.device_class.lower()
+        for lookup in bindings.values()
+        if lookup.kind == "resistor" and lookup.device_class
+    }
+    return frozenset(
+        name.lower()
+        for resistor in resolved.resistors
+        if not resistor.bulk_to_substrate
+        for name in (resistor.name, *(flavour.name for flavour in resistor.flavours))
+        if name.lower() not in bound
+    )

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ._request_fields import check_known_fields
 from .lvs import (
     LvsError,
     _parse_anchor_top_level_pins,
@@ -27,15 +28,113 @@ from .lvs_combine import (
     _parse_combine_devices_per_circuit,
 )
 from .lvs_compare_parameters import parse_compare_parameters
+from .lvs_derived_anchors import parse_derive_net_anchors
+from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_finfet import prepare_finfet_request
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
+from .lvs_netgen_sources import SERIALIZED_ROUTE_OPTION
+from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
+from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
+from .lvs_runset import RUNSET_ENGINE, RUNSET_ONLY_OPTIONS
+from .lvs_source_cards import parse_source_cards
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
+
+_REQUEST_FIELDS = (
+    "deck_file",
+    "deck_vars",
+    "engine",
+    "hints",
+    "layout",
+    "omit_mismatches",
+    "options",
+    "portable_paths",
+    "reference",
+)
+_REQUEST_SECTION_FIELDS = {
+    "layout": (
+        "abstract_cell_lef",
+        "abstract_cell_pins",
+        "abstract_cells",
+        "deck",
+        "deck_options",
+        "declared_pins",
+        "def_net_names",
+        "def_pins",
+        "device_map",
+        "file",
+        "form",
+        "join_same_named_nets",
+        "label_layers",
+        "label_scope",
+        "netlist",
+        "pin_source_cells",
+        "rename_declared_pins",
+        "top",
+        "top_cell_pins",
+    ),
+    "reference": (
+        "deck",
+        "device_bulk",
+        "device_map",
+        "form",
+        "library",
+        "netlist",
+        "pdk",
+        "pdk_root",
+        "pin_order_files",
+        "source_cards",
+        "top",
+    ),
+    "options": (
+        "anchor_top_level_pins",
+        "combine_devices",
+        "combine_devices_max_attempts",
+        "combine_devices_per_circuit",
+        "compare_mos_flavour",
+        "compare_parameters",
+        "compare_timeout_s",
+        "derive_net_anchors",
+        "device_class_pairs",
+        "finfet_bulk",
+        "flatten_layout",
+        "flatten_reference",
+        "ignore_mos_bulk",
+        "keep_extracted",
+        "netgen_binary",
+        "netgen_setup",
+        "netgen_timeout_s",
+        "normalize_stacks",
+        "parameter_tolerance",
+        "strict_top_level_pin_count",
+        "supply_nets",
+        SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
+        *_RUNSET_OPTIONS,
+    ),
+    "hints": (
+        "constant_nets",
+        "equivalent_pins",
+        "layout_short_nets",
+        "same_nets",
+        "short_nets",
+    ),
+}
+
+
+def _validate_request_fields(request: dict[str, Any]) -> None:
+    """Check field names before engine-specific parsing."""
+    check_known_fields(request, _REQUEST_FIELDS, verb="lvs", error_cls=LvsError)
+    for section, known in _REQUEST_SECTION_FIELDS.items():
+        spec = request.get(section)
+        if isinstance(spec, dict):
+            check_known_fields(
+                spec, known, verb="lvs", error_cls=LvsError, section=section
+            )
 
 
 @dataclass(frozen=True)
@@ -65,12 +164,14 @@ class _LvsRunOptions:
     combine_devices_per_circuit: Any
     parameter_tolerance: Any
     compare_parameters: Any
+    device_class_pairs: Any
     power_connectivity_enabled: Any
     power_connectivity_expected_nets: Any
     power_connectivity_domains: Any
     power_connectivity_echo: Any
     anchor_top_level_pins_requested: Any
     anchor_top_level_pins_echo: Any
+    derive_net_anchors: bool
     strict_top_level_pin_count: Any
     compare_mos_flavour: Any
     ignore_mos_bulk: Any
@@ -81,6 +182,7 @@ class _LvsRunOptions:
     netgen_setup_echo: Any
     layout_short_nets: Any
     layout_conversion_echo: Any
+    source_cards: dict[str, str] | None
 
 
 def _parse_flatten_reference(
@@ -113,6 +215,26 @@ def _parse_join_same_named_nets(layout_spec: dict[str, Any]) -> bool:
     return value
 
 
+def _refuse_runset_only_options(options: Any, engine: str) -> None:
+    """Refuse an ``options`` key only the ``klayout-runset`` engine reads
+    (issue #9697) when the request resolved to another engine.
+
+    A recognized-but-inert key is the same silent failure as an unknown one:
+    the caller believes ``options.klayout_binary`` or
+    ``options.runset_timeout_s`` was applied and gets the unoptioned verdict.
+    Key *presence* decides, so a neutral value (``false``) is refused too. A
+    non-object ``options`` is left for the parsers below to report.
+    """
+    if not isinstance(options, dict):
+        return
+    wrong = [key for key in options if key in RUNSET_ONLY_OPTIONS]
+    if wrong:
+        raise LvsError(
+            f"options.{wrong[0]} is not supported by engine '{engine}' "
+            f"(it only applies to engine '{RUNSET_ENGINE}')"
+        )
+
+
 def _parse_lvs_run_options(
     request: dict[str, Any],
     request_dir: str,
@@ -123,8 +245,10 @@ def _parse_lvs_run_options(
     """Parse and validate the request-option block of `run_lvs`.
 
     Pure parsing: no file IO and no netlist access. Evaluation order and every
-    `LvsError` message are unchanged from when this was inline in `run_lvs`.
+    `LvsError` message are unchanged from when this was inline in `run_lvs`,
+    except that a ``klayout-runset``-only option is refused first (issue #9697).
     """
+    _refuse_runset_only_options(request.get("options"), engine)
     deck_options = layout_spec.get("deck_options")
     if deck_options is not None:
         if not isinstance(deck_options, dict) or not all(
@@ -149,6 +273,11 @@ def _parse_lvs_run_options(
     # -- see `_parse_layout_label_layers` for the shape and the
     # extraction-only rule. `None` when omitted/`null`.
     label_layers = _parse_layout_label_layers(layout_spec)
+    # Issue #9298: `layout.label_scope` is validated here for every request
+    # shape -- it rejects the pre-extracted `layout.netlist` shape outright,
+    # so it must not be silently dropped there the way the pin options are.
+    # The resolved value is read by `parse_layout_pin_options` inline.
+    _parse_layout_label_scope(layout_spec)
     # Issue #2853: `layout.abstract_cells`/`abstract_cell_lef` mirror `klt
     # extract --abstract-cells`/`--abstract-cell-lef`. `abstract_cells` is
     # inline-extraction only; `abstract_cell_lef` is also accepted alone on
@@ -219,6 +348,10 @@ def _parse_lvs_run_options(
     # each netlist is resolved (`apply_compare_parameters`, further down),
     # the same two-stage split `options.combine_devices`'s list shape uses.
     compare_parameters = parse_compare_parameters(options)
+    # Issue #9361: the resolved `{<layout class>: <reference class>}` mapping,
+    # or `None` when omitted. Class names are validated once each netlist is
+    # resolved (`resolve_device_class_pairs`), the same two-stage split.
+    device_class_pairs = parse_device_class_pairs(options, engine)
     # Issue #1952: the per-cell-instance power/ground pin-to-net check that
     # pairs with a signal-only `reference.form: "gate-level-verilog"`
     # compare -- see `_power_connectivity_report`. Parsed unconditionally
@@ -241,6 +374,7 @@ def _parse_lvs_run_options(
         anchor_top_level_pins_requested,
         anchor_top_level_pins_echo,
     ) = _parse_anchor_top_level_pins(options, engine)
+    derive_net_anchors = parse_derive_net_anchors(options, engine)
     strict_top_level_pin_count = _parse_strict_top_level_pin_count(options)
     compare_mos_flavour = _parse_compare_mos_flavour(
         options, engine, layout_spec, reference_spec
@@ -273,6 +407,14 @@ def _parse_lvs_run_options(
     # request error for every engine, with the netgen rejection inside the
     # parser.
     layout_short_nets = parse_layout_short_nets(request.get("hints") or {}, engine)
+    # Issue #9183: `reference.source_cards` -- resolved here, before any
+    # layout extraction starts, so a malformed policy is a clean request error
+    # within seconds; `_read_reference_stage` applies it to the reference text.
+    source_cards = parse_source_cards(
+        reference_spec.get("source_cards"),
+        reference_spec.get("form", "plain-element"),
+        engine,
+    )
     return _LvsRunOptions(
         deck_options=deck_options,
         label_layers=label_layers,
@@ -293,12 +435,14 @@ def _parse_lvs_run_options(
         combine_devices_per_circuit=combine_devices_per_circuit,
         parameter_tolerance=parameter_tolerance,
         compare_parameters=compare_parameters,
+        device_class_pairs=device_class_pairs,
         power_connectivity_enabled=power_connectivity_enabled,
         power_connectivity_expected_nets=power_connectivity_expected_nets,
         power_connectivity_domains=power_connectivity_domains,
         power_connectivity_echo=power_connectivity_echo,
         anchor_top_level_pins_requested=anchor_top_level_pins_requested,
         anchor_top_level_pins_echo=anchor_top_level_pins_echo,
+        derive_net_anchors=derive_net_anchors,
         strict_top_level_pin_count=strict_top_level_pin_count,
         compare_mos_flavour=compare_mos_flavour,
         ignore_mos_bulk=ignore_mos_bulk,
@@ -309,4 +453,18 @@ def _parse_lvs_run_options(
         netgen_setup_echo=netgen_setup_echo,
         layout_short_nets=layout_short_nets,
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
+        source_cards=source_cards,
     )
+
+
+def _validate_portable_paths(value: Any) -> bool:
+    """Optional ``request.portable_paths`` (issue #3798, mirroring
+    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
+    the response to a committable form (see
+    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
+    ``False``: the default response is unchanged."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise LvsError("request.portable_paths must be a boolean")
+    return value

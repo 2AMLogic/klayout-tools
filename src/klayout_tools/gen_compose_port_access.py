@@ -22,6 +22,8 @@ The derived port is reported on the net's own layer, so the router's existing
 via-drop ladder draws the stack at the chosen point; the search only decides
 *where* that is legal. The search is grid-based, bounded and deterministic:
 candidates are ranked by distance to the label (ties by ``x`` then ``y``).
+A landing is reported with its distance from the label, and one farther than
+a ladder footprint is warned about (#9528).
 The extraction itself is returned too (:class:`LabelNets`): a port derived
 without an ``access`` block lands at its label, and the ladder's intermediate
 pads are checked against the block's foreign metal through it (#8716).
@@ -37,8 +39,10 @@ from typing import Any
 from ._jsonnum import is_finite_number, is_int
 from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
-from .gen_compose_base import GenComposeError
+from .gen_compose_base import GenComposeError, parse_direction_deg
 from .gen_compose_dbu import dbu_matches
+from .gen_compose_label_candidates import _label_candidates
+from .gen_compose_landing_warning import _landing_warnings
 from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
     pdk_family,
@@ -54,6 +58,8 @@ _MAX_ARRAY_SIDE = 16
 
 _LayerPair = tuple[int, int]
 
+_LAYER_PAIR_KEYS = {"layer", "datatype"}
+
 
 def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
     if (
@@ -64,6 +70,10 @@ def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
         raise GenComposeError(
             f"{where} must be a JSON object with integer 'layer'/'datatype' "
             "fields (the same shape `klt layers` reports)"
+        )
+    if unknown := set(raw) - _LAYER_PAIR_KEYS:
+        raise GenComposeError(
+            f"{where} has unknown field(s): {', '.join(sorted(unknown))}"
         )
     return (raw["layer"], raw["datatype"])
 
@@ -129,19 +139,31 @@ def _parse_access(raw: Any, where: str) -> dict[str, Any]:
     }
 
 
+_NAME_ENTRY_KEYS = {"name", "access", "direction_deg"}
+
+
 def _parse_label_names(
-    raw_names: list[Any], shared_access: dict[str, Any] | None, where: str
+    raw_names: list[Any],
+    shared_access: dict[str, Any] | None,
+    where: str,
+    shared_direction: int | None = None,
 ) -> list[dict[str, Any]]:
     names: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, entry in enumerate(raw_names):
         at = f"{where}.names[{index}]"
         access = shared_access
+        direction, raw_direction = shared_direction, None
         name: Any
         if isinstance(entry, str):
             name = entry
         elif isinstance(entry, dict):
+            if unknown := set(entry) - _NAME_ENTRY_KEYS:
+                raise GenComposeError(
+                    f"{at} has unknown field(s): {', '.join(sorted(unknown))}"
+                )
             name = entry.get("name")
+            raw_direction = entry.get("direction_deg")
             if entry.get("access") is not None:
                 access = _parse_access(entry["access"], f"{at}.access")
         else:
@@ -153,25 +175,28 @@ def _parse_label_names(
         if name in seen:
             raise GenComposeError(f"{where}.names contains duplicate name '{name}'")
         seen.add(name)
-        names.append({"name": name, "access": access})
+        if raw_direction is not None:
+            direction = parse_direction_deg(raw_direction, f"{at} (name '{name}')")
+        names.append({"name": name, "access": access, "direction_deg": direction})
     return names
 
 
 def parse_ports_from_labels(raw: Any, where: str) -> dict[str, Any] | None:
     """Validate ``blocks[].cell.ports_from_labels``.
 
-    ``{"layers": [{layer, datatype}...], "names": [...], "access": {...}}``.
-    ``names`` entries are label strings or ``{"name": ..., "access": {...}}``
-    objects; a per-name ``access`` overrides the shared top-level one. A name
-    with no access resolves to a port at its label position (no landing
-    search). Returns ``None`` when ``raw`` is ``None`` (option omitted).
+    ``{"layers": [{layer, datatype}...], "names": [...], "access": {...},
+    "direction_deg": 0/90/180/270}``. ``names`` entries are label strings or
+    ``{"name": ..., "access": {...}, "direction_deg": ...}`` objects; a per-name
+    value overrides the shared top-level one. A name with no access resolves to
+    a port at its label position (no landing search); with no ``direction_deg``
+    the port has none. Returns ``None`` when ``raw`` is ``None``.
     """
     if raw is None:
         return None
     where = f"{where}.ports_from_labels"
     if not isinstance(raw, dict):
         raise GenComposeError(f"{where} must be a JSON object")
-    unknown = set(raw) - {"layers", "names", "access"}
+    unknown = set(raw) - {"layers", "names", "access", "direction_deg"}
     if unknown:
         raise GenComposeError(
             f"{where} has unknown field(s): {', '.join(sorted(unknown))}"
@@ -182,37 +207,15 @@ def parse_ports_from_labels(raw: Any, where: str) -> dict[str, Any] | None:
         raise GenComposeError(f"{where}.names must be a non-empty array")
     shared = raw.get("access")
     shared_access = None if shared is None else _parse_access(shared, f"{where}.access")
+    shared_direction = parse_direction_deg(raw.get("direction_deg"), where)
 
-    names = _parse_label_names(raw_names, shared_access, where)
+    names = _parse_label_names(raw_names, shared_access, where, shared_direction)
     return {"layers": layers, "names": names}
 
 
 # --- label -> net ---------------------------------------------------------
-
-
-def _label_candidates(
-    src_layout: Any, src_cell: Any, layers: list[_LayerPair]
-) -> dict[str, list[tuple[_LayerPair, int, int]]]:
-    """``{label text: [(layer, x_dbu, y_dbu), ...]}`` for every text shape on
-    ``layers`` (flattened to the top cell frame), sorted for determinism."""
-    import klayout.db as kdb
-
-    found: dict[str, list[tuple[_LayerPair, int, int]]] = {}
-    for pair in layers:
-        index = src_layout.find_layer(pair[0], pair[1])
-        if index is None:
-            continue
-        it = src_cell.begin_shapes_rec(index)
-        while not it.at_end():
-            shape = it.shape()
-            if shape.is_text():
-                text = shape.text
-                point = it.trans() * kdb.Point(text.x, text.y)
-                found.setdefault(text.string, []).append((pair, point.x, point.y))
-            it.next()
-    for entries in found.values():
-        entries.sort(key=lambda e: (e[1], e[2], e[0]))
-    return found
+# (``_label_candidates``, the label-text collection, lives in
+# ``gen_compose_label_candidates.py``.)
 
 
 class MacroNets:
@@ -401,12 +404,15 @@ def derive_label_ports(
     spec: dict[str, Any],
     variant: str,
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], LabelNets]:
     """Resolve ``spec`` (from :func:`parse_ports_from_labels`) against the
     cell in ``gds_path``. Returns ``(ports, reports, warnings, label_nets)``
     in ``names`` order, in the block's own (un-oriented, un-translated)
     frame; ``label_nets`` is the extraction the ports were resolved through,
-    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later."""
+    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later.
+    ``pad_override_um``/``minimal_ladder`` are the request's pad-sizing
+    policy, so the landing search measures the pads the router draws."""
     from .gen_compose import _load_block_cell
 
     src_layout, src_cell = _load_block_cell(
@@ -421,6 +427,7 @@ def derive_label_ports(
         name = entry["name"]
         net, metal, x, y = label_nets.ports[name]
         dbu = nets.dbu
+        face = {"direction_deg": d} if (d := entry["direction_deg"]) is not None else {}
         landing = None
         if entry["access"] is not None:
             landing = _search_landing(
@@ -432,18 +439,16 @@ def derive_label_ports(
                 (x, y),
                 entry["access"],
                 pad_override_um,
+                minimal_ladder,
             )
-            if landing["truncated"]:
-                warnings.append(
-                    f"block '{block_id}' port '{name}': landing search hit its "
-                    "candidate cap; a legal point farther from the label may exist"
-                )
+            warnings.extend(_landing_warnings(block_id, name, landing))
         port: dict[str, Any] = {
             "name": name,
             "net": name,
             "x_um": landing["x_um"] if landing else x * dbu,
             "y_um": landing["y_um"] if landing else y * dbu,
             "layer": {"layer": metal[0], "datatype": metal[1]},
+            **face,
         }
         if landing and landing["pad_side_um"] > 0:
             port["width_um"] = landing["pad_side_um"]
@@ -459,11 +464,13 @@ def derive_label_ports(
                 "name": name,
                 "label_um": {"x": x * dbu, "y": y * dbu},
                 "layer": port["layer"],
+                **face,
                 "landing": None
                 if landing is None
                 else {
                     "x_um": landing["x_um"],
                     "y_um": landing["y_um"],
+                    "distance_from_label_um": landing["distance_from_label_um"],
                     "layer": landing["layer"],
                     "up_to": landing["up_to"],
                     "via_count": landing["via_count"],

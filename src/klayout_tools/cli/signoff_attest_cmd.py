@@ -7,9 +7,9 @@ emit/verify the artifact-anchored envelope ``--manifest`` binds. Moved out
 of :mod:`klayout_tools.cli.signoff_cmd` whole, for that module's per-file
 size ratchet (the same reason :mod:`klayout_tools.cli.signoff_repin_cmd`
 exists); the attestation logic itself lives in :mod:`klayout_tools.signoff_attest`
-and friends, unchanged. Nothing here is new behaviour -- every function is
-a byte-for-byte relocation except where a name turned public at the module
-boundary.
+and friends, unchanged. At the move nothing here was new behaviour -- every
+function was a byte-for-byte relocation except where a name turned public at
+the module boundary; later changes are dated by their issue numbers.
 """
 
 from __future__ import annotations
@@ -25,10 +25,13 @@ from ..signoff_attest_carry import skip_lines
 from ..signoff_attest_input import input_line, with_entry
 from ..signoff_attest_live import attach_live_fields
 from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
+from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
+from ._stdout_encoding import encodable_on_stdout
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
+from .signoff_flags import repo_root_problem
 from .signoff_record_run_cmd import record_run_option_problem, run_record_run
 
 #: ``--attest`` passed and its envelope still reproduces and passes.
@@ -54,16 +57,36 @@ def tool_pin_usage_error(args: argparse.Namespace) -> int | None:
     return None
 
 
+def offline_usage_error(args: argparse.Namespace) -> int | None:
+    """Refuse ``--offline`` without ``--attest`` (issue #9158). ``--record-run``
+    is left to its own table, which names ``--offline`` beside every other
+    mode flag it refuses."""
+    if (
+        getattr(args, "offline", False)
+        and getattr(args, "attest", None) is None
+        and not getattr(args, "record_run", False)
+    ):
+        return emit_error(
+            "signoff",
+            "--offline only applies to --attest (it skips the item-9 klt pin "
+            "installability lookup; see docs/cli/signoff.md)",
+            args.format,
+            EXIT_USAGE_ERROR,
+        )
+    return None
+
+
 def usage_error(args: argparse.Namespace) -> int | None:
     """The exit code of the first flag misuse every mode shares, or ``None``:
     ``--cwd``/``--timeout-s`` without ``--record-run`` (issue #9121), then an
-    inapplicable ``--update-tool-pin``. Gated ahead of every mode's dispatch,
-    because ``--diff-reports``, ``--repin`` and ``--attest`` all return before
-    their own flag checks would see those two."""
+    inapplicable ``--update-tool-pin``, then ``--offline`` without
+    ``--attest``. Gated ahead of every mode's dispatch, because
+    ``--diff-reports``, ``--repin`` and ``--attest`` all return before their
+    own flag checks would see those."""
     problem = record_run_option_problem(args)
     if problem is not None:
         return emit_error("signoff", problem, args.format, EXIT_USAGE_ERROR)
-    return tool_pin_usage_error(args)
+    return tool_pin_usage_error(args) or offline_usage_error(args)
 
 
 def maybe_run_attest(
@@ -117,6 +140,8 @@ def _attest_flag_problem(
             "--attest requires --inventory <file> (the versioned attestation "
             "inventory; see docs/cli/signoff.md)"
         )
+    if args.attest == 9:
+        return repo_root_problem(getattr(args, "repo_root", None))
     return None
 
 
@@ -171,6 +196,7 @@ def _run_attest(
     if committed is not None:
         attach_live_fields(result.get("fresh") or {}, hints=False)
         attach_build_drift(result, committed, args.require_build_match)
+        attach_pin_remedy(result, args, inventory)
         emit_success(result, args.format, _print_attestation_check_text)
         ok = result["status"] == "match" and result["fresh_status"] == "pass"
         return EXIT_PASS if ok else EXIT_FAIL
@@ -188,30 +214,58 @@ def _run_attest(
                 "signoff", f"could not write --output '{output}': {exc}", args.format
             )
     attach_live_fields(result)
+    attach_pin_remedy(result, args, inventory)
     emit_success(with_entry(result, output), args.format, _print_attestation_text)
     return EXIT_PASS if result["status"] == "pass" else EXIT_FAIL
 
 
+def _say(line: str) -> None:
+    """Print one content line of an ``--attest`` text render with only the
+    characters a ``surrogateescape`` stdout cannot encode escaped (issue
+    #9708).
+
+    That is the stream under a C locale with UTF-8 mode off, and
+    :func:`~.output._printable_stdout` leaves it alone by design (#9706), so
+    a claimant's text printed raw -- a disclosure, a check name, a failed
+    command's output tail, a note, a carried check's ``argv``, a pin -- died
+    with ``UnicodeEncodeError`` and exit 1 where a complete report and the
+    attestation's own exit status were owed. Both renderers below print their
+    content lines through here; the JSON and the ``-o`` envelope keep the
+    original string."""
+    print(encodable_on_stdout(line))
+
+
 def _print_attestation_text(result: dict) -> None:
-    print(f"attest: T1 item {result['t1_item']}  status: {result['status']}")
+    _say(f"attest: T1 item {result['t1_item']}  status: {result['status']}")
     attestation = result["attestation"]
-    print(f"checks: {attestation['passed_count']}/{attestation['check_count']} passed")
-    print(input_line(result, STREAM_ATTESTABLE_ITEM))
+    _say(f"checks: {attestation['passed_count']}/{attestation['check_count']} passed")
+    _say(input_line(result, STREAM_ATTESTABLE_ITEM))
     print()
     for check in attestation["checks"]:
-        print(_attestation_check_line(check))
+        _say(_attestation_check_line(check))
     for line in skip_lines(result, check_label):
-        print(line)
+        _say(line)
+    _print_pin_remedy(result)
+
+
+def _print_pin_remedy(result: dict) -> None:
+    """The pin-bump re-mint path for a klt pin that cannot be installed
+    (issue #9158), set off from the check lines; nothing without one."""
+    lines = pin_remedy_lines(result.get("pin_remedy"))
+    if lines:
+        print()
+        _say("\n".join(lines))
 
 
 def _print_attestation_check_text(result: dict) -> None:
     render_rerun_drift(result)
-    print(f"fresh_status: {result['fresh_status']}")
-    print(build_drift_line(result))
+    _say(f"fresh_status: {result['fresh_status']}")
+    _say(build_drift_line(result))
     for line in note_lines(result):
-        print(line)
+        _say(line)
     failed = [c for c in result["fresh"]["attestation"]["checks"] if not c["passed"]]
     for check in failed:
-        print(_attestation_check_line(check))
+        _say(_attestation_check_line(check))
     for line in skip_lines(result, check_label):
-        print(line)
+        _say(line)
+    _print_pin_remedy(result)

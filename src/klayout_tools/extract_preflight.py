@@ -21,6 +21,7 @@ import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ._c_stdout import read_layout
 from ._layout import resolve_top_cell
 from .decks import (
     InvalidDeckOptionError,
@@ -117,7 +118,7 @@ def preflight_layout(
     layout = kdb.Layout()
     try:
         with stage("read_layout"):
-            layout.read(path)
+            read_layout(layout, path)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         raise ExtractError(f"could not read layout '{path}': {exc}") from exc
 

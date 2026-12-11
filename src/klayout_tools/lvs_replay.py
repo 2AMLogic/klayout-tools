@@ -17,9 +17,9 @@ from typing import Any
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
+from .lvs_portable import portable_lvs_response
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
-from .place_and_route_portable import portable_response
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -56,6 +56,7 @@ def _reference_conversion_echo(
     reference_form: str,
     reference_spec: dict[str, Any],
     pin_order_files: list[str] | None = None,
+    source_cards: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """``{"reference_conversion": {...}}`` for a ``subckt-call`` or
     ``gate-level-verilog`` reference, else ``{}`` (issues #2673, #4353).
@@ -67,51 +68,89 @@ def _reference_conversion_echo(
     verilog`` echoes ``library``/``pdk``/``pdk_root`` and the *resolved*
     ``pin_order_files`` (``null`` when omitted). Values are echoed as the
     caller gave them.
+
+    ``source_cards`` (issue #9183) is the resolved ``request.reference.
+    source_cards`` policy, echoed as ``source_cards`` inside the block so
+    ``--rerun`` re-applies it -- without it a reference that only parses
+    because its source cards were filtered would fail the plain re-read. A
+    ``plain-element`` report carries the block only for that policy or for
+    ``request.reference.device_bulk`` (issue #9362), echoed the same way on
+    any form; with neither, every other form still emits ``{}``,
+    byte-identical to before.
     """
+    echo: dict[str, Any]
+    device_bulk = reference_spec.get("device_bulk")
     if reference_form == "subckt-call":
-        return {
-            "reference_conversion": {
-                "form": reference_form,
-                "deck": reference_spec.get("deck"),
-                "device_map": reference_spec.get("device_map"),
-            }
+        echo = {
+            "form": reference_form,
+            "deck": reference_spec.get("deck"),
+            "device_map": reference_spec.get("device_map"),
         }
-    if reference_form == "gate-level-verilog":
-        return {
-            "reference_conversion": {
-                "form": reference_form,
-                "library": reference_spec.get("library"),
-                "pdk": reference_spec.get("pdk"),
-                "pdk_root": reference_spec.get("pdk_root"),
-                "pin_order_files": list(pin_order_files) if pin_order_files else None,
-            }
+    elif reference_form == "gate-level-verilog":
+        echo = {
+            "form": reference_form,
+            "library": reference_spec.get("library"),
+            "pdk": reference_spec.get("pdk"),
+            "pdk_root": reference_spec.get("pdk_root"),
+            "pin_order_files": list(pin_order_files) if pin_order_files else None,
         }
-    return {}
+    elif source_cards or device_bulk:
+        echo = {"form": reference_form}
+    else:
+        return {}
+    if source_cards:
+        echo["source_cards"] = dict(source_cards)
+    if device_bulk:
+        echo["device_bulk"] = dict(device_bulk)
+    return {"reference_conversion": echo}
+
+
+def _replay_gate_level_conversion(echoed: dict[str, Any]) -> dict[str, Any]:
+    """The ``request.reference`` keys that rebuild a ``gate-level-verilog``
+    report's ``reference_conversion`` echo (issue #4353)."""
+    spec: dict[str, Any] = {"form": "gate-level-verilog"}
+    for key in ("library", "pdk", "pdk_root"):
+        if echoed.get(key) is not None:
+            spec[key] = echoed[key]
+    if isinstance(echoed.get("pin_order_files"), list):
+        spec["pin_order_files"] = list(echoed["pin_order_files"])
+    return spec
 
 
 def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     """The ``request.reference`` keys that rebuild a committed report's
     ``reference_conversion`` echo (issues #2673, #4353); ``{}`` for a report
-    without one (every other form, and any committed before the echo existed
-    -- those stay best-effort, as documented)."""
+    without one (any other form, and any committed before the echo existed
+    -- those stay best-effort, as documented).
+
+    Issue #9183: the echoed ``source_cards`` policy is replayed too. Issue
+    #9362: so is ``device_bulk``, on any form -- and with no policy it is the
+    only payload a ``plain-element`` echo carries."""
     echoed = committed.get("reference_conversion")
     if not isinstance(echoed, dict):
         return {}
+    device_bulk = echoed.get("device_bulk")
+    spec: dict[str, Any]
     if echoed.get("form") == "gate-level-verilog":
-        spec: dict[str, Any] = {"form": "gate-level-verilog"}
-        for key in ("library", "pdk", "pdk_root"):
-            if echoed.get(key) is not None:
-                spec[key] = echoed[key]
-        if isinstance(echoed.get("pin_order_files"), list):
-            spec["pin_order_files"] = list(echoed["pin_order_files"])
-        return spec
-    if echoed.get("form") != "subckt-call":
-        return {}
-    spec = {"form": "subckt-call"}
-    if echoed.get("deck") is not None:
-        spec["deck"] = echoed["deck"]
-    if isinstance(echoed.get("device_map"), dict):
-        spec["device_map"] = dict(echoed["device_map"])
+        spec = _replay_gate_level_conversion(echoed)
+    else:
+        source_cards = echoed.get("source_cards")
+        if echoed.get("form") == "subckt-call":
+            spec = {"form": "subckt-call"}
+            if echoed.get("deck") is not None:
+                spec["deck"] = echoed["deck"]
+            if isinstance(echoed.get("device_map"), dict):
+                spec["device_map"] = dict(echoed["device_map"])
+        elif echoed.get("form") == "plain-element" and (
+            isinstance(source_cards, dict) or isinstance(device_bulk, dict)
+        ):
+            spec = {"form": "plain-element"}
+        else:
+            return {}
+        if isinstance(source_cards, dict):
+            spec["source_cards"] = dict(source_cards)
+    if isinstance(device_bulk, dict):
+        spec["device_bulk"] = dict(device_bulk)
     return spec
 
 
@@ -137,8 +176,9 @@ def rerun_with_conversion_paths(
     run: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Resolve portable gate-level conversion inputs and compare in the
-    report's path convention, anchored to the repository that holds the report.
-    The reconstructed request is private to this rerun."""
+    report's path convention, anchored to the repository that holds the
+    report: the same walk, given the same artifacts directory, as the original
+    run's (issue #9514). The reconstructed request is private to this rerun."""
     ref = request["reference"]
     root = ref.get("pdk_root")
     files = ref.get("pin_order_files", [])
@@ -173,7 +213,7 @@ def rerun_with_conversion_paths(
         # Keep the original request echo. The selected library variant is
         # independently recorded and compared in provenance.pdk.name.
         fresh["reference_conversion"]["pdk"] = variant
-    return portable_response(
+    return portable_lvs_response(
         fresh,
         request_dir=os.path.dirname(os.path.abspath(report_path)),
         pdk_root=pdk_root,
@@ -190,10 +230,20 @@ def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
     A recorded pair list is passed through as given (shallow-copied), so a
     malformed committed entry is rejected by the hint parser on replay rather
     than silently becoming a valid one. The other ``request.hints`` entries
-    (``equivalent_pins``, ``short_nets``, ``layout_short_nets``) are not
-    echoed and stay best-effort.
+    (``equivalent_pins``, ``layout_short_nets``) are not echoed and stay
+    best-effort. Issue #9731: the ``klayout-runset`` engine echoes the
+    request's ``hints`` verbatim (its ``short_nets.nets`` groups) as a
+    top-level ``hints`` field, which is replayed here as given. The
+    ``options.derive_net_anchors`` pairs
+    (issue #9146) are not declarations and are not replayed here: they live
+    in ``derived_net_anchors``, name nets of one extraction, and are derived
+    again by the opt-in that :func:`_derive_net_anchors_replay_options`
+    re-asserts.
     """
     hints: dict[str, Any] = {}
+    echoed = committed.get("hints")
+    if isinstance(echoed, dict) and echoed:
+        hints.update(echoed)
     applied = committed.get("constant_nets_applied")
     if isinstance(applied, dict) and applied:
         hints["constant_nets"] = dict(applied)
@@ -241,6 +291,14 @@ def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"omit_mismatches": True} if committed.get("mismatches_omitted") else {}
 
 
+def _compare_timeout_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
+    """`{"compare_timeout_s": n}` when set, else `{}` (issue #4165): used both
+    to echo the option and to replay it, so an unset option leaves the report
+    and the reconstructed request byte-identical to before."""
+    value = echoed.get("compare_timeout_s")
+    return {} if value is None else {"compare_timeout_s": value}
+
+
 def _anchor_top_level_pins_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:
     """``{"anchor_top_level_pins": <bool>}`` when the committed report echoed
     an explicit value for it, else ``{}`` (issue #2692).
@@ -255,6 +313,20 @@ def _anchor_top_level_pins_replay_options(echoed: dict[str, Any]) -> dict[str, A
     """
     requested = echoed.get("anchor_top_level_pins")
     return {"anchor_top_level_pins": requested} if isinstance(requested, bool) else {}
+
+
+def _derive_net_anchors_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
+    """``{"derive_net_anchors": True}`` when the committed report echoed the
+    opt-in, else ``{}`` (issue #9146).
+
+    Only the opt-in is replayed, never the pairs: the ``derived_net_anchors``
+    block names nets of the extraction that produced them (an unnamed layout
+    net by its ``$<cluster id>`` expanded name), so the rerun derives its own
+    from the circuits it compares.
+    """
+    return (
+        {"derive_net_anchors": True} if echoed.get("derive_net_anchors") is True else {}
+    )
 
 
 def _supply_nets_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:
@@ -358,3 +430,69 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
             for index, entry in zip(positions, ordered, strict=True):
                 normalized[index] = entry
     return {**report, "mismatches": normalized}
+
+
+#: The ``details`` keys of the fold-lineage evidence issue #9208 attaches to a
+#: ``device.unmatched`` / ``device.property`` finding that involves an
+#: ``options.combine_devices`` fold.
+_COMBINE_LINEAGE_DETAILS = ("constituents", "combined_parameters")
+
+
+def _details_of(entry: Any) -> dict[str, Any] | None:
+    details = entry.get("details") if isinstance(entry, dict) else None
+    return details if isinstance(details, dict) else None
+
+
+def _carries_combine_lineage(mismatches: list[Any]) -> bool:
+    return any(
+        any(key in details for key in _COMBINE_LINEAGE_DETAILS)
+        for details in (_details_of(entry) for entry in mismatches)
+        if details is not None
+    )
+
+
+def _combine_lineage_rerun_excludes(
+    committed: dict[str, Any], fresh: dict[str, Any]
+) -> set[tuple[str, ...]]:
+    """The ``mismatches[i].details`` paths a rerun diff skips because the
+    committed report predates the fold-lineage evidence (issue #9208).
+
+    A report predates it when none of its mismatches carries a key of
+    :data:`_COMBINE_LINEAGE_DETAILS`. The fresh report then carries them on
+    the fold findings the committed one recorded bare, and comparing the two
+    would report the current build's richer ``details`` as drift on fields the
+    committed report never had -- the rule ``rerun_lvs_report`` already
+    applies to the request-echo fields it gained over time. A fresh entry
+    whose ``details`` holds nothing else is skipped whole, because the
+    committed entry's ``details`` there is ``null`` and the diff would
+    otherwise stop at that parent. The paths are concrete, one per fresh
+    entry, because the shared diff rejects list wildcards; a length mismatch
+    between the two lists drifts as a whole anyway and excludes nothing. A
+    committed report that carries the evidence on any entry excludes nothing,
+    so a changed constituent or combined parameter is compared like any
+    other field.
+    """
+    committed_mismatches = committed.get("mismatches")
+    fresh_mismatches = fresh.get("mismatches")
+    if not (
+        isinstance(committed_mismatches, list)
+        and isinstance(fresh_mismatches, list)
+        and len(committed_mismatches) == len(fresh_mismatches)
+    ):
+        return set()
+    if _carries_combine_lineage(committed_mismatches):
+        return set()
+    lineage_keys = set(_COMBINE_LINEAGE_DETAILS)
+    exclude: set[tuple[str, ...]] = set()
+    for index, (committed_entry, fresh_entry) in enumerate(
+        zip(committed_mismatches, fresh_mismatches, strict=True)
+    ):
+        details = _details_of(fresh_entry) or {}
+        keys = lineage_keys & set(details)
+        if not keys:
+            continue
+        if set(details) <= keys and _details_of(committed_entry) is None:
+            exclude.add(("mismatches", str(index), "details"))
+        else:
+            exclude.update(("mismatches", str(index), "details", key) for key in keys)
+    return exclude

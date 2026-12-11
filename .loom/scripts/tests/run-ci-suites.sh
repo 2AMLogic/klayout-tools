@@ -276,10 +276,12 @@ LIVE_DAEMON_GUARDED_SUITES="test-loom-daemon-start.sh test-loom-daemon-stop.sh t
 # test-run-ci-suites-serial-lane.sh and as an operator escape hatch.
 SERIAL_LANE_SUITES="${LOOM_CI_SERIAL_SUITES-test-loom-daemon-update.sh test-loom-daemon-start.sh}"
 
-# guard_repo_root_from / live_daemon_pidfile_candidates / live_daemon_pidfiles_present
-# — extracted to a shared lib (#6528) so nextest-daemon-guard.sh (the
-# equivalent guard for the Rust `daemon-integration` nextest group) reuses the
-# exact same pid-file detection instead of a second, driftable copy. See
+# live_daemon_pidfile_candidates / live_daemon_pidfiles_present — extracted to
+# a shared lib (#6528) so nextest-daemon-guard.sh (the equivalent guard for the
+# Rust `daemon-integration` nextest group) reuses the exact same pid-file
+# detection instead of a second, driftable copy. The lib itself sources
+# lib/repo-root.sh for the `.loom` walk (#17153), so a fixture that copies the
+# lib must copy repo-root.sh beside it. See
 # defaults/scripts/lib/live-daemon-guard.sh for the full function docs.
 # shellcheck source=../lib/live-daemon-guard.sh
 source "$REPO_ROOT/defaults/scripts/lib/live-daemon-guard.sh"

@@ -26,6 +26,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from ._c_stdout import native_stdout_to_stderr, write_stream
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -46,16 +48,14 @@ def load_layout(path: str, error_cls: type[Exception]) -> kdb.Layout:
     if os.path.isdir(path):
         raise error_cls(f"not a file: {path}")
 
-    # Imported lazily so that `klt --version` and argument parsing do not pay
-    # the cost of loading the KLayout database module.
-    import klayout.db as kdb
+    import klayout.db as kdb  # lazy, so `klt --version`/argument parsing do not load it
 
     layout = kdb.Layout()
     try:
-        layout.read(path)
+        with native_stdout_to_stderr():
+            layout.read(path)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         raise error_cls(f"could not read layout '{path}': {exc}") from exc
-
     return layout
 
 
@@ -461,7 +461,9 @@ def new_canonical_layout(dbu: float, pcell_values: dict[str, Any]) -> kdb.Layout
 
 
 def write_layout(layout: kdb.Layout, path: str, error_cls: type[Exception]) -> None:
-    """Write ``layout`` to ``path`` with deterministic (reproducible-build) output.
+    """Write ``layout`` to ``path`` in the format its extension names, reproducibly.
+
+    A name KLayout cannot resolve keeps the GDS2 default rather than raising (#9578).
 
     KLayout's zero-arg ``Layout.write(path)`` overload defaults to stamping
     the GDS2 ``BGNLIB``/``BGNSTR`` timestamp records with the current
@@ -486,15 +488,13 @@ def write_layout(layout: kdb.Layout, path: str, error_cls: type[Exception]) -> N
     wants the geometry it just built, reproducibly.
 
     Raises ``error_cls`` (constructed with a single message string) if the
-    write fails (e.g. an unwritable path or unrecognised format).
-    """
-    # Imported lazily, matching load_layout()'s lazy `klayout.db` import.
-    import klayout.db as kdb
+    write fails (e.g. an unwritable path or unrecognised format)."""
+    import klayout.db as kdb  # lazy, matching load_layout()
 
     options = kdb.SaveLayoutOptions()
     options.gds2_write_timestamps = False
     options.write_context_info = False
     try:
-        layout.write(path, options)
+        write_stream(layout, path, options)
     except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
         raise error_cls(f"could not write output '{path}': {exc}") from exc

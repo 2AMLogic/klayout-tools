@@ -23,16 +23,17 @@ from typing import Any
 
 from . import runset_launch
 from ._c_stdout import read_netlist
-from ._provenance import build_provenance, sha256_file
-from .env_provenance import repo_relative_path, repo_root_for
+from .env_provenance_repo import checkout_root_for, repo_relative_path
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
+from .lvs_runset_environment import runset_environment
 from .lvs_runset_findings import (
     _classify,
     _device_label,
+    _first_circuit_name,
     _net_correspondence,
-    _paired_ok,
+    _pair_counts,
 )
 from .lvs_runset_name_binding import (
     NAME_BINDING_OPTION,
@@ -53,6 +54,7 @@ from .lvs_runset_power import (
 from .lvs_runset_power import (
     POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS as POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS,
 )
+from .lvs_source_cards import open_source_card_disclosures
 from .pdk_root_token import install_root_of, tokenise_pdk_path
 from .runset_deck_vars import (
     RESERVED_RUNSET_VARS as RESERVED_RUNSET_VARS,
@@ -67,14 +69,12 @@ RUNSET_ENGINE = "klayout-runset"
 #: block can run for minutes); override via ``options.runset_timeout_s``.
 RUNSET_DEFAULT_TIMEOUT_S = 600.0
 
+#: Options only this engine reads; other engines refuse them (#9697).
+RUNSET_ONLY_OPTIONS = ("runset_timeout_s", "klayout_binary", NAME_BINDING_OPTION)
+
 #: Request ``options`` keys this engine understands; anything else is refused,
 #: not silently ignored -- an option believed in force but absent is worse.
-_ALLOWED_OPTIONS = (
-    "runset_timeout_s",
-    "klayout_binary",
-    NAME_BINDING_OPTION,
-    "power_connectivity",
-)
+_ALLOWED_OPTIONS = (*RUNSET_ONLY_OPTIONS, "power_connectivity")
 
 #: Status vocabulary shared with the other engines (see ``cli/lvs_cmd.py``).
 STATUS_MATCH = "match"
@@ -141,25 +141,6 @@ def _validate_request(
         _parse_deck_vars(request.get("deck_vars")),
         _parse_options(request.get("options"), request["layout"]),
     )
-
-
-def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
-    counts = {
-        k: {"layout": 0, "reference": 0, "matched": 0}
-        for k in ("nets", "devices", "pins")
-    }
-    for cp in xref.each_circuit_pair():
-        for key, pairs in (
-            ("nets", xref.each_net_pair(cp)),
-            ("devices", xref.each_device_pair(cp)),
-            ("pins", xref.each_pin_pair(cp)),
-        ):
-            bucket = counts[key]
-            for pair in pairs:
-                bucket["layout"] += pair.first() is not None
-                bucket["reference"] += pair.second() is not None
-                bucket["matched"] += _paired_ok(pair)
-    return counts
 
 
 def _empty_extraction_verdict(
@@ -345,13 +326,6 @@ def read_lvsdb_verdict(
     }
 
 
-def _first_circuit_name(xref: Any, side: str) -> str | None:
-    """Name of the first top circuit on the given side of the comparison."""
-    netlist = xref.netlist_a() if side == "first" else xref.netlist_b()
-    tops = list(netlist.top_circuits()) if netlist is not None else []
-    return tops[0].name if tops else None
-
-
 _DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
 _DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
 
@@ -404,9 +378,8 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
     try:
-        ref_sp, scan_top, source_top, passthrough = prepare_reference(
-            reference, request, work_dir, deck_file
-        )
+        prepared = prepare_reference(reference, request, work_dir, deck_file)
+        ref_sp, scan_top, source_top, passthrough, source_cards, net_ties = prepared
         pin_reference_path = (
             ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
         )
@@ -451,7 +424,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             raise LvsError(
                 runset_launch.nonzero_exit_message(binary, completed)
             ) from exc
-        augment_verdict(verdict, lvsdb_path)
+        augment_verdict(verdict, lvsdb_path, layout, deck_file, top or verdict["top"])
         _attach_reference_source(verdict, ref_sp, deck_file)
         record = read_name_binding(script, deck_file)
         unresolved = (
@@ -469,7 +442,13 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    mismatches = verdict["mismatches"] + unresolved
+    # Issue #9316: the source-card disclosures ride the report, never the
+    # status decision -- a warning per removed card, nothing more.
+    mismatches = (
+        verdict["mismatches"]
+        + unresolved
+        + open_source_card_disclosures(source_cards.removed)
+    )
     if unresolved:
         verdict["status"] = STATUS_MISMATCH
     category_counts: dict[str, int] = {}
@@ -481,7 +460,8 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 category_error_counts.get(m["category"], 0) + 1
             )
 
-    provenance = build_provenance(input_path=layout)
+    application_version = runset_launch.application_version(binary)
+    provenance = runset_launch.runset_provenance(layout, application_version)
     provenance["deck"] = {
         "name": os.path.basename(deck_file),
         "content_hash": runset_launch.sha_prefixed(deck_file),
@@ -492,7 +472,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "deck_file": deck_file_echo,
         "deck_vars": deck_vars,
         "content_hash": runset_launch.sha_prefixed(deck_file),
-        "klayout_application_version": runset_launch.application_version(binary),
+        "klayout_application_version": application_version,
         "exit_status": completed.returncode,
         "engine_error_lines": runset_launch.error_lines(runset_output),
         # Issue #6903: the strict-port answer and the xref's own log.
@@ -506,8 +486,11 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "schema_version": SCHEMA_VERSION,
         "engine": RUNSET_ENGINE,
         **abstract_echo,
-        **reference_conversion_echo(request["reference"], passthrough),
-        "layout": repo_relative_path(layout, repo_root=repo_root_for(layout)),
+        **reference_conversion_echo(
+            request["reference"], passthrough, source_cards.policy, deck_file, net_ties
+        ),
+        **net_ties.echo,
+        "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
         "reference": request["reference"]["netlist"],
         "top": top or verdict["top"],
         "reference_top": source_top or verdict["reference_top"],
@@ -527,17 +510,11 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "category_counts": dict(sorted(category_counts.items())),
         "category_error_counts": dict(sorted(category_error_counts.items())),
         "counts": verdict["counts"],
+        "warnings": verdict.get("warnings", []),
         "device_classes": verdict["coverage"]["declared_device_classes"]["layout"],
-        "environment": {
-            "engine": RUNSET_ENGINE,
-            "engine_version": runset_block["klayout_application_version"],
-            # Issue #5795: basename in both modes; version in engine_version.
-            "klayout_binary": os.path.basename(binary),
-            "netgen_binary": None,
-            "layout_sha256": sha256_file(layout),
-            "reference_sha256": sha256_file(reference),
-            "extracted_netlist": None,
-        },
+        "environment": runset_environment(
+            binary, runset_block, layout, reference, request["reference"]
+        ),
         "provenance": provenance,
         "mismatches": mismatches,
         "net_correspondence": verdict["net_correspondence"],

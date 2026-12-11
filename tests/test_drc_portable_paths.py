@@ -32,12 +32,13 @@ from helpers.drc_portable_fixtures import (
     write_deck,
     write_gds,
 )
-from klayout_tools import drc_batch, lvs, place_and_route_request
+from klayout_tools import _provenance, drc_batch, place_and_route_request
 from klayout_tools import env_provenance as ep
 from klayout_tools.cli._drc_batch_cmd import to_request
 from klayout_tools.cli.drc_cmd import _REQUEST_FIELD_DESTS
 from klayout_tools.cli.parser import create_parser
 from klayout_tools.drc import run_drc_klayout_engine
+from klayout_tools.lvs_run_options import _validate_portable_paths
 from test_drc_klayout_engine import (
     _EDGE_PAIR_RDB,
     _stub_klayout_drc_subprocess,
@@ -45,6 +46,23 @@ from test_drc_klayout_engine import (
 )
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+PINNED_KLT_VERSION = "0.0.0+test"
+
+
+@pytest.fixture(autouse=True)
+def _pinned_build_identity(monkeypatch):
+    """Every report in this module carries the same build identity (issue #9218).
+
+    An editable install recomputes ``provenance.klt_version`` and the
+    ``klt_build_handle`` pair from ``git status`` on every report it builds,
+    so a tracked file edited anywhere in the checkout mid-test flips
+    ``.dirty`` on (and the reinstall spec off) between two reports a test
+    asserts equal. Pin both, as ``tests/test_provenance.py`` does."""
+    monkeypatch.setattr(
+        _provenance.build_identity, "build_version", lambda: PINNED_KLT_VERSION
+    )
+    monkeypatch.setattr(_provenance, "klt_build_handle", lambda: (None, None))
 
 
 @pytest.fixture
@@ -171,6 +189,8 @@ def test_default_report_is_unchanged(tmp_path, monkeypatch, capsys, field):
 
     assert code == code_doc == 4
     assert argv_report == request_report == engine_report
+    for report in (argv_report, request_report, engine_report):
+        assert report["provenance"]["klt_version"] == PINNED_KLT_VERSION
     assert "portable_paths" not in argv_report
     assert argv_report["deck"] == deck
     assert argv_report["environment"]["klayout_binary"] == exe
@@ -436,7 +456,7 @@ def test_lint_recommendation_names_only_verbs_that_accept_the_field():
 
     assert set(re.findall(r"klt ([a-z-]+)", text)) == {"lvs", "drc", "place-and-route"}
     assert "portable_paths" in _REQUEST_FIELD_DESTS
-    assert lvs._validate_portable_paths(True) is True
+    assert _validate_portable_paths(True) is True
     assert place_and_route_request._validate_portable_paths(True) is True
     assert text.index("portable_paths") < text.index("--allow-prefix")
 

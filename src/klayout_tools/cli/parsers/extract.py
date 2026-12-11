@@ -192,7 +192,14 @@ def add_extract_parser(
             "additionally extract first-order lumped RC parasitics (one "
             "series R + one ground C per net, from the deck's curated "
             "sheet-resistance/capacitance table) as extra R/C cards in the "
-            "written netlist and a `parasitics` block in the JSON. Off by "
+            "written netlist and a `parasitics` block in the JSON. Each "
+            "`parasitics.nets[]` entry's `spice_name` is the written deck's "
+            "own spelling of its net, and so is its `hub_net` when the label "
+            "is drawn on several disconnected nets (issue #9314): those nets "
+            "are reported as the distinct nodes the deck carries (`NAME`, "
+            "`NAME$1`, ...; `NAME_1` under --safe-spice-names) rather than "
+            "one bare label, while a uniquely labelled net keeps its "
+            "`hub_net`. Off by "
             "default; when omitted, output is byte-identical to a "
             "schematic-equivalent extraction. See docs/cli/extract.md."
         ),
@@ -399,6 +406,24 @@ def add_extract_parser(
             "-- does not attribute coupling capacitance to a source cell. "
             "Off by default -- byte-identical to today's behavior. See "
             "docs/cli/extract.md's '--parasitics-top-cell-only' section."
+        ),
+    )
+    extract_parser.add_argument(
+        "--parasitics-delay",
+        dest="parasitics_delay",
+        action="append",
+        default=None,
+        metavar="DEVICE.TERMINAL",
+        help=(
+            "name the driving device terminal (the `terminals[].device` and "
+            "`terminals[].terminal` spelling, e.g. M1.D) and add a first-order "
+            "Elmore driver->sink delay estimate to each `parasitics.nets[]` "
+            "entry: `terminals[].delay_ps`, the worst-sink `delay_ps`, "
+            "`delay_model` and `delay_driver`. Repeatable -- give one driver "
+            "per net of a bus. A net with no such driver gets `delay_ps: "
+            "null` and a warning, never a guessed driver (issue #9674). "
+            "Report-only: the netlist is unchanged. Requires --parasitics. "
+            "See docs/cli/extract.md's '--parasitics-delay' section."
         ),
     )
     add_shared_arg(

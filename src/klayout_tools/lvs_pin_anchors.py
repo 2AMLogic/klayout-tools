@@ -136,11 +136,16 @@ def _retry_with_neutral_family_names(
     first_pass: tuple[Any, ...],
     first_pass_timeout: CompareTimeout | None,
     anchor_top_level_pins: bool,
+    derive_net_anchors: bool,
     compare_timeout_s: float | None,
     compare_context: Mapping[str, Any],
+    device_class_pairs: Sequence[tuple[Any, Any]] = (),
 ) -> tuple[Any, ...]:
     """Issue #4798: retry a mismatched compare ONCE with repeated-label pin
     nets renamed to unrelated unique names (topology decides).
+
+    ``device_class_pairs`` (issue #9361) is forwarded to the retry's own
+    comparer setup, like the hints and anchors: it is comparer state.
 
     ``PAD``/``PAD$1``/... share one label, so which ``$k`` sits on which unit
     is extractor order, not design intent. On a symmetric design
@@ -149,16 +154,18 @@ def _retry_with_neutral_family_names(
 
     ``first_pass`` is ``(compare_result, logger, same_nets_hints,
     equivalent_pins_applied, constant_bindings, constant_warnings,
-    anchored_pins, anchor_warnings)`` of the first compare and is returned
-    unchanged when the first pass already matched or timed out, when neither
-    side has such a family, or when the retry does not produce a real
-    ``match``. Otherwise the same-shaped tuple of the matching retry (with
-    the disclosure added) is returned.
+    anchored_pins, anchor_warnings, derived)`` of the first compare and is
+    returned unchanged when the first pass already matched or timed out, when
+    neither side has such a family, when the retry does not produce a real
+    ``match`` -- and when the retry's own compare budget
+    (``compare_timeout_s``, issue #9163) is spent by its anchor derivation:
+    the retry is optional, so its expiry keeps the first pass's verdict just
+    as a retry compare that ran out of time does. Otherwise the same-shaped
+    tuple of the matching retry (with the disclosure added) is returned.
     """
     if first_pass[0] or first_pass_timeout:
         return first_pass
-    from .lvs import _guarded_compare
-    from .lvs_klayout_compare import _setup_comparer
+    from .lvs_comparer_setup import _setup_comparer
 
     layout_family = _repeated_label_pin_nets(layout_circuit)
     reference_family = _repeated_label_pin_nets(reference_circuit)
@@ -167,30 +174,36 @@ def _retry_with_neutral_family_names(
     (
         retry_comparer,
         retry_logger,
+        retry_budget,
         retry_hints,
         retry_equivalent,
         retry_constants,
         retry_constant_warnings,
         retry_anchored,
         retry_anchor_warnings,
+        retry_derived,
     ) = _setup_comparer(
         request.get("hints") or {},
         layout_circuit,
         reference_circuit,
         anchor_top_level_pins=anchor_top_level_pins,
+        derive_net_anchors=derive_net_anchors,
+        compare_timeout_s=compare_timeout_s,
+        device_class_pairs=device_class_pairs,
     )
+    if retry_budget.spent is not None:
+        # Issue #9163: the retry's derivation outlived its budget. The retry
+        # is optional, so its expiry keeps the first pass's verdict, exactly
+        # as a retry compare that ran out of time does below.
+        return first_pass
     # Hints/anchors above resolved names to net objects already, so renaming
     # now cannot disturb them.
     restore = _rename_nets_neutral(layout_family, "L") + (
         _rename_nets_neutral(reference_family, "R")
     )
     try:
-        retry_result, retry_timeout = _guarded_compare(
-            retry_comparer,
-            layout_netlist,
-            reference_netlist,
-            compare_timeout_s,
-            compare_context,
+        retry_result, retry_timeout = retry_budget.guarded_compare(
+            retry_comparer, layout_netlist, reference_netlist, compare_context
         )
     finally:
         for net, name in restore:
@@ -209,6 +222,7 @@ def _retry_with_neutral_family_names(
             retry_anchor_warnings,
             sorted(set(layout_family) | set(reference_family)),
         ),
+        retry_derived,
     )
 
 

@@ -133,7 +133,7 @@
   "device_classes": null,
   "environment": {
     "engine": "klayout",
-    "engine_version": "0.30.13",
+    "engine_version": "0.30.14",
     "netgen_binary": null,
     "layout_sha256": "1bc1899ad636c1bac4c903b45d7fecd99112056a2bf633cf50c13b5bd93ba692",
     "layout_netlist_closure": [
@@ -144,13 +144,20 @@
       }
     ],
     "reference_sha256": "b3db003a75370b595c42edd12c525cfec7d6595b0b63fb312c1c46fd70aacb99",
+    "reference_netlist_closure": [
+      {
+        "path": "examples/signoff/schematic.spice",
+        "scope": "repo",
+        "sha256": "b3db003a75370b595c42edd12c525cfec7d6595b0b63fb312c1c46fd70aacb99"
+      }
+    ],
     "extracted_netlist": null
   },
   "provenance": {
     "klt_version": null,
     "klt_git_commit": null,
     "klt_reinstall_spec": null,
-    "klayout_version": "0.30.13",
+    "klayout_version": "0.30.14",
     "pdk": null,
     "deck": null,
     "input": {
@@ -164,22 +171,28 @@
     {
       "layout": "VIN",
       "layout_id": 0,
+      "layout_structural_id": "A.d,A.g,B.g",
       "reference": "VIN",
       "reference_id": 0,
+      "reference_structural_id": "1.d,1.g,2.g",
       "pin": true
     },
     {
       "layout": "VOUT",
       "layout_id": 1,
+      "layout_structural_id": "B.d",
       "reference": "VOUT",
       "reference_id": 1,
+      "reference_structural_id": "2.d",
       "pin": true
     },
     {
       "layout": "VSS",
       "layout_id": 2,
+      "layout_structural_id": "A.b,A.s,B.b,B.s",
       "reference": "VSS",
       "reference_id": 2,
+      "reference_structural_id": "1.b,1.s,2.b,2.s",
       "pin": true
     }
   ]

@@ -2,13 +2,15 @@
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_pad_conflicts import leg_pad_notch_conflict
 from klayout_tools.gen_compose_routing import drawn_leg_footprint_region
 from test_gen_compose import _gen_block_variant
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import both_pdk_root as both_pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.mark.parametrize(

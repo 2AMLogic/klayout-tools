@@ -138,6 +138,17 @@ limits). Full precision and per-region attribution still need a native
 `yosys` — the `PATH=/usr/bin:$PATH` advice above is the workaround when
 only the timing figure matters.
 
+`klt synthesize` tells such an engine by its own `yosys -V` line, which
+names the toolchain it was built with (`wasi-sdk` / `YoWASP` for the
+wheels); every other `yosys` — including one whose `-V` line names nothing
+usable — is treated as native, stages no capture and never reads a dump
+(issue #9249). Collecting the dump has a cost only these engines pay: ABC
+opens `stats.txt` in its own working directory, so on a WASI engine `klt
+synthesize` runs Yosys **from the run directory** rather than from the
+request's repo root. An RTL whose `$readmemh` / `$fopen` path is relative
+to the repo root therefore does not resolve there — a known limitation of
+the WASI path; a native `yosys` keeps the repo-root cwd.
+
 One post-processing stage is **not** Yosys: after `write_verilog` produces
 the mapped netlist, `klt-statime-native` (a compiled Rust extension, called
 in process — see "`sta`" below) analyzes that netlist's timing graph. It is
@@ -190,9 +201,13 @@ tee -q -o <abc log path> abc -liberty <liberty path> -constr <constr path> [-D <
 clean
 [setundef -zero]
 [hilomap -hicell <tie-hi cell> <port> -locell <tie-lo cell> <port>]
+[clean]
 tee -q -o <stats path> stat -liberty <liberty path> -json -top <hdl_toplevel>
 write_verilog -noattr <netlist path>
 ```
+
+The three bracketed lines are emitted together, or none of them: only when the
+resolved `pdk.cell_library` has an entry in `_TIE_CELLS` ("Constant ties").
 
 `run_synthesize` then applies one post-`write_verilog` text rewrite to the
 emitted netlist, stripping any `signed` port/wire qualifier yosys left in
@@ -209,10 +224,13 @@ repo — the RTL `sources`/adder sources, and the `.klt/synthesize/<run_id>/` ou
 paths (`tee -o`, `write_verilog`) — so a `.ys` produced inside a repo can be
 committed as a reproducible evidence artifact without leaking the author's
 home directory or worktree layout. Such a script is **run with `cwd` set to
-that repo root**, which is what makes those relative paths resolve; when no
+that repo root**, which is what makes those relative paths resolve — and
+what a cwd-relative `$readmemh` in the RTL resolves against; when no
 repo is found for the request at all, every embedded path stays absolute and
 the script is run with no `cwd` override, exactly as before this change (see
-"cwd-independence" below).
+"cwd-independence" below). The one exception is a WASI-sandboxed `yosys`
+(issue #7010), whose statistics-dump capture runs Yosys from the run
+directory instead (see "Which `yosys` matters" above; issue #9249).
 
 **The resolved liberty, and `$PDK_ROOT` rehydration (issue #1870).** A PDK
 install essentially never lives inside the repo, so repo-relative rewriting
@@ -273,7 +291,12 @@ re-derivation script all still embed only absolute paths and are still run
 with no `cwd`), and for the top-level script too whenever the request does
 not resolve inside a repo. Where relative paths *are* written, the pairing is
 explicit and local: the same `repo_root` is both the rewrite base and the
-`cwd` the script is run with.
+`cwd` the script is run with. That pairing is the rule on every native
+`yosys`. Only a WASI-sandboxed engine (identified by its `yosys -V` line,
+issue #9249) stages the statistics-dump capture (issue #7010), and only then
+do the executed top-level script and each arithmetic-candidate trial script
+run from their own run directory, with absolute paths, because ABC writes
+the dump to its working directory.
 
 ### Artifacts written to `.klt/synthesize/<run_id>/`
 
@@ -352,15 +375,15 @@ retained directory next to that request.
 | File | Contents |
 | --- | --- |
 | `synth_<top>.ys` | The generated Yosys script (`script_path` in the response) — the **commit-safe** form, with the liberty written as `$PDK_ROOT/…` (issue #1870). |
-| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — with the capture (issue #7010) the sibling exists for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
+| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — on a WASI-sandboxed engine (issue #7010, #9249) the capture makes the sibling exist for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
 | `<top>_abc.constr` | The generated two-line ABC constraint file (`set_driving_cell` / `set_load`) — present only for a `cell_library` with a constraint-table entry (see below). |
 | `synth_<top>.run.log` | Captured stdout and stderr for the executed script, retained on success, nonzero exit, and timeout. Named `synth_<top>.log` when no rehydrated script is needed; trial/probe/baseline scripts have their own sibling logs. Abrupt process interruption preserves files already written. |
 | `<top>_abc.log` | The captured `abc` pass output, including ABC's own `stime -p` summary line this command parses into `timing` — same file, same `tee -q -o` discipline as the stats capture. |
-| `abc_stime_capture.script` | The staged ABC script (issue #7010) used instead of the `abc` pass's built-in one on the constrained mapping path: the engine's own documented constrained script — parsed from `help abc`, so the selected mapping commands are preserved, `-D` substitution included — with the `stime` tail widened to also dump statistics. Written only when the engine's help documents the script in the parsed shape. |
-| `stats.txt` | ABC's own `stime -d` statistics dump (issue #7010), written into the run directory because Yosys executes from there. Read only when the captured ABC log carries no readable `stime` summary, and only in its unambiguous single-record form (see "`timing`"). ABC appends to this file — a manual replay of the run script adds records to it. |
+| `abc_stime_capture.script` | The staged ABC script (issue #7010) used instead of the `abc` pass's built-in one on the constrained mapping path: the engine's own documented constrained script — parsed from `help abc`, so the selected mapping commands are preserved, `-D` substitution included — with the `stime` tail widened to also dump statistics. Written only on a WASI-sandboxed engine — one whose `yosys -V` line names the WASI toolchain (issue #9249) — and only when that engine's help documents the script in the parsed shape; never on a native `yosys`. |
+| `stats.txt` | ABC's own `stime -d` statistics dump (issue #7010), written into the run directory because a WASI-sandboxed engine executes Yosys from there; never written on a native `yosys` (issue #9249). Read only when the captured ABC log carries no readable `stime` summary, and only in its unambiguous single-record form (see "`timing`"). ABC appends to this file — a manual replay of the run script adds records to it. |
 | `<top>_memory_evidence.ys` / `.log` | The side memory-evidence script (`memory_mapping.script_path`) and its captured log (issue #2745). Never the production script; see "`memory_mapping`" below. **Commit-safe** when its sources and `outputs.dir` sit inside the repo: those paths are written repo-relative (anything outside the repo stays absolute). |
 | `<top>_blackboxes.txt` | The evidence script's `select -list =A:blackbox =A:whitebox` output, read for `blackbox_modules`. |
 | `<top>_memory_elaborated.json` / `<top>_memory_pre_lowering.json` | The evidence script's two `stat -json` captures — the `elaborated` and `pre_lowering` stages `memory_mapping` is derived from. |
@@ -636,9 +659,9 @@ a power/ground-typed net —
 ties are ubiquitous in real RTL, so this made every design that needs one
 un-routable end to end (issue #854).
 
-The generated script therefore ends with a `hilomap` pass that replaces
-each constant driver with a real tie cell, whenever the resolved
-`pdk.cell_library` has an entry in `synthesize.py`'s own `_TIE_CELLS`
+The generated script therefore runs a `hilomap` pass, followed by one
+`clean`, that replaces each constant driver with a real tie cell whenever the
+resolved `pdk.cell_library` has an entry in `synthesize.py`'s own `_TIE_CELLS`
 table:
 
 | `cell_library` | tie-high | tie-low |
@@ -659,11 +682,26 @@ IHP's own LibreLane platform config's `SYNTH_TIEHI_PORT`/`SYNTH_TIELO_PORT`
 verbatim, the same two-distinct-cells shape as gf180mcu. This mirrors where
 ORFS runs the same pass, at the end of its own `synth.tcl`.
 
-Two consequences worth knowing:
+Three consequences worth knowing:
 
 - **`hilomap` runs before `stat`**, so the tie cells it inserts are counted
   in `instance_count`, `instance_counts_by_type`, and `area_um2` — they are
   real instances that occupy real area, not bookkeeping.
+- **A `clean` follows `hilomap`** (issue #9242). `hilomap` gives every
+  constant driver its own tie cell without looking for a load. The front end
+  leaves public-named wires behind — an inlined `function`'s argument, local
+  and result wires, bus bits removed by width propagation — and
+  `setundef -zero` resolves their `x` to a constant, so without the `clean`
+  each such bit became a tie cell driving a net nothing reads, counted in
+  `instance_count` and `area_um2` like logic and reported with no warning
+  (measured: 201 of 518 instances in a 64-flop design; on a 27.6k-instance
+  design, 5,469 tie cells and 9.2% of the area). The `clean` removes exactly
+  those before `stat` runs; a tie cell that drives a pin is kept, one per
+  constant bit, and no `x` literal reappears. It also drops the private alias
+  wires those cells drove, so a tie cell that drives an output-port bit is
+  now written on the port bit itself (`.LO(uio_out[0])`) instead of through
+  an intermediate `_NN_` wire and one concatenated `assign` — the same
+  cells and connectivity in a different text shape.
 - **No `-singleton`.** ORFS collapses every constant onto one tie-hi and one
   tie-lo instance and splits that fanout back out at floorplan time with
   OpenROAD's `repair_tie_fanout` (which only duplicates tie cells that
@@ -694,9 +732,11 @@ placement and CTS had all already succeeded.
 
 The generated script therefore emits `setundef -zero` immediately **before**
 `hilomap`, resolving every `x` bit to a concrete `0` that `hilomap` then
-maps onto a tie cell exactly like an ordinary literal. The ordering is
-load-bearing in both directions: after `clean` (it can only rewrite what ABC
-and `clean` left behind) and before `hilomap` (a bit resolved *after*
+maps onto a tie cell exactly like an ordinary literal. Most of those `x` bits
+sit on wires nothing reads, so the tie cell drives no load; the `clean` that
+follows `hilomap` removes it (issue #9242 — see "Constant ties"). The ordering
+is load-bearing in both directions: after `clean` (it can only rewrite what
+ABC and `clean` left behind) and before `hilomap` (a bit resolved *after*
 `hilomap` would still reach the netlist as a bare `1'b0`). `setundef` is
 scoped to the same `_TIE_CELLS` condition as `hilomap` — with no tie cell to
 map the resolved bit onto, turning a bare `x` into a bare `0` would swap one
@@ -920,8 +960,12 @@ Signoff timing is still Phase 4's OpenROAD/OpenSTA step.
 
 **WASI engines and the statistics-file fallback (issue #7010).** The
 YoWASP/WASI Yosys builds lose ABC's redirected stdout, so on those engines
-the captured `<top>_abc.log` never carries the `stime` line at all. When
-that happens, `klt synthesize` reads the run's own `stats.txt` — ABC's
+the captured `<top>_abc.log` never carries the `stime` line at all. `klt
+synthesize` recognises such an engine by its own `yosys -V` line, which
+names the WASI toolchain it was built with; every other `yosys` is treated
+as native — it stages no capture and never reads a dump (issue #9249), so
+its Yosys run keeps the request's repo root as its working directory. On a
+WASI engine, `klt synthesize` reads the run's own `stats.txt` — ABC's
 `stime -d` statistics dump, staged into the run directory as described
 above — and reports:
 
@@ -1510,6 +1554,31 @@ like every other file this command writes. The outcome:
   `"inconclusive"` verdict (timeout) is never treated as a pass, mirroring
   `klt equiv`'s own "timeout is never equivalent" discipline one level up.
 
+**Library cells and macros (issue #9652).** The gate loads what synthesis
+loads before `hierarchy`, so a design `klt synthesize` accepts gets a verdict
+instead of failing to elaborate (`Module ... is not part of the design`):
+
+- **A `pdk.cell_library` cell the RTL instantiates by name** (the #4205 case)
+  resolves from the resolved liberty as real logic — on the gold side through
+  `gold.liberty_fallback`, on the gate side through `gate.liberty` as always —
+  so both sides expand it identically and the proof is a real one. The
+  fallback only supplies modules the RTL leaves undefined: a stub for the
+  same cell in the RTL still wins. Whether the RTL names a cell is a text scan
+  of `sources` (comments ignored); a cell instantiated only from an `` `include ``d
+  file is not seen and that design keeps the previous failure.
+- **A hard macro** declared by `macros[]` — a `verilog_blackbox` with no `lef`
+  (#5612), a LEF-derived stub, or a macro liberty — is declared to **both**
+  sides as an opaque module (`blackbox_verilog` / `blackbox_liberty`, see
+  [`klt equiv`](equiv.md)'s request table). Neither engine can prove anything
+  through the macro instance, so such a run ends `"inconclusive"` and — like
+  every inconclusive verdict — a `SynthesizeError` (exit `1`), but one whose
+  message names the opaque cell and its type (`cell 'gate.u_sram' instantiates
+  'sram_256x32', a declared blackbox ...`) rather than an elaboration error.
+  A macro the RTL never instantiates is declared too and changes nothing.
+
+A request with neither a library cell named in its RTL nor a `macros[]` entry
+produces the same equivalence request and scripts as before.
+
 **Combinational by default; `--equiv-engine yosys-sequential` for sequential
 designs.** The default `yosys` engine is combinational-only; a design
 containing flip-flops, latches, or memories (e.g. the GCD worked example
@@ -1569,7 +1638,7 @@ separately if it turns out to matter for evidence-record committing.
 | `constraints.dont_use_mode` | string \| omitted | How `constraints.dont_use` combines with the built-in per-library table: `"additive"` (default — both), `"replace"` (only the request's, requires a non-empty `dont_use`), `"none"` (no exclusion at all, rejects a non-empty `dont_use`). An unknown value is an error. |
 | `constraints.abc_constr` | object \| omitted | The `abc -constr` inputs `{driving_cell, load_ff}` (issue #4662): `driving_cell` must exist in the resolved liberty and match none of the exclusion patterns selected by `dont_use_mode`. A conflict is an error naming the cell and pattern. `load_ff` is the output load in femtofarads (finite, > 0). Supplies `-constr` — and with it ABC's load-driven sizing/buffering and `stime` timing — for any `pdk.cell_library`, including ones with no built-in entry (e.g. `asap7sc7p5t_rvt`), and **overrides** the built-in entry when there is one. Omitted, behaviour is unchanged. Missing/unknown keys, an unknown `driving_cell`, or a non-positive/non-finite `load_ff` are errors naming the field. |
 | `structural.expected_latches` | integer \| omitted | The number of latches this design intentionally infers (default `0`). Subtracted from the response's `structural.latches` to produce `structural.unexpected_latches` — see "`structural`" below. Must be a non-negative integer when given. |
-| `latch_map.positive` \| `latch_map.negative` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. `cell` must exist in the resolved liberty; unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged. |
+| `latch_map.positive` \| `latch_map.negative` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q, invert_enable?}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. `cell` must exist in the resolved liberty, and — when that liberty declares the cell's latch `enable` — be a latch of the entry's polarity (issue #9215; a mismatch is an error), or of the **opposite** polarity when the optional boolean `invert_enable` is `true` (issue #9411): the generated rule then inserts a Yosys `$_NOT_` on the enable, which `abc -liberty` maps onto a library inverter, so a library with only one latch polarity can serve the other. A non-boolean `invert_enable`, or `true` on a cell of the entry's own polarity, is an error. When the liberty declares the cell's pins, each of `enable`, `data` and `q` must name one of them, `enable` and `data` must be the pins the cell's latch `enable`/`data_in` name where those are a single pin (issue #9245), and `q` must have direction `output` where its direction is declared; each mismatch is an error naming the field, the pin and the cell. Unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged. |
 | `baseline.response_path` \| `baseline.netlist_path` | string | Optional; names a prior run to compare this one against — see "`baseline`" below. Set **exactly one**, resolved relative to the request file's own directory (like `sources`; `~` and `$VAR` are expanded). |
 | `baseline.ref` | string \| omitted | A label identifying the baseline (e.g. a git ref or `"main"`), echoed verbatim into the response's `baseline.ref`. Defaults, when omitted, to the resolved `response_path`/`netlist_path`'s repo-relative form — or `<outside repo>` when it resolves outside the invocation's repo (issue #1844); never the literal, potentially-absolute request string. |
 | `arithmetic.adders` | string \| omitted | `"auto"`, `"default"`, or a prefix-adder architecture name — substitute a generated parallel-prefix adder for Yosys's own `$add` expansion, and (with `"auto"`) pick the architecture by measured synthesis. Omitted entirely leaves every pre-#1722 request unaffected. See "Arithmetic architecture" above. |
@@ -1907,12 +1976,134 @@ The result has `sky130_fd_sc_hd__dlxtn_1` ×1 in `instance_counts_by_type`, no
 `expected_latches`. A design using both polarities sets both keys; a latch of a
 polarity you did not map still counts in `structural.latches`.
 
+**The entry is a 1:1 pin substitution, inverting the enable only on request**
+([issue #9215](https://github.com/2AMLogic/klayout-tools/issues/9215)). The
+generated rule instantiates the named cell in place of the `$_DLATCH_*_`
+primitive, wiring the primitive's enable, data and output onto the entry's
+three pins and nothing else: without `invert_enable` no inverter is inserted
+on the enable, so the latch has the polarity of the **cell**, not of the key
+it is listed under:
+
+- `positive` must name a latch that is transparent while its enable is
+  **high** (sky130 `dlxtp_*`: liberty `enable : "GATE"`); `negative` one that
+  is transparent while its enable is **low** (sky130 `dlxtn_*`: `enable :
+  "!GATE_N"`).
+- When the resolved liberty declares the cell's latch `enable` expression and
+  it is a single pin, `klt synthesize` **refuses a mismatched entry**: a
+  `negative` entry naming an active-high latch, or a `positive` entry naming
+  an active-low one, exits `1` with an error naming the entry, the cell and
+  the cell's actual polarity. No `<top>_latch_map.v` is written.
+- When the liberty does not say — the cell has no `latch` group, or its
+  `enable` is not a pin name, `!pin` or `pin'` — the entry is accepted
+  unchecked, so **the request author owns polarity**: check the cell's
+  datasheet.
+
+Without that Liberty declaration a wrong-phase mapping is invisible in the
+report, because the rewrite succeeds either way: the run exits `0` with
+`structural.latches: 0`, no `$_DLATCH_*_` in `instance_counts_by_type` and
+`latch_map.validated: true`, while the latch is now transparent on the
+opposite clock phase. `latches: 0` means "mapped", never "mapped correctly".
+
+**`invert_enable: true` maps onto the opposite polarity through a library
+inverter** ([issue #9411](https://github.com/2AMLogic/klayout-tools/issues/9411)).
+The entry's optional boolean `invert_enable` lets it name a latch of the
+*opposite* polarity: `negative` an active-high-enable latch, `positive` an
+active-low one. The generated rule then feeds the primitive's enable through
+a Yosys `$_NOT_` before the cell's enable pin:
+
+```
+module \$_DLATCH_N_ (input E, input D, output Q);
+  wire enable_inv;
+  \$_NOT_ enable_inverter (.A(E), .Y(enable_inv));
+  gf180mcu_fd_sc_mcu7t5v0__latq_1 _TECHMAP_REPLACE_ (.E(enable_inv), .D(D), .Q(Q));
+endmodule
+```
+
+`dfflibmap` leaves that gate alone and the later `abc -liberty` maps it with
+the surrounding logic, so no inverter cell or pin needs to be configured. The
+worked example's clock gate (a transparent-low latch plus AND), mapped onto
+gf180mcu's `latq_1` under `negative` with `invert_enable`, yields `latq_1` ×1,
+`clkinv_1` ×1 and an `and2_*` ×1 in `instance_counts_by_type` — library cells
+only, `structural.latches == 0` — and in `<top>_synth.v` the latch's `E` is
+driven by the inverter's output while the inverter's input is `clk`, so the
+latch stays transparent while `clk` is low. Which inverter ABC picks is its
+own mapping decision (`clkinv_1` here, not `inv_1`), and when the enable comes
+from logic rather than a primary input ABC may fold the inversion into the
+driving gate — a NAND for `!(a & b)` — instead of a separate inverter cell.
+With the flag the polarity check above is **inverted**: the cell must be the
+opposite of the key, so `negative` with `invert_enable: true` names an
+active-high-enable latch, and naming an active-low one — the cell `negative`
+takes without the flag — exits `1` with an error naming the entry, the cell
+and the cell's actual polarity. The pin checks below are unchanged, and so is
+the rule for a liberty that declares no polarity. The flag is echoed as
+`invert_enable: true` in `latch_map.mapped`; omitted or `false` it is absent
+from the response and the rule file is exactly as before #9411.
+
+**The three pin names are checked against the cell the liberty declares**
+([issue #9245](https://github.com/2AMLogic/klayout-tools/issues/9245)). The
+cell check above only proves the cell exists. An entry whose pins the cell
+does not have, or has in another role, used to exit `0` with
+`latch_map.validated: true`: the unknown-pin case silently dropped the latch
+and left its output wire undriven, and the swapped-pin case (`enable: "D",
+data: "GATE_N"` on `sky130_fd_sc_hd__dlxtn_1`) wired the clock to the data
+input. So, before the techmap is written or Yosys runs, `klt synthesize`
+**refuses**, after the cell and polarity checks:
+
+- an `enable`, `data` or `q` naming a pin the cell does not have —
+  `request.latch_map.negative.q 'NOPE' is not a pin of cell
+  'sky130_fd_sc_hd__dlxtn_1' in the resolved liberty '…lib' (its pins are D,
+  GATE_N, Q)`;
+- an `enable` or `data` that names a real pin of the cell but not the one the
+  cell's `latch` group names for that role — `enable` where it is a single
+  pin (`"GATE_N"`, `"!GATE_N"`, `"GATE_N'"`), `data_in` where it is a single
+  pin (`"D"`, or gf180mcu's `"(!D)"`) — `request.latch_map.negative.enable
+  'D' is not the enable pin of cell '…' (its latch enable is 'GATE_N');
+  latch_map.enable must name that pin`;
+- a `q` whose `pin` group declares a direction other than `output` —
+  `request.latch_map.negative.q 'D' has direction 'input' in cell '…';
+  latch_map.q must name an output pin (expected direction 'output')`.
+
+Each message names the request field, the supplied pin and the cell. Where
+the liberty says nothing about a pin or a role, that check is skipped and the
+others still run, so **the request author owns what the liberty does not**: a
+cell with no `pin` groups is not checked at all; a compound or missing
+`enable` (`"E&EN"`) or `data_in` (`"D|DL"`), or several `latch` groups that
+disagree, leaves that role unchecked; a `q` pin with no declared `direction`
+is accepted. Which output pin carries the latch is not inferred — `q` may
+name any output pin, so a latch with complementary outputs takes either.
+
+**A library with only one latch polarity maps the other through
+`invert_enable`.** gf180mcu's `gf180mcu_fd_sc_mcu7t5v0` ships active-high-enable
+latches only (`latq_*`, `latrnq_*`, `latrsnq_*`, `latsnq_*`: `enable : "E"`),
+so an active-low latch — the usual behavioural integrated-clock-gate shape —
+has no 1:1 `latch_map.negative` target there: every latch cell in that library
+is refused under `negative`, and the latch left unmapped adds the
+`netlist_behavioural_latch` warning. Name one under `negative` with
+`invert_enable: true` instead (issue #9411), which inserts the enable inverter
+described above; the alternatives are a cell library that has the other
+polarity, or RTL edited so the latch has the polarity the library does:
+
+```json
+{
+  "sources": ["clk_gate.v"],
+  "hdl_toplevel": "clk_gate",
+  "pdk": {"cell_library": "gf180mcu_fd_sc_mcu7t5v0"},
+  "latch_map": {
+    "negative": {"cell": "gf180mcu_fd_sc_mcu7t5v0__latq_1", "enable": "E", "data": "D", "q": "Q", "invert_enable": true}
+  }
+}
+```
+
 The response gains an additive `latch_map` object **only when the request sets
 it**: `{mapped, validated, techmap_path}`. `mapped` echoes the resolved
-entries; `validated` is `false` when the liberty's cell list could not be read
-(the cell-existence check was skipped); `techmap_path` is the rule file.
-Out of scope: set/reset latches (`$_DLATCHSR_*`), ICG-cell substitution, and
-replacing a named module with a cell.
+entries, plus `invert_enable: true` on an entry that requested inversion and
+nothing for an omitted or `false` flag; `validated` is `false` when the
+liberty's cell list could not be read (the cell-existence and pin checks were
+skipped) and covers those checks only — a polarity or pin mismatch is an
+error, never a `validated: false`; `techmap_path` is the rule file. Out of
+scope: set/reset latches (`$_DLATCHSR_*`), ICG-cell substitution, a
+user-chosen inverter cell (ABC maps the inserted `$_NOT_`), inversion without
+the flag, and replacing a named module with a cell.
 
 ## Hard macros (`request.macros`)
 
@@ -2264,6 +2455,16 @@ as `{}`), so the same sources elaborated with different overrides report
 request's `defines` (issue #4196): a changed, added or removed define reports
 `drifted`.
 
+For a request with several sources, `provenance.input.content_hash` changed
+value in #9036 (the per-file digests are sorted now, not the paths), so a
+report recorded by a release through 0.10.0 carries the earlier digest. The
+check accepts either one for the same source bytes (issue #9738): such a
+report is `match`, with the earlier digest as the entry's `expected` and the
+current one as its `actual`, until it is regenerated with `klt synthesize`.
+An edited, added or removed source is still `drifted`. `--rerun` has no such
+tolerance — it diffs the committed report against a fresh one — so it reports
+the field as drift until the report is regenerated.
+
 The `synthesis` check compares the fast flag, reduced passes and custom script
 SHA-256. A legacy report with no block uses default mapping. A malformed block
 or a change in mapping effort or script content reports `drifted`. Full
@@ -2584,14 +2785,18 @@ liberty (e.g. `volare enable --pdk gf180mcu`, `PDK_ROOT`/`PDK=gf180mcuD`) and
 
 Reading the baseline: the historical reference (46,939.96 um2, 2,407 cells, 99
 `dffq_1`) is *not* the assert target. The golden is today's `klt synthesize`
-result (50,968.15 um2, 2,686 cells, 99 `dffq_1`). It is ~9% above the upstream
+result (49,975.92 um2, 2,573 cells, 99 `dffq_1`). It is ~7% above the upstream
 script's plain `abc -liberty` result (46,766.54 um2, 2,381 cells) because klt
 adds the ABC driving-cell/load constraints for this library and the post-ABC
-`clean`/`setundef -zero`/`hilomap` passes; the flop count is unchanged. The
+tie-cell passes (`setundef -zero`/`hilomap`/`clean`, which on this design leave
+13 tie cells that each drive a real pin); the flop count is unchanged. The
 step-by-step measurements, tolerance rationale and the unexplained residual
 against the historical number are in that directory's `README.md`. Note that
 the RTL `$readmemh`s its ROM tables relative to the synthesis cwd, which
-`klt synthesize` sets to the request's repo root.
+`klt synthesize` sets to the request's repo root on a native `yosys` (the
+engine this golden was measured with). A WASI-sandboxed engine runs Yosys
+from the run directory instead, so this layout does not resolve there (see
+"Which `yosys` matters").
 
 ## Out of scope
 

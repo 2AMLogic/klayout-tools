@@ -36,7 +36,7 @@ from typing import Any, NamedTuple
 from .erc_substrate_bodies import (
     _assign_bodies,
     _cluster_names,
-    _is_drawn_well,
+    _drawn_wells,
     _isolation_box_region,
 )
 
@@ -198,8 +198,6 @@ def substrate_supply_shorts(
     declared names only, so an undeclared tie net is never a supply and
     never changes a finding.
     """
-    import klayout.db as kdb
-
     kind_by_name = {decl["name"]: decl["kind"] for decl in nets_decl}
     supplies = {name for name, kind in kind_by_name.items() if kind == "supply"}
     names_by_cluster = _cluster_names(tie_circuit, set(kind_by_name))
@@ -211,10 +209,7 @@ def substrate_supply_shorts(
     # Issue #5745: every drawn-well tie's well region, in one place. Taps
     # inside them tap the well, never the substrate, whatever a substrate
     # assertion asserts over that area.
-    wells = kdb.Region()
-    for tie in tie_layers:
-        if _is_drawn_well(tie):
-            wells += tie["well_region"]
+    wells = _drawn_wells(tie_layers)
     uf, bodies = _assign_bodies(
         tie_l2n,
         tie_circuit,
@@ -222,6 +217,7 @@ def substrate_supply_shorts(
         degenerate_ties,
         islands,
         tie_names_by_cluster,
+        declared_ties,
         box_region,
         wells,
         layout,

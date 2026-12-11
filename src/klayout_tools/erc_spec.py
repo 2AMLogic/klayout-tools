@@ -19,6 +19,7 @@ from .erc_spec_boxes import (  # -- _parse_um_boxes is re-exported
     _parse_anchor,
     _parse_isolation_boxes,
     _parse_tap_boxes,
+    _parse_tie_net,
     _parse_um_boxes,
     _parse_well_boxes,
     _tie_through,
@@ -1010,7 +1011,8 @@ def _validate_ties(
 
     ``anchor`` (optional object, issue #9067) names the tie's ``net`` by a
     conductor instead of by label text, for a bias net no stream text names;
-    see :func:`_parse_anchor`.
+    see :func:`_parse_anchor`, as :func:`_parse_tie_net` (issue #9357) does
+    for ``net`` itself, which must be a string naming one net.
     """
     via_roles = {via["name"]: via["between"] for via in vias}
     raw = spec.get("ties", [])
@@ -1052,9 +1054,7 @@ def _validate_ties(
                 f"'stackup' entry (got {connect_to!r})"
             )
 
-        net = str(entry["net"]).strip()
-        if not net:
-            raise ErcError(f"spec '{spec_path}': ties[{i}].net must be non-empty")
+        net = _parse_tie_net(entry, spec_path, i)
         anchor = _parse_anchor(entry, spec_path, i, stackup_names)
 
         entries.append(

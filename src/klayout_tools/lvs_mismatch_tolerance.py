@@ -7,6 +7,7 @@ them locally to keep the import graph acyclic.
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._jsonnum import is_number
@@ -136,6 +137,7 @@ def _tolerated_device_pair(
     """
     from .lvs import _name_or_none
     from .lvs_mismatch import _param_pair_is_comparable
+    from .lvs_resistor_bends import shared_parameter_definitions
 
     device_class = a.device_class()
     try:
@@ -149,7 +151,8 @@ def _tolerated_device_pair(
         return None
 
     records: list[_ToleratedParam] = []
-    for param in device_class.parameter_definitions():
+    # Issue #9428: index the other device only by parameters both classes declare.
+    for param in shared_parameter_definitions(device_class, b.device_class()) or ():
         a_value = a.parameter(param.id())
         b_value = b.parameter(param.id())
         if a_value == b_value:
@@ -194,6 +197,7 @@ def _collect_tolerance_snaps(
     logger: Any,
     tolerance: float,
     excluded_parameters: ExcludedParameters | None = None,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
 ) -> list[_ToleratedParam]:
     """Every reference-side parameter one ``compare()`` pass showed to be
     within ``tolerance`` of its layout-side counterpart (issue #589).
@@ -210,11 +214,14 @@ def _collect_tolerance_snaps(
       Handling only the first would leave the very shape real extracted
       layouts hit (any body/well net not shorted to a rail) unable to reach
       ``"match"`` however wide the tolerance.
+
+    ``equivalent_classes`` (issue #9361) is forwarded to that second route,
+    so a class pair the request declared is recovered like a same-named one.
     """
     from .lvs_mismatch import _degraded_param_pair
 
     pairs: list[tuple[Any, Any]] = list(getattr(logger, "param_mismatches", ()) or ())
-    degraded = _degraded_param_pair(logger, excluded_parameters, exact_differences=True)
+    degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
     if degraded is not None:
         pairs.append((degraded.layout_device, degraded.reference_device))
 

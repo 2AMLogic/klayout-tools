@@ -155,14 +155,21 @@ cleanly.
     pads on the ladder's **intermediate** planes — every level between the
     backbone's plane and the pin's own layer — resolve to their own
     per-pair floors (area, width, plain enclosure, and two-adjacent-edges
-    enclosure), dropping the baseline; the two terminal pads per endpoint
-    keep today's sizing. On the sky130 curated deck that shrinks a met1
-    intermediate pad over via1 from 0.42 µm to 0.32 µm
-    (`met1.enclosing_adjacent.via.1`), enough to route a neighbour past the
-    ladder where the default pads violate `met1.space.1`. Checks measure
-    the shrunk footprints, the composed output passes the same curated
-    deck, and a pair the deck gives no enclosure rule for keeps the
-    baseline (never shrunk on missing information). Mutually exclusive
+    enclosure), dropping the baseline. The **terminal pad on the pin's own
+    layer** takes a floor the same way (issue #9526): what the deck requires
+    on that plane — its minimum area and width, the cut plus twice each
+    enclosure margin, and never less than the cut itself. The terminal pad
+    on the backbone's own layer keeps today's sizing. On the sky130 curated
+    deck that shrinks a met1 intermediate pad over via1 from 0.42 µm to
+    0.32 µm (`met1.enclosing_adjacent.via.1`), enough to route a neighbour
+    past the ladder where the default pads violate `met1.space.1`; and a li1
+    pad over mcon becomes the 0.17 µm the pin already is (`li1.width.1`),
+    where the baseline drew 0.42 µm and broke `li1.space.1` against a
+    minimum-pitch neighbour while the leg still reported `routed: true`.
+    Checks measure the shrunk footprints — the `ports_from_labels` landing
+    search included — the composed output passes the same curated deck, and
+    a pad the deck gives no rule for keeps the baseline (never shrunk on
+    missing information). Mutually exclusive
     with `routing.landing_pad_size_um`. See the field table above for the
     pitch arithmetic and the deck/stack assumptions behind the quoted
     numbers.
@@ -367,13 +374,13 @@ cleanly.
   below) found no *problem they know how to look for*; it is not an
   exhaustive DRC pass, and every `klt gen-compose` release to date has fixed
   at least one class of violation that heuristic set previously missed (#453,
-  #1057, #1197, #1386, #1904). Two independently DRC-clean input blocks composed
-  together, or two individually-routed nets that each look fine in
-  isolation, are not guaranteed to stay DRC-clean together once placed
-  side by side — a caller pipeline that treats `routed: true` as "this leg
-  needs no further check" and skips the follow-up `klt drc` run is not
-  supported and will eventually compose a violation this command did not
-  catch.
+  #1057, #1197, #1386, #1904, #9156). Two independently DRC-clean input
+  blocks composed together, or two individually-routed nets that each look
+  fine in isolation, are not guaranteed to stay DRC-clean together once
+  placed side by side — a caller pipeline that treats `routed: true` as
+  "this leg needs no further check" and skips the follow-up `klt drc` run
+  is not supported and will eventually compose a violation this command did
+  not catch.
 - **`unrouted_nets: []` plus a clean `klt drc` is not a connectivity
   guarantee either — read this the other way round from the bullet above
   (issue #1527).** The bullet above is about *rule compliance*: a leg that
@@ -441,11 +448,11 @@ cleanly.
   (e.g. two blocks whose actual pads happen to sit at the same coordinate
   by coincidence), which only a real netlist diff can distinguish.
 
-## Requested port coordinates (`pins[].request`, #3971)
+## Requested port coordinates and facing (`pins[].request`, #3971)
 
 By default a `pins[]` entry is promoted exactly where the block drew its
-port. A `pins[]` entry may instead carry an optional `request` to place the
-pin at a coordinate the caller chose:
+port, facing the way that port reported. A `pins[]` entry may instead carry
+an optional `request` to place the pin at a coordinate the caller chose:
 
 ```json
 "pins": [{"net": "A", "block": "U0", "port": "A_in",
@@ -477,26 +484,77 @@ coordinate, and reports the coordinate in the composed `ports[]`.
 - **Not a router.** No search, no detour, no vias. A request that the straight
   stub cannot satisfy fails; pick a different coordinate (or place the block
   differently) rather than expecting the tool to route around.
-- **Not on `connectivity[]` ports.** A `request` on a port that a
-  `connectivity[]` net routes is rejected (`port_request_on_connectivity_port`):
-  the router owns that port's position.
+- **Not on `connectivity[]` ports — except `direction_deg`.** A `request`
+  naming `x_um`, `y_um` or `layer_role` on a port that a `connectivity[]` net
+  routes is rejected (`port_request_on_connectivity_port`): the router owns that
+  port's position and stub layer. A request whose only key is `direction_deg`
+  (below) moves nothing, so it is accepted there (#9629).
+
+### Stating the side a promoted port faces (`request.direction_deg`, #9522)
+
+A promoted port inherits its sub-block port's `direction_deg`, and the
+level above lets a leg approach a port only from the side it faces (#1895) —
+anything else is declined as reaching the pin from behind. When that
+inherited side is not the side the parent approaches from, `direction_deg`
+states the side the composed cell's port actually faces:
+
+```json
+"pins": [{"net": "A", "block": "U0", "port": "A_out", "request": {"direction_deg": 0}}]
+```
+
+- **Draws nothing.** A request naming only `direction_deg` moves no metal,
+  runs none of the stub checks above, and writes the same stream as a request
+  with no `request` at all. It may also accompany `x_um`/`y_um`, in which
+  case the stub is drawn as usual and the direction describes the port at the
+  coordinate it ends up at.
+- **Allowed on a routed port (#9629).** Because it draws nothing, a
+  `direction_deg`-only request is accepted on a `(block, port)` that
+  `connectivity[]` routes — a block whose terminals are wired inside it can
+  still state which side each faces for its parent. The router's own label
+  stays the only one (no second label or geometry is written), the net routes
+  as without the request, and the nearer-half rule below still applies.
+  Adding `x_um`, `y_um` or `layer_role` to it is refused
+  (`port_request_on_connectivity_port`) as for any request on a routed port.
+- **Value.** One of `0` (east), `90` (north), `180` (west), `270` (south) —
+  the axis-facing set every consumer of a `ports[]` entry assumes; anything
+  else is `port_request_invalid`.
+- **Must face the nearer half.** The level above measures a port's approach
+  allowance from the port to the edge it faces and lets a leg run that far
+  into the block. A port stated to face its cell's far edge would hand a
+  parent-level leg most of the cell as crossing allowance — a leg entering
+  from that side crosses whatever lies between (the port's own device, a
+  sibling sub-block's terminal, an internal route) and draws a silent short.
+  So a stated direction is accepted only when the port is at least as near
+  the edge it claims to face as the opposite one, measured first against the
+  port's own sub-block and then against the composed cell; otherwise it is
+  `port_request_direction_inward` (`error.block`, `error.bbox_um` name the
+  bbox it was measured against). A port whose *inherited* direction already
+  points into the far half keeps it when `direction_deg` is left out; it
+  simply cannot be restated. The nearer-half rule is a guard on the
+  statement, not a check of the cell's interior: the caller vouches for the
+  approach it declares, as for `waypoints_um`.
 
 Response: the `pins[]` and composed `ports[]` entry gain
-`requested` (`{x_um?, y_um?, layer}` — only the axes you asked for) and
-`achieved` (`{x_um, y_um, layer}`). Both coordinates are equal on every
-requested axis: success means the coordinate was honoured exactly.
+`requested` (`{x_um?, y_um?, direction_deg?, layer}` — only the keys you
+asked for) and `achieved` (`{x_um, y_um, direction_deg?, layer}`). Both are
+equal on every requested key: success means the coordinate and the facing
+were honoured exactly, and the composed `ports[]` entry carries the stated
+`direction_deg` for the level above to route by. A request without
+`direction_deg` reports the same two objects as before #9522, with no
+`direction_deg` key.
 
 Failures use the shared error envelope (exit `1`) with a distinct
 `error.code`:
 
 | `error.code` | Meaning |
 | ------------ | ------- |
-| `port_request_invalid` | Malformed `request` (not an object, unknown key, non-numeric / non-finite value, neither axis named) or the port reports no geometry. |
+| `port_request_invalid` | Malformed `request` (not an object, unknown key, non-numeric / non-finite value, none of `x_um`/`y_um`/`direction_deg` named, a `direction_deg` outside `0`/`90`/`180`/`270`) or the port reports no geometry. |
 | `port_request_unsupported_layer` | `layer_role` resolves to a layer other than the port's own. `error.layer_role` and `error.port_layer` are set. |
 | `port_request_off_grid` | A coordinate is off the manufacturing grid (`error.grid_um`) or not representable on the dbu (`error.dbu_um`). |
 | `port_request_out_of_bounds` | The coordinate lies outside the composed placement bounding box (`error.bbox_um`). |
 | `port_request_conflict` | The stub overlaps or is closer than the minimum spacing to other metal; `error.conflicts_with` names the `block`, `net` or `pin`. |
-| `port_request_on_connectivity_port` | `request` on a `(block, port)` that `connectivity[]` routes. |
+| `port_request_on_connectivity_port` | `request` naming `x_um`, `y_um` or `layer_role` on a `(block, port)` that `connectivity[]` routes. A `direction_deg`-only request is not refused. |
+| `port_request_direction_inward` | `direction_deg` points into the interior of the port's own sub-block or of the composed cell — the port is nearer the opposite edge. `error.direction_deg`, `error.block` and `error.bbox_um` are set. |
 
 Only sky130 fixtures cover this today; the stub is checked against the same
 deck spacing/width rules `klt drc` uses, but no PDK-wide DRC claim is made
@@ -749,6 +807,9 @@ into the circuit.)
   candidate leg against an *already-committed, different* net's regions) —
   so two non-adjacent legs of one bundle net, even ones whose drawn
   footprints overlap, route cleanly with no pin-adjacency ordering required.
+  Overlap is the merge; a *sub-rule gap* between two legs of one net is a
+  separate check that does decline a leg ("Two legs of one net can no longer
+  leave a sub-rule notch between them" below, #9156).
   `waypoints_um` (top-level) and `legs[]` are mutually exclusive on one
   `connectivity[]` entry — an application error (exit `1`) if both are
   supplied; express a 2-pin net's own steered path as a single-entry
@@ -1119,6 +1180,149 @@ into the circuit.)
   spacing rule against each other, so they are no longer compared at all.
   Like #1057, this remains an advisory heuristic, not a substitute for
   `klt drc` — see "Geometry is advisory" above.
+- **Two distinct nets whose drawn route metal meets are reported even when no
+  per-leg check saw it (#9605).** The route-vs-route check above is per-leg
+  and at accept time: it compares a candidate against the footprints earlier
+  legs *registered*, so metal a routing path draws without registering — or
+  registers smaller than it draws — is invisible to every later net, and each
+  such hole was closed one path at a time (#1197, #7024, #7325). `compose()`
+  now also runs one **path-independent backstop** after every leg is drawn: it
+  rebuilds each drawn entry's footprint with the helper the collision check
+  already measures (the backbone, via-ladder landing pads on every layer they
+  land on, stub-widen boxes), unions it per declared net and per layer, and
+  for every pair of distinct nets whose metal touches or overlaps on one layer
+  appends one `warnings[]` entry naming both nets, the layer
+  (`<layer>/<datatype>`) and a representative location in µm:
+
+  ```json
+  {
+    "warnings": [
+      "nets 'NET_H' and 'NET_V' have drawn route metal that touches or overlaps on layer 67/20 near (16.000, 15.210) um but share no pin -- `klt extract` will read both net labels on one node (a short), although each net reported `routed: true` and the per-leg route-vs-route check raised nothing"
+    ]
+  }
+  ```
+
+  *Touches* is the per-leg contact test's own definition — a shared edge or
+  corner counts, a positive gap does not (that is `klt drc`'s spacing rule).
+  Nets sharing a literal `{block, port}` pin are exempt exactly as above, and
+  every `connectivity[]` entry carrying one `net` name is one net, so two
+  entries of one net never warn against each other. It is a **warning, not a
+  refusal**: both nets stay `routed: true`, nothing is un-drawn, and
+  `warnings[]` is the only field that changes (additive; no schema change). A
+  net the per-leg check already refused is never drawn, so it never reaches
+  this check; a quiet `warnings[]` is therefore the expected outcome of every
+  composition whose legs were all accepted on their own merits.
+
+  **Limit — drawn route geometry only.** The backstop compares what
+  `routed_geometry` says each leg drew (backbones, landing pads, stub-widen
+  boxes), through the same footprint helper the per-leg check uses; a producer
+  whose written metal differs from what `routed_geometry` records is outside
+  it, as is a label-only merge (two labels on one conductor) and a
+  `pins[].request` stub (which the port-request planner already refuses against
+  the accepted routes); metal *inside* a block is the next two entries' checks
+  (#9620, #9621). `klt extract` on the written stream remains the check for all
+  of those — a clean `warnings[]` is still not proof of the intended
+  connectivity, see "Geometry is advisory" above.
+- **A route through another net's metal inside a `generator_report` block is
+  reported (#9620).** A leg that lands on a block's *interior* pin runs through
+  whatever that block drew between its edge and the pin, and no check asked
+  whose metal that is: the block-interior check (#1527) is scoped to
+  `blocks[].cell` blocks, the own-block spacing check (#1904) skips every shape
+  a route overlaps inside a `generator_report` block — an overlap with
+  unreported dummy metal (`mos_array`'s dummy columns) is not a short — and the
+  backstop above compares drawn route geometry only. A nested composition
+  (`klt gen-compose`'s own response used as a block) could therefore compose
+  `routed: true` with an empty `warnings[]` while `klt extract` read both net
+  labels on one node. `compose()` now also attributes the block metal a leg
+  touches or overlaps through the block's **reported `ports[]`**: a block
+  polygon on a layer the leg drew on takes the net of a port lying on it (its
+  `layer`, `x_um`/`y_um` and `net`, the label the block drew), and when that net
+  is not the one the leg serves it appends one `warnings[]` entry naming both
+  nets, the block and its port, the layer and a location in µm:
+
+  ```json
+  {
+    "warnings": [
+      "net 'A' has drawn route metal that touches or overlaps metal inside block 'tgt' on layer 69/20 near (21.300, 2.000) um that carries net 'B' (the block's port 'PB'), not the pin 'PA' this net serves on that block -- `klt extract` will read both net labels on one node (a short), although the net reported `routed: true` and neither the route-vs-route checks nor the net-contact backstop look at metal inside a block"
+    ]
+  }
+  ```
+
+  The other net is named by the `connectivity[]` net that declares the port as
+  a pin when there is one, else by the port's own `net`, else (#9628) by a text
+  label in the block's own stream that sits on the metal: a nested
+  composition's *internal* nets — routes it drew but never promoted to a
+  `pins[]` entry — are named only there, in the labels `klt extract` reads a
+  net from, and no `ports[]` entry reports them. Such a warning reads `a text
+  label inside the block, not a reported port` where a port would be named; a
+  port on the polygon always wins over a label. Labels are read on the label
+  layer the PDK pairs with a layer some leg is routed on, so a label on another
+  plane names nothing, and a layer no leg is routed on (drawn only as a via
+  ladder's landing pad) is attributed through ports alone. Nothing is raised when
+  the polygon carries a pin of the leg's own net, or a port or label whose net
+  equals the one reported by a pin the leg serves on that block (one node by
+  construction), or a pin of a net that shares a pin with the leg's net (the
+  exemption above); nor for **anonymous** metal — a polygon no port and no
+  label lies on, or one whose ports name no net and are declared in no
+  `connectivity[]` entry — which is the dummy-metal case #1904 is right to
+  skip. One entry per (net, block, layer, other net) however many polygons or
+  ports it spans, reported at its lowest site; only blocks the net has a pin on
+  are read, and `blocks[].cell` blocks stay with #1527 (unchanged). A **warning,
+  not a refusal**: nothing is
+  un-drawn, and `warnings[]` is the only field that changes (additive). The
+  attribution is only as good as what the block reports and labels: metal whose
+  net a block names on neither a port nor a label, or names only on another
+  layer, stays unattributed, so a quiet `warnings[]` is still not proof of the
+  intended connectivity — `klt extract` on the written stream remains the
+  check.
+- **A leg drawn over a block's own metal of another net is reported too
+  (#9621).** The two checks above see route metal and the block metal a reported
+  port lies on, so a leg that crosses a placed block's *interior* strap of a
+  different net that no reported port lies on — a top-level `VDD` leg drawn over
+  a nested block's own `GND` strap on the same layer — composed `routed: true`
+  with an empty `warnings[]` while `klt extract` read `GND|VDD` as one node.
+  `compose()` now also extracts each placed block
+  (the same `LayoutToNetlist` connectivity `ports_from_labels` uses) the first
+  time a drawn route comes within its bounding box, and names the block's nets
+  through its declared `ports[]`: a port's net is the extracted net under it,
+  ports on one net form one block net, and that net is labelled by the port's
+  `net` (else its `name`). For each block net that the route's net does not
+  name as a pin, one `warnings[]` entry is appended per route net, block, block
+  net and layer where the route metal touches or overlaps it, in the composed
+  frame (`blocks[].orientation` and the placed offset applied):
+
+  ```json
+  {
+    "warnings": [
+      "net 'VDD' has drawn route metal that touches or overlaps metal inside block 'm2' on layer 69/20 near (60.825, 1.000) um -- the block's own net 'GND', which 'VDD' does not name as a pin -- `klt extract` will read both net labels on one node (a short), although the net reported `routed: true` and the route-vs-route check raised nothing"
+    ]
+  }
+  ```
+
+  Only a **declared** block net can be flagged: interior metal no port reaches
+  is not a net the composition names, so it stays quiet (an interior-vs-interior
+  short is `klt extract`'s job). A block net holding any pin the route's net
+  names is its own, and a net sharing a literal pin with the route's net stays
+  exempt as above, so landing on your own pin never warns; nor does a block net
+  the block labels with the route's own net name, with the name of a net that
+  shares a literal pin with it, or like a pin the route's net serves (its ports'
+  `net` is the label `klt extract` reads, and two equal labels on one node are no
+  merge, so each is one node). A net and block the check
+  above already reported on that layer are not repeated here: one short, one
+  entry. That match is on the route net, block and layer only, **not** the block
+  net: if the check above reported one block net there and this one finds a
+  *different* declared block net on the same route net, block and layer, the
+  second entry is not added. `warnings[]` is non-empty either way, so a gate on
+  it still fires; only the message can name fewer nets than are shorted, and
+  once the reported one is cleared a re-run names the other. Like the
+  route-vs-route entries it is a **warning, not a refusal** — the leg stays
+  drawn and `routed: true`, and `warnings[]` gains additive strings only
+  (listed after the entries above). A port with no usable `x_um`/`y_um`
+  names no net, a tiled (`array`) block is read at its first tile only (as
+  every other block-geometry read here is), and a PDK without an extraction deck
+  is skipped. A block's stream is read for its real bounding box, but the net
+  extraction runs only once a drawn route reaches that box, so a composition
+  whose routes stay clear of every block pays no extraction.
 - **A via drop that crowds the target block's own via cuts is now rejected
   (#5398, fixed).** The own-block checks above compared only *metal*. A via
   drop landing on a pin inside a PDK-authored cell with its own cut array
@@ -1135,6 +1339,38 @@ into the circuit.)
   spacing rule ..."`. Reach the net at a port outside the array, or route on
   the block's own metal plane so no via is needed. Like the checks above this
   is advisory — see "Geometry is advisory".
+- **A via drop whose cut breaks a deck rule against a plate layer is now
+  rejected (#9658, fixed).** Every check above compares metal against metal,
+  or a cut against a same-layer spacing rule, so none consulted a rule that
+  relates a *cut* to a *plate*. sky130's MiM capacitor is the case: its
+  bottom plate is `met3` and its top plate `capm` (`89/44`), and
+  `capm.enclosing.via3.1` / `capm.separation.via3.1` hold a `via3` cut
+  (`70/44`, the met3↔met4 cut) at least 0.14 µm from a `capm` edge or at least
+  0.14 µm inside it. A leg on `routing.layer_role` / `connectivity[].layer_role`
+  `"metal5"` (met4) that lands on a port on the narrow `met3` strip the top
+  plate leaves uncovered drew its cut on that strip and composed `routed:
+  true` with an empty `warnings[]`; `klt drc` on the output was the first to
+  report it. Each drop's cut is now evaluated against every such rule the
+  resolved deck holds — plain `enclosing` / `separation` rules whose
+  `other_layer` is the cut and whose `layer` is a *non-conductor* (the same
+  `klt drc` measurements, including a cut that straddles the plate's edge) —
+  read against the plate geometry the drop's own block draws, never a literal.
+  A rule naming a metal, poly or active layer is a conductor's enclosure of
+  the cut and stays the landing pad's business. A cut that breaks one reports
+  the net in `unrouted_nets[]` (`partial`, exit code `3`) with a
+  `legs[].reason` / `drc_hints.notes[]` entry of the form `"draws a via cut on
+  layer (70, 44) at (x, y) that comes within 0.1um of block 'cap''s own (89,
+  44) plate -- closer than the resolved deck's own 'capm.separation.via3.1'
+  minimum separation rule (0.14um) ..."`. **Land the net from below:** a port
+  on a plate that lies under another plate is reached by a route on a *lower*
+  plane (`connectivity[].layer_role`), whose ladder needs a cut — met2↔met3's
+  `69/44` — that no `capm` rule names; or reach the net at a port outside the
+  plate. The cause is the plate rule: a cut that close to a `capm` edge is a
+  real violation whichever way it is drawn, and no landing pad can enlarge
+  the plate. A properly enclosed cut, a distant one, and a cut on a layer no
+  plate rule names compose exactly as before. Own block only, as above:
+  another block's plates, and nets already routed, are not read. Like the
+  checks above this is advisory — see "Geometry is advisory".
 - **A route-vs-route collision now retries onto `routing.cross_block_layer_role`
   instead of failing the net outright (#1680, fixed).** #1057/#1386 above only
   ever *rejected* a leg that collided with a different net's already-accepted
@@ -1307,6 +1543,33 @@ into the circuit.)
   that is not recessed between the block's own drawn metal. As with the
   checks above, this is an advisory heuristic against the block's own drawn
   shapes on the route layer, not a substitute for `klt drc`.
+- **Two legs of one net can no longer leave a sub-rule notch between them
+  (#9156, fixed).** The route-vs-route collision check above exempts a net's
+  own earlier legs on purpose: they are one conductor, so their overlap is
+  the merge, not a short. Nothing else compared them, so a *near miss*
+  between two legs of one net composed `routed: true` and left a real
+  same-layer `"space"` violation for `klt drc` to find. The reproduction
+  comes from `klt layout-plan execute` on gf180mcu: a group's body tie
+  (#5546) makes `TAP_PAD0` a pin of the group's bulk net, and two adjacent
+  groups' taps are joined by a backbone jogged one route width below the
+  row, finished at each pad with the pad-width stub-widen box (#496) that
+  ends at the jog's centreline. A later leg of the same net, a feed from a
+  pin far down the row, takes the under-row detour lane one route width
+  below that jog, and the stub's overhang then sits 0.115um over the lane's
+  top edge: a 0.095 x 0.115um notch against `metal1.space.1`'s 0.23um. The
+  same spacing-rule lookup #1386 introduced is now applied to a candidate's
+  whole drawn footprint against the metal its **own net's** earlier legs
+  drew on that layer, as the last check a leg passes. The gap it *adds*, a
+  notch of the merged outline or a gap between two of its islands (the same
+  `space_check` a `"space"` rule runs), declines it: `routed: false`, a
+  `legs[].reason` naming the measured gap and the rule, issue #9156. The
+  rejection is climbable, so a configured `routing.cross_block_layer_role`
+  and the automatic plane climb are tried before the leg is given up, and
+  `legs[].waypoints_um` can steer it clear by hand. Two consequences a
+  caller should expect: a net can now report legs declined where an earlier
+  release drew a notch, with their pins left in `unrouted_nets[]`; and
+  nothing changes for legs that touch or overlap, since merged metal has no
+  gap left to violate a rule, exactly as for every check above.
 - **Two inter-block nets sharing one row channel can now both route via a
   channel track retry (#1467), but only when their spans nest — a
   genuinely crossing pair is still a capability ceiling.** Before this
@@ -1422,7 +1685,10 @@ enclosure margin. The margins come from the resolved family's curated DRC
 deck; both sides of every hop are checked. On sky130's via4 hop this grows
 the met4 pad to 1.18 µm (0.8 + 2 × 0.19), while met5's 2 µm area floor
 already exceeds its 1.42 µm enclosure floor (0.8 + 2 × 0.31). Missing
-enclosure rules leave the existing baseline and area floors intact.
+enclosure rules leave the existing baseline and area floors intact. This is
+the sizing of both terminal pads; `routing.minimal_ladder` replaces the
+baseline on the pin's own layer with what the deck requires there (issue
+#9526, see the `routing` field above).
 On gf180mcuC/D the top-metal pad is additionally floored to 0.44 µm
 (#6612) and 0.75 µm (#6645): the native metaltop deck both 5LM variants
 select enforces `MT.1` width ≥ 0.44 µm and `MT.4` area ≥ 0.5625 µm² on
@@ -2633,14 +2899,15 @@ exit codes).
 | `pins[].net` | string | Caller-chosen net name written as the `kdb.Text` label on the port, and echoed in the response. Required and non-empty. |
 | `pins[].block` | string | A `blocks[].id`. Referencing an unknown `id` is an application error (exit 1). |
 | `pins[].port` | string | A port name from that block's own `generator_report.ports[]`. An unknown port is an application error (exit 1). A `(block, port)` that also appears in any `connectivity[]` entry is rejected (exit 1) — the router already labels that shape. The label lands at the port's own composed-frame position on the label layer paired with the port's own drawn layer; a port on a layer with no label convention is not labelled (a `drc_hints.notes[]` partial-success note, not an error). |
-| `pins[].request` | object | Optional (#3971). Ask for the pin at a caller-selected coordinate instead of where the block drew the port — see "Requested port coordinates" below. Absent ⇒ behaviour is byte-identical to a request without the field. Keys: `x_um` and/or `y_um` (number, composed frame, µm; at least one), `layer_role` (string, optional). Unknown keys are rejected. |
+| `pins[].request` | object | Optional (#3971). Ask for the pin at a caller-selected coordinate and/or state which side of the composed cell the promoted port faces — see "Requested port coordinates" below. Absent ⇒ behaviour is byte-identical to a request without the field. Keys: `x_um` and/or `y_um` (number, composed frame, µm), `direction_deg` (integer, `0`/`90`/`180`/`270`, #9522), `layer_role` (string, optional); at least one of `x_um`/`y_um`/`direction_deg`. Unknown keys are rejected. |
+| `pins[].name` | string | Optional (#9522). The name the promoted port is **addressed by** in the composed cell's own `ports[]`, and so by `connectivity[].pins[].port` one level up. Defaults to `net`. It is an address only: the `kdb.Text` label is still `net`, so promoting one net at several points of a cell (a rail reachable from either side) keeps them one net for `klt extract` while each point gets its own name. Without it, a second entry for the same `net` appears under the same name and only one of them is addressable one level up (a `drc_hints.notes[]` entry says so). A `name` equal to the name another entry promotes — its `name`, or its `net` when it has none — is an application error (exit 1): one level up the parent resolves a port by name alone. Non-string or empty is an application error (exit 1); `null` is the default. |
 | `routing` | object | Optional (#1188). **Absent or `{}`** with a non-empty `connectivity[]` is a **declare-only** request: every net's `pins[]` is still validated, but no metal is drawn — each net comes back in `nets[]` with `status: "unrouted"` and `reason: "routing not requested"`, and its label lands in `unrouted_nets[]` (partial-success exit code `3`; see "Response" below). Supplying **any** key of `routing` opts into routing instead, and both `routing.layer_role`/`routing.width_um` become required at that point (a `routing` object with only one of the two set is an application error, exit 1 — there is no unambiguous partial routing spec). A request with an empty `connectivity[]` ignores `routing` either way. |
 | `routing.layer_role` | string | A layer *role* (e.g. `"metal"`) resolved through the **same** per-PDK-family role→layer table every [`klt gen`](gen.md) generator uses — never a raw `{layer, datatype}` pair. **Required** (and must name a role the resolved PDK family actually has a layer for) once any `routing` key is supplied with `connectivity[]` non-empty; omit `routing` entirely for a declare-only request instead (see above). `"metal2"` (#454) runs the backbone on the family's second routing-metal level instead, via-dropping back to each pin's own `"metal"`-role pad through the connecting `"via1"` role — see "Via-drop routing (metal2/via, #454)" below. |
 | `routing.width_um` | number | Route wire width. **Required and must be `> 0`** once any `routing` key is supplied with `connectivity[]` non-empty; omit `routing` entirely for a declare-only request instead (see above). |
 | `routing.cross_block_layer_role` | string | Optional (issue #1168). A *second* layer role, resolved the same way as `routing.layer_role`, that a same-block self-net leg falls back to when it would otherwise short across another of that block's own pads on `routing.layer_role` (the exact rejection "Bussing this net across the block would draw a silent short" names as the fix) — see "Cross-block bus routing (`routing.cross_block_layer_role`, #1168)" below. Must resolve to a distinct layer connectable to `routing.layer_role` by some via-drop ladder in the resolved PDK family's own metals/vias stack (an application error, exit 1, otherwise; issue #1567 lifted the earlier single-via-hop-only restriction here). Every other net in the same request is unaffected — this is a per-leg fallback, not a whole-composition layer switch like selecting `routing.layer_role: "metal2"` directly. Configuring it also arms the same-block multi-self-net detour retry (#1393, "More than one same-block self-net per block" below), which is what lets a *second* self-net on the same block route when its own fixed-shape backbone would collide with the first's, and (issue #1680) the general route-vs-route collision retry — any leg, same-block or inter-block, rejected for crossing a *different* net's already-accepted route is retried once with `routing.layer_role`/`routing.cross_block_layer_role` swapped before the net is failed outright. Either retry can land a leg back on the primary `routing.layer_role`, so read the drawn geometry rather than assuming a leg's layer. |
 | `routing.cross_block_width_um` | number | Optional (issue #1620). The width a leg draws at once it actually falls back to `routing.cross_block_layer_role` — independent of `routing.width_um`, so naming a cross-block layer with a stricter deck minimum never forces the *primary* plane's own routing wider than requested. Defaults to `routing.cross_block_layer_role`'s own deck minimum-width rule when omitted; when given, must be `> 0` and floored the same way `routing.width_um` is against `routing.layer_role` (an application error, exit 1, naming this field, the offending value, and the resolved deck's own rule id and threshold). Ignored (and meaningless) without `routing.cross_block_layer_role` also configured. |
 | `routing.landing_pad_size_um` | number | Optional (issue #5803). The side (µm) of the square landing pad every via-drop draws on each of its `landing_layers`, replacing the fixed 0.42 µm baseline (sized from the contact-enclosure convention) — the knob that reconciles a generator's terminal pitch with the composer's pad footprint. Must be `> 0`. Each drawn `(landing layer, via layer)` pair's own deck floor — the pad layer's minimum-area side and the via side plus twice its enclosing-margin rule, the same floors #2072/#2074 grow the default pads with — is checked against the override once routing has resolved which pairs this request actually draws: an override below a pair's floor is an application error (exit 1) naming the binding rule and required square side. The resolved deck supplies area and enclosure rules. On gf180mcuC/D Metal5 the native 9K/11K runset also supplies MT.1 (0.44 µm width) and MT.4 (0.5625 µm² area, requiring a 0.75 µm square). Where the floors allow it, pads draw at exactly the override, and the route-vs-route collision checks measure the same footprint the drawing inserts. Omitting it changes nothing (default pads, byte-for-byte). |
-| `routing.minimal_ladder` | boolean | Optional (issue #6058), default `false`. Shrinks a multi-hop via-drop ladder's **intermediate** hop pads — the pads on metal levels the ladder merely passes through, neither the backbone's own plane nor the pin's own layer — from the fixed 0.42 µm baseline to each pair's own deck floor: the pad layer's minimum-area side, its minimum-width rule, and the via side plus twice *both* the pair's plain enclosure margin and its two-adjacent-edges enclosure margin. On sky130A that floors a met1 pad over via1 at 0.32 µm (`met1.enclosing_adjacent.via.1`: 0.15 µm cut + 2×0.085 µm) where the baseline drew 0.42 µm. The two **terminal** pads of each endpoint (its port's own layer and the leg's route layer) keep today's sizing, and a pair whose deck declares no enclosure rule keeps the baseline (no information justifies shrinking). The route-vs-route collision checks measure the same shrunk footprints drawing inserts (checks and drawn output cannot disagree), and `klt drc` on the composed output stays clean: the floors are read from the same curated deck. **Minimum compatible terminal pitch**: for two equal square pads of side *s* on a layer whose same-layer spacing rule is *d* (axis-aligned, edge to edge), the layer-local pitch is *s + d* — e.g. two 0.320 µm met1 squares against sky130A's `met1.space.1` (0.140 µm) need ≥ 0.460 µm centre-to-centre. A ladder deposits pads on *every* plane it crosses, so derive a route's real bound from the largest `pad side + spacing` on any plane the two routes share — intermediate pads at their minimal-ladder floors, terminal pads at the (unchanged) baseline or override, arrays adding `(max(rows, cols) − 1) × pitch`. Assumptions behind the quoted numbers: sky130A curated deck, single cuts (no `access.via_array`), sky130's li1→met5 metals stack. Cannot be combined with `routing.landing_pad_size_um` (they select two different pad-sizing policies; setting both is an application error, exit 1, naming both fields). `false`/omitted is byte-for-byte today's output. |
+| `routing.minimal_ladder` | boolean | Optional (issue #6058), default `false`. Sizes a via-drop ladder's pads at each pair's own deck floor instead of the fixed 0.42 µm baseline, for two kinds of landing: the **intermediate** hop pads — the pads on metal levels the ladder merely passes through, neither the backbone's own plane nor the pin's own layer — at the pad layer's minimum-area side, its minimum-width rule, and the via side plus twice *both* the pair's plain enclosure margin and its two-adjacent-edges enclosure margin; and, since issue #9526, the **terminal pad on the pin's own layer**, at the same deck floors, the 5LM gf180mcu top-metal floors included, never below the cut itself. On sky130A that floors a met1 pad over via1 at 0.32 µm (`met1.enclosing_adjacent.via.1`: 0.15 µm cut + 2×0.085 µm) where the baseline drew 0.42 µm, and a li1 pad over mcon at 0.17 µm (`li1.width.1`) — the pin's own width, where the 0.42 µm baseline broke `li1.space.1` against a minimum-pitch neighbour while the leg reported `routed: true`. The **terminal** pad on the leg's route layer keeps today's sizing. An intermediate pair whose deck declares no enclosure rule keeps the baseline (no information justifies shrinking); the port-layer pad keeps the baseline only where the deck declares no rule for the pair at all. The route-vs-route collision checks and the `ports_from_labels` landing search measure the same shrunk footprints drawing inserts (checks and drawn output cannot disagree), and `klt drc` on the composed output stays clean: the floors are read from the same curated deck. **Minimum compatible terminal pitch**: for two equal square pads of side *s* on a layer whose same-layer spacing rule is *d* (axis-aligned, edge to edge), the layer-local pitch is *s + d* — e.g. two 0.320 µm met1 squares against sky130A's `met1.space.1` (0.140 µm) need ≥ 0.460 µm centre-to-centre. A ladder deposits pads on *every* plane it crosses, so derive a route's real bound from the largest `pad side + spacing` on any plane the two routes share — intermediate pads and port-layer terminal pads at their minimal-ladder floors, route-layer terminal pads at the (unchanged) baseline or override, arrays adding `(max(rows, cols) − 1) × pitch`. Assumptions behind the quoted numbers: sky130A curated deck, single cuts (no `access.via_array`), sky130's li1→met5 metals stack. Cannot be combined with `routing.landing_pad_size_um` (they select two different pad-sizing policies; setting both is an application error, exit 1, naming both fields). `false`/omitted is byte-for-byte today's output. |
 | `routing.suggest_layers` | boolean | Optional (issue #1962), default `false`. The opt-in **per-net layer suggestion mode**: a bounded, deterministic search over `connectivity[].layer_role` assignments for the nets the caller left unpinned, each candidate evaluated by a full ordinary compose pass (the exact request a replay of the suggestion would run). The response gains an additive `layer_suggestions` block whose `assignments` mapping — `{net: layer_role}` — a caller copies into `connectivity[].layer_role` and replays through the ordinary command to obtain the reported route outcome. Caller-pinned roles, pins, `waypoints_um`, placement and widths are honoured verbatim. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). A non-boolean value is an application error (exit 1); `false`/omitted is byte-for-byte today's behaviour. |
 | `routing.suggest_layers_budget` | integer | Optional (issue #1962). A positive integer capping how many compose runs (baseline included; the winning final run is not counted) one suggestion request may spend before the search stops and reports `status: "budget_exhausted"` in the `layer_suggestions` block. Defaults to `32`. Each unit is one full compose evaluation, so this is the knob that keeps the mode bounded on large compositions. A zero/negative/non-integer value is an application error (exit 1). |
 | `options.cell_name`/`options.output` | string | Same semantics as `klt gen`'s own `options` fields — see [`docs/cli/gen.md`](gen.md). `cell_name` defaults to `"gen_compose_0"`; `output` defaults to `"<cell_name>.gds"`. |
@@ -2745,7 +3012,7 @@ exit codes).
 | `pdk` | object | The resolved PDK reference, echoing `klt pdk find`'s own `variant`/`version` fields. |
 | `dbu_um` | number | Database unit (µm) the composed cell was written at — the resolved PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule — see [`klt gen`](gen.md)'s "Output database unit (dbu)"), else the **finest** dbu among all blocks' own streams (#1514). Any block at a different, evenly-related dbu is rescaled onto it exactly (a block finer than the target is measured first and refused by name if any coordinate is off the target grid — never silently rounded; a non-integer-ratio mismatch is still an error), matching [`klt gen`](gen.md)'s field of the same name. Reported so this response can be nested as a `blocks[].generator_report` one level up without re-reading the stream. |
 | `bbox_um` | object | Compose takes the union of the placed blocks' [declared envelopes](#a-declared-bbox_um-is-trusted-not-verified-1679) without measuring the written GDS, so drawn geometry can extend beyond this box. To get the top cell's measured extent (`Cell.dbbox()`), run [`klt cells <gds_path> --top --format json`](cells.md) and read `cells[].bbox_um`, whose `{left, bottom, right, top}` fields correspond to Compose's `{x0, y0, x1, y1}`, respectively. [`klt layout-metrics`](layout-metrics.md) uses the cell report for counts and omits the bounding boxes. |
-| `ports[]` | array\<object\> | The composed cell's **own** named terminals (#1189), in the composed (post-placement) coordinate frame — one per request `pins[]` entry, in request order. Same entry shape as [`klt gen`](gen.md)'s `ports[]` (`name`, `net`, `layer`, `x_um`, `y_um`, `width_um`, `direction_deg`) plus `block`/`port` recording which sub-block port it was promoted from. `name` **and** `net` are the `pins[]` entry's own `net` string — the same name written as the port's `kdb.Text` label — so the composed cell's port name, its drawn label, and the name `klt extract` recovers all agree, and the level above addresses it as `connectivity[].pins[].port`. Always present; **empty when the request supplied no `pins[]`** (backward compatible). Only `pins[]` is promoted: auto-exposing every sub-block port would both flood the parent with internal terminals and collide names across blocks (two `mos_array` blocks both report `U0_D`). A `pins[]` port with no reported `{x_um, y_um, layer}` geometry has no composed-frame position and is skipped (the same `drc_hints.notes[]` entry the label path emits explains why); two `pins[]` entries sharing one `net` name both appear, with a note that only the first is addressable by name one level up. |
+| `ports[]` | array\<object\> | The composed cell's **own** named terminals (#1189), in the composed (post-placement) coordinate frame — one per request `pins[]` entry, in request order. Same entry shape as [`klt gen`](gen.md)'s `ports[]` (`name`, `net`, `layer`, `x_um`, `y_um`, `width_um`, `direction_deg`) plus `block`/`port` recording which sub-block port it was promoted from, and `requested`/`achieved` when the entry carried a `request`. `net` is the `pins[]` entry's own `net` string — the same name written as the port's `kdb.Text` label, so the composed cell's net and the name `klt extract` recovers agree. `name` is the address the level above dials (`connectivity[].pins[].port`): the entry's `pins[].name` when it gave one (#9522), else `net`. So one net promoted at several points of the cell (a rail reachable from either side) reports one entry per point, each addressable under its own `name`; `direction_deg` is the sub-block port's own, or the one `pins[].request.direction_deg` stated, and `null` when the sub-block port states none (as every `ports_from_labels` port does); a parent reads that `null` as a port facing east, the default of an absent field, so state the side with `pins[].request.direction_deg` when the parent must approach from another one (#9527). Always present; **empty when the request supplied no `pins[]`** (backward compatible). Only `pins[]` is promoted: auto-exposing every sub-block port would both flood the parent with internal terminals and collide names across blocks (two `mos_array` blocks both report `U0_D`). A `pins[]` port with no reported `{x_um, y_um, layer}` geometry has no composed-frame position and is skipped (the same `drc_hints.notes[]` entry the label path emits explains why). Two `pins[]` entries that end up sharing one name (same `net`, no `name`) both appear under it, with a note that only one is addressable by name one level up — give the extra entry a `pins[].name` to make both addressable. |
 | `blocks[]` | array\<object\> | Per-block placement result — see below. |
 | `nets[]` | array\<object\> | One entry per `connectivity[]` net: an echo of `net`/`pins`, plus `routed` (boolean — `true` only when *every* pin joined one component), `route_length_um` (summed wire length in um across the net's **drawn** legs, or `null` when zero legs were drawn — for a caller doing a first-order parasitic estimate before extraction), `status` (below), and `legs[]` (below). Present for every net including unroutable ones (with `routed: false`). Under a declare-only request (`routing` absent/`{}`, #1188), every net reports `routed: false`, `status: "unrouted"`, `route_length_um: null`, and every leg's `reason: "routing not requested"` — validated against the blocks' own ports, but never drawn. |
 | `nets[].status` | string | One of `"routed"` (every pin connected into one component), `"partial"` (at least one leg drawn, but the net is not fully connected), or `"unrouted"` (no leg was ever accepted, including every net under a declare-only request, #1188) — issue #1169. Distinguishes a partially-drawn net from a fully-undrawn one: both report `routed: false`, so a caller must read `status` (not just count `legs[].routed`) to tell them apart. |
@@ -2755,7 +3022,7 @@ exit codes).
 | `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. On `conflict` and `budget_exhausted`, when a trial left fewer nets open than the original request, it also carries `closest_trial` (#9071): `assignments` (**partial** `{net: layer_role}` for the nets that trial moved — replay it like a `resolved` mapping to reproduce its `unresolved_nets`, not a routed composition), `unresolved_nets` (the same list as the block's), `nets_closed` / `nets_opened` (that list against top-level `unrouted_nets`, in declaration order; `nets_opened` can be non-empty) and, with a bare-well repair, `well_taps`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
 | `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant`, `contact` and `conductor`, each `{layer, datatype}` -- `implant` is `null` where the family's tie carries none). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
-| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. |
+| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. A composition whose two distinct nets draw touching or overlapping route metal also reports one entry per net pair and layer (#9605; see "Two distinct nets whose drawn route metal meets…" above), so a gate on `warnings[] == []` now also catches that short; a leg whose drawn metal meets another net's metal inside a `generator_report` block (attributed through that block's reported `ports[]`) reports one entry per net, block, layer and other net (#9620; see "A route through another net's metal inside a `generator_report` block is reported…" above). A drawn route that touches or overlaps a placed block's own metal of another declared net reports one entry per route net, block, block net and layer too (#9621; see "A leg drawn over a block's own metal of another net…" above). |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A compose request involves no rule/model deck and no single input layout stream (it composes parameters plus block sub-reports, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
 
 #### `drc_hints` fields
@@ -3454,6 +3721,75 @@ declaration of the module's interface. Auto-promoting every sub-block port
 would flood the parent with internal terminals and collide names across blocks
 (two `mos_array` blocks both report `U0_D`).
 
+### One net at several points of a composed block (#9522)
+
+A composed block reports one addressable port per promoted *name*, and the
+level above lets a leg approach a port only from the side it faces. So a net
+shared by three sibling blocks in a row had no hierarchical wiring: the middle
+block's single port faced one neighbour, and the leg arriving from the other
+side was declined (`… on the side *away* from its own pin …`, #1895). Promote
+the net at each point the block is reachable from and give every point but
+the first its own `pins[].name`:
+
+```json
+{
+  "blocks": [
+    { "id": "r1", "generator_report": "r1.json" },
+    { "id": "r2", "generator_report": "r2.json" }
+  ],
+  "placement": { "strategy": "row", "order": ["r1", "r2"], "spacing_um": 2.0 },
+  "connectivity": [
+    { "net": "MID", "pins": [{ "block": "r1", "port": "P2" },
+                             { "block": "r2", "port": "P1" }] }
+  ],
+  "routing": { "layer_role": "metal", "width_um": 0.17 },
+  "pins": [
+    { "net": "BUS", "block": "r1", "port": "P1", "name": "BUS_W" },
+    { "net": "BUS", "block": "r2", "port": "P2", "name": "BUS_E" }
+  ],
+  "options": { "cell_name": "stage_0", "output": "stage_0.gds" }
+}
+```
+
+`stage.json.out` reports `ports[]` entries `BUS_W` (the west edge, facing
+west) and `BUS_E` (the east edge, facing east), both carrying `net: "BUS"`.
+Both labels still read `BUS`, so the two points are one net; only the
+*address* differs. The parent then wires the row through the middle block's
+two points, each leg arriving on the side its port faces:
+
+```json
+{
+  "blocks": [
+    { "id": "c0", "generator_report": "c0.json.out" },
+    { "id": "c1", "generator_report": "stage.json.out" },
+    { "id": "c2", "generator_report": "c2.json.out" }
+  ],
+  "placement": { "strategy": "row", "order": ["c0", "c1", "c2"], "spacing_um": 2.0 },
+  "connectivity": [
+    { "net": "BUS", "pins": [{ "block": "c0", "port": "BUS" },
+                             { "block": "c1", "port": "BUS_W" },
+                             { "block": "c1", "port": "BUS_E" },
+                             { "block": "c2", "port": "BUS" }] }
+  ],
+  "routing": { "layer_role": "metal", "width_um": 0.17 },
+  "options": { "cell_name": "row_0", "output": "row_0.gds" }
+}
+```
+
+Both legs between neighbours are plain approaches. A 4-pin net is still
+routed as a spanning tree, so the router may also try to join the middle
+block's two points to each other; that leg crosses the block it sits on and
+is accepted or declined by the same checks as any same-block leg. Name two
+2-pin `connectivity[]` entries instead when the block already joins the two
+points internally and no strap is wanted.
+
+When a promoted port's *inherited* side is simply wrong for the parent — any
+pair of blocks whose promoted ports do not face each other — state the side
+it faces with `pins[].request.direction_deg` (see "Stating the side a
+promoted port faces" above) instead of moving it. That cannot make a leg
+enter a block from the side the port is farthest from: a stated direction
+must face the nearer half of the port's sub-block and of the composed cell.
+
 ### Placing a cell out of a library
 
 `blocks[].cell` names a cell that already exists in a stream. Nothing about it
@@ -3541,7 +3877,8 @@ finds a legal via-stack landing for each one):
     "cell_name": "adc_core",
     "ports_from_labels": {
       "layers": [{"layer": 68, "datatype": 5}],
-      "names": ["VIN", {"name": "VREF", "access": {"up_to": "metal4"}}],
+      "names": ["VIN", {"name": "VREF", "access": {"up_to": "metal4"}, "direction_deg": 180}],
+      "direction_deg": 0,
       "access": {
         "up_to": "metal3",
         "keepout_layers": [{"layer": 89, "datatype": 44}]
@@ -3553,26 +3890,48 @@ finds a legal via-stack landing for each one):
 
 - `layers[]` -- the label layers (pin- or drawing-purpose) whose text shapes
   are searched. A name found only on an unlisted layer is an error.
-- `names[]` -- label strings, or `{name, access}` objects whose `access`
-  overrides the shared top-level `access`.
+- `names[]` -- label strings, or `{name, access, direction_deg}` objects whose
+  `access` and `direction_deg` override the shared top-level `access` and
+  `direction_deg`.
+- `direction_deg` -- optional shared default for the side each derived port
+  faces (see "Facing side" below).
 - A name that is also declared in `ports[]` is rejected as ambiguous; derived
   and hand-declared ports otherwise mix freely. Omitting the option changes
   nothing.
 
+**Facing side (`direction_deg`, #9525).** The router reads a port with no
+`direction_deg` as facing east, and #1895's far-side approach check then
+declines a leg that reaches the pin from any other side as "reaching the pin
+from behind". A `direction_deg` of 0, 90, 180 or 270 on a `names[]` object
+sets the side that port faces; `ports_from_labels.direction_deg` is the shared
+default every name without its own takes. Both are validated exactly like
+`ports[].direction_deg` (anything but 0/90/180/270 is an application error
+naming the field) and both are in the **cell's own** frame, so
+`blocks[].orientation` remaps a derived direction exactly as it does a
+declared one. Nothing is inferred from the label's position: which side a
+route leaves a cell by is a placement decision, not a property of the label.
+For a row of pre-labelled cells, `0` on one cell's pin and `180` on the next
+cell's lets the leg between them leave the first pin eastward and enter the
+second from the west side it faces. Omit both and the derived port carries no
+`direction_deg`, as before.
+
 **Label to net.** The macro is extracted with `LayoutToNetlist` over the
 resolved PDK extraction deck's `metals`/`vias` stack (the connectivity model
-`klt extract` and `landed_on_block` use). The port takes the metal the label
-sits on (a label on the deck's `metal_labels` purpose maps to its metal), its
-`net` is the label name, and `layer` is that metal. A name matching no text,
-a label on no conductor, or one name on two different nets is a hard error
-naming the label.
+`klt extract` and `landed_on_block` use; this pass registers no devices, see
+"Landing distance" below). The port takes the metal the label sits on (a
+label on the deck's `metal_labels` purpose maps to its metal), its `net` is
+the label name, and `layer` is that metal. A name matching no text, a label
+on no conductor, or one name on two different nets is a hard error naming the
+label.
 
 **Landing search (`access`).** Without `access` the port sits at the label
 position. With it, the port net's own shapes on the label's metal are searched
 for the nearest grid point where the via ladder up to `access.up_to` (a
 routing layer role such as `metal4`, as in `routing.layer_role`) is legal. The
 ladder and every pad/cut size are exactly what the router draws at a pin
-(the via-drop ladder of #454/#1567 and its #1501/#2072/#2074/#2585 sizing),
+(the via-drop ladder of #454/#1567 and its #1501/#2072/#2074/#2585 sizing;
+under `routing.minimal_ladder` that is the mode's smaller port-layer and
+intermediate pads, issue #9526 — a pin only those pads fit gets a landing),
 and the rules come from the active deck:
 
 | Check | Rejection category |
@@ -3599,6 +3958,27 @@ rejected too, since no via ladder reaches the label's metal from it (issue
 role. `routing.layer_role` and `connectivity[]` overrides do not affect this
 search.
 
+**Landing distance (#9528).** A derived landing is expected on the label's
+own pad, so `landing.distance_from_label_um` reports how far the chosen point
+is from `label_um`. A landing more than one ladder footprint away -- the
+largest `pad_sides_um` entry -- adds a `warnings[]` entry of its own, naming
+the block, the port and the distance; one at or within a footprint adds
+none. Without a ladder (`up_to` is the label's own metal) there is no
+footprint and nothing is far: every grid point is legal, so the landing is
+the label's nearest grid point. The entry is worded separately from the
+candidate-cap one, and both can fire. The request still succeeds, because
+the search certifies that the ladder is legal at that point, not which
+*net* the point is on. "Label to net" has no devices, so a derived landing
+may sit on a conductor the device-aware extractor keeps separate. sky130's
+MiM capacitor is the case to know: it lands its `capm` top plate on `met4`
+through a `via3` that overlaps the `met3` bottom plate in plan view, which
+the metals/vias-only model reads as one net joining both plates, while
+`klt extract` keeps them two. The nearest legal point can then stand on the
+other plate's routing, reported as a success. Prove a far landing with
+[`klt extract --probe`](extract.md) on the label position and on the
+landing point: the extractor's answer is the reliable one, and two
+different `cluster_id`s mean the landing is not on the label's net.
+
 **Default landing (no `access`).** The port sits at the label. On each plane
 of its via ladder, the router checks the pad against the block's metal and
 connectivity on the output GDS grid. This includes a derived landing on a
@@ -3624,22 +4004,31 @@ by via layer `"layer/datatype"`) and the router draws the same array.
 
 **Response (additive).** Blocks that used the option carry
 `blocks[].derived_ports[]`:
-`{name, label_um: {x, y}, layer, landing: null | {x_um, y_um, layer, up_to,
-via_count, via_array, pad_sides_um, candidates_evaluated, truncated}}` (`via_count` is the
+`{name, label_um: {x, y}, layer, landing: null | {x_um, y_um,
+distance_from_label_um, layer, up_to, via_count, via_array, pad_sides_um,
+candidates_evaluated, truncated}}` (`via_count` is the
 total number of cuts: hops x rows x cols; `via_array` is `[rows, cols]`;
 `pad_sides_um` maps each pad layer to the pad side the search certified, keyed
 `"layer/datatype"` like `ports[].via_array.pitch_um`, so a caller drawing the
-ladder itself draws exactly the footprint that was checked).
+ladder itself draws exactly the footprint that was checked;
+`distance_from_label_um` is the Euclidean distance from `label_um` to the
+landing, #9528). A name given a
+`direction_deg` also carries it on its entry (`direction_deg`, the requested
+side) together with `direction_composed_deg`, the side the router used after
+the block's `orientation` -- the value the promoted `ports[]` entry reports.
 `schema_version` is unchanged.
 
-**Frames (#5609).** `label_um` and `landing.x_um`/`y_um` are in the **source
-cell's own** frame — un-oriented, un-translated, matching the
+**Frames (#5609).** `label_um`, `direction_deg` and `landing.x_um`/`y_um` are
+in the **source cell's own** frame — un-oriented, un-translated, matching the
 `generator_report` the block was built from. Every entry additionally
 carries composed-frame mirrors — `label_composed_um: {x, y}`, and when
-`landing` is non-null `landing.x_composed_um`/`y_composed_um` — oriented by
+`landing` is non-null `landing.x_composed_um`/`y_composed_um` (when
+`direction_deg` is present, `direction_composed_deg`) — oriented by
 the block's `orientation` and translated by its `offset_um`, the same
 transform as `bbox_um` and the composed `ports[]`. Drive downstream
 geometry (routers, via-drops) from the composed fields.
+`landing.distance_from_label_um` is a distance, so it is the same in both
+frames.
 
 ## Worked example
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure explicit replay and compact column placement on the same geometry."""
+"""Compare macro placements under a time budget or a seeded search work limit."""
 
 from __future__ import annotations
 
@@ -8,56 +8,27 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from fractions import Fraction
 from functools import partial
 from pathlib import Path
 
+import search_macro_packing as floorplan
 import verify_macro_packing as verifier
+from search_macro_packing import (
+    case_orientations,
+    compact_column,
+    hpwl_nm,
+    load_nets,
+)
 
 from klayout_tools import gen_compose_compact
 
 DATA = Path(__file__).resolve().parents[1] / "benchmarks" / "macro-packing"
-NM_PER_UM = 1000
-GRID_UM = 0.001
 DEFAULT_BUDGET_NS = 1_000_000_000
 
 
 def replay(path: Path) -> list[verifier.Placement]:
     # Sorting keeps duplicate and unknown IDs visible to the verifier.
     return sorted(verifier.load_placement(path), key=lambda row: row.id)
-
-
-def _offset_nm(offset_um: float) -> int:
-    nm = Fraction(str(offset_um)) * NM_PER_UM
-    if nm.denominator != 1:
-        raise ValueError(f"column offset {offset_um} µm is off the 1 nm grid")
-    return nm.numerator
-
-
-def compact_column(case: verifier.Case) -> list[verifier.Placement]:
-    order = sorted(case.footprints)
-    boxes = {
-        name: {
-            "x0": 0.0,
-            "y0": 0.0,
-            "x1": fp.width / NM_PER_UM,
-            "y1": fp.height / NM_PER_UM,
-        }
-        for name, fp in case.footprints.items()
-    }
-    offsets, _ = gen_compose_compact.compute_compact_placement(
-        order, boxes, case.clearance / NM_PER_UM, GRID_UM
-    )
-    return [
-        verifier.Placement(
-            name,
-            case.core.x0 + _offset_nm(offsets[name]["x"]),
-            case.core.y0 + _offset_nm(offsets[name]["y"]),
-            case.footprints[name].width,
-            case.footprints[name].height,
-        )
-        for name in order
-    ]
 
 
 def measure(
@@ -156,9 +127,92 @@ def benchmark(budget_ns: int) -> dict:
     }
 
 
+def floorplan_benchmark(seed: int, work_limit: int) -> dict:
+    """Compare equal attempt counts; wall time is an observation, never a cutoff."""
+    directory = DATA / "cryochar"
+    pins = directory / "core-pins.csv"
+    nets = load_nets(pins)
+    rows = []
+    for stem in ("carrier", "isolated-ring"):
+        manifest = directory / f"{stem}-case.json"
+        witness = directory / f"{stem}-placement.csv"
+        case = verifier.load_case(manifest)
+        scorer = partial(hpwl_nm, nets, orientations=case_orientations(case))
+        for engine, start, attempts in [
+            ("compact_column", "column", 0),
+            ("explicit_replay", "witness", 0),
+            ("maxrects", "column", work_limit),
+            ("maxrects", "witness", work_limit),
+            ("maxrects", "expanded_witness", work_limit),
+            ("pair_exchange", "witness", work_limit),
+        ]:
+            t0 = time.monotonic_ns()
+            initial = compact_column(case) if start == "column" else replay(witness)
+            if start == "expanded_witness":
+                initial = [
+                    verifier.Placement(
+                        p.id, 105 * p.x // 100, 105 * p.y // 100, p.width, p.height
+                    )
+                    for p in initial
+                ]
+            result = floorplan.search(
+                case,
+                seed=seed,
+                work_limit=attempts,
+                initial=initial,
+                engine="pair_exchange" if engine == "pair_exchange" else "maxrects",
+                tie_break=scorer,
+            )
+            elapsed = time.monotonic_ns() - t0
+            rows.append(
+                {
+                    "case_id": case.case_id,
+                    "case_manifest": manifest.name,
+                    "case_sha256": sha256(manifest),
+                    "engine": engine,
+                    "initial": start,
+                    "seed": seed,
+                    "work_limit": attempts,
+                    "elapsed_ns": elapsed,
+                    "outcome": result.outcome,
+                    "best_trial": result.best_trial,
+                    "verification": result.verification,
+                    "hpwl_nm": scorer(result.rows) if result.rows else None,
+                    "initial_hpwl_nm": scorer(initial),
+                    "initial_verification": verifier.verify(case, initial),
+                    "placement_sha256": hashlib.sha256(
+                        floorplan.placement_csv(result.rows).encode()
+                    ).hexdigest()
+                    if result.rows
+                    else None,
+                }
+            )
+    return {
+        "schema_version": 1,
+        "regular_nets": len(nets),
+        "terminals": sum(map(len, nets)),
+        "pins_sha256": sha256(pins),
+        "runner_sha256": sha256(Path(__file__)),
+        "search_sha256": sha256(Path(floorplan.__file__)),
+        "column_sha256": sha256(Path(gen_compose_compact.__file__)),
+        "verifier_sha256": sha256(Path(verifier.__file__)),
+        "rows": rows,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--floorplan",
+        action="store_true",
+        help="run the two 45-macro work-limited comparisons",
+    )
     parser.add_argument(
+        "--work-limit", type=int, default=256, help="attempts per floorplan search"
+    )
+    parser.add_argument("--seed", type=int, default=9278)
+    mode.add_argument(
         "--budget-ns",
         type=int,
         default=DEFAULT_BUDGET_NS,
@@ -167,7 +221,14 @@ def main() -> None:
     args = parser.parse_args()
     if args.budget_ns < 0:
         parser.error("--budget-ns must be nonnegative")
-    print(json.dumps(benchmark(args.budget_ns), indent=2))
+    if args.work_limit < 0:
+        parser.error("--work-limit must be nonnegative")
+    result = (
+        floorplan_benchmark(args.seed, args.work_limit)
+        if args.floorplan
+        else benchmark(args.budget_ns)
+    )
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

@@ -116,17 +116,28 @@ check_curator() {
 check_builder() {
     local B="$1" where="$2"
     expect "$where builder: check-claim guard"         "$B" "loom-daemon forge check-claim <number>"
-    for tok in TARGET_IS_PR CLOSED FROZEN OPERATOR OPEN_PR MERGED_PR TRIAGE; do
+    for tok in TARGET_IS_PR CLOSED FROZEN OPERATOR TRACKER OPEN_PR MERGED_PR TRIAGE; do
         expect "$where builder: $tok refuses"          "$B" "\`$tok\`"
     done
     expect "$where builder: the guard passes an owned claim itself" "$B" "the guard itself passes your invoker's own claim when \`LOOM_SWEEP_CLAIM_OWNED\` names the number"
     expect "$where builder: invoker's own claim allowed" "$B" "refuse unless your invoker holds this claim (\`LOOM_SWEEP_CLAIM_OWNED\`"
     expect "$where builder: the sweep brief is an ownership signal" "$B" "your brief says \`This /loom:sweep pre-flighted #<number>\`"
-    expect "$where builder: operator override is claim-only" "$B" "that overrides these three, never the seven above"
+    expect "$where builder: operator override is claim-only" "$B" "that overrides these three, never the eight above"
     expect "$where builder: other exits are not an all-clear" "$B" "Any other exit: stop"
     expect "$where builder: outcome line"              "$B" "LOOM_STEP_OUTCOME role=builder"
     before "$where builder: guard precedes the claim"  "$B" "forge check-claim <number>" "--add-label \"loom:building\""
 }
+
+# Doctor's handback must check the pushed head before returning the PR to Judge.
+doctor_wrapper="$REPO_ROOT/defaults/.claude/agents/loom-doctor.md"
+expect "Doctor wrapper uses the guarded handback" "$(cat "$doctor_wrapper")" "forge doctor-handback"
+for f in "$CMDS/doctor.md" "$doctor_wrapper"; do
+    if grep -Eq '^[[:space:]]*gh pr edit .*--add-label[ =]"?loom:review-requested"?([[:space:]]|$)' "$f"; then
+        fail "$(basename "$f") returns a PR to review with a direct label edit"
+    else
+        pass "$(basename "$f") leaves the review handback to the daemon"
+    fi
+done
 
 echo "Test group 1: role prompts (defaults/.claude/commands/loom)"
 check_judge   "$(args "$CMDS/judge.md")"   "prompt"
@@ -159,7 +170,7 @@ done
 expect "doc: forge post-state is authoritative"        "$D" "The forge post-state is authoritative."
 expect "doc: outcome line format"                      "$D" "LOOM_STEP_OUTCOME role=<judge|curator|builder> target=<N> class=<verdict|noop|refused|failed> reason=<token>"
 expect "doc: names where the loom:operator skip goes"  "$D" "The \`loom:operator\` skip (#11861)"
-expect "doc: OPERATOR is a never-overridable token" "$D" "\`OPERATOR\`, \`OPEN_PR\`, \`MERGED_PR\`, \`TRIAGE\`) refuse whoever claimed"
+expect "doc: OPERATOR is a never-overridable token" "$D" "\`OPERATOR\`, \`TRACKER\`, \`OPEN_PR\`, \`MERGED_PR\`, \`TRIAGE\`) refuse whoever claimed"
 
 # #11861 (C13 review): an explicit user instruction overrides only the claim
 # race, never a category refusal or the loom:operator no-op.
@@ -169,10 +180,22 @@ for f in "$CMDS/judge.md" "$SKILLS/loom-judge/SKILL.md"; do
 done
 for f in "$CMDS/builder.md" "$SKILLS/loom-builder/SKILL.md"; do
     expect "user exception, builder ($(basename "$(dirname "$f")")): claim tokens only" "$(cat "$f")" \
-        "overrides only its three claim tokens, never the seven refusals"
+        "overrides only its three claim tokens, never the eight refusals"
     nexpect="skip the label checks"
     if grep -qF "$nexpect" "$f"; then fail "user exception, builder: still says '$nexpect'"; else pass "user exception, builder: no blanket label-check skip"; fi
 done
+# A copied example must not reapply the verdict labels after post-verdict.sh
+# has checked the reviewed head. Caller-owned companion labels are allowed.
+judge_wrapper="$REPO_ROOT/defaults/.claude/agents/loom-judge.md"
+expect "Judge wrapper uses the verdict writer" "$(cat "$judge_wrapper")" "post-verdict.sh"
+for f in "$CMDS"/judge*.md; do
+    if grep -Eq '^[[:space:]]*gh pr edit .*--add-label[ =]"?loom:(pr|changes-requested)"?([[:space:]]|$)' "$f"; then
+        fail "$(basename "$f") writes workflow verdict labels directly"
+    else
+        pass "$(basename "$f") leaves workflow verdict labels to post-verdict.sh"
+    fi
+done
+
 for tok in target_is_pr target_is_issue pool_gate frozen closed claimed probe_failed; do
     expect "doc: reason token $tok"                    "$D" "\`$tok\`"
 done

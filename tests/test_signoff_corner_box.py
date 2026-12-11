@@ -367,3 +367,72 @@ def test_box_on_a_block_with_other_partition_scope_and_nothing_cited():
     assert "corner_box" in result["analog"]["detail"]
     assert result["digital"]["reason"] == "no_evidence"
     assert "detail" not in result["digital"]
+
+
+def test_a_declared_gap_keeps_a_satisfied_box_unmet(tmp_path):
+    """Issue #9559: a row set item 7 declares is graded beside the box, so
+    the box can no longer carry the item to `met` over a declared gap."""
+    gap = {"id": "digital_neighbour_switching", "gap": "digital block not placed"}
+    full = report(tmp_path, "full.json", [row(c) for c in CORNERS])
+
+    satisfied = item(full, spec_rows={"7": [gap]})
+    assert (satisfied["status"], satisfied["reason"]) == ("unmet", "partial_coverage")
+    assert satisfied["detail"]["corner_box"] == {
+        "declared": 2,
+        "covered": 2,
+        "missing": [],
+    }
+    assert satisfied["detail"]["declared_gaps"] == [gap]
+    assert [g["status"] for g in satisfied["citations_graded"]] == ["met"]
+    assert "citations" not in satisfied
+
+    # The box keeps its own verdicts, with the declared rows named beside them.
+    one = report(tmp_path, "one.json", [row(CORNERS[0])])
+    partial = item(one, spec_rows={"7": [gap]})
+    assert partial["reason"] == "partial_coverage"
+    assert partial["detail"]["corner_box"]["covered"] == 1
+    assert partial["detail"]["declared_gaps"] == [gap]
+    nothing = item(None, spec_rows={"7": [gap]})
+    assert nothing["reason"] == "no_evidence"
+    assert nothing["detail"]["declared_gaps"] == [gap]
+
+    # A row the citation names is covered on the manifest's word, so a box
+    # the citations satisfy stays `met` and reports where the coverage came from.
+    covered = item({"file": full, "rows": ["gain"]}, spec_rows={"7": [{"id": "gain"}]})
+    assert (covered["status"], covered["reason"]) == ("met", None)
+    assert covered["row_coverage"]["row_sources"] == {"gain": "asserted"}
+    assert covered["detail"] == {
+        "corner_box": {"declared": 2, "covered": 2, "missing": []}
+    }
+
+
+@pytest.mark.parametrize(
+    ("covers", "verdict"),
+    [(["a", "b"], ("met", None)), (["a"], ("unmet", "partial_coverage"))],
+)
+def test_a_satisfied_box_discloses_row_slices_as_without_one(tmp_path, covers, verdict):
+    """Issue #9575: the ``row_slices`` disclosure a declared row set earns is
+    the same beside a ``corner_box`` as without one, whether the
+    configuration slices are fully covered or not."""
+    full = report(tmp_path, "full.json", [row(c) for c in CORNERS])
+    extent = ["a", "b"]
+    citation = {"file": full, "rows": ["gain"], "covers": {"gain": covers}}
+
+    def item7(**box):
+        manifest = _manifest(
+            evidence={"7": citation},
+            spec_rows={"7": [{"id": "gain", "extent": extent}]},
+            **box,
+        )
+        return next(i for i in build_tier_report(manifest)["items"] if i["id"] == 7)
+
+    plain, boxed = item7(), item7(corner_box={"7": CORNERS})
+    for result in (plain, boxed):
+        assert (result["status"], result["reason"]) == verdict
+    slices = {"covered": covers, "missing": [s for s in extent if s not in covers]}
+    assert boxed["row_coverage"] == plain["row_coverage"]
+    assert boxed["row_coverage"]["row_slices"] == {"gain": slices}
+    if slices["missing"]:
+        partial = [{"id": "gain", "extent": extent, **slices}]
+        assert boxed["detail"]["partial_rows"] == partial
+        assert plain["detail"]["partial_rows"] == partial

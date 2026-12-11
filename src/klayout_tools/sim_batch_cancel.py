@@ -52,6 +52,8 @@ CANCEL_NOTHING_TO_CANCEL_CODE = "batch_cancel_nothing_to_cancel"
 #: for ``launch`` refusals (the script exits ``1`` for every one of them).
 _NOTHING_TO_CANCEL_MARKER = "nothing to cancel"
 
+_FAILED_TERMINATION = re.compile(r"\bcould not terminate (i-[a-z0-9]+)(?=\s|[.,:]|$)")
+
 _S3_READ_ERROR = re.compile(
     r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
     r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
@@ -127,13 +129,25 @@ def cancel_job(
     be ``{}`` for a request-less ``klt sim --cancel``. Returns the cancel
     envelope: ``schema_version``, ``job_id``, ``state: "cancelled"``,
     ``bucket``, ``region``, ``job_uri``, plus ``warnings`` -- the script's
-    stderr lines, bucket redacted -- when it warned (e.g. an instance it
-    could not terminate). Raises :class:`SimError` with
+    stderr lines, bucket redacted -- when it warned. If the script names
+    instances it could not terminate, ``unterminated_instances`` lists their
+    ids in warning order. Raises :class:`SimError` with
     :data:`sim_batch_async.BATCH_JOB_ID_INVALID_CODE` for a malformed id
     (before any subprocess), :class:`BatchCancelNothingToCancel` when the
     fleet reports nothing live to cancel (its ``hint`` set when one status
     read then sees the job ``pending``, issue #8359), and the script's
     bucket-redacted stderr for any other failure."""
+    payload, _, _ = cancel_job_with_destination(request, job_id, runner=runner)
+    return payload
+
+
+def cancel_job_with_destination(
+    request: dict[str, Any],
+    job_id: str,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> tuple[dict[str, Any], str, str | None]:
+    """Return the cancel envelope and the provisioner's profile and region."""
     if not _JOB_ID_RE.match(job_id):
         raise SimError(
             f"invalid batch job id {job_id!r} "
@@ -188,14 +202,30 @@ def cancel_job(
         "region": config.region,
         "job_uri": sim_batch.job_uri(config, job_id),
     }
+    stderr = result.stderr or ""
     warnings = [
         line.strip().replace(config.bucket, "<bucket>")
-        for line in (result.stderr or "").splitlines()
+        for line in stderr.splitlines()
         if line.strip()
     ]
     if warnings:
         payload["warnings"] = warnings
-    return payload
+    instance_ids = _FAILED_TERMINATION.findall(stderr)
+    if instance_ids:
+        payload["unterminated_instances"] = list(dict.fromkeys(instance_ids))
+    # With no --region override, the provisioner can resolve BATCH_REGION
+    # from shell config that klt cannot read as a literal. Its cancel header
+    # reports that region for text guidance while the envelope keeps its shape.
+    region = config.region
+    if region is None and instance_ids:
+        header = re.search(
+            rf"^== cancel job {re.escape(job_id)} \(([a-z][a-z0-9-]*-[0-9]+)\) ==$",
+            result.stdout or "",
+            re.MULTILINE,
+        )
+        if header:
+            region = header[1]
+    return payload, config.profile, region
 
 
 def _status_object_missing(stderr: str, uri: str) -> bool:

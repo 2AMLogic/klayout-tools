@@ -30,9 +30,9 @@ scripts/
   ci-apt-install.sh              # mirror-resilient `apt-get update && apt-get install` for CI's package steps
   _ci_apt_mirror.sh              # apt-mirror selection (startup probe-and-rewrite, one mid-run switch) sourced by ci-apt-install.sh (#8869)
   bootstrap-auditor-python.sh    # pinned, checksum-verified uv + managed CPython + host-local .venv + `klt` startup smoke for a Python-less Linux audit host (#2829)
-  release_prep.py                # mechanical release edits for release.yml (#4920)
-  release_notes.py               # build the GitHub Release notes from a CHANGELOG section for publish.yml (#5861)
-  check-release-lag.sh           # report how far main has drifted ahead of the latest tagged release (#1020)
+  release_prep.py                # compute the two-file version bump for release.yml (#4920, #5005)
+  release_notes.py               # build the GitHub Release notes from a CHANGELOG section + fragments for publish.yml (#5861, #5005)
+  version-bump-gate.sh           # release cadence decision for release.yml: bump / defer / nothing (#5005)
   check_file_size_baseline.py    # per-file line-size ratchet vs the merge-base, with file-size-baseline.json (#2766)
   check_changelog_fragments.py   # CI gate: every changelog.d/ fragment is a `- ` bullet carrying a `#<issue>` reference (#7619)
   check_docs_fragments.py        # CI gate: every relative `[x](path.md#frag)` link under docs/ resolves to a heading slug or `<a id>`/`<a name>` anchor (#8629)
@@ -48,6 +48,10 @@ scripts/
   design_agent_benchmark.py      # design-agent benchmark harness: task set x PDK, S4->S6->S10 slice scored with pass@k (#1719)
   design_agent_benchmark_interactive.py  # multi-turn, tool-using agent provider for the benchmark harness (imported by the above, #1739)
   research/                      # measurement harnesses behind docs/design/ findings (SDF annotate #962, klt erc runtime profile #2229)
+  gf180_single_pin_live_verify.py  # Spot repo-script driver for the live gf180mcu single-pin marker compose check (#9202; record in docs/design/gf180-single-pin-markers-live-run.md)
+  _gf180_single_pin_checks.py     # its pure half: pinned reproducer inputs, 2x2-dbu marker scan, DEF single-pin reader, refusal parser
+  _gf180_single_pin_verdict.py    # its acceptance verdict: the three boxes, the control's grade, the job's exit code
+  _gf180_single_pin_job.py        # its job environment: the klt runner, the shipped wheel's venv, the ciel-provisioned gf180mcuD PDK, the CLI
   aws/build-remote-sim-ami.sh    # build/publish the remote-sim AMI (see docs/cli/sim.md)
 ```
 
@@ -606,15 +610,13 @@ mismatches are explicit (`sta` -> `post_route_sta`, `yield` ->
 (`shared-core`, `pdk`) may be imported publicly by anyone. Cross-group public
 imports need `allowed_group_edges`. Importing a *private* (leading underscore)
 symbol across groups needs an exact `(consumer, exporter, symbol)` entry in
-`shared_private_permissions` (intended) or `legacy_exceptions.private_symbols`
-(grandfathered debt); `legacy_exceptions.module_edges` is the equivalent for
-module-edge debt. Privacy follows the original name, never the alias.
-Line numbers are not part of an exception's identity.
+`shared_private_permissions`. Privacy follows the original name, never the
+alias. Line numbers are not part of a permission's identity.
 
 **Maintenance.** Edit the JSON by hand and review it; CI never regenerates
-it. When a legacy import is cleaned up, delete its entry (`--strict-stale`
-lists entries that no longer match anything). Adding a new exception is a
-policy change that needs explicit review.
+it. When a permitted import is cleaned up, delete its entry (`--strict-stale`
+lists entries that no longer match anything). Adding a new permission or
+group edge is a policy change that needs explicit review.
 
 **Limits.** Static and best-effort, not a sandbox or runtime dependency
 proof: `importlib`/`__import__`/`getattr`, values copied through variables
@@ -627,8 +629,8 @@ edges only and cannot allow `_a` but forbid `_b` from the same module.
 ## `check_changelog_fragments.py`
 
 CI gate (issue #7619) for the format `changelog.d/README.md` documents.
-`release_prep.py prepare` copies each pending fragment into `CHANGELOG.md`
-verbatim, so a bare paragraph or a bullet with no issue number would be
+`release_notes.py` renders each pending fragment into the GitHub Release
+notes verbatim, so a bare paragraph or a bullet with no issue number would be
 released untraceable; this checks the shape at PR time instead. Pure stdlib,
 reads only `changelog.d/`, and runs as a non-`continue-on-error` step of the
 `lint` job ("Changelog fragment shape").
@@ -643,7 +645,7 @@ text contains a `#<digits>` reference (`(#1234)`, `(issue #1234)`,
 `org/repo#1234`). A date is not required -- only 6 of the 1465 released
 bullets carry one, and the release heading already dates the section. It does
 not check that the number equals the filename's, or the shape of later
-bullets. Files in scope mirror `release_prep`: `*.md`, minus `README.md`,
+bullets. Files in scope mirror the fragment set `release_notes.py` renders: `*.md`, minus `README.md`,
 non-files and empty / whitespace-only files.
 
 Exit `0` clean, `1` offending fragments (each named on stderr with the

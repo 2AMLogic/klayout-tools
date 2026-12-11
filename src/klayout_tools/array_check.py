@@ -39,7 +39,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 from ._layout import bbox_um_dict, load_layout, require_known_cells, select_top_cells
 from ._provenance import build_provenance
 from .array_check_request import ArrayCheckError as ArrayCheckError
@@ -149,7 +149,7 @@ def run_array_check(
         # block below requires no bump (docs/json-contract.md).
         "schema_version": 2,
         "file": env_provenance.repo_relative_path(
-            layout_path, repo_root=env_provenance.repo_root_for(layout_path)
+            layout_path, repo_root=env_provenance_repo.checkout_root_for(layout_path)
         ),
         "layers": [list(p) for p in layers] if layers else None,
         "cell": cell,

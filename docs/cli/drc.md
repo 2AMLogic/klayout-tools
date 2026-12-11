@@ -477,7 +477,7 @@ klt drc design.gds --engine klayout --deck-file D.lydrc --deck-var feol=true \
 | Field | Meaning |
 | ----- | ------- |
 | `mode` | Always `"list_rule_categories"` — a listing, not a report. |
-| `deck_file` / `deck_vars` | The resolved deck and the **effective** `-rd` globals it ran under (including any defaulted by `--pdk` family resolution). The listing is valid only for this pair. |
+| `deck_file` / `deck_vars` | The resolved deck and the **effective** `-rd` globals it ran under (including any defaulted by `--pdk` family resolution, or by the sky130A `--deck-var feol=true` opt-in of issue #9294). The listing is valid only for this pair. |
 | `basis` | Always `"empty_layout_run"` — a stable token naming the derivation, so a consumer need not parse `limitations` to tell it from a future one. |
 | `rule_category_count` / `rule_categories` | The sorted, deduplicated names. Never empty: see "fails closed" below. |
 | `limitations[]` | `{category, text}` entries stating what the listing does **not** establish. Fixed per release, never derived from the deck, so it is always present. |
@@ -1118,6 +1118,16 @@ deck still runs on the real paths — so the envelope lints clean with no
 | `native_deck.deck_file`, `deck_artifacts.dir`, the `--engine both` envelope's own `file` | as emitted | the same string forms as `deck` — the response schema types each one `string` |
 | every other absolute path (`negative_control.file`, `provenance.waivers.file`, paths embedded in `deck_output` or `engine_deck_errors`) | as emitted | the `{path, scope}` envelope, a `$PDK_ROOT/<relative>` token or `<external>` in text — the forms `klt lvs` writes |
 
+Which repository places a path is the layout's *checkout*, the one that
+decides `file` (issue #9514; see [`docs/json-contract.md`](../json-contract.md)
+→ "Which checkout …"): git decides each input, so a deck, a control or a
+waivers file the repository excludes — above all anything in a `.git`-less
+copy of a checkout staged under an unrelated repository — is its basename or
+`{"path": null, "scope": "external"}`, never a path carrying that
+repository's sandbox prefix. `deck_artifacts.dir` is the run's output and
+follows the layout's directory, so the conventional ignored `.klt/` keeps
+its handle. Every tracked or un-ignored path is byte-identical to before.
+
 The report also gains `portable_paths: true`. With the field absent or
 `false` nothing changes: no new key, no changed value. The string leaves
 stay strings because `klt drc --check` reads `deck` as one and the response
@@ -1367,6 +1377,51 @@ curated `met4.holes_area.1` both report 20 holes on the stock
 `tests/test_sky130_stock_pad_holes_crosscheck.py` pins this when a sky130A
 install is present.
 
+**FEOL checks on sky130A: `--deck-var feol=true` selects `sky130A_mr.drc`
+(issue #9294).** The deck `--pdk sky130A` resolves by default,
+`sky130A.lydrc`, sets its section switches as Ruby constants (`FEOL = false`,
+`BEOL = true`, `OFFGRID = true`) instead of reading `$feol`/`$beol`/`$offgrid`,
+so a `feol` global reached a deck that never read it: the FEOL section — the
+MiM `capm.*` rules among it — could not run, and nothing in the report said
+so. An explicit truthy `--deck-var feol=true` now selects the installed
+sibling `sky130A_mr.drc`, which does read those globals, from the same
+`libs.tech/klayout/drc/` directory the default deck resolved in. Because that
+sibling defaults `feol`, `beol` and `offgrid` to `false`, the opt-in also
+passes `beol=true` and `offgrid=true`, so the two sections the default deck
+keeps on stay on; your own `--deck-var beol=...` / `offgrid=...` wins, and
+every other `--deck-var` passes through unchanged.
+
+```sh
+klt drc design.gds --engine klayout --pdk sky130A --deck-var feol=true --format json
+```
+
+- `feol` unset, `feol=false` or `feol=0` keeps the default deck, invocation
+  unchanged. An explicit `--deck-file` keeps precedence and receives only the
+  globals you passed. No other variant's resolution changes.
+- `provenance.deck` records the sibling (`name`) and the effective `options`
+  (`{"beol": "true", "offgrid": "true", "feol": "true"}` for the bare opt-in),
+  which `--check --rerun` replays as recorded. `--list-rule-categories`
+  applies the same selection and reports the same `deck_vars`.
+- **The two decks are not interchangeable.** `sky130A_mr.drc` is a separate
+  runset whose rule inventory and rule implementations differ from
+  `sky130A.lydrc`: on the pinned ciel install, the empty-layout listing
+  declares 256 categories under the opt-in against 145 under the default deck,
+  and `capm.*` appears only in the former. That is why the switch is opt-in,
+  never automatic. `klt pdk decks` keeps marking `sky130A.lydrc` as
+  `is_default`, the deck for a zero-option run, including for a run where the
+  opt-in selects `sky130A_mr.drc`.
+- When the resolved install ships no readable `sky130A_mr.drc`, the opt-in
+  fails with exit 1, naming the deck and the `--deck-file` override, for a
+  run and for `--list-rule-categories` alike; nothing is launched.
+
+Measured on the ciel sky130A install (`f6eeac7dad085`, KLayout 0.30.12): a
+0.50 × 0.50 µm `capm` (89/44) square under `TOP`, below the 1.0 µm `capm.1`
+minimum width, gives no findings and `coverage_unknown` (exit 4) with `feol`
+unset or `false`, and two `capm.1` findings (exit 3) with `feol=true`. The
+opt-in's `provenance.deck` and `rule_counts` match an explicit
+`--deck-file .../sky130A_mr.drc --deck-var feol=true --deck-var beol=true
+--deck-var offgrid=true` run.
+
 **Discovering a deck's globals, and the `deck_globals_not_supplied` warning
 (issue #3816).** `klt pdk decks --pdk <variant>` lists the sibling decks a PDK
 ships and the `-rd` globals each reads. When the deck handed to the klayout
@@ -1379,7 +1434,10 @@ self-contained deck such as `sky130A.lydrc`. The scan is the same static
 heuristic `klt pdk decks` uses.
 
 **Deck resolution.** `<deck_file>` is resolved, in order: `--deck-file` (an
-explicit path) if given; otherwise `klayout_tools.pdk.drc_deck_file(variant=
+explicit path) if given; otherwise the sibling deck an opt-in `--deck-var`
+selects (sky130A's `--deck-var feol=true` → `sky130A_mr.drc`, with `beol` and
+`offgrid` defaulted to `true` — see "FEOL checks on sky130A" above); otherwise
+`klayout_tools.pdk.drc_deck_file(variant=
 --pdk, root=--pdk-root)` (issue #565), which resolves a PDK-native,
 directly-runnable `<variant>.lydrc`/`.drc` script from the same
 `libs.tech/klayout/drc/` directory `klt pdk find` already discovers —
@@ -1791,15 +1849,18 @@ real open_pdks install never pays for the extra probe.
   report's `<category>` has no structured `width`/`space`/... check-kind
   identity or separate layer name the way this repo's own `DrcRule` does —
   only whatever the deck's own `report(...)`/`.output(...)` calls named.
-- **Per-instance attribution matches the curated engine.** `source_cell`/
-  `source_path` are filled by the same instance-tree walk the curated engine
-  uses (see "Per-instance attribution" below): a marker whose `bbox` lies
-  wholly inside one placed instance carries that instance's cell name and
-  placement path. Markers contained in no single instance — top-level
+- **Per-instance attribution is the containment rule alone.** `source_cell`/
+  `source_path` are filled by the instance-tree walk the curated engine
+  starts from (see "Per-instance attribution" below): a marker whose `bbox`
+  lies wholly inside one placed instance carries that instance's cell name
+  and placement path. Markers contained in no single instance — top-level
   geometry, or a `bbox` straddling an instance boundary — stay `null`/`null`
   with the top `cell` as the only honest attribution, and so do markers the
   deck reported under an RDB `<cell>` other than the selected top cell
-  (their coordinates are in another frame than the walk's).
+  (their coordinates are in another frame than the walk's). An RDB item
+  carries no rule or layer identity, so the curated engine's ownership test
+  is not available here: a marker that merely lands inside an instance is
+  filed under it, even when that instance drew none of it.
 - **`bbox`/`polygon` fidelity depends on the RDB value kind.** Every
   coordinate pair embedded in an item's reported geometry contributes to
   `bbox` (converted from the RDB's micrometre user units back to the input
@@ -4888,24 +4949,57 @@ For a hierarchical, machine-generated layout — an OpenROAD place-and-route
 run with hundreds of placed standard cells, say — knowing only that a
 violation is "somewhere under the top cell" is rarely actionable. So, after
 each violation's `bbox` is computed on the flattened geometry, `klt drc`
-maps that bbox back to the **innermost placed instance whose own bounding
-box fully contains it** (via `Cell.begin_instances_rec_touching`, spatially
-restricted so it stays cheap even for very large macros):
+maps that bbox back to the **innermost placed instance that owns the
+violation** (via `Cell.begin_instances_rec_touching`, spatially restricted
+so it stays cheap even for very large macros):
 
-- `source_cell` — the cell-definition name of that innermost instance (e.g.
+- `source_cell` — the cell-definition name of that instance (e.g.
   `"sky130_fd_sc_hd__inv_2"`).
 - `source_path` — the chain of cell names from the top cell's direct child
   down to `source_cell`, inclusive (e.g. `["block_a",
   "sky130_fd_sc_hd__inv_2"]`).
 
-Both are `null` when the violation is contained in **no single** instance —
-top-level routing/geometry, or a `bbox` that straddles an instance boundary
-(a spacing or enclosure violation *between* two adjacent placements belongs
-to neither, so the top `cell` remains the only honest attribution). A cell
-placed more than once is **not conflated**: each placement's violations fall
-inside only that placement's world bounding box, so they attribute to the
-correct occurrence — the shared `source_cell`/`source_path` name the reused
-definition, while the distinct `bbox` locates the specific placement.
+**A placement owns a violation when it drew part of it** (issue #9548): a
+shape on one of the layers the rule measures — the checked layer, a derived
+layer's inputs, the `other_layer` of a two-layer rule — touches the
+violation's `bbox`. Containment alone only says where the marker *landed*,
+so it is applied to owners only:
+
+- Among the instances whose own bounding box fully contains the `bbox`, the
+  innermost one (deepest instance path; smallest bbox, then lexicographic
+  path as a deterministic tie-break) **that owns a source shape of the
+  marker** is named. An instance that drew none of it is skipped, however
+  well its bbox fits: a child whose bbox spans a gap, or a sibling
+  container that a stray marker landed in.
+- That instance gives way to a deeper one that owns **all** of the marker's
+  source shapes, and when no containing instance owns any of the marker,
+  that single owner is named on its own. A marker on a *derived* polygon can
+  leave the bbox of the instance that drew it: sky130's
+  `poly.endcap.diff.1` probe zones reach 0.13 um past the diffusion, so a
+  macro's endcap marker can hang outside the macro and inside a guard-ring
+  container around the core. It is the macro's own marker, and it is now
+  filed under the macro.
+- A source shape drawn elsewhere — a top-level wire over a macro's via —
+  means no instance owns all of the marker, and the containing instance
+  stays the answer, as before.
+
+The test is per bounding box and per rule layer: a shape that merely abuts
+the `bbox` on a layer the rule measures counts as its placement's own, so a
+neighbour that does draw there is not skipped (see "Known limit —
+straddling markers" under [Waivers](#waivers)).
+
+Both are `null` when no placement is named: the marker's source shapes are
+drawn in the checked cell itself (top-level routing/geometry), or they lie
+under more than one of its direct child placements and no containing
+instance drew any of them (a spacing or enclosure violation *between* two
+adjacent placements belongs to neither, so the top `cell` remains the only
+honest attribution), or nothing on the rule's layers touches the `bbox`. No
+bounding-box fallback is applied: a marker is never filed under an instance
+that drew none of it. A cell placed more than once is **not conflated**: each
+placement's violations fall inside only that placement's world bounding box,
+so they attribute to the correct occurrence — the shared
+`source_cell`/`source_path` name the reused definition, while the distinct
+`bbox` locates the specific placement.
 
 **Grid markers (`check: "ongrid"`) are attributed by geometry, not by
 bounding box** (issue #6447). `ongrid` runs on the *merged* layer, so when a
@@ -4934,12 +5028,15 @@ are told apart by transform, not by cell name):
 
 Detection is unchanged — the same markers are reported at the same
 coordinates; only who they are filed under differs. Spacing, enclosure and
-other rule kinds, and derived-layer rules, keep the bounding-box rule above.
+other rule kinds, and derived-layer rules, use the ownership rule above.
 
 These two fields are **purely additive** to the JSON contract — the existing
 `cell` field keeps its meaning (the top cell) and the sort key is unchanged
-— so this did not bump `drc`'s `schema_version` (see
-[`docs/json-contract.md`](../json-contract.md)).
+— so neither rule bumped `drc`'s `schema_version`. The ownership rule
+changes only the *value* of the two existing fields, and only for markers
+that were filed under an instance which drew none of them; what that can
+change in a report on upgrade is stated in
+[`docs/json-contract.md`](../json-contract.md).
 
 ### Re-deriving a deck rule natively over a routed GDS (issue #7715)
 
@@ -5129,10 +5226,52 @@ The same PCell also draws geometry the native deck additionally reports as
 miss.
 
 **Known limit — straddling markers.** A marker whose bbox spans two instances
-(a filler abutting a tap cell, say) carries the *container's* `source_cell`,
-so it is waived under that cell, which is why waivers are rule-scoped.
-Telling a cell's own geometry from its neighbour's per marker is not
-implemented.
+inside a block (a filler abutting a tap cell, say) carries the *container's*
+`source_cell`, so it is waived under that cell, which is why waivers are
+rule-scoped. Telling a cell's own geometry from its neighbour's per marker is
+not implemented. Since issue #9548 the container is named only when its own
+subtree drew, on the rule's layers, at the marker: a marker that merely
+*lands* inside an instance — a macro's endcap marker hanging into a guard-ring
+container, say — is never waived under it, and a marker no instance owns is
+never waived at all. A container that drew nothing there, such as the cell
+holding the parent's own wiring, therefore matches no waiver for a macro's
+markers: they are waived under the macro's own cell or a cell below it.
+
+**Known limit — cell-definition-name keyed.** A waiver names a cell
+*definition*, never a placed instance: `cell` is compared with `source_cell`
+alone, and no instance-scoped key exists — `source_path` is not consulted,
+and it is a chain of definition names too (issue #9572). On a composed
+stream that leaves two things a waiver cannot say:
+
+- **Only this placement.** Placements of one definition are waived together:
+  where one `diff_pair` definition is placed more than once in the stream, a
+  waiver on it accepts the matching markers under every placement.
+- **Every block carrying this name.** One entry does not reach the
+  same-named cells of several blocks, either: blocks never share a definition
+  on a `klt gen-compose` stream, which copies each block's tree as its own
+  copy. A cell *below* a block's top cell — a macro's own sub-cell such as
+  `route__ROUTE`, or a generator's `<cell_name>__core` when two blocks share
+  a `cell_name` — is kept by the first block carrying it in
+  `placement.order` and written with KLayout's native `$n` suffix in each
+  later one (`route__ROUTE$1`, `route__ROUTE$2`, …). The response's
+  `warnings[]` reports a colliding requested `blocks[].placed_cell_name`, but
+  not this rename. A bare name therefore reaches only the block that kept it,
+  and which block that is changes with the order.
+
+A block's own top cell is never in that class. It is placed as
+`<block_id>__<cell_name>`, or under a requested `blocks[].placed_cell_name`;
+the name actually written is echoed as `blocks[].placed_cell_name` in the
+compose response, and that is the name to waive. A waiver keyed on the
+top-cell name `klt gen` wrote (`mos_array_0` by default) matches nothing and
+is listed in `unused_waivers`.
+
+A waiver file is thus pinned to one composition of its input. After
+recomposing, re-check every waiver that names a composed-stream cell, taking
+the name from `violations[].source_cell` of a run made without `--waivers`.
+`unused_waivers` lists a waiver that matched no marker, which is how a waiver
+naming a definition the new composition no longer writes becomes visible. It
+does not catch a bare sub-cell name that has passed to a different block
+carrying markers on the rule: the waiver accepts *those* and is not listed.
 
 **Are library cells expected to be DRC-clean under the curated deck?** Not
 necessarily. The curated deck is a transcription of the open rule manual, not
@@ -5296,7 +5435,7 @@ On a run with findings:
 | `runset_correspondence` | array\<object\> | Issue #4520. For each rule that produced a finding and carries a note (sg13g2 `nwell.enclosing.pactiv.1`, whose NW.c runset counterpart measures against `NWell_Nsram` -- NWell outside the 25/0 SRAM marker -- while this deck measures against plain NWell; its `SVaricap` carve-out *is* modelled (issue #5442, see Coverage); sg13cmos5l `nwell.space.2`, `nwell.enclosing.pactiv*.1`, `nwell.space.nactiv.1`; the NW.c/NW.d rules `nwell.enclosing.pactiv.1` and `nwell.space.nactiv.1` note that the runset exempts NWell inside SRAM marker layer 25/0 via `NWell_Nsram`, while NW.c1 does not): `{rule, implemented_by_pdk_runset, runset_file, pdk_revision, note}`. `pdk_revision` is the PDK commit the deck was read against (the `ihp-sg13cmos5l` commit for sg13cmos5l, the ihp-sg13g2 v0.3.0 commit for sg13g2). The PDK's NWell table (`5_1_nwell.drc`) runs only NW.b, NW.b1, NW.f1, NW.f1.digibnd; NW.c/c1/d live in the optional `sg13cmos5l_maximal.drc`. Absent when no noted rule fired. |
 | `rule_selection`  | object                   | Present only on a `--rules` run (issue #2768): `{"selectors", "selected", "omitted", "deck_rule_count", "subset"}`, relative to the full registered deck — see "Rule listing and selection" above. Absent otherwise, so a default run's report is unchanged. |
 | `portable_paths` | boolean | Present only on a `--portable-paths` / `request.portable_paths: true` run (issue #8986), always `true`: the report's host paths were rewritten to a committable form -- `environment.klayout_binary` is the binary's basename, `deck` a packaged-deck reference, a repo-relative path or a basename (the other string-typed path fields likewise), and every other absolute path a `{"path", "scope"}` envelope or `"$PDK_ROOT/<relative>"` token (see "Pinning the KLayout application"). It is also what tells `klt drc --check --rerun` to rewrite its own fresh report the same way before diffing. Absent otherwise, so a default run's report is byte-identical. On a `--backend batch` report (issue #9007) the rewrite is applied on the caller, so `environment.remote.batch_root` is that envelope too. |
-| `provenance`      | object                   | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `--pdk` and/or `--pdk-root` was given (resolved via the same lookup `klt pdk find`/`klt sta`/`klt extract` use — this holds for both `--engine curated` and `--engine klayout`, in addition to `--engine klayout`'s own separate use of `--pdk`/`--pdk-root` to resolve the native deck script when `--deck-file` is omitted), else `null`; an unresolvable `--pdk`/`--pdk-root` fails the run the same as any other application error (exit 1), it does not silently fall back to `null`. `deck` pins the selected rule deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193) for whether that exact hash ships in any released `klayout-tools` version — `false` (non-fatal) flags a report generated against an unreleased/dev-edited deck, `null` when the answer can't be determined (e.g. the generated deck history table is missing); `input` pins the input layout file (`path`) by `sha256:` content hash. A deck hash is stable only per package version; to re-run under a previously pinned deck see [`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck). A `--waivers` run additionally carries `waivers` (issue #3483): `{"file", "content_hash"}` pinning the waiver file by `sha256:` hash. When `--engine klayout` was run with one or more `--deck-var NAME=VALUE` flags (issue #1302), `deck` additionally carries an `options` key (issue #1306) recording that mapping (e.g. `{"feol": "true"}`), so a committed report records which `--deck-var` configuration produced it — omitted entirely when no `--deck-var` was given. `klt drc` additionally carries `klayout_version_mismatch` (issue #1490, `true`\|`false`): whether the resolved `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `klayout_version_mismatch: true` is informational: the rule evaluation and the verdict are not changed by it, but report details that depend on the engine build (the deck content hash, `rules_skipped`, category counts) may differ from a run on the tested version. Re-run on the tested version (`klt version`) to reproduce a report exactly. `klayout_version` names the engine that actually ran (issue #5660): for `--engine klayout` it is the standalone application's own `-v` version — probed once per run even without `--min-klayout-version`, `null` when unresolvable and no floor was declared — and the pip wheel's version is recorded beside it as the additive `klayout_module_version`; for `--engine curated` it remains `klayout.__version__` (the wheel is the engine there). |
+| `provenance`      | object                   | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `--pdk` and/or `--pdk-root` was given (resolved via the same lookup `klt pdk find`/`klt sta`/`klt extract` use — this holds for both `--engine curated` and `--engine klayout`, in addition to `--engine klayout`'s own separate use of `--pdk`/`--pdk-root` to resolve the native deck script when `--deck-file` is omitted), else `null`; an unresolvable `--pdk`/`--pdk-root` fails the run the same as any other application error (exit 1), it does not silently fall back to `null`. `deck` pins the selected rule deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193) for whether that exact hash ships in any released `klayout-tools` version — `false` (non-fatal) flags a report generated against an unreleased/dev-edited deck, `null` when the answer can't be determined (e.g. the generated deck history table is missing); `input` pins the input layout file (`path`) by `sha256:` content hash. A deck hash is stable only per package version; to re-run under a previously pinned deck see [`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck). A `--waivers` run additionally carries `waivers` (issue #3483): `{"file", "content_hash"}` pinning the waiver file by `sha256:` hash. When `--engine klayout` was run with one or more `--deck-var NAME=VALUE` flags (issue #1302), `deck` additionally carries an `options` key (issue #1306) recording that mapping (e.g. `{"feol": "true"}`), so a committed report records which `--deck-var` configuration produced it — omitted entirely when no `--deck-var` was given. A sky130A `--deck-var feol=true` opt-in (issue #9294) records the *effective* set the same way, the `beol`/`offgrid` values klt defaulted included (`{"beol": "true", "offgrid": "true", "feol": "true"}`), beside the sibling deck's own `name`. `klt drc` additionally carries `klayout_version_mismatch` (issue #1490, `true`\|`false`): whether the resolved `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `klayout_version_mismatch: true` is informational: the rule evaluation and the verdict are not changed by it, but report details that depend on the engine build (the deck content hash, `rules_skipped`, category counts) may differ from a run on the tested version. Re-run on the tested version (`klt version`) to reproduce a report exactly. `klayout_version` names the engine that actually ran (issue #5660): for `--engine klayout` it is the standalone application's own `-v` version — probed once per run even without `--min-klayout-version`, `null` when unresolvable and no floor was declared — and the pip wheel's version is recorded beside it as the additive `klayout_module_version`; for `--engine curated` it remains `klayout.__version__` (the wheel is the engine there). |
 
 ### `metrics` object
 
@@ -5324,7 +5463,7 @@ zero-violation case (where `drc__error__count` is `0`).
 | `check`       | string               | The check kind (`"width"`, `"space"`, `"enclosing"`, `"net_space"`, etc.). For `"enclosing"`/`"enclosed"`, `check` does not distinguish a marginal-distance violation from a zero-overlap escape violation — both are reported under the same `check` string; see "`\"enclosing\"`/`\"enclosed\"` also catch zero-overlap escapes" above. |
 | `layer`       | string               | The deck's own layer name (e.g. sky130's `"poly.drawing"` or gf180mcu's `"Poly2"`) if the deck names the layer, else `"<layer>/<datatype>"`. |
 | `cell`        | string               | Name of the top cell the violation was found under. (The check is flattened per top cell — see "Limitation: whole-layout, flattened" — so this is always a top cell, never a sub-instance.) |
-| `source_cell` | string \| null       | Cell-definition name of the *innermost placed instance* whose bounding box fully contains this violation's `bbox` — the originating standard cell for a hierarchical, machine-generated layout. `null` when the violation is contained in no single instance: top-level geometry, or a `bbox` that straddles an instance boundary (a violation *between* two placements belongs to neither). For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null` — never a mere bounding-box match. See "Per-instance attribution" below. |
+| `source_cell` | string \| null       | Cell-definition name of the placed instance that *owns* this violation: the innermost one whose bounding box fully contains its `bbox` **and** that drew a shape the rule measures there, or the deeper instance under which all of its source shapes lie (curated engine, issue #9548) — the originating standard cell for a hierarchical, machine-generated layout. `null` when no placement is named: top-level geometry, or source shapes under more than one placement with no containing instance that drew any of them. For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null`. `--engine klayout`: the innermost containing instance, with no ownership test. See "Per-instance attribution" below. |
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
 | `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
@@ -5361,7 +5500,7 @@ for which skipped rules make a run partial and which do not.
 | `isolation_only_rules`             | array\<object\> | `{"rule": string, "layer": "<layer>/<datatype>", "reason": "isolation_only", "description": string}` — `--engine klayout` with the packaged `asap7.drc` only (issue #4029): boundary-sensitive rules (`FIN.W.2`, `GATE.S.3`, `NSELECT.W.1`, `PSELECT.W.1`, `WELL.W.1`) whose layer is in the stream. `klt drc` judges the top cell in free space, so a shape ending at the cell outline can trip them for a cell built to be abutted; see "Checking abutment-designed cells". Describes the check, not the outcome: listed on `clean` and `violations` runs alike, and purely informational (does not change `status`, violations or the exit code). Sorted by rule id; `[]` for any other deck or a byte-different deck file. Additive. |
 | `marker_blind_layers_in_stream`    | array\<string\> | `"<layer>/<datatype>"` area-marker layers present in the stream that the selected deck declares it does **not** model rule-switching for (issue #3815; sky130: `81/2` `areaid.ce`). The curated deck evaluates every rule uniformly, so the marker changes no result — a `clean` or an identical violation set with and without the marker is not marker-aware evidence. Purely informational: does not change `status`, violations or the exit code. Sorted; `[]` when none is present or the deck declares none. Curated engine only. Additive. Deck-static counterpart: `klt deck rules` `marker_blind_layers`. |
 | `deck_scope`                       | array\<string\> | Every distinct DRM section / official rule-id prefix the selected deck's rules claim to implement — a static property of the deck, independent of the input stream (issue #566). Sorted alphabetically. |
-| `unmodeled_rules`                  | array\<string\> | Official foundry-runset rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130.py` is the authoritative list); sg13g2: the `Pad.*` and `LU.*` ids; gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`–`V4.4c` ids (issue #3968), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
+| `unmodeled_rules`                  | array\<string\> | Official foundry-runset rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130.py` is the authoritative list); sg13g2: the `Pad.*` and `LU.*` ids (issue #3854), the BEOL `V1.b1`–`V4.b1`, `V1.c1`–`V4.c1`, `M2.c`–`M5.c`, `M2.c1`–`M5.c1`, `M1.d`–`M5.d`, `M1.e`–`M5.e` and `M1.f`–`M5.f` ids (issue #9209) and the Metal1 endcap `M1.c1` (issue #9224); gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`–`V4.4c` ids (issue #3968), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
 | `unmodeled_notes`                  | array\<object\> | `{"topic": string, "rules": array<string>, "description": string}` — one plain-language sentence per group of unmodeled rules the deck declares (issue #8663), so a reader of a `clean` verdict need not look up a rule id. `rules` is the sorted subset of `unmodeled_rules` the note covers. Curated sky130 only: the `implant_enclosure_overlap` note says the deck does not check nsdm/psdm enclosure of diffusion and tap, overlap of the implants with them, or implant area (`n/psdm.5a`/`5b`/`6`/`7`/`8` and the area rules `n/psdm.10a`/`10b`). A statement about the deck, not about any shape: it is emitted whether or not the stream draws diffusion, tap or either implant. The key is **absent** (not `[]`) for every other deck and for `--engine klayout`, whose reports are unchanged. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_notes`" below. Additive. |
 | `approximated_rules`               | array\<object\> | `{"rule": string, "class": string, "description": string}` — one entry per approximation a **checked** rule declares (`DrcRule.approximations`, issue #5805; gf180mcu's four `comp.tap_distance.*` rules are the first, disclosing the deck's D1 whole-polygon selection — a count of 0 is not the DRM `DF.13`/`DF.14` universal form — and D3 non-complement voltage selection). Describes the rule's fidelity, not the outcome: disclosed on `clean` and `violations` runs alike, so it is populated on exactly the zero-violation runs the caveat matters for. Skipped/inapplicable rules contribute nothing. The key is **absent** (not `[]`) when no checked rule declares any, so decks without approximations emit an unchanged `coverage` block. Purely informational: does not change `status`, violations or the exit code. Sorted by rule id, declaration order within a rule. Additive. Curated engine only. |
 | `rule_categories`                  | array\<string\> | KLayout engine only: declared RDB categories, never execution proof. |
@@ -5592,6 +5731,32 @@ are not in this list because the runset has no ESD rule id to name: the deck
 also has no ESD device class (protection diodes and clamps extract as nothing;
 see `device_classes` in `klt deck info --deck sg13g2`), so a clean verdict says
 nothing about them either.
+
+sg13g2 also discloses 31 BEOL ids the curated deck does not transcribe (issue
+#9209; layout rules rev. 0.4, sections 5.16–5.20): via-array spacing
+`V1.b1`–`V4.b1` (arrays with more than 3 rows and more than 3 columns require
+0.29 um spacing in at least one direction and the ordinary `V*.b` minimum of
+0.22 um in the other, with `via*.space.1` checking only the 0.22 um minimum),
+lower-metal via endcap enclosure `V1.c1`–`V4.c1`, upper-metal via enclosure
+`M2.c`–`M5.c` and its endcap `M2.c1`–`M5.c1` (the curated zero-margin
+landing check `metal{n}.enclosing.via{n-1}.1` allows margins below the foundry's
+0.005 um enclosure and 0.05 um endcap margins), minimum metal area
+`M1.d`–`M5.d`, and wide-line spacing `M1.e`–`M5.e` and `M1.f`–`M5.f`
+(`metal*.space.1` checks only `M*.b`'s plain minimum). A 5 x 5 array of
+0.19 um Via1 cuts on a 0.45 um pitch in both directions, or two lines 0.23 um
+apart where one is wider than 0.39 um over more than 1 um, therefore reads
+`clean`. The same ids are reported whichever layers the stream draws, and
+`klt deck info` and `klt deck rules` publish the same list.
+
+sg13g2 also names `M1.c1`, the 0.05 um Metal1 *endcap* enclosure of Cont from
+`sg13g2_maximal.drc` (issue #9224; IHP-Open-PDK v0.3.0, `sg13g2_tech_default.json`
+`M1_c1`). The foundry rule is side-specific: a contact at a Metal1 corner must
+treat at least one of its sides as an endcap, and the zero `M1.c` applies to the
+others, so it cannot be transcribed as a uniform enclosure check without
+flagging the straight-edge contact the runset allows. The deck's
+`metal1.enclosing.cont.1` is that zero-margin containment only, so a 0.16 um Cont
+flush with two adjacent Metal1 edges reads `clean` and the report names the
+endcap check it was not measured against.
 
 `--engine klayout` fills the field too, but only when the `--deck-file` is
 byte-identical (sha256) to the packaged `asap7.drc`: it then lists every id
@@ -5845,9 +6010,12 @@ step (2) first places that token on the verifying host, in order: against the
 `--pdk-root` this invocation passes; then against the install `klt pdk find`
 resolves for the variant the report's own `provenance.pdk.name` records
 (`$PDK_ROOT`, then the store search); then against the host's `$PDK_ROOT` and
-the store install of the variant the token's first path segment names. The
-first placement that exists is hashed, and the check carries it as an
-additive `resolved` key so a mismatch names the file that was actually read.
+the store install of the variant the token's path names -- the first segment
+that names one, which on a version-manager store
+(`$PDK_ROOT/ciel/sky130/versions/<rev>/sky130A/...`; issue #9543) is not
+the first of all. The first placement that exists is hashed, and the check
+carries it as an additive `resolved` key so a mismatch names the file that
+was actually read.
 A token no root can place is the `deck_not_found` case above with `recorded`
 holding the token; reports written before #8493 carry the producing host's
 absolute path and keep verifying exactly as before (a `--rerun` of one reports

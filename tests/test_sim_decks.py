@@ -509,7 +509,7 @@ class TestLocalRunner:
         assert report["passed"] == 2
         assert report["unit_count"] == 2
         assert [unit["id"] for unit in report["units"]] == ["tt_27c", "ss_125c"]
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         unit = report["units"][0]
         assert unit["status"] == "pass"
         assert unit["exit_code"] == 0
@@ -533,7 +533,7 @@ class TestLocalRunner:
         )
         report = run_local(tmp_path, request)
         report["units"][0]
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         raw = (outdir / "u0" / "out" / "bin.raw").read_bytes()
         assert len(raw) == 1000
         assert raw == (bytes(range(256)) * 5)[:1000]
@@ -558,8 +558,8 @@ class TestLocalRunner:
                 },
             ],
         )
-        report = run_local(tmp_path, request)
-        outdir = Path(report["outdir"])
+        run_local(tmp_path, request)
+        outdir = tmp_path / "out"
         assert (outdir / "arm-a" / "two.spice").read_text().startswith("* two")
         assert (outdir / "arm-b" / "one.spice").read_text().startswith("* one")
 
@@ -569,7 +569,7 @@ class TestLocalRunner:
         (tmp_path / "deck.spice").write_bytes(payload)
         report = run_local(tmp_path, request)
         assert report["status"] == "pass"
-        run_deck = (Path(report["outdir"]) / "u0" / "deck.spice").read_bytes()
+        run_deck = (tmp_path / "out" / "u0" / "deck.spice").read_bytes()
         assert run_deck == payload
         import hashlib
 
@@ -585,7 +585,7 @@ class TestLocalRunner:
         assert report["status"] == "error"
         assert unit["status"] == "error"
         assert unit["exit_code"] == 3
-        assert (Path(report["outdir"]) / "u0" / "stderr.bin").read_bytes() == bytes(5)
+        assert (tmp_path / "out" / "u0" / "stderr.bin").read_bytes() == bytes(5)
         assert any(d["code"] == "engine_exit" for d in unit["diagnostics"])
 
     def test_library_parse_error_is_classified_from_stderr(self, tmp_path):
@@ -653,7 +653,7 @@ class TestLocalRunner:
         assert unit["timed_out"] is True
         assert unit["exit_code"] is None
         assert any(d["code"] == "timeout" for d in unit["diagnostics"])
-        assert (Path(report["outdir"]) / "u0" / "stdout.bin").exists()
+        assert (tmp_path / "out" / "u0" / "stdout.bin").exists()
 
     def test_missing_outputs_explicit(self, tmp_path):
         request = deck_request(
@@ -680,7 +680,7 @@ class TestLocalRunner:
         assert unit["status"] == "error"
         assert unit["exit_code"] is None
         assert unit["diagnostics"][0]["code"] == "engine_not_found"
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         assert (outdir / "u0" / "stdout.bin").read_bytes() == b""
         assert (outdir / "u0" / "stderr.bin").read_bytes() == b""
 
@@ -698,8 +698,8 @@ class TestLocalRunner:
         outdir.mkdir()
         (outdir / "u0").mkdir()
         (outdir / "u0" / "stale.raw").write_bytes(b"stale")
-        report = run_local(tmp_path, request)
-        assert not (Path(report["outdir"]) / "u0" / "stale.raw").exists()
+        run_local(tmp_path, request)
+        assert not (outdir / "u0" / "stale.raw").exists()
 
     def test_local_parallel_matches_serial_byte_for_byte(self, tmp_path):
         write_stub_engine(tmp_path)
@@ -712,8 +712,8 @@ class TestLocalRunner:
         for a, b in zip(serial["units"], pooled["units"], strict=False):
             assert a["id"] == b["id"]
             assert a["deck_sha256"] == b["deck_sha256"]
-            root_a = Path(serial["outdir"])
-            root_b = Path(pooled["outdir"])
+            root_a = tmp_path / "out-serial"
+            root_b = tmp_path / "out-pooled"
             assert (root_a / a["stdout"]).read_bytes() == (
                 root_b / b["stdout"]
             ).read_bytes()
@@ -763,10 +763,8 @@ class _FakeRemoteLauncher:
             "provider": "aws",
             "region": self.kwargs["region"],
             "instance_type": "c7i.xlarge",
-            "instance_id": "i-fake",
             "spot": True,
             "estimated_hourly_cost_usd": 0.1785,
-            "ami_id": "ami-fake",
             "pdk_snapshot": "sky130A-fake",
             "spin_up_s": 1.0,
         }
@@ -864,6 +862,7 @@ class TestRemoteDispatch:
         self, tmp_path, monkeypatch
     ):
         write_stub_engine(tmp_path)
+        (tmp_path / ".git").mkdir()
         state = install_fake_remote(monkeypatch, tmp_path)
         report = run_local(tmp_path, remote_deck_request(tmp_path), outdir="remote-out")
         assert report["status"] == "pass"
@@ -880,8 +879,8 @@ class TestRemoteDispatch:
         assert _FakeRemoteLauncher.last_instance.terminated is True
         # The worker's report is delivered with the LOCAL outdir: unit
         # paths are relative, so the collected streams resolve here.
-        outdir = Path(report["outdir"])
-        assert outdir.name == "remote-out"
+        outdir = tmp_path / "remote-out"
+        assert report["outdir"] == {"path": "remote-out", "scope": "repo"}
         unit = report["units"][0]
         assert (outdir / unit["stdout"]).read_bytes() == b"ngspice-46 stub banner\n"
         assert (outdir / unit["id"] / "out" / "measure.raw").is_file()
@@ -956,8 +955,8 @@ class TestRemoteDispatch:
         assert report["status"] == "error"
         assert report["backend"] == "remote"
         assert report["schema_version"] == sim.SCHEMA_VERSION
-        assert report["environment"]["remote"]["instance_id"] == "i-fake"
-        outdir = Path(report["outdir"])
+        assert {"instance_id", "ami_id"}.isdisjoint(report["environment"]["remote"])
+        outdir = tmp_path / "out"
         unit = report["units"][0]
         diagnostic = unit["diagnostics"][0]
         assert diagnostic["code"] == "remote_job_failed"
@@ -1199,8 +1198,7 @@ class TestBatchDispatch:
         assert {"request.json"} <= staged_names
         assert report["status"] == "pass"
         assert report["backend"] == "batch"
-        outdir = Path(report["outdir"])
-        assert outdir.name == "batch-out"
+        outdir = tmp_path / "batch-out"
         assert (outdir / report["units"][0]["stdout"]).read_bytes() == (
             b"ngspice-46 stub banner\n"
         )
@@ -1266,7 +1264,7 @@ class TestBatchDispatch:
         )
         report = run_local(tmp_path, request, outdir="out")
         assert report["units"][0]["exit_code"] == 3
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         assert (outdir / report["units"][0]["stdout"]).read_bytes() == (
             b"ngspice-46 stub banner\n"
         )
@@ -1439,7 +1437,7 @@ class TestBatchDispatch:
         first = _resume(tmp_path, request, backend="batch")
         assert [u["resumed"] for u in first["units"]] == [False, False]
         # The fleet-produced unit.json came back with the unit tree.
-        assert (Path(first["outdir"]) / "tt_27c" / "unit.json").is_file()
+        assert (tmp_path / "out" / "tt_27c" / "unit.json").is_file()
 
         # Nothing changed: no job is submitted at all.
         fleet.spec = None
@@ -1554,8 +1552,7 @@ class TestBatchAsync:
         assert [u["id"] for u in attached["units"]] == [
             u["id"] for u in blocking["units"]
         ]
-        outdir = Path(attached["outdir"])
-        assert outdir.name == "attached"
+        outdir = tmp_path / "attached"
         assert (outdir / attached["units"][0]["stdout"]).is_file()
 
     def test_attach_unknown_job_id(self, tmp_path, monkeypatch):
@@ -1581,14 +1578,14 @@ class TestBatchAsync:
     def test_attach_to_failed_job_recovers_like_a_blocking_run(
         self, tmp_path, monkeypatch
     ):
-        write_stub_engine(tmp_path)
         fleet = _FakeFleet({"state": "failed", "exit_code": "1", "detail": "boom"})
         fleet.fail_collect = True
         self.install(monkeypatch, fleet)
+        submitted = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
         report = self.run(
             tmp_path,
             batch_deck_request(tmp_path),
-            attach_job_id="klt-sim-1",
+            attach_job_id=submitted["job_id"],
             artifacts_dir=str(tmp_path / "out"),
         )
         assert report["status"] == "error"
@@ -1596,8 +1593,8 @@ class TestBatchAsync:
 
     def test_attach_to_interrupted_job_reports_interrupted(self, tmp_path, monkeypatch):
         write_stub_engine(tmp_path)
-        fleet = _FakeFleet({"state": "done"})
-        self.install(monkeypatch, fleet)
+        self.install(monkeypatch, _FakeFleet({"state": "done"}))
+        submitted = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
 
         def interrupted(config, job_id, **kwargs):
             raise sb.BatchJobInterrupted("interrupted too long", interrupted_s=9.0)
@@ -1606,7 +1603,7 @@ class TestBatchAsync:
         report = self.run(
             tmp_path,
             batch_deck_request(tmp_path),
-            attach_job_id="klt-sim-1",
+            attach_job_id=submitted["job_id"],
             artifacts_dir=str(tmp_path / "out"),
         )
         assert report["units"][0]["diagnostics"][0]["code"] == "batch_job_interrupted"
@@ -1712,7 +1709,7 @@ class TestResume:
         first = _resume(tmp_path, request)
         assert [u["resumed"] for u in first["units"]] == [False, False]
         assert first["environment"]["resume"]["resumed_units"] == 0
-        unit_dir = Path(first["outdir"]) / "tt_27c"
+        unit_dir = tmp_path / "out" / "tt_27c"
         stamp = (unit_dir / "stdout.bin").stat().st_mtime_ns
         second = _resume(tmp_path, request)
         assert [u["resumed"] for u in second["units"]] == [True, True]
@@ -1727,13 +1724,11 @@ class TestResume:
 
     def test_unit_record_written_without_resume(self, tmp_path):
         report = run_local(tmp_path, deck_request(tmp_path))
-        record = json.loads(
-            (Path(report["outdir"]) / "tt_27c" / "unit.json").read_text()
-        )
+        record = json.loads((tmp_path / "out" / "tt_27c" / "unit.json").read_text())
         assert record["result"]["status"] == "pass"
         assert "resumed" not in report["units"][0]
         assert "resume" not in report["environment"]
-        assert not list(Path(report["outdir"]).rglob("unit.json.tmp*"))
+        assert not list((tmp_path / "out").rglob("unit.json.tmp*"))
 
     def test_changed_deck_reruns_only_that_unit(self, tmp_path):
         request = deck_request(
@@ -1780,8 +1775,8 @@ class TestResume:
     )
     def test_invalid_record_or_output_reruns_without_aborting(self, tmp_path, damage):
         request = deck_request(tmp_path)
-        first = _resume(tmp_path, request)
-        unit_dir = Path(first["outdir"]) / "tt_27c"
+        _resume(tmp_path, request)
+        unit_dir = tmp_path / "out" / "tt_27c"
         record = unit_dir / "unit.json"
         if damage == "truncate":
             record.write_text(record.read_text()[:40], encoding="utf-8")
@@ -1856,7 +1851,7 @@ class TestResume:
         assert report["status"] == "pass"
         codes = [d["code"] for d in report["units"][0]["diagnostics"]]
         assert "unit_record_unwritten" in codes
-        assert not list(Path(report["outdir"]).rglob("unit.json*"))
+        assert not list((tmp_path / "out").rglob("unit.json*"))
 
 
 class TestRunSimIntegration:
@@ -1906,8 +1901,8 @@ class TestRunSimIntegration:
         write_stub_engine(tmp_path)
         write_request(tmp_path, deck_request(tmp_path))
         report = sim.run_sim(str(tmp_path / "request.json"), backend="local")
-        assert Path(report["outdir"]) == tmp_path / ".klt" / "sim"
-        assert (Path(report["outdir"]) / "tt_27c" / "stdout.bin").is_file()
+        assert report["outdir"] == {"path": None, "scope": "external"}
+        assert (tmp_path / ".klt" / "sim" / "tt_27c" / "stdout.bin").is_file()
 
     def test_cli_exit_codes_and_text_renderer(self, tmp_path, monkeypatch, capsys):
         from klayout_tools.cli import sim_cmd
@@ -1925,7 +1920,7 @@ class TestRunSimIntegration:
                 "errored": 0,
                 "timed_out": 0,
                 "units": [],
-                "outdir": str(tmp_path),
+                "outdir": {"path": None, "scope": "external"},
                 "environment": {"engine": "ngspice", "engine_version": "46"},
             }
 
@@ -1954,7 +1949,7 @@ class TestRunSimIntegration:
                         "missing_outputs": ["out/x.raw"],
                     }
                 ],
-                "outdir": str(tmp_path),
+                "outdir": {"path": None, "scope": "external"},
                 "environment": {"engine": "ngspice", "engine_version": None},
             }
 

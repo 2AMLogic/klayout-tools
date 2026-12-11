@@ -68,37 +68,53 @@ live site up to `main`.
 ### Generated landing-page data
 
 The landing page's release badge, verb list, MCP tool count and deck list
-come from [`src/data/cli.generated.json`](src/data/cli.generated.json), never
-from hand-written copy. [`../scripts/gen_site_cli_data.py`](../scripts/gen_site_cli_data.py)
+come from `src/data/cli.generated.json`, never from hand-written copy.
+[`../scripts/gen_site_cli_data.py`](../scripts/gen_site_cli_data.py)
 builds it from the `klt` CLI registry, the MCP bridge, the deck registry and
-the newest release heading in `CHANGELOG.md`. The file is committed, so the
-site build stays Node-only, and
-[`../tests/test_site_cli_data.py`](../tests/test_site_cli_data.py) fails when
-it drifts from the code. After adding a verb, changing a verb's help text or
-cutting a release, run:
+the newest release heading in `CHANGELOG.md`. Since issue #5005 the file is
+**generated at build time and never committed** (the release bump commits
+exactly `pyproject.toml` and `CHANGELOG.md`): `scripts/deploy-site.sh`
+regenerates it before the npm build, the local npm entry points (`dev`,
+`build`, `check`, `test`) automatically generate it via `npm run
+ensure-cli-data` whenever it is absent, and a `CHANGELOG.md` or
+`pyproject.toml` change triggers the deploy so the badge tracks the newest
+release. To force-refresh the file after CLI or `CHANGELOG.md` edits, run
+`npm --prefix site run gen-cli-data` or run the generator directly from the
+repo root:
 
 ```
-uv run python scripts/gen_site_cli_data.py
+uv run --frozen python scripts/gen_site_cli_data.py
 ```
 
-Because the file lives under `site/`, committing it also triggers the deploy
-workflow.
+On a machine without `uv`, copy a pre-generated `site/src/data/cli.generated.json`
+into place first (when the file is already on disk, `ensure-cli-data` is a
+no-op and `scripts/deploy-site.sh --no-regen-data` skips `uv`).
+
+[`../tests/test_site_cli_data.py`](../tests/test_site_cli_data.py) keeps the
+generator's output honest.
 
 ## Vite + React gallery project
 
-Self-contained npm project: it has its own `package.json` and does **not**
-depend on the repository's Python tooling or root `package.json`.
+Independent npm project with its own `package.json` (no root `package.json`).
+On a fresh checkout, `src/data/cli.generated.json` is not committed, so the
+first `dev`, `build`, `check`, or `test` run uses the repository's `uv`
+Python environment (`scripts/gen_site_cli_data.py` via `npm run
+ensure-cli-data`) to generate it before TypeScript or Vite runs.
 
 ### Quick start
 
+Requires Node 22+ and `uv` (to generate `src/data/cli.generated.json` on a
+fresh checkout):
+
 ```bash
 cd site
-npm install      # installs React/Vite/Tailwind/shadcn deps into site/node_modules
-npm run dev      # serves the site at http://localhost:5173/ (SSR dev preview, real data)
-npm run build    # type-checks, then produces a static prerendered site in site/dist/
-npm run preview  # serves the built site/dist/ locally
-npm run check    # TypeScript type check only
-npm test         # runs the loader/build-info unit tests (vitest)
+npm install           # installs React/Vite/Tailwind/shadcn deps into site/node_modules
+npm run dev           # generates cli.generated.json if absent, then serves http://localhost:5173/
+npm run build         # generates cli.generated.json if absent, type-checks, prerenders site/dist/
+npm run preview       # serves the built site/dist/ locally
+npm run check         # generates cli.generated.json if absent, then runs TypeScript check (tsc -b)
+npm test              # generates cli.generated.json if absent, then runs unit tests (vitest)
+npm run gen-cli-data  # force-regenerates src/data/cli.generated.json via uv
 ```
 
 `npm run build` succeeds even on a fresh checkout with **zero**
@@ -354,11 +370,18 @@ MIT-licensed WASM build of ngspice (BSD-3 core) recommended by the spike
   `WaveformData` shape.
 
 **Engine version pinning** (spike open question): `eecircuit-engine` is pinned to
-an **exact** version in `package.json` (`1.8.0`); the ngspice version it embeds
-is recorded in `EMBEDDED_NGSPICE_VERSION` (`ngspice-45.2`, build
-`Sat Sep  5 01:00:10 UTC 2026`) and confirmed at runtime from each result
-header by `extractNgspiceVersion()` — the same way `klt sim`'s
-`environment.engine_version` records the server-side engine.
+an **exact** version in `package.json`, the single source of truth — the wrapper
+exports no mirrored version constant, and `engine.test.ts` asserts the pin is
+exact. `EMBEDDED_NGSPICE_VERSION` records the embedded ngspice version
+(`ngspice-45.2`). Each run reports its version through `extractNgspiceVersion()`
+from the result header, just as `klt sim` records the server-side engine in
+`environment.engine_version`. `EMBEDDED_NGSPICE_BUILD` records the build
+timestamp at pin time (`Sat Oct 24 23:49:49 UTC 2026`).
+
+On the next engine bump, run `npm run playground-perf -- --json` from `site/`.
+Use the timestamp after `, Build ` in the report's `ngspice` field to update
+`EMBEDDED_NGSPICE_BUILD` and the date in this README. Copy the full `Command:`
+line into the header example in `engine.ts` and `FAKE_HEADER` in `engine.test.ts`.
 
 **Perf validation** (spike open question, "Real-browser perf validation"):
 `npm run playground-perf` reproduces the spike's Node methodology (one cold
@@ -412,6 +435,8 @@ site/
   tsconfig.json / tsconfig.app.json / tsconfig.node.json
   dist/                  # build output (git-ignored, deploy target)
   scripts/
+    ensure-cli-data.mjs  # predev/prebuild/precheck/pretest: generates src/data/cli.generated.json via uv if absent
+    ensure-cli-data.test.mjs  # tests for the cli.generated.json bootstrap script
     copy-renders.mjs    # prebuild: stages blocks/*/output/... into public/blocks/
     stage-models.mjs    # prebuild: stages checksummed sky130 SPICE model decks (issue #149)
     stage-models.test.mjs  # tests for the model-deck staging script

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .lvs_base import LvsError
+from .lvs_runset_net_ties import NetTies, refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
 from .lvs_runset_top import (
@@ -20,6 +21,7 @@ from .lvs_runset_top import (
     rename_top_subckt,
     resolve_relative_includes,
 )
+from .lvs_source_cards import SourceCardFilter, filter_source_cards, parse_source_cards
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -33,13 +35,7 @@ def refuse_unsupported(
 ) -> None:
     from .lvs_runset import RUNSET_ENGINE
 
-    for field in ("hints", "parameter_tolerance"):
-        if request.get(field) is not None:
-            raise LvsError(
-                f"request.{field} is only supported for engine 'klayout' -- "
-                f"the {RUNSET_ENGINE} engine delegates the whole compare to "
-                "the PDK's own runset"
-            )
+    refuse_unsupported_fields(request, RUNSET_ENGINE)
     # Only subckt-call conversion consumes deck and device_map.
     ref_form = ref_spec.get("form", "plain-element")
     if ref_form not in _RUNSET_REFERENCE_FORMS:
@@ -48,11 +44,13 @@ def refuse_unsupported(
             f"'{RUNSET_ENGINE}' (supported: "
             f"{', '.join(repr(f) for f in _RUNSET_REFERENCE_FORMS)})"
         )
-    ref_allowed: tuple[str, ...] = ("netlist", "top", "form")
+    ref_allowed: tuple[str, ...] = ("netlist", "top", "form", "source_cards")
     if ref_form == "subckt-call":
         ref_allowed += ("deck", "device_map")
     if "device_map" in ref_spec and not isinstance(ref_spec["device_map"], dict):
         raise LvsError("request.reference.device_map must be a JSON object")
+    # Issue #9316: "open" only on this engine; a malformed policy fails here too.
+    parse_source_cards(ref_spec.get("source_cards"), ref_form, RUNSET_ENGINE)
     for side, spec, allowed, why in (
         (
             "layout",
@@ -212,9 +210,10 @@ def _protect_passthrough_calls(
 
 def prepare_reference(
     reference: str, request: dict[str, Any], work_dir: str, deck_file: str
-) -> tuple[str, str | None, str | None, Passthrough]:
-    """Return the prepared path, scan top, source top and DEVICE_LIST passthrough."""
-    from .lvs_runset import _deck_device_list
+) -> tuple[str, str | None, str | None, Passthrough, SourceCardFilter, NetTies]:
+    """Prepared path, scan top, source top, DEVICE_LIST passthrough, removed
+    cards, and the applied net ties."""
+    from .lvs_runset import RUNSET_ENGINE, _deck_device_list
     from .netlist_normalize import NormalizeError, convert_reference_netlist
 
     ref_spec = request["reference"]
@@ -228,14 +227,19 @@ def prepare_reference(
         raise LvsError(
             f"could not read reference netlist '{reference}': {exc}"
         ) from exc
+    source_cards = filter_source_cards(raw_text, ref_spec, reference, RUNSET_ENGINE)
+    # Issue #9731: the net join precedes top handling and conversion, where
+    # the source-card removal acts, so the staged copy alone carries it.
+    net_ties = request_net_ties(source_cards.text, request, reference)
     text, effective_top, source_top, top_changed = prepare_reference_top(
-        raw_text, layout_top=layout_top, ref_top=ref_top
+        net_ties.text, layout_top=layout_top, ref_top=ref_top
     )
     rename = bool(layout_top and effective_top and layout_top != effective_top)
     scan_top = source_top and (layout_top or effective_top)
     passthrough = Passthrough([], 0)
-    if not subckt_call and not rename and not top_changed:
-        return reference, scan_top, source_top, passthrough
+    changed = source_cards.removed or net_ties.renames
+    if not subckt_call and not rename and not top_changed and not changed:
+        return reference, scan_top, source_top, passthrough, source_cards, net_ties
     # The converted copy lives in work_dir: keep relative .include paths valid.
     text = resolve_relative_includes(text, os.path.dirname(os.path.abspath(reference)))
     converted = text
@@ -267,7 +271,7 @@ def prepare_reference(
     out = os.path.join(work_dir, "reference_converted.sp")
     with open(out, "w", encoding="utf-8") as handle:
         handle.write(converted)
-    return out, scan_top, source_top, passthrough
+    return out, scan_top, source_top, passthrough, source_cards, net_ties
 
 
 def convert_reference(
@@ -279,12 +283,12 @@ def convert_reference(
 
 
 def is_sg13g2_runset(deck_file: str) -> bool:
-    """Whether ``deck_file`` is IHP's native ``sg13g2.lvs`` runset."""
-    return os.path.basename(deck_file) == "sg13g2.lvs"
+    """Whether ``deck_file`` is IHP's ``sg13g2.lvs`` or ``sg13cmos5l.lvs``."""
+    return os.path.basename(deck_file) in ("sg13g2.lvs", "sg13cmos5l.lvs")
 
 
 def reference_spice_reader(deck_file: str | None) -> Any:
-    """Use the SG13G2 reader for its census and unresolved-call scan.
+    """Use the SG13G2-family reader for its census and unresolved-call scan.
     All other decks use the plain SPICE reader."""
     import klayout.db as kdb
 
@@ -451,8 +455,8 @@ def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
     devices, which the unresolved-call scan therefore must not report: the
     classes either side declares plus the deck's ``DEVICE_LIST``.
 
-    The SG13G2 reader converts no ``X`` card (issue #7836): declaring a class
-    cannot prove a particular call to it survived, so nothing is exempt."""
+    The IHP readers convert no ``X`` card (issues #7836, #9437): declaring a
+    class cannot prove a call to it survived, so nothing is exempt."""
     if is_sg13g2_runset(deck_file):
         return set()
     from .lvs_runset import _deck_device_list

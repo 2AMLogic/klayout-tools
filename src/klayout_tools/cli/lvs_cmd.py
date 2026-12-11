@@ -42,6 +42,7 @@ import sys
 from ..deck_hash_assertion import assert_deck_hash
 from ..env_provenance import render_path_field
 from ..lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
+from ..lvs_net_merge_split import write_net_mismatch_markers
 from ._parsing import parse_deck_options
 from .output import (
     emit_error,
@@ -170,20 +171,43 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _write_output(report: dict, args: argparse.Namespace) -> int | None:
-    """Write the ``-o/--output`` file copy; return an exit code only on failure.
+    """Write the ``-o/--output`` file copy and the ``--markers`` database;
+    return an exit code only on failure.
 
     Issue #4984, mirroring ``klt drc -o`` (#4393): an additive copy of the
     envelope, written before emitting so it lands regardless of the verdict's
-    exit code and an unwritable path fails with the error envelope.
+    exit code and an unwritable path fails with the error envelope. Issue
+    #9502: ``--markers PATH`` adds the KLayout report database of the
+    located ``net.merged``/``net.split`` entries, written the same way --
+    before emitting, failing the run with the error envelope when ``PATH``
+    cannot be written.
     """
-    if not args.output:
+    if args.output:
+        try:
+            write_json_file(report, args.output)
+        except OSError as exc:
+            return emit_error(
+                "lvs",
+                f"could not write report to '{args.output}': {exc}",
+                args.format,
+            )
+    return _write_markers(report, args)
+
+
+def _write_markers(report: dict, args: argparse.Namespace) -> int | None:
+    """Issue #9502: write the ``--markers`` report database; return an exit
+    code only when the path cannot be written (KLayout raises a
+    ``RuntimeError`` naming it, which becomes the documented clean error)."""
+    path = getattr(args, "markers", None)
+    if path is None:
         return None
     try:
-        write_json_file(report, args.output)
-    except OSError as exc:
+        write_net_mismatch_markers(report, path)
+    except RuntimeError as exc:
         return emit_error(
             "lvs",
-            f"could not write report to '{args.output}': {exc}",
+            f"could not write markers to '{path}': "
+            f"{str(exc).removesuffix(' in ReportDatabase.save')}",
             args.format,
         )
     return None
@@ -195,6 +219,13 @@ def _run_check(args: argparse.Namespace) -> int:
             "lvs",
             "-o/--output cannot be combined with --check: --check emits no "
             "run report to write",
+            args.format,
+        )
+    if getattr(args, "markers", None) is not None:
+        return emit_error(
+            "lvs",
+            "--markers cannot be combined with --check: --markers applies to "
+            "a fresh run; --check reads the committed report as-is",
             args.format,
         )
     try:

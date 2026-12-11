@@ -8,6 +8,10 @@ own net reaches it, while an undeclared tie net never becomes a supply and
 never changes a finding. Split out of ``tests/test_erc_substrate.py`` to
 respect the per-file size ratchet; shared fixtures live in
 :mod:`helpers.erc_substrate_fixtures`.
+
+Issue #9117 is pinned here too: the *join* evidence of a substrate short
+(``body.joins``) names the wrong-rail tap that welded the other supply to
+the body -- the one site at fault, which the list used to omit.
 """
 
 from __future__ import annotations
@@ -189,3 +193,221 @@ def test_degenerate_tie_on_an_undeclared_net_is_still_not_named(tmp_path):
     assert report["provenance"]["substrate_bodies"] == [
         {"kind": "substrate", "id": "vsubs", "ties": ["p1"]}
     ]
+
+
+# --- Issue #9117: the wrong-rail tap is named in the short's ``body.joins``
+
+
+def _asap7_taps(second_tap_net="VDD"):
+    """The #9117 fixture on asap7 layers: an n-well over the upper half, two
+    M1 straps crossing its edge into the shared substrate, an n-well tap on
+    ``VDD`` inside the well and a substrate tap on ``VSS`` below it. A second
+    substrate tap sits on the ``second_tap_net`` strap (``None`` drops it):
+    on ``VDD`` it is the short, on ``VSS`` a second correct tap. The
+    opposite-implant diffusions keep both ties' ``tap_requires`` narrowing."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TAPS")
+
+    def box(layer, x0, y0, x1, y1):
+        top.shapes(layout.layer(layer, 0)).insert(kdb.Box(x0, y0, x1, y1))
+
+    def diffusion(x, y, implant, contact=True):
+        box(11, x + 20, y, x + 40, y + 20)
+        box(implant, x + 10, y - 5, x + 55, y + 25)
+        if contact:
+            box(88, x + 20, y, x + 40, y + 20)  # contact, touching the strap
+
+    box(1, 0, 100, 300, 200)
+    for net, x in (("VSS", 40), ("VDD", 200)):
+        box(19, x, 10, x + 20, 190)
+        top.shapes(layout.layer(19, 251)).insert(kdb.Text(net, kdb.Trans(x + 10, 180)))
+    diffusion(200, 130, 12)  # n-well tap on VDD, inside the well
+    diffusion(40, 40, 13)  # substrate tap on VSS: correct
+    if second_tap_net == "VDD":
+        diffusion(200, 40, 13)  # substrate tap on VDD: the short
+    elif second_tap_net == "VSS":
+        diffusion(40, 70, 13)
+    diffusion(100, 150, 13, contact=False)
+    diffusion(100, 60, 12, contact=False)
+    return layout, top
+
+
+def _asap7_spec():
+    return {
+        "common_native_substrate": True,
+        "stackup": [
+            {"name": "Gate", "role": "gate", "layer": "7/0"},
+            {"name": "M1", "layer": "19/0", "label_layer": "19/251"},
+        ],
+        "nets": [{"name": n, "kind": "supply"} for n in ("VDD", "VSS")],
+        "ties": [
+            {
+                "name": "nwell",
+                "well_layer": "1/0",
+                "tap_layer": "11/0",
+                "tap_requires": ["12/0", "88/0"],
+                "connect_to": "M1",
+                "net": "VDD",
+            },
+            {
+                "name": "psub",
+                "well_layer": None,
+                "well_complement_of": "1/0",
+                "tap_layer": "11/0",
+                "tap_requires": ["13/0", "88/0"],
+                "connect_to": "M1",
+                "net": "VSS",
+            },
+        ],
+    }
+
+
+def test_wrong_rail_substrate_tap_is_named_in_body_joins(tmp_path):
+    """Issue #9117: the ``psub`` tap welded ``VDD`` to the substrate is the
+    only site at fault, yet ``body.joins`` named only the correct ``VSS``
+    site. The wrong-rail site now has its own entry: ``net`` is the net the
+    tap actually reached and ``declared_net`` the net its tie declares. The
+    matching entry is unchanged and carries no ``declared_net``."""
+    layout, _ = _asap7_taps()
+    report = _run(tmp_path, layout, _asap7_spec(), deck="asap7")
+    (short,) = _shorts(report)
+    assert (short["net"], short["other_net"], short["via"]) == (
+        "VDD",
+        "VSS",
+        "substrate",
+    )
+    assert short["body"]["ties"] == ["psub"]
+    assert short["body"]["joins"] == [
+        {
+            "net": "VDD",
+            "tie": "psub",
+            "declared_net": "VSS",
+            "bbox": {"left": 220, "bottom": 40, "right": 240, "top": 60},
+        },
+        {
+            "net": "VSS",
+            "tie": "psub",
+            "bbox": {"left": 60, "bottom": 40, "right": 80, "top": 60},
+        },
+    ]
+    assert report["erc_status"] == "violations"
+
+
+@pytest.mark.parametrize("second_tap_net", ["VSS", None], ids=["on-vss", "removed"])
+def test_wrong_rail_fixture_without_the_short_stays_clean(tmp_path, second_tap_net):
+    """The same fixture with the second substrate tap on ``VSS`` instead, or
+    with it removed: no finding at all, as before the ``joins`` change."""
+    layout, _ = _asap7_taps(second_tap_net)
+    report = _run(tmp_path, layout, _asap7_spec(), deck="asap7")
+    assert report["erc_findings"] == []
+    assert report["erc_status"] == "clean"
+
+
+def test_asserted_region_over_a_drawn_well_adds_no_join_for_its_taps(tmp_path):
+    """The #5745 guarantee read off a short's ``body.joins``: ``a1``'s
+    asserted ``well_boxes`` reach over ``b1``'s drawn well, so ``a1``'s
+    net-agnostic tap region contains ``b1``'s own well tap. The asserted
+    substrate does short ``VDD`` and ``VSS`` (``c1``'s tap sits inside it),
+    but the finding's ``joins`` name only those two sites -- never the well's
+    tap, which taps the well -- and ``VSS2`` is in no short."""
+    layout, top = _two_rails()
+    _box(top, layout, (10, 0), 0, 4, 12, 8)  # b1's drawn n-well over the VSS2 rail
+    _rail(layout, top, -3, "VDD")
+    ties = [
+        _ptie("a1", "VSS", well_complement_of=None, well_boxes=[[-1, -4, 21, 7]]),
+        _ptie("b1", "VSS2", well_layer="10/0", well_complement_of=None),
+        _ptie("c1", "VDD"),
+    ]
+    report = _run(tmp_path, layout, _spec(ties, nets=("VSS", "VSS2", "VDD")))
+    (short,) = _shorts(report)
+    assert (short["net"], short["other_net"], short["body"]["id"]) == (
+        "VDD",
+        "VSS",
+        "vsubs",
+    )
+    assert short["body"]["ties"] == ["a1", "c1"]
+    assert short["body"]["joins"] == [
+        {
+            "net": "VDD",
+            "tie": "c1",
+            "bbox": {"left": 2000, "bottom": -2800, "right": 2600, "top": -2200},
+        },
+        {
+            "net": "VSS",
+            "tie": "a1",
+            "bbox": {"left": 2000, "bottom": 200, "right": 2600, "top": 800},
+            "well_box": 0,
+        },
+    ]
+    assert _ties_by_id(report) == {
+        "vsubs": ["a1", "c1"],
+        "0,4000,12000,8000": ["b1"],
+    }
+
+
+@pytest.mark.parametrize("cut_first", [False, True])
+def test_cut_tie_owns_only_its_connected_site(tmp_path, cut_first):
+    layout, top = _two_rails()
+    # A second tap on the VSS2 rail. Only this one connects through licon.
+    _box(top, layout, (21, 0), 7, 5.2, 7.6, 5.8)
+    _box(top, layout, (22, 0), 6.8, 5, 7.8, 6)
+    _box(top, layout, (2, 0), 7.1, 5.3, 7.5, 5.7)
+    ties = [_ptie("psub", "VSS"), _ptie("cut_tie", "VSS2", through="licon")]
+    if cut_first:
+        ties.reverse()
+    report = _run(tmp_path, layout, _spec(ties))
+    (short,) = _shorts(report)
+    assert short["body"]["joins"] == [
+        {
+            "net": "VSS",
+            "tie": "psub",
+            "bbox": {"left": 2000, "bottom": 200, "right": 2600, "top": 800},
+        },
+        {
+            "net": "VSS2",
+            "tie": "cut_tie",
+            "bbox": {"left": 7000, "bottom": 5200, "right": 7600, "top": 5800},
+        },
+        {
+            "net": "VSS2",
+            "tie": "psub",
+            "declared_net": "VSS",
+            "bbox": {"left": 2000, "bottom": 5200, "right": 2600, "top": 5800},
+        },
+    ]
+
+
+def test_substrate_assertion_preserves_the_wrong_rail_join_inside_a_well(tmp_path):
+    layout, top = _two_rails()
+    _box(top, layout, (10, 0), 0, -1, 20, 7)  # drawn well over both rails
+    well = _ptie("well", "VSS2", well_layer="10/0", well_complement_of=None)
+    asserted = _ptie("sub", "VSS", well_complement_of=None, well_boxes=[[-1, 0, 21, 1]])
+    (before,) = _shorts(_run(tmp_path, layout, _spec([well])))
+    assert before["body"]["kind"] == "well"
+    assert before["body"]["joins"][0] == {
+        "net": "VSS",
+        "tie": "well",
+        "declared_net": "VSS2",
+        "bbox": {"left": 2000, "bottom": 200, "right": 2600, "top": 800},
+    }
+    assert _shorts(_run(tmp_path, layout, _spec([well, asserted]))) == [before]
+
+
+@pytest.mark.parametrize("shares_fault_cluster", [False, True])
+def test_undeclared_tie_preserves_a_short_with_a_wrong_rail_join(
+    tmp_path, shares_fault_cluster
+):
+    layout, top = _two_rails()
+    if shares_fault_cluster:
+        top.shapes(layout.layer(3, 5)).insert(
+            kdb.Text("MID", kdb.Trans(_um(5), _um(5.5)))
+        )
+    else:
+        _rail(layout, top, 10, "MID")
+    psub = _ptie("psub", "VSS")
+    (before,) = _shorts(_run(tmp_path, layout, _spec([psub])))
+    assert before["body"]["joins"][1]["declared_net"] == "VSS"
+    report = _run(tmp_path, layout, _spec([psub, _ptie("p_mid", "MID")]))
+    assert _ties_by_id(report) == {"vsubs": ["p_mid", "psub"]}
+    assert report["erc_findings"] == [before]

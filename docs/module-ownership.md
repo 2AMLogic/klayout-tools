@@ -116,6 +116,7 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **place_and_route_power_request** (`place_and_route_power_request.py`): `request.power` validation — preset resolution, power/ground net names, strap and via-stack connect geometry, and the `tapcell` distance override (issues #1091, #1133, #2123, #3051); re-exported from `place_and_route_request`
 - **place_and_route_gds_merge** (`place_and_route_gds_merge.py`): Post-PnR GDS file merging, port cleanup, and design finalization
 - **place_and_route_min_area** (`place_and_route_min_area.py`): Post-route minimum-**area** repair pass over the merged GDS — floors routed metal against the resolved PDK family's own `*.area.*` deck rules and reports what it could not repair safely (issue #2139); called only from `place_and_route_gds_merge._merge_def_to_gds`
+- **place_and_route_min_area_limits** (`place_and_route_min_area_limits.py`): Where that repair reads each layer's area, width and spacing floors from — the family's curated `DrcRule` table, or for a family whose deck is a KLayout script (ASAP7) its transcribed plain limits — plus the skip reasons that name which source was looked at (issue #9447); called only from `place_and_route_min_area.repair_min_area`
 - **place_and_route_sta** (`place_and_route_sta.py`): Post-routing static timing analysis integration (timing closure, slew/delay annotation)
 - **place_and_route_stage_output** (`place_and_route_stage_output.py`): Per-stage OpenROAD output interpretation — engine-failure diagnosis and the multicycle request-error check, the antenna-violation count, and the `stages[]` entry built from each stage's `-metrics` dump (issue #8224); re-exported from `place_and_route`
 - **place_and_route_power_audit** (`place_and_route_power_audit.py`): Power-delivery audit of the produced DEF — measured tapcell/endcap/filler counts and PDN `SPECIALNETS` structure behind the response's `power.placed` block and `warnings` (issue #2086)
@@ -208,9 +209,11 @@ Both fit the single-implementation-module pattern (see "Single-File Verbs" below
 
 The following verbs have all their implementation in a single module (`src/klayout_tools/<verb>.py`) with a corresponding CLI module (`src/klayout_tools/cli/<verb>_cmd.py`):
 
-arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
+arith_gen, cells, clip, components, cut, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
 
-These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`).
+These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`). Some register their arguments from `cli/parsers/<verb>.py` instead of `cli/parser.py` (`components`, `cut`).
+
+**Naming trap**: `klt inspect` follows the same pair, but its core module is `stream_inspect.py`, not `inspect.py` — a top-level `inspect.py` in the package would be able to shadow the standard library's `inspect` module. Its CLI pair is `cli/inspect_cmd.py`, registered from `cli/parsers/inspect.py`.
 
 **Naming trap**: `version` is an exception to the `<verb>.py` naming pattern above — there is no `src/klayout_tools/version.py`. `klt version`'s core module is `build_identity.py` (`cli/version_cmd.py` imports `version_report` from `..build_identity`).
 

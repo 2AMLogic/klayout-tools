@@ -18,7 +18,15 @@ from typing import Any
 from ._jsonnum import is_finite_number, is_int, is_number
 from .yield_base import _SIM_INCONCLUSIVE_STATUS, YieldError
 from .yield_provenance import _spec_row_from
-from .yield_sampling_fields import _analytic_cross_check_from, _sampling_from
+from .yield_sampling_fields import (
+    _analytic_cross_check_from,
+    _sample_corners_from,
+    _sampling_from,
+)
+
+#: Which population ``limits.target_sigma`` is judged on (issue #9408): the
+#: pooled draw, or each originating corner's own draw.
+_SIGMA_SCOPES = ("pooled", "per_corner")
 
 
 def _limits_from(raw: Any, name: str, where: str) -> dict[str, Any]:
@@ -57,9 +65,10 @@ def _read_qualification_keys(
     raw: dict[str, Any], out: dict[str, Any], prefix: str
 ) -> None:
     """Validate the issue-#2873 keys ``target_sigma`` (a number ``> 0``) and
-    ``min_converged_samples`` (a non-negative integer) found in ``raw`` and
-    copy them into ``out``. Absent/``null`` keys are skipped, so a spec that
-    declares neither is unchanged."""
+    ``min_converged_samples`` (a non-negative integer) plus the issue-#9408
+    key ``target_sigma_scope`` (one of :data:`_SIGMA_SCOPES`) found in ``raw``
+    and copy them into ``out``. Absent/``null`` keys are skipped, so a spec
+    that declares none is unchanged."""
     k = raw.get("target_sigma")
     if k is not None:
         if not is_number(k):
@@ -79,6 +88,14 @@ def _read_qualification_keys(
                 f"(got {n})"
             )
         out["min_converged_samples"] = n
+    scope = raw.get("target_sigma_scope")
+    if scope is not None:
+        if not isinstance(scope, str) or scope not in _SIGMA_SCOPES:
+            raise YieldError(
+                f"{prefix}target_sigma_scope must be one of 'pooled', 'per_corner' "
+                f"(got {scope!r})"
+            )
+        out["target_sigma_scope"] = scope
 
 
 def _apply_qualification_defaults(
@@ -90,6 +107,15 @@ def _apply_qualification_defaults(
     for key in ("target_sigma", "min_converged_samples"):
         if key in spec_defaults and key not in limits:
             limits[key] = spec_defaults[key]
+    # Issue #9408: the scope modifies ``target_sigma``, so a run-level scope
+    # only lands on a measurement that ends up with a target to scope.
+    scope = spec_defaults.get("target_sigma_scope")
+    if (
+        scope is not None
+        and "target_sigma_scope" not in limits
+        and limits.get("target_sigma") is not None
+    ):
+        limits["target_sigma_scope"] = scope
 
 
 def _count_from(raw: Any, field: str, name: str, where: str) -> int:
@@ -223,9 +249,16 @@ def _negative_control_from(raw: Any, name: str, where: str) -> dict[str, Any] | 
 
 def _draw_from_mc_corners(
     mc_corners: list[dict[str, Any]], name: str
-) -> tuple[list[float], int, int, list[str]]:
+) -> tuple[list[float], int, int, list[str], list[str | None]]:
     """Pool one measurement's Monte Carlo draw out of a sim report's sampled
-    corners, as ``(samples, errored, inconclusive, source_corners)``.
+    corners, as ``(samples, errored, inconclusive, source_corners,
+    sample_corners)``.
+
+    ``sample_corners`` (issue #9408) is the originating corner of each entry
+    of ``samples``, positionally (``None`` for a corner with no string
+    ``corner_id``) -- what a ``target_sigma_scope: "per_corner"`` gate runs
+    on. ``source_corners`` alone cannot carry that: it is only the set of
+    corners the draw was pooled from.
 
     Split out of :func:`_measurements_from_sim_report` so the per-sample
     screening below is a single readable unit rather than a third nesting
@@ -235,15 +268,15 @@ def _draw_from_mc_corners(
     errored = 0
     inconclusive = 0
     source_corners: list[str] = []
+    sample_corners: list[str | None] = []
     for corner in mc_corners:
         # Strip the `/mc<sample_index>` suffix `klt sim` appends to a sampled
         # corner's id, so `source_corners` names the originating
         # (pre-sampling) corners the draw was pooled from.
         corner_id = corner.get("corner_id")
-        if isinstance(corner_id, str):
-            origin = corner_id.rsplit("/mc", 1)[0]
-            if origin not in source_corners:
-                source_corners.append(origin)
+        origin = corner_id.rsplit("/mc", 1)[0] if isinstance(corner_id, str) else None
+        if origin is not None and origin not in source_corners:
+            source_corners.append(origin)
         for m in corner.get("measurements") or []:
             if not isinstance(m, dict) or m.get("name") != name:
                 continue
@@ -260,16 +293,17 @@ def _draw_from_mc_corners(
                 )
             else:
                 samples.append(float(value))
-    return samples, errored, inconclusive, source_corners
+                sample_corners.append(origin)
+    return samples, errored, inconclusive, source_corners, sample_corners
 
 
 def _is_distrusted(corner: dict[str, Any], measurement: dict[str, Any]) -> bool:
     """Whether `klt sim` declined to vouch for this sample's value (issue
     #2507) -- in which case it is set aside *before* it reaches this module's
-    population, mirroring what `klt sim`'s own Monte Carlo rollup already does
-    to the same draw (``sim._monte_carlo_rollup._stats``). An untrusted number
-    must not be allowed to move the mean/sigma, the Cpk, or the yield fraction
-    a spec verdict rests on.
+    population. The local ``_stats`` helper in
+    ``sim_monte_carlo_rollup._monte_carlo_rollup`` excludes the same draw.
+    An untrusted number must not be allowed to move the mean/sigma, the Cpk,
+    or the yield fraction a spec verdict rests on.
 
     Two levels need screening, because `klt sim` grades the two reasons at
     different levels: ``options.fail_on_diagnostic`` (issue #2492)
@@ -319,9 +353,13 @@ def _measurements_from_sim_report(report: dict[str, Any]) -> list[dict[str, Any]
         if "statistic" in entry:  # Grid statistics have no per-draw observations.
             continue
         name = entry["name"]
-        samples, errored, inconclusive, source_corners = _draw_from_mc_corners(
-            mc_corners, name
-        )
+        (
+            samples,
+            errored,
+            inconclusive,
+            source_corners,
+            sample_corners,
+        ) = _draw_from_mc_corners(mc_corners, name)
         out.append(
             {
                 "name": name,
@@ -357,6 +395,9 @@ def _measurements_from_sim_report(report: dict[str, Any]) -> list[dict[str, Any]
                 ),
                 "limits": _limits_from(entry.get("limits"), name, "sim report"),
                 "source_corners": source_corners,
+                # Issue #9408: per-sample corner attribution -- what a
+                # `target_sigma_scope: "per_corner"` gate runs on.
+                "sample_corners": sample_corners,
                 # A sim report's own corners are the nominal draw; a
                 # negative-control variant (issue #817) is supplied
                 # alongside it in the rollup entry, not derived from a
@@ -432,6 +473,12 @@ def _measurements_from_sample_set(doc: dict[str, Any]) -> list[dict[str, Any]]:
                 ),
                 "limits": _limits_from(entry.get("limits"), name, "sample set"),
                 "source_corners": [str(c) for c in source_corners],
+                "sample_corners": _sample_corners_from(
+                    entry.get("samples"),
+                    entry.get("sample_corners"),
+                    name,
+                    "sample set",
+                ),
                 "negative_control": _negative_control_from(
                     entry.get("negative_control"), name, "sample set"
                 ),

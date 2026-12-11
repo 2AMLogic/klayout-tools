@@ -1797,7 +1797,7 @@ def test_run_sim_batch_backend_end_to_end(tmp_path, monkeypatch):
     assert report["environment"]["engine_version"] == "46"
     remote_block = report["environment"]["remote"]
     assert remote_block["provider"] == "aws-batch-fleet"
-    assert remote_block["instance_id"] == "i-0fake"
+    assert {"instance_id", "availability_zone", "ami_id"}.isdisjoint(remote_block)
     assert "bucket" not in remote_block
     assert FAKE_BUCKET not in json.dumps(report)
     assert remote_block["job_id"].startswith("klt-sim-")
@@ -7833,8 +7833,7 @@ def test_text_summary_prints_pdk_stamp_basis(capsys):
 
 
 def _capacity_fleet(tmp_path, monkeypatch, *, hosts, refusals, wait_s, refusal=None):
-    """Run a ``hosts``-shard batch fleet whose first ``refusals`` launches the
-    fake provisioner refuses; returns ``(runner, clock, result)``."""
+    """A ``hosts``-shard fleet whose first ``refusals`` launches are refused."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": _sim_report(corner_ids=("tt_1.800_0",))}
@@ -7851,6 +7850,7 @@ def _capacity_fleet(tmp_path, monkeypatch, *, hosts, refusals, wait_s, refusal=N
         "provision_script_path": str(_provision_script(tmp_path)),
         "poll_interval_s": 0.0,
         "max_concurrent_jobs": 1,
+        "capacity_retries": 0,  # retries off: a refused shard stays lost (#9725)
     }
     if wait_s:
         batch["capacity_wait_s"] = wait_s

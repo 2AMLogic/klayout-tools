@@ -289,7 +289,7 @@ from ._paths import (
 )
 from ._power_activity import power_activity_lines as _power_activity_lines
 from ._power_activity import power_basis_block as _power_basis_block
-from ._power_activity import validate_power_activity
+from ._power_activity import validate_sta_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
     INPUT_ROLE_NETLIST,
@@ -315,15 +315,10 @@ from ._sta_io_delay_clock import (
     check_port_delay_key as _check_port_delay_key,
 )
 from ._sta_io_delay_clock import (
-    entry_clock as _entry_clock,
-)
-from ._sta_io_delay_clock import (
     validate_port_delay_maps as _validate_delay_maps,
 )
-from ._sta_multicycle import (
-    _false_path_lines,
-    _validate_false_path_from,
-)
+from ._sta_multicycle import _false_path_lines as _false_path_lines
+from ._sta_multicycle import _validate_false_path_from
 from ._sta_multicycle import (
     multicycle_lines as _multicycle_lines,
 )
@@ -350,6 +345,8 @@ from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_ne
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
 from ._tcl import tcl_literal as _tcl_literal
+from .env_provenance_repo import output_root
+from .macro_lef_binding import bind_macro_lefs
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
 from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported names
@@ -374,10 +371,22 @@ from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
 from .post_route_sta_instance_paths import (
-    _instance_check_lines,
     _instance_path_lines,
     _instance_paths_corner_field,
     _validate_report_instances,
+)
+from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
+    _PORT_CHECK_BEGIN,
+    _PORT_CHECK_END,
+    _PORT_CHECK_EXIT_CODE,
+    _boundary_lines,
+    _input_transition_lines,
+    _io_delay_lines,
+    _parse_port_check_errors,
+    _port_check_error_message,
+    _port_check_lines,
+    _port_io_delay_lines,
+    _request_io_delay_lines,
 )
 from .post_route_sta_multicycle import (
     check_multicycle_errors as _check_multicycle_errors,
@@ -532,17 +541,6 @@ _GEOMETRY_SOURCES = ("routed", "placement_estimate")
 #: section).
 _WIRE_LOAD_MODES = ("top", "enclosed", "segmented")
 
-#: Issue #2740: brackets the per-port I/O-delay port-existence/direction
-#: check (:func:`_port_check_lines`). One ``<side>\t<port>\t<problem>`` row
-#: per failing ``constraints.input_delays``/``output_delays`` key; an empty
-#: block means every key named exactly one port of an allowed direction.
-_PORT_CHECK_BEGIN = "===KLT_STA_PORT_CHECK_BEGIN==="
-_PORT_CHECK_END = "===KLT_STA_PORT_CHECK_END==="
-#: Exit status the generated script uses to stop a session whose per-port
-#: map named a missing/ambiguous/wrong-direction port, *before* any timing is
-#: reported -- so a typo can never silently constrain no ports.
-_PORT_CHECK_EXIT_CODE = 3
-
 #: Issue #2780: brackets the per-session constraint-completeness query
 #: (:func:`_constraint_completeness_lines`). One ``CHECK\t<check>\t<total>``
 #: row per check, followed by at most :data:`_COMPLETENESS_SAMPLE_LIMIT`
@@ -566,13 +564,6 @@ _COMPLETENESS_CHECKS = (
     ("unconstrained_endpoints", "0 0 0 0 1 0 0"),
     ("unclocked_registers", "0 0 0 1 0 0 0"),
 )
-
-#: The direction strings OpenSTA's ``get_property <port> direction`` may
-#: return that a per-port input/output delay may be applied to.
-_INPUT_PORT_DIRECTIONS = ("input", "inout", "bidirect")
-_OUTPUT_PORT_DIRECTIONS = ("output", "inout", "bidirect")
-#: Issue #3042: ``constraints.report_ports`` accepts a port of any direction.
-_ANY_PORT_DIRECTIONS = ("input", "output", "inout", "bidirect")
 
 
 def load_request(request_path: str) -> dict[str, Any]:
@@ -768,18 +759,20 @@ def run_sta(
     assert input_path is not None
     basename = os.path.splitext(os.path.basename(input_path))[0]
 
-    # Build the report's path envelopes once. Hashing and OpenROAD use the
-    # original absolute paths, including when the report redacts them.
     report_paths = _ReportPaths.build(
         def_path=def_path,
         verilog_path=verilog_path,
         spef_path=spef_path,
         spef_map=spef_map,
-        repo_root=env_provenance.find_repo_root(request_dir),
+        repo_root=env_provenance.find_checkout_root(request_dir),
     )
-    # Issue #7712: everything below that does not vary per corner travels
-    # together as one record; only the per-corner/dispatch-varying values
-    # (corner selection, clock period/extras, SPEF choice) stay explicit.
+    bindings = bind_macro_lefs(
+        macros,
+        output_dir,
+        cell_key="cell",
+        repo_root=report_paths._repo_root,
+        error_cls=PostRouteStaError,
+    )
     run = _StaRunConfig(
         report_paths=report_paths,
         cell_library=cell_library,
@@ -820,6 +813,8 @@ def run_sta(
             spef_map=spef_map,
             clock_extras=clock_extras,
         )
+        if bindings:
+            response.setdefault("provenance", {}).update(bindings)
         _sta_spef_inputs.attach_hashes(response, spef_hashes)
         if constraints.boundary and "clock_driving_cell" in constraints.boundary:
             response["clock_driving_cell"] = constraints.boundary["clock_driving_cell"]
@@ -884,12 +879,11 @@ class _ReportPaths:
         # `request.spef` (`None` otherwise); `spef_path` is `None` then.
         self.spef_paths = spef_paths
         self._replacements = replacements
-        self._repo_root = repo_root
+        self._repo_root = output_root(repo_root)
 
     def output_envelope(self, engine_path: str) -> dict[str, Any]:
         """The ``{path, scope}`` identity of a file this command *wrote*
-        (issue #2886's per-corner SDF), resolved against the same repo root
-        as the three inputs above -- never an absolute host path."""
+        (issue #2886's per-corner SDF): the request's checkout, as an output (#9460)."""
         return env_provenance.repo_relative_path(engine_path, repo_root=self._repo_root)
 
     @classmethod
@@ -1030,7 +1024,7 @@ class _StaRunConfig:
     wire_load_mode: str | None
     macros: list[dict[str, Any]]
     propagated_clock: bool
-    power_activity: dict[str, float] | None
+    power_activity: dict[str, Any] | None
     clock_uncertainty: dict[str, float | None] | None
     clock_transition: float | None
     multicycle: list[dict[str, Any]] | None
@@ -1386,7 +1380,9 @@ def _run_corner_session(
         _check_multicycle_errors(completed.stdout or "", run.multicycle)
         if completed.returncode != 0:
             raise PostRouteStaError(
-                _engine_error_message(completed, pdk_info, verilog_mode=not has_def)
+                _engine_error_message(
+                    completed, pdk_info, verilog_mode=not has_def, macros=macros
+                )
             )
 
         metrics = read_metrics(metrics_path, label="sta", error_cls=PostRouteStaError)
@@ -1484,13 +1480,10 @@ def _run_corner_session(
         corner_fields["spef_annotation"] = spef_annotation
     else:
         corner_fields["spef_annotation"] = None
-    # Additive field (issue #3005): max-transition / max-capacitance checks
-    # against this session's parasitics; `null` in netlist mode (no routed
-    # geometry to check).
-    corner_fields["electrical_checks"] = (
-        _electrical_checks_block(completed.stdout or "", spef_path is not None)
-        if has_def
-        else None
+    # Additive field (issue #3005): the electrical limit checks against this
+    # session's parasitics, in both input modes (issue #9740).
+    corner_fields["electrical_checks"] = _electrical_checks_block(
+        completed.stdout or "", spef_path is not None
     )
     # Issue #2739: the propagated-clock evidence block -- what propagation
     # actually reached -- parsed from this session's `report_clock_latency`
@@ -2375,9 +2368,9 @@ def _validate_geometry_source(geometry_source: Any) -> str:
     return geometry_source
 
 
-def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, float] | None:
-    """``klt sta`` binding of :func:`validate_power_activity` (issue #3744)."""
-    return validate_power_activity(constraints, PostRouteStaError)
+def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, Any] | None:
+    """``klt sta`` binding of :func:`validate_sta_power_activity` (#3744, #9590)."""
+    return validate_sta_power_activity(constraints, PostRouteStaError)
 
 
 def _sdf_record(
@@ -2461,19 +2454,15 @@ def _validate_wire_load_estimate(
 def _validate_macros(
     macros: Any, request_dir: str, *, has_def: bool = False
 ) -> list[dict[str, Any]]:
-    """Validate the optional ``request.macros`` array (issue #2635) -- the
-    same shared hard-macro declaration ``klt synthesize`` accepts, field for
-    field, documented once in :mod:`klayout_tools.macros`. Returns ``[]``
-    when the field is omitted, so every request written before this field
-    existed analyses exactly as it did. A thin wrapper rather than a second
-    validator: only the exception class differs per verb. Issue #5707: a
-    LEF-less entry is a verilog-mode-only untimed black box (see
-    :mod:`klayout_tools._macros_blackbox`); ``def`` mode rejects it.
-    """
+    """Bind physical macro views and permit LEF-less black boxes in Verilog mode."""
     if has_def:
         macro_blackbox.reject_lefless_in_def(macros, error_cls=PostRouteStaError)
     return macro_spec.validate_macros(
-        macros, request_dir, error_cls=PostRouteStaError, allow_blackbox=not has_def
+        macros,
+        request_dir,
+        error_cls=PostRouteStaError,
+        allow_blackbox=not has_def,
+        allow_lef_binding=True,
     )
 
 
@@ -2573,379 +2562,6 @@ def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
         _PORT_CHECK_END,
         _PORT_CHECK_EXIT_CODE,
     )
-
-
-def _io_delay_lines(
-    clock_port: str,
-    input_delay_ns: float | None,
-    output_delay_ns: float | None,
-) -> list[str]:
-    """``set_input_delay``/``set_output_delay`` -- issue #1865's
-    ``request.constraints.input_delay_ns``/``.output_delay_ns``.
-
-    Byte-identical output to ``place_and_route.py``'s own
-    ``_io_delay_lines`` (asserted by the test suite), and kept as a separate
-    copy for the same reason ``_clock_lines`` above is: this command accepts
-    and emits its ``constraints`` block independently, with no import
-    dependency on ``place_and_route.py``. See that copy's docstring for why
-    the non-clock input set is computed with a plain-Tcl ``lsearch`` rather
-    than ``remove_from_collection``, and for what the sentinel-reporting
-    failure looks like without these lines.
-
-    With neither field set this emits nothing at all, reproducing this
-    command's generated Tcl byte-for-byte as it was before issue #1865.
-    """
-    lines: list[str] = []
-    if input_delay_ns is not None:
-        lines += [
-            f"set klt_clock_port [get_ports {_tcl_literal(clock_port)}]",
-            "set klt_non_clock_inputs "
-            "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
-            f"set_input_delay {input_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} $klt_non_clock_inputs",
-        ]
-    if output_delay_ns is not None:
-        lines.append(
-            f"set_output_delay {output_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} [all_outputs]"
-        )
-    return lines
-
-
-def _request_io_delay_lines(
-    clock_port: str,
-    input_delay_ns: float | None,
-    output_delay_ns: float | None,
-    input_delays: IoDelayMap | None,
-    output_delays: IoDelayMap | None,
-    input_transition_ns: float | None = None,
-    input_transitions: dict[str, float] | None = None,
-    report_ports: list[str] | None = None,
-    false_path_from: list[str] | None = None,
-    report_instances: list[str] | None = None,
-    boundary: dict[str, Any] | None = None,
-) -> list[str]:
-    """All I/O-timing Tcl for one session. With no per-port map, no
-    ``input_transitions``, no ``report_ports`` and no ``false_path_from`` this
-    is exactly :func:`_io_delay_lines` (the scalar-only contract,
-    byte-for-byte the same Tcl as before issue #2740); otherwise
-    :func:`_port_check_lines` (once, covering the delay maps, the issue #3227
-    ``input_transitions`` map, the issue #3042 ``report_ports`` names and the
-    issue #2968 ``false_path_from`` names) followed by the delay Tcl --
-    :func:`_port_io_delay_lines` when a delay map is present, else
-    :func:`_io_delay_lines` -- then :func:`_input_transition_lines` (nothing
-    when no transition field was given) and, last, the
-    :func:`_false_path_lines` exceptions."""
-    if input_delays or output_delays:
-        delay_lines = _port_io_delay_lines(
-            clock_port, input_delay_ns, output_delay_ns, input_delays, output_delays
-        )
-    else:
-        delay_lines = _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
-    if (
-        input_delays
-        or output_delays
-        or input_transitions
-        or report_ports
-        or false_path_from
-        or report_instances
-        or boundary
-    ):
-        delay_lines = (
-            _port_check_lines(
-                input_delays,
-                output_delays,
-                input_transitions,
-                report_ports,
-                false_path_from,
-                report_instances,
-                boundary,
-            )
-            + delay_lines
-        )
-    return (
-        delay_lines
-        + _input_transition_lines(clock_port, input_transition_ns, input_transitions)
-        + _boundary_lines(clock_port, boundary, input_transitions)
-        + _false_path_lines(false_path_from)
-    )
-
-
-def _port_check_lines(
-    input_delays: IoDelayMap | None,
-    output_delays: IoDelayMap | None,
-    input_transitions: dict[str, float] | None = None,
-    report_ports: list[str] | None = None,
-    false_path_from: list[str] | None = None,
-    report_instances: list[str] | None = None,
-    boundary: dict[str, Any] | None = None,
-) -> list[str]:
-    """Verify every per-port map key against the loaded design before any
-    delay is applied (issue #2740): each must match **exactly one** port
-    whose full name equals the key literally (so a wildcard, a whole bus
-    name, or a near-miss is rejected rather than expanded), with a direction
-    the map allows. Failures are printed between
-    :data:`_PORT_CHECK_BEGIN`/:data:`_PORT_CHECK_END` and the session exits
-    with :data:`_PORT_CHECK_EXIT_CODE`, so a bad key is an actionable error
-    -- never a request that silently constrains nothing. The
-    ``input_transitions`` map (issue #3227) is checked in the same block
-    under its own ``input_transition`` side tag, ``report_ports``
-    (issue #3042) on a ``report`` side that accepts a port of any
-    direction, and ``false_path_from`` (issue #2968) on a ``false_path``
-    side that accepts an input or inout port."""
-    entries: list[str] = []
-    for side, mapping, allowed in (
-        ("input", input_delays, _INPUT_PORT_DIRECTIONS),
-        ("output", output_delays, _OUTPUT_PORT_DIRECTIONS),
-        ("input_transition", input_transitions, _INPUT_PORT_DIRECTIONS),
-        ("driving_cell", (boundary or {}).get("driving_cells"), _INPUT_PORT_DIRECTIONS),
-        ("output_load", (boundary or {}).get("output_loads"), _OUTPUT_PORT_DIRECTIONS),
-        ("report", dict.fromkeys(report_ports or ()), _ANY_PORT_DIRECTIONS),
-        (
-            "false_path",
-            dict.fromkeys(false_path_from or ()),
-            _INPUT_PORT_DIRECTIONS,
-        ),
-    ):
-        for port in mapping or {}:
-            entries.append(f"{side} {_tcl_literal(port)} {{{' '.join(allowed)}}}")
-    lines = [
-        # `get_ports` re-parses its argument as a Tcl list of glob patterns,
-        # so `{p`/`"p` raise list errors and `sp ace` splits in two (issue
-        # #3050, reproduced live). Enumerate the bit-level ports once and
-        # key them by exact full name; every later lookup is a dict key
-        # (never re-parsed), and `_port_io_delay_lines` reuses these objects.
-        "set klt_ports_by_name [dict create]",
-        "foreach klt_port [concat [all_inputs] [all_outputs]] {",
-        "    dict set klt_ports_by_name [get_full_name $klt_port] $klt_port",
-        "}",
-        "proc klt_port_problem {klt_name klt_allowed} {",
-        "    global klt_ports_by_name",
-        "    if {![dict exists $klt_ports_by_name $klt_name]} { return not_found }",
-        "    set klt_port [dict get $klt_ports_by_name $klt_name]",
-        "    set klt_dir [get_property $klt_port direction]",
-        "    if {[lsearch -exact $klt_allowed $klt_dir] < 0} {",
-        '        return "direction_$klt_dir"',
-        "    }",
-        '    return ""',
-        "}",
-        "set klt_port_errors {}",
-        "foreach {klt_side klt_name klt_allowed} [list " + " ".join(entries) + "] {",
-        "    set klt_problem [klt_port_problem $klt_name $klt_allowed]",
-        '    if {$klt_problem ne ""} {',
-        "        lappend klt_port_errors [list $klt_side $klt_name $klt_problem]",
-        "    }",
-        "}",
-    ]
-    # Issue #5754: the `constraints.report_instances` names are checked
-    # against their own instance enumeration (never the port dict above),
-    # appending to the same error list so one rejected name stops the session
-    # before any timing is reported. No lines -- and no enumeration -- when
-    # the field is absent, so this block stays byte-identical. The
-    # `klt_instances_by_name` dict it builds is reused by the instance-path
-    # query later in the script.
-    lines += _instance_check_lines(report_instances)
-    lines += [
-        f'puts "{_PORT_CHECK_BEGIN}"',
-        "foreach klt_err $klt_port_errors {",
-        '    puts "[lindex $klt_err 0]\\t[lindex $klt_err 1]\\t[lindex $klt_err 2]"',
-        "}",
-        f'puts "{_PORT_CHECK_END}"',
-        "if {[llength $klt_port_errors] > 0} {",
-        f"    exit {_PORT_CHECK_EXIT_CODE}",
-        "}",
-    ]
-    return lines
-
-
-def _port_io_delay_lines(
-    clock_port: str,
-    input_delay_ns: float | None,
-    output_delay_ns: float | None,
-    input_delays: IoDelayMap | None,
-    output_delays: IoDelayMap | None,
-) -> list[str]:
-    """Per-port ``set_input_delay``/``set_output_delay`` (issue #2740).
-
-    Precedence: a scalar (``input_delay_ns``/``output_delay_ns``) is the
-    default for every port **absent** from the corresponding map -- the
-    default is applied to that filtered set only, so it is never written to
-    a mapped port and later partially overwritten. Each mapped port then gets
-    exactly the bounds its entry gives (``-min``/``-max``), and nothing for a
-    bound it omits. The clock port is excluded from the input default
-    exactly as in :func:`_io_delay_lines`. ``all_inputs``/``all_outputs``
-    enumerate bit-level ports (verified live), so a mapped bus bit
-    (``b[0]``) is excluded from the default individually while its sibling
-    bits keep it. Mapped ports are fetched from ``$klt_ports_by_name``
-    (built by :func:`_port_check_lines`, always emitted first) -- never
-    re-looked-up by name through ``get_ports``.
-
-    Issue #7399: an entry naming a declared ``clock`` is emitted
-    ``-clock`` that clock instead of the primary (the scalar default and
-    every clock-less entry keep the primary).
-    """
-    lines: list[str] = []
-    sides = (
-        ("input", "set_input_delay", input_delay_ns, input_delays, "[all_inputs]"),
-        ("output", "set_output_delay", output_delay_ns, output_delays, "[all_outputs]"),
-    )
-    for side, command, scalar, mapping, all_ports in sides:
-        mapping = mapping or {}
-        if scalar is not None:
-            mapped = " ".join(_tcl_literal(port) for port in mapping)
-            if side == "input":
-                lines += [
-                    f"set klt_clock_port [get_ports {_tcl_literal(clock_port)}]",
-                    "set klt_input_candidates "
-                    "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
-                ]
-                candidates = "$klt_input_candidates"
-            else:
-                candidates = all_ports
-            lines += [
-                f"set klt_{side}_mapped [list {mapped}]",
-                f"set klt_{side}_default_ports {{}}",
-                f"foreach klt_port {candidates} {{",
-                f"    if {{[lsearch -exact $klt_{side}_mapped "
-                "[get_full_name $klt_port]] < 0} {",
-                f"        lappend klt_{side}_default_ports $klt_port",
-                "    }",
-                "}",
-                f"if {{[llength $klt_{side}_default_ports] > 0}} {{",
-                f"    {command} {scalar} "
-                f"-clock {_tcl_literal(clock_port)} $klt_{side}_default_ports",
-                "}",
-            ]
-        for port, bounds in mapping.items():
-            # Issue #7399: an entry that names a declared `clock` is emitted
-            # relative to that clock (e.g. a strobe), not the primary.
-            port_clock = _entry_clock(bounds, clock_port)
-            for bound, flag in (("min_ns", "-min"), ("max_ns", "-max")):
-                if bound in bounds:
-                    lines.append(
-                        f"{command} {flag} {bounds[bound]!r} "
-                        f"-clock {_tcl_literal(port_clock)} "
-                        f"[dict get $klt_ports_by_name {_tcl_literal(port)}]"
-                    )
-    return lines
-
-
-def _input_transition_lines(
-    clock_port: str,
-    input_transition_ns: float | None,
-    input_transitions: dict[str, float] | None,
-) -> list[str]:
-    """``set_input_transition`` for ``constraints.input_transition_ns`` /
-    ``.input_transitions`` (issue #3227). The scalar is the default for every
-    non-clock input **absent** from the map (bus bits are excluded
-    individually, as in :func:`_port_io_delay_lines`); each mapped port then
-    gets exactly its own value. Omitted fields emit nothing. The scalar
-    compares with ``is not None``: ``0`` is a valid transition."""
-    mapping = input_transitions or {}
-    lines: list[str] = []
-    if input_transition_ns is not None:
-        mapped = " ".join(_tcl_literal(port) for port in mapping)
-        lines += [
-            f"set klt_transition_clock_port [get_ports {_tcl_literal(clock_port)}]",
-            "set klt_transition_candidates "
-            "[lsearch -inline -all -not -exact [all_inputs] "
-            "$klt_transition_clock_port]",
-            f"set klt_transition_mapped [list {mapped}]",
-            "set klt_transition_default_ports {}",
-            "foreach klt_port $klt_transition_candidates {",
-            "    if {[lsearch -exact $klt_transition_mapped "
-            "[get_full_name $klt_port]] < 0} {",
-            "        lappend klt_transition_default_ports $klt_port",
-            "    }",
-            "}",
-            "if {[llength $klt_transition_default_ports] > 0} {",
-            f"    set_input_transition {input_transition_ns!r} "
-            "$klt_transition_default_ports",
-            "}",
-        ]
-    for port, value in mapping.items():
-        lines.append(f"set_input_transition {value!r} [get_ports {_tcl_literal(port)}]")
-    return lines
-
-
-def _boundary_lines(
-    clock_port: str,
-    boundary: dict[str, Any] | None,
-    input_transitions: dict[str, float] | None,
-) -> list[str]:
-    """``set_driving_cell`` / ``set_load`` for the issue #3742 boundary
-    constraints. The default driving cell goes to every non-clock input absent
-    from ``driving_cells`` and ``input_transitions``; the default load to every
-    output absent from ``output_loads``. Mapped ports are fetched from
-    ``$klt_ports_by_name`` (built by :func:`_port_check_lines`). Nothing when
-    ``boundary`` is ``None``."""
-    if not boundary:
-        return []
-    lines: list[str] = []
-    cells = boundary.get("driving_cells") or {}
-
-    def drive_args(cell: dict[str, str]) -> str:
-        args = (
-            f"-lib_cell {_tcl_literal(cell['cell'])} -pin {_tcl_literal(cell['pin'])}"
-        )
-        if "input_pin" in cell:
-            args += f" -from_pin {_tcl_literal(cell['input_pin'])}"
-        return args
-
-    clock_cell = boundary.get("clock_driving_cell")
-    if clock_cell is not None:
-        lines.append(
-            f"set_driving_cell {drive_args(clock_cell)} "
-            f"[get_ports {_tcl_literal(clock_port)}]"
-        )
-    default_cell = boundary.get("driving_cell")
-    if default_cell is not None:
-        mapped = " ".join(
-            _tcl_literal(port) for port in [*cells, *(input_transitions or {})]
-        )
-        lines += [
-            f"set klt_drive_clock_port [get_ports {_tcl_literal(clock_port)}]",
-            "set klt_drive_candidates "
-            "[lsearch -inline -all -not -exact [all_inputs] $klt_drive_clock_port]",
-            f"set klt_drive_mapped [list {mapped}]",
-            "set klt_drive_default_ports {}",
-            "foreach klt_port $klt_drive_candidates {",
-            "    if {[lsearch -exact $klt_drive_mapped "
-            "[get_full_name $klt_port]] < 0} {",
-            "        lappend klt_drive_default_ports $klt_port",
-            "    }",
-            "}",
-            "if {[llength $klt_drive_default_ports] > 0} {",
-            f"    set_driving_cell {drive_args(default_cell)} $klt_drive_default_ports",
-            "}",
-        ]
-    for port, cell in cells.items():
-        lines.append(
-            f"set_driving_cell {drive_args(cell)} "
-            f"[dict get $klt_ports_by_name {_tcl_literal(port)}]"
-        )
-    loads = boundary.get("output_loads") or {}
-    scalar = boundary.get("output_load_pf")
-    if scalar is not None:
-        mapped = " ".join(_tcl_literal(port) for port in loads)
-        lines += [
-            f"set klt_load_mapped [list {mapped}]",
-            "set klt_load_default_ports {}",
-            "foreach klt_port [all_outputs] {",
-            "    if {[lsearch -exact $klt_load_mapped "
-            "[get_full_name $klt_port]] < 0} {",
-            "        lappend klt_load_default_ports $klt_port",
-            "    }",
-            "}",
-            "if {[llength $klt_load_default_ports] > 0} {",
-            f"    set_load {scalar!r} $klt_load_default_ports",
-            "}",
-        ]
-    for port, value in loads.items():
-        lines.append(
-            f"set_load {value!r} [dict get $klt_ports_by_name {_tcl_literal(port)}]"
-        )
-    return lines
 
 
 def _port_path_lines(report_ports: list[str] | None) -> list[str]:
@@ -3328,7 +2944,7 @@ def _build_sta_session_lines(
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
     clock_extras: dict[str, Any] | None = None,
-    power_activity: dict[str, float] | None = None,
+    power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
     clock_transition: float | None = None,
     multicycle_lines: list[str] | None = None,
@@ -3394,8 +3010,7 @@ def _build_sta_session_lines(
     lines += _instance_path_lines(report_instances)
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
-    if isinstance(design, _DefStaInput):
-        lines += _electrical_check_lines()
+    lines += _electrical_check_lines()
     lines += _generated.evidence_lines(clock_extras)
     lines += _constraint_completeness_lines()
     return lines
@@ -3486,6 +3101,7 @@ def _engine_error_message(
     pdk_info: dict[str, Any] | None = None,
     *,
     verilog_mode: bool = False,
+    macros: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build an actionable error message from a failed OpenROAD run.
 
@@ -3502,14 +3118,10 @@ def _engine_error_message(
         hints=(
             container_runtime_hint(completed),
             mount_namespace_hint(completed, pdk_info),
-            # Issue #2635: `ORD-2013` names the instance and the LEF master
-            # but nothing about which request field would have supplied it --
-            # the one failure mode a caller with a hard macro and no
-            # `request.macros` entry hits first. Appended as a further `--`
-            # clause, the same recognized-hint structure the hints above use.
             macro_spec.missing_lef_master_hint(
                 (completed.stdout or "") + "\n" + (completed.stderr or ""),
                 blackbox_form=verilog_mode,
+                macros=macros,
             ),
         ),
     )
@@ -3695,92 +3307,6 @@ def _driver_detail(
             }
         )
     return detail
-
-
-# --------------------------------------------------------------------------- #
-# Per-port I/O-delay check + worst-path identity parsing (issue #2740)
-# --------------------------------------------------------------------------- #
-
-
-def _parse_port_check_errors(stdout: str) -> list[tuple[str, str, str]]:
-    """``(side, port, problem)`` rows from :func:`_port_check_lines`' block,
-    or ``[]`` when the block is absent or empty."""
-    block = _extract_block(stdout, _PORT_CHECK_BEGIN, _PORT_CHECK_END)
-    if block is None:
-        return []
-    rows: list[tuple[str, str, str]] = []
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3:
-            rows.append((parts[0], parts[1], parts[2]))
-    return rows
-
-
-#: The noun the ``not_found`` message names, per check side (issue #5754
-#: added the instance side; every other side checks a port).
-_CHECK_NOT_FOUND_NOUNS: dict[str, str] = {"report_instance": "instance"}
-
-#: The request field each named check side maps to in error messages --
-#: the ``report``/``report_instance`` sides name their own constraint key,
-#: not a ``*_delays`` map (issue #3042, #5754).
-_CHECK_FIELD_NAMES: dict[str, str] = {
-    "report": "report_ports",
-    "report_instance": "report_instances",
-}
-
-_PORT_CHECK_PREFIXES: dict[str | None, str] = {
-    "report": "constraints.report_ports rejected",
-    "report_instance": "constraints.report_instances rejected",
-    "false_path": "constraints.false_path_from rejected",
-    "input_transition": "constraints.input_transitions rejected",
-    "driving_cell": "constraints.driving_cells rejected",
-    "output_load": "constraints.output_loads rejected",
-}
-
-
-def _port_check_error_message(rows: list[tuple[str, str, str]]) -> str:
-    details = []
-    for side, port, problem in rows:
-        if side == "input_transition":
-            field = f"constraints.input_transitions[{port!r}]"
-            side = "input"
-        elif side == "driving_cell":
-            field = f"constraints.driving_cells[{port!r}]"
-            side = "input"
-        elif side == "output_load":
-            field = f"constraints.output_loads[{port!r}]"
-            side = "output"
-        elif side in _CHECK_FIELD_NAMES:
-            field = f"constraints.{_CHECK_FIELD_NAMES[side]}[{port!r}]"
-        elif side == "false_path":
-            field = f"constraints.false_path_from[{port!r}]"
-        else:
-            field = f"constraints.{side}_delays[{port!r}]"
-        if problem == "not_found":
-            noun = _CHECK_NOT_FOUND_NOUNS.get(side, "port")
-            details.append(f"{field}: no {noun} with exactly this name in the design")
-        elif problem.startswith("matches_"):
-            count = problem[len("matches_") :].split("_", 1)[0]
-            details.append(
-                f"{field}: matches {count} ports -- name a single port or "
-                "an individual bus bit (e.g. 'data[3]'); keys are literal, "
-                "never wildcards or whole buses"
-            )
-        elif problem.startswith("direction_"):
-            direction = problem[len("direction_") :]
-            details.append(
-                f"{field}: port direction is '{direction}', not an "
-                f"{'input' if side == 'false_path' else side} "
-                "-- move it to the other map or drop it"
-            )
-        else:
-            details.append(f"{field}: {problem}")
-    sides = {side for side, _, _ in rows}
-    only_side = next(iter(sides)) if len(sides) == 1 else None
-    prefix = _PORT_CHECK_PREFIXES.get(
-        only_side, "per-port I/O delay constraint(s) rejected"
-    )
-    return f"{prefix}: " + "; ".join(details)
 
 
 def _unavailable_completeness_check(reason: str) -> dict[str, Any]:

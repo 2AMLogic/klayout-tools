@@ -301,7 +301,7 @@ def test_parasitics_sub_blocks_each_render_when_their_flag_was_given(capsys):
     count only the nets that actually carry the attribute."""
     lines = _render(
         _base_report(
-            spef_path="blocks/inv/inv.spef",
+            spef_path={"path": "blocks/inv/inv.spef", "scope": "repo"},
             parasitics=_parasitics(
                 cc_count=2,
                 total_coupling_capacitance_ff=0.03,

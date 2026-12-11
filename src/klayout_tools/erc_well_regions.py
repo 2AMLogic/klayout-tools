@@ -6,7 +6,10 @@ Pure move: no behaviour change.
 
 Holds the region builders (``_boxes_region``, ``_cells_region``), the tie's
 well/substrate region and class selection (``_tie_well_region``,
-``_select_well_class``) and the well-assertion coverage report.
+``_select_well_class``), the well-assertion coverage report
+(``_well_asserted_ties``, ``_well_assertion_coverage``; ``_sibling_well_region``
+supplies its substrate-side boundary) and the well-selection coverage report
+(``_well_selection_coverage``).
 """
 
 from __future__ import annotations
@@ -128,10 +131,41 @@ def _cells_region(
     return region.merged()
 
 
+def _sibling_well_region(
+    kdb: Any, layout: Any, top_cell: Any, ties: list[dict[str, Any]]
+) -> Any:
+    """Issue #9344: every *drawn* well layer the validated ``ties[]`` list
+    names, as one region -- the physical boundary a ``well_boxes`` tie's
+    coverage entry (:func:`_well_assertion_coverage_entry`) is measured
+    against.
+
+    A tie asserting its substrate with ``well_boxes`` has a ``null``
+    ``well_layer``, so every drawn well in the list belongs to a sibling
+    tie. The whole drawn layer is taken, whatever that sibling's well-side
+    class selectors keep: the selectors choose bias classes for tie
+    *checking*, whereas the boundary of what the substrate assertion could
+    ever cover is where the well physically is. Collected from the full list
+    before the assertion is measured, so the answer depends on neither the
+    tie order nor whether the sibling tie is itself graded.
+
+    Each distinct ``(layer, datatype)`` is read once, and a layer the stream
+    does not draw contributes an empty region.
+    """
+    wells = kdb.Region()
+    declared: set[tuple[int, int]] = set()
+    for tie in ties:
+        well_layer = tie["well_layer"]
+        if well_layer is not None and well_layer not in declared:
+            declared.add(well_layer)
+            wells += _region(layout, top_cell, well_layer)
+    return wells
+
+
 def _well_assertion_coverage_entry(
     kdb: Any,
     layout: Any,
     top_cell: Any,
+    ties: list[dict[str, Any]],
     tie: dict[str, Any],
     asserted: Any,
 ) -> dict[str, Any]:
@@ -147,14 +181,24 @@ def _well_assertion_coverage_entry(
 
     ``drawn_tap_area_um2`` is the merged drawn area of the tie's declared
     ``tap_layer`` (before any ``tap_requires``/``tap_boxes`` narrowing -- the
-    drawn device-contact geometry, independent of the caller's claims);
-    ``uncovered_tap_area_um2`` the part of it outside the asserted region.
-    ``uncovered_tap_fraction`` is ``null`` when no tap geometry is drawn.
-    ``extent_uncovered_fraction`` is the same ratio the degeneracy test uses
-    (top-cell extent outside the assertion), for context.
+    drawn device-contact geometry, independent of the caller's claims)
+    **outside every drawn well the sibling ``ties[]`` entries name** (issue
+    #9344, :func:`_sibling_well_region`). A block with a drawn n-well beside
+    its asserted substrate draws that well's taps and diffusion on the same
+    layer, and no substrate box can ever cover them; counted, they were a
+    permanent offset a reader had to re-derive from the layout before the
+    fraction meant anything. The tap qualifiers are still *not* applied,
+    though: they select physical tie sites and would drop the substrate-side
+    source/drain diffusion this measure exists to track.
+    ``uncovered_tap_area_um2`` is the part of that area outside the asserted
+    region. ``uncovered_tap_fraction`` is ``null`` when no eligible tap
+    geometry is drawn. ``extent_uncovered_fraction`` is the same ratio the
+    degeneracy test uses (top-cell extent outside the assertion), for
+    context.
     """
     scale = layout.dbu * layout.dbu
-    drawn = _region(layout, top_cell, tie["tap_layer"]).merged()
+    sibling_wells = _sibling_well_region(kdb, layout, top_cell, ties)
+    drawn = _region(layout, top_cell, tie["tap_layer"]).merged() - sibling_wells
     drawn_area = drawn.area()
     uncovered_area = (drawn - asserted).area()
     extent = kdb.Region(top_cell.bbox())
@@ -173,6 +217,105 @@ def _well_assertion_coverage_entry(
             else None
         ),
     }
+
+
+def _well_asserted_ties(
+    tie_layers: list[dict[str, Any]], degenerate_ties: dict[str, str]
+) -> set[str]:
+    """The non-degenerate ties whose well side rested on caller-named
+    coordinates (issues #2255, #2540 and #3750) -- the members of
+    ``erc_coverage.checked_by_well_assertion``. Moved here from
+    :func:`~klayout_tools.erc.run_erc` (issue #9357, which needed the lines
+    there): a pure move, no behaviour change.
+    """
+    return {
+        tie["name"]
+        for tie in tie_layers
+        if tie["well_asserted"] and tie["name"] not in degenerate_ties
+    }
+
+
+def _well_assertion_coverage(
+    tie_layers: list[dict[str, Any]], degenerate_ties: dict[str, str]
+) -> list[dict[str, Any]]:
+    """The ``erc_coverage.well_assertion_coverage`` list (issue #2427): every
+    non-degenerate tie's :func:`_well_assertion_coverage_entry`, sorted by
+    ``id``. Moved here from :func:`~klayout_tools.erc.run_erc` (issue #9357,
+    which needed the lines there): a pure move, no behaviour change.
+    """
+    return sorted(
+        (
+            tie["well_assertion_entry"]
+            for tie in tie_layers
+            if tie["well_assertion_entry"] is not None
+            and tie["name"] not in degenerate_ties
+        ),
+        key=lambda entry: entry["id"],
+    )
+
+
+def _well_selection_coverage(
+    layout: Any, top_cell: Any, tie_layers: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Issue #9357: per drawn ``well_layer``, how much of the layer no
+    ``ties[]`` entry's well-side selection claims.
+
+    A ``ties[]`` entry grades only the merged shapes of its ``well_layer``
+    that :func:`_select_well_class` keeps for it. The degeneracy test there
+    looks at one selection at a time -- did *this* entry keep every drawn
+    shape, or none -- and so cannot see several selections whose union
+    simply leaves shapes out: a sub-block added after the boxes were
+    written, a placement that moved out of its box, a stale coordinate.
+    Those shapes are graded by no entry, so an untied well among them never
+    reaches ``erc_findings`` and the report reads ``erc_status: "clean"``.
+    This is the number that makes them visible. Reporting only, exactly as
+    :func:`_well_assertion_coverage_entry` is: no finding, no skip, and no
+    effect on ``erc_status``.
+
+    One entry per ``well_layer`` that at least one tie declares a selection
+    on (:data:`_WELL_SELECTION_KEYS`, marker layers or literal geometry),
+    sorted by ``(layer, datatype)``. ``drawn_area_um2`` is the merged drawn
+    area of the layer; ``uncovered_area_um2`` and ``uncovered_shape_count``
+    the area and merged-polygon count of the part outside the union of
+    **every** tie's selected well region on that layer -- selected or not,
+    graded or skipped, since an unselected entry claims every shape on its
+    layer and a skipped one still runs the per-well loop
+    (:func:`~klayout_tools.erc_ties._tie_findings`).
+    ``uncovered_fraction`` is their ratio, ``null`` when the layer draws
+    nothing. A tie that asserts its region rather than naming a drawn layer
+    (``well_layer: null``) has no layer to measure and is excluded; a spec
+    with no selecting tie yields ``[]``.
+    """
+    import klayout.db as kdb
+
+    selected_layers = {
+        tie["well_layer"]
+        for tie in tie_layers
+        if tie["well_layer"] is not None and _has_well_selection(tie)
+    }
+    scale = layout.dbu * layout.dbu
+    entries: list[dict[str, Any]] = []
+    for well_layer in sorted(selected_layers):
+        drawn = _region(layout, top_cell, well_layer).merged()
+        selected = kdb.Region()
+        for tie in tie_layers:
+            if tie["well_layer"] == well_layer:
+                selected += tie["well_region"]
+        uncovered = (drawn - selected).merged()
+        drawn_area = drawn.area()
+        uncovered_area = uncovered.area()
+        entries.append(
+            {
+                "well_layer": f"{well_layer[0]}/{well_layer[1]}",
+                "drawn_area_um2": round(drawn_area * scale, 6),
+                "uncovered_area_um2": round(uncovered_area * scale, 6),
+                "uncovered_shape_count": uncovered.count(),
+                "uncovered_fraction": (
+                    round(uncovered_area / drawn_area, 6) if drawn_area > 0 else None
+                ),
+            }
+        )
+    return entries
 
 
 def _tie_well_region(

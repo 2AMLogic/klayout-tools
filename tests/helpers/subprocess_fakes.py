@@ -74,8 +74,30 @@ def measure_pool_overlap(monkeypatch, module, width):
 
 
 def read_job_contract(argv, specs):
-    """Serve a stored job.json, or an uncapped contract for a pre-existing job."""
+    """Serve a stored job.json, or an uncapped contract for a pre-existing job.
+
+    A read of a stored job's ``inputs/request.json`` (a deck ``--attach``
+    confirming which decks the job was submitted with) is answered with the
+    uploaded document; with no stored spec the object is absent, as the real
+    CLI reports a 404.
+    """
     uri, destination = argv[-2:]
+    if uri.endswith("/request.json"):
+        assert destination == "-"
+        spec = specs.get(uri.split("/")[-3])
+        content = spec and next(
+            (item.content for item in spec.inputs if item.name == "request.json"),
+            None,
+        )
+        if content is None:
+            return fake_completed(
+                returncode=1,
+                stderr=(
+                    f"download failed: {uri} to [0-1] An error occurred (404) "
+                    "when calling the HeadObject operation: Not Found"
+                ),
+            )
+        return fake_completed(content)
     assert uri.endswith("/job.json") and destination == "-"
     spec = specs.get(uri.split("/")[-2])
     return fake_completed(json.dumps(spec.to_job_json() if spec else {"cmd": "true"}))
@@ -105,13 +127,30 @@ class FakePopen:
         return self.returncode
 
 
+def _git_passes_through(monkeypatch, fake_run: Callable, module) -> Callable:
+    """Install ``fake_run`` as ``module.subprocess.run``, answering everything
+    except a ``git`` probe -- which goes to the real runner, as
+    :func:`_stub_subprocess_run` passes one through. A verb asks git about
+    each path once its request sits under a real repository (issues #9454,
+    #9510), and an engine fake asserts on every command but its own."""
+    real_run = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and cmd[:1] == ["git"]:
+            return real_run(cmd, *args, **kwargs)
+        return fake_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    return run
+
+
 def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
     """Share one stub between blocking probes and the isolated OpenROAD launch."""
 
     def popen(argv, **kwargs):
         return FakePopen(subprocess.run(argv, **kwargs))
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    _git_passes_through(monkeypatch, fake_run, _openroad_engine)
     monkeypatch.setattr(_openroad_engine, "Popen", popen)
 
 
@@ -310,4 +349,4 @@ def _patch_yosys_run(monkeypatch, fake) -> None:
     tests in ``test_synthesize_timeout.py``) patch nothing and put a stub
     ``yosys`` binary on ``PATH`` instead.
     """
-    monkeypatch.setattr(synthesize.subprocess, "run", fake)
+    _git_passes_through(monkeypatch, fake, synthesize)

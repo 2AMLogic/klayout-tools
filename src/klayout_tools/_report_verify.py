@@ -74,6 +74,10 @@ VOLATILE_PROVENANCE_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("provenance", "klt_git_commit"),
         ("provenance", "klt_reinstall_spec"),
         ("provenance", "klayout_version"),
+        # Issues #5660/#9670: the pip-wheel axis of a binary-backed report
+        # (`klt drc --engine klayout`, the `klayout-runset` engines), where
+        # `klayout_version` is the application's own -- volatile like it.
+        ("provenance", "klayout_module_version"),
         ("provenance", "pdk", "version"),
         # Issue #3786: the upstream commit behind a fetched PDK -- a revision
         # stamp like `version`, absent on installs that predate the record.

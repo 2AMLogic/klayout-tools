@@ -270,9 +270,28 @@ def add_extract_args_part2(
         ),
     )
     extract_parser.add_argument(
+        "--net-names-from-lvs",
+        dest="net_names_from_lvs",
+        default=None,
+        metavar="PATH",
+        help=(
+            "rename every net a `klt lvs` report's net_correspondence "
+            "covers to its reference (schematic) name (issue #9334): PATH is "
+            "a `klt lvs --format json` report whose status is 'match', "
+            "produced from this same layout with the same net-naming "
+            "options. Nets it does not cover keep their names. Fail-closed: "
+            "a report that does not describe this extraction (an unknown "
+            "layout net, one reference name for two nets, a non-match "
+            "verdict) is an error with a documented code, never a partial "
+            "rename. Nets that share a name (sibling sub-circuit copies) "
+            "cannot be told apart and are refused. Off by default -- "
+            "byte-identical to today's behavior. See docs/cli/extract.md's "
+            "'--net-names-from-lvs' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--top-cell-pins",
-        dest="top_cell_pins",
-        action="store_true",
         help=(
             "promote only labels drawn directly in the top cell to top-level "
             "pins. Extraction is flat, so by default every named net becomes a "
@@ -302,11 +321,9 @@ def add_extract_args_part2(
             "docs/cli/extract.md."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--def-pins",
-        dest="def_pins",
-        default=None,
-        metavar="PATH",
         help=(
             "derive the declared pin set automatically from this routed "
             "DEF file's own PINS section (issue #1390), instead of "

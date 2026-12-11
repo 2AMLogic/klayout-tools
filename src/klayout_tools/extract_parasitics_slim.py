@@ -68,11 +68,15 @@ def _slim_integrity(integrity: dict[str, Any]) -> dict[str, Any]:
 def coupling_by_layer_pair_histogram(nets: list[dict[str, Any]]) -> dict[str, Any]:
     """Map each layer pair to its capacitor count and summed capacitance.
 
-    Deduplicate the two copies of a capacitor using its unordered net pair
-    and value. Attribute the capacitor's full value to each vertical pair
-    in ``levels`` and to ``i/i`` for each index in ``lateral_levels``. A
-    multi-layer capacitor contributes to several buckets, so use the report
-    scalars ``cc_count`` and ``total_coupling_capacitance_ff`` for totals.
+    Deduplicate the two copies of a capacitor using its unordered pair of
+    net ids (``net_id``, falling back to the ``net`` name when a report
+    carries none) and value -- two same-labelled islands can carry
+    equal-valued capacitors that a name-keyed key would fold into one
+    (issue #9516). Attribute the capacitor's full value to each vertical
+    pair in ``levels`` and to ``i/i`` for each index in ``lateral_levels``.
+    A multi-layer capacitor contributes to several buckets, so use the
+    report scalars ``cc_count`` and ``total_coupling_capacitance_ff`` for
+    totals.
     """
     histogram: dict[str, dict[str, Any]] = {}
     seen_pairs: set[tuple[Any, ...]] = set()
@@ -80,7 +84,12 @@ def coupling_by_layer_pair_histogram(nets: list[dict[str, Any]]) -> dict[str, An
         for coupled in entry.get("coupled") or ():
             capacitance_ff = coupled["capacitance_ff"]
             pair_key = (
-                tuple(sorted((entry["net"], coupled["net"]))),
+                frozenset(
+                    (
+                        entry.get("net_id", entry["net"]),
+                        coupled.get("net_id", coupled["net"]),
+                    )
+                ),
                 capacitance_ff,
             )
             if pair_key in seen_pairs:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from klayout_tools import artifact_objects as store
 from klayout_tools.signoff import artifact_resolution, build_tier_report
 from test_artifact_store import REPO, _key, _sha
 from test_artifact_store import broker as broker
+from test_signoff_input_index_basis import _git, _git_checkout
 
 INPUT_BYTES = b"design source\n"
 INPUT_HASH = "sha256:" + hashlib.sha256(INPUT_BYTES).hexdigest()
@@ -331,3 +333,53 @@ def test_fleet_reuses_one_manifest_for_envelope_and_input(
         ("two", 1),
     ]
     assert loads == [manifest]
+
+
+def test_uri_cited_refusal_reasons_against_the_materialized_evidence_dir(
+    broker, tmp_path, monkeypatch
+):
+    """Issue #9471's refusal `reason`/`hint` are derived from the evidence
+    directory *grading* used -- the materialized file's -- not the URI label's:
+    `abspath("artifact:...")` lands under the process cwd, so a grader sitting
+    in some checkout would resolve a repo root the evidence never implied.
+
+    Graded from inside a checkout that holds an uncommitted `inv.json`, with no
+    `--repo-root`, the materialized envelope has no checkout around it: the
+    repo-scoped input is `unresolvable_scope` and the remedy is `--repo-root`.
+    Following the `git add` hint a mis-derived `untracked` would give changes
+    nothing; the root is what turns the citation `met`.
+    """
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    # Materialized files go where no checkout surrounds them, whatever TMPDIR is.
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    repo = _git_checkout(tmp_path)
+    (repo / "inv.json").write_bytes(INPUT_BYTES)
+    uri, entry = _store(
+        broker, json.dumps(_envelope({"path": "inv.json", "scope": "repo"})).encode()
+    )
+    artifacts = _write_manifest(tmp_path, entry)
+    manifest = {
+        "block": "demo",
+        "kind": "analog",
+        "evidence": {"1": {"file": uri, "content_hash": INPUT_HASH}},
+    }
+    monkeypatch.chdir(repo)  # the grader sits in a checkout that does hold inv.json
+
+    def grade(repo_root=None):
+        with artifact_resolution([artifacts]):
+            report = build_tier_report(manifest, repo_root=repo_root)
+        return next(i for i in report["items"] if i["id"] == 1)
+
+    item = grade()
+    assert item["reason"] == "unverifiable_provenance"
+    (member,) = item["detail"]["artifact_binding"]["members"]
+    assert member["reason"] == "unresolvable_scope"
+    assert "--repo-root" in item["detail"]["hint"]
+
+    _git(repo, "add", "inv.json")
+    _git(repo, "commit", "-qm", "inv")
+    (member,) = grade()["detail"]["artifact_binding"]["members"]
+    assert member["reason"] == "unresolvable_scope"
+
+    assert grade(repo_root=str(repo))["status"] == "met"

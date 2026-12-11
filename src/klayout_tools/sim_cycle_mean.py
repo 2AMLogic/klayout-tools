@@ -54,6 +54,7 @@ from typing import Any
 
 from . import sim_crossings, sim_measurement_kind, sim_window
 from ._jsonnum import is_int
+from .sim_crossings_signal import let_rhs
 from .sim_errors import SimError
 
 #: Edge polarities that can align a cycle (``either`` would make "one cycle"
@@ -164,8 +165,8 @@ def control_lines(
         body = spec["cycle_mean"]
         sig = f"{_VECTOR_PREFIX}{index}_sig"
         ref = f"{_VECTOR_PREFIX}{index}_ref"
-        lines.append(f"let {sig} = {body['signal']}")
-        lines.append(f"let {ref} = {body['align']}")
+        lines.append(f"let {sig} = {let_rhs(body['signal'])}")
+        lines.append(f"let {ref} = {let_rhs(body['align'])}")
         lines.append(f"write {rawfile_path(corner_dir, index)} {sig} {ref}")
     return lines
 

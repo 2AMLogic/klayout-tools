@@ -65,6 +65,7 @@ from .sim_crossings_reduce import (
     validate_reduce,
     validate_value_from,
 )
+from .sim_crossings_signal import let_rhs
 from .sim_errors import SimError
 
 #: The ``crossings.edge`` values: a rising crossing, a falling one, or both.
@@ -289,7 +290,7 @@ def control_lines(
     lines: list[str] = []
     for index, spec in enumerate(crossings_measurements(measurements_spec)):
         vector = f"{_VECTOR_PREFIX}{index}"
-        lines.append(f"let {vector} = {spec['crossings']['signal']}")
+        lines.append(f"let {vector} = {let_rhs(spec['crossings']['signal'])}")
         lines.append(f"write {rawfile_path(corner_dir, index)} {vector}")
     return lines
 

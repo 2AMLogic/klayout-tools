@@ -12,8 +12,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import env_provenance
-from ._provenance import build_provenance
+from . import env_provenance, env_provenance_repo
+from ._digest import content_hash
+from ._provenance import build_provenance, sha256_file
 from .decks import FinFETExtractionDeck, deck_source_path
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
 from .extract_progress import _staged
@@ -45,6 +46,7 @@ def assemble_extract_report(
     dead_metal_summary: Any,
     deck: Any,
     emit_resistance_network: Any = False,
+    safe_spice_renames: Any = None,
     deck_name: Any,
     deck_options: Any,
     declared_pins: Any,
@@ -72,6 +74,7 @@ def assemble_extract_report(
     probe_results: Any,
     rename_declared_pins: Any,
     reported_netlist_path: Any,
+    resistor_bend_approximations: Any,
     single_terminal_nets: Any,
     spef_path: Any,
     split_net_labels: Any,
@@ -83,14 +86,17 @@ def assemble_extract_report(
     unsupported_devices: Any,
     voltage_domain_warnings: Any,
     warnings: Any,
+    lvs_net_names: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the ``run_extract`` result dict (byte-identical to the inline code)."""
     # Issue #2659: `file` -- the input layout `provenance.input.content_hash`
     # below covers -- is normalised against the repo root resolved from the
     # layout's own location, the same "walk up from the input" anchor
     # `klt pex` picks for its own `layout`. `netlist_path` below is an
-    # *output* path and stays a plain string (see `SCHEMA_VERSION`).
-    repo_root = env_provenance.repo_root_for(path)
+    # *output* path and stays the real path here: `klt pex` opens it. It is
+    # scoped to `{path, scope}` where the report is emitted (issue #9595; see
+    # `extract_output_paths.scope_output_paths` and `SCHEMA_VERSION`).
+    repo_root = env_provenance_repo.checkout_root_for(path)
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -163,6 +169,11 @@ def assemble_extract_report(
         # (a device class the deck cannot extract yet, e.g. gf180mcu MOS
         # capacitors) -- see `_detect_unsupported_devices`.
         "unsupported_devices": unsupported_devices,
+        # Additive field (issue #9428): always a list, empty when no
+        # recognised resistor body with corners belongs to a class that
+        # carries no bend model -- each entry is a device whose `L` is the
+        # straight-bar `area / W`. See `extract_resistor_bends`.
+        "resistor_bend_approximations": resistor_bend_approximations,
         # Additive field (issue #555): always a list, empty when no PMOS
         # device's body net is the anonymous, KLayout-synthesized kind -- see
         # run_extract's docstring and `_detect_unbiased_pmos_body_nets` for
@@ -248,6 +259,24 @@ def assemble_extract_report(
     # each net's canonical port plus the declared names tied to it by a
     # `Rtie_*` resistor in the written `.SUBCKT`.
     result.update(_pin_ties_field(tie_declared_pins, pin_ties))
+
+    # Additive field (issue #9334): present only under
+    # `--net-names-from-lvs`, so an unflagged report is byte-identical.
+    result.update(_lvs_net_names_fields(lvs_net_names))
+
+    # Additive fields (issue #9207), present only under `--safe-spice-names`
+    # so an unflagged report is byte-identical: each `nets[]`/`devices[]`
+    # entry gains `spice_name` beside its unchanged `name`, and the
+    # `safe_spice_names` block lists every rename. Attached here, after
+    # `netlist_normalized_sha256` above was taken over the plain entries, so
+    # that numbering-independent digest is the same with and without the flag.
+    if safe_spice_renames is not None:
+        result["nets"] = _with_spice_names(
+            nets, safe_spice_renames.nets, safe_spice_renames.top_net_aliases
+        )
+        result["devices"] = _with_spice_names(devices, safe_spice_renames.devices)
+        result["safe_spice_names"] = safe_spice_renames.report_block()
+
     if pdk_info is not None:
         result["pdk"] = {
             "variant": pdk_info["variant"],
@@ -298,9 +327,29 @@ def assemble_extract_report(
         parasitics_report["model"]["resistance_network"] = RESISTANCE_NETWORK_MODEL_NOTE
 
     # Additive field (issue #948): `null` unless `--spef` was given, the
-    # resolved SPEF path otherwise -- see `run_extract`'s `spef_output`
-    # docstring paragraph and `docs/cli/extract.md`'s "SPEF export" section.
-    result["spef_path"] = spef_path
+    # written SPEF otherwise -- see `run_extract`'s `spef_output` docstring
+    # paragraph and `docs/cli/extract.md`'s "SPEF export" section. Since
+    # `schema_version` 5 (issue #9586) it is the `{path, scope}` envelope
+    # against the same `repo_root` as `file` above, so a committed `--spef`
+    # report no longer carries its producing checkout's absolute path;
+    # `spef_content_hash` binds the report to the SPEF bytes instead of a
+    # location. The file was written moments ago by `write_spef_block`, so
+    # `content_hash` is `None` only when `--spef` was omitted.
+    result["spef_path"] = (
+        None
+        if spef_path is None
+        else env_provenance.repo_relative_path(spef_path, repo_root=repo_root)
+    )
+    result["spef_content_hash"] = None if spef_path is None else content_hash(spef_path)
+    # Additive field (issue #9587): the same SPEF bytes as bare SHA-256 hex,
+    # `null` exactly when `spef_path` is. `--backend batch` verifies the SPEF it
+    # collects from the runner against it (the `netlist_sha256` counterpart);
+    # `spef_content_hash` above is the `sha256:`-prefixed form `klt sta` records.
+    # The two are one digest in two encodings, kept on purpose for different
+    # consumers (issue #9611): see the `spef_content_hash` / `spef_sha256` rows
+    # of `docs/cli/extract.md`'s report-field table.
+    # The `*DATE` header is a fixed placeholder, so repeated runs on one build agree.
+    result["spef_sha256"] = None if spef_path is None else sha256_file(spef_path)
 
     # Additive, independently-optional field (issue #2245): `null` unless
     # `--subcircuit` was given, the sliced sub-circuit's own report otherwise
@@ -371,3 +420,30 @@ def _pin_ties_field(tie_declared_pins: bool, pin_ties: list[Any]) -> dict[str, A
     """The ``pin_ties`` key of the extract report (issue #4383), present only
     under ``--tie-declared-pins``."""
     return {"pin_ties": pin_ties} if tie_declared_pins else {}
+
+
+def _lvs_net_names_fields(block: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The ``net_names_from_lvs`` key of the extract report (issue #9334),
+    present only under ``--net-names-from-lvs``."""
+    return {"net_names_from_lvs": dict(block)} if block else {}
+
+
+def _with_spice_names(
+    entries: list[dict[str, Any]],
+    renames: Mapping[str, str],
+    net_aliases: Mapping[tuple[int, str], str] | None = None,
+) -> list[Any]:
+    """``entries`` with ``spice_name`` inserted after ``name`` (issue #9207):
+    the deck's spelling of that name under ``--safe-spice-names`` -- the
+    physical net alias when labels repeat, or the original entry name,
+    with any unsafe characters renamed."""
+    result = []
+    for entry in entries:
+        name = entry["name"]
+        deck_name = (
+            net_aliases.get((entry["net_id"], name), name) if net_aliases else name
+        )
+        result.append(
+            {"name": name, "spice_name": renames.get(deck_name, deck_name), **entry}
+        )
+    return result

@@ -1,0 +1,1 @@
+- Batch sets retry remote failure diagnostics less often while shard status is unreadable. Each poll still checks the local failed receipt (#9699).

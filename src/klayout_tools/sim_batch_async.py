@@ -8,7 +8,9 @@ output. Two small entry points here let a caller hand the run off:
 * :func:`submit_only` -- the same upload + launch as the blocking path
   (:func:`sim_batch.submit_job`, :func:`sim_batch.launch_job`), then return
   the job's identity **without polling or collecting**.
-* :func:`read_job_status` -- one ``status.json`` read by job id.
+* :func:`read_job_status` -- one ``status.json`` read by job id (plus, for
+  an old ``running`` / ``executing`` record, one ``job.json`` read that
+  bounds its ``stale`` verdict, issue #9712).
 
 What a status read can report is bounded by what the fleet publishes: the
 harness writes ``status.json`` at state transitions only and carries **no
@@ -58,6 +60,7 @@ from .sim_batch_shards import (  # noqa: F401
     shard_map_request_fields,
     shard_scoped_points,
 )
+from .sim_batch_stale import stale_fields
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
 
@@ -76,12 +79,6 @@ BATCH_JOB_ID_INVALID_CODE = "batch_job_id_invalid"
 #: ``status.json`` (not booted yet) -- a normal condition, not an error.
 PENDING_STATE = "pending"
 
-#: A non-terminal job whose ``updated_at`` is older than this many seconds is
-#: reported ``stale: true`` (three :data:`~klayout_tools.sim_batch.
-#: BATCH_HEARTBEAT_INTERVAL_S` periods): a live runner that has not rewritten
-#: its status in that long is far likelier lost with its instance than slow.
-STALE_AFTER_S = 900.0
-
 #: ``status.json`` fields passed through to the status payload verbatim
 #: (absent ones are dropped, not nulled). ``progress`` (issue #4291) is an
 #: object the runner may publish while a job runs, e.g.
@@ -96,11 +93,8 @@ _STATUS_PASSTHROUGH = (
     "progress",
 )
 _STATUS_INSTANCE_FIELDS = (
-    "instance_id",
     "instance_type",
-    "availability_zone",
     "region",
-    "ami_id",
     "lifecycle",
     "spot",
     "concurrency",
@@ -370,24 +364,6 @@ def _job_head(
     )
 
 
-def _stale_seconds(state: str, updated_at: Any, now: datetime | None) -> float | None:
-    """Age in seconds of ``updated_at`` for a running job past
-    :data:`STALE_AFTER_S`, else ``None`` (terminal, pending, missing or
-    unparseable ``updated_at`` -- never a stale claim without evidence)."""
-    if state in BATCH_TERMINAL_STATES or state == PENDING_STATE:
-        return None
-    if not isinstance(updated_at, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    age = ((now or datetime.now(timezone.utc)) - parsed).total_seconds()
-    return round(age, 1) if age > STALE_AFTER_S else None
-
-
 def _failed_job_exit_reason(
     config: BatchConfig,
     job_id: str,
@@ -432,10 +408,13 @@ def read_job_status(
     nothing, whatever the state (an ``interrupted`` job is the fleet's own
     reconcile to relaunch).
 
-    A non-terminal job whose ``updated_at`` is older than
-    :data:`STALE_AFTER_S` additionally carries ``stale: true`` and
-    ``stale_seconds`` (the age of ``updated_at``); ``state`` stays the
-    runner's own value. ``now`` is for tests.
+    A non-terminal job whose ``updated_at`` is older than its staleness
+    threshold additionally carries ``stale: true`` and ``stale_seconds``
+    (the age of ``updated_at``): :data:`~klayout_tools.sim_batch_stale.
+    STALE_AFTER_S`, or for an old ``running`` / ``executing`` record the
+    job's own submitted timeout when that is longer (one bounded, best-effort
+    ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
+    ``now`` is for tests.
     """
     if not _JOB_ID_RE.match(job_id):
         raise SimError(
@@ -472,10 +451,7 @@ def read_job_status(
             payload[key] = document[key]
     if state == "failed":
         payload.update(_failed_job_exit_reason(config, job_id, document, run))
-    stale_seconds = _stale_seconds(state, document.get("updated_at"), now)
-    if stale_seconds is not None:
-        payload["stale"] = True
-        payload["stale_seconds"] = stale_seconds
+    payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(unstarted_fields(job_id, status, job_head, now))
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:

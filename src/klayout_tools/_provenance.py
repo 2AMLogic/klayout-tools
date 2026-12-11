@@ -42,11 +42,11 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from types import EllipsisType
 from typing import Any
 
-from . import build_identity
+from . import _c_stdout, build_identity
 from ._digest import (
     content_hash as content_hash,
 )
@@ -63,7 +63,9 @@ from ._digest import (
     sha256_file_required as sha256_file_required,
 )
 from ._engine_remedy import _warn_klayout_version_mismatch
-from ._report_verify import get_path
+from ._version_advisories import (
+    version_drift_advisories as version_drift_advisories,
+)
 from .decks.history import is_deck_hash_released
 
 _YOSYS_VERSION_RE = re.compile(r"Yosys\s+(\S+)")
@@ -286,7 +288,7 @@ def cell_geometry_digest(path: str | None, cell_name: str) -> str | None:
         import klayout.db as kdb
 
         layout = kdb.Layout()
-        layout.read(path)
+        _c_stdout.read_layout(layout, path)
         top = layout.cell(cell_name)
         if top is None:
             return None
@@ -340,7 +342,7 @@ def layout_geometry_digest(path: str | None) -> str | None:
         import klayout.db as kdb
 
         layout = kdb.Layout()
-        layout.read(path)
+        _c_stdout.read_layout(layout, path)
         return _hash_layout_cells(
             layout, layout.each_cell(), _LAYOUT_GEOMETRY_DIGEST_VERSION
         )
@@ -424,51 +426,6 @@ def klayout_version() -> str | None:
     """``klayout.__version__`` (the KLayout Python engine build), or ``None``
     -- mirrors ``lvs.py``'s existing engine-version lookup."""
     return build_identity.klayout_version()
-
-
-#: `provenance` fields `--check` treats as a non-fatal *advisory*
-#: rather than a hash-integrity failure (issue #1373). `klt_version` and
-#: `klayout_version` are included because they answer the question `--check`
-#: was previously silent on: "did the engine itself change between the
-#: committed run and now". `provenance.pdk.version` is deliberately left out
-#: -- unlike the tool build, a PDK release routinely differs by design
-#: between machines/CI runners without implying anything about *this*
-#: report's reproducibility, so folding it in here would make the advisory
-#: noisy rather than informative. This mirrors -- but is a distinct read
-#: path from -- `_report_verify.VOLATILE_PROVENANCE_PATHS`, which excludes
-#: all three fields from `--rerun`'s drift diff (#1106); that exclusion is
-#: unchanged by this constant.
-VERSION_ADVISORY_FIELDS: tuple[tuple[str, Callable[[], str | None]], ...] = (
-    ("klt_version", klt_version),
-    ("klayout_version", klayout_version),
-)
-
-
-def version_drift_advisories(committed: dict[str, Any]) -> list[dict[str, Any]]:
-    """Non-fatal advisories (issue #1373) naming any `provenance.<field>` in
-    `VERSION_ADVISORY_FIELDS` that differs between `committed` and the
-    engine currently running `--check`. A missing value on either side (an
-    older report predating these fields, or an unresolvable current
-    version) is "unknown", not "drift" -- it is silently skipped rather than
-    reported, so `--check` never crashes or false-positives on a report
-    format gap.
-    """
-    advisories = []
-    for field, current_getter in VERSION_ADVISORY_FIELDS:
-        report_value = get_path(committed, ("provenance", field))
-        current_value = current_getter()
-        if report_value is None or current_value is None:
-            continue
-        if report_value == current_value:
-            continue
-        advisories.append(
-            {
-                "field": f"provenance.{field}",
-                "report": report_value,
-                "current": current_value,
-            }
-        )
-    return advisories
 
 
 def _klayout_version_mismatch(actual: str | None, expected: str | None) -> bool:

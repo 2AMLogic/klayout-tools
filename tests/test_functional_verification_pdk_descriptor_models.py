@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers.pdk_install_fixtures import isolate_pdk_search_space
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import functional_verification as fv
 from klayout_tools import pdk, pdk_cell_models
 from klayout_tools._artifact_envelope import path_envelope
@@ -26,15 +28,12 @@ from klayout_tools.functional_verification_run_inputs import resolve_run_inputs
 from klayout_tools.pdk_cell_models import resolve_cell_models_for_cell_library
 from klayout_tools.pdk_descriptor import DescriptorError, load_descriptor
 
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
+
 LIB = "asap7sc7p5t_rvt"
 # Deliberately not alphabetical: the declared order is the contract.
 MODELS = ["SEQ", "AO", "SIMPLE"]
 NETLIST = b"module gcd(input a, output y); assign y = a; endmodule\n"
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
 
 
 def _descriptor_root(tmp_path, *, views=None, assets=None):

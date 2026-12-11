@@ -675,13 +675,12 @@ def test_gate_refuses_real_private_canary(tmp_path):
 
 @_SKIP_NO_NETWORK
 @pytest.mark.parametrize("repo", ["2AMLogic/gf180-bandgap"])
-def test_full_ingest_real_public_canary_with_layout(tmp_path, repo):
-    """gf180-bandgap has a real, committed layout GDS as of issue #896 --
-    this exercises `find_layout_gds` -> stage -> render against the repo's
-    actual flatter `layout/<block>/` shape, not just the synthetic fixture
-    in `test_gds_found_upgrades_to_ok_status`. sky130-bandgap's own current
-    run is GDS-less as of #8586 -- see `test_ingest_canary_latest_pointer.py`.
-    """
+def test_full_ingest_real_public_canary_with_layout(
+    tmp_path, repo, transient_visibility_retry
+):
+    """gf180-bandgap's real, committed layout GDS (issue #896) exercises
+    `find_layout_gds` -> stage -> render on the repo's flatter `layout/<block>/`
+    shape; `transient_visibility_retry` re-reads its visibility probe (#9728)."""
     blocks_dir = tmp_path / "blocks"
     layout = ic.ingest(repo, blocks_dir=blocks_dir, cache_dir=tmp_path / "cache")
 

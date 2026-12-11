@@ -10,7 +10,7 @@ function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        "flex flex-col overflow-hidden rounded-xl border border-border bg-panel text-fog transition-[transform,box-shadow,border-color] duration-150",
+        "flex flex-col overflow-hidden rounded-xl border border-border bg-panel text-fog",
         className,
       )}
       {...props}

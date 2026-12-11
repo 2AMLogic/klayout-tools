@@ -69,7 +69,8 @@ data/state/cache directories are pinned beneath the launch directory.
 `OPENCODE_CONFIG_DIR` is a content-keyed tree at
 `<workspace-hash>/bindings/<digest>/opencode/`, shared by every launch of that
 workspace whose bindings hash identically (the plugin source is `include_str!`'d
-and its dependency is pinned, so the bytes are fixed by the daemon build). It
+and its dependency is pinned — to the probed CLI's version on a host launch,
+#16377 — so the bytes are fixed by the daemon build and the host's CLI). It
 holds the generated `plugins/loom.ts`, the pinned `package.json`, and the
 `node_modules/` the CLI resolves from them — ~126 MB and ~7,300 files that were
 previously re-installed per launch and never removed (30–37 GB per fleet host,
@@ -113,10 +114,73 @@ launches and interactive harness sessions keep their previous behavior.
 
 The OpenCode binding depends on the matching
 `@opencode-ai/plugin` package; OpenCode installs it into that isolated config
-directory. That package's pin moves with `OPENCODE_VERSION` (`harness-pins.yml`).
-It was live-verified against an OpenCode 1.18.31 host; whether a 2.x host loads
-it is unverified. No
+directory. On a host launch that package's pin is the probed CLI's own
+version (`provision::plugin_version`, #16377): the CLI's installer puts
+`@opencode-ai/plugin` at the version of the CLI that runs it whatever the
+manifest asks for, so the manifest, the lockfile and the installed tree agree.
+Only a plain `1.x` release is followed; a 2.x or prerelease CLI, and the
+container image (whose CLI is the image pin by construction), keep the image
+pin, which moves with `OPENCODE_VERSION` (`harness-pins.yml`) exactly as
+before. The binding was live-verified against an OpenCode 1.18.31 host;
+whether a 2.x host loads it is unverified. No
 global CLI model/login settings are rewritten by Loom dispatch.
+
+### OpenCode start path (#16377)
+
+**What a start does.** `Config.get()` runs OpenCode's own installer (`Npm.install`,
+the npm `Arborist` linked into the bundle, which builds its npm config from
+`process.env` and so honours `npm_config_*`) over **every** config directory —
+the per-launch `$XDG_CONFIG_HOME/opencode` as well as the shared binding tree —
+and `Plugin.init()` waits on all of them before `init`. The installer resolves
+against registry.npmjs.org unless the directory already satisfies it: a
+`node_modules/` is present, and every dependency `package.json` names is named
+in the lockfile's root entry. Read from the 1.18.31 bundle; the names, not
+the versions, are what it compares.
+
+**What went wrong.** The shared tree satisfies that after its one install, but
+the per-launch config directory is fresh every launch, so the CLI re-installed
+~126 MB of `@opencode-ai/plugin` there on every start, through the registry,
+and a stalled registry held `init` for as long as npm's fetch timeouts allowed.
+The request that hangs is the uncached `security-advisory` audit POST; manifest
+and tarball reads are served from `~/.npm`. Before the fix, on
+`opencode` 1.18.31 with a scratch data home and one binding tree copied from a
+fleet host (2026-12-01): reachable 5.4 s, refused 2.5 s, 502 2.5 s, and with a
+proxy that accepts and never answers **no `init` within 60 s and the plugin
+never loaded**. Making the pin consistent alone changed none of that (5.5 s;
+still no `init`). The host's own log held 2,956 bootstraps at median 4.8 s,
+p99 70.5 s, max 2,754 s, 136 over 20 s. On that host 17 live launch
+directories held 1.1 GB of these per-launch installs.
+
+**What Loom does now** (`native_tools::provision::install`):
+
+- *Warm tree* — `node_modules/@opencode-ai/plugin` at the pin and a lockfile
+  root entry naming it (`shared::installed`). The per-launch config directory is
+  seeded with the binding's `package.json` and lockfile, and its `node_modules`
+  is a symlink to the binding tree's, so the installer's own check passes there
+  too and it does nothing; `npm_config_offline=true` besides, so a CLI whose
+  check ever drifts from the one read here fails that install from cache rather
+  than stalling the launch. Measured on a scratch data home: `bootstrapping`→`init`
+  **0.18–0.22 s in all four registry scenarios, zero registry connections,
+  the plugin's four `loom_*` tools in the model request, and no file of the
+  shared tree touched**; and through the real path — this build's
+  `loom-daemon spawn-worker` launching the host's 1.18.31 against a warm
+  tree — 0.14–0.17 s in all four scenarios, plugin loaded, four tools. Inside
+  an OpenCode seat the container's own config directory is persistent and warm
+  by itself, so only the env applies.
+- *Cold tree* — first launch per (workspace, pin), or a damaged one. The CLI
+  installs online as before, with the audit off and every fetch bounded
+  (`fetch-timeout` 20 s, one retry, 2 s backoff cap). Measured with a warm npm
+  cache: 3.3–3.8 s to `init` in all four scenarios, plugin loaded. With a cold
+  cache too: reachable 5.4 s (27 registry connections, plugin loaded); hanging
+  **41.3 s to `init`, then failed closed** — the plugin cannot be installed
+  without a registry, but the start is bounded instead of waiting out npm's
+  5-minute default.
+
+The reaper removes the symlink, never its target (`remove_dir_all` does not
+follow symlinks). A pin change is a new tree and therefore one cold install per
+(workspace, pin), as before. The distribution this fixed is exported as
+`loom.native.opencode_bootstrap_bucket{le}` (see [`telemetry-schema.md`](telemetry-schema.md)),
+read from every `opencode.log` the daemon can see.
 
 ## Policy timeout vs. denial (#8451)
 

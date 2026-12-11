@@ -37,7 +37,7 @@ import pytest
             "extract_parasitics_coupling",
             "from klayout_tools.decks import sky130\n"
             "assert m.compute_coupling(kdb.Circuit(), sky130.PARASITICS, 0.001, "
-            "[{} for _ in sky130.PARASITICS.metals], {}, "
+            "[{} for _ in sky130.PARASITICS.metals], {}, net_ids={}, "
             "critical_nets=frozenset({'A'})) == ({}, [])\n"
             "assert 'klayout_tools.extract_parasitics' not in sys.modules",
         ),

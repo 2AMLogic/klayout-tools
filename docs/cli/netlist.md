@@ -807,6 +807,17 @@ matching `klt netlist: warning:` line on stderr (issue #5639; details above).
 This warning is independent of #2680's declared-root mismatch warning — an
 rcfile declaring the other variant's directory fires both.
 
+**`HOME` fallback (issue #9734).** xschem creates `$HOME/.xschem` before it
+reads any rc file and exits when it cannot, so an unset, missing or unwritable
+`HOME` used to end the export with `xschem produced no fresh netlist file`.
+When `$HOME` is not a writable directory, `klt netlist` launches xschem with
+`HOME` set to the run's
+[private temp directory](#-o-always-points-at-a-private-temp-directory), which
+is removed with the run, on success or failure. A writable `HOME` is passed
+through unchanged, so `~/.xschem/xschemrc` is still read, and klt's own
+environment is never modified. Under the fallback that file is not read, so
+give the project's rc file with `--rcfile`.
+
 ## JSON output
 
 ```json
@@ -943,10 +954,11 @@ never an absent key, in either backend.
 ### `environment.remote` (`--backend batch` only)
 
 The fields `klt sim` reports for a batch job (`provider`, `job_id`,
-`bucket`, `region`, `instance_id`, `instance_type`, `availability_zone`,
-`ami_id`, `lifecycle`, `spot`, `state`, `exit_code`, `concurrency`,
-`physical_cores`, `elapsed_seconds`, `runner_klt_version`,
-`client_klt_version`, `runner_compatibility`), plus:
+`region`, `instance_type`, `lifecycle`, `spot`, `state`, `exit_code`,
+`concurrency`, `physical_cores`, `elapsed_seconds`, `runner_klt_version`,
+`client_klt_version`, `runner_compatibility`; never the instance's cloud
+identity — `instance_id`, `availability_zone`, `ami_id` — nor the bucket,
+see [sim.md](sim.md)), plus:
 
 | Field | Type | Description |
 | --- | --- | --- |

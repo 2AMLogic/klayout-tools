@@ -36,7 +36,6 @@ from . import (
     layout_metrics_cmd,
     layout_plan_cmd,
     lef_abstract_cmd,
-    mcp_cmd,
     mom_cmd,
     place_and_route_cmd,
     power_cmd,
@@ -79,11 +78,15 @@ from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
 from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
+from .parsers.cut import add_cut_parser
 from .parsers.deck import add_deck_parser
 from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
 from .parsers.env_provenance import add_emit_parser
 from .parsers.extract import add_extract_parser
+from .parsers.inspect import add_inspect_parser
+from .parsers.liberty import add_liberty_parser
+from .parsers.mcp import add_mcp_parser
 from .parsers.pdk import add_pdk_parser
 from .parsers.pex import add_pex_parser
 from .parsers.signoff import add_signoff_parser
@@ -214,7 +217,9 @@ def create_parser() -> argparse.ArgumentParser:
     _add_cells_parser(subparsers)
     cell_hash_cmd.add_parser(subparsers, _add_format_arg)
     _add_clip_parser(subparsers)
+    add_inspect_parser(subparsers, _add_format_arg)
     add_components_parser(subparsers, _add_format_arg)
+    add_cut_parser(subparsers, _add_format_arg)
 
     add_drc_parser(
         subparsers,
@@ -291,6 +296,8 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_characterize_parser(subparsers, _add_format_arg)
 
+    add_liberty_parser(subparsers, _no_subcommand_handler, _add_format_arg)
+
     _add_eval_parser(subparsers)
 
     _add_gen_parser(subparsers)
@@ -342,7 +349,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     _add_design_centering_parser(subparsers)
 
-    _add_mcp_parser(subparsers)
+    add_mcp_parser(subparsers, _no_subcommand_handler)
 
     return parser
 
@@ -1185,8 +1192,7 @@ def _add_yield_sensitivity_parser(subparsers: argparse._SubParsersAction) -> Non
         "yield-sensitivity",
         help=(
             "campaign parameter draws + output values -> ranked "
-            "contribution to the spread (needs the klt-yield-native "
-            "extension)"
+            "contribution to the spread (needs the klt-yield-native extension)"
         ),
         description=(
             "Rank a completed Monte Carlo campaign's device/process "
@@ -1704,12 +1710,12 @@ def _add_equiv_parser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "verify a previously committed 'klt equiv --format json' "
             "report (REPORT) instead of running a fresh proof, against the "
-            "request given positionally (issues #2224 + #2280). Cheap mode "
-            "(default): re-resolve and re-hash the request's gold/gate "
-            "sources and compare against REPORT's recorded "
-            "provenance.input.content_hash -- no Yosys run. Combine with "
-            "--rerun for full mode. Exits 0 if still consistent, 3 if "
-            "drifted -- see docs/cli/equiv.md, '--check / --rerun'"
+            "request given positionally (issues #2224 + #2280). Cheap mode (default):"
+            " re-hash the request's gold/gate sources and liberty/blackbox files"
+            " and compare REPORT's recorded provenance.input.content_hash/"
+            "aux_content_hash -- no Yosys run. Combine with --rerun for full mode."
+            " Exits 0 if still consistent, 3 if drifted -- see docs/cli/equiv.md,"
+            " '--check / --rerun'"
         ),
     )
     equiv_parser.add_argument(
@@ -2076,8 +2082,7 @@ def _add_place_and_route_parser(subparsers: argparse._SubParsersAction) -> None:
             "as its reference instead of `klt synthesize`'s pre-CTS one. "
             "Runs `openroad` as a subprocess (once per stage) -- requires "
             "an `openroad` binary on `$PATH`. Takes a request-document path "
-            "(like `klt synthesize`/`klt lvs`/`klt sim`), not positional "
-            "file args."
+            "(like `klt synthesize`/`klt lvs`/`klt sim`), not positional file args."
         ),
     )
     place_and_route_parser.add_argument(
@@ -2613,68 +2618,6 @@ def _add_kb_parser(subparsers: argparse._SubParsersAction) -> None:
     validate_parser.set_defaults(func=kb_cmd.run_validate)
 
 
-def _add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``mcp`` verb: stdio MCP bridge over the registry (#2830)."""
-    mcp_parser = subparsers.add_parser(
-        "mcp",
-        help="serve the klt verbs to MCP-capable agent frameworks",
-        description=(
-            "Model Context Protocol bridge. `klt mcp serve` runs a stdio MCP "
-            "server exposing one tool per klt verb, generated from this "
-            "argument parser; each call runs `klt <verb> ... --format json` "
-            "in a subprocess, so docs/json-contract.md stays the single "
-            "contract. Needs the optional extra: pip install "
-            "'klayout-tools[mcp]'. See docs/guides/mcp-server.md."
-        ),
-    )
-    mcp_sub = mcp_parser.add_subparsers(dest="mcp_command", metavar="<subcommand>")
-    mcp_parser.set_defaults(func=_no_subcommand_handler(mcp_parser))
-    serve_parser = mcp_sub.add_parser(
-        "serve",
-        help="run the stdio MCP server",
-        description=(
-            "Serve MCP over stdio (stdout is the protocol channel; nothing "
-            "else is written there). Paths in tool calls resolve against "
-            "--workspace-root, which is also each subprocess's cwd."
-        ),
-    )
-    serve_parser.add_argument(
-        "--workspace-root",
-        default=".",
-        help="directory relative paths in tool calls resolve against (default: cwd)",
-    )
-    serve_parser.add_argument(
-        "--enable-verb",
-        action="append",
-        default=[],
-        metavar="VERB",
-        help=(
-            "expose a verb that is hidden by default (fleet-dispatching: "
-            "yield-campaign); repeatable"
-        ),
-    )
-    serve_parser.add_argument(
-        "--allow-fleet",
-        action="store_true",
-        help=(
-            "expose every hidden verb and permit --backend remote/batch "
-            "(provisions cloud hosts / submits to the batch fleet)"
-        ),
-    )
-    serve_parser.add_argument(
-        "--allow-outside-workspace",
-        action="store_true",
-        help="do not reject path arguments that resolve outside --workspace-root",
-    )
-    serve_parser.add_argument(
-        "--timeout",
-        type=float,
-        default=900.0,
-        help="per-call subprocess timeout in seconds (default: 900)",
-    )
-    serve_parser.set_defaults(func=mcp_cmd.run_serve)
-
-
 def _add_layers_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``layers`` verb: enumerate layers of a GDSII/OASIS stream."""
     layers_parser = subparsers.add_parser(
@@ -2811,8 +2754,7 @@ def _add_layout_metrics_parser(subparsers: argparse._SubParsersAction) -> None:
             "Aggregate klt layers/cells/drc output for a block directory into "
             "a single normalized layout.json, the gallery site's data "
             "contract (epic #13). Never recomputes metrics ad hoc -- it "
-            "calls the same library functions that back klt layers/klt "
-            "cells/klt drc."
+            "calls the same library functions that back klt layers/klt cells/klt drc."
         ),
     )
     layout_metrics_parser.add_argument(
@@ -2864,8 +2806,7 @@ def _add_precheck_parser(subparsers: argparse._SubParsersAction) -> None:
             "on drawn geometry) against a GDSII or OASIS layout file, and "
             "report each check's own pass/fail/skipped result -- distinct "
             "from `klt drc`'s width/space/enclosure design-rule deck. Runs "
-            "fully headless via KLayout's native batch database API -- no "
-            "GUI, no Qt."
+            "fully headless via KLayout's native batch database API -- no GUI, no Qt."
         ),
     )
     precheck_parser.add_argument("file", help="path to a GDSII or OASIS layout file")

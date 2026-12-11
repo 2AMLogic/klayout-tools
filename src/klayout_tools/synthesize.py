@@ -142,9 +142,9 @@ rule file inserted between ``hierarchy`` and ``synth`` (see
 ``_TECHMAP_FAIL_`` so only the probed widths are replaced and every other
 ``$add`` keeps Yosys's own expansion. Every substituted adder is proven
 equivalent to a behavioural ``a + b + cin`` by ``klt equiv`` before it is
-kept (:func:`_verify_generated_adder`) -- scoped to the *adder module*
-rather than the whole design, which is both far cheaper and, unlike a
-whole-design check, usable on the sequential canaries that motivated the
+kept (:func:`~klayout_tools.synthesize_arithmetic_stages._verify_generated_adder`) --
+scoped to the *adder module* rather than the whole design, which is both far cheaper
+and, unlike a whole-design check, usable on the sequential canaries that motivated the
 lever. Off by default (``arithmetic`` absent -> ``response.arithmetic`` is
 ``None``, byte-identical script). Multipliers (compressor trees) and search
 over cell maps are explicit non-goals. See ``docs/cli/synthesize.md``'s
@@ -230,11 +230,11 @@ import tempfile
 import uuid
 from typing import Any, NamedTuple
 
-from . import env_provenance, synthesize_abc
+from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
 from . import synthesize_timeout as ytimeout
-from ._digest import netlist_digest_fields
+from ._digest import legacy_combined_content_hash, netlist_digest_fields
 from ._engine_proc import run_in_group
 from ._jsonnum import is_finite_number, is_int, is_number
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
@@ -264,6 +264,7 @@ from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
 from .liberty_parse import LibertyParseError, parse_liberty_text
+from .macro_blackbox import verilog_declared_modules
 from .pdk_cells import resolve_liberty_for_cell_library
 from .request_paths import RequestPaths, resolve_readable_files
 from .restructure import RestructureError, restructure_for_timing
@@ -315,12 +316,18 @@ from .synthesize_driving_cell import (
     DONT_USE_PATTERN_RE as _DONT_USE_PATTERN_RE,
 )
 from .synthesize_driving_cell import (
+    LATCH_MAP_POLARITIES as _LATCH_MAP_POLARITIES,
+)
+from .synthesize_driving_cell import (
     first_matching_glob,
+    latch_map_liberty_error,
+    latch_map_techmap_text,
     resolve_dont_use_globs,
 )
 from .synthesize_driving_cell import (
     liberty_cell_names as _liberty_cell_names,
 )
+from .synthesize_equiv_declarations import build_equiv_request
 from .synthesize_library_hint import (
     library_capability_warnings as _library_capability_warnings,
 )
@@ -931,7 +938,7 @@ def run_synthesize(
     request = load_request(request_path)
     mapping = synthesize_abc.resolve_mapping(request, request_path, SynthesizeError)
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    repo_root = env_provenance.find_repo_root(request_dir)
+    repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     engine = request.get("engine", "yosys")
     if engine not in SUPPORTED_ENGINES:
@@ -1053,6 +1060,10 @@ def run_synthesize(
     output_dir = _create_run_directory(
         request_dir, request, ignore_outputs_dir=_scratch_run_dir
     )
+    # Issue #9245: refused here, before any engine probe or synthesis pass runs.
+    latch_map_report, latch_techmap_path = _prepare_latch_map(
+        latch_map_request, liberty_path, output_dir, hdl_toplevel
+    )
 
     # Issue #4198: opt-in sv2v pre-conversion. Converted once; every pass
     # that reads sources below gets the converted path, while the provenance
@@ -1122,10 +1133,6 @@ def run_synthesize(
         constr_inputs=constr_inputs,
     )
 
-    latch_map_report, latch_techmap_path = _prepare_latch_map(
-        latch_map_request, liberty_path, output_dir, hdl_toplevel
-    )
-
     arithmetic = None
     adder_sources: tuple[str, ...] = ()
     adder_techmap_path: str | None = None
@@ -1138,14 +1145,13 @@ def run_synthesize(
             hdl_toplevel=hdl_toplevel,
             engine_options=engine_options,
             equiv_timeout_s=equiv_timeout_s,
-            repo_root=repo_root,
+            repo_root=out_root,
             parameters=parameters,
             defines=defines,
         )
 
-    # Issue #7010: on engines that lose ABC's redirected stdout (the WASI
-    # builds), stage the engine's own constrained script with `stime -pd`
-    # so its statistics dump lands in the run directory and is recoverable.
+    # WASI builds lose ABC's redirected stdout. Stage the engine's own
+    # constrained script with `stime -pd` to recover timing (#7010, #9249).
     stats_capture = plan_abc_stats_capture(
         output_dir,
         constrained=constr_inputs is not None,
@@ -1182,11 +1188,9 @@ def run_synthesize(
     )
 
     try:
-        # Issue #7010: with the statistics-dump capture staged, Yosys runs
-        # from this run's own directory (the run sibling carries absolute
-        # paths for exactly this) so ABC's `stats.txt` cannot land anywhere
-        # shared. Without it, the pre-#7010 cwd rule stands: `repo_root`
-        # whenever relative-form paths were embedded.
+        # During capture, the runnable Yosys script uses absolute paths so
+        # ABC can write stats.txt in this run's directory. Otherwise keep
+        # repo_root for relative paths, including filenames in $readmemh.
         executed_script_path, yosys_log = abc_stages.run_mapping(
             scripts,
             cwd=output_dir if stats_capture is not None else repo_root,
@@ -1195,7 +1199,7 @@ def run_synthesize(
         _assert_inputs_unchanged(input_state)
         return exc.report(
             hdl_toplevel,
-            repo_root,
+            out_root,
             provenance,
             mapping,
             arithmetic=arithmetic,
@@ -1302,6 +1306,7 @@ def run_synthesize(
             engine=equiv_engine,
             parameters=parameters,
             defines=defines,
+            macro_inputs=tuple(macro_inputs),
         )
 
     sta, sta_unavailable_reason = _read_sta_timing(
@@ -1320,9 +1325,10 @@ def run_synthesize(
             resolved_sources=elab_sources,
             max_iterations=restructure_max_iterations,
             equiv_timeout_s=equiv_timeout_s,
-            repo_root=repo_root,
+            repo_root=out_root,
             parameters=parameters,
             defines=defines,
+            macro_inputs=tuple(macro_inputs),
         )
 
     response: dict[str, Any] = {
@@ -1356,17 +1362,16 @@ def run_synthesize(
         # `null` when that cannot be established from the resolved liberty.
         # Always present; additive fields, no `schema_version` bump
         # (docs/json-contract.md).
-        # `blackbox_source`/`blackbox_path` additionally record *how* each
-        # macro was made visible to Yosys (`"liberty"` /
-        # `"verilog_blackbox"` / `"lef"`, the last being a stub this run
-        # generated into the run directory) -- see
-        # `_macro_blackbox_inputs`.
+        # `blackbox_source`/`blackbox_path` record *how* each macro was made visible
+        # to Yosys: `"liberty"`, `"verilog_blackbox"`, or `"lef"` -- the last a stub
+        # this run generated, an output (#9460). See `_macro_blackbox_inputs`.
         "macros": [
             {
                 **entry,
                 "blackbox_source": macro_input["source"],
                 "blackbox_path": env_provenance.repo_relative_path(
-                    macro_input["path"], repo_root=repo_root
+                    macro_input["path"],
+                    repo_root=out_root if macro_input["source"] == "lef" else repo_root,
                 ),
             }
             for entry, macro_input in zip(
@@ -1446,14 +1451,14 @@ def run_synthesize(
         "memory_mapping": memory_mapping,
         "blackbox_modules": blackbox_modules,
         "netlist_path": env_provenance.repo_relative_path(
-            netlist_path, repo_root=repo_root
+            netlist_path, repo_root=out_root
         ),
         # Issues #2452/#7277: the exact-file digest and its banner-normalised
         # companion, both from the internal absolute path after final
         # processing — see `_digest.netlist_digest_fields`.
         **netlist_digest_fields(netlist_path),
         "script_path": env_provenance.repo_relative_path(
-            script_path, repo_root=repo_root
+            script_path, repo_root=out_root
         ),
         # Issue #1870: the script Yosys was actually handed. Equal to
         # `script_path` whenever no `$PDK_ROOT` token was written (a liberty
@@ -1462,7 +1467,7 @@ def run_synthesize(
         # nameable, and never has to be inferred from a filename convention.
         # Additive field, no `schema_version` bump (docs/json-contract.md).
         "run_script_path": env_provenance.repo_relative_path(
-            executed_script_path, repo_root=repo_root
+            executed_script_path, repo_root=out_root
         ),
         "provenance": provenance,
         **ytimeout.timeout_fields(budget_s),
@@ -1473,7 +1478,7 @@ def run_synthesize(
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
     _attach_latch_map_report(
-        response, latch_map_report, latch_techmap_path, repo_root=repo_root
+        response, latch_map_report, latch_techmap_path, repo_root=out_root
     )
     if arithmetic is not None:
         arithmetic["selected_measured"] = _candidate_measurement(
@@ -1641,14 +1646,13 @@ def _verify_synthesis_equivalence(
     request_filename: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> dict[str, Any]:
     """The ``verify_equivalence`` gate :func:`run_synthesize` calls after a
     successful synthesis: reuses :func:`klayout_tools.equiv.run_equiv`'s
-    existing request contract, with ``gold`` set to the same RTL ``sources``
-    this synthesis run just read and ``gate`` set to the netlist it just
-    produced (``liberty`` attached so the standard-cell instances resolve as
-    real logic, not an undefined blackbox -- see
-    :func:`klayout_tools.equiv._resolve_side`'s own docs).
+    existing request contract, built by
+    :func:`~klayout_tools.synthesize_equiv_declarations.build_equiv_request`
+    (``gold`` = the RTL this run read, ``gate`` = the netlist it produced).
 
     The equiv request is written to a real file under
     ``synthesize_output_dir`` (this run's own ``.klt/synthesize/`` -- never
@@ -1677,22 +1681,16 @@ def _verify_synthesis_equivalence(
         synthesize_output_dir,
         request_filename or f"equiv_request_{hdl_toplevel}.json",
     )
-    equiv_request: dict[str, Any] = {
-        "gold": {"sources": resolved_sources, "top": hdl_toplevel},
-        "gate": {
-            "sources": [netlist_path],
-            "top": hdl_toplevel,
-            "liberty": liberty_path,
-        },
-    }
-    if engine is not None:
-        equiv_request["engine"] = engine
-    if parameters:
-        # Issue #3466: the gold RTL must be elaborated like the synthesis was.
-        equiv_request["gold"]["parameters"] = dict(parameters)
-    if defines:
-        # Issue #4196: ... and preprocessed with the same defines.
-        equiv_request["gold"]["defines"] = dict(defines)
+    equiv_request = build_equiv_request(
+        sources=resolved_sources,
+        hdl_toplevel=hdl_toplevel,
+        netlist_path=netlist_path,
+        liberty_path=liberty_path,
+        engine=engine,
+        parameters=parameters,
+        defines=defines,
+        macro_inputs=macro_inputs,
+    )
     try:
         with open(equiv_request_path, "w", encoding="utf-8") as handle:
             json.dump(equiv_request, handle, indent=2)
@@ -1732,6 +1730,7 @@ def _run_timing_restructuring(
     repo_root: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> dict[str, Any]:
     """The ``restructure_timing`` gate :func:`run_synthesize` calls after the
     ``sta`` stage: runs
@@ -1815,6 +1814,7 @@ def _run_timing_restructuring(
             request_filename=f"equiv_request_{hdl_toplevel}_restructured.json",
             parameters=parameters,
             defines=defines,
+            macro_inputs=macro_inputs,
         )
 
     # Issue #1844: `restructured_netlist_path` is `restructure_for_timing`'s
@@ -2476,7 +2476,7 @@ def _write_script(
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
     ``dfflibmap`` -> ``abc -liberty`` -> ``clean`` -> ``setundef`` ->
-    ``hilomap`` -> ``stat``/``write_verilog``) into ``script_path``.
+    ``hilomap`` -> ``clean`` -> ``stat``/``write_verilog``) into ``script_path``.
 
     The ``abc`` line carries the issue #807 additions when the resolved
     ``cell_library`` has table entries for them:
@@ -2498,8 +2498,8 @@ def _write_script(
     ``tie_cells`` (issue #854, a :data:`_TIE_CELLS` entry) adds a
     ``setundef -zero`` line (issue #1973) immediately followed by
     ``hilomap -hicell <cell> <port> -locell <cell> <port>``, mapping every
-    remaining constant driver onto a real standard cell. Both lines'
-    position is load-bearing: **after** ``clean`` (they can only rewrite the
+    remaining constant driver onto a real standard cell, then ``clean`` (#9242). The
+    pair's position is load-bearing: **after** ``clean`` (they can only rewrite the
     constants ABC/``clean`` left behind) and **before** ``stat``/
     ``write_verilog`` (the tie cells they insert are real instances, so they
     must be counted in ``instance_count``/``area_um2`` and present in the
@@ -3234,19 +3234,17 @@ def _read_sta_timing_flat(
         )
 
 
-_NETLIST_MODULE_RE = re.compile(r"^\s*module\s+(\\\S+|[A-Za-z_][\w$]*)", re.MULTILINE)
-
-
 def _netlist_is_hierarchical(netlist_path: str) -> bool:
     """Whether the netlist file defines more than one distinct module
-    (issue #4224). A cheap text check; an unreadable file is not
+    (issue #4224), read from the text by :func:`verilog_declared_modules`
+    (issue #9216); no engine is spawned. An unreadable file is not
     hierarchical, leaving the error to the engine call as before."""
     try:
         with open(netlist_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
     except OSError:
         return False
-    return len(set(_NETLIST_MODULE_RE.findall(text))) > 1
+    return len(set(verilog_declared_modules(text))) > 1
 
 
 def _flatten_netlist_for_sta(
@@ -3400,20 +3398,17 @@ def _compute_leakage(
     return total_nw, dict(sorted(leakage_by_type.items()))
 
 
-#: Latch polarities ``request.latch_map`` may map, to the Yosys internal
-#: primitive each one rewrites (issue #4458). ``$_DLATCH_N_`` is transparent
-#: while its enable is low, ``$_DLATCH_P_`` while high.
-_LATCH_MAP_POLARITIES = {"positive": "$_DLATCH_P_", "negative": "$_DLATCH_N_"}
 _LATCH_MAP_PIN_KEYS = ("enable", "data", "q")
 _LATCH_MAP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
-def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | None:
+def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     """``request.latch_map`` (issue #4458) shape-validated, or ``None`` when
-    absent. ``{"positive"|"negative": {"cell", "enable", "data", "q"}}``: the
-    library latch each inferred ``$_DLATCH_*_`` is mapped onto. An omitted
-    polarity stays unmapped. Raises :class:`SynthesizeError` on any other
-    shape (unknown key, missing pin, non-identifier name, empty object)."""
+    absent. ``{"positive"|"negative": {"cell", "enable", "data", "q",
+    "invert_enable"?}}``: the library latch each inferred ``$_DLATCH_*_`` is
+    mapped onto. An omitted polarity stays unmapped. Raises
+    :class:`SynthesizeError` on any other shape (unknown key, missing pin,
+    non-identifier name, non-boolean flag, empty object)."""
     if "latch_map" not in request:
         return None
     latch_map = request["latch_map"]
@@ -3429,7 +3424,7 @@ def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | N
         "latch_map",
         SynthesizeError,
     )
-    resolved: dict[str, dict[str, str]] = {}
+    resolved: dict[str, dict[str, Any]] = {}
     for polarity in _LATCH_MAP_POLARITIES:
         if polarity not in latch_map:
             continue
@@ -3439,12 +3434,12 @@ def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | N
             raise SynthesizeError(f"{where} must be an object")
         reject_unknown_keys(
             entry,
-            frozenset(("cell", *_LATCH_MAP_PIN_KEYS)),
+            frozenset(("cell", "invert_enable", *_LATCH_MAP_PIN_KEYS)),
             "request",
             f"latch_map.{polarity}",
             SynthesizeError,
         )
-        resolved_entry: dict[str, str] = {}
+        resolved_entry: dict[str, Any] = {}
         for key in ("cell", *_LATCH_MAP_PIN_KEYS):
             value = entry.get(key)
             if not isinstance(value, str) or not _LATCH_MAP_NAME.fullmatch(value):
@@ -3455,12 +3450,25 @@ def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | N
             resolved_entry[key] = value
         if len(set(resolved_entry[k] for k in _LATCH_MAP_PIN_KEYS)) != 3:
             raise SynthesizeError(f"{where} enable, data and q must be distinct pins")
+        if _latch_map_inverts_enable(where, entry):
+            resolved_entry["invert_enable"] = True
         resolved[polarity] = resolved_entry
     return resolved
 
 
+def _latch_map_inverts_enable(where: str, entry: dict[str, Any]) -> bool:
+    """``entry``'s optional ``invert_enable`` flag (issue #9411): ``True`` only
+    when the request set it, ``False`` when omitted or ``false``, so a resolved
+    entry carries the key only for an inversion; any other value is a
+    :class:`SynthesizeError`."""
+    invert_enable = entry.get("invert_enable", False)
+    if not isinstance(invert_enable, bool):
+        raise SynthesizeError(f"{where}.invert_enable must be a boolean")
+    return invert_enable
+
+
 def _prepare_latch_map(
-    latch_map: dict[str, dict[str, str]] | None,
+    latch_map: dict[str, dict[str, Any]] | None,
     liberty_path: str,
     output_dir: str,
     hdl_toplevel: str,
@@ -3471,7 +3479,7 @@ def _prepare_latch_map(
         return None, None
     report = _validate_latch_map_against_liberty(latch_map, liberty_path)
     techmap_path = os.path.join(output_dir, f"{hdl_toplevel}_latch_map.v")
-    _write_script_text(techmap_path, _latch_techmap_text(latch_map))
+    _write_script_text(techmap_path, latch_map_techmap_text(latch_map))
     return report, techmap_path
 
 
@@ -3492,44 +3500,24 @@ def _attach_latch_map_report(
 
 
 def _validate_latch_map_against_liberty(
-    latch_map: dict[str, dict[str, str]], liberty_path: str
+    latch_map: dict[str, dict[str, Any]], liberty_path: str
 ) -> dict[str, Any]:
-    """Reject a ``latch_map`` cell absent from the resolved liberty (issue
-    #4458) and return the response's ``latch_map`` block. When the cell list
-    cannot be established the check is skipped (``validated: false``), the
-    same posture as :func:`_validate_dont_use_against_liberty`."""
+    """Reject a ``latch_map`` entry the resolved liberty refuses -- a cell it
+    does not define (#4458), a wrong-polarity latch (#9215; with
+    ``invert_enable`` the cell must be of the *opposite* polarity, #9411), or
+    a pin the cell lacks or uses in another role (#9245) -- and return the
+    response's ``latch_map`` block; with no cell list every check is skipped
+    (``validated: false``)."""
     cell_names = _liberty_cell_names(liberty_path)
     if cell_names is not None:
-        for polarity, entry in latch_map.items():
-            if entry["cell"] not in cell_names:
-                raise SynthesizeError(
-                    f"request.latch_map.{polarity}.cell '{entry['cell']}' is "
-                    f"not a cell in the resolved liberty "
-                    f"'{os.path.basename(liberty_path)}'"
-                )
+        problem = latch_map_liberty_error(latch_map, liberty_path)
+        if problem is not None:
+            raise SynthesizeError(problem)
     return {
         "mapped": {polarity: dict(entry) for polarity, entry in latch_map.items()},
         "validated": cell_names is not None,
         "techmap_path": None,
     }
-
-
-def _latch_techmap_text(latch_map: dict[str, dict[str, str]]) -> str:
-    """The Yosys ``techmap`` rule file for ``latch_map`` (issue #4458): one
-    module per mapped polarity, instantiating the library latch in place of
-    the ``$_DLATCH_*_`` primitive (ports ``E``/``D``/``Q``)."""
-    chunks = ["// Generated by klt synthesize from request.latch_map (issue #4458)\n"]
-    for polarity, primitive in _LATCH_MAP_POLARITIES.items():
-        entry = latch_map.get(polarity)
-        if entry is None:
-            continue
-        chunks.append(
-            f"module \\{primitive} (input E, input D, output Q);\n"
-            f"  {entry['cell']} _TECHMAP_REPLACE_ "
-            f"(.{entry['enable']}(E), .{entry['data']}(D), .{entry['q']}(Q));\n"
-            "endmodule\n"
-        )
-    return "\n".join(chunks)
 
 
 def _resolve_expected_latches(request: dict[str, Any]) -> int:
@@ -3979,10 +3967,10 @@ def _synthesize_provenance_hashes(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     skip_deck: bool = False,
-) -> tuple[str | None, str | None]:
-    """Re-derive ``(input_content_hash, deck_content_hash)`` for the request
-    at ``request_path`` **without invoking Yosys** -- the cheap half of
-    :func:`check_synthesize_report`.
+) -> tuple[str | None, str | None, str | None]:
+    """Re-derive ``(input_content_hash, deck_content_hash, legacy_hash)`` for
+    the request at ``request_path`` **without invoking Yosys** -- the cheap
+    half of :func:`check_synthesize_report`.
 
     Deliberately mirrors :func:`run_synthesize`'s own hashing, step for step:
     the sources are resolved through the same :func:`_resolve_sources`, a
@@ -3995,10 +3983,9 @@ def _synthesize_provenance_hashes(
     moved, so there is exactly one rule and both call sites follow it.
 
     With ``skip_deck`` (issue #4315) the liberty is never resolved and the
-    deck hash is returned as ``None`` -- the PDK-less path.
-
-    Raises :class:`SynthesizeError` when the request sources or PDK cannot
-    be resolved.
+    deck hash is ``None`` -- the PDK-less path. ``legacy_hash`` is the digest releases
+    through 0.10.0 recorded, ``None`` for a single source (issue #9738). Raises
+    :class:`SynthesizeError` when the request sources or PDK cannot be resolved.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     resolved_sources = _resolve_sources(request["sources"], request_dir)
@@ -4011,17 +3998,19 @@ def _synthesize_provenance_hashes(
         raise SynthesizeError("request.pdk.cell_library is required")
     if len(resolved_sources) == 1:
         input_hash = content_hash(resolved_sources[0])
+        legacy_hash = None
     else:
         input_hash = combined_content_hash(resolved_sources)
+        legacy_hash = legacy_combined_content_hash(resolved_sources)
     if skip_deck:
-        return input_hash, None
+        return input_hash, None, legacy_hash
     liberty_path, _corner, _pdk_info = _resolve_liberty(
         cell_library,
         pdk_spec.get("corner"),
         variant=pdk_variant,
         root=pdk_root,
     )
-    return input_hash, content_hash(liberty_path)
+    return input_hash, content_hash(liberty_path), legacy_hash
 
 
 def _defines_check(recorded: Any, current: dict[str, str | None]) -> dict[str, Any]:
@@ -4088,15 +4077,16 @@ def check_synthesize_report(
     report at ``report_path`` still reproduces from the request at
     ``request_path``, without invoking Yosys at all.
 
-    Re-resolves the request's RTL sources and standard-cell liberty and
-    re-hashes both (:func:`_synthesize_provenance_hashes`), comparing each
-    against the ``sha256:``-prefixed digest the committed report already
-    recorded in ``provenance.input.content_hash``/``provenance.deck
-    .content_hash``. Returns the shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result` -- ``status:
-    "match"`` when both agree, ``"drifted"`` (naming which one moved)
-    otherwise -- exactly the contract ``klt drc --check`` established
-    (issue #1106).
+    Re-resolves the request's RTL sources and standard-cell liberty and re-hashes
+    both (:func:`_synthesize_provenance_hashes`), comparing each against the
+    ``sha256:``-prefixed digest the committed report already recorded in
+    ``provenance.input.content_hash``/``provenance.deck.content_hash``. Returns the
+    shared ``--check`` payload built by
+    :func:`klayout_tools._report_verify.build_check_result` -- ``status: "match"``
+    when both agree, ``"drifted"`` (naming which one moved) otherwise -- exactly the
+    contract ``klt drc --check`` established (issue #1106). For several sources the
+    recorded input hash may instead be the pre-#9036 digest (paths sorted, as
+    releases through 0.10.0 recorded): same bytes, so still a match (issue #9738).
 
     A recorded hash that is itself ``None`` never counts as a match; see
     :func:`klayout_tools._report_verify.hash_check`. Tool identity
@@ -4117,26 +4107,24 @@ def check_synthesize_report(
     ``provenance.deck.content_hash`` entry is then omitted from ``checks[]``
     and named in an additive ``skipped[]`` list; a ``match`` proves the RTL,
     parameters, defines and netlist bytes, **not** that the library is the
-    one the report was mapped against.
-
-    Raises :class:`SynthesizeError` for a missing/unparseable committed
-    report or an unresolvable request -- never a traceback.
+    one the report was mapped against. Raises :class:`SynthesizeError` for a
+    missing/unparseable committed report or an unresolvable request -- never
+    a traceback.
     """
     committed = load_committed_report(report_path, SynthesizeError)
     request = load_request(request_path)
-    input_hash, deck_hash = _synthesize_provenance_hashes(
+    input_hash, deck_hash, legacy_hash = _synthesize_provenance_hashes(
         request,
         request_path,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
         skip_deck=skip_deck,
     )
+    recorded = get_path(committed, ("provenance", "input", "content_hash"))
+    input_check = hash_check("provenance.input.content_hash", recorded, input_hash)
+    input_check["match"] |= legacy_hash is not None and recorded == legacy_hash
     checks = [
-        hash_check(
-            "provenance.input.content_hash",
-            get_path(committed, ("provenance", "input", "content_hash")),
-            input_hash,
-        ),
+        input_check,
         hash_check(
             "provenance.deck.content_hash",
             get_path(committed, ("provenance", "deck", "content_hash")),

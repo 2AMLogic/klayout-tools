@@ -145,9 +145,24 @@ def _included_declarations(
     """``(elements, params)`` declared at the top level of every file in the
     ``.include``/``.lib`` closure (see :func:`_included_elements`; the same
     walk also collects the ``.param`` names, issue #3035)."""
+    elements, params, complete = _walk_included_declarations(netlist_path, includes)
+    return (elements, params) if complete else None
+
+
+def _walk_included_declarations(
+    netlist_path: str, includes: list[str]
+) -> tuple[set[str], set[str], bool]:
+    """``(elements, params, complete)`` of the ``.include``/``.lib`` closure.
+
+    ``complete`` is ``False`` when any reference could not be resolved and
+    read, or the file bound was passed. The walk still reads every other
+    reference, so the two sets hold all the declarations this host *could*
+    read (issue #9463's near-miss warning reads them; an inconclusive closure
+    still never proves an element absent)."""
     elements: set[str] = set()
     params: set[str] = set()
     seen: set[str] = set()
+    complete = True
     pending = [
         (ref, os.path.dirname(os.path.abspath(netlist_path))) for ref in includes
     ]
@@ -155,22 +170,41 @@ def _included_declarations(
         reference, base_dir = pending.pop()
         path = resolve_netlist_include(reference, base_dir)
         if path is None:
-            return None
+            complete = False
+            continue
         real = os.path.realpath(path)
         if real in seen:
             continue
         seen.add(real)
         if len(seen) > _MAX_DECLARATION_FILES:
-            return None
+            complete = False
+            break
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
                 decl = _netlist_declarations(handle.read())
         except OSError:
-            return None
+            complete = False
+            continue
         elements |= decl.elements
         params |= decl.params
         pending.extend((ref, os.path.dirname(path)) for ref in decl.includes)
-    return elements, params
+    return elements, params, complete
+
+
+def _supply_near_misses(name: str, elements: set[str]) -> list[str]:
+    """Voltage-source names a ``corners.supply_v`` key plausibly meant
+    (issue #9463), the key-without-its-type-letter match first.
+
+    The key is the source's full element name, type letter included, so a
+    source ``Vclkhi`` is keyed ``vclkhi``. Two misspellings of such a key are
+    read against ``elements``: without its type letter (``clkhi``) and with a
+    different one (``iclkhi``). A hierarchical name is never a near miss, and
+    an element the key names exactly is not one either."""
+    name = name.strip().lower()
+    if not name or "." in name:
+        return []
+    candidates = dict.fromkeys(("v" + name, "v" + name[1:]))
+    return [c for c in candidates if c != name and c in elements]
 
 
 def _classify_declared_targets(

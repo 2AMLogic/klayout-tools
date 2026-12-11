@@ -37,7 +37,7 @@ grep_lacks() { # file pattern description
     if grep -q -- "$2" "$1" 2>/dev/null; then fail "$3 (forbidden pattern found in $1)"; else pass "$3"; fi
 }
 
-for copy in "defaults/.claude/commands/loom/guide.md" "defaults/.agents/skills/loom-guide/SKILL.md"; do
+for copy in "defaults/.claude/commands/loom/guide-documents.md" "defaults/.agents/skills/loom-guide-documents/SKILL.md"; do
     f="$REPO_ROOT/$copy"; echo "Copy: $copy"
     [[ -f "$f" ]] || { fail "$copy exists"; continue; }
 

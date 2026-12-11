@@ -10,11 +10,13 @@ nets a ``net.split`` list actually accuses.
 
 This module gives every net reference a stable id that disambiguates them:
 
-* The identity is ``(side, compare scope, raw expanded name)``. Within one
-  circuit net names are unique, and the compare logger's ``scope`` counter
-  is one value per compared circuit pair -- so the triple pins one net of
-  one side of one circuit, no matter how its display string collides with
-  another circuit's.
+* The identity is ``(side, compare scope, raw expanded name)``. The compare
+  logger's ``scope`` counter is one value per compared circuit pair -- so
+  the triple pins one net of one side of one circuit, no matter how its
+  display string collides with another circuit's. It does **not** separate
+  two nets of *one* circuit that share a name (flattened siblings, #1540):
+  those collapse onto the first id. The ``*_structural_id`` fields
+  (:func:`pair`, issue #9342) are the identity for that case.
 * The reported id is a 0-based ordinal assigned per side in
   :func:`record_circuit_nets` -- nets of the circuit pair each
   ``begin_circuit`` hands the logger, in ``each_net()`` enumeration order,
@@ -33,12 +35,23 @@ from __future__ import annotations
 
 from typing import Any
 
-from .extract_base import spice_safe_net_name
+from .extract_base import net_attachment_id, spice_safe_net_name
 
 #: The id registry a compare logger carries: ``(side, scope, raw expanded
 #: name)`` -> 0-based per-report id, plus its per-side next-id counters.
 #: ``side`` is ``"layout"`` or ``"reference"``.
 NetIdRegistry = dict[tuple[str, int, str], int]
+
+#: The four id keys every pair-shaped ``net`` object carries, all ``None``
+#: -- for a producer that has no net object to read an id or an attachment
+#: list off (a supply *group*, a pre-compare finding). Spread beside the two
+#: name keys, so those entries keep :func:`pair`'s null-not-omitted rule.
+NULL_NET_IDS: dict[str, None] = {
+    "layout_id": None,
+    "layout_structural_id": None,
+    "reference_id": None,
+    "reference_structural_id": None,
+}
 
 
 def _name_or_none(obj: Any) -> str | None:
@@ -182,6 +195,12 @@ def pair(
     already produced for the two sides, plus each side's stable id (or
     ``None`` where that side has no net or no recorded id).
 
+    Issue #9342 adds each side's ``*_structural_id`` -- the net's own
+    attachment list (:func:`net_attachment_id`), computed from the net
+    object rather than looked up by name, so two same-named nets of one
+    circuit, which share one ``layout_id``, still differ here. ``None``
+    where that side has no net or the net has no device terminal.
+
     Every producer of those two shapes builds them through this one
     function, so the two new id fields can never drift apart from the
     names they disambiguate -- and every entry carries the keys, never
@@ -191,6 +210,8 @@ def pair(
     return {
         "layout": _name_or_none(a),
         "layout_id": lookup(registry, "layout", keys[0]),
+        "layout_structural_id": net_attachment_id(a),
         "reference": _name_or_none(b),
         "reference_id": lookup(registry, "reference", keys[1]),
+        "reference_structural_id": net_attachment_id(b),
     }

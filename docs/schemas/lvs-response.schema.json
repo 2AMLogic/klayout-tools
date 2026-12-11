@@ -32,10 +32,27 @@
         ]
       }
     },
+    "abstract_cell_pins": {
+      "type": "object",
+      "description": "Issue #9145. Present only when the request gave a non-empty layout.abstract_cell_pins: {cell: {pin: [[layer, datatype, x, y], ...]}} with cells and pins sorted and each pin's access points in cell-local database units as given. Omitted otherwise. Replayed by --check --rerun.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}
+        }
+      }
+    },
     "top_cell_pins": {
       "type": "boolean",
       "const": true,
       "description": "Issue #8203. Present only when inline extraction applied layout.top_cell_pins: true. Omitted otherwise. Replayed by --check --rerun."
+    },
+    "label_scope": {
+      "type": "string",
+      "const": "top",
+      "description": "Issue #9298. Present only when inline extraction applied layout.label_scope: top (layout nets named from the labels drawn directly in the top cell only, sub-cell labels ignored; warnings carries the flat-extraction disclosure). Omitted otherwise. Replayed by --check --rerun."
     },
     "declared_pins": {
       "type": "array",
@@ -60,7 +77,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present only for reference.form 'subckt-call' or 'gate-level-verilog'.",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog', and (issue #9183) for a plain-element reference whose request set reference.source_cards, or (issue #9362) reference.device_bulk. `source_cards`, when present, is the applied request.reference.source_cards policy with element letters normalised to upper case; --check --rerun replays it. `device_bulk`, when present on any form, is the request.reference.device_bulk map as given; --check --rerun re-applies it. The klayout-runset engine emits the block the same way for an \"open\"-only policy on either SPICE form (issue #9316). `net_ties` (issue #9731, klayout-runset engine only) is the evidence of a hints.short_nets.nets join: present on either SPICE form whenever the request declared one, and the sole payload of a plain-element block then.",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -68,8 +85,12 @@
             "form": {"const": "subckt-call"},
             "deck": {"type": ["string", "null"]},
             "device_map": {"type": ["object", "null"]},
+            "source_cards": {"$ref": "#/$defs/source_card_policy"},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"},
+            "net_ties": {"$ref": "#/$defs/net_ties"},
             "passthrough_callees": {"type": "array", "items": {"type": "string"}, "description": "klayout-runset engine only (issue #5796): sorted subcircuit names of the X cards the conversion left untouched for the runset's own reader (deck DEVICE_LIST passthrough, issue #5402); [] when none. Optional: absent on other engines and on reports committed before it existed."},
-            "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."}
+            "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."},
+            "native_cards": {"type": "boolean", "description": "klayout-runset engine only (issue #9437): true when the runset is IHP's sg13g2.lvs or sg13cmos5l.lvs, whose shared reader converts no X card, so the subckt-call reference took the native-card conversion (MOS, bipolar incl. pnpMPA, cap_cmim and poly-resistor calls written as the reader's own M/Q/C/R cards); false for every other runset. Optional: absent on other engines and on reports committed before it existed."}
           }
         },
         {
@@ -79,11 +100,46 @@
             "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
             "pdk": {"type": ["string", "null"]},
             "pdk_root": {"type": ["string", "null"]},
-            "pin_order_files": {"type": ["array", "null"], "items": {"type": "string"}}
+            "pin_order_files": {"type": ["array", "null"], "items": {"type": "string"}},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"}
+          }
+        },
+        {
+          "required": ["form"],
+          "anyOf": [
+            {"required": ["source_cards"]},
+            {"required": ["device_bulk"]},
+            {"required": ["net_ties"]}
+          ],
+          "properties": {
+            "form": {"const": "plain-element"},
+            "source_cards": {"$ref": "#/$defs/source_card_policy"},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"},
+            "net_ties": {"$ref": "#/$defs/net_ties"}
           }
         }
       ],
       "additionalProperties": true
+    },
+    "hints": {
+      "type": "object",
+      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets: the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
+      "required": ["short_nets"],
+      "properties": {
+        "short_nets": {
+          "type": "object",
+          "required": ["nets"],
+          "properties": {
+            "nets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "array", "minItems": 2, "items": {"type": "string", "minLength": 1}}
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "parameter_tolerance": {"type": ["number", "null"]},
     "options": {"$ref": "#/$defs/options"},
@@ -116,6 +172,22 @@
       "properties": {
         "enabled": {"type": "boolean", "description": "True when top-level pin names were asserted as compare anchors: options.anchor_top_level_pins's resolved value (its form-dependent default when omitted -- on for reference.form gate-level-verilog, off otherwise). Always false on the netgen engine."},
         "anchored_pin_count": {"type": "integer", "minimum": 0, "description": "Pin names asserted on the comparer for the reported pass -- the same number as the topology.top_level_pins_anchored entry's details.pin_count when that entry is present; 0 when enabled but no pin name is declared on both sides."}
+      },
+      "additionalProperties": true
+    },
+    "derived_net_anchors": {
+      "type": "object",
+      "description": "Issue #9146. Present only when options.derive_net_anchors was on: the net pairs a joint connectivity refinement of the two prepared top circuits found unique on both sides and asserted on the comparer before the pass that supplied the verdict. The pairs name nets of this run's extraction, so --check --rerun replays the opt-in and derives its own rather than replaying them as hints. Omitted when the option was off and on the netgen and klayout-runset engines, so those reports are byte-identical to before; a report committed before the block existed is excluded from --rerun drift.",
+      "required": ["enabled", "method", "pairs", "pair_count", "skipped_occupied_count", "ambiguous_class_count", "unmatched_class_count", "rounds"],
+      "properties": {
+        "enabled": {"type": "boolean", "const": true},
+        "method": {"type": "string", "description": "The derivation's name: 'connectivity_refinement'."},
+        "pairs": {"type": "array", "description": "Every asserted [layout_net, reference_net] pair, sorted by reference net name, by resolved net name (an unnamed layout net by its $<cluster id> expanded name). Empty when the refinement found no unique pair. The automatic counterpart of same_nets_applied, which stays the caller's own declarations.", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
+        "pair_count": {"type": "integer", "minimum": 0, "description": "len(pairs); the same number as the topology.net_anchors_derived entry's details.pair_count when that entry is present."},
+        "skipped_occupied_count": {"type": "integer", "minimum": 0, "description": "Unique pairs skipped because a hints.same_nets declaration, a hints.constant_nets binding or a top-level pin anchor already named one of their endpoints."},
+        "ambiguous_class_count": {"type": "integer", "minimum": 0, "description": "Net classes holding several nets on at least one side: a symmetry left to the comparer."},
+        "unmatched_class_count": {"type": "integer", "minimum": 0, "description": "Net classes holding nets on one side only."},
+        "rounds": {"type": "integer", "minimum": 1, "description": "Refinement rounds run before no class split further."}
       },
       "additionalProperties": true
     },
@@ -168,7 +240,7 @@
     },
     "warnings": {
       "type": "array", "items": {"type": "string"},
-      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs."
+      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
     },
     "pin_set_difference": {
       "type": "object",
@@ -203,6 +275,33 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "device_bulk": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Issue #9362. The request.reference.device_bulk map as given: device-class / model name -> the reference net name its implicit bulk/well/collector terminal carries (issue #506). Present only when the request set it, on any reference form -- and the sole reason a plain-element report carries the reference_conversion block without source_cards. --check --rerun re-applies it; every class it reconciled is one device.bulk_reconciled mismatches[] entry.",
+      "additionalProperties": {"type": "string", "minLength": 1}
+    },
+    "source_card_policy": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Issue #9183. The applied request.reference.source_cards policy: independent source element letter (I or V, any case in the request) -> \"open\" or \"short\" (\"open\" only on the klayout-runset engine, issue #9316). Each selected card was removed from the reference text before it was read and is disclosed as one reference.source_card_applied mismatches[] entry.",
+      "patternProperties": {"^[IV]$": {"enum": ["open", "short"]}},
+      "additionalProperties": false
+    },
+    "net_ties": {
+      "type": "array",
+      "description": "Issue #9731. klayout-runset engine only: the renames hints.short_nets.nets applied to the reference text before the runset read it, one row per group, subcircuit and replaced net, in request order. Evidence only: a committed report is replayed from the top-level hints echo, which recomputes these. [] when the hint renamed nothing.",
+      "items": {
+        "type": "object",
+        "required": ["scope", "from", "to"],
+        "properties": {
+          "scope": {"type": ["string", "null"], "description": "The .subckt the rewritten card sits in, as the reference spells it; null for a card outside every .subckt."},
+          "from": {"type": "string", "description": "The replaced net, as the request spells it."},
+          "to": {"type": "string", "description": "The group's first member, written in place of from: a port of that subcircuit where there is one, else a local node of that name."}
+        },
+        "additionalProperties": false
+      }
+    },
     "path_value": {
       "description": "A path string, or when request.portable_paths is true (issue #3798), a {path, scope} object with scope 'repo' or 'external'. PDK-rooted paths use '$PDK_ROOT/...' strings when portable_paths is true. PDK-rooted provenance.pin_order_sources[].path entries use that form even when portable_paths is false or omitted (issue #5812).",
       "oneOf": [
@@ -317,13 +416,19 @@
         "parameter_tolerance": {"type": ["number", "null"]},
         "compare_parameters": {
           "type": ["object", "null"],
-          "additionalProperties": {"type": "array", "items": {"type": "string"}}
+          "additionalProperties": {"type": "array", "items": {"type": "string"}, "description": "Per device class, the parameters to compare. An empty array (issue #9361) scopes the class to no parameters at all: topology only."}
+        },
+        "device_class_pairs": {
+          "type": "object",
+          "additionalProperties": {"type": "string"},
+          "description": "Issue #9361: options.device_class_pairs as requested, {<layout device class>: <reference device class>}. Present only when set; omitted when the option was not given, so those reports are byte-identical to before. Each declared pair is disclosed as a device.class_paired warning."
         },
         "power_connectivity": {
           "description": "The caller's own options.power_connectivity value verbatim, or null when omitted.",
           "type": ["boolean", "object", "null"]
         },
         "anchor_top_level_pins": {"type": ["boolean", "null"]},
+        "derive_net_anchors": {"type": "boolean", "const": true, "description": "Issue #9146: options.derive_net_anchors as requested. Present only when true; omitted when the option was off, so those reports are byte-identical to before."},
         "strict_top_level_pin_count": {"type": "boolean"},
         "compare_mos_flavour": {"type": "boolean"},
         "ignore_mos_bulk": {"type": "boolean"},
@@ -376,6 +481,37 @@
           "description": "Issue #8424. Present instead of layout_netlist_closure when the layout.netlist include closure could not be resolved (for example, past the shared include resolver's file or byte limit): why, and that layout_sha256 then pins only the top-level file. Never changes the compare."
         },
         "reference_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "reference_netlist_closure": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Issue #9551. Present for every SPICE reference.netlist (plain-element or subckt-call, either engine) whose .include/.inc closure resolved (otherwise reference_netlist_closure_error; neither for a gate-level-verilog reference). The resolved closure in resolution order, entry 0 the top-level file (whose sha256 equals reference_sha256), each include after it; the same entry shape as layout_netlist_closure. Hashes are of the files on disk, never of a converted scratch copy. klt lvs --check re-hashes entries 1..n.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["path", "scope", "sha256"],
+                "properties": {
+                  "path": {"type": ["string", "null"]},
+                  "scope": {"enum": ["repo", "external", "absent"]},
+                  "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                }
+              },
+              {
+                "type": "object",
+                "required": ["target", "sha256", "unhashed_reason"],
+                "properties": {
+                  "target": {"type": "string"},
+                  "sha256": {"type": "null"},
+                  "unhashed_reason": {"enum": ["env_var", "pdk_root"]}
+                }
+              }
+            ]
+          }
+        },
+        "reference_netlist_closure_error": {
+          "type": "string",
+          "description": "Issue #9551. Present instead of reference_netlist_closure when the reference.netlist include closure could not be resolved (for example, past the shared include resolver's file or byte limit): why, and that reference_sha256 then pins only the top-level file. Never changes the compare."
+        },
         "extracted_netlist": {"oneOf": [{"$ref": "#/$defs/path_value"}, {"type": "null"}]},
         "reference_module_names": {
           "type": "object",
@@ -697,13 +833,15 @@
         "side": {"enum": ["layout", "reference", "both"]},
         "net": {
           "type": ["object", "null"],
-          "description": "{layout, reference} names plus (klayout engine, issue #5833) each side's per-report stable net id — null on a side with no net, or naming a supply group for net.supply_fragmented. Ids are unique within one report and side only; the klayout-runset engine's objects carry the two name keys only.",
+          "description": "{layout, reference} names plus (klayout engine, issue #5833) each side's per-report stable net id and (issue #9342) each side's attachment-list structural id — null on a side with no net, or naming a supply group for net.supply_fragmented. Ids are unique within one report and side only; the klayout-runset engine's objects carry the two name keys only.",
           "required": ["layout", "reference"],
           "properties": {
             "layout": {"type": ["string", "null"]},
             "layout_id": {"type": ["integer", "null"], "minimum": 0},
+            "layout_structural_id": {"type": ["string", "null"], "description": "Layout net's sorted <device>.<terminal> attachment list, comma-joined (issue #9342, klayout engine); separates same-named nets of one circuit that share layout_id. Null when the event carried no layout net or that net has no device terminal."},
             "reference": {"type": ["string", "null"]},
-            "reference_id": {"type": ["integer", "null"], "minimum": 0}
+            "reference_id": {"type": ["integer", "null"], "minimum": 0},
+            "reference_structural_id": {"type": ["string", "null"], "description": "Reference net's attachment list, same derivation as layout_structural_id. Null when the event carried no reference net or that net has no device terminal."}
           },
           "additionalProperties": true
         },
@@ -730,12 +868,42 @@
         },
         "details": {
           "type": ["object", "null"],
-          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
+          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
           "additionalProperties": true
         },
         "circuit": {"$ref": "#/$defs/name_pair"},
         "instance": {"$ref": "#/$defs/name_pair"},
-        "subcircuit": {"$ref": "#/$defs/name_pair"}
+        "subcircuit": {"$ref": "#/$defs/name_pair"},
+        "layout_locations": {
+          "type": "array",
+          "minItems": 1,
+          "description": "net.merged / net.split only (issue #9502, klayout engine, layout.file inline extraction): one item per located layout net the entry's compare events tie it to -- for net.merged the layout net that absorbed the leftover reference net(s); for net.split the entry's own leftover layout net first, then the fragment(s) still paired with the reference net. Each item's bbox_um is the net's first drawn conductor shape in top-cell coordinates (micrometres). Absent -- never null -- when nothing was located, on every other category, and for a pre-extracted layout.netlist compare or the netgen / klayout-runset engines.",
+          "items": {
+            "type": "object",
+            "required": ["net", "cell", "layer", "datatype", "bbox_um"],
+            "properties": {
+              "net": {
+                "type": "string",
+                "description": "The located layout net under the report's own net-name spelling (the same as net.layout elsewhere in this report); an unnamed layout net appears as its escaped $<cluster id> name."
+              },
+              "cell": {"type": "string"},
+              "layer": {"type": "integer"},
+              "datatype": {"type": "integer"},
+              "bbox_um": {
+                "type": "object",
+                "required": ["left", "bottom", "right", "top"],
+                "properties": {
+                  "left": {"type": "number"},
+                  "bottom": {"type": "number"},
+                  "right": {"type": "number"},
+                  "top": {"type": "number"}
+                },
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          }
+        }
       },
       "additionalProperties": true
     },
@@ -745,8 +913,10 @@
       "properties": {
         "layout": {"type": ["string", "null"], "description": "Layout net name; aliases are |-joined and anonymous nets backslash-escaped."},
         "layout_id": {"type": ["integer", "null"], "minimum": 0, "description": "Layout net's per-report stable id (issue #5833, klayout engine; null when the event carried no layout net)."},
+        "layout_structural_id": {"type": ["string", "null"], "description": "Layout net's sorted <device>.<terminal> attachment list, comma-joined (issue #9342, klayout engine); separates same-named nets of one circuit that share layout_id. Null when the event carried no layout net or that net has no device terminal."},
         "reference": {"type": ["string", "null"], "description": "Paired reference net; null for e.g. layout-only supply pins of a gate-level-verilog run."},
         "reference_id": {"type": ["integer", "null"], "minimum": 0, "description": "Reference net's per-report stable id (issue #5833, klayout engine; null when the event carried no reference net)."},
+        "reference_structural_id": {"type": ["string", "null"], "description": "Reference net's attachment list, same derivation as layout_structural_id. Null when the event carried no reference net or that net has no device terminal."},
         "pin": {"type": "boolean"},
         "heuristic": {"type": "boolean", "description": "Present only for gate-level-verilog runs with a derivable supply universe."}
       },

@@ -177,9 +177,12 @@ def test_check_map_spef_without_pdk_corners(tmp_path, monkeypatch, capsys):
 
     code, result = _verify(capsys, request, report)
     assert code == 0
+    # The SPEF digests (#9588) follow every pre-existing entry, which keep
+    # their positions.
     assert [c["field"] for c in result["checks"]] == [
         "provenance.input.content_hash",
         *fields,
+        *(f"corners[tt_025C_1v80,{axis}].spef_content_hash" for axis in ("min", "max")),
     ]
 
     with _find_lib(tmp_path, "tt_025C_1v80").open("a") as stream:
@@ -209,9 +212,15 @@ def test_check_map_spef_names_only_the_affected_entry(
         _edit_report(request, lambda d: d["spef"].pop("min"))
     code, result = _verify(capsys, request, report)
     assert code == 3 and result["status"] == "drifted"
-    assert [c["field"] for c in result["checks"] if not c["match"]] == [
-        "corners[tt_025C_1v80,min].deck.content_hash"
-    ]
+    cell = "corners[tt_025C_1v80,min]"
+    # A report entry that is gone has neither digest to confirm; a removed
+    # request axis is named by its deck entry alone (no SPEF left to hash).
+    expected = {
+        "hash": [f"{cell}.deck.content_hash"],
+        "missing_entry": [f"{cell}.deck.content_hash", f"{cell}.spef_content_hash"],
+        "removed_axis": [f"{cell}.deck.content_hash"],
+    }[damage]
+    assert [c["field"] for c in result["checks"] if not c["match"]] == expected
 
 
 @pytest.mark.parametrize("scalar", [False, True], ids=["list", "scalar"])

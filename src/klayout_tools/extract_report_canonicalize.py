@@ -72,6 +72,18 @@ def _net_attachment_key(
     return ",".join(attachments)
 
 
+def structural_net_name(name: str, attachment_key: str) -> str:
+    """The counter-free name the canonical view gives ``name``: an anonymous
+    ``\\$<n>`` net with a non-empty ``attachment_key`` (its sorted
+    ``<device>.<terminal>`` list) becomes ``$anon<attachment_key>``; every
+    other name is returned unchanged. Shared with
+    ``parasitics.set_statistics``, which orders nets by it so the pair it picks
+    does not depend on the ``\\$<n>`` counters."""
+    if attachment_key and _ANONYMOUS_NET_NAME_RE.match(name):
+        return f"$anon<{attachment_key}>"
+    return name
+
+
 def _anonymous_net_name_map(report: Mapping[str, Any]) -> dict[str, str]:
     """Build the ``{raw \\$<n> spelling: canonical structural name}`` map
     this report's own ``nets[]``/``devices[]`` arrays imply -- every
@@ -92,18 +104,42 @@ def _anonymous_net_name_map(report: Mapping[str, Any]) -> dict[str, str]:
         name = entry.get("name")
         if not isinstance(name, str) or not _ANONYMOUS_NET_NAME_RE.match(name):
             continue
-        attachment_key = _net_attachment_key(name, devices, index)
-        if attachment_key:
-            name_map[name] = f"$anon<{attachment_key}>"
+        canonical = structural_net_name(name, _net_attachment_key(name, devices, index))
+        if canonical != name:
+            name_map[name] = canonical
     return name_map
 
 
-def _rewrite_net_name(value: Any, name_map: Mapping[str, str]) -> Any:
+def _spice_name_map(
+    report: Mapping[str, Any], name_map: Mapping[str, str]
+) -> dict[str, str]:
+    """The ``{nets[].spice_name: canonical structural name}`` companion of
+    ``name_map`` (issue #9207): a ``--safe-spice-names`` report spells an
+    anonymous net twice, ``\\$3`` in ``name`` and ``n_3`` in ``spice_name``,
+    and both carry the same unstable counter. Empty for an unflagged report,
+    which has no ``spice_name``."""
+    nets = report.get("nets")
+    if not isinstance(nets, list):
+        return {}
+    return {
+        entry["spice_name"]: name_map[entry["name"]]
+        for entry in nets
+        if isinstance(entry, dict)
+        and entry.get("name") in name_map
+        and isinstance(entry.get("spice_name"), str)
+    }
+
+
+def _rewrite_net_name(
+    value: Any, name_map: Mapping[str, str], spice_map: Mapping[str, str] = {}
+) -> Any:
     """Canonicalize a single report string that may *be* an anonymous net
     name, or may *start with* one followed by a suffix this module mints
-    from it (a parasitics leg/hub/segment net, e.g. ``\\$3__t0``) -- returns
-    ``value`` unchanged for anything else (not a string, or a string not
-    built from a key in ``name_map``).
+    from it (a parasitics leg/hub/segment net, e.g. ``\\$3__t0``) -- or, in
+    a ``--safe-spice-names`` report, that net's renamed ``spice_name``
+    spelling (``n_3``, looked up whole in ``spice_map``) -- returns ``value``
+    unchanged for anything else (not a string, or a string not built from a
+    key in ``name_map``).
 
     The suffix case requires a boundary check (the character immediately
     after the matched prefix must not be alphanumeric) so that renaming
@@ -112,6 +148,9 @@ def _rewrite_net_name(value: Any, name_map: Mapping[str, str]) -> Any:
     if not isinstance(value, str):
         return value
     canonical = name_map.get(value)
+    if canonical is not None:
+        return canonical
+    canonical = spice_map.get(value)
     if canonical is not None:
         return canonical
     # Every ``name_map`` key is ``\\$<digits>``, so the only key a leaf can
@@ -172,7 +211,8 @@ def _canonicalize_extract_report_for_rerun_diff(
     ``klt extract --check <report> --rerun`` stops reporting bookkeeping-only
     differences as ``status: "drifted"``:
 
-    - strip every ``net_id`` recursively. Within one run,
+    - strip every ``net_id`` recursively and the ``net_ids`` of each
+      worst adjacent pair in the matched-set statistics. Within one run,
       :func:`~klayout_tools.extract_parasitics._inject_parasitics` indexes nets by
       cluster ID in ``nets_by_id``.
       :func:`~klayout_tools.extract._mom_ground_entry_for_crosscheck`
@@ -214,7 +254,11 @@ def _canonicalize_extract_report_for_rerun_diff(
     actual current output verbatim.
     """
     name_map = _anonymous_net_name_map(report)
-    normalized = _strip_net_id_and_rewrite_names(report, name_map)
+    spice_map = _spice_name_map(report, name_map)
+    normalized = _strip_net_id_and_rewrite_names(report, name_map, spice_map)
+    _canonicalize_safe_spice_names(
+        normalized.get("safe_spice_names"), name_map, spice_map
+    )
 
     nets = normalized.get("nets")
     if isinstance(nets, list):
@@ -230,6 +274,7 @@ def _canonicalize_extract_report_for_rerun_diff(
 
     parasitics = normalized.get("parasitics")
     if isinstance(parasitics, dict):
+        _canonicalize_set_statistics(parasitics.get("set_statistics"))
         parasitics_nets = parasitics.get("nets")
         if isinstance(parasitics_nets, list):
             parasitics["nets"] = sorted(
@@ -237,7 +282,7 @@ def _canonicalize_extract_report_for_rerun_diff(
                 key=lambda entry: (
                     (
                         entry.get("net", ""),
-                        _parasitics_net_attachment_key(entry),
+                        parasitics_net_attachment_key(entry),
                     )
                     if isinstance(entry, dict)
                     else ("", "")
@@ -266,7 +311,7 @@ def normalized_netlist_sha256(devices: list[Any], nets: list[Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
+def parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
     """The sorted ``<device>.<terminal>`` attachment list a single
     ``parasitics.nets[]`` entry's own ``terminals[]`` already names --
     :func:`_canonicalize_extract_report_for_rerun_diff`'s sort tiebreaker
@@ -286,16 +331,55 @@ def _parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
     )
 
 
-def _strip_net_id_and_rewrite_names(value: Any, name_map: Mapping[str, str]) -> Any:
-    """Walk the entire report, dropping every ``net_id`` and rewriting anonymous
-    names in string leaves. New fields carrying either need no registration.
-    The caller separately handles ``structural_id`` on top-level net rows."""
+def _canonicalize_set_statistics(statistics: Any) -> None:
+    """Drop per-run pair IDs and order exclusions by their rewritten names."""
+    if not isinstance(statistics, dict):
+        return
+    for key in ("c_ff", "r_ohm", "delay_ps"):
+        quantity = statistics.get(key)
+        if not isinstance(quantity, dict):
+            continue
+        pair = quantity.get("worst_adjacent_pair")
+        if isinstance(pair, dict):
+            pair.pop("net_ids", None)
+        excluded = quantity.get("excluded_nets")
+        if isinstance(excluded, list):
+            excluded.sort()
+
+
+def _strip_net_id_and_rewrite_names(
+    value: Any, name_map: Mapping[str, str], spice_map: Mapping[str, str] = {}
+) -> Any:
+    """Drop ``net_id`` keys recursively and rewrite anonymous names in string leaves."""
     if isinstance(value, dict):
         return {
-            key: _strip_net_id_and_rewrite_names(val, name_map)
+            key: _strip_net_id_and_rewrite_names(val, name_map, spice_map)
             for key, val in value.items()
             if key != "net_id"
         }
     if isinstance(value, list):
-        return [_strip_net_id_and_rewrite_names(item, name_map) for item in value]
-    return _rewrite_net_name(value, name_map)
+        return [
+            _strip_net_id_and_rewrite_names(item, name_map, spice_map) for item in value
+        ]
+    return _rewrite_net_name(value, name_map, spice_map)
+
+
+def _canonicalize_safe_spice_names(
+    block: Any, name_map: Mapping[str, str], spice_map: Mapping[str, str]
+) -> None:
+    """The ``safe_spice_names`` block's three rename maps are keyed by the
+    *original* names (issue #9207), and the walk above rewrites values, never
+    dict keys -- so re-key each map here and re-sort ``collisions``, which the
+    same renumbering can reorder."""
+    if not isinstance(block, dict):
+        return
+    for key in ("nets", "devices", "instances"):
+        mapping = block.get(key)
+        if isinstance(mapping, dict):
+            block[key] = {
+                _rewrite_net_name(name, name_map, spice_map): spice_name
+                for name, spice_name in mapping.items()
+            }
+    collisions = block.get("collisions")
+    if isinstance(collisions, list):
+        block["collisions"] = sorted(collisions, key=str)

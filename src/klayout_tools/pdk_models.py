@@ -226,14 +226,11 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
         "06v0_nvt": {"nfet": "nfet_06v0_nvt"},
         # Drain-extended LDMOS (issue #4570); the PDK's own `mos_extraction.lvs`
         # extracts them as `mos4('nfet_10v0_asym')` / `mos4('pfet_10v0_asym')`.
-        "10v0_asym_n": {
-            "nfet": "nfet_10v0_asym",
-            "pfet": "pfet_10v0_asym",
-        },
-        "10v0_asym_p": {
-            "nfet": "nfet_10v0_asym",
-            "pfet": "pfet_10v0_asym",
-        },
+        # One class per row (issue #9394): `mos_flavour_for_subckt` keeps the
+        # first flavour holding a name, and each row's deck flavour is
+        # `nfet_only`/`pfet_only`, so nothing ever bound a crossed entry.
+        "10v0_asym_n": {"nfet": "nfet_10v0_asym"},
+        "10v0_asym_p": {"pfet": "pfet_10v0_asym"},
     },
     ("sg13g2", "sg13g2"): {
         "hv": {
@@ -430,6 +427,9 @@ def mos_flavour_for_subckt(subckt_name: str) -> str | None:
     tell a reference ``X`` call of a flavoured model apart from a default one.
     A name shared by several decks (``sg13_hv_nmos`` in sg13g2 and
     sg13cmos5l) resolves to the same key in each.
+
+    Within a deck a name must belong to one flavour only: the first table
+    holding it wins (issue #9394).
     """
     subckt_name = MOS_SUBCKT_ALIASES.get(subckt_name, subckt_name)
     for flavours in _MOS_MODEL_FLAVOURS.values():
@@ -1000,7 +1000,7 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
         "res_xhigh_po": "sky130_fd_pr__res_xhigh_po",
     },
     ("gf180mcu", "gf180mcu"): {
-        "ppolyf_u": "ppolyf_u",
+        **{n: n for n in ("ppolyf_u", "npolyf_u", "nplus_u", "pplus_u")},  # 3-pin #9403
         # Every `poly_res={1k,2k,3k}` flavour (#595) of both voltage areas
         # (`_6p0` = Dualgate, #8351); `ppolyf_u_3k_6p0` is read-only (#8554).
         **{
@@ -1323,11 +1323,11 @@ def resolve_device_bindings(
         subckt = res_table.get(resistor.name)
         if subckt is None:
             continue
-        terminals = ("A", "B", "W") if resistor.bulk_to_substrate else ("A", "B")
+        has_w = resistor.bulk_to_substrate or getattr(resistor.well, "inside", False)
         bindings[resistor.name] = DeviceBinding(
             "resistor",
             subckt,
-            terminals,
+            ("A", "B", "W") if has_w else ("A", "B"),
             res_len,
             res_wid,
             geometry_style=geometry_style,

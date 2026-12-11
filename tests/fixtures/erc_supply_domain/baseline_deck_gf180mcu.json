@@ -87,7 +87,8 @@
     "layers_in_stream_without_declaration": [
       "22/0"
     ],
-    "well_assertion_coverage": []
+    "well_assertion_coverage": [],
+    "well_selection_coverage": []
   },
   "ties_disclosure": null,
   "provenance": {

@@ -14,6 +14,11 @@ for report verification. Each corner retains its job ID and remote environment.
 A failed job retains its error code with no local fallback. A physical open
 retains the finished route report and its artifacts. Runner Liberty hashes
 must match the locally resolved corner when available.
+
+Every job names the fleet's ``heavy`` image profile in its ``job.json``
+(issue #9421): the default ``sim`` image has no ``openroad``, so a request
+naming any other ``request.batch.image_profile`` is refused before any
+upload.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from .place_and_route_batch_job import (
     BATCH_TREE_FILENAME,
     build_job_spec,
     declared_input_fields,
+    resolve_fleet_config,
     unit_request,
 )
 from .place_and_route_request_checks import _validate_request_level
@@ -184,26 +190,6 @@ def _job_timeout_s(request: dict[str, Any]) -> float:
             "request.batch.job_timeout_s must be a positive number of seconds"
         )
     return float(value)
-
-
-def _resolve_config(
-    request: dict[str, Any], pdk_variant: str | None, timeout_s: float
-) -> sim_batch.BatchConfig:
-    """:func:`sim_batch.resolve_batch_config` fed a synthetic request, so the
-    fleet config resolves exactly as for ``klt sim``/``klt netlist``."""
-    synthetic: dict[str, Any] = {}
-    if pdk_variant:
-        synthetic["models"] = {"pdk": pdk_variant}
-    if isinstance(request.get("batch"), dict):
-        synthetic["batch"] = request["batch"]
-    try:
-        return sim_batch.resolve_batch_config(
-            synthetic, corner_count=1, timeout_s=timeout_s, sim_image_profiles=False
-        )
-    except (sim.SimError, sim_batch.BatchError) as exc:
-        raise PlaceAndRouteError(
-            f"batch backend: {exc} {_NO_FALLBACK}", code=getattr(exc, "code", None)
-        ) from exc
 
 
 class _UnitFailed(Exception):
@@ -350,7 +336,7 @@ def _preflight(
     cell_library = checks.cell_library
     files = package_tree(request, request_dir)
     timeout_s = _job_timeout_s(request)
-    config = _resolve_config(request, pdk_variant, timeout_s)
+    config = resolve_fleet_config(request, pdk_variant, timeout_s, _NO_FALLBACK)
     try:
         sim_batch.assess_par_backend_support(
             {"models": {"pdk": pdk_variant}} if pdk_variant else {}, config

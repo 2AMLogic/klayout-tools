@@ -86,11 +86,23 @@ LEF importer does not expose:
 An unresolvable PDK, tech LEF, or KLayout layer-map file is a clear
 application error (exit `1`), matching `klt place-and-route`'s own posture.
 
+The report's `tech_lef` names that tech LEF without the install's location
+(issue #9155). The file is read from its path on disk, but the report carries
+it as the `"$PDK_ROOT/<relative>"` token `klt drc` and `klt lvs` use for a
+deck inside the install (#8493): relative to the root the PDK search resolved
+— `$PDK_ROOT`, `--pdk-root`, or a store — so it is the same string wherever
+the install is mounted, and a report written from a repo-relative invocation
+passes `klt env-provenance lint-envelope` without post-processing. A reading
+host expands `$PDK_ROOT` against its own install (see the `tech_lef` row
+below). A symlink inside the root that leads out of it, to a store elsewhere,
+keeps the in-root spelling, which still resolves to the file that was read;
+a tech LEF outside the root is reported as given.
+
 ## Socket descriptor to LEF MACRO translation
 
 | Socket descriptor field | LEF translation |
 | --- | --- |
-| `outline` | The macro's `ORIGIN 0 0` + `SIZE` (`x1 - x0` BY `y1 - y0`). Every emitted coordinate is shifted by `(-x0, -y0)` into this macro-local frame — verified against a real sky130 standard-cell LEF and a real sky130 SRAM hard-macro LEF, both of which declare `ORIGIN 0.000 0.000` with already-macro-local coordinates. |
+| `outline` | The macro's `FOREIGN <macro> <x0> <y0>` + `ORIGIN 0 0` + `SIZE` (`x1 - x0` BY `y1 - y0`). Every emitted coordinate is shifted by `(-x0, -y0)` into this macro-local frame — verified against a real sky130 standard-cell LEF and a real sky130 SRAM hard-macro LEF, both of which declare `ORIGIN 0.000 0.000` with already-macro-local coordinates. The `FOREIGN` point (issue #9153) is the source of that same shift — the outline's lower-left corner snapped to the run's database unit, i.e. the GDS point the macro-local origin sits on — so a reader that honours `FOREIGN` (KLayout's LEF/DEF reader, which `klt place-and-route`'s DEF-to-GDS merge reads through) lands the source GDS cell on the placed `SIZE` box instead of `(x0, y0)` away from it. The same two numbers are reported as `frame_shift_um`; see "GDS frame alignment" below. |
 | `pins[]` | One `PIN <name> ... END <name>` per distinct pin name — see "Pins" below. |
 | `reserved_layers[]` | **Not translated.** Describes layers reserved *for the integrator* (forbidden to this block) — the opposite concept from a macro's own `OBS` (this block's own obstruction geometry a router must avoid). |
 | `budgets[]` | **Not translated.** Unverified interface budgets (resistance/capacitance/current) have no LEF representation. |
@@ -225,8 +237,9 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
   "site": null,
   "symmetry": [],
   "size_um": { "width": 5.0, "height": 5.0 },
+  "frame_shift_um": { "x": 0.0, "y": 0.0 },
   "cell_library": "sky130_fd_sc_hd",
-  "tech_lef": "/abs/path/sky130_fd_sc_hd__nom.tlef",
+  "tech_lef": "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef",
   "pins": [
     { "name": "VDD", "direction": "INOUT", "use": "POWER", "layer": "met1", "gds_layer": [68, 20], "geometry_source": "drawn", "rects_um": [[0.0, 2.0, 0.2, 3.0]] },
     { "name": "VOUT", "direction": "INOUT", "use": "ANALOG", "layer": "li1", "gds_layer": [67, 20], "geometry_source": "drawn", "rects_um": [[2.0, 0.0, 3.0, 0.2]] }
@@ -267,8 +280,9 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `site` | null | Always `null` in this version — this command never declares a `SITE` reference (real hard-macro LEFs, e.g. sky130's own SRAM macros, declare none either); reserved for a future explicit `--site` flag. |
 | `symmetry` | array\<string\> | Echo of `--symmetry` (split on whitespace), or `[]`. |
 | `size_um` | object | `{width, height}` — the outline's own extent. |
+| `frame_shift_um` | object | Issue #9153 (additive): `{x, y}` — the outline's lower-left corner snapped to the database unit. It is the shift every emitted `PIN`/`OBS` coordinate received (`(-x, -y)` into the macro-local frame) and the point written to the LEF's `FOREIGN` statement — rounded like `size_um`. `{x: 0.0, y: 0.0}` for an outline at the origin. See "GDS frame alignment" below. |
 | `cell_library` | string | Echo of `--cell-library`. |
-| `tech_lef` | string | The resolved tech LEF path this run's routing-layer/`SITE` header came from. |
+| `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
 | `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). |
 | `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
@@ -410,12 +424,30 @@ descriptor alone is a sufficient declaration — no second schema:
   usage error here; the field is a fixed echo in this mode, not a mode
   selection).
   `schema_version` is unchanged.
+  `frame_shift_um` and the LEF `FOREIGN` point come from the descriptor
+  `outline` exactly as in the layout-backed mode — uniform, though there is
+  no GDS cell here for them to align.
 - **`power_pins`** is still reported but can only fail (`port_not_drawn`
   for every supply pin), so `--require-power-pins` is rejected as a usage
   error. `--top` and `--obs-mode` are rejected too (nothing to select or
   vary).
 
 SITE/row/track quantisation of the footprint is not performed in either mode.
+
+## GDS frame alignment (`FOREIGN`, issue #9153)
+
+A macro's GDS cell is not necessarily drawn with its lower-left corner at
+the origin — that is the normal case for a block assembled inside a larger
+frame, and exactly why every emitted coordinate is shifted by `(-x0, -y0)`.
+The emitted `FOREIGN <macro> <x0> <y0>` statement (reported as
+`frame_shift_um`) records the point in the GDS cell that the macro-local
+origin — the lower-left corner of the `SIZE` box — sits on. A DEF-to-GDS
+merge that honours `FOREIGN` therefore lands a placed instance's drawn
+content on its placed `SIZE` box; the `FOREIGN <macro> 0 0` this command
+used to write for every outline landed such a block `(x0, y0)` away from
+it, with no error anywhere. Verified against KLayout's LEF/DEF reader (the
+one `klt place-and-route`'s own merge reads through); how other tools
+interpret a non-zero `FOREIGN` point is not verified here.
 
 ## Round-tripping through `klt place-and-route`
 

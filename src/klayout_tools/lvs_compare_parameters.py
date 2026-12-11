@@ -13,7 +13,7 @@ unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import Any
 
@@ -44,12 +44,23 @@ def parse_compare_parameters(options: Mapping[str, Any]) -> dict[str, list[str]]
     per suppressed parameter, so a ``"match"`` reached this way is never
     silently indistinguishable from a full parameter compare.
 
+    An empty list (issue #9361) scopes its class to **no parameters at
+    all** -- topology only. That is the route to ``status: "match"`` for a
+    deck-typed layout passive against a schematic's ideal card, whose
+    geometry-derived parameters (``l_um``/``w_um`` against the ideal card's
+    ``0``) no named subset can state identically; every parameter the class
+    declares is then disabled and each one that was primary is disclosed
+    like any other the option narrowed away. A ``C``/``R`` value compare
+    stays available to a caller whose reference carries a real value: name
+    it instead.
+
     A wrong-shaped value is a clean request error, matching this module's
     other option-parsing convention (see
     :func:`~klayout_tools.lvs_combine._parse_combine_devices`): the value
     must be a non-empty JSON object whose keys are non-empty device-class
-    name strings and whose values are non-empty lists of non-empty
-    parameter-name strings. Naming a device class or parameter that does
+    name strings and whose values are lists of non-empty parameter-name
+    strings (empty meaning topology only, as above). Naming a device class
+    or parameter that does
     not actually exist is *not* validated here -- that requires resolving
     against the two netlists' own device classes, which is not yet
     available at request-parse time; see :func:`apply_compare_parameters`
@@ -64,8 +75,9 @@ def parse_compare_parameters(options: Mapping[str, Any]) -> dict[str, list[str]]
     if not isinstance(value, dict) or not value:
         raise LvsError(
             "options.compare_parameters must be a non-empty JSON object "
-            "mapping a device-class name to a non-empty list of parameter-"
-            'name strings to compare, e.g. {"NFET_01V8": ["W", "L"]}'
+            "mapping a device-class name to a list of parameter-name "
+            "strings to compare (empty: topology only), "
+            'e.g. {"NFET_01V8": ["W", "L"]}'
         )
     result: dict[str, list[str]] = {}
     for class_name, params in value.items():
@@ -74,14 +86,13 @@ def parse_compare_parameters(options: Mapping[str, Any]) -> dict[str, list[str]]
                 "options.compare_parameters keys must be non-empty "
                 "device-class name strings"
             )
-        if (
-            not isinstance(params, list)
-            or not params
-            or not all(isinstance(name, str) and name.strip() for name in params)
+        if not isinstance(params, list) or not all(
+            isinstance(name, str) and name.strip() for name in params
         ):
             raise LvsError(
                 f"options.compare_parameters['{class_name}'] must be a "
-                "non-empty list of non-empty parameter-name strings"
+                "list of non-empty parameter-name strings (empty: no "
+                "parameters, topology only)"
             )
         result[class_name.strip()] = [name.strip() for name in params]
     return result
@@ -141,11 +152,12 @@ def apply_compare_parameters(
     reference_netlist: Any,
     excluded_parameters: set[tuple[str, str]] | None = None,
     narrowed_parameters: set[tuple[str, str]] | None = None,
+    class_pairs: Sequence[tuple[Any, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Enable exactly the requested parameters on each named device class,
     disabling every other declared parameter on **both** sides via
     ``DeviceClass.enable_parameter`` before the comparer is constructed
-    (issue #1928).
+    (issue #1928). An empty list (issue #9361) disables all of them.
 
     ``spec`` is :func:`parse_compare_parameters`'s resolved
     ``{<device-class name>: [<parameter name>, ...]}`` mapping. Applied to
@@ -158,6 +170,17 @@ def apply_compare_parameters(
     :func:`~klayout_tools.lvs._apply_reference_placeholder_values` excludes a
     parameter on both sides, because ``NetlistComparer`` consults each
     device's own class object, not a single shared one.
+
+    ``class_pairs`` (issue #9361) is ``options.device_class_pairs``'
+    resolved ``[(<layout class>, <reference class>), ...]``: a name that
+    resolves on one side only is also scoped on the *other* side of a
+    declared pair it belongs to. A pair the caller declared to be one device
+    is one device here too, so ``{"<deck cap class>": []}`` scopes the
+    schematic's generic ``CAP`` as well, and the two sides' primary
+    parameter sets cannot disagree the way ``NetlistComparer`` would
+    otherwise read them (it seeds the compare from the layout class's).
+    A name that resolves on both sides by its own name is never redirected
+    to a pair partner.
 
     **Validation, never a silent no-op.** A device-class name that resolves
     on *neither* side, or a parameter name not declared by the class on
@@ -234,6 +257,7 @@ def apply_compare_parameters(
                 reference_netlist,
                 excluded_parameters,
                 narrowed_parameters,
+                class_pairs,
             )
         )
 
@@ -272,6 +296,7 @@ def _apply_class_scope(
     reference_netlist: Any,
     excluded_parameters: set[tuple[str, str]] | None,
     narrowed_parameters: set[tuple[str, str]] | None,
+    class_pairs: Sequence[tuple[Any, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Scope one ``spec`` entry's device class on each side it resolves on
     and return its :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED` entries: the
@@ -279,6 +304,13 @@ def _apply_class_scope(
     class is scoped, then the narrowed-away parameters are disclosed."""
     layout_class = find_device_class(layout_netlist, class_name)
     reference_class = find_device_class(reference_netlist, class_name)
+    # Issue #9361: a side the name does not reach is filled in from a
+    # declared pair the *other* side belongs to (see `apply_compare_parameters`).
+    for pair_layout, pair_reference in class_pairs:
+        if reference_class is pair_reference and layout_class is None:
+            layout_class = pair_layout
+        if layout_class is pair_layout and reference_class is None:
+            reference_class = pair_reference
     resolved_classes = [
         device_class
         for device_class in (layout_class, reference_class)
@@ -387,7 +419,8 @@ def _excluded_parameter_entries(
 ) -> list[dict[str, Any]]:
     """One ``severity: "warning"`` :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED`
     entry per parameter the scope narrowed away from the class, in name
-    order."""
+    order. An empty scope (issue #9361) says so: the class was scoped to
+    topology only."""
     entries: list[dict[str, Any]] = []
     for param_lower, param_name in sorted(known_params.items()):
         if param_lower in wanted_lower or param_lower not in narrowed_lower:
@@ -397,8 +430,9 @@ def _excluded_parameter_entries(
                 CATEGORY_DEVICE_PARAMETER_EXCLUDED,
                 "warning",
                 f"options.compare_parameters scoped device class "
-                f"'{resolved_name}' to compare only "
-                f"{compared_names} -- '{param_name}' was excluded from "
+                f"'{resolved_name}' to compare "
+                + (f"only {compared_names}" if compared_names else "no parameters")
+                + f" -- '{param_name}' was excluded from "
                 "this compare and is NOT verified; a 'match' does not "
                 "confirm the two sides agree on it (see "
                 "docs/cli/lvs.md, 'device.parameter_excluded')",

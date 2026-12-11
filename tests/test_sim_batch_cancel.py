@@ -72,6 +72,7 @@ def test_cancel_request_form_argv_and_envelope(tmp_path, monkeypatch, capsys):
     assert payload["region"] == "us-east-1"
     assert payload["job_uri"] == f"s3://{FAKE_BUCKET}/jobs/{JOB}"
     assert "warnings" not in payload
+    assert "unterminated_instances" not in payload
     # One cancel invocation, driving the fleet script with --apply.
     argv = runner.argvs_matching("cancel")[0]
     assert argv == [
@@ -134,36 +135,57 @@ def test_cancel_refuses_unverified_job_store_before_apply(
     assert runner.calls == []
 
 
-def test_cancel_text_format_prints_the_job_line(tmp_path, monkeypatch, capsys):
-    runner = _FakeRunner()
-    runner.default = fake_completed(_CANCELLED_STDOUT)
-    _cancel_env(tmp_path, monkeypatch, runner)
-
-    assert main(["sim", "--cancel", JOB, "--format", "text"]) == 0
-
-    out = capsys.readouterr().out
-    assert f"cancelled: {JOB}" in out
-    assert f"s3://{FAKE_BUCKET}/jobs/{JOB}" in out
-
-
-def test_cancel_surfaces_script_warnings_bucket_redacted(tmp_path, monkeypatch, capsys):
-    runner = _FakeRunner()
-    runner.default = fake_completed(
-        _CANCELLED_STDOUT,
-        stderr=(
-            "WARNING: could not terminate i-0fake\n"
-            f"WARNING: s3://{FAKE_BUCKET}/jobs/{JOB} stayed\n"
+@pytest.mark.parametrize(
+    ("warnings", "instance_ids"),
+    [
+        ([], []),
+        (["WARNING: i-0abc stayed"], []),
+        (["WARNING: could not terminate instance"], []),
+        (
+            [
+                "WARNING: could not terminate i-0fake",
+                f"WARNING: s3://<bucket>/jobs/{JOB} stayed",
+            ],
+            ["i-0fake"],
         ),
-    )
+        (
+            [
+                "WARNING: could not terminate i-fedcba98",
+                "WARNING: could not terminate i-0123456789abcdef0",
+                "WARNING: could not terminate i-fedcba98",
+            ],
+            ["i-fedcba98", "i-0123456789abcdef0"],
+        ),
+    ],
+    ids=["quiet", "unrelated", "missing-id", "one-id", "repeated-ids"],
+)
+def test_cancel_warning_output(tmp_path, monkeypatch, capsys, warnings, instance_ids):
+    runner = _FakeRunner()
+    stderr = "\n".join(warnings).replace("<bucket>", FAKE_BUCKET)
+    runner.default = fake_completed(_CANCELLED_STDOUT, stderr=stderr)
     _cancel_env(tmp_path, monkeypatch, runner)
 
     assert main(["sim", "--cancel", JOB, "--format", "json"]) == 0
-
     payload = json.loads(capsys.readouterr().out)
-    assert payload["warnings"] == [
-        "WARNING: could not terminate i-0fake",
-        f"WARNING: s3://<bucket>/jobs/{JOB} stayed",
+    assert payload.get("warnings", []) == warnings
+    if instance_ids:
+        assert payload["unterminated_instances"] == instance_ids
+    else:
+        assert "unterminated_instances" not in payload
+
+    assert main(["sim", "--cancel", JOB, "--format", "text"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    guidance = lines[2 + len(warnings) :]
+    assert lines[: 2 + len(warnings)] == [
+        f"cancelled: {JOB}",
+        f"job: s3://{FAKE_BUCKET}/jobs/{JOB}  (s3 prefix left in place)",
+        *(f"warning: {line}" for line in warnings),
     ]
+    if instance_ids:
+        assert f"could not terminate {', '.join(instance_ids)}" in guidance[0]
+        assert "fleet captain or administrator" in guidance[-1]
+    else:
+        assert guidance == []
 
 
 def test_cancel_nothing_to_cancel_is_a_distinct_code(tmp_path, monkeypatch, capsys):

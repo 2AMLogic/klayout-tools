@@ -38,13 +38,13 @@ import os
 import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
-from . import macros as macro_spec
-from . import output_lock
+from . import env_provenance_repo, output_lock
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
 from . import place_and_route_route_overflow as _route_overflow
+from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
 from ._openroad_engine import (
@@ -62,9 +62,9 @@ from ._report_verify import (
     hash_check,
     load_committed_report,
 )
-from .env_provenance import find_repo_root, repo_relative_path
-from .evidence_canonicalize import rerun_result_for
+from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
+from .macro_lef_binding import bind_macro_lefs
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
 from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS_END
@@ -114,9 +114,7 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_cell_libraries import _ROW_RAIL_STRAP as _ROW_RAIL_STRAP
 from .place_and_route_cell_libraries import _TAPCELL_CELLS as _TAPCELL_CELLS
 
-# Deck-known configuration warnings (issue #7311) for the two gf180mcu
-# `request.power` shapes the bundled deck is known to reject: pure, static
-# (no DRC run) strings kept out of this file for its size ceiling.
+# Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_fences import checked_fence_reports, fence_failure_context
 
@@ -135,7 +133,7 @@ from .place_and_route_fences import checked_fence_reports, fence_failure_context
 from .place_and_route_gds_merge import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
 )
-from .place_and_route_gds_merge import _merge_def_to_gds as _merge_def_to_gds
+from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -231,9 +229,6 @@ from .place_and_route_request import (
     _validate_power as _validate_power,
 )
 from .place_and_route_request import (
-    _validate_target_stage as _validate_target_stage,
-)
-from .place_and_route_request import (
     blank_verilog_comments as blank_verilog_comments,
 )
 from .place_and_route_request import (
@@ -244,9 +239,6 @@ from .place_and_route_request_checks import (
 )
 
 # Keep the split script emitters importable here for existing callers (#3904).
-from .place_and_route_script import (
-    _antenna_check_lines as _antenna_check_lines,
-)
 from .place_and_route_script import (
     _clock_lines as _clock_lines,
 )
@@ -298,13 +290,11 @@ from .place_and_route_script import (
 # this split). The redundant `X as X` aliases mark them as intentional
 # re-exports (mirrors `gen_compose.py`'s own re-export block for
 # `gen_compose_routing.py`'s names).
-from .place_and_route_sta import (
-    _corner_sweep_script_lines as _corner_sweep_script_lines,
-)
 from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
 from .place_and_route_sta import _spef_sta_script_lines as _spef_sta_script_lines
+from .place_and_route_sta import _sweep_macro_libs as _sweep_macro_libs
 from .place_and_route_sta import def_pin_names as def_pin_names
 
 # The OpenROAD stage-output subsystem (issue #8224 split) lives in
@@ -322,6 +312,7 @@ from .place_and_route_stage_output import (
     _extract_stage_metrics,
     _placement_routability_after,
 )
+from .place_and_route_stage_root import preflight_output_dir
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_unconstrained import unconstrained_warnings
 from .place_and_route_warnings import (
@@ -619,6 +610,7 @@ def run_place_and_route(
     threads: int | str | None = None,
     reuse_outputs_dir: bool = False,
     resume: bool = False,
+    capacity_wait_s: float | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the OpenROAD place-and-route flow declared by the request at
@@ -666,6 +658,13 @@ def run_place_and_route(
     under a host-default ``batch``; an explicit ``batch`` runs the whole
     flow as one job (issue #5799).
 
+    **Capacity wait (issue #9692).** ``capacity_wait_s`` (the CLI's
+    ``--wait-for-capacity``) overrides ``request.batch.capacity_wait_s``: a
+    launch the fleet refuses (``batch_no_capacity`` /
+    ``batch_concurrency_cap``) is retried with backoff for up to that many
+    seconds, per unit launch. A bad value, or one given when the resolved
+    backend is ``local``, raises :class:`PlaceAndRouteError` before any upload.
+
     **Resume (issue #4411).** ``resume`` (``--resume``) skips each leading
     stage whose commit record (:mod:`klayout_tools.place_and_route_resume`)
     matches the stage's input hash and whose artifacts are on disk, adding
@@ -687,10 +686,17 @@ def run_place_and_route(
             "re-runs in full)"
         )
 
-    from . import place_and_route_batch, place_and_route_batch_single
+    from . import (
+        place_and_route_batch,
+        place_and_route_batch_job,
+        place_and_route_batch_single,
+    )
 
     selected = place_and_route_batch.resolve_backend(
         backend, request, units=len(rebuild_corners) if rebuild_corners else 1
+    )
+    request = place_and_route_batch_job.with_capacity_wait_override(
+        request, capacity_wait_s, selected
     )
     if selected == "batch":
         assert _ownership is not None
@@ -946,16 +952,12 @@ def _run_single_corner(
     ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once,
     or once per ``pdk.rebuild_corners`` entry).
 
-    ``corner_override`` stands in for ``request.pdk.corner`` and ``output_subdir``
-    names a directory under ``.klt/place-and-route/`` to write into instead of
-    the stage root itself. Both default to ``None``, which is the original
-    single-run behaviour. The caller owns the output directory lock; this
-    function is pure of CLI and transport so a remote dispatcher can call it
-    per corner too.
+    The caller owns the output lock. Each rebuild corner gets its own
+    ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
-    repo_root = find_repo_root(request_dir)
+    # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
+    repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     # Issue #7538: every corner-independent validation, in one shared place.
     (
@@ -1004,54 +1006,49 @@ def _run_single_corner(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
     # Select hard-macro Liberties for the resolved corner.
-    macro_liberty_paths = [
-        path
-        for path in (
-            macro_spec.macro_lib_for_corner(
-                {**macro, "cell": macro["cell_name"]},
-                corner,
-                error_cls=PlaceAndRouteError,
-            )
-            for macro in macros
-        )
-        if path is not None
-    ]
+    macro_liberty_paths = _sweep_macro_libs(macros, corner)
+    corners = list_sweep_corners(
+        cell_library, pdk_info, PlaceAndRouteError, sweep_corners
+    )
+    for swept in corners:
+        _sweep_macro_libs(macros, swept["name"])
     validate_tech_lef_track_offsets(floorplan, tech_lef)
-
-    # Issue #2170: the joint floorplan/PDN pre-flight -- see
-    # `_validate_pdn_core_fit`'s own docstring for why it lives outside this
-    # function and why it runs here, after `_resolve_lef`.
-    _validate_pdn_core_fit(
-        floorplan=floorplan,
-        power=power,
-        tech_lef=tech_lef,
-        cell_lefs=[cell_lef, *(macro["lef"] for macro in macros)],
-        netlist_path=netlist_path,
-        hdl_toplevel=hdl_toplevel,
-    )
-
-    stage_index = STAGE_ORDER.index(target_stage)
-    stages_to_run = STAGE_ORDER[: stage_index + 1]
-
-    _validate_stage_prerequisites(
-        stage_index=stage_index,
-        target_stage=target_stage,
-        cell_library=cell_library,
-        io_spec=io_spec,
-        power=power,
-        library=library,
-        tech_lef=tech_lef,
-    )
 
     output_dir = _stage_root(request_dir, request)
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
-    try:
-        os.makedirs(output_dir, exist_ok=True)
-    except OSError as exc:
-        raise PlaceAndRouteError(
-            f"could not create output directory '{output_dir}': {exc}"
-        ) from exc
+    with preflight_output_dir(output_dir):
+        bindings = bind_macro_lefs(
+            macros,
+            output_dir,
+            cell_key="cell_name",
+            repo_root=out_root,
+            error_cls=PlaceAndRouteError,
+        )
+
+        # Size the floorplan using the same masters that OpenROAD will load.
+        _validate_pdn_core_fit(
+            floorplan=floorplan,
+            power=power,
+            tech_lef=tech_lef,
+            cell_lefs=[cell_lef, *(macro["lef"] for macro in macros)],
+            netlist_path=netlist_path,
+            hdl_toplevel=hdl_toplevel,
+        )
+
+        split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
+        stage_index = STAGE_ORDER.index(target_stage)
+        stages_to_run = STAGE_ORDER[: stage_index + 1]
+
+        _validate_stage_prerequisites(
+            stage_index=stage_index,
+            target_stage=target_stage,
+            cell_library=cell_library,
+            io_spec=io_spec,
+            power=power,
+            library=library,
+            tech_lef=tech_lef,
+        )
 
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []
@@ -1155,7 +1152,7 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
             threads=threads,
             engine_logs=engine_logs,
-            repo_root=repo_root,
+            repo_root=out_root,
         )
         _check_multicycle_error(completed)
         with completed.diagnostics(PlaceAndRouteError):
@@ -1165,6 +1162,7 @@ def _run_single_corner(
                         stage,
                         completed,
                         pdk_info=pdk_info,
+                        macros=macros,
                         pin_constraints=(io_spec or {}).get("pin_constraints"),
                         top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
                     )
@@ -1232,15 +1230,11 @@ def _run_single_corner(
                 overflow=_route_overflow.grt_overflow(output_dir, hdl_toplevel, macros),
             )
 
-            # Issue #949: sweep every corner `cell_library` ships for setup/hold
-            # slack, as a second OpenROAD invocation over the checkpoint this
-            # stage's script just wrote -- `_run_corner_sweep`/
-            # `_corner_sweep_script_lines` explain why this is a separate
-            # session rather than more Tcl appended above.
+            # Issue #949: sweep every corner `cell_library` ships for setup/hold slack,
+            # as a second OpenROAD invocation over the checkpoint this stage's script
+            # just wrote -- `_run_corner_sweep`/`_corner_sweep_script_lines` explain why
+            # this is a separate session rather than more Tcl appended above.
             assert io_spec is not None  # required to reach "route" (validated above)
-            corners = list_sweep_corners(
-                cell_library, pdk_info, PlaceAndRouteError, sweep_corners
-            )
             (
                 worst_setup_slack_ns,
                 worst_hold_slack_ns,
@@ -1271,7 +1265,8 @@ def _run_single_corner(
                 output_dir=output_dir,
                 hdl_toplevel=hdl_toplevel,
                 library=library,
-                repo_root=repo_root,
+                macros=macros,
+                repo_root=out_root,
             )
 
         stages.append(
@@ -1364,6 +1359,7 @@ def _run_single_corner(
                     def_path=def_path,
                     cell_library=cell_library,
                     liberty_path=liberty_path,
+                    macro_liberty_paths=macro_liberty_paths,
                     clocks=clocks,
                     max_transition_ns=max_transition_ns,
                     max_capacitance_pf=max_capacitance_pf,
@@ -1372,30 +1368,30 @@ def _run_single_corner(
                     output_delay_ns=output_delay_ns,
                     multicycle=multicycle,
                     checkpoint_in=checkpoint_path,
+                    macros=macros,
+                    pdk_info=pdk_info,
+                    cell_lef=cell_lef,
                     # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
                     sdf_time_unit=post_route_sdf_time_unit,
-                    repo_root=repo_root,
+                    repo_root=out_root,
                 )
     else:
         def_path = None
 
-    # Additive field (issue #1826): a pre-route DEF, populated only when
-    # `target_stage` itself is `"place"` or `"cts"` -- the same "only when
-    # this is the actual, final target" convention `def_path` above follows
-    # (never populated "along the way" to a later stage a caller didn't
-    # actually ask for). Points at the deterministic `write_def` path each
-    # of those two stages' own Tcl already writes unconditionally (`"place"`
-    # since issue #785; `"cts"` newly added by this issue) -- see
-    # `_stage_script_lines`'s own comments for why those paths are safe to
-    # recompute here rather than threaded back out, exactly like `def_path`/
-    # the DRC report path above already do. `null` at `"floorplan"` (no DEF
-    # exists yet) and at `"route"` (the routed `def_path` above is the
-    # right artifact there; this field never doubles up with it). This is
-    # gap 1's "smaller" resolution from issue #1826's own discussion --
-    # reusing the DEF `_stage_script_lines` already produces internally,
-    # rather than giving `klt sta` a from-scratch netlist-input mode (the
-    # alternative shape #1825 proposes for the same underlying gap).
+    # Additive field (issue #1826): a pre-route DEF, populated only when `target_stage`
+    # itself is `"place"` or `"cts"` -- the same "only when this is the actual, final
+    # target" convention `def_path` above follows (never populated "along the way" to a
+    # later stage a caller didn't actually ask for). Points at the deterministic
+    # `write_def` path each of those two stages' own Tcl already writes unconditionally
+    # (`"place"` since issue #785; `"cts"` newly added by this issue) -- see
+    # `_stage_script_lines`'s own comments for why those paths are safe to recompute
+    # here rather than threaded back out, exactly like `def_path`/the DRC report path
+    # above already do. `null` at `"floorplan"` (no DEF exists yet) and at `"route"`
+    # (the routed `def_path` above is the right artifact there; this field never doubles
+    # up with it). Issue #1826 resolves gap 1 by reusing the DEF
+    # `_stage_script_lines` already writes, instead of adding a from-scratch
+    # netlist-input mode to `klt sta` (issue #1825).
     unrouted_def_path = (
         os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
         if target_stage in ("place", "cts")
@@ -1427,24 +1423,25 @@ def _run_single_corner(
     # back to this module's plain defaults, without re-deriving it from the request
     # document itself. `connects` always lists one entry per consecutive strap pair
     # (built via :func:`_pdn_connects_applied`), whether or not the caller supplied
-    # `power.connects[]` tuning for it. `preset` (issue #2123) echoes the
-    # `request.power.preset` name this run's `straps`/`connects` were resolved from
+    # `power.connects[]` tuning for it. `split_cuts_drc` (issue #9239, attached below
+    # by :mod:`klayout_tools.place_and_route_split_cuts`) is the deck's split-cut rules
+    # measured on `gds_path` (`null` unless a routed gf180mcu run split cuts). `preset`
+    # (issue #2123) echoes the `request.power.preset` name `straps`/`connects` came from
     # (`None` for a hand-supplied block, and for a `request.power`-less run). Because
     # `straps`/`connects` are echoed identically either way -- a preset resolves into
     # the *same* validated values an explicit request produces, before any Tcl is
-    # emitted (:func:`_resolve_pdn_preset`) -- this field is what tells a reader *which*
-    # of the two a given response describes, keeping a preset auditable rather than
-    # opaque. `row_rail` (issue #1442): reports the separate, `request.power`-
-    # independent fallback :func:`_row_rail_lines` may have emitted at the start of the
-    # `"route"` stage -- see that function's own and :data:`_ROW_RAIL_STRAP`'s own
-    # docstrings for why this exists and why it is never active when `power is not None`
-    # (a `request.power`-bearing run's real PDN already covers this, if its own
-    # `straps[]` include the row-rail layer). `emitted` is `True` only once a run both
-    # omitted `request.power` *and* actually reached the `"route"` stage on a
-    # `cell_library` with a verified :data:`_ROW_RAIL_STRAP` entry. `filler_masters`
-    # mirrors `power.filler_masters`'s own shape: the row-rail fallback also drives this
-    # same `"route"`-stage-only `filler_placement` call (see `_stage_script_lines`),
-    # safe only because the row-rail obstruction above already precedes `global_route`.
+    # emitted (:func:`~klayout_tools.place_and_route_power_request._resolve_pdn_preset`)
+    # -- this field is what tells a reader *which* of the two a given
+    # response describes, keeping a preset auditable rather than opaque.
+    # `row_rail` (issue #1442): reports the separate, `request.power`-
+    # independent fallback :func:`~klayout_tools.place_and_route_script._row_rail_lines`
+    # may have emitted at the start of the `"route"` stage -- why it exists
+    # and why it is never active when `power is not None` is in its own and
+    # :data:`_ROW_RAIL_STRAP`'s docstrings. `emitted` is `True` only once a run both
+    # omitted `request.power` *and* reached the `"route"` stage on a `cell_library`
+    # with a verified :data:`_ROW_RAIL_STRAP` entry; its `filler_masters`
+    # mirror `power.filler_masters` (the fallback drives that `"route"`-only
+    # `filler_placement`, safe: its obstruction precedes `global_route`).
     row_rail_emitted = (
         power is None and target_stage == "route" and cell_library in _ROW_RAIL_STRAP
     )
@@ -1563,6 +1560,7 @@ def _run_single_corner(
         # would be a false alarm.
         expect_fillers=target_stage == "route",
     )
+    _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
     warnings = _response_warnings(
         power_info["placed"],
         power_requested=power is not None,
@@ -1572,10 +1570,10 @@ def _run_single_corner(
     warnings.extend(_antenna_repair_warnings(target_stage, library))
     warnings.extend(unconstrained_warnings(target_stage, clocks.port, clocks.period_ns))
     warnings.extend(_layer_map_warnings(layer_map_info))
+    warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
-    # Additive producer (issue #7411): one entry when any stage's Liberty
-    # read discarded a timing model (STA-1253/STA-1311). A clean deck adds
-    # nothing -- `warnings` stays byte-identical to the pre-#7411 run.
+    # Additive producer (issue #7411): one entry when any stage's Liberty read
+    # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )
@@ -1584,14 +1582,11 @@ def _run_single_corner(
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
     engine_version = openroad_version()
-    # Input naming follows the resolved Liberty corner.
     deck_name = f"{cell_library}__{corner}"
     provenance = build_provenance(
         deck_name=deck_name,
         deck_path=liberty_path,
-        deck_path_envelope=repo_relative_path(
-            liberty_path, repo_root=find_repo_root(request_dir)
-        ),
+        deck_path_envelope=repo_relative_path(liberty_path, repo_root=repo_root),
         pdk=pdk_info,
         input_path=netlist_path,
         # Issue #2027: `klt place-and-route`'s single pinned input is the
@@ -1610,12 +1605,9 @@ def _run_single_corner(
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
-        # Additive field (issue #3751): the netlist `provenance.input.
-        # content_hash` pins, as the `{path, scope}` envelope (never an
-        # absolute path: an out-of-repo netlist is `scope: "external"`).
-        "netlist": repo_relative_path(
-            netlist_path, repo_root=find_repo_root(request_dir)
-        ),
+        # Additive field (issue #3751): the netlist `provenance.input.content_hash`
+        # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
+        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
         "status": "failed" if route_open else "ok",
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
@@ -1647,14 +1639,10 @@ def _run_single_corner(
         "macros": [
             {
                 "instance": macro["instance"],
-                "lef": macro["lef"],
+                "lef": macro.get("source_lef", macro["lef"]),
                 "x_um": macro["x_um"],
                 "y_um": macro["y_um"],
                 "orientation": macro["orientation"],
-                # Additive per-entry fields (issues #2635, #5313): master
-                # name (as `klt synthesize`/`klt sta` `macros[].cell`), the
-                # resolved per-corner liberty map, and the halo / keep-out
-                # honored -- `null` when the request declared none.
                 "cell": macro["cell_name"],
                 "lib": macro["lib"],
                 "halo": macro["halo"],
@@ -1736,20 +1724,18 @@ def _run_single_corner(
         # -- the tech LEF's native dbu unless `request.output_dbu_um` refined
         # it. `null` unless `stage_reached` is `"route"`, mirroring `gds_path`.
         "gds_dbu_um": gds_dbu_um,
-        # Additive field (issue #996): the `write_verilog`-produced,
-        # *as-built* gate-level netlist -- the design as CTS/timing repair/
-        # antenna repair actually left it, i.e. the netlist the routed
-        # `def_path`/`gds_path` above genuinely implement. `null` unless
-        # `stage_reached` is `"route"`, mirroring those two fields. This is
-        # the artifact a golden-reference digital LVS run should build its
-        # reference from; `klt synthesize`'s own netlist is pre-CTS and is
-        # *expected* to diverge from the routed layout.
+        # Additive field (issue #996): the `write_verilog`-produced, *as-built*
+        # gate-level netlist -- the design as CTS/timing repair/antenna repair
+        # actually left it, i.e. the netlist the routed `def_path`/`gds_path`
+        # above genuinely implement. `null` unless `stage_reached` is `"route"`,
+        # mirroring those two fields. This is the artifact a golden-reference
+        # digital LVS run should build its reference from; `klt synthesize`'s own
+        # netlist is pre-CTS and is *expected* to diverge from the routed layout.
         "verilog_path": verilog_path,
-        # Additive field (issue #948): `null` unless `request.post_route_spef`
-        # was `true` *and* `stage_reached` is `"route"` -- the real-parasitics
-        # A/B counterpart to the top-level `estimate_parasitics`-derived
-        # `worst_slack_ns`/etc.; field list in `_post_route_spef_metrics`. Its
-        # `sdf_path` (#1002) and `sdf_time_unit` members (#8332) are opt-in.
+        # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
+        # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
+        # top-level timing fields; opt-in: `sdf_path` (#1002), `sdf_time_unit` (#8332).
+        # The extraction abstracts `macros` (#9312) and the standard cells (#9324).
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,
@@ -1765,7 +1751,7 @@ def _run_single_corner(
         # optional (a floorplan-exploration run has no reason to build a
         # PDN), so `status`/exit codes are unchanged.
         "warnings": warnings,
-        "provenance": provenance,
+        "provenance": {**provenance, **bindings},
     }
     _resume.annotate_response(response, resume, resumed_stages)
     return _finish_response(
@@ -1773,6 +1759,7 @@ def _run_single_corner(
         portable=portable_paths,
         request_dir=os.path.dirname(os.path.abspath(request_path)),
         pdk_root=pdk_info["root"],
+        output_dir=output_dir,
     )
 
 
@@ -1782,10 +1769,13 @@ def _finish_response(
     portable: bool,
     request_dir: str,
     pdk_root: str | None = None,
+    output_dir: str | None = None,
 ) -> dict[str, Any]:
     """Apply the opt-in `portable_paths` rewrite; no-op when not requested."""
     if portable:
-        return portable_response(response, request_dir=request_dir, pdk_root=pdk_root)
+        return portable_response(
+            response, request_dir=request_dir, pdk_root=pdk_root, output_dir=output_dir
+        )
     return response
 
 
@@ -1915,6 +1905,7 @@ def _run_rebuild_corners(
         response,
         portable=_validate_portable_paths(request.get("portable_paths")),
         request_dir=request_dir,
+        output_dir=stage_root,
     )
 
 
@@ -1940,6 +1931,10 @@ __all__ = [
 _canonicalize_place_and_route_report_for_rerun_diff = (
     _place_and_route_rerun.canonicalize_place_and_route_report_for_rerun_diff
 )
+
+#: Moved to :mod:`place_and_route_rerun` (issue #9692) so this module's size
+#: ratchet stays green; re-exported under the same name.
+rerun_place_and_route_report = _place_and_route_rerun.rerun_place_and_route_report
 
 
 def _place_and_route_provenance_hashes(
@@ -2044,59 +2039,3 @@ def check_place_and_route_report(
         ),
     ]
     return build_check_result(report_path=report_path, checks=checks)
-
-
-def rerun_place_and_route_report(
-    report_path: str,
-    request_path: str,
-    *,
-    pdk_variant: str | None = None,
-    pdk_root: str | None = None,
-    backend: str | None = None,
-    threads: int | str | None = None,
-) -> dict[str, Any]:
-    """``klt place-and-route <request> --check <report> --rerun`` (full mode,
-    issue #2224): verify a committed report by actually re-running the
-    place-and-route flow the request declares and diffing the fresh report
-    against the committed one.
-
-    Diffs via :func:`klayout_tools._report_verify.diff_verdict_fields`,
-    excluding :data:`klayout_tools._report_verify.VOLATILE_FLOW_PATHS`
-    (``provenance.klt_version``/``klayout_version``/``pdk.version`` plus
-    ``engine_version``; ``pdk.source``, *how* the PDK was resolved, rides in
-    the shared set since issue #5863) and canonicalizing both sides first:
-    :data:`RERUN_BOOKKEEPING_KEYS` are stripped and every
-    :data:`RERUN_PATH_FIELD_KEYS` value is reduced to its file name, so a
-    committed report whose output paths were scrubbed repo-relative or to
-    `~/`-form (what ``env-provenance lint-envelope`` requires) still diffs
-    against the raw fresh envelope -- the file name is the identity; a
-    renamed, missing, or newly-appearing artifact still drifts.
-    ``status: "drifted"`` names every other field that changed -- a moved
-    ``worst_slack_ns``/``wirelength_um``/``setup_violation_count``, a
-    ``power.placed`` count that stopped being reported, a changed
-    ``provenance.input.content_hash``.
-
-    **Re-running overwrites this request's own artifacts.** Unlike ``klt
-    synthesize``'s retained per-``run_id`` directories, this verb writes to a
-    fixed ``.klt/place-and-route/`` next to the request (or the request's
-    ``outputs.dir``, issue #4231, which a re-run reuses in place rather than
-    refusing it as populated), so a ``--rerun`` rewrites the DEF/GDS/Verilog
-    the committed report names. That is the same
-    thing invoking the verb again would do, and is why ``--check`` (cheap
-    mode, which touches nothing) is the default.
-
-    Raises :class:`PlaceAndRouteError` for a missing/unparseable committed
-    report or any error the re-run itself raises -- never a traceback.
-    """
-    committed = load_committed_report(report_path, PlaceAndRouteError)
-    fresh = run_place_and_route(
-        request_path,
-        threads=threads,
-        pdk_variant=pdk_variant,
-        pdk_root=pdk_root,
-        backend=backend,
-        reuse_outputs_dir=True,
-    )
-    return rerun_result_for(
-        "place-and-route", report_path, committed=committed, fresh=fresh
-    )

@@ -1,6 +1,7 @@
 """Stable LVS mismatch categories, report constants, request errors, and the
 shared case-insensitive device-class lookup."""
 
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
@@ -70,6 +71,14 @@ CATEGORY_DEVICE_PARAMETER_TOLERATED = "device.parameter_tolerated"
 #: on a caller-scoped subset of that class's parameters, not the full set the
 #: class declares (see `lvs_compare_parameters.apply_compare_parameters`).
 CATEGORY_DEVICE_PARAMETER_EXCLUDED = "device.parameter_excluded"
+#: Issue #9361: `options.device_class_pairs` declared a layout device class
+#: and a reference device class to be the same device
+#: (`klayout.db.NetlistComparer.same_device_classes`) before the comparer ran
+#: -- the disclosure that the two classes paired on a caller's assertion, not
+#: on a class name the two netlists share, so a `"match"` on that pair does
+#: not confirm the two sides name the device alike (see
+#: `lvs_device_class_pairs.device_class_pair_disclosures`).
+CATEGORY_DEVICE_CLASS_PAIRED = "device.class_paired"
 #: Issue #2461: a resistor/capacitor device class took part in this compare
 #: with one or more of its own declared parameters *never compared* -- KLayout's
 #: `DeviceClassResistor` compares only its primary `R` (`L`/`W`/`A`/`P` are
@@ -117,6 +126,18 @@ CATEGORY_DEVICE_COMBINE_PARAMETER_CORRECTED = "device.combine_parameter_correcte
 #: "warning"`. See `_series_fold_offset_absorbed_warnings`.
 CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED = "device.series_fold_offset_absorbed"
 CATEGORY_PIN_UNMATCHED = "pin.unmatched"
+#: Issue #9194: a top-level pin name both sides declare sits, on the layout
+#: side, on a net that touches no device terminal and no subcircuit pin -- the
+#: labelled stub a cut top-level wire leaves -- while the reference pin's net
+#: is wired. `NetlistComparer` pairs nets by topology and leaves that layout
+#: net unmatched *without a finding*, so `klt lvs` reads the two compared top
+#: circuits after the compare and reports the open pin itself; a pin whose net
+#: touched a subcircuit pin before `options.flatten_layout` inlined it is not
+#: reported where the reference pin is wired that same way (issue #9246).
+#: Always `severity: "error"`: `net` names both pin nets and `details.pin`
+#: names the pin, and `status` is forced to `"mismatch"`. `"engine":
+#: "klayout"` only. See `_open_top_level_pin_findings`.
+CATEGORY_PIN_OPEN = "pin.open"
 #: Issue #2845: `options.strict_top_level_pin_count` found the two compared
 #: top circuits declaring a different number of pins. Always `severity:
 #: "error"`; `details` carries both counts.
@@ -184,6 +205,8 @@ CATEGORY_TOPOLOGY_REFERENCE_PORT_ALIAS_JOINED = "topology.reference_port_alias_j
 #: reported as `hints.rejected` (carrying `details.anchored_top_level_pin`),
 #: exactly as a hand-written `hints.same_nets` entry would be.
 CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED = "topology.top_level_pins_anchored"
+CATEGORY_TOPOLOGY_NET_ANCHORS_DERIVED = "topology.net_anchors_derived"
+DERIVED_NET_ANCHOR_METHOD = "connectivity_refinement"
 
 #: Issue #3014: the single ``severity: "warning"`` disclosure a run emits when
 #: it applied any ``hints.constant_nets`` binding -- the caller's explicit
@@ -412,3 +435,34 @@ def find_device_class(netlist: Any, name: str) -> Any:
         if candidate.name.lower() == lowered:
             return candidate
     return None
+
+
+def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
+    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
+    unchanged (issue #2952's verdict override, factored out so the caller
+    adds no branch)."""
+    return "mismatch" if findings else status
+
+
+def same_device_class(
+    class_a: Any,
+    class_b: Any,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
+) -> bool:
+    """Whether ``class_a`` (the layout side) and ``class_b`` (the reference
+    side) are one device class to the compare (issue #9361): the same name,
+    or a pair ``options.device_class_pairs`` declared -- the two ways
+    ``NetlistComparer`` itself pairs classes, by name and through
+    ``same_device_classes``. ``equivalent_classes`` is
+    ``{(layout class name, reference class name)}``, both lower-cased.
+
+    The name test is case-folded (issue #2317): the inline-extraction request
+    shape keeps the deck's registered class name (e.g. ``nfet``) verbatim
+    while the SPICE-read reference side carries the reader's upper-cased
+    spelling (``NFET``), and an exact-name check silently declined every
+    inline-shape pair. The report-side recovery of a device pair the
+    comparer never made (``lvs_mismatch._degraded_param_pair``) matches on
+    this, so it pairs classes exactly as the compare just did."""
+    name_a = class_a.name.lower()
+    name_b = class_b.name.lower()
+    return name_a == name_b or (name_a, name_b) in (equivalent_classes or ())

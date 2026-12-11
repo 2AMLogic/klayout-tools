@@ -655,7 +655,10 @@ draws that the spec never declared" below.
     whose bulk has no drawn well/tub shape (a p-type bulk with n-wells on a
     separate layer): the tie's region is the top-cell extent **minus** the
     merged union of the named layers, derived from the stream, so it follows
-    the layout instead of going stale like a `well_boxes` list. Valid **only**
+    the layout instead of going stale like a `well_boxes` list. The extent is
+    the selected top cell's own bounding box, so a cell checked on its own
+    can gain a substrate strip its parent does not have — see "A row
+    boundary that clips the substrate complement" below. Valid **only**
     with `well_layer: null` and mutually exclusive with `well_boxes` (either
     combination, or a drawn `well_layer`, is a spec error naming both keys).
     Graded like `well_boxes`: listed in `erc_coverage.checked_by_well_assertion`,
@@ -824,7 +827,15 @@ draws that the spec never declared" below.
     untied. Omitting `through` connects this tie to overlapping `connect_to`
     geometry directly.
   - `net` (string, required) — the net name (matched the same way as
-    `nets[].name` above) the tap must ultimately reach.
+    `nets[].name` above) the tap must ultimately reach. **One net per
+    entry**: anything but a string — the natural spelling of "any of these
+    nets", `"net": ["VA", "VB"]`, as well as a number, `null` or an object —
+    is a spec error naming `ties[i].net` (issue #9357), for `--validate-spec`
+    and for a run alike. Before that issue such a value was stringified and
+    the run searched for a label literally named `"['VA', 'VB']"`, reporting
+    `erc.missing_tie` on every well. A second bias class on one layer is a
+    second `ties[]` entry with its own selectors (see "One well layer, two
+    bias classes").
   - `anchor` (optional object, issue #9067) — names the tie's `net` by a
     **conductor** instead of by label text, for a bias net no text in the
     stream names: `{"role": "<stackup name>", "box": [left, bottom, right,
@@ -1077,9 +1088,31 @@ the site came from an asserted region (lowest index when several boxes
 overlap it). A tap that physically sits inside a *drawn* well taps that well,
 not the substrate, so a substrate assertion (or complement) never claims
 another tie's well taps — an asserted `well_boxes` region reaching over a
-different net's drawn well cannot fabricate a merge (issue #5745). Which
-build graded a given report — and therefore whether it could see this
-attribution at all — is recorded in `provenance.klt_version`.
+different net's drawn well cannot fabricate a merge (issue #5745). The same
+holds for the tie's own connectivity (issue #9659): the diffusion inside a
+drawn well never becomes a `well_boxes` assertion's tap conductor, so a
+transistor's source/drain strip in that well cannot short its own two terminals
+and weld the supplies together, and a severed supply drop is still reported as
+`erc.missing_tie` rather than masked. The `well_boxes` and `well_complement_of`
+spellings of the same substrate therefore grade alike. A `well_boxes` region
+that covers no tap outside the drawn wells has no substrate tap to find, and is
+reported as `erc.missing_tie`. A tap polygon that straddles a drawn well's edge
+joins through its substrate-side part only, so its `bbox` in `body.joins` stops
+at the well edge. An entry
+also carries `declared_net` — the net its `tie` declares in `ties[].net` —
+exactly when `net` is a different name (issue #9117): a tap of that tie
+physically landed on another net's rail, such as a substrate tap drawn on the
+other supply. That site is what welded the other net to the body, and it is
+the one site the list used to leave out, so with many correct taps and one
+wrong one `joins` named every innocent site and hid the fault. `declared_net`
+appears only on such mismatched entries; a tap on its own tie's net is
+reported exactly as before. When ties share tap layers, a tie declaring the
+reached net owns only the sites where it actually connects that electrical
+cluster to the same body. For example, a tie with `through` owns only sites
+connected through a qualifying cut. A passing tie whose net is absent from
+`nets[]` appears in body provenance and leaves the supply-short finding
+unchanged. Which build graded a given report — and therefore whether it could
+see this attribution at all — is recorded in `provenance.klt_version`.
 
 | PDK family (`--deck`) | Isolation layer | Evaluated when | Otherwise disclosed because |
 |---|---|---|---|
@@ -1609,6 +1642,164 @@ asserted well, so the weaker provenance is stated in the verdict of record
 rather than reachable only by re-opening the ERC envelope — see
 [`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) item 11.
 
+#### A substrate assertion beside a drawn well (issue #9344)
+
+An assertion can go stale without failing: a device added outside the boxes
+is never examined by `erc.missing_tie`, so the report also discloses, per
+asserted tie, how much of the drawn `tap_layer` lies outside the boxes —
+`erc_coverage.well_assertion_coverage` (issue #2427; see “Checked-work
+coverage”). **The fraction is a fraction of the substrate side of that
+layer**: the tap geometry outside every drawn well that another `ties[]`
+entry names. A block that declares its n-well tie beside its asserted native
+substrate draws the well's taps and PMOS diffusion on the same `tap_layer`
+as the substrate side, and no substrate box can ever cover them. Counted,
+they were a fixed offset a reader had to re-derive from the layout before
+the number meant anything.
+
+On a 10 × 10 µm block with an n-well at `(1,5)–(9,9)`, 1 µm² of well tap and
+2 µm² of PMOS diffusion inside it, and 1 µm² of substrate tap and 2 µm² of
+NMOS diffusion below it, all on `tap_layer` `22/0`:
+
+| `well_boxes` | `drawn_tap_area_um2` | `uncovered_tap_area_um2` | `uncovered_tap_fraction` | `extent_uncovered_fraction` |
+|---|---:|---:|---:|---:|
+| `[[0, 0, 10, 5]]` — the whole substrate | 3.0 | 0.0 | 0.0 | 0.5 |
+| `[[0, 0, 7, 5]]` — leaving 1 µm² of NMOS diffusion out | 3.0 | 1.0 | 0.333333 | 0.65 |
+
+Before issue #9344 the same two runs read `6.0` / `3.0` / `0.5` and `6.0` /
+`4.0` / `0.666667`: the well-side 3 µm² sat in every figure, hiding the 1 µm²
+the narrowed box really exposes.
+
+- **Whole drawn layers, collected from the full `ties[]` list.** The
+  subtracted wells are the merged layers named by every sibling entry's
+  `well_layer`, before any well-side class selector and whatever the
+  declaration order: a `well_requires` selector chooses which shapes a tie is
+  *checked* against, not where the well physically is. A sibling tie that is
+  itself skipped still bounds the measurement, and a layer the stream does
+  not draw contributes nothing. With no sibling drawn-well declaration the
+  denominator is the whole `tap_layer`, as before.
+- **Still before the tap qualifiers.** `tap_requires` / `tap_excludes` /
+  `tap_boxes` are not applied: they select physical tie sites and would drop
+  the substrate-side source/drain diffusion the measure exists to track,
+  which is why the NMOS diffusion above counts although it carries no `Pplus`.
+- **A polygon crossing a well edge is clipped**, neither kept nor dropped
+  whole. When nothing is left, both areas are `0.0` and
+  `uncovered_tap_fraction` is `null`. `extent_uncovered_fraction` is
+  unchanged: it is about the top-cell extent, not the tap layer.
+
+Reporting only, as before: no threshold, no finding, no effect on
+`erc_status`/`status`, and `klt signoff` quotes it without grading it.
+
+#### A row boundary that clips the substrate complement (issue #9176)
+
+`well_complement_of` subtracts the named layers from the **selected** top
+cell's own bounding box. Run per cell, that box is the cell's extent, so
+whatever the cell draws beyond its wells counts as substrate. A
+standard-cell row shows the consequence: its n-well spans the full row
+width and its `li1` supply rail runs over the well and slightly past it.
+The overhang enlarges the row's bounding box, the complement gains a
+device-free strip above the well, and the well itself cuts that strip off
+from the tapped substrate — `erc.missing_tie` reports it. In the parent
+the substrate continues around the row, and nothing is reported.
+
+The synthetic stream below produces both reports. Micrometres; layer numbers
+as in the supply-rail recipe below (`li1` = 3/0 labelled on 3/5, `nwell` =
+10/0, a tap-only layer = 11/0). Tested by
+`tests/test_erc_sparse_substrate.py::test_substrate_*`.
+
+- **`ROW`** spans x = 0–20, y = 0–12.5. `nwell` spans the full width from
+  y = 8 to 12. The VDD rail (`li1`, y = 11–12.5) overhangs the well by
+  0.5 µm. The VSS rail runs along y = 0–1, with a dedicated tap at
+  x = 2–2.6, y = 0.5–1.5 below the well.
+- **`PARENT`** places `ROW` at the origin and draws a second `VDD` rail,
+  disjoint from the row's, from x = 22 to 45 on the same track.
+
+With the substrate tie in complement form (`nets[]` declares `VDD` and
+`VSS` as `kind: "supply"`; the tap and `VSS` declarations do not change
+between the two forms, only the well-side source does):
+
+```json
+{ "name": "substrate_tie", "well_layer": null, "well_complement_of": "10/0",
+  "tap_layer": "11/0", "tap_is_dedicated": true,
+  "connect_to": "li1", "net": "VSS" }
+```
+
+the same stream answers differently at each top:
+
+| `--top` | Substrate the tie grades | What the report says |
+| ------- | ------------------------ | -------------------- |
+| `ROW` | the row's bounding box (0,0)–(20,12.5) minus the well: y < 8, and the strip y = 12–12.5 | `erc_status: "violations"`; one `erc.missing_tie` on `VSS` with `bbox` (0,12)–(20,12.5) µm, "no 'substrate_tie' tap contact drawn inside it"; `matched_islands: 1` for `VDD` and `VSS` |
+| `PARENT` | the parent's bounding box (0,0)–(45,12.5) minus the well: one body, joined around the well's right end | no `erc.missing_tie`, but still `erc_status: "violations"`: `erc.unconnected_net` on `VDD`, `matched_islands: 2`, `islands[]` at (0,11)–(20,12.5) and (22,11)–(45,12.5) µm |
+
+`bbox` values are quoted in micrometres here; the report carries them in
+raw database units.
+
+The first report names a defect the layout does not have. The second is
+free of it only because it asked a different question: the supply-island
+check now spans the parent, so a `VDD` rail that is legitimately separate
+elsewhere fails it. Neither is the per-cell verdict.
+
+**Keep `--top ROW` and assert the enclosing substrate.** Replace
+`well_complement_of` with `well_boxes` naming the substrate components of
+the *enclosing* stream that overlap the row, in the row instance's local
+micrometre coordinates:
+
+```json
+{ "name": "substrate_tie", "well_layer": null,
+  "well_boxes": [[0, 0, 45, 8], [20, 8, 45, 12], [0, 12, 45, 12.5]],
+  "tap_layer": "11/0", "tap_is_dedicated": true,
+  "connect_to": "li1", "net": "VSS" }
+```
+
+```
+klt erc parent.gds spec.json --top ROW --format json
+```
+
+The first box is the substrate below the row's well, across the parent's
+width; the other two reach from it around the right end of the row's well
+and back over the top, so the strip joins the body that holds the tap. Boxes
+union, as `tap_boxes` does, so the three are one asserted polygon. The row
+run reports `erc_status: "clean"` (exit `4` without `--pdk`; the runs above
+exit `3`) with:
+
+- no `erc_findings`, and `matched_islands: 1` for both `VDD` and `VSS` —
+  the per-cell supply-island check is intact;
+- the tie in `erc_coverage.checked` **and** in
+  `erc_coverage.checked_by_well_assertion`, and an empty
+  `erc_coverage.skipped`;
+- `well_assertion_coverage[].extent_uncovered_fraction: 0.32`, the part of
+  the row's own extent the boxes leave out — its well. Boxes reaching
+  outside the cell do not make the assertion degenerate; only one covering
+  the top cell's whole extent does.
+
+To derive the boxes, subtract the union of the named well layers from the
+enclosing extent, keep every resulting substrate component that overlaps
+the row (enclosed pockets included), and write each as an exact union of
+rectangles in the instance's local coordinates. Keep the part of a
+component that lies outside the row — it is what carries the connection —
+and regenerate the boxes whenever the enclosing wells or the placement
+change. ERC takes the boxes as a caller assertion and checks the tap
+against row-local conductors only; that the union matches the parent
+geometry for that placement is for the caller to verify.
+
+**Why exact, and why regenerated.** Give `ROW` a closed `nwell` ring with
+outer bounds (7,1)–(12,5) and inner bounds (8,2)–(11,4) µm: its interior is
+an isolated pocket of substrate with no tap. Rederived from that geometry,
+the boxes are
+
+```json
+[[0, 0, 45, 1], [0, 5, 45, 8], [0, 1, 7, 5], [12, 1, 45, 5],
+ [8, 2, 11, 4], [20, 8, 45, 12], [0, 12, 45, 12.5]]
+```
+
+— the first box split around the ring, the pocket asserted on its own. The
+pocket is now an asserted polygon in its own right, and the same
+`--top ROW` run reports exactly one finding: `erc.missing_tie` on `VSS`
+with `bbox` (8,2)–(11,4) µm, `matched_islands` still 1 for both supplies.
+With the three original boxes kept instead, that run reads `clean`: they
+still cover the ring's footprint as substrate, so the pocket is hidden. A
+blanket box or a bounding rectangle around a polygon with holes hides an
+isolated pocket the same way.
+
 #### One well layer, two bias classes (`well_requires`/`well_excludes`, issue #2339)
 
 Everything above assumes one `well_layer` means one bias. A PDK that draws a
@@ -1777,6 +1968,27 @@ class owns:
 The two entries are complementary by construction in exactly the way the
 marker-layer pair is: whatever the boxes touch belongs to one, everything else
 to the other, and every well on the layer is graded exactly once.
+
+**The partition is the caller's, and nothing grades its completeness.** That
+"every well is graded exactly once" holds only when the entries really do
+partition the layer — one *excluding* what the other *requires*. Two entries
+that each *require* their own box, the shape a stream of more than two bias
+classes takes, say nothing about the rest of the layer: a merged well shape
+that no box touches — a sub-block added after the boxes were written, a
+placement that moved out of its box, a stale coordinate — is selected by no
+entry, so no per-well loop visits it, and an untied well there never reaches
+`erc_findings`. `degenerate_well_selection` does not catch it: that test is
+measured per entry (did *this* selection keep every shape, or none), never on
+the union, so the verdict stays `erc_status: "clean"` with every declared
+entry in `checked`. What makes it visible is
+`erc_coverage.well_selection_coverage` (issue #9357, "Checked-work coverage"
+below): per drawn `well_layer` that at least one entry selects on, the area
+and merged-shape count outside the union of every entry's selection. It is
+reporting only, like `well_assertion_coverage` — no threshold, no skip, no
+finding — so the report of record for a box partition has to be read for
+`uncovered_shape_count` (zero, or a number the caller can account for), not
+for `erc_status` alone. The same holds for a marker-layer selection whose
+markers do not reach every well on the layer.
 
 **This selects whole drawn shapes too.** Everything the previous section says
 about selection-vs-intersection applies unchanged, and matters more here: a
@@ -2647,7 +2859,52 @@ here):
 - **`antenna_verdict: "unchecked"`** — no graded level was ever compared
   against a limit at all (e.g. `--pdk` was omitted, so every level
   including the graded ones comes back `"unchecked"`, or `--findings-only`
-  skipped the accumulation outright).
+  skipped the accumulation outright). Also the verdict of an exempt
+  declared-supply gate — see below.
+
+### Declared-supply gate nets are exempt (issue #9453)
+
+A gate net that is a **declared supply** is not graded. A constant-bind
+(tie) cell such as `sky130_fd_sc_hd__conb_1` ties its output to the supply
+rail inside the cell, so after extraction every gate the constant drives
+sits on the rail itself and inherits the rail's conductor area: the
+cumulative-area ratio is the whole supply grid over one gate, a
+deterministic `violate` that no routing can clear. The ratio is also the
+wrong question for a supply — a rail is tied to diffusion by construction
+(taps, driver diffusion) — so `klt erc` exempts it.
+
+A gate net is a declared supply when any of its labels is a `nets[]` entry
+with `"kind": "supply"`, or is tied to one by `nets[].same_net_as` (the
+same transitive grouping the short rules use — a label the spec declares
+to *be* the supply exempts exactly as the supply's own label does). A
+supply declared for some *other* net exempts nothing, and a net declared
+`"kind": "signal"` is graded as before: the exemption follows the
+declaration, never the label text.
+
+For an exempt gate, `gates[]` keeps the entry — it is still a gate, and
+`erc.floating_gate` still covers it — with:
+
+- `antenna_exemption`: `{"reason": "supply_net", "nets": [<the supply
+  declaration(s) the match rests on, sorted>]}` — absent on every graded
+  gate.
+- `antenna_verdict: "unchecked"`, and every `levels[]` entry `null` /
+  `"unchecked"` / `remedy: null`, exactly the `--findings-only` shape: the
+  accumulation was not performed, which also spares the rail-wide area
+  measurement.
+- One `coverage.inapplicable` record, id `antenna:["<gate_id>"]`, reason
+  `supply_net`, `count` = the gate's `levels[]` length. **Inapplicable, not
+  skipped**: no requested antenna work failed to run, so an exemption never
+  turns `clean` into `clean_partial`; a run in which *every* gate is exempt
+  reports `not_checked` (exit 4) with `nothing_checked_reasons: ["supply_net"]`.
+
+The exemption needs no `--pdk` — it is a property of the net, not of the
+limit table — and `--findings-only` reports are unchanged, since nothing is
+graded there to exempt. It moves no `erc_findings` and no `nets[]` entry:
+an undeclared supply is still a `violate`, and a declared supply whose
+label the layout never draws is still `erc.unconnected_net`. The text
+rendering names it on the gate line (`antenna_exemption=supply_net (VPWR)`)
+and per level (`accumulation skipped (supply_net)`), where a `--findings-only`
+run says `(--findings-only)`.
 
 ### Sky130 antenna-ratio limits
 
@@ -3289,13 +3546,16 @@ forward regardless (a `diode_insertion` remedy):
 | `gates[].gate_id`| string          | `"gate<index>"`, ascending in internal net-id order (stable within one run, not guaranteed stable across `klt`/KLayout versions). |
 | `gates[].net`    | string \| null  | The net's own label text, if any `stackup` role's `label_layer` carries one; `null` if unlabelled. |
 | `gates[].gate_area_um2` | number   | This net's own merged area on the gate-role layer, in µm² — or, when `stackup[0].active_layer` is supplied, that area intersected with the active/diffusion layer (`poly ∩ diff`, issue #1979). Identical to `levels[0].cumulative_area_um2` only when `active_layer` is omitted. |
-| `gates[].antenna_verdict` | string | `"violate"` if any *graded* `levels[1:]` entry (excludes `levels[0]`, the gate role, which is always `"unchecked"`) violates; else `"pass_partial"` if at least one graded level passed but at least one other graded level is `"unchecked"` (issue #1997 — a genuine coverage gap, e.g. met3-5 on a full sky130 stack); else `"pass"` if every graded level passed; else `"unchecked"`. |
+| `gates[].antenna_verdict` | string | `"violate"` if any *graded* `levels[1:]` entry (excludes `levels[0]`, the gate role, which is always `"unchecked"`) violates; else `"pass_partial"` if at least one graded level passed but at least one other graded level is `"unchecked"` (issue #1997 — a genuine coverage gap, e.g. met3-5 on a full sky130 stack); else `"pass"` if every graded level passed; else `"unchecked"` — also the verdict of an exempt declared-supply gate (issue #9453, see `antenna_exemption`). |
+| `gates[].antenna_exemption` | object | (issue #9453) Present **only** on a gate net that is a declared supply — a `nets[]` entry with `kind: "supply"`, or a name tied to one by `same_net_as` — in a run that accumulates (absent under `--findings-only`): `{"reason", "nets"}`. Such a gate is exempt from antenna grading: `antenna_verdict` is `"unchecked"`, every `levels[]` quantity is `null` (the `--findings-only` shape), and its levels are one `coverage.inapplicable` record (`antenna:["<gate_id>"]`, reason `supply_net`), never skipped. See "Declared-supply gate nets are exempt" above. |
+| `gates[].antenna_exemption.reason` | string | Always `"supply_net"` — the same token as the gate's coverage record carries. |
+| `gates[].antenna_exemption.nets` | array\<string\> | The `kind: "supply"` `nets[].name` values the exemption rests on, sorted — the supply declarations, not an alias label the net happened to carry. |
 | `gates[].levels` | array\<object\> | One entry per `stackup` role, in fabrication order — see below.                                  |
 | `levels[].layer` | string          | The contributing `stackup` role's own `name`.                                                     |
-| `levels[].step_area_um2` | number \| null | This net's own merged area on this role's layer, in µm². `null` on a `--findings-only` run (issue #2219) — the accumulation was not performed. |
-| `levels[].cumulative_area_um2` | number \| null | Running sum of `step_area_um2` from `stackup[0]` through this role, inclusive, in µm². `null` on a `--findings-only` run. |
-| `levels[].antenna_ratio` | number \| null | `cumulative_area_um2 / gate_area_um2` for this level; `null` on a `--findings-only` run. `1.0` at `stackup[0]` (the gate level) when `active_layer` is omitted; otherwise reflects the raw-poly-vs-`poly ∩ diff` area difference (see "Gate area: `poly ∩ diff` vs. raw poly area" above) — always `"unchecked"` there regardless. |
-| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, or the gate level). |
+| `levels[].step_area_um2` | number \| null | This net's own merged area on this role's layer, in µm². `null` on a `--findings-only` run (issue #2219) — the accumulation was not performed — and on an exempt declared-supply gate (issue #9453). |
+| `levels[].cumulative_area_um2` | number \| null | Running sum of `step_area_um2` from `stackup[0]` through this role, inclusive, in µm². `null` on a `--findings-only` run or an exempt gate. |
+| `levels[].antenna_ratio` | number \| null | `cumulative_area_um2 / gate_area_um2` for this level; `null` on a `--findings-only` run or an exempt gate. `1.0` at `stackup[0]` (the gate level) when `active_layer` is omitted; otherwise reflects the raw-poly-vs-`poly ∩ diff` area difference (see "Gate area: `poly ∩ diff` vs. raw poly area" above) — always `"unchecked"` there regardless. |
+| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, the gate level, or an exempt gate). |
 | `levels[].antenna_ratio_source` | string \| null | A citation for `antenna_ratio_max` (source URL + rule id + column), `"spec antenna_limits[<i>]: <source>"` for a caller-supplied limit, or `null` when unchecked. |
 | `levels[].verdict` | string        | `"pass"`, `"violate"`, or `"unchecked"` — see "Antenna-ratio verdict" above.                      |
 | `levels[].remedy` | object \| null | Fix guidance (issue #908, Phase 3) — `null` unless `verdict == "violate"`. See "Antenna-violation fix guidance" above and below. |
@@ -3365,6 +3625,16 @@ When at least one antenna level is graded, `coverage.skipped` groups the
 ungraded gate/level pairs by skip reason and `coverage.inapplicable` groups
 the gate reference levels separately. Each group's `count` gives its units
 of work. Checked IDs and `gates[].levels[]` keep the per-gate results.
+
+A gate net that is a declared supply (issue #9453) is **inapplicable**, not
+skipped: one record per exempt gate, id `antenna:["<gate_id>"]`, reason
+`supply_net`, `count` = that gate's `levels[]` length, in every mode — beside
+the grouped reference levels of the graded gates, whose own
+`gate_reference_level` count leaves the exempt ones out. An exemption is
+never a requested skip, so it cannot make the scope partial; a run in which
+every gate is exempt has known-zero checked work and reports
+`nothing_checked_reasons: ["supply_net"]`. See "Declared-supply gate nets
+are exempt" above.
 
 `erc_coverage.scope` is `connectivity`, and grades the `erc_findings` rules,
 which need no `--pdk` at all. One checked ID per subject actually checked:
@@ -3507,17 +3777,39 @@ any other checked, non-degenerate tie:
   `well_boxes`), sorted by `id`, `[]` when no tie used that form. Each entry:
   `id` (the tie's `erc.missing_tie` work identity), `tap_layer`
   (`"<layer>/<datatype>"`), `drawn_tap_area_um2` (merged drawn area of that
-  layer, before any `tap_requires`/`tap_boxes` narrowing),
-  `uncovered_tap_area_um2` (the part outside every asserted polygon),
-  `uncovered_tap_fraction` (their ratio, `null` when no tap geometry is
-  drawn) and `extent_uncovered_fraction` (the share of the top-cell extent the
-  assertion leaves out — the quantity the degeneracy test thresholds). It
+  layer outside every drawn well a sibling `ties[]` entry names — the
+  substrate side, issue #9344 — before any `tap_requires`/`tap_boxes`
+  narrowing), `uncovered_tap_area_um2` (the part of it outside every asserted
+  polygon), `uncovered_tap_fraction` (their ratio, `null` when no such tap
+  geometry is drawn) and `extent_uncovered_fraction` (the share of the
+  top-cell extent the assertion leaves out — the quantity the degeneracy test
+  thresholds; it is about the extent, not the tap layer). It
   makes an assertion that has gone *stale* — devices added outside it since it
   was written, which `erc.missing_tie` then never examines — visible as a
-  number trending upward across revisions instead of as silence. Pure
-  disclosure, like `layers_in_stream_without_declaration`: no threshold, no
-  skip, no finding, no effect on `erc_status`/`status`. Additive; absent from
-  evidence produced before it existed.
+  number trending upward across revisions instead of as silence. What the
+  fraction is a fraction *of* is "A substrate assertion beside a drawn well"
+  above. Pure disclosure, like `layers_in_stream_without_declaration`: no
+  threshold, no skip, no finding, no effect on `erc_status`/`status`.
+  Additive; absent from evidence produced before it existed.
+- `well_selection_coverage` (array\<object\>, issue #9357) — one entry per
+  drawn `"<layer>/<datatype>"` that at least one `ties[]` entry selects on
+  (`well_requires`/`well_excludes`, `well_requires_boxes`/
+  `well_excludes_boxes`, `well_requires_cells`/`well_excludes_cells`), sorted
+  by `(layer, datatype)`, `[]` when no tie declares a selection. Each entry:
+  `well_layer`, `drawn_area_um2` (the merged drawn area of that layer),
+  `uncovered_area_um2` and `uncovered_shape_count` (the area and merged-polygon
+  count outside the union of **every** entry's selected well region on that
+  layer — selected or not, since an unselected entry claims every shape, and
+  graded or skipped, since a skipped entry still runs the per-well loop) and
+  `uncovered_fraction` (their ratio, `null` when the layer draws nothing). A
+  non-zero count is drawn well geometry that no `erc.missing_tie` per-well
+  loop visited: an incomplete box or marker partition, which the per-entry
+  `degenerate_well_selection` test cannot see and `erc_status` does not
+  reflect. A tie asserting its region (`well_layer: null`) has no layer to
+  measure and emits no entry. Pure disclosure, exactly like
+  `well_assertion_coverage`: no threshold, no skip, no finding, no effect on
+  `erc_status`/`status`. Additive; absent from evidence produced before it
+  existed. See "A two-class tub with no marker layer to separate them" above.
 
 `status` is derived by applying the [common rollup rule](../coverage-contract.md)
 (#2109) to `coverage`, with any connectivity/antenna finding reported as

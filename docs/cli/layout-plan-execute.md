@@ -579,9 +579,9 @@ accepted tie.
 **Automatic plane climb (#6920).** A leg the fixed one-jog backbone cannot
 route on the plan's routing plane — the behind-the-pin (#1895) class a
 same-facing port pair in a row always produces, a crossing of a placed
-block's drawn metal, or a collision with an already-routed net — is retried
-on each higher metal of the PDK's own stack before the net is reported
-unroutable. The higher planes are empty for row-of-generators blocks (each
+block's drawn metal, a collision with an already-routed net, or a sub-rule
+gap against an earlier leg of the same net (#9156) — is retried on each
+higher metal of the PDK's own stack before the net is reported unroutable. The higher planes are empty for row-of-generators blocks (each
 generator draws its pads on local interconnect), every routability check and
 the route-vs-route gate re-run in full against the candidate plane, and a
 leg draws at that plane's own deck-minimum width when the plan's
@@ -650,6 +650,64 @@ gap.
 class, so `device_groups[].devices[]` entries are class-qualified. The MIM
 capacitor class is `SKY130_FD_PR__MODEL__CAP_MIM` (easy to miss when writing
 `device_class`).
+
+## Migrating a consumer from 0.9.2 to 0.10.0
+
+Four things about a plan-stage run changed between those releases. None
+changes `klt.layout_plan.request/1` or this response's `schema_version`, and
+each has broken a consumer pinned to 0.9.2 (issue #9156):
+
+- **Stream unit.** A gf180mcu stream is written at the family's required
+  `0.001` µm dbu, where 0.9.2 wrote the tech LEF's `0.0005` (the native
+  runset rejects any other value with a whole-cell `DBU` marker, #5721). So
+  `klt diff` of an old and a new stream reports `dbu_equal: false` and
+  `equivalent: false` for every block, unchanged geometry included. Drawn
+  geometry in micrometres is unchanged. Read the unit from the stream, or
+  from `klt drc`/`klt diff`'s `dbu_um`, instead of assuming the LEF's, and
+  do not compare a pre-0.10.0 stream byte for byte against a new one.
+- **Routed and partial nets.** A plan routes more of each net than at
+  0.9.2, so a consumer that completes the open nets can collide with metal
+  it did not expect. Two changes add legs: a leg rejected on the plan's
+  plane is retried on each higher metal before it is given up (#6920), and
+  a MOS group's bulk net gained a pin on the group's own body tie (#5546, a
+  `TAP_PAD<k>` pad on gf180mcu). Read the response, not the exit code
+  alone:
+  - `nets[].status` is `"routed"`, `"partial"` or `"unrouted"`, and a
+    `partial` net **has metal in the stream**. The exit code is 3 for every
+    net in `unrouted_nets[]`, partial or not.
+  - Keep the legs with `routed: true` and build connectivity from them: the
+    pins they join are connected, every other pin of that net is still
+    open. `unrouted_reasons[]` names the open pins and the nearest
+    rejection; the per-leg detail is `nets[].legs[].reason`.
+  - `unmapped_netlist_nets[]` names nets no port of a declared group
+    reaches. They have no metal to keep.
+- **Pin geometry.** The response names pins, it does not place them: `pins[]`
+  carries `net`, `block`, `port` and `labelled` for each declared subcircuit
+  port, and there is no `ports[]`. An absolute position is the group's own
+  `klt gen` port (`x_um`, `y_um`, `layer`, `direction_deg`, from running the
+  group's generator with its `resolved_params`) plus the group's
+  `offset_um`. Internal nets have no pin at all; their endpoints are the
+  `block`/`port` pairs in `nets[].pins[]`.
+- **The compose call moved (#8617).** 0.9.2's `layout_plan_execute` imported
+  `compose` and called `compose(compose_request, request_dir=request_dir)`.
+  It now calls `layout_plan_ports.compose_with_ports()`, which resolves
+  `compose` in its own module and passes `request_dir` positionally, so
+  reading or patching `layout_plan_execute.compose` raises
+  `AttributeError` before a report is written. The compose request is not a
+  public output and has no compatibility shim; a consumer that intercepted
+  it for pin coordinates reads them as above.
+
+0.10.0 also drew one `metal1.space.1` marker at this stage on plans whose
+adjacent groups share a bulk net. The leg between two groups' `TAP_PAD0`
+pads jogs one route width below the row and ends a pad-wide stub at the
+jog's centreline; a later leg of the same net, the feed from a pin farther
+along the row, takes the detour lane one width lower and leaves a
+0.095 x 0.115 µm gap under that stub, against the rule's 0.23 µm, with every
+leg `routed: true`. That later leg is now declined instead, after the plane
+climb is tried (`legs[].reason` beginning `leaves a <gap>um gap against an
+earlier leg of this same net`, see [`klt gen-compose`](gen-compose.md)), so
+run `klt drc --deck gf180mcu` on the plan-stage stream and expect such a
+net in `unrouted_nets[]` rather than a marker.
 
 ## Workflow: a mixed sky130A block with two PMOS body nets
 

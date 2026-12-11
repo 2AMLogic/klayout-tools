@@ -253,6 +253,9 @@ new_fixture() {
     # behaviour under test — the same failure shape locate-daemon-bin.sh above
     # was added for.
     cp "$CLI_DIR/../lib/script-helper.sh" "$root/.loom/scripts/lib/script-helper.sh"
+    # script-helper.sh sources lib/repo-root.sh beside it (#16397) for its
+    # project-root resolution; same failure shape as the two above without it.
+    cp "$CLI_DIR/../lib/repo-root.sh" "$root/.loom/scripts/lib/repo-root.sh"
     cp "$LOOM_REPO_ROOT/scripts/install/provision-daemon.sh" "$root/scripts/install/provision-daemon.sh"
     cat > "$root/loom-daemon/Cargo.toml" <<'EOF'
 [package]

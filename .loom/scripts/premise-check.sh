@@ -34,11 +34,13 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd)" || REPO_ROOT="$PWD"
 
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 # LOOM_DAEMON_SELF_BIN ("the binary that IMPLEMENTS this stub") first, then the
 # ordinary chain - the same precedence lib/script-helper.sh applies, and the
 # seam the test harness pins (#8134).

@@ -44,6 +44,7 @@ from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import _paths as paths_module
 from klayout_tools import pdk, remote_transport, sim, sim_batch, sim_remote, sim_steps
 from klayout_tools import remote_launcher as rl
+from klayout_tools import sim_batch_failure as sbf
 from klayout_tools import sim_batch_hints as sbh
 from klayout_tools import sim_echo_checks as echo_checks
 from klayout_tools import sim_expr_hint as expr_hint
@@ -4735,7 +4736,7 @@ def test_run_sim_stubbed_pass(tmp_path, monkeypatch):
 
     report = sim.run_sim(str(request))
 
-    assert report["schema_version"] == 3
+    assert report["schema_version"] == 4
     assert report["status"] == "pass"
     assert report["passed"] == 1
     assert report["environment"]["engine_version"] == "99"
@@ -8585,10 +8586,8 @@ class _FakeRemoteLauncher:
             "provider": "aws",
             "region": self.kwargs["region"],
             "instance_type": "c7i.xlarge",
-            "instance_id": "i-fake123",
             "spot": True,
             "estimated_hourly_cost_usd": 0.1785,
-            "ami_id": "ami-fake",
             "pdk_snapshot": "sky130A-2026.06.01",
             "spin_up_s": 1.2,
         }
@@ -8738,10 +8737,10 @@ def test_run_sim_remote_backend_populates_environment_remote_block(
     assert remote_env["provider"] == "aws"
     assert remote_env["region"] == "us-east-1"
     assert remote_env["instance_type"] == "c7i.xlarge"
-    assert remote_env["instance_id"] == "i-fake123"
     assert remote_env["spot"] is True
-    assert remote_env["ami_id"] == "ami-fake"
     assert remote_env["pdk_snapshot"] == "sky130A-2026.06.01"
+    # The provisioned instance's identity never reaches the report (#9187).
+    assert {"instance_id", "ami_id"}.isdisjoint(remote_env)
     assert isinstance(remote_env["estimated_hourly_cost_usd"], float)
     assert isinstance(remote_env["spin_up_s"], float)
     # engine_version comes from the remote report, not the local process.
@@ -9208,7 +9207,8 @@ def test_run_sim_remote_fleet_shards_dispatch_and_merge_in_unit_order(
     )
     assert len(remote_report["environment"]["remote"]["fleet"]) == 2
     for member in remote_report["environment"]["remote"]["fleet"]:
-        assert member["instance_id"] == "i-fake123"
+        assert member["region"] == "us-east-1"
+        assert "instance_id" not in member
         assert member["attempts"] == 1
 
 
@@ -10516,7 +10516,7 @@ def test_examples_sim_worked_example_passes():
 
     report = sim.run_sim(str(request_path))
 
-    assert report["schema_version"] == 3
+    assert report["schema_version"] == 4
     assert report["status"] == "pass"
     assert report["corner_count"] == 8
     assert report["measurements"][0]["name"] == "vout"
@@ -10697,7 +10697,9 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
         assert report["corner_count"] == 5
         assert report["passed"] == 5
 
-    # Additive `environment.remote`, present only for the remote run.
+    # Additive `environment.remote`, present only for the remote run. The
+    # committed record predates #9187 and stays as written (append-only): a
+    # fresh run reports no `instance_id`/`ami_id`.
     assert "remote" not in local["environment"]
     remote_env = remote["environment"]["remote"]
     for field in (
@@ -10732,7 +10734,7 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
-_DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks)
+_DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
@@ -10756,26 +10758,28 @@ _EXPECTED_INDIRECT_CODE_SITES = {
 }
 
 
-def _resolve_string_expr(expr: ast.AST) -> set[str] | None:
+def _resolve_string_expr(expr: ast.AST, names: dict[str, str]) -> set[str] | None:
     """The set of `str` values `expr` can statically evaluate to, or `None`
     when it cannot be resolved without running the program.
 
-    Deliberately strict: only literals and literal-only `IfExp`/sequence
-    shapes resolve. A `Subscript`/`Call`/`Attribute` returns `None` so the
-    site is reported as a fan-in instead of silently contributing whatever
-    unrelated string literals happen to appear inside it (e.g.
-    `probe_abort["code"]` must not contribute the key `"code"`).
+    Deliberately strict: only literals, `names` (module `str` constants) and
+    literal-only `IfExp`/sequence shapes resolve. A `Subscript`/`Call`/
+    `Attribute` returns `None` so the site is reported as a fan-in instead of
+    silently contributing whatever unrelated string literals appear inside it
+    (e.g. `probe_abort["code"]` must not contribute the key `"code"`).
     """
     if isinstance(expr, ast.Constant):
         return {expr.value} if isinstance(expr.value, str) else None
+    if isinstance(expr, ast.Name):
+        return {names[expr.id]} if expr.id in names else None
     if isinstance(expr, ast.IfExp):
-        body = _resolve_string_expr(expr.body)
-        orelse = _resolve_string_expr(expr.orelse)
+        body = _resolve_string_expr(expr.body, names)
+        orelse = _resolve_string_expr(expr.orelse, names)
         return None if body is None or orelse is None else body | orelse
     if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
         resolved: set[str] = set()
         for element in expr.elts:
-            part = _resolve_string_expr(element)
+            part = _resolve_string_expr(element, names)
             if part is None:
                 return None
             resolved |= part
@@ -10831,7 +10835,7 @@ def _code_expression_sites(mod) -> list[tuple[str, ast.AST]]:
     return sites
 
 
-def _local_string_assignments(mod) -> dict[str, set[str] | None]:
+def _local_string_assignments(mod, names: dict[str, str]) -> dict[str, set[str] | None]:
     """`"<enclosing function>.<local name>" -> the strings assigned to it`,
     or `None` for a local with at least one statically unresolvable
     assignment."""
@@ -10847,7 +10851,7 @@ def _local_string_assignments(mod) -> dict[str, set[str] | None]:
             targets = (
                 assign.targets if isinstance(assign, ast.Assign) else [assign.target]
             )
-            resolved = _resolve_string_expr(assign.value)
+            resolved = _resolve_string_expr(assign.value, names)
             for target in targets:
                 if not isinstance(target, ast.Name):
                     continue
@@ -10870,13 +10874,11 @@ def _resolve_code_site(
     """The codes one code-slot expression can carry: a literal directly, a
     module-level `str` constant by name, or a local variable through the
     strings assigned to it in the same function. `None` for a fan-in."""
-    resolved = _resolve_string_expr(expr)
+    resolved = _resolve_string_expr(expr, module_strings)
     if resolved is not None:
         return resolved
     if not isinstance(expr, ast.Name):
         return None
-    if expr.id in module_strings:
-        return {module_strings[expr.id]}
     return local_strings.get(f"{func}.{expr.id}") or None
 
 
@@ -10890,9 +10892,8 @@ def _emittable_diagnostic_codes() -> set[str]:
     2. `sim_remote._UNRUN_MESSAGES`, the never-ran-corner message table;
     3. an AST scan of every `"code": <expr>` dict entry and every
        `_unrun_corner_report(..., code=<expr>)` argument in the emitting
-       modules -- see `_resolve_code_site` for what it can resolve (which is
-       how the batch paths' one
-       `"batch_job_timeout" if ... else "batch_job_failed"` resolves).
+       modules -- see `_resolve_code_site` (it resolves the batch paths'
+       `"batch_job_timeout" if ... else BATCH_JOB_FAILED_CODE`).
 
     Anything rule 3 cannot reduce to a literal must be a declared fan-in
     (`_EXPECTED_INDIRECT_CODE_SITES`); an unexpected one fails, so a new
@@ -10907,7 +10908,7 @@ def _emittable_diagnostic_codes() -> set[str]:
         module_strings = {
             name: value for name, value in vars(mod).items() if isinstance(value, str)
         }
-        local_strings = _local_string_assignments(mod)
+        local_strings = _local_string_assignments(mod, module_strings)
         for func, expr in _code_expression_sites(mod):
             resolved = _resolve_code_site(expr, func, module_strings, local_strings)
             if resolved is None:
@@ -12680,9 +12681,10 @@ def test_remote_backend_stages_model_inputs_and_keeps_image_selection(
 
     report = sim.run_sim(str(request_path))
 
-    # The AMI is still chosen from models.pdk.
+    # The AMI is still chosen from models.pdk; which one is no longer
+    # reported (#9187).
     assert _FakeRemoteLauncher.last_instance.kwargs["pdk"] == "sky130A"
-    assert report["environment"]["remote"]["ami_id"] == "ami-fake"
+    assert "ami_id" not in report["environment"]["remote"]
     by_name = {item.remote_name: item for item in state["job"].inputs}
     assert {
         "netlist.cir",
@@ -14616,23 +14618,20 @@ def _worker_block(capture, path=None):
 
 def test_apply_engine_host_local_run_is_otherwise_unchanged():
     env = {"ngspice_binary": "/usr/bin/ngspice"}
-    sim.apply_engine_host(
-        env, backend="local", client_ngspice_binary="/usr/bin/ngspice"
-    )
+    sim.apply_engine_host(env, backend="local")
     assert env == {"ngspice_binary": "/usr/bin/ngspice", "engine_host": "local"}
 
 
 def test_apply_engine_host_batch_swaps_in_the_worker_path():
+    """The submitter's binary path is dropped, never kept (#9187)."""
     env = {
         "ngspice_binary": "/home/me/.local/bin/ngspice",
         "remote": _worker_block("ok", "/usr/bin/ngspice"),
     }
-    sim.apply_engine_host(
-        env, backend="batch", client_ngspice_binary="/home/me/.local/bin/ngspice"
-    )
+    sim.apply_engine_host(env, backend="batch")
     assert env["engine_host"] == "worker"
     assert env["ngspice_binary"] == "/usr/bin/ngspice"
-    assert env["client_ngspice_binary"] == "/home/me/.local/bin/ngspice"
+    assert "client_ngspice_binary" not in env
 
 
 @pytest.mark.parametrize(
@@ -14640,12 +14639,10 @@ def test_apply_engine_host_batch_swaps_in_the_worker_path():
 )
 def test_apply_engine_host_without_worker_capture_is_null(remote):
     env = {"ngspice_binary": "/home/me/ngspice", "remote": remote}
-    sim.apply_engine_host(
-        env, backend="remote", client_ngspice_binary="/home/me/ngspice"
-    )
+    sim.apply_engine_host(env, backend="remote")
     assert env["engine_host"] == "worker"
     assert env["ngspice_binary"] is None
-    assert env["client_ngspice_binary"] == "/home/me/ngspice"
+    assert "client_ngspice_binary" not in env
 
 
 def test_apply_engine_host_sharded_fleet_agreement_and_disagreement():
@@ -14654,14 +14651,15 @@ def test_apply_engine_host_sharded_fleet_agreement_and_disagreement():
     partial = {"fleet": [_worker_block("ok", "/a"), _worker_block("absent")]}
     for remote, expected in ((same, "/a"), (mixed, None), (partial, None)):
         env = {"remote": remote}
-        sim.apply_engine_host(env, backend="batch", client_ngspice_binary="/c")
+        sim.apply_engine_host(env, backend="batch")
         assert env["ngspice_binary"] == expected
 
 
-def test_apply_engine_host_xyce_stays_null_and_client_null():
+def test_apply_engine_host_xyce_stays_null_and_records_no_client_path():
     env = {"ngspice_binary": None, "remote": _worker_block("absent")}
-    sim.apply_engine_host(env, backend="batch", client_ngspice_binary=None)
-    assert env["ngspice_binary"] is None and env["client_ngspice_binary"] is None
+    sim.apply_engine_host(env, backend="batch")
+    assert env["ngspice_binary"] is None
+    assert "client_ngspice_binary" not in env
 
 
 def test_pex_side_environment_carries_engine_host():

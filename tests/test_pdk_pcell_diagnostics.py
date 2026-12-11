@@ -40,10 +40,13 @@ from functools import partial
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import pdk, pdk_pcell
 from klayout_tools.cli import main
 from klayout_tools.cli.pdk_cmd import EXIT_PCELL_UNAVAILABLE
 from klayout_tools.pdk_pcell import list_pdk_pcells
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _COUNTER = itertools.count()
 
@@ -51,15 +54,6 @@ _COUNTER = itertools.count()
 def _unique(prefix: str) -> str:
     """A process-unique identifier -- see the module docstring."""
     return f"{prefix}_{next(_COUNTER)}"
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_pdk.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 _make_install = partial(make_install, assets=("klayout",))

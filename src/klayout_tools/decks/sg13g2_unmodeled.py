@@ -83,9 +83,8 @@ UNMODELED_DEVICE_MARKERS: dict[tuple[int, int], str] = {
 #: ``LU.*`` ids are gated by ``$latchUpRules``. ESD structures have no rule id
 #: in the runset (only ``Recog.esd`` device recognition, absent from
 #: ``EXTRACTION_DECK``), so nothing ESD-related can be listed here.
-#: ``coverage.unmodeled_rules`` lists these so a clean verdict is not read as
-#: covering pads or latch-up. Remove an id here when its rule is added.
-UNMODELED_RULES: tuple[str, ...] = (
+#: Remove an id here when its rule is added.
+_PAD_LATCHUP_UNMODELED_RULES: tuple[str, ...] = (
     "LU.a",
     "LU.c",
     "LU.c1",
@@ -100,4 +99,91 @@ UNMODELED_RULES: tuple[str, ...] = (
     "Pad.gR",
     "Pad.jR",
     "Pad.kR",
+)
+
+#: BEOL rule ids of IHP-Open-PDK v0.3.0(``_IHP_OPEN_PDK_COMMIT`` in
+#: :mod:`.sg13g2`; layout rules rev. 0.4, sections 5.16-5.20) that
+#: ``_sg13g2_routing_beol_rules`` does not transcribe (issue #9209): the
+#: ``.b1``/``.c``/``.c1``/``.d`` ids exist only in ``sg13g2_maximal.drc``, the
+#: ``.e``/``.f`` ids in the ``beol/5_16_metal1.drc`` and ``5_17_metaln.drc``
+#: tables. Each needs a predicate ``DrcRule`` cannot express, so a stream that
+#: breaks it reads ``clean``:
+#: - ``V1.b1``-``V4.b1``: arrays with more than 3 rows and more than 3
+#:   columns require 0.29 um via spacing in at least one direction and
+#:   the ordinary ``V*.b`` minimum of 0.22 um in the other.
+#:   ``via*.space.1`` checks only the 0.22 um minimum.
+#: - ``V1.c1``-``V4.c1``: 0.05 um lower-metal endcap enclosure of the via.
+#: - ``M2.c``-``M5.c``: 0.005 um upper-metal enclosure of the via, and
+#:   ``M2.c1``-``M5.c1``: its 0.05 um endcap. ``metal{n}.enclosing.via{n-1}.1``
+#:   is a curated zero-margin landing check, not these.
+#: - ``M1.d``-``M5.d``: min. metal area (0.09 um2 on Metal1, 0.144 um2 above).
+#: - ``M1.e``-``M5.e`` and ``M1.f``-``M5.f``: space to a wider line over a long
+#:   parallel run (0.22 / 0.24 um beyond 0.3 / 0.39 um width; 0.60 um beyond
+#:   10 um); ``metal*.space.1`` checks only ``*.b``'s plain minimum.
+#: Remove an id here when its rule is added.
+_BEOL_UNMODELED_RULES: tuple[str, ...] = (
+    "M1.d",
+    "M1.e",
+    "M1.f",
+    "M2.c",
+    "M2.c1",
+    "M2.d",
+    "M2.e",
+    "M2.f",
+    "M3.c",
+    "M3.c1",
+    "M3.d",
+    "M3.e",
+    "M3.f",
+    "M4.c",
+    "M4.c1",
+    "M4.d",
+    "M4.e",
+    "M4.f",
+    "M5.c",
+    "M5.c1",
+    "M5.d",
+    "M5.e",
+    "M5.f",
+    "V1.b1",
+    "V1.c1",
+    "V2.b1",
+    "V2.c1",
+    "V3.b1",
+    "V3.c1",
+    "V4.b1",
+    "V4.c1",
+)
+
+#: ``M1.c1`` -- min. Metal1 *endcap* enclosure of Cont, 0.05 um, from the same
+#: v0.3.0 ``sg13g2_maximal.drc`` (``sg13g2_tech_default.json``:
+#: ``drc_rules.M1_c1 == 0.05``), issue #9224:
+#:     Cont_Nsram.ext_outside(EdgeSeal).drc(if_any(
+#:       !rectangles,
+#:       primary-secondary(Metal1_outside_EdgeSeal),
+#:       ((enclosed(Metal1_outside_EdgeSeal, projection, whole_edges,
+#:                  one_side_allowed, two_opposite_sides_allowed) < 0.05.um))))
+#: -> "M1.c1 : Min. Metal1 endcap enclosure of Cont (For contacts at Metal1
+#:    corners at least one side must be treated as an endcap and for the other
+#:    sides rule M1.c can be applied.) = 0.05"
+#: Not transcribed: the runset applies side-specific enclosure logic, which no
+#: ``DrcRule`` check expresses -- a uniform 0.05 um ``enclosing`` would demand
+#: the endcap on every side of every contact, a different (stricter)
+#: condition than the corner rule. ``M1.c`` itself is 0.00, the condition
+#: ``metal1.enclosing.cont.1`` in ``DECK`` enforces as its zero-margin
+#: containment, so a Cont flush with two adjacent Metal1 edges -- no endcap on
+#: either side -- reads ``clean``.
+#: Remove the id here when its rule is added.
+_CONT_ENDCAP_UNMODELED_RULES: tuple[str, ...] = ("M1.c1",)
+
+#: Everything this deck knowingly does not transcribe, listed sorted in
+#: ``coverage.unmodeled_rules`` so a clean verdict is not read as covering it
+#: (see ``decks.get_unmodeled_rules``): pad and latch-up #3854, BEOL #9209,
+#: Cont endcap #9224.
+UNMODELED_RULES: tuple[str, ...] = tuple(
+    sorted(
+        _PAD_LATCHUP_UNMODELED_RULES
+        + _BEOL_UNMODELED_RULES
+        + _CONT_ENDCAP_UNMODELED_RULES
+    )
 )

@@ -48,18 +48,40 @@ _SLACK_ROW_RE = re.compile(
     r"(?P<slack>-?[\d.]+(?:e[-+]?\d+)?)\s+\(VIOLATED\)\s*$",
     re.IGNORECASE,
 )
+#: Parse-failure diagnostics (issue #9589). A class with ``(VIOLATED)`` rows
+#: ``klt sta`` cannot read stays ``"unsupported"`` (a partial table must never
+#: read as ``checked``) but reports how much of the table was readable and a
+#: bounded sample of what was not.
+_UNPARSED_SAMPLE_ROWS = 5
+_UNPARSED_ROW_CHARS = 200
+
+
+def _unparsed_diagnostics(readable: int, unparsed: list[str]) -> dict[str, Any]:
+    """The additive ``readable_violation_count`` / ``unparsed_row_count`` /
+    ``unparsed_sample`` members of an ``"unsupported"`` class (issue #9589)."""
+    return {
+        "readable_violation_count": readable,
+        "unparsed_row_count": len(unparsed),
+        "unparsed_sample": [
+            row[:_UNPARSED_ROW_CHARS] for row in unparsed[:_UNPARSED_SAMPLE_ROWS]
+        ],
+    }
 
 
 def _electrical_check_lines() -> list[str]:
     """Marker-delimited max-transition / max-capacitance / min-pulse-width /
     min-period violator reports (issues #3005, #5241), run in the same
-    session that already did ``read_spef`` so the numbers are against the
-    extracted parasitics when a ``spef`` was given.
+    session as the timing numbers once its parasitics are set up: against
+    the extracted parasitics when a ``spef`` was given, otherwise the
+    LEF/DEF-only wire models or a netlist session's wire-load estimate
+    (issue #9740).
 
     Units are pinned with ``set_cmd_units`` (``ns`` / ``pF``) so the report
     is in the units the response states regardless of the Liberty's own.
     Each report runs through ``sta::redirect_string_begin``/``_end`` inside a
-    ``catch``: a clean design prints nothing from ``report_check_types``, so
+    ``catch`` and is then printed line by line (issue #9589: one ``puts`` of a
+    large table corrupts rows on stdout; the capture itself does not).
+    A clean design prints nothing from ``report_check_types``, so
     the explicit ``KLT_ELECTRICAL_OK`` sentinel is what distinguishes
     "checked, zero violations" from a command that never ran
     (``KLT_ELECTRICAL_UNSUPPORTED`` when the ``catch`` fired, after ending the
@@ -87,10 +109,23 @@ def _electrical_check_lines() -> list[str]:
             "  catch {sta::redirect_string_end}",
             f'  puts "{_ELECTRICAL_UNSUPPORTED}"',
             "} else {",
-            "  puts $klt_elec_rep",
+            # One `puts` per line, never one `puts` of the whole table: a
+            # single multi-hundred-KB `puts` to stdout splices bytes between
+            # neighbouring rows (issue #9589; 102 of 18 000 rows on a 3 000
+            # violator set, while `sta::redirect_string` itself and
+            # line-at-a-time output were clean over the same rows).
             '  foreach klt_elec_line [split $klt_elec_rep "\\n"] {',
+            "    puts $klt_elec_line",
             '    if {[string match "*(VIOLATED)*" $klt_elec_line]} {',
-            "      set klt_elec_pin [lindex $klt_elec_line 0]",
+            # `lindex` list-parses the whole row and raises on an unbalanced `{`
+            # or `"` (issue #9599); this loop is outside the report `catch`, so
+            # an unguarded raise would abort the script and turn every later
+            # marker block into `not_run`. Fall back to the first
+            # whitespace-delimited field (`split` is a string op and never
+            # throws), costing a corrupt row only its list-aware pin parse.
+            "      if {[catch {lindex $klt_elec_line 0} klt_elec_pin]} {",
+            "        set klt_elec_pin [lindex [split [string trim $klt_elec_line]] 0]",
+            "      }",
             "      set klt_elec_obj [get_pins -quiet $klt_elec_pin]",
             "      if {[llength $klt_elec_obj]} {",
             "        set klt_elec_net [get_nets -quiet -of_objects $klt_elec_obj]",
@@ -110,13 +145,19 @@ def _electrical_check_lines() -> list[str]:
 
 
 def _electrical_class(
-    coverage: str, unit: str, rows: list[tuple[str, float, float]], nets: set[str]
+    coverage: str,
+    unit: str,
+    rows: list[tuple[str, float, float]],
+    nets: set[str],
+    unparsed: list[str] | None = None,
 ) -> dict[str, Any]:
     """One limit class of the ``electrical_checks`` block. Counts, excess and
-    pin are ``null`` unless ``coverage == "checked"``."""
+    pin are ``null`` unless ``coverage == "checked"``. ``unparsed`` (the raw
+    rows that could not be read, issue #9589) adds the diagnostics members to
+    an ``"unsupported"`` class; ``rows`` is then the readable remainder."""
     checked = coverage == "checked"
     worst = max(rows, key=lambda row: row[2], default=None) if checked else None
-    return {
+    result = {
         "coverage": coverage,
         "limit_source": "liberty",
         "unit": unit,
@@ -125,17 +166,23 @@ def _electrical_class(
         "worst_excess": round(worst[2], 5) if worst is not None else None,
         "worst_pin": worst[0] if worst is not None else None,
     }
+    if unparsed:
+        result.update(_unparsed_diagnostics(len(rows), unparsed))
+    return result
 
 
 def _electrical_slack_class(
-    coverage: str, rows: list[tuple[str, float]]
+    coverage: str,
+    rows: list[tuple[str, float]],
+    unparsed: list[str] | None = None,
 ) -> dict[str, Any]:
     """One slack-reported limit class (``min_pulse_width`` / ``min_period``,
     issue #5241). Counts, slack and pin are ``null`` unless
-    ``coverage == "checked"``."""
+    ``coverage == "checked"``. ``unparsed`` adds the diagnostics members to an
+    ``"unsupported"`` class exactly as in :func:`_electrical_class`."""
     checked = coverage == "checked"
     worst = min(rows, key=lambda row: row[1], default=None) if checked else None
-    return {
+    result = {
         "coverage": coverage,
         "limit_source": "liberty",
         "unit": "ns",
@@ -143,6 +190,26 @@ def _electrical_slack_class(
         "worst_slack_ns": round(worst[1], 5) if worst is not None else None,
         "worst_pin": worst[0] if worst is not None else None,
     }
+    if unparsed:
+        result.update(_unparsed_diagnostics(len(rows), unparsed))
+    return result
+
+
+def _electrical_slack_row(line: str) -> tuple[str, float] | None:
+    """``(pin, slack)`` of one ``-min_pulse_width`` / ``-min_period`` row, or
+    ``None`` unless every numeric column is a finite number (issue #9589: a
+    corrupted column such as ``0..07557`` matches the row pattern but is not
+    a float, and must be reported as unreadable rather than raise)."""
+    match = _SLACK_ROW_RE.match(line)
+    if not match:
+        return None
+    try:
+        values = [float(match.group(g)) for g in ("required", "actual", "slack")]
+    except ValueError:
+        return None
+    if not all(map(math.isfinite, values)):
+        return None
+    return match.group("pin"), values[2]
 
 
 def _parse_electrical_slack_check(stdout: str, begin: str, end: str) -> dict[str, Any]:
@@ -150,25 +217,27 @@ def _parse_electrical_slack_check(stdout: str, begin: str, end: str) -> dict[str
     (issue #5241); coverage semantics match :func:`_parse_electrical_check`.
     If the sentinel closed the block but a violator line could not be parsed
     into a pin and slack, the class is ``"unsupported"`` rather than a
-    guessed count."""
+    guessed count, and carries the readable/unparsed diagnostics (issue
+    #9589)."""
     block = _extract_block(stdout, begin, end)
     if block is None:
         return _electrical_slack_class("not_run", [])
     if _ELECTRICAL_UNSUPPORTED in block or _ELECTRICAL_OK not in block:
         return _electrical_slack_class("unsupported", [])
     rows: list[tuple[str, float]] = []
-    violated_lines = 0
+    unparsed: list[str] = []
     for line in block.splitlines():
         if line.startswith(_ELECTRICAL_NET_PREFIX + " "):
             continue
         if "(VIOLATED)" not in line.upper():
             continue
-        violated_lines += 1
-        match = _SLACK_ROW_RE.match(line.strip())
-        if match:
-            rows.append((match.group("pin"), float(match.group("slack"))))
-    if violated_lines != len(rows):
-        return _electrical_slack_class("unsupported", [])
+        row = _electrical_slack_row(line.strip())
+        if row is None:
+            unparsed.append(line.strip())
+        else:
+            rows.append(row)
+    if unparsed:
+        return _electrical_slack_class("unsupported", rows, unparsed)
     return _electrical_slack_class("checked", rows)
 
 
@@ -195,7 +264,12 @@ def _parse_electrical_check(
     never reached the block), ``"unsupported"`` when the Tcl ``catch`` fired,
     or a marked violator is unreadable, and ``"checked"`` for a complete
     report closed by the ``KLT_ELECTRICAL_OK`` sentinel.
-    ``worst_excess`` is ``value - limit`` of the worst violator (positive)."""
+    ``worst_excess`` is ``value - limit`` of the worst violator (positive).
+    An ``"unsupported"`` class caused by unreadable rows (not by the ``catch``
+    or a missing sentinel) also carries ``readable_violation_count``,
+    ``unparsed_row_count`` and a bounded ``unparsed_sample`` (issue #9589);
+    the counts stay ``null`` because a partial table must not read as
+    ``checked``."""
     block = _extract_block(stdout, begin, end)
     if block is None:
         return _electrical_class("not_run", unit, [], set())
@@ -203,6 +277,7 @@ def _parse_electrical_check(
         return _electrical_class("unsupported", unit, [], set())
     rows: list[tuple[str, float, float]] = []
     nets: set[str] = set()
+    unparsed: list[str] = []
     for line in block.splitlines():
         if line.startswith(_ELECTRICAL_NET_PREFIX + " "):
             parts = line.split(None, 2)
@@ -213,15 +288,21 @@ def _parse_electrical_check(
             continue
         row = _electrical_limit_row(line.strip())
         if row is None:
-            return _electrical_class("unsupported", unit, [], set())
-        rows.append(row)
+            unparsed.append(line.strip())
+        else:
+            rows.append(row)
+    if unparsed:
+        return _electrical_class("unsupported", unit, rows, nets, unparsed)
     return _electrical_class("checked", unit, rows, nets)
 
 
 def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
     """The per-corner ``electrical_checks`` response block (issue #3005).
-    ``parasitics_source`` says whether the numbers are against the
-    caller-supplied extracted SPEF or LEF/DEF-only wire models."""
+
+    ``parasitics_source`` is ``"spef"`` when the numbers are against the
+    caller-supplied extracted SPEF, and ``"none"`` for LEF/DEF-only wire
+    models or a netlist session's wire-load estimate (issue #9740), whose
+    effective model the ``wire_load`` block reports."""
     return {
         "parasitics_source": "spef" if has_spef else "none",
         "max_transition": _parse_electrical_check(

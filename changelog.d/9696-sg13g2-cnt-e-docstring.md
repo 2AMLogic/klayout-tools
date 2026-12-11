@@ -1,0 +1,1 @@
+- The SG13G2 deck documentation clarifies the 0.14 µm minimum spacing from square contacts on GatPoly outside `svaricap` to Activ (IHP rule `Cnt.e`, #9696).

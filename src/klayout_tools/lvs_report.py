@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .lvs_derived_anchors import derived_net_anchors_block
+from .lvs_device_class_pairs import device_class_pairs_option
 from .lvs_netgen_sources import (
     tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
 )
@@ -65,6 +67,7 @@ def assemble_lvs_report(
     body_verification: Any,
     anchor_top_level_pins: Any,
     anchored_pins: Any,
+    derived_anchors: Any = None,
     device_parameter_coverage: Any,
     counts: Any,
     device_classes: Any,
@@ -101,7 +104,7 @@ def assemble_lvs_report(
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
-    from .lvs_include_closure import closure_environment
+    from .lvs_include_closure import closure_environment, reference_closure
     from .lvs_label_coverage import pin_set_difference
     from .verilog_module_names import reference_module_names
 
@@ -188,9 +191,13 @@ def assemble_lvs_report(
             reference_pin_order_sources, (reference_pdk_info or {}).get("root")
         )
 
+    # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
+    # field by git's verdict on that path (a `.git`-less copy of a checkout
+    # under an unrelated repository reports `external`); `common_repo_root`
+    # still picks the one root per report (#5631).
     repo_root = common_repo_root(
         [layout_hash_source, reference_netlist_path],
-        find_repo_root=env_provenance.find_repo_root,
+        find_repo_root=env_provenance.find_checkout_root,
     )
     report = {
         "schema_version": SCHEMA_VERSION,
@@ -243,9 +250,15 @@ def assemble_lvs_report(
         # Issue #2673: the reference-conversion context `--rerun` needs to
         # replay a `reference.form: "subckt-call"` reference -- see
         # `_reference_conversion_echo`. Absent for every other form, so those
-        # reports stay byte-identical to before.
+        # reports stay byte-identical to before -- except (issue #9183) a
+        # `reference.source_cards` policy and (issue #9362) a
+        # `reference.device_bulk` map, which ride the same block so `--rerun`
+        # replays them.
         **_reference_conversion_echo(
-            reference_form, reference_spec, reference_pin_order_files
+            reference_form,
+            reference_spec,
+            reference_pin_order_files,
+            source_cards=opts.source_cards,
         ),
         # Issue #589: the effective `options.parameter_tolerance`, echoed so a
         # consumer reading only the response can tell whether a `"match"` was
@@ -299,6 +312,9 @@ def assemble_lvs_report(
             # same always-present-but-nullable convention
             # `combine_devices_per_circuit`/`netgen_setup` already follow.
             "compare_parameters": opts.compare_parameters,
+            # Issue #9361: present only when the caller declared a pair, so a
+            # request without the option produces a byte-identical report.
+            **device_class_pairs_option(opts.device_class_pairs),
             # Issue #1952: `null` when the option was omitted (the check
             # still runs -- omitting it is the default-on case), else the
             # caller's own `true`/`false`/`{"expected_nets": {...}}` value
@@ -330,6 +346,7 @@ def assemble_lvs_report(
             # Issue #8191: the effective boolean (`false` when omitted). The
             # applied normalisations are disclosed in `mismatches[]`.
             "normalize_stacks": opts.normalize_stacks,
+            **({"derive_net_anchors": True} if opts.derive_net_anchors else {}),
         },
         # Issue #1998: every `hints.equivalent_pins` grouping actually passed
         # to `NetlistComparer.equivalent_pins()` for this run, keyed by
@@ -407,6 +424,7 @@ def assemble_lvs_report(
             "enabled": anchor_top_level_pins and engine == "klayout",
             "anchored_pin_count": len(anchored_pins),
         },
+        **derived_net_anchors_block(derived_anchors),
         # Issue #2461: per participating resistor/capacitor device class,
         # which of its declared parameters this compare actually covered and
         # why each of the others did not -- the gradeable form of the
@@ -458,6 +476,7 @@ def assemble_lvs_report(
                 if prepared_reference is not None
                 else sha256_file(reference_netlist_path)
             ),
+            **reference_closure(reference_netlist_path, reference_form, repo_root),
             "extracted_netlist": extracted_netlist_path,
             **(
                 prepared_reference.module_names

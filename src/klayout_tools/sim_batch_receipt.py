@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 
 from . import sim_staging
 from ._digest import normalize_sha256
-from .sim_batch_contract import BATCH_NETLIST_FILENAME
+from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_contract_worker import _bounded_str
 from .sim_errors import SimError
@@ -166,17 +166,27 @@ def _legacy_digests(request: dict[str, Any]) -> set[str]:
 
 
 def _read_receipt(artifacts_dir: str) -> dict[str, Any] | None:
+    return _read_receipt_file(os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME))
+
+
+def _read_receipt_file(path: str) -> dict[str, Any] | None:
     """The local submit receipt, or ``None`` when there is none, it cannot be
     read or parsed, or it is not a JSON object."""
-    from . import sim_batch
-
-    path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     try:
         with open(path, encoding="utf-8") as handle:
             receipt = json.load(handle)
     except (OSError, ValueError):
         return None
     return receipt if isinstance(receipt, dict) else None
+
+
+def receipt_records_failure(path: str, job_id: str) -> bool:
+    receipt = _read_receipt_file(path)
+    return (
+        receipt is not None
+        and receipt.get("job_id") == job_id
+        and receipt.get("state") == "failed"
+    )
 
 
 def _records_closure(

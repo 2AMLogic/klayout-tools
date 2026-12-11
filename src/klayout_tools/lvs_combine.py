@@ -31,7 +31,14 @@ from .lvs_base import (
     LvsError,
 )
 from .lvs_combine_attempts import _combine_attempts_disclosure, _combine_attempts_remedy
+from .lvs_combine_cross_class import (
+    _cross_class_folds,  # noqa: F401 -- tests/test_lvs.py reads lvs_combine._cross_class_folds
+    _cross_class_rejection,
+    _device_class_membership,
+)
+from .lvs_combine_ids import _disarm_device_class_id_collisions
 from .lvs_mismatch import _mismatch
+from .lvs_net_identity import NULL_NET_IDS
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -385,6 +392,10 @@ def _combine_circuit_devices_safely(
             circuit = candidate.circuit_by_name(name)
             if circuit is None:  # pragma: no cover -- defensive, shouldn't happen
                 break
+            # Issue #9451: `Circuit.combine_devices()` runs the netlist's
+            # class passes, so it needs the same guard as the whole-netlist
+            # path, on whichever copy this attempt combines.
+            _disarm_device_class_id_collisions(candidate)
             try:
                 circuit.combine_devices()
             except RuntimeError as exc:
@@ -544,12 +555,11 @@ def _combine_failure_identifiers(
         if terminal_name:
             net = _net_for_terminal_or_none(device, terminal_name)
             if net is not None:
-                # Issue #5833: pre-compare finding -- ids null (none recorded yet).
+                # Issue #5833/#9342: pre-compare finding -- every id null.
                 net_field = {
                     side: net.expanded_name(),
                     other: None,
-                    "layout_id": None,
-                    "reference_id": None,
+                    **NULL_NET_IDS,
                 }
     elif circuit is not None and terminal_name:
         class_names = _device_classes_declaring_terminal(circuit, terminal_name)
@@ -629,129 +639,13 @@ def _device_class_net_signatures(
     return signatures
 
 
-def _cross_class_folds(
-    pre_combine: Mapping[tuple[Any, ...], set[str]],
-    post_combine: Mapping[tuple[Any, ...], set[str]],
-) -> list[tuple[str, tuple[str, ...], list[str]]]:
-    """Every signature where a device class present before combining is gone
-    afterwards while another class's device still sits on the same nets, as
-    ``(circuit, nets, lost class names)``.
-
-    A parallel fold always leaves one survivor of the *same* class on the
-    group's nets, and a series fold only removes a class from a signature whose
-    interior net carried nothing else -- so a class that vanishes from a
-    signature that is still occupied can only have been absorbed by a device of
-    a different class. KLayout's ``Netlist.combine_devices()`` does exactly
-    that, intermittently, on the netlist the device extractors built in place
-    (two capacitor classes in parallel, ``tl::id_of`` of the classes
-    apparently colliding): the lost class's devices are summed into the other
-    class's survivor. See :func:`_combine_devices_safely`.
-    """
-    found: list[tuple[str, tuple[str, ...], list[str]]] = []
-    for key, classes in pre_combine.items():
-        remaining = post_combine.get(key)
-        if not remaining:
-            continue
-        lost = sorted(classes - remaining)
-        if lost:
-            found.append((key[0], key[1], lost))
-    return found
-
-
-def _move_devices_to_class(
-    netlist: kdb.Netlist, from_class_name: str, to_class: Any
-) -> None:
-    """Re-create every device of the class named ``from_class_name`` on
-    ``to_class`` -- same circuit, name, parameters and terminal nets -- and
-    drop the original (see :func:`_renew_conflicting_device_classes`)."""
-    for circuit in netlist.each_circuit():
-        for device in list(circuit.each_device()):
-            old_class = device.device_class()
-            if old_class.name != from_class_name:
-                continue
-            replacement = circuit.create_device(to_class, device.name)
-            for terminal in old_class.terminal_definitions():
-                net = _net_for_terminal_or_none(device, terminal.name)
-                if net is not None:
-                    replacement.connect_terminal(terminal.name, net)
-            for parameter in old_class.parameter_definitions():
-                replacement.set_parameter(
-                    parameter.name, device.parameter(parameter.name)
-                )
-            circuit.remove_device(device)
-
-
-def _renew_conflicting_device_classes(
-    netlist: kdb.Netlist, signatures: Mapping[tuple[Any, ...], set[str]]
-) -> int:
-    """Rebuild, in place, all but one of the device classes that have devices
-    on the very same nets (the multi-class entries of ``signatures``), on
-    freshly constructed device classes. Returns how many were rebuilt.
-
-    ``Netlist.combine_devices()`` tells device classes apart by an internal
-    ``tl::UniqueId`` that a *copied* class (the device extractors' classes,
-    and every ``Netlist.dup()`` clone) carries uninitialised, so two such
-    classes can compare equal and one class's devices get folded into the
-    other's survivor (issue #3019, see :func:`_cross_class_folds`). That is
-    heap-state dependent -- resampling on further copies does not reliably
-    cure it -- whereas a class built by its Python constructor always gets a
-    properly initialised, unique id. With at most one original class left per
-    conflicting set, every pair has a fresh member and cannot be confused.
-
-    Each rebuilt class takes over its devices (same circuit, name, parameters
-    and terminal nets) under the original name; the emptied original is
-    renamed out of the way rather than removed (``Netlist.remove`` refuses
-    classes of a copied netlist), and the comparer reports it like any other
-    device class that has no devices. Only KLayout's built-in class types can
-    be rebuilt; any other class is left alone and
-    :func:`_cross_class_folds` still guards the result.
-    """
-    import klayout.db as kdb_module
-
-    renewable = (
-        kdb_module.DeviceClassBJT3Transistor,
-        kdb_module.DeviceClassBJT4Transistor,
-        kdb_module.DeviceClassCapacitor,
-        kdb_module.DeviceClassCapacitorWithBulk,
-        kdb_module.DeviceClassDiode,
-        kdb_module.DeviceClassInductor,
-        kdb_module.DeviceClassMOS3Transistor,
-        kdb_module.DeviceClassMOS4Transistor,
-        kdb_module.DeviceClassResistor,
-        kdb_module.DeviceClassResistorWithBulk,
-    )
-    conflicting = sorted(
-        {name for names in signatures.values() if len(names) > 1 for name in names}
-    )
-    taken = {device_class.name for device_class in netlist.each_device_class()}
-    renewed = 0
-    for old_class in list(netlist.each_device_class()):
-        # The first conflicting class stays as it is (see above).
-        if old_class.name not in conflicting[1:]:
-            continue
-        if type(old_class) not in renewable:
-            continue
-        name = old_class.name
-        retired_name = f"{name}__renewed"
-        while retired_name in taken:
-            retired_name += "_"
-        taken.add(retired_name)
-        old_class.name = retired_name
-        new_class = type(old_class)()
-        new_class.name = name
-        new_class.description = old_class.description
-        netlist.add(new_class)
-        _move_devices_to_class(netlist, retired_name, new_class)
-        renewed += 1
-    return renewed
-
-
 def _combine_devices_safely(
     netlist: kdb.Netlist,
     side: str,
     max_attempts: int = _COMBINE_DEVICES_MAX_ATTEMPTS,
     *,
     device_classes: list[str] | None = None,
+    lineage: Any = None,
 ) -> dict[str, Any] | None:
     """Call ``netlist.combine_devices()``, retrying against independent
     netlist copies to counter its run-to-run nondeterminism, and degrading
@@ -839,6 +733,14 @@ def _combine_devices_safely(
     *before* that restriction is applied to ``netlist``, so a retry restricts
     its own copy from the same unrestricted starting point attempt 0 had.
 
+    **A combine that returns normally can still be rejected** (issues #3019,
+    #9223): on a ``Netlist.dup()`` copy KLayout can fold a device of one class
+    into a survivor of another without raising. Each attempt's result is
+    checked two ways before it is adopted -- see
+    :mod:`klayout_tools.lvs_combine_cross_class` -- and either finding is
+    treated exactly like the ``RuntimeError`` above: the attempt is discarded
+    and the budget resampled.
+
     Returns a ``severity: "warning"`` ``mismatches[]`` entry
     (``category: "device.combine_incomplete"``) to append to the report when
     every attempt hit the error, or ``None`` when some attempt (usually the
@@ -852,40 +754,36 @@ def _combine_devices_safely(
     carries) -- any other ``RuntimeError``, on any attempt, propagates
     unchanged immediately (no retry), so an unrelated failure is never
     silently swallowed or masked as this issue's shape.
+
+    ``lineage`` (issue #9208), when given, records the accepted attempt's fold
+    (``lvs_combine_lineage``) before ``assign()`` drops KLayout's record of it.
     """
 
-    # Issue #2374: captured before attempt 0 mutates `netlist` in place, so
-    # every *retry* below copies from the pristine pre-combine state rather
-    # than from a partially-merged one. Skipped entirely when there is no
-    # retry budget to spend (`max_attempts == 1`), which keeps the
-    # single-attempt path allocation-for-allocation identical to the
-    # pre-#1185 behaviour.
+    # Issue #2374: captured before attempt 0 mutates `netlist`, so every retry
+    # below copies the pristine pre-combine state.
     pre_combine_signatures = _device_class_net_signatures(netlist)
-    # Issue #3019: classes with devices on the same nets must not be copies of
-    # each other's identity -- rebuild all but one (before the snapshot, so the
-    # retries below start from the rebuilt classes too).
-    _renew_conflicting_device_classes(netlist, pre_combine_signatures)
+    # Issues #3019/#9451: no combination pass may act on another class's
+    # devices, so this runs before the snapshot and again on every copy.
+    _disarm_device_class_id_collisions(netlist)
     snapshot = netlist.dup() if max_attempts > 1 else None
     last_error = ""
     cross_class_fold = False
     for attempt in range(max_attempts):
-        # Attempt 0 runs directly against `netlist` -- the ordering KLayout
-        # produces for a netlist walked in the order it was built, which is
-        # the one that combines correctly (issue #2374). Only the retries,
-        # reached solely after attempt 0 raised, resample against independent
-        # copies of the pristine snapshot (issue #1185's mitigation).
-        # `snapshot` is never `None` here: `attempt > 0` implies
-        # `max_attempts > 1`, which is exactly the condition it was taken
-        # under.
+        # Attempt 0 runs directly against `netlist`, the ordering that combines
+        # correctly (issue #2374); only the retries resample copies of the
+        # pristine snapshot (issue #1185), which exists whenever `attempt > 0`.
         candidate = netlist if attempt == 0 or snapshot is None else snapshot.dup()
         if candidate is not netlist:
             # A `Netlist.dup()` clone carries copied (uninitialised) class
-            # identities again -- see `_renew_conflicting_device_classes`.
-            _renew_conflicting_device_classes(
-                candidate, _device_class_net_signatures(candidate)
-            )
+            # identities again -- see `lvs_combine_ids`.
+            _disarm_device_class_id_collisions(candidate)
         if device_classes is not None:
             _restrict_device_combination(candidate, device_classes)
+        if lineage is not None:
+            lineage.before(candidate, device_classes)
+        # Issue #9223: counted on this attempt's own candidate, so the totals
+        # compared after the combine measure only what this call changed.
+        membership = _device_class_membership(candidate)
         try:
             candidate.combine_devices()
         except RuntimeError as exc:
@@ -894,22 +792,22 @@ def _combine_devices_safely(
             last_error = str(exc)
             cross_class_fold = False
             continue
-        folds = _cross_class_folds(
-            pre_combine_signatures, _device_class_net_signatures(candidate)
+        rejection = _cross_class_rejection(
+            pre_combine_signatures,
+            _device_class_net_signatures(candidate),
+            membership,
+            candidate,
         )
-        if folds:
-            # Issue #3019: no exception, but devices of one class were
+        if rejection:
+            # Issues #3019, #9223: no exception, but devices of one class were
             # absorbed into another class's survivor -- a wrong combined
             # netlist that would be compared as if it were right. Treated
             # like the partial-match error: resample on a fresh copy.
-            circuit_name, _nets, lost = folds[0]
-            last_error = (
-                f"device class(es) {', '.join(lost)} were folded into a "
-                f"different device class in circuit {circuit_name!r} "
-                f"({len(folds)} net group(s) affected)"
-            )
+            last_error = rejection
             cross_class_fold = True
             continue
+        if lineage is not None:
+            lineage.after(side, candidate)
         if candidate is not netlist:
             netlist.assign(candidate)
         return None
@@ -926,9 +824,9 @@ def _combine_devices_safely(
     )
     failure_description = (
         "KLayout's Netlist.combine_devices() folded devices of one class into a "
-        "different device class sitting on the same nets (a wrong combined "
-        "netlist, not an error KLayout raised), so the combined result was "
-        f"discarded ({last_error})"
+        "different device class, whether or not the two sat on the same nets "
+        "(a wrong combined netlist, not an error KLayout raised), so the "
+        f"combined result was discarded ({last_error})"
         if cross_class_fold
         else "KLayout's Netlist.combine_devices() hit an internal-consistency error "
         "on a partial-match device group (instances sharing only "

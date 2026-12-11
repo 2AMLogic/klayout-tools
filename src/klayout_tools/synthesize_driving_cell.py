@@ -1,9 +1,14 @@
-"""Resolve standard-cell exclusions for synthesis and place-and-route."""
+"""Resolve standard-cell exclusions for synthesis and place-and-route, and
+carry ``latch_map``'s Liberty side: the latch-polarity check (issue #9215,
+with the ``invert_enable`` opt-in of issue #9411), the pin checks (issue
+#9245), and the ``techmap`` rule file (issue #4458)."""
 
+import os
 import re
 from fnmatch import fnmatchcase
+from typing import Any
 
-from .liberty_parse import LibertyParseError, parse_liberty_text
+from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 
 #: Per-cell-library ``abc -dont_use`` glob list: the non-logic cell classes
 #: a real flow keeps out of a mapped netlist. Same sourcing discipline as
@@ -89,16 +94,333 @@ ABC_DONT_USE_GLOBS: dict[str, tuple[str, ...]] = {
 DONT_USE_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.*?!\[\]-]+$")
 
 
-def liberty_cell_names(liberty_path: str) -> frozenset[str] | None:
-    """Read Liberty cell names, returning None when none can be established."""
+def _parse_liberty_or_none(liberty_path: str) -> Group | None:
+    """The parsed liberty at ``liberty_path``, or ``None`` when it cannot be
+    read or parsed (unreadable, invalid UTF-8, malformed)."""
     try:
         with open(liberty_path, encoding="utf-8") as handle:
             liberty_text = handle.read()
-        library = parse_liberty_text(liberty_text, source=liberty_path)
+        return parse_liberty_text(liberty_text, source=liberty_path)
     except (OSError, UnicodeDecodeError, LibertyParseError):
         return None
-    names = frozenset(cell.args[0] for cell in library.children("cell") if cell.args)
-    return names or None
+
+
+def _cell_names(library: Group) -> frozenset[str]:
+    return frozenset(cell.args[0] for cell in library.children("cell") if cell.args)
+
+
+def liberty_cell_names(liberty_path: str) -> frozenset[str] | None:
+    """Read Liberty cell names, returning None when none can be established."""
+    library = _parse_liberty_or_none(liberty_path)
+    if library is None:
+        return None
+    return _cell_names(library) or None
+
+
+#: A pin name inside a Liberty boolean expression -- the identifier characters
+#: ``synthesize``'s ``_LATCH_MAP_NAME`` lets a request's own pin names use.
+_LATCH_ENABLE_PIN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+#: Latch polarities ``request.latch_map`` may map, to the Yosys internal
+#: primitive each one rewrites (issue #4458). ``$_DLATCH_N_`` is transparent
+#: while its enable is low, ``$_DLATCH_P_`` while high.
+LATCH_MAP_POLARITIES = {"positive": "$_DLATCH_P_", "negative": "$_DLATCH_N_"}
+
+#: Each ``latch_map`` polarity -> the enable level its ``$_DLATCH_*_`` is
+#: transparent at, and so the level a mapped cell's Liberty ``latch`` ``enable``
+#: must be active at -- unless the entry sets ``invert_enable`` (issue #9411),
+#: when the generated techmap inverts the enable and the cell must instead be
+#: transparent at the other level.
+_LATCH_POLARITY_LEVELS = {"positive": "high", "negative": "low"}
+_LATCH_OPPOSITE_POLARITY = {"positive": "negative", "negative": "positive"}
+
+
+def latch_enable_polarity(expression: str) -> str | None:
+    """The polarity a Liberty ``latch`` group's ``enable`` expression declares
+    (issue #9215): ``"positive"`` for a bare pin -- the latch is transparent
+    while that pin is high (sky130 ``dlxtp``, gf180 ``latq``: ``"GATE"``,
+    ``"E"``) -- and ``"negative"`` for ``!pin`` or ``pin'`` (sky130 ``dlxtn``:
+    ``"!GATE_N"``). Anything else -- no expression, a compound one such as
+    ``"E&EN"``, or one that does not reduce to a single pin -- is ``None``:
+    a polarity this reader must not guess."""
+    pin = _single_pin(expression)
+    return None if pin is None else pin[1]
+
+
+def latch_data_pin(expression: str) -> str | None:
+    """The one pin a Liberty ``latch`` group's ``data_in`` expression names
+    (issue #9245), read by the same single-pin recognition as the enable:
+    ``"D"`` for ``"D"``, ``"(D)"``, ``"!D"`` and gf180mcu's ``"(!D)"`` (the
+    inversion is the state variable's -- its ``Q`` is ``IQN1`` -- not the
+    pin's). ``None`` for no expression or a compound one such as ``"D|DL"``,
+    a pin this reader must not guess."""
+    pin = _single_pin(expression)
+    return None if pin is None else pin[0]
+
+
+def _single_pin(expression: str) -> tuple[str, str] | None:
+    """The ``(pin, polarity)`` a Liberty expression reduces to when it names
+    one pin: ``("E", "positive")`` for a bare pin and ``("E", "negative")``
+    for ``!E``, ``E'`` and either wrapped in parentheses that span the whole
+    expression (``(!E)``). ``None`` for anything else: no expression, a
+    compound one such as ``"E&EN"``, or one that does not reduce to a
+    single pin."""
+    text = expression.strip()
+    while text.startswith("(") and text.endswith(")") and _paren_wraps_whole(text):
+        text = text[1:-1].strip()
+    if _LATCH_ENABLE_PIN_RE.fullmatch(text):
+        return text, "positive"
+    if text.startswith("!"):
+        inverted = text[1:].strip()
+    elif text.endswith("'"):
+        inverted = text[:-1].strip()
+    else:
+        return None
+    if _LATCH_ENABLE_PIN_RE.fullmatch(inverted):
+        return inverted, "negative"
+    return None
+
+
+def _paren_wraps_whole(text: str) -> bool:
+    """Whether ``text``'s leading ``(`` is matched by its final ``)`` -- i.e.
+    the pair wraps the whole expression (``(!E)``) rather than closing early
+    on a sub-expression (``(E)&(F)``)."""
+    depth = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index == len(text) - 1
+    return False
+
+
+def latch_polarities(library: Group) -> dict[str, str]:
+    """Cell name -> ``"positive"``/``"negative"`` for every cell whose ``latch``
+    group's ``enable`` :func:`latch_enable_polarity` can read. A cell with no
+    ``latch`` group, no ``enable``, an unreadable one, or several latch groups
+    that disagree is absent."""
+    seen: dict[str, set[str]] = {}
+    for cell in library.children("cell"):
+        if not cell.args:
+            continue
+        for latch in cell.children("latch"):
+            polarity = latch_enable_polarity(latch.attributes.get("enable", ""))
+            if polarity is not None:
+                seen.setdefault(cell.args[0], set()).add(polarity)
+    return {
+        name: next(iter(polarities))
+        for name, polarities in seen.items()
+        if len(polarities) == 1
+    }
+
+
+def liberty_latch_polarities(liberty_path: str) -> dict[str, str] | None:
+    """:func:`latch_polarities` of the liberty at ``liberty_path``; ``None``
+    when the file cannot be read or parsed."""
+    library = _parse_liberty_or_none(liberty_path)
+    return None if library is None else latch_polarities(library)
+
+
+def _cell_groups(library: Group, cell: str) -> list[Group]:
+    return [
+        group
+        for group in library.children("cell")
+        if group.args and group.args[0] == cell
+    ]
+
+
+def _cell_pin_directions(library: Group, cell: str) -> dict[str, str]:
+    """Pin name -> the ``direction`` its ``pin`` group declares (lower-cased,
+    empty when none is declared), in Liberty order: the cell's scalar pin
+    interface -- bus pins are ``bus`` groups, which no ``latch_map`` name can
+    spell. Empty when the liberty gives the cell no ``pin`` group."""
+    directions: dict[str, str] = {}
+    for group in _cell_groups(library, cell):
+        for pin in group.children("pin"):
+            if pin.args:
+                direction = pin.attributes.get("direction", "")
+                directions.setdefault(pin.args[0], direction.strip().lower())
+    return directions
+
+
+def latch_role_pins(library: Group, cell: str) -> tuple[str | None, str | None]:
+    """``(enable, data)``: the one pin each role's expression names across the
+    cell's ``latch`` groups (issue #9245) -- ``enable`` by the recognition
+    behind :func:`latch_enable_polarity`, ``data_in`` by
+    :func:`latch_data_pin` -- or ``None`` for a role that names no single
+    pin: no ``latch`` group, a compound expression, or several groups that
+    disagree."""
+    enables: set[str] = set()
+    datas: set[str] = set()
+    for group in _cell_groups(library, cell):
+        for latch in group.children("latch"):
+            enable = _single_pin(latch.attributes.get("enable", ""))
+            if enable is not None:
+                enables.add(enable[0])
+            data = latch_data_pin(latch.attributes.get("data_in", ""))
+            if data is not None:
+                datas.add(data)
+    return (
+        next(iter(enables)) if len(enables) == 1 else None,
+        next(iter(datas)) if len(datas) == 1 else None,
+    )
+
+
+#: The ``latch_map`` entry keys that name a cell pin, in the order their pin
+#: checks report; mirrors ``synthesize``'s ``_LATCH_MAP_PIN_KEYS``.
+_LATCH_MAP_PIN_KEYS = ("enable", "data", "q")
+
+
+def latch_map_liberty_error(
+    latch_map: dict[str, dict[str, Any]], liberty_path: str
+) -> str | None:
+    """The message refusing the first ``latch_map`` entry the resolved liberty
+    rejects, or ``None`` when every entry is acceptable or the liberty cannot
+    be read: a ``cell`` the liberty does not define (issue #4458), a latch
+    of the wrong polarity (issue #9215), or a pin the cell does not have or
+    does not use in that role (issue #9245, :func:`_latch_map_pin_error`).
+    Without ``invert_enable``, ``latch_map`` substitutes pins without
+    inverting the enable, so a ``negative`` entry onto an active-high latch
+    would report ``latches: 0`` with the latch transparent on the opposite
+    phase: the cell's polarity must equal the key's. With ``invert_enable``
+    (issue #9411) the generated techmap inserts a ``$_NOT_`` on the enable,
+    so the cell's polarity must be the *opposite* of the key's instead. A
+    polarity the liberty does not declare is not checked either way."""
+    library = _parse_liberty_or_none(liberty_path)
+    if library is None:
+        return None
+    names = _cell_names(library)
+    polarities = latch_polarities(library)
+    basename = os.path.basename(liberty_path)
+    for polarity, entry in latch_map.items():
+        cell = entry["cell"]
+        if cell not in names:
+            return (
+                f"request.latch_map.{polarity}.cell '{cell}' is not a cell in "
+                f"the resolved liberty '{basename}'"
+            )
+        cell_polarity = polarities.get(cell)
+        invert_enable = entry.get("invert_enable") is True
+        needed_polarity = (
+            _LATCH_OPPOSITE_POLARITY[polarity] if invert_enable else polarity
+        )
+        if cell_polarity is not None and cell_polarity != needed_polarity:
+            where = f"request.latch_map.{polarity}"
+            cell_level = _LATCH_POLARITY_LEVELS[cell_polarity]
+            cell_facts = (
+                f"{where}.cell '{cell}' is an active-{cell_level}-enable latch "
+                f"in the resolved liberty '{basename}' (transparent while its "
+                f"enable is {cell_level})"
+            )
+            if invert_enable:
+                needed_level = _LATCH_POLARITY_LEVELS[needed_polarity]
+                return (
+                    f"{cell_facts}, but '{polarity}' with "
+                    f"invert_enable: true needs a latch transparent while its "
+                    f"enable is {needed_level}, because the inserted inverter "
+                    f"flips the enable; set {where}.invert_enable to false to "
+                    f"map this cell as-is, or name an active-{needed_level}-enable "
+                    "latch"
+                )
+            entry_level = _LATCH_POLARITY_LEVELS[polarity]
+            return (
+                f"{cell_facts}, but '{polarity}' maps a latch "
+                f"transparent while its enable is {entry_level}; latch_map "
+                f"substitutes pins without inverting the enable unless "
+                f"invert_enable is true, so set {where}.invert_enable to true "
+                f"to insert a library inverter on the enable, map this cell "
+                f"under '{cell_polarity}', or name an "
+                f"active-{entry_level}-enable latch"
+            )
+        problem = _latch_map_pin_error(polarity, entry, library, basename)
+        if problem is not None:
+            return problem
+    return None
+
+
+def _latch_map_pin_error(
+    polarity: str, entry: dict[str, Any], library: Group, basename: str
+) -> str | None:
+    """The message refusing ``entry``'s pin names or roles (issue #9245), or
+    ``None``. Where the liberty declares the cell's pins: every pin the entry
+    names must be one of them; its ``enable`` and ``data`` must be the pins
+    the cell's ``latch`` group names for those roles, where it names a single
+    pin for the role; and its ``q`` must have direction ``output``, where its
+    ``pin`` group declares a direction. A liberty that says nothing about a
+    pin or a role -- a cell with no ``pin`` group, a compound ``enable`` or
+    ``data_in``, a pin with no ``direction`` -- leaves that check out: the
+    request author owns what the liberty does not."""
+    directions = _cell_pin_directions(library, entry["cell"])
+    if not directions:
+        return None
+    where = f"request.latch_map.{polarity}"
+    cell = f"cell '{entry['cell']}' in the resolved liberty '{basename}'"
+    for key in _LATCH_MAP_PIN_KEYS:
+        if entry[key] not in directions:
+            return (
+                f"{where}.{key} '{entry[key]}' is not a pin of {cell} "
+                f"(its pins are {', '.join(directions)})"
+            )
+    enable_pin, data_pin = latch_role_pins(library, entry["cell"])
+    for key, expected, attribute in (
+        ("enable", enable_pin, "enable"),
+        ("data", data_pin, "data_in"),
+    ):
+        if expected is not None and entry[key] != expected:
+            return (
+                f"{where}.{key} '{entry[key]}' is not the {key} pin of {cell} "
+                f"(its latch {attribute} is '{expected}'); latch_map.{key} must "
+                "name that pin"
+            )
+    direction = directions[entry["q"]]
+    if direction and direction != "output":
+        return (
+            f"{where}.q '{entry['q']}' has direction '{direction}' in {cell}; "
+            "latch_map.q must name an output pin (expected direction 'output')"
+        )
+    return None
+
+
+def latch_map_techmap_text(latch_map: dict[str, dict[str, Any]]) -> str:
+    """The Yosys ``techmap`` rule file for ``latch_map`` (issue #4458): one
+    module per mapped polarity, instantiating the library latch in place of
+    the ``$_DLATCH_*_`` primitive (ports ``E``/``D``/``Q``).
+
+    An entry with ``invert_enable`` (issue #9411) names a library latch of
+    the opposite enable polarity, so its rule feeds the primitive's ``E``
+    through a Yosys ``$_NOT_`` before the cell's enable pin; the later
+    ``abc -liberty`` pass maps that gate onto a library inverter (verified
+    live against gf180mcu: ``$_DLATCH_N_`` + ``latq_1`` leaves ``latq_1``
+    with ``E`` driven by a ``clkinv_1`` of the original enable). Without the
+    flag the text is byte-identical to the pre-#9411 rule. The wire and cell
+    names avoid the ``_TECHMAP_`` prefix, which ``techmap`` reserves for its
+    own directives."""
+    chunks = ["// Generated by klt synthesize from request.latch_map (issue #4458)\n"]
+    for polarity, primitive in LATCH_MAP_POLARITIES.items():
+        entry = latch_map.get(polarity)
+        if entry is None:
+            continue
+        lines = [f"module \\{primitive} (input E, input D, output Q);"]
+        if entry.get("invert_enable") is True:
+            enable = f"(.{entry['enable']}(enable_inv)"
+            lines += [
+                f"  // request.latch_map.{polarity}.invert_enable (issue #9411): the",
+                "  // library latch has the opposite enable polarity, so E is",
+                "  // inverted; abc -liberty maps $_NOT_ onto a library inverter.",
+                "  wire enable_inv;",
+                "  \\$_NOT_ enable_inverter (.A(E), .Y(enable_inv));",
+            ]
+        else:
+            enable = f"(.{entry['enable']}(E)"
+        lines += [
+            f"  {entry['cell']} _TECHMAP_REPLACE_ {enable}, "
+            f".{entry['data']}(D), .{entry['q']}(Q));",
+            "endmodule",
+        ]
+        chunks.append("\n".join(lines) + "\n")
+    return "\n".join(chunks)
 
 
 def resolve_dont_use_globs(

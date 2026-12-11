@@ -10,5 +10,5 @@ def _print_job_status_text(status: dict) -> None:
     instance = status.get("instance") or {}
     if instance:
         kind = instance.get("instance_type", "-")
-        where = instance.get("availability_zone", "-")
+        where = instance.get("region", "-")
         print(f"instance: {kind} ({instance.get('lifecycle', '-')}, {where})")

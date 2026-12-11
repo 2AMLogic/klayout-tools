@@ -23,7 +23,8 @@ report builders (cocotb and Verilog-top) take the echo through the one
 :func:`with_run_inputs` post-step.
 
 Both builders also attach the shared ``provenance`` block through this
-post-step (issue #5550).
+post-step (issue #5550), with ``provenance.pdk`` populated whenever a ``pdk``
+input resolved cell models (issue #9591).
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from ._provenance import (
     sha256_file,
     sha256_file_required,
 )
-from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance import find_checkout_root, repo_relative_path
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
@@ -66,6 +67,13 @@ class RunInputs(NamedTuple):
     source_paths: list[str]
     #: Captured before generated wrappers or SDF rewrites enter the build.
     provenance: dict[str, Any]
+    #: ``find_pdk``'s dict for the install the ``pdk`` input's cell models
+    #: resolved from (issue #9591); ``None`` when no pdk input was given.
+    pdk: dict[str, Any] | None
+    #: One resolved cell-model file; names ``provenance.pdk.linked_trees`` when
+    #: the models live in another variant tree (issue #9600). It is never
+    #: recorded as a deck: ``provenance.deck`` stays ``null`` for this verb.
+    pdk_model_path: str | None
 
     def pin_sdf(self, sdf: dict[str, str] | None) -> None:
         if sdf is not None:
@@ -83,7 +91,7 @@ class RunInputs(NamedTuple):
         failures = [test for test in tests if test.get("error_message")]
         if not failures:
             return
-        root = find_repo_root(request_dir) or request_dir
+        root = find_checkout_root(request_dir) or request_dir
         labels: dict[str, str] = {}
         for i, source in enumerate(self.source_paths):
             relative = repo_relative_path(source, repo_root=root)["path"]
@@ -143,7 +151,7 @@ def resolve_run_inputs(
             "request.hdl_toplevel must be a non-empty string"
         )
     pdk_input = merge_pdk_input(request_doc, request_dir, pdk_variant, pdk_root)
-    sources, synth_block = resolve_sources_with_synthesize(
+    sources, synth_block, pdk_info, pdk_model_path = resolve_sources_with_synthesize(
         request_doc,
         request_dir,
         hdl_toplevel,
@@ -167,13 +175,29 @@ def resolve_run_inputs(
         )
         provenance["input"] = {"role": INPUT_ROLE_SOURCE, "content_hash": digest}
     return sources, RunInputs(
-        synth_block, sources_echo(sources, envelope), defines, list(sources), provenance
+        synth_block,
+        sources_echo(sources, envelope),
+        defines,
+        list(sources),
+        provenance,
+        pdk_info,
+        pdk_model_path,
     )
 
 
 def with_run_inputs(report: dict[str, Any], inputs: RunInputs) -> dict[str, Any]:
-    """Attach the resolved inputs and their provenance to the report in place."""
+    """Attach the resolved inputs and their provenance to the report in place.
+
+    ``provenance.pdk`` (issue #9591) names the install the ``pdk`` input's cell
+    models resolved from, through the shared formatter the layout and timing
+    verbs use; it stays ``null`` when no pdk input was given. When those models
+    live in a *different* variant tree, ``pdk.linked_trees`` names it (issue
+    #9600): the first resolved model file goes in as ``deck_path``, which the
+    formatter reads for ``linked_trees``. No ``deck_name`` is passed, so
+    ``deck_block`` returns ``None`` and ``provenance.deck`` stays ``null`` --
+    the model file is never recorded as a deck."""
     with_from_synthesize(report, inputs.from_synthesize)
     report["environment"]["sources"] = inputs.sources
-    report["provenance"] = {**build_provenance(), **inputs.provenance}
+    provenance = build_provenance(pdk=inputs.pdk, deck_path=inputs.pdk_model_path)
+    report["provenance"] = {**provenance, **inputs.provenance}
     return report

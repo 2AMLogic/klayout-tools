@@ -21,7 +21,6 @@ shipped `klt` verb — its own `pyproject.toml` reached from the top-level
 | [`statime/`](statime/) | `klt-statime-native` | `klt synthesize`'s `sta` response field (gate-level static timing, NLDM) | Shipped `pyo3` extension (promoted from a go/no-go spike, issue #925); standalone `klt-statime` CLI binary also builds from the same crate |
 | [`techmap/`](techmap/) | `klt-techmap-native` | `klt techmap` (Liberty-driven technology mapping, standalone binary invoked as a subprocess) | Standalone binary + library — not (yet) folded into a `pyo3` extension |
 | [`wave/`](wave/) | `klt-wave-native` | `klt wave build` / `klt wave query` (VCD/FST waveform store build + query; standalone `klt-wave` binary invoked as a subprocess) | Standalone binary crate — no `pyo3`/dependency-group wiring (issues #1599/#1600) |
-| [`legalize/`](legalize/) | `klt-legalize-native` | Nothing shipped — an Abacus-style standard-cell row legalizer spike | **No-go** verdict (issue #784); kept as the spike's own artifact, not wired into `klt place-and-route`/`klt par` |
 | [`liberty-parse/`](liberty-parse/) | `klt-liberty-parse` | Liberty grammar, unit conversion, timing arc classification, and NLDM table decoding for `statime/` and `techmap/` | Internal library with no dependencies |
 | [`nldm-interp/`](nldm-interp/) | `klt-nldm-interp` | Not a `klt` CLI verb — shared liberty NLDM bilinear-interpolation core, consumed as a path dependency by `statime/` and `techmap/` | Internal library crate (issue #2272, extracted from a near-verbatim fork between `statime/` and `techmap/`); no `pyo3`, no dependency-group wiring |
 
@@ -39,7 +38,7 @@ uv sync --extra dev --group yield     # klt yield / yield-campaign / yield-sensi
 uv sync --extra dev --group statime   # klt synthesize's sta field
 ```
 
-`techmap/`, `wave/`, and `legalize/` have no `pyo3`/dependency-group wiring —
+`techmap/` and `wave/` have no `pyo3`/dependency-group wiring —
 build and run them directly with `cargo` (see
 [`docs/cli/techmap.md#building-the-klt-techmap-binary`](../docs/cli/techmap.md#building-the-klt-techmap-binary)
 for `techmap/`'s full build pointer, since `klt techmap` shells out to the
@@ -48,7 +47,6 @@ compiled binary rather than building it itself):
 ```bash
 cd native/techmap && cargo build --release   # produces the klt-techmap binary
 cd native/wave && cargo build --release      # produces the klt-wave binary (see docs/cli/wave.md)
-cd native/legalize && cargo test             # go/no-go spike, cargo-only
 ```
 
 Every crate carries its own `cargo fmt --check` / `cargo clippy --all-targets

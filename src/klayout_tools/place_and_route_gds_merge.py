@@ -26,6 +26,7 @@ from .place_and_route_pin_conductor import (
     _lef_net_layer_gds_map,
     _stage_pin_conductor_layer_map,
 )
+from .place_and_route_post_route import post_route_step, require_artifact
 from .place_and_route_power_stack import repair_power_stack
 from .place_and_route_single_pin_nets import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
@@ -56,7 +57,8 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
     (already-rescaled) content, never to ``main_layout``'s existing geometry.
     """
     scratch = kdb.Layout()
-    scratch.read(gds_path)
+    with native_stdout_to_stderr():
+        scratch.read(gds_path)
     if scratch.dbu != main_layout.dbu:
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
@@ -66,7 +68,8 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         scratch_path = os.path.join(tmp, "scratch.gds")
         write_layout(scratch, scratch_path, PlaceAndRouteError)
-        main_layout.read(scratch_path, kdb.LoadLayoutOptions())
+        with native_stdout_to_stderr():
+            main_layout.read(scratch_path, kdb.LoadLayoutOptions())
 
 
 def _merge_library_views(
@@ -81,9 +84,22 @@ def _merge_library_views(
             ) from exc
 
     merge_view(cell_gds, "standard-cell")
+    # Every placement of a shared hard-macro master may declare the same GDS.
+    # KLayout merges same-named cells on read, so importing one file once per
+    # placement piles its geometry into the shared master again each time
+    # (issue #9682). Key on the canonical path so a relative, absolute or
+    # symlinked spelling of one file counts once; the first declaration's own
+    # path is the one imported, and views stay in declaration order.
+    imported: set[str] = set()
     for macro in macros:
-        if macro["gds"] is not None:
-            merge_view(macro["gds"], "macro")
+        gds = macro["gds"]
+        if gds is None:
+            continue
+        canonical = os.path.realpath(gds)
+        if canonical in imported:
+            continue
+        imported.add(canonical)
+        merge_view(gds, "macro")
 
 
 def _output_dbu_factor(current_dbu_um: float, output_dbu_um: float | None) -> int:
@@ -192,7 +208,8 @@ def _merge_def_to_gds(
 
     ``macros`` (issue #438) additionally merges each hard macro's own GDS
     view (when its request entry declared one via ``gds``) alongside the
-    standard-cell GDS view, keyed by the macro's own LEF ``MACRO`` name
+    standard-cell GDS view -- once per distinct file, however many placements
+    declare it (issue #9682) -- keyed by the macro's own LEF ``MACRO`` name
     (``macro["cell_name"]``, resolved once at request-validation time via
     :func:`klayout_tools.lef_header.read_lef_header` -- the DEF reader
     creates one cell per distinct macro reference, named after its LEF
@@ -318,14 +335,15 @@ def _merge_def_to_gds(
     # die box is reused to keep every patch inside it) and after the #1488
     # marker pass (drawn inside existing conductor, so no merged polygon's
     # area changes).
-    min_area_info = repair_min_area(
-        kdb,
-        layout=top_only,
-        top_cell=top,
-        variant=pdk_info["variant"],
-        routing_layers=set(net_layers().values()),
-        die_area_um=die_area_um,
-    )
+    with post_route_step("min_area_repair"):  # issue #9493: failures name the pass
+        min_area_info = repair_min_area(
+            kdb,
+            layout=top_only,
+            top_cell=top,
+            variant=pdk_info["variant"],
+            routing_layers=set(net_layers().values()),
+            die_area_um=die_area_um,
+        )
 
     # Issue #6909: repair the pdngen M2 -> M5 power stack's deck-measured
     # V4 enclosure (V4.M4.EN.1 / V4.M5.EN.2) and M3 stub tip-to-side
@@ -334,38 +352,41 @@ def _merge_def_to_gds(
     # floors these patches can only grow) and BEFORE the via-pad trim, so
     # that trim's tip_check measures the geometry this pass leaves behind.
     net_via_layers = _lef_net_layer_gds_map(layer_map_path, ("NET", "VIA"))
-    power_stack_info = repair_power_stack(
-        kdb,
-        layout=top_only,
-        top_cell=top,
-        variant=pdk_info["variant"],
-        lef_to_gds=net_via_layers,
-    )
+    with post_route_step("power_stack_repair"):
+        power_stack_info = repair_power_stack(
+            kdb,
+            layout=top_only,
+            top_cell=top,
+            variant=pdk_info["variant"],
+            lef_to_gds=net_via_layers,
+        )
 
     # Issue #7817: repair the router's own off-grid M4 (M4.AUX.1/AUX.2
     # track-grid, M4.W.3 even-multiple width) on the merged geometry --
     # ASAP7-only, a no-op elsewhere. After repair_power_stack, before the
     # via-pad trim (whose tip_check measures what this pass leaves).
-    m4_grid_info = repair_m4_grid(
-        kdb,
-        layout=top_only,
-        top_cell=top,
-        variant=pdk_info["variant"],
-        lef_to_gds=net_via_layers,
-    )
+    with post_route_step("m4_grid_repair"):
+        m4_grid_info = repair_m4_grid(
+            kdb,
+            layout=top_only,
+            top_cell=top,
+            variant=pdk_info["variant"],
+            lef_to_gds=net_via_layers,
+        )
 
     # Issue #4495: ASAP7-only trim of redundant VIA_* M1 landing pads (a
     # documented no-op, GDS untouched, for every other PDK family). Runs
     # after the min-area pass; the dropped pads are wire-covered, so the
     # repair's areas are unchanged. #5740: the routed DEF rides along too.
-    via_pad_info = trim_via_pads(
-        kdb,
-        layout=top_only,
-        top_cell=top,
-        variant=pdk_info["variant"],
-        lef_to_gds=net_layers(),
-        def_path=def_path,
-    )
+    with post_route_step("via_pad_trim"):
+        via_pad_info = trim_via_pads(
+            kdb,
+            layout=top_only,
+            top_cell=top,
+            variant=pdk_info["variant"],
+            lef_to_gds=net_layers(),
+            def_path=def_path,
+        )
 
     # write_layout() (see _layout.py, #320) always disables KLayout's default
     # wall-clock GDS2 BGNLIB/BGNSTR timestamps, so re-running an identical
@@ -373,6 +394,7 @@ def _merge_def_to_gds(
     # not just a byte-identical DEF (#1367).
     _refine_dbu(top_only, top, dbu_factor, main_layout.dbu)
     write_layout(top_only, out_path, PlaceAndRouteError)
+    require_artifact("GDS", out_path)
 
     return {
         "output_dbu_um": top_only.dbu,
@@ -385,3 +407,11 @@ def _merge_def_to_gds(
         "via_pad_trim": via_pad_info,
         "pin_conductor": pin_conductor_info,
     }
+
+
+# Issue #9493: the flow's entry to the merge -- the same function, with any
+# failure named `def_to_gds_merge` (``place_and_route`` imports this as
+# `_merge_def_to_gds`). `--from-def` calls `_merge_def_to_gds` directly, so its
+# input-validation messages (a stray `;` in the user's DEF, ...) stay as they
+# were; the repair passes inside are named on both paths.
+merge_def_to_gds_step = post_route_step("def_to_gds_merge")(_merge_def_to_gds)
