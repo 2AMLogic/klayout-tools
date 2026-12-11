@@ -39,19 +39,41 @@ def _pin_info(group: Group, default: tuple[str, str] = ("", "")) -> tuple[str, s
     )
 
 
+#: Liberty's default ``bus_naming_style``.
+_DEFAULT_BUS_STYLE = "%s[%d]"
+#: The literal text before ``%s``, between ``%s`` and ``%d``, and after ``%d``.
+_BUS_STYLE = re.compile(r"([^%]*)%s([^%]*)%d([^%]*)")
+
+
+def _bus_style(tree: Group, cell: str) -> tuple[str, str, str]:
+    """``(head, separator, tail)``, which name bit ``i`` of bus ``b`` as
+    ``head + b + separator + i + tail``; the library's style, else the default."""
+    style = tree.attributes.get("bus_naming_style", _DEFAULT_BUS_STYLE)
+    match = _BUS_STYLE.fullmatch(style)
+    if match is None:
+        raise SynthesizeError(
+            f"cannot read bus_naming_style '{style}' (needed for the buses of "
+            f"cell '{cell}'): expected '%s' then '%d' with optional literal "
+            f"text around them, like '{_DEFAULT_BUS_STYLE}'"
+        )
+    return match[1], match[2], match[3]
+
+
 def _read_bus(
-    bus: Group, types: dict[str, Group], brackets: tuple[str, str], data: _CellPins
+    bus: Group, types: dict[str, Group], style: tuple[str, str, str], data: _CellPins
 ) -> None:
     name = bus.args[0]
-    left, right = brackets
+    head, separator, tail = style
     indices = bus_bit_indices(types.get(bus.attributes.get("bus_type", "")))
-    members = {index: f"{name}{left}{index}{right}" for index in indices or ()}
+    members = {
+        index: f"{head}{name}{separator}{index}{tail}" for index in indices or ()
+    }
     data.buses[name] = tuple(members.values())
     info = _pin_info(bus)
     data.pins.update(dict.fromkeys(members.values(), info))
 
-    prefix = re.escape(name + left)
-    suffix = re.escape(right)
+    prefix = re.escape(head + name + separator)
+    suffix = re.escape(tail)
     for pin in bus.children("pin"):
         for selector in pin.args:
             if selector in data.pins:
@@ -84,12 +106,12 @@ class Library:
                 tree, group = definition
                 types = {spec.args[0]: spec for spec in tree.children("type")}
                 types.update({spec.args[0]: spec for spec in group.children("type")})
-                style = re.fullmatch(
-                    r"%s(.)%d(.)", tree.attributes.get("bus_naming_style", "")
-                )
-                brackets = (style[1], style[2]) if style else ("[", "]")
-                for bus in group.children("bus"):
-                    _read_bus(bus, types, brackets, data)
+                # Only a cell with buses depends on the style, so a library whose
+                # style is unreadable still serves the cells that have none.
+                if buses := group.children("bus"):
+                    style = _bus_style(tree, cell)
+                    for bus in buses:
+                        _read_bus(bus, types, style, data)
                 data.pins.update(
                     {pin.args[0]: _pin_info(pin) for pin in group.children("pin")}
                 )
