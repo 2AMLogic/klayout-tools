@@ -612,8 +612,15 @@ card's class for the second, and the reader aborts on an invalid terminal.
 On either SPICE reference form, klt now stops before launching the runset.
 Its JSON error on stderr (exit 1) lists each unbound two-node R, C or L card
 in the reference file with its original line, circuit, instance, element
-letter and the native inputs it needs. This also covers quoted or parenthesized
-arithmetic values such as `R1 a b '1k * 2'` and `R1 a b (1k * 2)`.
+letter and the native inputs it needs. This also covers arithmetic values in
+any spelling KLayout's SPICE reader evaluates: quoted, parenthesized or braced
+(`R1 a b '1k * 2'`, `R1 a b (1k * 2)`, `R1 a b {1k*2}`), bare (`R1 a b 1k*2`,
+`2*1k`, `1k/2`, `1k+2`, `1k-2`, `2**3`) and spaced (`R1 a b 1k * 2`). A model
+name never contains `*`, `/`, `+`, `%` or `^`, and a hyphen marks an expression
+only beside a numeric literal, so modeled cards such as `C1 a b cap_cmim w=1u
+l=1u` or `R1 a b 0 res-hi w=1u l=1u` pass through. A bare parameter name in the
+value position (`R1 a b rval`) reads as a model name; write it as `{rval}` so
+it is diagnosed.
 
 To bind an ideal R or C, add `ideal_passives` to the request's `reference`
 object. For example, this reference maps two cards in `.subckt dut`.

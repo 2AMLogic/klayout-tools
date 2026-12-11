@@ -45,24 +45,41 @@ def _bindings(value: Any) -> dict[tuple[str, str], Any]:
     return result
 
 
+_OPERATORS = "*/+%^-"
+
+
+def _is_value(token: str) -> bool:
+    """Tell a value or arithmetic expression from a model name, quoted or not.
+
+    ``*``, ``/``, ``+``, ``%`` and ``^`` never occur in a model name. A hyphen
+    does (``res-hi``), so it marks an expression only when it leads the token
+    or sits next to a numeric literal (``1k-2``, ``2-rval``).
+    """
+    if len(token) > 1 and token[0] in "'\"" and token[-1] == token[0]:
+        token = token[1:-1].strip()
+    return (
+        NUMBER_RE.fullmatch(token) is not None
+        or (token.startswith("{") and token.endswith("}"))
+        or (token.startswith("(") and token.endswith(")"))
+        or any(char in token for char in "*/+%^")
+        or token[:1] == "-"
+        or any(NUMBER_RE.fullmatch(part) for part in token.split("-") if part)
+    )
+
+
 def _value_only(positional: list[str], params: dict[str, str], element: str) -> bool:
     """Distinguish a value or expression from a model, including CDL's MODEL=."""
     if "model" in params or "$model" in params:
         return False
     if len(positional) == 2:
         return element.lower() in params
-    if len(positional) != 3:
+    if len(positional) < 3 or not _is_value(positional[2]):
         return False
-    scalar = positional[2]
-    if scalar[:1] in ("'", '"') and scalar[-1:] == scalar[:1]:
-        scalar = scalar[1:-1].strip()
-        if re.search(r"[-+*/%^]", scalar):
-            return True
-    return (
-        NUMBER_RE.fullmatch(scalar) is not None
-        or (scalar.startswith("{") and scalar.endswith("}"))
-        or (scalar.startswith("(") and scalar.endswith(")"))
-    )
+    # ``R1 a b 1k * 2``: KLayout reads the first token as the value and ignores
+    # the rest. A model follows a substrate node (``R1 a b 0 rppd``), never an
+    # operator, so only a tail that continues the expression stays value-only.
+    tail = positional[3:]
+    return not tail or tail[0][0] in _OPERATORS or positional[2][-1] in _OPERATORS
 
 
 def _geometry(binding: dict, key: str) -> str:

@@ -37,6 +37,14 @@ FORMS = pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
         [L],
         ["R1 a b '1k * 2'", 'C1 a b "100p * 2"', "L1 a b '10n-2n'"],
         ["R1 a b (1k * 2)", "C1 a b (100p * 2)", "L1 a b (10n * 2)"],
+        ["R1 a b 1k*2", "C1 a b 100p*2", "L1 a b 10n*2"],
+        ["R1 a b 2*1k", "C1 a b 1p/2", "L1 a b 1n+2n"],
+        ["R1 a b 1k-2", "C1 a b 2**3", "L1 a b 'rval*2'"],
+        ["R1 a b 1k * 2", "C1 a b 100p *2", "L1 a b 10n* 2"],
+        ["R1 a b 1k - 2", "C1 a b 100p -2", "L1 a b 10n + 2"],
+        ["R1 a b 1k*2", "C1 a b 100p*2"],
+        ["C1 a b 100p*2", "R1 a b 1k*2"],
+        ["C1 a b 100p * 2", "R1 a b 1k * 2"],
     ],
 )
 def test_cli_names_each_unbound_card_before_launch(
@@ -58,7 +66,14 @@ def test_cli_names_each_unbound_card_before_launch(
 @FORMS
 @pytest.mark.parametrize(
     ("resistance", "capacitance"),
-    [("1k", "100p"), ("'1k * 2'", '"100p * 2"'), ("(1k * 2)", "(100p * 2)")],
+    [
+        ("1k", "100p"),
+        ("'1k * 2'", '"100p * 2"'),
+        ("(1k * 2)", "(100p * 2)"),
+        ("1k*2", "100p*2"),
+        ("1k-2", "2**3"),
+        ("1k * 2", "100p * 2"),
+    ],
 )
 def test_bound_cards_reach_runset_and_replay(
     tmp_path, fake_klayout, form, resistance, capacitance
@@ -167,7 +182,9 @@ def test_modeled_controls_and_other_runset_pass_through(tmp_path):
     source = (
         ".subckt dut a b\nR1 a b 0 rppd w=1u l=1u\nC1 a b cap_cmim w=1u l=1u\n"
         "L1 a b sub inductor w=5u\nR2 a b (1k * 2) model=rhigh\n"
-        "R3 a b '1k * 2' rhigh\nC2 a b 'cap_cmim' w=1u l=1u\n.ends\n"
+        "R3 a b '1k * 2' rhigh\nC2 a b 'cap_cmim' w=1u l=1u\n"
+        "R4 a b 0 res-hi w=1u l=1u\nC3 a b cap-hi w=1u l=1u\n"
+        "C4 a b 'cap-hi' w=1u l=1u\n.ends\n"
     )
     request = ref._sg13g2_request(tmp_path, source)
     request["reference"]["form"] = "plain-element"
