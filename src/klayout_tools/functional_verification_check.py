@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from . import functional_verification as fv
+from ._digest import matches_legacy_source_hash
 from ._provenance import INPUT_ROLE_SOURCE
 from ._report_verify import build_check_result, hash_check, load_committed_report
 from .functional_verification_initial_state import resolve_module_plusargs
@@ -77,7 +78,7 @@ def _committed_pins(report: dict[str, Any]) -> dict[str, str]:
 
 def _current_pins(
     doc: dict[str, Any], request_dir: str, pdk_variant: str | None, pdk_root: str | None
-) -> dict[str, str]:
+) -> tuple[dict[str, str], list[str]]:
     engine = fv._resolve_engine(doc)
     options = doc.get("options")
     sources, inputs = resolve_run_inputs(
@@ -110,9 +111,10 @@ def _current_pins(
     fv._requires_tool_entries(doc.get("requires_tools"))
     fv._resolve_source_defines(options, sources, request_dir)
     inputs.pin_sdf(sdf)
-    return _input_pins(
+    pins = _input_pins(
         inputs.provenance, inputs.sources, inputs.from_synthesize, sdf is not None
     )
+    return pins, sources
 
 
 def check_functional_verification_report(
@@ -126,8 +128,12 @@ def check_functional_verification_report(
     report = load_committed_report(report_path, fv.FunctionalVerificationError)
     expected = _committed_pins(report)
     doc, directory = fv.load_request_arg(request, base_dir=base_dir)
+    source_field = "provenance.input.content_hash"
     try:
-        actual = _current_pins(doc, directory, pdk_variant, pdk_root)
+        actual, sources = _current_pins(doc, directory, pdk_variant, pdk_root)
+        legacy_match = matches_legacy_source_hash(
+            sources, expected.get(source_field), actual.get(source_field)
+        )
     except OSError as exc:
         raise fv.FunctionalVerificationError(
             f"Cannot read functional-verification input: {exc}"
@@ -137,13 +143,15 @@ def check_functional_verification_report(
     if expected["provenance.request_sha256"] == actual["provenance.request_sha256"]:
         for field in (
             "provenance.sdf_sha256",
-            "provenance.input.content_hash",
+            source_field,
             "from_synthesize.netlist_sha256",
         ):
             if (field in actual) != (field in expected):
                 raise _invalid_report(field)
-    checks = [
-        hash_check(field, expected.get(field), actual.get(field))
-        for field in dict.fromkeys((*expected, *actual))
-    ]
+    checks = []
+    for field in dict.fromkeys((*expected, *actual)):
+        check = hash_check(field, expected.get(field), actual.get(field))
+        if field == source_field and legacy_match:
+            check["match"] = True
+        checks.append(check)
     return build_check_result(report_path=report_path, checks=checks)

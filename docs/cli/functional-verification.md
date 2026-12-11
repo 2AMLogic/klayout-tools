@@ -84,7 +84,7 @@ run artifacts.
 | --- | --- |
 | `provenance.request_sha256` | SHA-256 of the complete parsed request serialized as compact JSON with sorted object keys. Formatting and object key order can change. Array order is significant. |
 | `environment.sources[i].sha256` | Bytes of each resolved source in build order, including any resolved PDK cell models. |
-| `provenance.input.content_hash` | The shared source-role hash for an RTL run. |
+| `provenance.input.content_hash` | The shared source-role hash for an RTL run. For multiple sources, the check also accepts the digest recorded through 0.10.0 when the bytes and relative path sort order are preserved. `actual` holds the current digest. |
 | `from_synthesize.netlist_sha256` | Bytes of the current synthesized netlist against the digest captured by the FV run, even if synthesis has since produced a new report. |
 | `provenance.sdf_sha256` | Bytes of the original `options.sdf.file` before simulator-specific rewrites. Present on SDF runs. |
 

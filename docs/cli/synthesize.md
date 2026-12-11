@@ -2461,9 +2461,10 @@ report recorded by a release through 0.10.0 carries the earlier digest. The
 check accepts either one for the same source bytes (issue #9738): such a
 report is `match`, with the earlier digest as the entry's `expected` and the
 current one as its `actual`, until it is regenerated with `klt synthesize`.
-An edited, added or removed source is still `drifted`. `--rerun` has no such
-tolerance — it diffs the committed report against a fresh one — so it reports
-the field as drift until the report is regenerated.
+Full mode (`--rerun`) also accepts the earlier digest when the same bytes in
+the same relative path sort order reproduce it. The embedded `fresh` report
+carries the current digest. An edited, added or removed source still reports
+drift, as does a change in any other verdict-bearing field.
 
 The `synthesis` check compares the fast flag, reduced passes and custom script
 SHA-256. A legacy report with no block uses default mapping. A malformed block
