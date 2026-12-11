@@ -4,6 +4,7 @@ file-size ratchet ceiling, issue #5407)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
@@ -39,11 +40,145 @@ def _class_census(
     return declared, counts, unnamed
 
 
+def _deck_combines_reference_devices(
+    deck_file: str | None, deck_vars: dict[str, str] | None
+) -> bool:
+    """Whether the runset folds duplicate parallel devices of the *reference*
+    into one multiplied device before it compares (issue #9753).
+
+    Only the SG13G2-family decks are modelled: ``sg13g2.lvs`` and
+    ``sg13cmos5l.lvs`` run ``Netlist#simplify`` (whose ``combine_devices``
+    is the part that changes a device count) on the schematic unless
+    ``no_simplify`` is ``true``, and run ``combine_devices`` on it when the
+    ``combine_devices`` variable is ``true``. Their ``bool_check?`` reads a
+    variable as ``to_s.downcase == 'true'``, which is mirrored here. Any
+    other deck is reported as not combining, so its source census stays the
+    plain one-count-per-card evidence (fail closed)."""
+    if not deck_file:
+        return False
+    from .lvs_runset_reference import is_sg13g2_runset
+
+    if not is_sg13g2_runset(deck_file):
+        return False
+
+    def flag(name: str) -> bool:
+        return str((deck_vars or {}).get(name, "")).lower() == "true"
+
+    return not flag("no_simplify") or flag("combine_devices")
+
+
+def _card_parameters(
+    reference_path: str,
+) -> dict[tuple[str, str], tuple[str, ...] | None]:
+    """``(circuit, device name) -> the card's sorted, lower-cased ``key=value``
+    tokens`` for every device card of the plain SPICE file, ``None`` where two
+    cards would read under one name.
+
+    The reader drops what a card carries beyond its class's parameters (a
+    valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
+    class none at all), so the netlist alone cannot tell two unit cards from
+    two different ones. KLayout names a device after its card minus the
+    element letter (``C1a`` -> ``1A``) and a flat file's circuit ``.TOP``.
+    A card read some other way is simply absent, and an absent card is never
+    folded: this lookup can only make the census stricter, never looser."""
+    try:
+        with open(reference_path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return {}
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("+") and lines:
+            lines[-1] += " " + line[1:]
+        elif line and not line.startswith("*"):
+            lines.append(line)
+    scope, outer = ".TOP", []
+    cards: dict[tuple[str, str], tuple[str, ...] | None] = {}
+    for line in lines:
+        words = line.split()
+        head = words[0].lower()
+        if head == ".subckt" and len(words) > 1:
+            outer.append(scope)
+            scope = words[1].upper()
+        elif head.startswith(".ends"):
+            scope = outer.pop() if outer else ".TOP"
+        elif head[0].isalpha() and head[0] != "x":
+            key = (scope, words[0][1:].upper())
+            tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
+            cards[key] = None if key in cards else tokens
+    return cards
+
+
+def _parallel_unit_key(
+    device: Any, cards: dict[tuple[str, str], tuple[str, ...] | None]
+) -> tuple[Any, ...] | None:
+    """What makes ``device`` a duplicate of another card in its circuit:
+    the device class, the net on every terminal, every parameter the reader
+    kept and the card's own ``key=value`` tokens (:func:`_card_parameters`).
+    The two terminals of a resistor, capacitor or inductor are
+    interchangeable, so their nets are ordered. ``None`` -- never a duplicate
+    -- for the generic fallback class, when a terminal is unconnected (two
+    floating terminals share no net) or when the card cannot be looked up."""
+    import klayout.db as kdb
+
+    card = cards.get((device.circuit().name, str(device.name or "").upper()))
+    if card is None:
+        return None
+    device_class = device.device_class()
+    if type(device_class) is kdb.DeviceClass:
+        # The reader's generic fallback (RF varactors and inductors): the
+        # runset has no combiner for it and keeps identical cards apart.
+        return None
+    nets: list[str] = []
+    for terminal in device_class.terminal_definitions():
+        net = device.net_for_terminal(terminal.id())
+        if net is None:
+            return None
+        nets.append(net.expanded_name())
+    symmetric = (
+        kdb.DeviceClassResistor,
+        kdb.DeviceClassCapacitor,
+        kdb.DeviceClassInductor,
+    )
+    if isinstance(device_class, symmetric):
+        nets[:2] = sorted(nets[:2])
+    parameters = tuple(
+        device.parameter(definition.id())
+        for definition in device_class.parameter_definitions()
+    )
+    return (device_class.name, tuple(nets), parameters, card)
+
+
+def _count_devices(
+    circuit: Any,
+    class_key: Callable[[str], str],
+    cards: dict[tuple[str, str], tuple[str, ...] | None] | None,
+    counts: dict[str, int],
+) -> None:
+    """Add one count per device of ``circuit`` to ``counts``, keyed by
+    ``class_key`` of its device class. With ``cards`` (the deck folds its
+    reference, :func:`_deck_combines_reference_devices`) a device identical to
+    an earlier one in the circuit under :func:`_parallel_unit_key` adds none."""
+    seen: set[tuple[Any, ...]] = set()
+    for device in circuit.each_device():
+        name = class_key(str(device.device_class().name or ""))
+        if not name:
+            continue
+        key = _parallel_unit_key(device, cards) if cards is not None else None
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        counts[name] = counts.get(name, 0) + 1
+
+
 def _reference_source_census(
     reference_path: str | None,
     deck_file: str | None,
     *,
     subcircuit_counts: dict[str, int] | None = None,
+    deck_vars: dict[str, str] | None = None,
 ) -> dict[str, int] | None:
     """Positive reference-side evidence for issue #6902: instance counts
     keyed by upper-cased name over the reference *source* netlist, re-read
@@ -53,6 +188,23 @@ def _reference_source_census(
     count per card per circuit definition -- the same per-definition unit
     :func:`_class_census` counts. When requested, ``subcircuit_counts``
     records the subset of these cards seen as subcircuit calls.
+
+    Duplicate parallel cards are folded the way the runset folds them (issue
+    #9753): when :func:`_deck_combines_reference_devices` says the deck
+    combines its reference, N cards identical under :func:`_parallel_unit_key`
+    count once, as the one multiplied device the runset made of them does in
+    ``device_census.reference``. Without it ``reference_source`` sits above
+    ``reference`` by exactly the folded cards and a matching report is refused
+    as an unrecognised device. The fold is deliberately narrower than the
+    runset's: KLayout's own combiners also merge series chains and cards that
+    differ in a parameter, which IHP's resistor and MIM-cap combiners leave
+    apart, and crediting those would count fewer source cards than the runset
+    keeps. It never changes the netlist either, so a call to a subcircuit
+    nothing defines -- the card this census exists to show was lost (issue
+    #7836) -- stays counted; ``Netlist#simplify`` would purge it. Cards are
+    told apart by their own ``key=value`` tokens as well as by the netlist,
+    as the reader keeps no ``w``/``l``/``m`` of a valueless ``C``/``R``/``L``
+    card and no parameter at all of a generic RF class.
 
     In scope, exactly the cards the runset's reader delegate is responsible
     for keeping:
@@ -80,6 +232,8 @@ def _reference_source_census(
         read_netlist(netlist, reference_path, reference_spice_reader(deck_file))
     except Exception:
         return None
+    fold = _deck_combines_reference_devices(deck_file, deck_vars)
+    cards = _card_parameters(reference_path) if fold else None
     device_list = _deck_device_list(deck_file)
     class_key = _device_class_key if is_sg13g2_runset(deck_file) else str.upper
     counts: dict[str, int] = {}
@@ -98,22 +252,25 @@ def _reference_source_census(
                 if subcircuit_counts is not None:
                     subcircuit_counts[name] = subcircuit_counts.get(name, 0) + 1
                 counts[name] = counts.get(name, 0) + 1
-        for device in circuit.each_device():
-            name = class_key(str(device.device_class().name or ""))
-            if name:
-                counts[name] = counts.get(name, 0) + 1
+        _count_devices(circuit, class_key, cards, counts)
     return dict(sorted(counts.items()))
 
 
 def _attach_reference_source(
-    verdict: dict[str, Any], reference_path: str | None, deck_file: str | None
+    verdict: dict[str, Any],
+    reference_path: str | None,
+    deck_file: str | None,
+    deck_vars: dict[str, str] | None = None,
 ) -> None:
     """Attach :func:`_reference_source_census` to a verdict's
     ``device_census`` as ``reference_source`` (issue #6902). A one-call
     helper so ``lvs_runset`` stays at its file-size ceiling."""
     subcircuits: dict[str, int] = {}
     counts = _reference_source_census(
-        reference_path, deck_file, subcircuit_counts=subcircuits
+        reference_path,
+        deck_file,
+        subcircuit_counts=subcircuits,
+        deck_vars=deck_vars,
     )
     census = verdict["device_census"]
     census["reference_source"] = counts

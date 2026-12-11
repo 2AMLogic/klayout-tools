@@ -164,3 +164,138 @@ def test_source_subcircuit_count_excludes_primitive_with_same_model(tmp_path):
         "reference_source": {"PDK__FET": 2},
         "reference_source_subcircuits": {"PDK__FET": 1},
     }
+
+
+# --- Issue #9753: parallel unit cards the runset folds into one device ------
+
+# Two identical unit cards in parallel (``p``/``m``) and one on nets of its
+# own (``q``/``r``). Valued, so the plain reader of the non-IHP control
+# accepts them.
+_PARALLEL_UNITS = (
+    "C1a p m 74f cap_cmim w=6.99u l=6.99u m=1\n"
+    "C1b p m 74f cap_cmim w=6.99u l=6.99u m=1\n"
+    "C2 q r 74f cap_cmim w=6.99u l=6.99u m=1\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("deck_name", "deck_vars", "expected"),
+    [
+        # sg13g2.lvs / sg13cmos5l.lvs simplify the schematic unless told not to.
+        ("sg13g2.lvs", None, 2),
+        ("sg13g2.lvs", {}, 2),
+        ("sg13g2.lvs", {"no_simplify": "false"}, 2),
+        ("sg13cmos5l.lvs", {}, 2),
+        # ...so the unit cards stay separate when the runset leaves them so,
+        # and the deck's own ``bool_check?`` ignores case.
+        ("sg13g2.lvs", {"no_simplify": "true"}, 3),
+        ("sg13g2.lvs", {"no_simplify": "TRUE"}, 3),
+        # An explicit ``combine_devices`` folds them even without ``simplify``.
+        ("sg13g2.lvs", {"no_simplify": "true", "combine_devices": "true"}, 2),
+        ("sg13g2.lvs", {"no_simplify": "true", "combine_devices": "false"}, 3),
+        # A deck whose reference handling is not modelled keeps the plain
+        # one-count-per-card evidence (fail closed).
+        ("gf180mcu.lvs", {}, 3),
+    ],
+)
+def test_reference_source_census_folds_parallel_cards_as_the_runset_does(
+    tmp_path, deck_name, deck_vars, expected
+):
+    deck = _write_spice(tmp_path / deck_name, _DECK_TEXT)
+    ref = _write_spice(tmp_path / "ref.spice", _PARALLEL_UNITS)
+
+    counts = lvs_runset_census._reference_source_census(ref, deck, deck_vars=deck_vars)
+
+    assert counts == {"CAP_CMIM": expected}
+
+
+@pytest.mark.parametrize(
+    ("cards", "expected"),
+    [
+        # Identical cards fold whatever the class...
+        ("R1 a b 1k\nR2 a b 1k\n", {"RES": 1}),
+        ("M1 d g s b nmod W=1u L=1u\nM2 d g s b nmod W=1u L=1u\n", {"NMOD": 1}),
+        # ...and the two terminals of a passive are interchangeable.
+        ("C1 p m 74f cap_cmim\nC2 m p 74f cap_cmim\n", {"CAP_CMIM": 1}),
+        # A series chain is not a duplicate: IHP's resistor combiner leaves
+        # unequal-length segments apart, as its own ``rhigh`` control shows.
+        ("R1 a mid 1k\nR2 mid b 1k\n", {"RES": 2}),
+        # A parameter that differs keeps the cards apart.
+        ("C1 p m 74f cap_cmim\nC2 p m 80f cap_cmim\n", {"CAP_CMIM": 2}),
+        ("R1 a b 1k\nR2 a b 2k\n", {"RES": 2}),
+        ("M1 d g s b nmod W=1u L=1u\nM2 d g s b nmod W=2u L=1u\n", {"NMOD": 2}),
+        # A directed device has no interchangeable terminals (antiparallel).
+        ("D1 a b dmod\nD2 b a dmod\n", {"DMOD": 2}),
+        ("D1 a b dmod\nD2 a b dmod\n", {"DMOD": 1}),
+        # The reader keeps no ``w``/``l`` of a valueless card, so the card's
+        # own tokens (continuation lines joined) tell two unit cards apart.
+        (
+            "C1 p m cap_cmim w=6.99u l=6.99u m=1\n"
+            "C2 p m cap_cmim w=6.99u l=6.99u m=1\n",
+            {"CAP_CMIM": 1},
+        ),
+        (
+            "C1 p m cap_cmim w=6.99u\n+ l=6.99u m=1\n"
+            "C2 p m cap_cmim w=6.99u l=6.99u m=1\n",
+            {"CAP_CMIM": 1},
+        ),
+        (
+            "C1 p m cap_cmim w=6.99u l=6.99u m=1\nC2 p m cap_cmim w=3.5u l=6.99u m=1\n",
+            {"CAP_CMIM": 2},
+        ),
+        # The reader's generic fallback class (RF varactors and inductors) is
+        # never folded: the runset keeps identical cards of it apart.
+        (
+            "C1 g w g2 sub sg13_hv_svaricap l=0.3u w=3.74u Nx=1\n"
+            "C2 g w g2 sub sg13_hv_svaricap l=0.3u w=3.74u Nx=1\n",
+            {"SG13_HV_SVARICAP": 2},
+        ),
+        # KLayout names a device after its card minus the element letter, so
+        # ``C1`` and ``R1`` both read as ``1``: a card that cannot be told
+        # from another is never folded.
+        ("C1 p m 74f cap_cmim\nR1 a b 1k\nCdup p m 74f cap_cmim\n", None),
+    ],
+)
+def test_only_identical_parallel_cards_fold(tmp_path, cards, expected):
+    """The fold credits no more than the runset folds: it is narrower than
+    KLayout's own combiners, which would also merge series chains and cards
+    that differ in a parameter (the ``rhigh`` control then counted 88 source
+    cards against the runset's 89)."""
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
+    ref = _write_spice(tmp_path / "ref.spice", cards)
+    if expected is None:  # the name-collision case: three cards, no fold
+        expected = {"CAP_CMIM": 2, "RES": 1}
+
+    assert lvs_runset_census._reference_source_census(ref, deck) == expected
+
+
+def test_cards_in_separate_definitions_do_not_fold(tmp_path):
+    """The census counts per circuit definition, so identical cards in two
+    definitions are two cards -- as in ``device_census.reference``."""
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
+    ref = _write_spice(
+        tmp_path / "ref.spice",
+        ".subckt top a b\nR1 a b 1k\nXC a b child\n.ends top\n"
+        ".subckt child a b\nR2 a b 1k\n.ends child\n",
+    )
+
+    assert lvs_runset_census._reference_source_census(ref, deck) == {"RES": 2}
+
+
+def test_folding_parallel_cards_never_hides_a_lost_subcircuit_call(tmp_path):
+    """The fold never edits the netlist: ``Netlist#simplify`` also purges a
+    call to a subcircuit nothing defines, which is the card the delegate lost
+    (issue #7836), and would zero its count."""
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
+    ref = _write_spice(
+        tmp_path / "ref.spice",
+        _PARALLEL_UNITS + "XM1 a b c pdk__fet L=0.5 W=2\n",
+    )
+    verdict = {"device_census": {}}
+
+    lvs_runset_census._attach_reference_source(verdict, ref, deck, {})
+
+    assert verdict["device_census"] == {
+        "reference_source": {"CAP_CMIM": 2, "PDK__FET": 1},
+        "reference_source_subcircuits": {"PDK__FET": 1},
+    }
