@@ -30,6 +30,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _provenance, drc, sim_batch
 from klayout_tools import drc_batch as db
 from klayout_tools.cli import main
+from klayout_tools.drc_checkpoint import CHECKPOINT_ENV, CHECKPOINT_FILENAME
 
 FAKE_BUCKET = "fake-batch-jobs-000000000000"
 CLIENT_VERSION = "0.7.0"
@@ -55,6 +56,10 @@ class _ExecutingRunner(FakeS3BatchRunner):
     """Runs the uploaded job's `klt drc request.json` locally at launch, then
     answers status/collect from that run -- exit 3/4 finish ``done`` as the
     real job command's ``case $rc in 3|4) rc=0`` makes them."""
+
+    #: Exceptions that stand for the runner's ``timeout`` killing ``klt drc``
+    #: mid-run (issue #9786): the job fails with exit 124 and no report.
+    killed_by: tuple[type[BaseException], ...] = ()
 
     def __init__(self, keep_dir: Path, runner_dir: Path) -> None:
         super().__init__(keep_dir)
@@ -83,12 +88,22 @@ class _ExecutingRunner(FakeS3BatchRunner):
         cwd = os.getcwd()
         previous = os.environ.get(db.BACKEND_ENV)
         os.environ[db.BACKEND_ENV] = "local"
+        # What the job command exports beside it: `$EDA_OUTPUT_DIR/<file>`.
+        outputs = self.runner_dir / "outputs"
+        shutil.rmtree(outputs, ignore_errors=True)
+        outputs.mkdir()
+        checkpoint = outputs / CHECKPOINT_FILENAME
+        os.environ[CHECKPOINT_ENV] = str(checkpoint)
         try:
             os.chdir(tree)
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = main(["drc", db.BATCH_REQUEST_FILENAME, "--format", "json"])
+                try:
+                    rc = main(["drc", db.BATCH_REQUEST_FILENAME, "--format", "json"])
+                except self.killed_by:
+                    rc = 124
         finally:
             os.chdir(cwd)
+            os.environ.pop(CHECKPOINT_ENV, None)
             if previous is None:
                 os.environ.pop(db.BACKEND_ENV, None)
             else:
@@ -116,6 +131,8 @@ class _ExecutingRunner(FakeS3BatchRunner):
                 }
             ),
         }
+        if checkpoint.exists():
+            self.outputs[CHECKPOINT_FILENAME] = checkpoint.read_text(encoding="utf-8")
 
 
 def _git(repo: Path, *args: str) -> None:
