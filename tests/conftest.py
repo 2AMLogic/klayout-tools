@@ -30,12 +30,13 @@ from types import SimpleNamespace
 import pytest
 
 import klayout_tools
-from klayout_tools import _paths as paths_module
 from klayout_tools import (
+    _openroad_io,
     _version_scheme,
     sim_batch_image,
     sim_batch_runner_version,
 )
+from klayout_tools import _paths as paths_module
 
 
 @pytest.fixture(scope="session")
@@ -140,6 +141,11 @@ def _no_host_sim_backend_default(monkeypatch):
     # keeps xschem off itself sets KLT_NETLIST_BACKEND=batch, and a local
     # netlist test must never submit a real batch job.
     monkeypatch.delenv("KLT_NETLIST_BACKEND", raising=False)
+    # A worker that has its own `openroad` on PATH must not leak its build
+    # string into the error text of a failed run (issue #9763): the formatter
+    # probes `openroad -version`, so the tests that pin that text would
+    # otherwise depend on the host. The tests about the clause set their own.
+    monkeypatch.setattr(_openroad_io, "openroad_version", lambda: None)
 
 
 # --- dirty-tree tripwire (issue #3204) ---------------------------------------

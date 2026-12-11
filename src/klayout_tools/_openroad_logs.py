@@ -9,13 +9,24 @@ import stat
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._artifact_envelope import path_envelope as _log_path
+
+#: Stands in for a path argument outside the request's repository: the record
+#: is committable, so an absolute host path is withheld exactly as the
+#: ``external`` scope withholds it from the path fields (issue #6764).
+_EXTERNAL_PATH = "<external>"
+
+
+def _recorded_path(value: str | os.PathLike[str], repo_root: RepoRoot) -> str:
+    """``value`` as text safe to retain: repo-relative, else :data:`_EXTERNAL_PATH`."""
+    envelope = _log_path(Path(value), repo_root=repo_root)
+    return envelope["path"] if envelope["scope"] == "repo" else _EXTERNAL_PATH
 
 
 def _captured_text(value: str | bytes | None) -> str:
@@ -162,18 +173,31 @@ class _LiveLogs:
         *,
         invocation_id: str,
         script_hash: str | None,
+        argv: Sequence[str] | None = None,
         repo_root: RepoRoot = ANCHOR_CWD,
     ) -> None:
         self.repo_root = repo_root
         self.directory = (
             Path(script_path).absolute().parent / "openroad-logs" / invocation_id
         )
+        # ``argv`` is the exact list handed to ``Popen`` except that the two
+        # path arguments (script, metrics) go through the same normalizer as
+        # the ``*_path`` fields below, so the record never carries an absolute
+        # host path; the flags that identify a rejected invocation are kept.
+        path_args = {str(script_path), str(metrics_path)}
         self.record: dict[str, Any] = {
             "invocation_id": invocation_id,
             "script_name": Path(script_path).name,
             "script_path": _log_path(Path(script_path), repo_root=self.repo_root),
             "script_sha256": script_hash,
             "metrics_path": _log_path(Path(metrics_path), repo_root=self.repo_root),
+            "argv": None
+            if argv is None
+            else [
+                _recorded_path(arg, self.repo_root) if arg in path_args else arg
+                for arg in argv
+            ],
+            "env_overrides": {},
             "outcome": None,
             "returncode": None,
             "container_id": None,
@@ -202,10 +226,21 @@ class _LiveLogs:
                 _retention_error(self.record, f"{stream}.log", exc)
 
     def wrapper_environment(self) -> dict[str, str]:
-        env = dict(os.environ, KLT_OPENROAD_INVOCATION_ID=self.record["invocation_id"])
-        env.pop("KLT_OPENROAD_CIDFILE", None)
+        overrides = {"KLT_OPENROAD_INVOCATION_ID": self.record["invocation_id"]}
         if self.directory is not None:
-            env["KLT_OPENROAD_CIDFILE"] = str(self.directory / "container.cid")
+            overrides["KLT_OPENROAD_CIDFILE"] = str(self.directory / "container.cid")
+        # Only what klt itself sets is recorded -- never the inherited
+        # environment, which may hold secrets. The cidfile is a path, so it is
+        # normalized like the argv path arguments.
+        self.record["env_overrides"] = {
+            name: _recorded_path(value, self.repo_root)
+            if name == "KLT_OPENROAD_CIDFILE"
+            else value
+            for name, value in overrides.items()
+        }
+        env = dict(os.environ)
+        env.pop("KLT_OPENROAD_CIDFILE", None)
+        env.update(overrides)
         return env
 
     def read_container_id(self) -> str | None:

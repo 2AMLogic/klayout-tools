@@ -5081,6 +5081,8 @@ Each entry contains:
 | `script_name`, `script_sha256` | Invoked script filename and raw-byte SHA-256 captured before launch; hash is `null` if unreadable. |
 | `script_path`, `metrics_path` | Normalized locations of the invoked script and requested metrics output; these files can be replaced by a later run. |
 | `directory`, `stdout_path`, `stderr_path`, `metadata_path` | Normalized retained-log locations. |
+| `argv` | The `openroad` command line launched, as a list of strings, so a rejected invocation (a flag or version mismatch between `klt` and the installed OpenROAD) can be told from bad input without reproducing the run. The script and metrics path arguments are normalized like the path fields: repo-relative, or `<external>` outside the repository, never an absolute host path. |
+| `env_overrides` | The variables `klt` itself sets for the launch, as a name → value map: `KLT_OPENROAD_INVOCATION_ID`, and `KLT_OPENROAD_CIDFILE` when a retained-log directory exists (its path normalized as for `argv`). The inherited environment is never recorded, since it may hold secrets. |
 | `outcome`, `returncode` | `exited` with the actual process code, or `launch_failed`, `timed_out`, or `interrupted` with a null code. |
 | `container_id` | The 64-digit hexadecimal container ID from Docker's dedicated cidfile for this invocation, or `null` if no ID was recorded (for example, with native OpenROAD or an older wrapper). |
 | `retention_errors` | Secondary write failures, each with `artifact` and `error`; empty when all logs were written. |
@@ -5097,7 +5099,13 @@ The transcripts themselves contain the engine's unredacted captured text.
 
 Engine and missing-metrics errors keep their existing diagnosis and append
 ` -- openroad invocation: <JSON entry>` to `error.message`, including the
-log locations and any secondary retention failure. An existing DEF, ODB,
+log locations and any secondary retention failure. When OpenROAD exits
+non-zero and prints no `[ERROR` or `Error:` diagnostic (for example, it
+rejected its command line and printed only its usage text), the message also
+gains ` -- first stderr lines: <up to 5 lines, joined with " | ">` (omitted when
+the existing last-three-lines tail already shows all of stderr) and
+` -- openroad -version: <version>` (omitted when the version cannot be
+resolved). An existing DEF, ODB,
 or SPEF does not turn a nonzero engine exit into success. A log-write error
 also does not replace the original engine error; a successful engine run
 reports retention problems in its `engine_logs` entry.
