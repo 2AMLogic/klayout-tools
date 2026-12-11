@@ -1,0 +1,260 @@
+"""``verify_repair`` driven without OpenROAD (#9773, part B of #9751).
+
+CI has Yosys but no OpenROAD, so every test in
+``test_synthesize_preplacement_verify.py`` that opens a real session skips
+there, and the merge queue's new-module coverage floor measured only the pure
+comparisons (56% < 80%). These tests run the whole orchestration against a
+recording session and a stubbed ``klt equiv``: which checks run, in which
+order, and what each failure stops. The real engines stay with the live tier.
+"""
+
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from klayout_tools import synthesize_preplacement_verify as verify
+from klayout_tools._tcl import tcl_literal
+from klayout_tools.equiv_errors import EquivError
+from klayout_tools.synthesize_abc_stages import SynthesizeError
+from test_synthesize_preplacement_verify import _AFTER, _BEFORE, _LIBERTY, _edit
+
+_VIOLATORS = (
+    "max slew\n\nPin   Limit  Slew  Slack\n------\n"
+    "u0/X                 1.50    8.19   -6.69 (VIOLATED)\n"
+)
+_EQUIVALENT = {
+    "status": "equivalent",
+    "engine": "yosys-sequential",
+    "engine_version": "0.67",
+    "timeout_s": 30.0,
+    "elapsed_s": 0.4,
+    "artifacts": {"log_path": "equiv.log"},
+}
+# What the two analysis sessions measure: the repair costs area, buys arrival.
+_METRICS = {
+    "baseline": {
+        "preplacement__area_um2": 100.0,
+        "preplacement__worst_arrival_ns": 5.0,
+    },
+    "candidate": {
+        "preplacement__area_um2": 112.5,
+        "preplacement__worst_arrival_ns": 0.6,
+        "preplacement__setup_slack_ns": 9.5,
+    },
+}
+
+
+def _verilog(lines):
+    return (
+        "module top (a, b, clk);\n input a;\n input b;\n input clk;\n"
+        + "".join(f" {line}\n" for line in lines)
+        + "endmodule\n"
+    )
+
+
+class _Flow:
+    """Files on disk, a recording OpenROAD session and a stubbed proof."""
+
+    def __init__(self, directory, monkeypatch):
+        self.dir = directory
+        self.liberty = str(directory / "tiny.lib")
+        self.original = directory / "top_synth.v"
+        self.candidate = directory / "top_preplacement.pending.v"
+        self.violators = directory / "preplacement_repair.rpt"
+        Path(self.liberty).write_text(_LIBERTY)
+        self.original.write_text(_verilog(_BEFORE))
+        self.candidate.write_text(_verilog(_AFTER))
+        self.violators.write_text(_VIOLATORS)
+        self.events = []  # session stages and "proof", in the order they ran
+        self.sessions = {}  # stage -> netlist, repair commands, threads
+        self.requests = []  # (klt equiv request, timeout_s) per proof
+        self.verdict = _EQUIVALENT  # the report, or the error, the proof gives
+        # The export each repeat run writes; None writes nothing.
+        self.repeats = {1: self.candidate.read_text(), 2: self.candidate.read_text()}
+        monkeypatch.setattr(verify, "run_equiv", self._run_equiv)
+
+    def _run_equiv(self, request_path, *, timeout_s):
+        self.events.append("proof")
+        self.requests.append((json.loads(Path(request_path).read_text()), timeout_s))
+        if isinstance(self.verdict, Exception):
+            raise self.verdict
+        return self.verdict
+
+    def run_session(self, stage, netlist, *, repair_commands, threads=None):
+        self.events.append(stage)
+        self.sessions[stage] = SimpleNamespace(
+            netlist=netlist, commands=repair_commands, threads=threads
+        )
+        if stage == "original":
+            flat = repair_commands[0].removeprefix("write_verilog ")
+            Path(flat).write_text(_verilog(_BEFORE))
+        elif stage in _METRICS:
+            metrics = verify.session_files(netlist.parent, stage)[2]
+            metrics.write_text(json.dumps(_METRICS[stage]))
+        elif self.repeats[threads] is not None:
+            export = repair_commands[0].removeprefix("set candidate ")
+            Path(export).write_text(self.repeats[threads])
+
+    def run(self, **override):
+        kwargs = {
+            "run_session": self.run_session,
+            "repair_commands": lambda export: [f"set candidate {export}"],
+            "original": self.original,
+            "candidate": self.candidate,
+            "violators": self.violators,
+            "libraries": [self.liberty],
+            "liberty_path": self.liberty,
+            "macro_inputs": [],
+            "top": "top",
+            "equiv_timeout_s": None,
+        }
+        return verify.verify_repair(**{**kwargs, **override})
+
+
+@pytest.fixture
+def flow(tmp_path, monkeypatch):
+    return _Flow(tmp_path, monkeypatch)
+
+
+def test_every_check_runs_cheapest_first_and_is_reported(flow):
+    macros = [{"source": "verilog", "path": "macro_bb.v"}]
+    report = flow.run(macro_inputs=macros, equiv_timeout_s=30.0)
+
+    # The comparison and the proof come before the timing runs and the repeats.
+    assert flow.events == [
+        "original",
+        "proof",
+        "baseline",
+        "candidate",
+        "threads1",
+        "threads2",
+    ]
+    assert report["connectivity"]["status"] == report["scope"]["status"] == "passed"
+    assert report["connectivity"]["sinks"] == 3
+    assert report["equivalence"] == _EQUIVALENT
+    deltas = report["deltas"]
+    assert (deltas["instances"]["before"], deltas["instances"]["after"]) == (6, 8)
+    assert deltas["area_um2"] == {"before": 100.0, "after": 112.5, "delta": 12.5}
+    assert deltas["timing"]["worst_arrival_ns"]["delta"] == -4.4
+    assert deltas["driver_resizes"] == [
+        {"instance": "u0", "from": "and2_1", "to": "and2_4"}
+    ]
+    digest = hashlib.sha256(flow.candidate.read_bytes()).hexdigest()
+    assert report["determinism"] == {
+        "status": "identical",
+        "threads": [1, 2],
+        "sha256": digest,
+    }
+
+    # The proof compares the mapped netlist with the export; a declared macro
+    # is the same opaque module on both sides.
+    ((request, timeout),) = flow.requests
+    assert timeout == 30.0
+    assert request["engine"] == "yosys-sequential"
+    for side, path in (("gold", flow.original), ("gate", flow.candidate)):
+        assert request[side] == {
+            "sources": [str(path)],
+            "top": "top",
+            "liberty": flow.liberty,
+            "blackbox_verilog": ["macro_bb.v"],
+        }
+
+    # Both analyses read the sink list the comparison produced, the baseline
+    # on the mapped netlist and the candidate on the export; the repeats
+    # rebuild the repair from the mapped netlist at fixed thread counts.
+    sinks = flow.dir / "preplacement_sinks.txt"
+    assert sinks.read_text().split() == ["ff0/D", "ff1/D", "ff2/D"]
+    for stage, netlist in (("baseline", flow.original), ("candidate", flow.candidate)):
+        session = flow.sessions[stage]
+        assert session.netlist == netlist
+        assert session.commands == [
+            f"set sinks_path {tcl_literal(str(sinks))}",
+            verify._ANALYSIS,
+        ]
+    for threads in (1, 2):
+        session = flow.sessions[f"threads{threads}"]
+        assert (session.netlist, session.threads) == (flow.original, threads)
+    # The repeat exports leave nothing beside the published one.
+    assert not list(flow.dir.glob("*.threads*.v"))
+
+
+def test_a_damaged_export_fails_before_the_proof_and_every_analysis(flow):
+    damaged = _edit(_AFTER, "dff_1 ff2", "dff_1 ff2 (.CLK(clk), .D(m), .Q());")
+    flow.candidate.write_text(_verilog(damaged))
+    with pytest.raises(SynthesizeError, match="changed connections beyond inserting"):
+        flow.run()
+    assert flow.events == ["original"]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "message"),
+    [
+        pytest.param(
+            {
+                "status": "counterexample",
+                "counterexample": {
+                    "diverging_outputs": ["y"],
+                    "confirmed_by_simulation": True,
+                },
+                "artifacts": {},
+            },
+            r"NOT equivalent to the mapped netlist.*diverging outputs: y",
+            id="counterexample",
+        ),
+        pytest.param(
+            {
+                "status": "inconclusive",
+                "diagnostics": [{"message": "solver timed out"}],
+                "artifacts": {},
+            },
+            r"did not reach a verdict.*'inconclusive'.*solver timed out",
+            id="inconclusive-is-not-a-pass",
+        ),
+        pytest.param(
+            EquivError("yosys is not installed"),
+            "could not be completed: yosys is not installed",
+            id="the-proof-cannot-run",
+        ),
+    ],
+)
+def test_a_proof_that_does_not_pass_stops_before_any_timing_analysis(
+    flow, verdict, message
+):
+    flow.verdict = verdict
+    with pytest.raises(SynthesizeError, match=message):
+        flow.run()
+    assert flow.events == ["original", "proof"]
+
+
+def test_an_unwritable_proof_request_is_a_refusal_not_a_crash(flow):
+    (flow.dir / "preplacement_equiv").write_text("a file where a directory goes")
+    with pytest.raises(SynthesizeError, match="could not be completed"):
+        flow.run()
+    assert flow.events == ["original"]
+
+
+def test_an_unwritable_sink_list_is_a_refusal_not_a_crash(flow):
+    (flow.dir / "preplacement_sinks.txt").mkdir()
+    with pytest.raises(SynthesizeError, match="could not write the sink list"):
+        flow.run()
+    assert flow.events == ["original", "proof"]
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_a_repeat_run_that_exports_nothing_is_not_deterministic(flow, threads):
+    flow.repeats[threads] = None
+    with pytest.raises(
+        SynthesizeError, match=rf"not deterministic.*-threads {threads}"
+    ):
+        flow.run()
+
+
+def test_an_analysis_that_leaves_no_metrics_names_its_stage(flow):
+    def silent(stage, netlist, *, repair_commands):
+        """A session that exits cleanly but writes no metrics file."""
+
+    with pytest.raises(SynthesizeError, match="expected preplacement baseline metrics"):
+        verify._analyse(silent, "baseline", flow.original, flow.dir / "sinks.txt")
