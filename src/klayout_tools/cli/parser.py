@@ -20,7 +20,6 @@ from . import (
     corner_matrix_cmd,
     design_centering_cmd,
     draw_cmd,
-    env_provenance_cmd,
     equiv_cmd,
     eval_cmd,
     evidence_cmd,
@@ -76,7 +75,7 @@ from .parsers.cut import add_cut_parser
 from .parsers.deck import add_deck_parser
 from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
-from .parsers.env_provenance import add_emit_parser
+from .parsers.env_provenance import add_env_provenance_parser
 from .parsers.erc import add_erc_parser
 from .parsers.extract import add_extract_parser
 from .parsers.inspect import add_inspect_parser
@@ -260,7 +259,7 @@ def create_parser() -> argparse.ArgumentParser:
         _deck_names_str,
         _drc_deck_names_str,
     )
-    _add_env_provenance_parser(subparsers)
+    add_env_provenance_parser(subparsers, _no_subcommand_handler, _add_format_arg)
     _add_evidence_parser(subparsers)
     add_artifact_parser(subparsers, _no_subcommand_handler, _add_format_arg)
     add_version_parser(subparsers, _add_format_arg)
@@ -2002,103 +2001,6 @@ def _add_evidence_parser(subparsers: argparse._SubParsersAction) -> None:
     evidence_cmd.add_claims_parser(evidence_sub, _add_format_arg)
     evidence_cmd.add_render_parser(evidence_sub, _add_format_arg)
     evidence_cmd.add_canonicalize_parser(evidence_sub, _add_format_arg)
-
-
-def _add_env_provenance_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``env-provenance`` verb with nested ``emit``/``scan``/
-    ``lint-envelope``/``check-engine`` subcommands (issues #1254, #2224,
-    #8511), mirroring ``deck``/``pdk``'s grouped-verb pattern."""
-    env_parser = subparsers.add_parser(
-        "env-provenance",
-        help="emit committable environment provenance for an evidence "
-        "record, scan records for leaked home paths, lint committed JSON "
-        "envelopes for absolute host paths, or check reports' recorded "
-        "KLayout engine against this environment",
-        description=(
-            "Environment provenance an evidence record can carry in public "
-            "forever: repo-relative paths only, a stable pseudonymous "
-            "`host-<8hex>` id instead of the hostname, and no login/author "
-            "field beyond what git already records (see "
-            "docs/design-evidence-tiers.md, 'Provenance hygiene in evidence "
-            "records'). `emit` produces that block; `scan` reports home-"
-            "directory-shaped absolute paths in existing files, so a "
-            "regression is caught at PR time; `lint-envelope` flags any "
-            "absolute host path in a committed JSON envelope; `check-engine` "
-            "compares a report's recorded KLayout engine with this "
-            "environment's. A Python harness can import "
-            "klayout_tools.env_provenance directly: same payload, no subprocess."
-        ),
-    )
-    env_sub = env_parser.add_subparsers(
-        dest="env_provenance_command", metavar="<subcommand>"
-    )
-    env_parser.set_defaults(func=_no_subcommand_handler(env_parser))
-
-    add_emit_parser(env_sub, _add_format_arg)
-
-    scan_parser = env_sub.add_parser(
-        "scan",
-        help="scan files for home-directory-shaped absolute paths",
-        description=(
-            "Scan files (e.g. the sim/**/records/*.md a PR adds) for "
-            "home-directory-shaped absolute paths -- /Users/<name>/..., "
-            "/home/<name>/..., C:\\Users\\<name>\\... A `~/`-rooted path is "
-            "not flagged: it names no user. Exits 3 when leaks are found (a "
-            "successful run with findings), 0 when clean, 1 if a file cannot "
-            "be read. Findings quote the leaking text, so scan output should "
-            "not itself be committed to the repo it scanned."
-        ),
-    )
-    scan_parser.add_argument("files", nargs="+", metavar="FILE", help="files to scan")
-    _add_format_arg(scan_parser)
-    scan_parser.set_defaults(func=env_provenance_cmd.run_scan)
-
-    lint_parser = env_sub.add_parser(
-        "lint-envelope",
-        help="lint committed JSON envelopes for absolute host paths",
-        description=(
-            "Lint committed `klt --format json` envelopes (or any JSON "
-            "artifact) for absolute host paths, reporting the offending "
-            "field by dotted path (issue #2224). Distinct from `scan`: that "
-            "asks 'does this record name a person' and matches home-shaped "
-            "paths in arbitrary text; this asks 'does every reference still "
-            "resolve on another checkout' and matches ANY absolute path -- "
-            "/opt/build/out.def and /tmp/run-3/top.gds name nobody and still "
-            "make a regenerated artifact byte-differ, which is how a "
-            "committed corpus artifact broke cross-checkout comparison "
-            "downstream. Declare genuinely machine-wide PDK/tool install "
-            "locations with --allow-prefix; nothing is allowed by default "
-            "(a lint whose verdict depends on the linting machine's "
-            "environment cannot be trusted in CI). Exits 3 when findings "
-            "exist, 0 when clean, 1 if a file cannot be read or is not "
-            "valid JSON."
-        ),
-    )
-    lint_parser.add_argument(
-        "files", nargs="+", metavar="FILE", help="JSON envelope files to lint"
-    )
-    lint_parser.add_argument(
-        "--allow-prefix",
-        dest="allow_prefixes",
-        action="append",
-        metavar="PREFIX",
-        default=None,
-        help=(
-            "an absolute install prefix that may legitimately appear (e.g. "
-            "--allow-prefix /usr/share/pdk). Matched on a path-component "
-            "boundary, so /opt/pdk admits /opt/pdk/sky130A/... but not "
-            "/opt/pdk-scratch/... Repeatable."
-        ),
-    )
-    lint_parser.add_argument(
-        "--json-stream",
-        action="store_true",
-        help="treat each FILE as whitespace-separated JSON documents (default: each"
-        " FILE is a single JSON document); findings gain a 0-based `document` index",
-    )
-    _add_format_arg(lint_parser)
-    lint_parser.set_defaults(func=env_provenance_cmd.run_lint_envelope)
-    env_provenance_cmd.add_check_engine_parser(env_sub, _add_format_arg)
 
 
 def _add_kb_parser(subparsers: argparse._SubParsersAction) -> None:
