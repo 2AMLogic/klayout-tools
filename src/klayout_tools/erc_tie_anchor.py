@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._layout import clip_box
+from .erc_spec_boxes import grid_box
 
 
 def _trapezoid_interior(trapezoid: Any, dbu: float) -> Any:
@@ -78,7 +78,8 @@ def _anchor_nets(l2n: Any, tie: dict[str, Any], dbu: float) -> list[Any]:
     role = anchor["role"]
     conductor = l2n.polygons_by_name(role)
     box = anchor["box"]
-    inside = (conductor & kdb.Region(clip_box(kdb, box, dbu))).merged()
+    anchor_box = grid_box(kdb, box, dbu, f"tie {tie['name']!r} anchor.box")
+    inside = (conductor & kdb.Region(anchor_box)).merged()
     if inside.is_empty():
         raise ErcError(
             f"tie {tie['name']!r}: anchor box {list(box)} overlaps no {role!r} "
