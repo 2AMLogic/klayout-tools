@@ -609,13 +609,21 @@ For either IHP runset, `device_census.reference_source` and the unresolved-call
 scan now read the converted reference with a reader that keeps the valueless
 `R`/`C`/`L` cards the runset's own reader keeps (a stand-in value, a varactor
 or `inductor3` read as an `M` card, any other card KLayout refuses as a device
-of a generic class named by its model) and the native three-terminal ESD clamp
-`D` cards `diodevdd_2kv` and `diodevss_2kv` (issue #9814), kept as devices of a
-generic class with all three nets. The plain reader raised on such a card,
-which made `reference_source` `null` (so `klt signoff` failed closed on a
-matching report) and hid any unresolved `X` call in the same file. A reference
-that cannot be read even so is still `null` / unscanned, and every other deck
-reads as before.
+of a generic class named by its model) and the native three-terminal `D`
+cards (issues #9814, #9821), kept as devices of a generic class with all three
+nets. The set is IHP's own rule, not a list of names: a `D` card of exactly
+three nets whose model name contains `diodev`, `schottky` or `isolbox`,
+matched case-insensitively on the model field alone (a CDL `$[...]` wrapper
+and a slash before the model are read through; a net named like a token does
+not count). That covers the `diodev*`/`idiodev*` ESD clamps, `schottky_nbl1`
+and `isolbox`. The plain reader raised on such a card, which made
+`reference_source` `null` (so `klt signoff` failed closed on a matching report)
+and hid any unresolved `X` call in the same file. A two-terminal `D` card is
+read as before, and a model outside the rule, or a recognised one on another
+net count, is still refused. Recognition follows the foundry's substring test,
+so it does not prove the pinned reader accepts every name that contains a
+token: it only decides what the census can read. A reference that cannot be
+read even so is still `null` / unscanned, and every other deck reads as before.
 
 **RF/bipolar subcircuits and differently named tops (issue #5402).** Under
 `reference.form: "subckt-call"`, an `X` card whose subcircuit is in the
@@ -967,12 +975,14 @@ a compared circuit, say) still yields `mismatch`, and a run with a
 - `device_census` — `{layout: {class: n}, reference: {class: n}}`, plus
   `reference_source` (issue #6902): `{NAME: n}` — instance counts, keyed by
   upper-cased name (a CDL `$[model]` wrapper on supported cards, including
-  ESD clamps, counts under the same `MODEL` as the bare spelling), over
+  three-terminal `D` models, counts under the same `MODEL` as the bare
+  spelling), over
   the reference *source* netlist re-read with the
   plain SPICE reader (hierarchy intact, no deck delegate; for the IHP
   `sg13g2.lvs` and `sg13cmos5l.lvs` the variant that also keeps their
   valueless `R`/`C`/`L` cards, issues #7855 and #9437, and the three-terminal
-  `diodevdd_2kv`/`diodevss_2kv` ESD clamp `D` cards, issue #9814),
+  `D` cards whose model name contains `diodev`, `schottky` or `isolbox`,
+  issues #9814 and #9821),
   one count per card per circuit definition. In scope are exactly the cards the runset's
   reader delegate is responsible for keeping: subcircuit calls whose callee
   is in the deck's `DEVICE_LIST` (the ones the delegate converts to devices,
@@ -983,7 +993,10 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   folded the way the runset folds its reference (issue #9753). When
   simplification is enabled or `deck_vars.combine_devices` is `true`,
   N cards identical in device class, nets and `key=value` parameters count
-  once in `reference_source`, including identical parallel ESD clamps.
+  once in `reference_source`, including identical parallel ESD clamps and
+  `schottky` diodes. The exception is `isolbox`: the pinned deck's isolbox class
+  turns parallel combination off, so each of its cards counts whatever these
+  options say.
   Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
   disabled to count each card separately. Series chains, cards that differ
   in a parameter, generic RF varactors and inductors, and calls the runset

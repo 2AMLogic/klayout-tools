@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from klayout_tools import lvs_runset_census
+from test_lvs_runset_census_three_terminal_d import SIBLING_MODELS
 from test_signoff import LVS_MATCH_ENVELOPE
 from test_signoff_runset import _item_4, _runset_envelope
 from test_signoff_runset import runset as runset
@@ -16,6 +17,11 @@ _CLAMP_SETS = [
     ("diodevdd_2kv",),
     ("diodevss_2kv",),
     ("diodevdd_2kv", "diodevss_2kv"),
+]
+# The sibling three-terminal ``D`` models of issue #9821, alone and mixed with
+# an original clamp and with ``isolbox``, whose parallel cards never fold.
+_SIBLING_SETS = [(model,) for model in SIBLING_MODELS] + [
+    ("diodevdd_2kv", "schottky_nbl1", "isolbox"),
 ]
 
 
@@ -58,7 +64,36 @@ def test_matching_report_with_consistent_clamp_counts_is_met(
     assert item["status"] == "met", item
 
 
-@pytest.mark.parametrize("models", _CLAMP_SETS)
+@pytest.mark.parametrize("models", _SIBLING_SETS)
+@pytest.mark.parametrize("deck_vars", [{}, {"no_simplify": "true"}])
+def test_matching_report_with_sibling_models_is_met(
+    tmp_path, runset, models, deck_vars
+):
+    """Two identical parallel cards of each model: one device after the deck
+    folds them, two without, and always two for ``isolbox``, which the pinned
+    deck never folds. The census must agree with the converted reference."""
+    source = _source_census(tmp_path, models * 2, deck_vars=deck_vars)
+    expected = {
+        m.upper(): 2 if m == "isolbox" or deck_vars.get("no_simplify") else 1
+        for m in models
+    }
+    assert source == expected
+    envelope = _runset_envelope(
+        LVS_MATCH_ENVELOPE,
+        runset,
+        device_census={
+            "layout": {m.lower(): n for m, n in expected.items()},
+            "reference": expected,
+            "reference_source": source,
+        },
+    )
+
+    item = _item_4(tmp_path, envelope)
+
+    assert item["status"] == "met", item
+
+
+@pytest.mark.parametrize("models", _CLAMP_SETS + _SIBLING_SETS)
 def test_clamps_dropped_from_both_sides_stay_unrecognised(tmp_path, runset, models):
     """Even after parallel clamps fold, the source counts still expose a drop
     from both layout and converted reference (issue #6902)."""
