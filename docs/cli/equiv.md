@@ -697,7 +697,10 @@ reproduce *from this request*".
 
 - **Cheap mode** re-resolves the request's gold/gate sources (the same
   `_resolve_side` a run uses) and re-hashes them, comparing against the
-  report's `provenance.input.content_hash`. No Yosys run. It then compares
+  report's `provenance.input.content_hash`. For a multi-source report from
+  releases through 0.10.0, the check also accepts the digest computed in
+  relative path sort order. In that case `expected` holds the recorded digest
+  and `actual` holds the current one. No Yosys run. It then compares
   each side's `defines` and `parameters` (issue #9668): four more
   `checks[]` entries — `gold.defines`, `gate.defines`, `gold.parameters`,
   `gate.parameters`, in that order after the content hash, so no earlier

@@ -221,7 +221,11 @@ from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
 from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
-from ._digest import legacy_combined_content_hash, netlist_digest_fields
+from ._digest import (
+    legacy_combined_content_hash,
+    matches_legacy_source_hash,
+    netlist_digest_fields,
+)
 from ._engine_proc import run_in_group
 from ._jsonnum import is_finite_number, is_int, is_number
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
@@ -4174,10 +4178,7 @@ def rerun_synthesize_report(
     restructure_timing: bool = False,
     restructure_max_iterations: int | None = None,
 ) -> dict[str, Any]:
-    """``klt synthesize <request> --check <report> --rerun`` (full mode,
-    issue #2224): verify a committed report by actually re-running the
-    synthesis the request declares and diffing the fresh report against the
-    committed one.
+    """Verify a committed report by rerunning the requested synthesis.
 
     Diffs via :func:`klayout_tools._report_verify.diff_verdict_fields`,
     excluding :data:`klayout_tools._report_verify.VOLATILE_FLOW_PATHS`
@@ -4188,21 +4189,10 @@ def rerun_synthesize_report(
     ``instance_count``/``area_um2``/``timing``, a newly-inferred latch under
     ``structural``, a changed ``provenance.input.content_hash``.
 
-    **Known limitations**, mirroring ``klt lvs``/``klt extract``'s own
-    ``--rerun``: the optional flags (``--verify-equivalence``,
-    ``--restructure-timing``, their tuning knobs) are not echoed anywhere in
-    the response, so they cannot be recovered from ``report_path`` -- pass
-    the same ones again here (the CLI does; that includes ``equiv_engine``,
-    whose choice shows up as ``equivalence.engine``) or the corresponding blocks
-    legitimately drift. A request pinning an explicit ``run_id`` cannot be
-    re-run at all: :func:`_create_run_directory` refuses to reuse a retained
-    run directory, and that refusal (a :class:`SynthesizeError` naming the
-    directory) is surfaced unchanged rather than swallowed -- "could not
-    verify" is the honest answer there, never a false ``"match"``.
-    A request using ``outputs.dir`` *can* be re-run: the re-run ignores that
-    stable directory (which the first run left populated) and writes into a
-    fresh ``.klt/synthesize/run-<uuid>/`` scratch directory instead, so the
-    committed artifacts are never touched.
+    Reuse the original equivalence and restructuring options, including the
+    engine and tuning flags. The report cannot reconstruct them. An explicit
+    ``run_id`` already in use raises :class:`SynthesizeError`. For ``outputs.dir``
+    the rerun uses a fresh scratch directory to preserve the committed artifacts.
 
     Raises :class:`SynthesizeError` for a missing/unparseable committed
     report or any error the re-run itself raises -- never a traceback.
@@ -4220,4 +4210,13 @@ def rerun_synthesize_report(
         restructure_max_iterations=restructure_max_iterations,
         _scratch_run_dir=True,
     )
+    field = ("provenance", "input", "content_hash")
+    recorded, current = get_path(committed, field), get_path(fresh, field)
+    if isinstance(recorded, str) and isinstance(current, str) and recorded != current:
+        sources = _resolve_sources(
+            load_request(request_path)["sources"],
+            os.path.dirname(os.path.abspath(request_path)),
+        )
+        if matches_legacy_source_hash(sources, recorded, current):
+            committed["provenance"]["input"]["content_hash"] = current
     return rerun_result_for("synthesize", report_path, committed=committed, fresh=fresh)
