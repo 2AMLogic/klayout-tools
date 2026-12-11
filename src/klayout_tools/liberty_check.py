@@ -28,12 +28,17 @@ simply not reported, never a finding by itself.
 from __future__ import annotations
 
 import os
-import re
 from typing import Any
 
 from .lef_header import read_lef_header
 from .liberty_check_tables import PIN_KINDS, Findings, Where, check_tables, finding
-from .liberty_parse import Group, LibertyParseError, group_label, parse_liberty_text
+from .liberty_parse import (
+    Group,
+    LibertyParseError,
+    bus_bit_indices,
+    group_label,
+    parse_liberty_text,
+)
 
 #: ``schema_version`` of the report, owned here so it travels with the payload.
 SCHEMA_VERSION = 1
@@ -44,8 +49,6 @@ _TIMING_HOSTS = PIN_KINDS - {"pg_pin"}
 #: The groups whose member ``pin`` groups can hold ``timing()`` groups of
 #: their own: ``bus(D)/pin(D[0])/timing()`` is one arc of a bus bit.
 _MEMBER_HOSTS = frozenset({"bus", "bundle"})
-
-_BIT_RANGE_RE = re.compile(r"\[\s*(\d+)\s*:\s*(\d+)\s*\]")
 
 
 def check_liberty(paths: list[str], *, lef: str | None = None) -> dict[str, Any]:
@@ -279,37 +282,18 @@ def _bus_bits(
     defines; ``[]`` and a finding when it does not."""
     name, bus_type = group.args[0], group.attributes.get("bus_type")
     spec = types.get(bus_type) if bus_type else None
-    bounds = _bit_bounds(spec)
-    if bounds is not None:
-        high, low = bounds
-        step = -1 if high >= low else 1
-        return [f"{name}[{bit}]" for bit in range(high, low + step, step)]
+    indices = bus_bit_indices(spec)
+    if indices is not None:
+        return [f"{name}[{bit}]" for bit in indices]
     if bus_type is None:
         why = "declares no bus_type"
     elif spec is None:
         why = f"names bus_type '{bus_type}', which the library does not define"
     else:
-        why = (
-            f"names bus_type '{bus_type}', which declares neither "
-            "bit_range nor a numeric bit_width"
-        )
+        why = f"names bus_type '{bus_type}', which has no usable bit range or width"
     message = f"bus '{name}' {why}; its bits cannot be expanded"
     findings.append(finding("undefined_bus_type", message, path, where))
     return []
-
-
-def _bit_bounds(spec: Group | None) -> tuple[int, int] | None:
-    """``(first, last)`` bit index of a ``type`` group's range."""
-    if spec is None:
-        return None
-    declared = spec.attributes.get("bit_range")
-    if declared and (match := _BIT_RANGE_RE.fullmatch(declared.strip())):
-        return int(match.group(1)), int(match.group(2))
-    width = (spec.attributes.get("bit_width") or "").strip()
-    if not width.isdigit():
-        return None
-    top = int(width) - 1
-    return (top, 0) if spec.attributes.get("downto") in ("true", "1") else (0, top)
 
 
 def _timing_records(

@@ -218,8 +218,12 @@ def verify_repair(
         original,
         repair_commands=[f"write_verilog {tcl_literal(str(flat))}"],
     )
-    before, after = read_flat_netlist(flat), read_flat_netlist(candidate)
-    diff = check_repair(before, after, Library(libraries), violation_names(violators))
+    library = Library(libraries)
+    before, after = (
+        read_flat_netlist(flat, library),
+        read_flat_netlist(candidate, library),
+    )
+    diff = check_repair(before, after, library, violation_names(violators))
     equivalence = _prove_equivalent(
         original,
         candidate,

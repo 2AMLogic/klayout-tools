@@ -66,14 +66,14 @@ _AFTER = [
 ]
 
 
-def _flat(tmp_path, name, lines):
+def _flat(tmp_path, name, lines, library):
     path = tmp_path / f"{name}.v"
     path.write_text(
         "module top (a, b, clk);\n input a;\n input b;\n input clk;\n"
         + "".join(f" {line}\n" for line in lines)
         + "endmodule\n"
     )
-    return read_flat_netlist(path)
+    return read_flat_netlist(path, library)
 
 
 @pytest.fixture
@@ -85,8 +85,8 @@ def library(tmp_path):
 
 def _check(tmp_path, library, after, before=_BEFORE, violations=("u0/X",)):
     return check_repair(
-        _flat(tmp_path, "before", before),
-        _flat(tmp_path, "after", after),
+        _flat(tmp_path, "before", before, library),
+        _flat(tmp_path, "after", after, library),
         library,
         list(violations),
     )
@@ -122,10 +122,10 @@ def test_buffered_net_and_resized_driver_pass(tmp_path, library):
 def test_a_driver_resize_alone_passes(tmp_path, library):
     after = _edit(_BEFORE, "and2_1 u0", "and2_4 u0 (.A(a), .B(b), .X(n));")
     diff = _check(tmp_path, library, after)
-    assert diff.summary["connectivity"]["repaired_nets"] == 0
+    assert diff.summary["connectivity"]["repaired_nets"] == 1
     assert diff.summary["connectivity"]["inserted_buffers"] == 0
     assert diff.summary["scope"]["resized_drivers"] == 1
-    assert diff.sinks == []
+    assert diff.sinks == ["ff0/D", "ff1/D", "ff2/D"]
 
 
 def test_a_clean_export_reports_nothing_changed(tmp_path, library):
@@ -223,13 +223,13 @@ def test_an_unknown_violating_pin_fails(tmp_path, library):
         _check(tmp_path, library, _AFTER, violations=("u9/X",))
 
 
-def test_hierarchical_export_is_refused(tmp_path):
+def test_hierarchical_export_is_refused(tmp_path, library):
     path = tmp_path / "two.v"
     path.write_text(
         "module a (x);\n input x;\nendmodule\nmodule b (y);\n input y;\nendmodule\n"
     )
     with pytest.raises(SynthesizeError, match="one flat module"):
-        read_flat_netlist(path)
+        read_flat_netlist(path, library)
 
 
 def test_violation_names_reads_the_report_rows(tmp_path):
@@ -250,9 +250,10 @@ def test_violation_names_reads_the_report_rows(tmp_path):
 
 
 def test_deltas_list_only_what_changed_and_keep_unconstrained_slack_null(
-    tmp_path,
+    tmp_path, library
 ):
-    before, after = _flat(tmp_path, "b", _BEFORE), _flat(tmp_path, "a", _AFTER)
+    before = _flat(tmp_path, "b", _BEFORE, library)
+    after = _flat(tmp_path, "a", _AFTER, library)
     old = {"preplacement__area_um2": 100.0, "preplacement__worst_arrival_ns": 5.0}
     new = {
         "preplacement__area_um2": 112.5,

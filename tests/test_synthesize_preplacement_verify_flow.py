@@ -19,7 +19,8 @@ from klayout_tools import synthesize_preplacement_verify as verify
 from klayout_tools._tcl import tcl_literal
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.synthesize_abc_stages import SynthesizeError
-from test_synthesize_preplacement_verify import _AFTER, _BEFORE, _LIBERTY, _edit
+from klayout_tools.synthesize_preplacement_netlist import Library
+from test_synthesize_preplacement_verify import _AFTER, _BEFORE, _LIBERTY, _check, _edit
 
 _VIOLATORS = (
     "max slew\n\nPin   Limit  Slew  Slack\n------\n"
@@ -47,9 +48,9 @@ _METRICS = {
 }
 
 
-def _verilog(lines):
+def _verilog(lines, ports="a, b, clk"):
     return (
-        "module top (a, b, clk);\n input a;\n input b;\n input clk;\n"
+        f"module top ({ports});\n input a;\n input b;\n input clk;\n"
         + "".join(f" {line}\n" for line in lines)
         + "endmodule\n"
     )
@@ -90,10 +91,13 @@ class _Flow:
         )
         if stage == "original":
             flat = repair_commands[0].removeprefix("write_verilog ")
-            Path(flat).write_text(_verilog(_BEFORE))
+            Path(flat).write_text(self.original.read_text())
         elif stage in _METRICS:
             metrics = verify.session_files(netlist.parent, stage)[2]
-            metrics.write_text(json.dumps(_METRICS[stage]))
+            values = _METRICS[stage].copy()
+            if not (self.dir / "preplacement_sinks.txt").read_text().splitlines():
+                del values["preplacement__worst_arrival_ns"]
+            metrics.write_text(json.dumps(values))
         elif self.repeats[threads] is not None:
             export = repair_commands[0].removeprefix("set candidate ")
             Path(export).write_text(self.repeats[threads])
@@ -117,6 +121,106 @@ class _Flow:
 @pytest.fixture
 def flow(tmp_path, monkeypatch):
     return _Flow(tmp_path, monkeypatch)
+
+
+def test_resize_only_repair_reports_sink_arrival(flow):
+    after = _edit(_BEFORE, "and2_1 u0", "and2_4 u0 (.A(a), .B(b), .X(n));")
+    flow.candidate.write_text(_verilog(after))
+    flow.repeats = dict.fromkeys((1, 2), _verilog(after))
+
+    report = flow.run()
+
+    assert (flow.dir / "preplacement_sinks.txt").read_text().splitlines() == [
+        "ff0/D",
+        "ff1/D",
+        "ff2/D",
+    ]
+    assert report["deltas"]["timing"]["worst_arrival_ns"] == {
+        "before": 5.0,
+        "after": 0.6,
+        "delta": -4.4,
+    }
+
+
+@pytest.mark.parametrize(("old", "new"), [(0, 1), (1, 0)])
+def test_unrelated_constant_polarity_cannot_change(flow, old, new):
+    # u_pad/B can flip without changing the observable output a | (a & tie).
+    # Spell the original tie through an alias to check the resolved net.
+    off_tree = [
+        "wire t, masked;",
+        "output observed;",
+        f"assign t = 1'b{old};",
+        "and2_1 u_pad (.A(a), .B(t), .X(masked));",
+        "or2_1 u_out (.A(a), .B(masked), .X(observed));",
+    ]
+    candidate = [
+        *off_tree[:2],
+        f"and2_1 u_pad (.A(a), .B(1'b{old}), .X(masked));",
+        off_tree[-1],
+    ]
+    ports = "a, b, clk, observed"
+    flow.original.write_text(_verilog(_BEFORE + off_tree, ports))
+    unchanged = _verilog(_AFTER + candidate, ports)
+    flow.candidate.write_text(unchanged)
+    flow.repeats = dict.fromkeys((1, 2), unchanged)
+    assert flow.run()["connectivity"]["status"] == "passed"
+
+    candidate[2] = candidate[2].replace(f"1'b{old}", f"1'b{new}")
+    flow.candidate.write_text(_verilog(_AFTER + candidate, ports))
+    flow.events.clear()
+    with pytest.raises(SynthesizeError, match=r"constant.*u_pad/B"):
+        flow.run()
+    assert flow.events == ["original"]
+
+
+@pytest.mark.parametrize(
+    ("bus_type", "first_bit", "other_bit"),
+    [
+        ("bit_width : 2; downto : true;", 1, 0),
+        ("bit_width : 2; bit_from : 3; bit_to : 4; downto : false;", 3, 4),
+        ('bit_range : "[7:6]";', 7, 6),
+    ],
+)
+def test_bus_load_is_a_sink_and_can_name_the_violating_net(
+    tmp_path, bus_type, first_bit, other_bit
+):
+    macro_lib = tmp_path / "mem.lib"
+    macro_lib.write_text(
+        f"library (mem_lib) {{ type (data) {{ {bus_type} }} "
+        "cell (memory) { bus (D) { bus_type : data; direction : input; } } }"
+    )
+    stdcell_lib = tmp_path / "stdcell.lib"
+    stdcell_lib.write_text(_LIBERTY)
+    library = Library([str(macro_lib), str(stdcell_lib)])
+    before = [*_BEFORE, "wire n;", "memory mem (.D({n, b}));"]
+    after = [
+        *_AFTER,
+        "wire n2;",
+        rf"memory mem (.\D[{first_bit}] (n2), .\D[{other_bit}] (b));",
+    ]
+    for violator in ("u0/X", f"mem/D[{first_bit}]"):
+        diff = _check(tmp_path, library, after, before=before, violations=(violator,))
+        assert diff.sinks == ["ff0/D", "ff1/D", "ff2/D", f"mem/D[{first_bit}]"]
+
+
+def test_bus_members_can_declare_their_own_direction_and_names(tmp_path):
+    liberty = tmp_path / "custom.lib"
+    liberty.write_text(
+        _LIBERTY.rstrip().removesuffix("}")
+        + 'bus_naming_style : "%s<%d>"; '
+        + "cell (memory) { type (data) { bit_from : 7; bit_to : 6; } "
+        + 'bus (D) { bus_type : data; pin ("D<7:6>") { direction : input; } } } }'
+    )
+    library = Library([str(liberty)])
+    before = [*_BEFORE, "wire n;", "memory mem (.D({n, b}));"]
+    after = [*_AFTER, "wire n2;", "memory mem (.D({n2, b}));"]
+
+    diff = _check(tmp_path, library, after, before=before, violations=("mem/D<7>",))
+    assert diff.sinks == ["ff0/D", "ff1/D", "ff2/D", "mem/D<7>"]
+
+    after[-1] = "memory mem (.D(n2));"
+    with pytest.raises(SynthesizeError, match=r"bus 'D' has 1 connected bit"):
+        _check(tmp_path, library, after, before=before)
 
 
 def test_every_check_runs_cheapest_first_and_is_reported(flow):

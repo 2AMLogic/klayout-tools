@@ -3,20 +3,21 @@
 Both netlists are OpenROAD ``write_verilog`` output, which is flat, so the
 existing gate-level reader parses them as written. Net names are never
 compared: the original hierarchy and the export name internal nets
-differently. A net is the set of pins and top-level ports it joins, and the
-repair may only split such a set across inserted buffers.
+differently. A net is the set of pins and top-level ports it joins, including
+any constant value it carries. The repair may only split a net across buffers.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .liberty_parse import Group, LibertyParseError, parse_liberty
+from .liberty_parse import Group, LibertyParseError, bus_bit_indices, parse_liberty
 from .synthesize_abc_stages import SynthesizeError
+from .verilog_cell_models import CONST_NETS
 from .verilog_netlist import VerilogNetlistError, parse_gate_level_verilog
 
 #: ``(instance, pin)``, or ``("", name)`` for a top-level port bit.
@@ -25,32 +26,83 @@ Endpoint = tuple[str, str]
 _VIOLATION_ROW = re.compile(r"^\s*(\S.*?)\s+\S+\s+\S+\s+\S+\s+\(VIOLATED\)\s*$")
 
 
+@dataclass
+class _CellPins:
+    pins: dict[str, tuple[str, str]] = field(default_factory=dict)
+    buses: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+def _pin_info(group: Group, default: tuple[str, str] = ("", "")) -> tuple[str, str]:
+    return (
+        group.attributes.get("direction", default[0]),
+        "".join(group.attributes.get("function", default[1]).split()),
+    )
+
+
+def _read_bus(
+    bus: Group, types: dict[str, Group], brackets: tuple[str, str], data: _CellPins
+) -> None:
+    name = bus.args[0]
+    left, right = brackets
+    indices = bus_bit_indices(types.get(bus.attributes.get("bus_type", "")))
+    members = {index: f"{name}{left}{index}{right}" for index in indices or ()}
+    data.buses[name] = tuple(members.values())
+    info = _pin_info(bus)
+    data.pins.update(dict.fromkeys(members.values(), info))
+
+    prefix = re.escape(name + left)
+    suffix = re.escape(right)
+    for pin in bus.children("pin"):
+        for selector in pin.args:
+            if selector in data.pins:
+                data.pins[selector] = _pin_info(pin, data.pins[selector])
+            elif match := re.fullmatch(rf"{prefix}(-?\d+):(-?\d+){suffix}", selector):
+                low, high = sorted((int(match[1]), int(match[2])))
+                for index, member in members.items():
+                    if low <= index <= high:
+                        data.pins[member] = _pin_info(pin, data.pins[member])
+
+
 class Library:
     """Pin directions and output functions of the request's Liberty cells."""
 
     def __init__(self, paths: list[str]) -> None:
-        self._cells: dict[str, Group] = {}
-        self._pins: dict[str, dict[str, tuple[str, str]]] = {}
+        self._cells: dict[str, tuple[Group, Group]] = {}
+        self._pin_data: dict[str, _CellPins] = {}
         for path in paths:
             try:
                 tree = parse_liberty(path)
             except LibertyParseError as exc:
                 raise SynthesizeError(f"cannot read Liberty '{path}': {exc}") from exc
             for cell in tree.children("cell"):
-                self._cells.setdefault(cell.args[0], cell)
+                self._cells.setdefault(cell.args[0], (tree, cell))
+
+    def _cell_pins(self, cell: str) -> _CellPins:
+        if cell not in self._pin_data:
+            data = _CellPins()
+            if definition := self._cells.get(cell):
+                tree, group = definition
+                types = {spec.args[0]: spec for spec in tree.children("type")}
+                types.update({spec.args[0]: spec for spec in group.children("type")})
+                style = re.fullmatch(
+                    r"%s(.)%d(.)", tree.attributes.get("bus_naming_style", "")
+                )
+                brackets = (style[1], style[2]) if style else ("[", "]")
+                for bus in group.children("bus"):
+                    _read_bus(bus, types, brackets, data)
+                data.pins.update(
+                    {pin.args[0]: _pin_info(pin) for pin in group.children("pin")}
+                )
+            self._pin_data[cell] = data
+        return self._pin_data[cell]
 
     def pins(self, cell: str) -> dict[str, tuple[str, str]]:
         """``{pin: (direction, function)}``; empty for a cell no Liberty names."""
-        if cell not in self._pins:
-            group = self._cells.get(cell)
-            self._pins[cell] = {
-                pin.args[0]: (
-                    pin.attributes.get("direction", ""),
-                    "".join(pin.attributes.get("function", "").split()),
-                )
-                for pin in (group.children("pin") if group else [])
-            }
-        return self._pins[cell]
+        return self._cell_pins(cell).pins
+
+    def bus_pins(self, cell: str, bus: str) -> tuple[str, ...] | None:
+        """Names in connection order, or ``None`` for an undeclared bus."""
+        return self._cell_pins(cell).buses.get(bus)
 
     def is_output(self, cell: str, pin: str) -> bool:
         return self.pins(cell).get(pin, ("", ""))[0] == "output"
@@ -91,7 +143,29 @@ class FlatNetlist:
         return {net: frozenset(ends) for net, ends in joined.items()}
 
 
-def read_flat_netlist(path: Path) -> FlatNetlist:
+def _connected_pins(
+    instance: str, cell: str, connections: dict[str, str | list[str]], library: Library
+) -> dict[str, str]:
+    joined: dict[str, str] = {}
+    for port, net in connections.items():
+        bits = library.bus_pins(cell, port)
+        if bits is None and isinstance(net, str):
+            joined[port] = net
+            continue
+        nets = [net] if isinstance(net, str) else net
+        if bits is None:
+            # An untimed black box can still be compared by connection order.
+            bits = tuple(f"{port}#{bit}" for bit in range(len(nets)))
+        if len(bits) != len(nets):
+            raise SynthesizeError(
+                f"instance '{instance}' ({cell}) bus '{port}' has {len(nets)} "
+                f"connected bit(s), but Liberty defines {len(bits)}"
+            )
+        joined.update(zip(bits, nets, strict=True))
+    return joined
+
+
+def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
     try:
         modules = parse_gate_level_verilog(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, VerilogNetlistError) as exc:
@@ -105,14 +179,9 @@ def read_flat_netlist(path: Path) -> FlatNetlist:
     cells: dict[str, str] = {}
     pins: dict[str, dict[str, str]] = {}
     for instance in module["instances"]:
-        cells[instance["name"]] = instance["cell"]
-        joined: dict[str, str] = {}
-        for port, net in instance["connections"].items():
-            if isinstance(net, list):  # a multi-bit connection has no pin names
-                joined.update({f"{port}#{bit}": name for bit, name in enumerate(net)})
-            else:
-                joined[port] = net
-        pins[instance["name"]] = joined
+        name, cell = instance["name"], instance["cell"]
+        cells[name] = cell
+        pins[name] = _connected_pins(name, cell, instance["connections"], library)
     aliases = module["port_aliases"]
     return FlatNetlist(
         cells, pins, {port: aliases.get(port, port) for port in module["ports"]}
@@ -214,12 +283,15 @@ def _trees(
     return trees, nets
 
 
-def _require_same_nets(old: set[frozenset[Endpoint]], trees: list[_Tree]) -> None:
+def _require_same_nets(
+    before: dict[str, frozenset[Endpoint]], trees: list[_Tree]
+) -> None:
     for tree in trees:
         if tree.buffers and not tree.original:
             raise SynthesizeError(
                 f"inserted buffer '{tree.buffers[0]}' is connected to no original pin"
             )
+    old = set(before.values())
     new = {tree.original for tree in trees if tree.original}
     if new != old:
         raise SynthesizeError(
@@ -231,6 +303,21 @@ def _require_same_nets(old: set[frozenset[Endpoint]], trees: list[_Tree]) -> Non
         )
 
 
+def _require_same_constants(
+    before: dict[str, frozenset[Endpoint]], trees: list[_Tree]
+) -> None:
+    after = {
+        net: tree.original for tree in trees for net in tree.nets if net in CONST_NETS
+    }
+    for net, value in CONST_NETS.items():
+        changed = before.get(net, frozenset()) ^ after.get(net, frozenset())
+        if changed:
+            raise SynthesizeError(
+                f"preplacement repair changed a constant {value} tie-off at "
+                f"{_examples({changed})}"
+            )
+
+
 def _require_buffer_tree(
     tree: _Tree,
     after: FlatNetlist,
@@ -240,7 +327,11 @@ def _require_buffer_tree(
     """Every sink hangs below the original driver, through buffers only."""
     outputs = Counter(tree.outputs)
     roots = [net for net in tree.nets if net not in outputs]
-    if max(outputs.values()) > 1 or len(roots) != 1:
+    if (
+        max(outputs.values()) > 1
+        or len(roots) != 1
+        or CONST_NETS.keys() & outputs.keys()
+    ):
         raise SynthesizeError(
             "inserted buffers around "
             f"{_examples({tree.original})} are not one tree below a single net"
@@ -282,6 +373,34 @@ class RepairDiff:
     sinks: list[str]
 
 
+def _driver_resizes(
+    before: FlatNetlist,
+    after: FlatNetlist,
+    library: Library,
+    violating: set[frozenset[Endpoint]],
+) -> tuple[list[dict[str, str]], set[frozenset[Endpoint]]]:
+    named = set().union(*violating)
+    resizes = []
+    resized_outputs: set[Endpoint] = set()
+    for instance in sorted(before.cells):
+        old_cell, new_cell = before.cells[instance], after.cells[instance]
+        if old_cell == new_cell:
+            continue
+        drives = {
+            (instance, pin)
+            for pin in before.pins[instance]
+            if (instance, pin) in named and library.is_output(old_cell, pin)
+        }
+        if not drives or not library.same_function(old_cell, new_cell):
+            raise SynthesizeError(
+                f"preplacement repair changed '{instance}' from {old_cell} to "
+                f"{new_cell}, which is not a resize of a violating net's driver"
+            )
+        resizes.append({"instance": instance, "from": old_cell, "to": new_cell})
+        resized_outputs.update(drives)
+    return resizes, {net for net in violating if net & resized_outputs}
+
+
 def check_repair(
     before: FlatNetlist,
     after: FlatNetlist,
@@ -291,45 +410,34 @@ def check_repair(
     """Raise unless ``after`` is ``before`` plus buffers and resized drivers
     on the nets ``violations`` name; otherwise describe what changed."""
     added = _inserted(before, after, library)
-    old = set(before.nets().values())
+    original_nets = before.nets()
     trees, nets = _trees(after, added, library)
-    _require_same_nets(old, trees)
-    repaired = [tree for tree in trees if tree.buffers]
-    for tree in repaired:
-        _require_buffer_tree(tree, after, nets, library)
+    _require_same_nets(original_nets, trees)
+    _require_same_constants(original_nets, trees)
 
     flagged = _violating(before, violations)
-    violating = {net for net in old if net & flagged}
-    for tree in repaired:
+    violating = {net for net in original_nets.values() if net & flagged}
+    buffered = set()
+    for tree in trees:
+        if not tree.buffers:
+            continue
+        _require_buffer_tree(tree, after, nets, library)
         if tree.original not in violating:
             raise SynthesizeError(
                 f"preplacement repair buffered the net joining "
                 f"{_examples({tree.original})}, which no violation names"
             )
-    named = set().union(*violating) if violating else set()
-    resizes = []
-    for instance in sorted(before.cells):
-        old_cell, new_cell = before.cells[instance], after.cells[instance]
-        if old_cell == new_cell:
-            continue
-        drives = any(
-            (instance, pin) in named and library.is_output(old_cell, pin)
-            for pin in before.pins[instance]
-        )
-        if not drives or not library.same_function(old_cell, new_cell):
-            raise SynthesizeError(
-                f"preplacement repair changed '{instance}' from {old_cell} to "
-                f"{new_cell}, which is not a resize of a violating net's driver"
-            )
-        resizes.append({"instance": instance, "from": old_cell, "to": new_cell})
+        buffered.add(tree.original)
+    resizes, resized_nets = _driver_resizes(before, after, library, violating)
+    repaired = buffered | resized_nets
 
     sinks = sorted(
         f"{end[0]}/{end[1]}"
-        for tree in repaired
-        for end in tree.original
+        for net in repaired
+        for end in net
         if end[0] and library.is_input(after.cells[end[0]], end[1])
     )
-    moved = set().union(*(tree.original for tree in repaired)) if repaired else set()
+    repaired_endpoints = set().union(*repaired)
     return RepairDiff(
         summary={
             "connectivity": {
@@ -337,7 +445,8 @@ def check_repair(
                 "repaired_nets": len(repaired),
                 "inserted_buffers": len(added),
                 "sinks": len(sinks),
-                "unchanged_endpoints": sum(len(net) for net in old) - len(moved),
+                "unchanged_endpoints": sum(map(len, original_nets.values()))
+                - len(repaired_endpoints),
             },
             "scope": {
                 "status": "passed",
