@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
-from .lvs_runset_sg13g2_cards import is_esd_clamp
+from .lvs_runset_sg13g2_cards import folds_in_parallel, is_esd_clamp
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
 if TYPE_CHECKING:
@@ -123,7 +123,8 @@ def _parallel_unit_key(
     interchangeable, so their nets are ordered. ``None`` -- never a duplicate
     -- when a terminal is unconnected (two floating terminals share no net)
     or when the card cannot be looked up. Of the generic classes, only native
-    three-terminal ESD clamps are combined by the deck."""
+    three-terminal ``D`` models are combined by the deck, and not ``isolbox``,
+    whose class turns parallel combination off (issue #9821)."""
     import klayout.db as kdb
 
     card = cards.get((device.circuit().name, str(device.name or "").upper()))
@@ -132,8 +133,9 @@ def _parallel_unit_key(
     element, tokens = card
     device_class = device.device_class()
     terminals = device_class.terminal_definitions()
-    if type(device_class) is kdb.DeviceClass and not is_esd_clamp(
-        element, device_class.name, terminals
+    if type(device_class) is kdb.DeviceClass and not (
+        is_esd_clamp(element, device_class.name, terminals)
+        and folds_in_parallel(device_class.name)
     ):
         return None
     nets: list[str] = []

@@ -91,11 +91,25 @@ PASSIVE_CARD_SHAPES = {
     "SG13_HV_SVARICAP": ("C", 4),
 }
 
-#: The native three-terminal ESD clamp ``D`` models (issue #9814):
+#: The native three-terminal ``D`` models (issues #9814, #9821):
 #: ``D<n> vdd pad vss <model> [m=]``, the form the PDK's xschem symbols and the
 #: foundry ``esd_ptap`` CDL use. KLayout's own ``D`` handler takes two nodes.
-_ESD_CLAMPS = frozenset({"DIODEVDD_2KV", "DIODEVSS_2KV"})
+#: The set is the foundry's rule, not a list of names: IHP's reader
+#: (``CustomReader#parse_element`` and ``#create_diode`` in
+#: ``rule_decks/custom_reader.lvs``) takes a ``D`` card whose text names one of
+#: these tokens as a three-node device, so the ``diodev*``/``idiodev*`` ESD
+#: clamps, the ``schottky*`` diodes and ``isolbox`` are all read. Matching the
+#: normalized model field, not the whole card as the foundry does, keeps a net
+#: named like a token from widening what is recognised.
+_THREE_TERMINAL_D_TOKENS = ("DIODEV", "SCHOTTKY", "ISOLBOX")
 _ESD_CLAMP_TERMINALS = 3
+
+#: The one token whose class turns parallel combination off. The pinned
+#: ``Isolbox3Term`` (``rule_decks/custom_isolbox_extractor.lvs``) sets
+#: ``supports_parallel_combination = false`` and no combiner, and
+#: ``create_diode`` tests it first, so the other models, which read as the
+#: default ``Esd3Term``, fold identical parallel cards and this one never does.
+_UNFOLDED_D_TOKEN = "ISOLBOX"
 
 #: IHP CDL permits a standalone slash between the pins and the model.
 _CDL_SEPARATOR = re.compile(r"\s+/\s+")
@@ -137,14 +151,26 @@ def stand_in_card(card: str, element: str) -> tuple[str, str]:
 
 
 def is_esd_clamp(element: str, model: str, terminals: Sequence[object]) -> bool:
-    """Whether a card is one of the known three-terminal ESD clamps: a ``D``
-    card of exactly :data:`_ESD_CLAMP_TERMINALS` nets naming a known model.
-    Any other three-terminal ``D`` card is unsupported and stays refused."""
+    """Whether a card is a native three-terminal ``D`` device: a ``D`` card of
+    exactly :data:`_ESD_CLAMP_TERMINALS` nets whose model name contains one of
+    :data:`_THREE_TERMINAL_D_TOKENS` (case-insensitively), as IHP's reader
+    decides it. Any other three-terminal ``D`` card, and a recognised model on
+    another net count, is unsupported and stays refused.
+
+    Recognition says nothing about counting: see :func:`folds_in_parallel`."""
+    name = model.upper()
     return (
         element == "D"
-        and model in _ESD_CLAMPS
         and len(terminals) == _ESD_CLAMP_TERMINALS
+        and any(token in name for token in _THREE_TERMINAL_D_TOKENS)
     )
+
+
+def folds_in_parallel(model: str) -> bool:
+    """Whether the deck folds identical parallel cards of a recognised
+    three-terminal ``D`` model into one multiplied device. Only ``isolbox``
+    does not (:data:`_UNFOLDED_D_TOKEN`), so its cards each count."""
+    return _UNFOLDED_D_TOKEN not in model.upper()
 
 
 def _esd_clamp_card(reader: Any, s: str, element: str) -> Any | None:
