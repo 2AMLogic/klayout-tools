@@ -225,41 +225,20 @@ def test_bus_members_can_declare_their_own_direction_and_names(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("style", "bits", "per_bit"),
+    ("style", "bits", "grouped"),
     [
-        pytest.param(
-            "", ("D[1]", "D[0]"), (r".\D[1] (n2)", r".\D[0] (b)"), id="default"
-        ),
-        pytest.param(
-            'bus_naming_style : "%s[%d]"; ',
-            ("D[1]", "D[0]"),
-            (r".\D[1] (n2)", r".\D[0] (b)"),
-            id="brackets",
-        ),
-        pytest.param(
-            'bus_naming_style : "%s<%d>"; ',
-            ("D<1>", "D<0>"),
-            (r".\D<1> (n2)", r".\D<0> (b)"),
-            id="angle-brackets",
-        ),
-        pytest.param(
-            'bus_naming_style : "%s_%d"; ',
-            ("D_1", "D_0"),
-            (".D_1(n2)", ".D_0(b)"),
-            id="separator-only",
-        ),
-        pytest.param(
-            'bus_naming_style : "p_%s_%d_q"; ',
-            ("p_D_1_q", "p_D_0_q"),
-            (".p_D_1_q(n2)", ".p_D_0_q(b)"),
-            id="prefix-and-suffix",
-        ),
+        (None, ("D[1]", "D[0]"), ("D[1]", "D[0]")),
+        ("%s[%d]", ("D[1]", "D[0]"), ("D[1]", "D[0]")),
+        ("%s<%d>", ("D<1>", "D<0>"), ("D<1>", "D<0>")),
+        ("%s_%d", ("D_1", "D_0"), ("D[1]", "D[0]")),
+        ("p_%s_%d_q", ("p_D_1_q", "p_D_0_q"), ("D[1]", "D[0]")),
     ],
 )
-def test_bus_naming_style_names_the_bits_and_the_sink(tmp_path, style, bits, per_bit):
+def test_bus_naming_style_names_the_bits_and_the_sink(tmp_path, style, bits, grouped):
     macro_lib = tmp_path / "mem.lib"
+    attribute = f'bus_naming_style : "{style}";' if style else ""
     macro_lib.write_text(
-        f"library (mem_lib) {{ {style}type (data) {{ bit_from : 1; bit_to : 0; }} "
+        f"library (mem_lib) {{ {attribute} type (data) {{ bit_from : 1; bit_to : 0; }} "
         "cell (memory) { bus (D) { bus_type : data; direction : input; } } }"
     )
     stdcell_lib = tmp_path / "stdcell.lib"
@@ -268,12 +247,47 @@ def test_bus_naming_style_names_the_bits_and_the_sink(tmp_path, style, bits, per
     assert library.bus_pins("memory", "D") == bits
 
     before = [*_BEFORE, "wire n;", "memory mem (.D({n, b}));"]
-    violators = ("u0/X", f"mem/{bits[0]}")
-    # The repair may rewrite the bus as one concatenation or as one port per bit.
-    for connections in ("(.D({n2, b}))", f"({per_bit[0]}, {per_bit[1]})"):
-        after = [*_AFTER, "wire n2;", f"memory mem {connections};"]
-        diff = _check(tmp_path, library, after, before=before, violations=violators)
-        assert diff.sinks == ["ff0/D", "ff1/D", "ff2/D", f"mem/{bits[0]}"]
+    # A grouped port follows OpenSTA's bus style. An explicit port in an
+    # export supplies its own spelling, including a Liberty-style identifier.
+    for connections, sink in [
+        (".D({n2, b})", grouped[0]),
+        (rf".\{grouped[0]} (n2), .\{grouped[1]} (b)", grouped[0]),
+        (rf".\{bits[0]} (n2), .\{bits[1]} (b)", bits[0]),
+    ]:
+        after = [*_AFTER, "wire n2;", f"memory mem ({connections});"]
+        diff = _check(
+            tmp_path, library, after, before=before, violations=[f"mem/{grouped[0]}"]
+        )
+        assert diff.original_sinks == ["ff0/D", "ff1/D", "ff2/D", f"mem/{grouped[0]}"]
+        assert diff.sinks == ["ff0/D", "ff1/D", "ff2/D", f"mem/{sink}"]
+
+
+def test_each_analysis_reads_the_pin_names_of_its_own_export(flow):
+    macro = flow.dir / "mem.lib"
+    macro.write_text(
+        'library (mem) { bus_naming_style : "%s_%d"; '
+        "type (data) { bit_from : 1; bit_to : 0; } cell (memory) { "
+        'bus (D) { bus_type : data; pin ("D_1:0") { direction : input; } } } }'
+    )
+    flow.original.write_text(
+        _verilog([*_BEFORE, "wire n;", "memory mem (.D({n, b}));"])
+    )
+    candidate = _verilog([*_AFTER, "memory mem (.D_1(n2), .D_0(b));"])
+    flow.candidate.write_text(candidate)
+    flow.repeats = dict.fromkeys((1, 2), candidate)
+    flow.violators.write_text(_VIOLATORS.replace("u0/X", "mem/D[1]"))
+
+    flow.run(libraries=[flow.liberty, str(macro)])
+
+    for stage, path, pin in [
+        ("baseline", flow.dir / "preplacement_original_sinks.txt", "mem/D[1]"),
+        ("candidate", flow.dir / "preplacement_sinks.txt", "mem/D_1"),
+    ]:
+        assert (
+            flow.sessions[stage].commands[0]
+            == f"set sinks_path {tcl_literal(str(path))}"
+        )
+        assert path.read_text().splitlines() == ["ff0/D", "ff1/D", "ff2/D", pin]
 
 
 @pytest.mark.parametrize("style", ["%s", "%d", "%d_%s", "%s%%d", "%s_%d_%d", "bus"])
