@@ -1,0 +1,1 @@
+- `klt lvs --check` can verify a default gate-level report after the checkout moves when a pin-order library includes another file in the checkout (#9796).

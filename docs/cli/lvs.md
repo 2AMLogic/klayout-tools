@@ -2072,11 +2072,14 @@ the off-host staging rules of `klt sim`. The target is the first token after
 the directive (quotes are dropped; a `$` or `;` comment after it and a `+`
 continuation line change nothing), a relative target resolves from the
 including file's directory, and `$VAR` and `~` are not expanded. A readable
-file is recorded `{"path", "sha256"}` whatever sits beside it, and a path under
-the resolved PDK root is the `"$PDK_ROOT/<relative>"` string. `--check` verifies
-each one like the library itself: an edit inside an included file is `drifted`
-(exit 3) naming that file in `checks[].file`, a deleted one is `unverifiable`
-(exit 4), a restored one `match` (exit 0).
+file is recorded with its path and SHA-256 digest. Even with `portable_paths`
+omitted or false, a file under the resolved PDK root uses `"$PDK_ROOT/<relative>"`.
+Files elsewhere in the checkout that Git does not ignore use
+`{"path": "<repo-relative>", "scope": "repo"}`. Git-ignored and external
+files outside the PDK keep their absolute paths.
+`--check` names an edited include in `checks[].file` and reports `drifted`
+(exit 3). Deleting the include gives `unverifiable` (exit 4), and restoring
+its original bytes gives `match` (exit 0).
 
 Each include is recorded on its own, so one that cannot be pinned is never
 silent and never hides a readable sibling: it is recorded

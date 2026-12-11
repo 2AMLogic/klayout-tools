@@ -21,15 +21,19 @@ path rather than claim a transform the compare did not see.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 from ._digest import sha256_file
 from ._report_verify import get_path, hash_check, resolve_committed_path
 from ._report_verify_hints import input_not_found_entry
-from .env_provenance import repo_relative_path
+from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance_repo import prime_exclusions
+from .env_provenance_walk import common_repo_root
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
+from .lvs_portable import explicit_pdk_root
+from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import (
     expand_pdk_root_token,
     is_pdk_root_token,
@@ -223,27 +227,31 @@ def portable_pin_order_files(
 def portable_pin_order_sources(
     sources: Any, pdk_root: str | None, repo_root: str | None
 ) -> Any:
-    """``provenance.pin_order_sources[].path`` in the default-report spelling
-    :func:`portable_pin_order_path` gives it (issues #5812, #9778), so a
-    committed report neither leaks the PDK's install location nor pins the
-    producing checkout's absolute path. Each ``includes[].path`` (#8306) takes
-    the PDK token alone: an include is a file the library reads, not a
-    pin-order file the request names. Same types, no new fields."""
+    """Record libraries and their include closure using the same PDK and
+    checkout roots as the report's explicit pin-order files."""
     if not isinstance(sources, list):
         return sources
 
-    def rewrite(item: Any, repo: str | None) -> Any:
+    def rewrite(item: Any) -> Any:
         if not isinstance(item, dict):
             return item
         path, includes = item.get("path"), item.get("includes")
-        portable = portable_pin_order_path(path, pdk_root, repo)
+        portable = portable_pin_order_path(path, pdk_root, repo_root)
         if portable is not path:
             item = {**item, "path": portable}
         if isinstance(includes, list):
-            item = {**item, "includes": [rewrite(inc, None) for inc in includes]}
+            prime_exclusions(
+                repo_root,
+                (
+                    inc["path"]
+                    for inc in includes
+                    if isinstance(inc, dict) and isinstance(inc.get("path"), str)
+                ),
+            )
+            item = {**item, "includes": [rewrite(inc) for inc in includes]}
         return item
 
-    return [rewrite(entry, repo_root) for entry in sources]
+    return [rewrite(entry) for entry in sources]
 
 
 def discard_unseen_preparation(
@@ -418,46 +426,65 @@ def source_route_replay_options(committed: dict[str, Any]) -> dict[str, Any]:
     return {SERIALIZED_ROUTE_OPTION: True} if predates_source_route(committed) else {}
 
 
-def _respelled(committed: Any, fresh: Any) -> bool:
-    """Whether ``committed`` is an absolute path an earlier build wrote where
-    this one writes the same file portably (:func:`portable_pin_order_path`)."""
-    return (
-        isinstance(committed, str) and os.path.isabs(committed) and fresh != committed
-    )
+def _pin_order_paths(report: dict[str, Any]) -> Iterator[tuple[tuple[str, ...], Any]]:
+    """The exact diff path and recorded file name for each pin-order input."""
+    field = ("reference_conversion", "pin_order_files")
+    files = get_path(report, field)
+    if isinstance(files, list):
+        for index, path in enumerate(files):
+            yield (*field, str(index)), path
+    field = ("provenance", "pin_order_sources")
+    sources = get_path(report, field)
+    if not isinstance(sources, list):
+        return
+    for index, source in enumerate(sources):
+        base = (*field, str(index))
+        yield (*base, "path"), get_path(source, ("path",))
+        includes = get_path(source, ("includes",))
+        if isinstance(includes, list):
+            for position, include in enumerate(includes):
+                leaf = (*base, "includes", str(position), "path")
+                yield leaf, get_path(include, ("path",))
 
 
 def _respelled_pin_order_paths(
-    committed: dict[str, Any], fresh: dict[str, Any]
+    committed: dict[str, Any], fresh: dict[str, Any], inputs: tuple[str, str]
 ) -> set[tuple[str, ...]]:
-    """Pin-order path fields (issue #9778) a report records as an absolute
-    string that the fresh rerun records as a ``$PDK_ROOT`` token or a
-    ``{path, scope}`` envelope. The spelling differs, not the file: each
-    library's ``sha256`` is still diffed."""
+    """Exclude individual absolute paths that now name the same file portably.
+    Digests, skipped targets, and changes in which file was read stay diffed."""
+    absolute = {
+        field: path
+        for field, path in _pin_order_paths(committed)
+        if isinstance(path, str) and os.path.isabs(path)
+    }
+    if not absolute:
+        return set()
+    repo_root = common_repo_root(inputs, find_repo_root=find_repo_root)
+    pdk_root = None
     found: set[tuple[str, ...]] = set()
-    for field, key in (
-        (("reference_conversion", "pin_order_files"), None),
-        (("provenance", "pin_order_sources"), "path"),
-    ):
-        old, new = get_path(committed, field), get_path(fresh, field)
-        if not (isinstance(old, list) and isinstance(new, list)):
+    for field, path in _pin_order_paths(fresh):
+        old = absolute.get(field)
+        if old is None or old == path:
             continue
-        for index, (was, now) in enumerate(zip(old, new, strict=False)):
-            if key is not None:
-                was = was.get(key) if isinstance(was, dict) else None
-                now = now.get(key) if isinstance(now, dict) else None
-            if _respelled(was, now):
-                found.add((*field, str(index), *((key,) if key else ())))
+        if is_pdk_root_token(path) and pdk_root is None:
+            explicit = get_path(fresh, ("reference_conversion", "pdk_root"))
+            variant = get_path(fresh, ("provenance", "pdk", "name"))
+            try:
+                pdk_root = (
+                    explicit_pdk_root(explicit) or find_pdk(variant=variant)["root"]
+                )
+            except PdkNotFoundError:
+                continue
+        if portable_pin_order_path(old, pdk_root, repo_root) == path:
+            found.add(field)
     return found
 
 
 def pin_order_rerun_excludes(
-    committed: dict[str, Any], fresh: dict[str, Any]
+    committed: dict[str, Any], fresh: dict[str, Any], inputs: tuple[str, str]
 ) -> set[tuple[str, ...]]:
-    """``--rerun`` drift paths to ignore for pin-order records an earlier build
-    wrote differently: those of a report written before issue #8306 added
-    ``sha256`` (and its ``includes`` closure) to
-    ``provenance.pin_order_sources``, and (issue #9778) a path it spelled as an
-    absolute string where this build records the file portably."""
+    """Ignore newly added hashes and include closures on pre-#8306 records,
+    and path spelling changes on legacy library or include records."""
     sources = get_path(committed, ("provenance", "pin_order_sources"))
     legacy = (
         {
@@ -469,4 +496,4 @@ def pin_order_rerun_excludes(
         if isinstance(sources, list)
         else set()
     )
-    return legacy | _respelled_pin_order_paths(committed, fresh)
+    return legacy | _respelled_pin_order_paths(committed, fresh, inputs)
