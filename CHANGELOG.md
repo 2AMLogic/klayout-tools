@@ -15,6 +15,23 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt signoff` no longer refuses a matching IHP runset LVS report whose
+  reference states one multiplied device as parallel unit cards** (#9753,
+  2026-12-10): `sg13g2.lvs` and `sg13cmos5l.lvs` simplify their reference, so
+  N identical parallel unit cards become one device with a summed `m`, but
+  `device_census.reference_source` counted one per card and signoff item 4
+  reported `source class 'CAP_CMIM' requires 70 converted device cards, but
+  the reference accounts for 69` on a `status: match` report. For those two
+  decks `reference_source` now counts cards identical in device class, nets
+  and `key=value` parameters once (not when `deck_vars.no_simplify` is `true`,
+  unless `combine_devices` is also `true`). The fold is narrower than the
+  runset's on purpose: series chains, cards that differ in a parameter, the
+  generic RF classes and a call the runset cannot convert are never folded, so
+  a genuinely lost card is still reported. Checked against all 41 IHP unit
+  controls: one source census changes (`rfcmim_combiner_cases`, 11 to 10
+  against the runset's 9). Every other deck is unchanged. Existing reports
+  keep their old counts; re-run `klt lvs` to pick the fix up.
+
 ## 0.10.1 (2026-12-10)
 
 - **`--check --format text` prints a drifted check's identity label on an

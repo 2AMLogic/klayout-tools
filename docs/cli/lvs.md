@@ -976,6 +976,16 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   including the ones it renames), plus every device card the plain reader
   keeps (`M`/`Q`/`D`/`C`/`R`/`L`..., keyed by the model name the plain
   reader gives the class). `null` when the reference cannot be re-read.
+  For the IHP `sg13g2.lvs` and `sg13cmos5l.lvs`, duplicate parallel cards are
+  folded the way the runset folds its reference (issue #9753): unless
+  `deck_vars.no_simplify` is `true` (or `deck_vars.combine_devices` is `true`),
+  N cards identical in device class, nets and `key=value` parameters count
+  once, as the one multiplied device the runset made of them does in
+  `device_census.reference`. The fold is narrower than the runset's: series
+  chains, cards that differ in a parameter, the reader's generic RF classes
+  (varactors, inductors) and a call the runset cannot convert are never folded,
+  so a genuinely lost card is still counted. Every other deck keeps one count
+  per card.
   `reference_source_subcircuits` counts the subset read as in-scope
   subcircuit calls, using the same upper-cased names. This distinguishes a
   model the pinned SKY130 delegate renames on an X card from a primitive
