@@ -636,6 +636,20 @@ The `"place"` stage's `global_placement` call runs with `-routability_driven
 requires a linked `create_clock`, which is already in effect by this point in
 every non-floorplan stage script.
 
+During `place` and `cts`, OpenROAD can exit zero even when `detailed_placement`
+reports unresolved violations. If it emits `DPL-0701`, `klt` exits 1 before
+committing that stage or starting the next. With `--format json`, the
+single-corner error on stderr identifies the stage in `error.stage` and gives
+the legalizer's integer count in `error.placement.remaining_violation_count`.
+The invocation record in `error.message` points to the retained OpenROAD logs.
+`DPL-0700` is a progress warning. The stage can still succeed if recovery
+places the remaining cells.
+
+If repair inserts cells too wide for the available row sites, put the
+offending wide cells in `library.dont_use`. Keep the patterns narrow so
+repair can use other buffers. When the floorplan has room to spread cells,
+try lowering `placement_density`.
+
 The `"route"` stage runs `repair_antennas <diode_cell>` immediately after
 `detailed_route`, followed by a second `detailed_route` pass (issue #759, P&R
 survey §2.7/§3.3 Priority 3) — inserting a diode instance on a violating net
@@ -665,7 +679,10 @@ each stage in order is skipped iff its record exists, its input hash matches,
 and every listed artifact is still on disk. The first stage that fails the
 check — and every stage after it — runs normally. If every stage up to
 `target_stage` is reusable, only the DEF→GDS merge (and any `post_route_spef`
-pass) and response assembly run.
+pass) and response assembly run. When upgrading from a version that accepted
+placements without checking for `DPL-0701`, the first resume can reuse the
+floorplan. It re-runs `place` and each subsequent stage up to the requested
+target. Later resumes can reuse those successful checkpoints.
 
 The input hash covers the previous stage's hash (so a change invalidates all
 later stages), the request document except `target_stage` and `threads`, the stage's
