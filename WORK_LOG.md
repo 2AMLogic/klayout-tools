@@ -11,6 +11,12 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-11
 
+- **PR #9794**: fix: disclose region-local ABC timing in arithmetic measurements
+- **PR #9793**: fix: record pin-order files repo-relative in the default LVS report
+- **PR #9789**: fix(place-and-route): fail stages when legalization leaves violations
+- **Issue #9778** (closed): klt lvs: provenance.pin_order_sources records non-PDK pin-order files as absolute paths, so --check fails from another checkout
+- **Issue #9760** (closed): synthesize: arithmetic meets_constraint falls back to the region-local ABC delay with no scope disclosure
+- **Issue #9782** (closed): place-and-route: reports status ok after the legalizer leaves illegal cells (DPL-0701 "did not fully converge"); no placement-legality gate
 - **PR #9788**: fix(drc): refuse over-ceiling batch timeouts before submitting
 - **PR #9784**: fix: report ABC synthesis delay and targets as region-local
 - **PR #7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log
