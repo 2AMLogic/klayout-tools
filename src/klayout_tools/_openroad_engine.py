@@ -320,11 +320,21 @@ def run_openroad(
     Keep partial logs; anchor on ``repo_root``; raise ``error_cls`` if launch fails."""
     invocation_id = uuid.uuid4().hex
     script_hash = sha256_file(script_path)
+    argv = [
+        "openroad",
+        "-no_init",
+        "-exit",
+        *([] if threads is None else ["-threads", str(threads)]),
+        "-metrics",
+        metrics_path,
+        script_path,
+    ]
     logs = _LiveLogs(
         script_path,
         metrics_path,
         invocation_id=invocation_id,
         script_hash=script_hash,
+        argv=argv,
         repo_root=repo_root,
     )
 
@@ -341,16 +351,6 @@ def run_openroad(
         container_id = logs.record["container_id"] or logs.read_container_id()
         _kill_openroad_run(proc, container_id, invocation_id)
 
-    thread_args = [] if threads is None else ["-threads", str(threads)]
-    argv = [
-        "openroad",
-        "-no_init",
-        "-exit",
-        *thread_args,
-        "-metrics",
-        metrics_path,
-        script_path,
-    ]
     with _termination_signals() as arm_signals:
         try:
             proc = Popen(

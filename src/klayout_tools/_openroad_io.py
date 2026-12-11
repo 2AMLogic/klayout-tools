@@ -21,7 +21,12 @@ import os
 from collections.abc import Iterable
 from typing import Any
 
-from ._openroad_engine import OpenRoadResult
+from ._openroad_engine import OpenRoadResult, openroad_version
+
+#: Bound on the stderr head quoted when OpenROAD rejects its invocation
+#: without a diagnostic (issue #9763).
+_STDERR_HEAD_LINES = 5
+_STDERR_TAIL_LINES = 3
 
 
 def write_script(
@@ -78,9 +83,28 @@ def format_engine_error(
         message = f"openroad {context} failed: {bare_error_lines[-1]}"
     else:
         tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
-        tail = " ".join(tail_source[-3:]) if tail_source else "no output captured"
+        tail = (
+            " ".join(tail_source[-_STDERR_TAIL_LINES:])
+            if tail_source
+            else "no output captured"
+        )
         message = f"openroad {context} exited with code {completed.returncode}: {tail}"
+        if completed.returncode not in (0, None):
+            message += _rejected_invocation_clauses(completed)
     return message + "".join(f" -- {hint}" for hint in hints if hint is not None)
+
+
+def _rejected_invocation_clauses(completed: OpenRoadResult) -> str:
+    """The extra ``--`` clauses for a non-zero exit with no diagnostic."""
+    stderr_lines = (completed.stderr or "").strip().splitlines()
+    clauses = ""
+    if len(stderr_lines) > _STDERR_TAIL_LINES:
+        head = " | ".join(line.strip() for line in stderr_lines[:_STDERR_HEAD_LINES])
+        clauses += f" -- first stderr lines: {head}"
+    version = openroad_version()
+    if version is not None:
+        clauses += f" -- openroad -version: {version}"
+    return clauses
 
 
 def read_metrics(

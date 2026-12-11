@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from klayout_tools import _openroad_engine as engine
-from klayout_tools import place_and_route_sta, post_route_sta
+from klayout_tools import _openroad_io, place_and_route_sta, post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint, run_openroad
 from klayout_tools._openroad_io import format_engine_error, read_metrics, write_script
 from klayout_tools.place_and_route import PlaceAndRouteError, _engine_error_message
@@ -155,11 +155,70 @@ def test_format_engine_error_bare_error_then_tail_fallbacks():
         "openroad sta run failed: Error: b"
     )
     tail = _completed(3, stdout="ignored stdout", stderr="l1\nl2\nl3\nl4\n")
+    # The last-three-lines tail is unchanged; a non-zero exit adds the stderr
+    # head after it (issue #9763; see the rejected-invocation tests below).
     assert format_engine_error(tail, context="sta run") == (
         "openroad sta run exited with code 3: l2 l3 l4"
+        " -- first stderr lines: l1 | l2 | l3 | l4"
     )
     assert format_engine_error(_completed(2), context="sta run") == (
         "openroad sta run exited with code 2: no output captured"
+    )
+
+
+_USAGE = "\n".join(
+    ["Usage: openroad [-help] [-version] [-no_init]", "-threads count", "-exit"]
+    + ["-metrics file", "-log file", "cmd_file"]
+)
+
+
+def test_rejected_invocation_names_the_stderr_head_and_engine_version(monkeypatch):
+    """A non-zero exit with only usage text (issue #9763) quotes the first
+    stderr lines -- bounded -- and the ``openroad -version`` string."""
+    monkeypatch.setattr(_openroad_io, "openroad_version", lambda: "26Q4-1310-gabc")
+    message = format_engine_error(
+        _completed(1, stderr=_USAGE + "\n"), context="'route' stage", hints=("hint",)
+    )
+    assert message == (
+        "openroad 'route' stage exited with code 1: -metrics file -log file cmd_file"
+        " -- first stderr lines: Usage: openroad [-help] [-version] [-no_init]"
+        " | -threads count | -exit | -metrics file | -log file"
+        " -- openroad -version: 26Q4-1310-gabc -- hint"
+    )
+
+
+def test_rejected_invocation_omits_an_unresolvable_version_and_a_redundant_head():
+    # `openroad_version()` is stubbed to None (conftest): omitted cleanly.
+    long_head = format_engine_error(_completed(1, stderr=_USAGE), context="sta run")
+    assert "openroad -version" not in long_head
+    assert "-- first stderr lines: Usage: openroad" in long_head
+    # Output on stdout only: there are no stderr lines to quote.
+    assert "first stderr lines" not in format_engine_error(
+        _completed(1, stdout=_USAGE), context="sta run"
+    )
+    # Three lines or fewer: the tail already shows all of stderr.
+    assert format_engine_error(
+        _completed(1, stderr="a\nb\nc\n"), context="sta run"
+    ) == ("openroad sta run exited with code 1: a b c")
+
+
+def test_rejected_invocation_clauses_are_scoped_to_nonzero_undiagnosed_exits(
+    monkeypatch,
+):
+    def forbidden():
+        raise AssertionError("openroad -version must not be probed here")
+
+    monkeypatch.setattr(_openroad_io, "openroad_version", forbidden)
+    # A diagnosed failure keeps its existing message and costs no probe.
+    assert format_engine_error(
+        _completed(1, stderr="[ERROR ORD-1] bad\n" + _USAGE), context="sta run"
+    ) == ("openroad sta run failed: [ERROR ORD-1] bad")
+    # So does an exit-0 run the caller still reports on (e.g. an empty SDF).
+    assert format_engine_error(
+        _completed(0, stderr=_USAGE), context="sta run"
+    ).startswith("openroad sta run exited with code 0: ")
+    assert "first stderr lines" not in format_engine_error(
+        _completed(0, stderr=_USAGE), context="sta run"
     )
 
 
