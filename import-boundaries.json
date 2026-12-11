@@ -782,6 +782,8 @@
         "klayout_tools.lvs_runset_environment",
         "klayout_tools.lvs_runset_findings",
         "klayout_tools.lvs_runset_label_layers",
+        "klayout_tools.lvs_runset_net_tie_tokens",
+        "klayout_tools.lvs_runset_net_ties",
         "klayout_tools.lvs_runset_ports",
         "klayout_tools.lvs_runset_power",
         "klayout_tools.lvs_same_nets",
@@ -815,6 +817,7 @@
       "modules": [
         "klayout_tools.cli.mom_cmd",
         "klayout_tools.mom",
+        "klayout_tools.mom_outline",
         "klayout_tools.mom_spec"
       ]
     },
@@ -1349,6 +1352,7 @@
         "klayout_tools.sim_batch_stale",
         "klayout_tools.sim_batch_transport",
         "klayout_tools.sim_batch_cancel",
+        "klayout_tools.sim_batch_capacity",
         "klayout_tools.sim_batch_capacity_retry",
         "klayout_tools.sim_batch_capacity_watch",
         "klayout_tools.sim_batch_contract",
@@ -1378,6 +1382,7 @@
         "klayout_tools.sim_batch_memory",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
+        "klayout_tools.sim_batch_progress",
         "klayout_tools.sim_batch_netlist",
         "klayout_tools.sim_batch_receipt",
         "klayout_tools.sim_batch_version_remedy",

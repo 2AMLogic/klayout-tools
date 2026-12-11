@@ -796,11 +796,7 @@ mod tests {
     const EPS0_F_PER_M: f64 = 8.854_187_812_8e-12;
 
     fn bar_conductor(name: &str, b: BoxRequest) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![b],
-            conductivity_s_per_m: None,
-        }
+        ConductorRequest::from_boxes(name.to_string(), vec![b], None)
     }
 
     fn wire_box(x1: f64, y1: f64, z1: f64) -> BoxRequest {
@@ -1060,9 +1056,9 @@ mod tests {
         // different transverse (y) positions -- classify_full_wave_bars
         // must combine them into a single equivalent thin wire: summed
         // cross-sectional area and an area-weighted transverse centroid.
-        let go = ConductorRequest {
-            name: "go".to_string(),
-            boxes: vec![
+        let go = ConductorRequest::from_boxes(
+            "go".to_string(),
+            vec![
                 BoxRequest {
                     x0_um: 0.0,
                     y0_um: 0.0,
@@ -1080,8 +1076,8 @@ mod tests {
                     z1_um: 2.0,
                 },
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let conductors = [go];
         let layout = geometry::classify_full_wave_bars(&conductors).unwrap();
 
@@ -1129,9 +1125,9 @@ mod tests {
         // isolation) -- confirms the full solve, not just classification,
         // picks up the relaxation and still reports a per-*conductor* (not
         // per-box) impedance matrix.
-        let go = ConductorRequest {
-            name: "go".to_string(),
-            boxes: vec![
+        let go = ConductorRequest::from_boxes(
+            "go".to_string(),
+            vec![
                 BoxRequest {
                     x0_um: 0.0,
                     y0_um: 0.0,
@@ -1149,8 +1145,8 @@ mod tests {
                     z1_um: 2.0,
                 },
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let ret = bar_conductor(
             "return",
             BoxRequest {
@@ -1193,15 +1189,15 @@ mod tests {
 
     /// Open U, 2 um legs (centrelines (0,100) -> (0,0) -> (120,0) -> (120,100)).
     fn u_winding() -> ConductorRequest {
-        ConductorRequest {
-            name: "u".to_string(),
-            boxes: vec![
+        ConductorRequest::from_boxes(
+            "u".to_string(),
+            vec![
                 flat_box(-1.0, 1.0, 1.0, 100.0),
                 flat_box(-1.0, -1.0, 121.0, 1.0),
                 flat_box(119.0, 1.0, 121.0, 100.0),
             ],
-            conductivity_s_per_m: Some(5.8e7),
-        }
+            Some(5.8e7),
+        )
     }
 
     /// Frequency-domain partial impedance matrix (ohms) for `conductors`.
@@ -1242,14 +1238,14 @@ mod tests {
     fn l_winding_equals_the_sum_of_its_perpendicular_legs() {
         // Perpendicular legs couple by exactly zero, so the L path's impedance
         // is the sum of its two legs' self impedances.
-        let l = ConductorRequest {
-            name: "l".to_string(),
-            boxes: vec![
+        let l = ConductorRequest::from_boxes(
+            "l".to_string(),
+            vec![
                 flat_box(0.0, -1.0, 301.0, 1.0),
                 flat_box(299.0, 1.0, 301.0, 200.0),
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let legs = [
             bar_conductor("a", flat_box(0.0, -1.0, 300.0, 1.0)),
             bar_conductor("b", flat_box(299.0, 0.0, 301.0, 200.0)),
