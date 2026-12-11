@@ -1370,14 +1370,11 @@ def _cross_name_short_findings(
 def _expected_conductor_region(
     kdb: Any, boxes: list[tuple[float, float, float, float]], dbu: float, field: str
 ) -> Any:
-    from ._layout import clip_box
+    from .erc_spec_boxes import grid_box
 
     region = kdb.Region()
     for index, box_um in enumerate(boxes):
-        try:
-            box = clip_box(kdb, box_um, dbu)
-        except (TypeError, OverflowError) as exc:
-            raise ErcError(f"{field}[{index}] exceeds the layout grid range") from exc
+        box = grid_box(kdb, box_um, dbu, f"{field}[{index}]")
         if box.left == box.right or box.bottom == box.top:
             raise ErcError(f"{field}[{index}] collapses on the layout grid")
         region.insert(box)
