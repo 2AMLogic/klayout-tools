@@ -5,7 +5,13 @@ Split out of `tests/test_synthesize.py` to respect the per-file size ratchet.
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from klayout_tools import synthesize
+from klayout_tools.cli import main
+from test_synthesize import _setup_dont_use_env, _stub_yosys_success
 
 _ABC_STIME_LINE = (
     'ABC: WireLoad = "none"  Gates =    297 (  5.7 %)   Cap =  6.2 ff ( 12.4 %)'
@@ -59,3 +65,47 @@ def test_timing_regions_single_region_and_no_stime(tmp_path):
 
     log.write_text(_banner("top") + "\nABC: nothing here\n")
     assert synthesize._read_abc_timing(str(log), None) is None
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+def test_cli_reports_the_region_local_delay_and_target(tmp_path, monkeypatch, capsys):
+    request = _setup_dont_use_env(
+        tmp_path,
+        monkeypatch,
+        {
+            "clock_period_ns": 4,
+            "abc_constr": {"driving_cell": "sky130_fd_sc_hd__o21a_2", "load_ff": 12.5},
+        },
+    )
+    _stub_yosys_success(
+        monkeypatch,
+        abc_log_lines="\n".join(
+            [
+                _banner("sub"),
+                _ABC_STIME_LINE.replace("2485.93 ps", "3910.55 ps"),
+                _banner("gcd"),
+                _ABC_STIME_LINE,
+            ]
+        ),
+    )
+
+    assert main(["synthesize", request, "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["abc_constr"]["load_ff"] == 12.5
+    timing = report["timing"]
+    assert timing["regions"] == [
+        {"module": "sub", "critical_path_ps": 3910.55},
+        {"module": "gcd", "critical_path_ps": 2485.93},
+    ]
+    assert timing["critical_path_ps"] == 3910.55
+    assert timing["delay_target_ps"] == 4000
+    assert timing["scope"] == "region_local"
+    assert "sink load across region boundaries" in timing["scope_note"]
+    assert "design-wide timing closure" in timing["scope_note"].lower()
+
+    assert main(["synthesize", request]) == 0
+    text = capsys.readouterr().out
+    assert "critical_path_ps: 3910.55" in text and "target: 4000 ps" in text
+    assert "region-local" in text and "wire_load: none" in text
+    assert f"output_load: {report['abc_constr']['load_ff']:g} fF" in text
+    assert timing["scope_note"] in text
