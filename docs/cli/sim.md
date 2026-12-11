@@ -3245,7 +3245,13 @@ A `batch` run's response fills the same additive `environment.remote` slot
   "client_submitted_at": "2026-10-15T17:00:00.120000Z",
   "client_launched_at": "2026-10-15T17:00:02.480000Z",
   "client_status_terminal_at": "2026-10-15T17:08:31.050000Z",
-  "client_collected_at": "2026-10-15T17:08:33.910000Z"
+  "client_collected_at": "2026-10-15T17:08:33.910000Z",
+  "capacity_wait": {
+    "requested_s": 600.0,
+    "source": "flag",
+    "waited_s": 0.0,
+    "attempts": 0
+  }
 }
 ```
 
@@ -3274,6 +3280,28 @@ reports only the first two, a failed job the first three. Under sharding every
 `fleet[]` entry carries its own set. Queue/provisioning time is approximately
 `client_status_terminal_at - client_submitted_at - elapsed_seconds`; it is an
 approximation, since it also includes upload, launch and polling latency.
+
+Every job the reporting client launched also carries `capacity_wait`
+([#9729](https://github.com/2AMLogic/klayout-tools/issues/9729)),
+`{requested_s, source, waited_s, attempts}`, so a committed report says
+whether the submit was asked to wait for fleet capacity, for how long, and
+what the waiting cost:
+
+| Field | Measured |
+|---|---|
+| `requested_s` | the capacity-wait budget in seconds as configured: `--wait-for-capacity`, else `batch.capacity_wait_s`, else `0` (under sharding, the run's budget, never a shard's reduced share of it) |
+| `source` | `flag` (`--wait-for-capacity`), `request` (`batch.capacity_wait_s`) or `default` (neither given) -- an explicit `0` is `flag` or `request`; only `default` means "not asked" |
+| `waited_s` | the client's backoff sleep after retryable capacity refusals (`batch_no_capacity` / `batch_concurrency_cap`), to a millisecond; upload, the provisioner's own run and polling never count |
+| `attempts` | the re-launches that followed those sleeps |
+
+`waited_s` and `attempts` are `0` when the first launch succeeded, and under
+sharding every `fleet[]` entry reports its own values. A shard that a
+`--capacity-retries` pass recovers reports the sum over every pass that
+launched its job -- the pass that spent its budget and the one that launched
+-- while the pause between passes counts towards neither. The key is omitted for
+a job this client only collected -- `--attach`, or a shard `--resume`
+re-attaches to -- which has no original provenance, and for a shard that never
+launched; a launch made during `--resume` reports its own values.
 
 ### Request features and minimum runner version ([#2877](https://github.com/2AMLogic/klayout-tools/issues/2877))
 

@@ -1198,6 +1198,29 @@ enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
 
+**Capacity-wait provenance in `klt sim` batch reports (issue #9729).** For a
+corner-mode `batch` job that the reporting client launched,
+`environment.remote` (and each `fleet[]` member of a sharded run) gains the
+additive `capacity_wait` object, `{requested_s, source, waited_s, attempts}`.
+`requested_s` is the capacity-wait budget in seconds as configured --
+`--wait-for-capacity`, else `batch.capacity_wait_s`, else `0` -- before any
+shard's share of a run-wide deadline. `source` is `flag`, `request` or
+`default`, which keeps an explicit `0` (a flag or a request field) distinct
+from a setting that was never given. `waited_s` is the client's elapsed
+backoff sleep after retryable capacity refusals (`batch_no_capacity` /
+`batch_concurrency_cap`), rounded to a millisecond, and `attempts` the
+re-launches that followed those sleeps; both are zero when the first launch
+succeeded, and upload, the provisioner's own run and polling never count.
+Each launched job carries its own observed values; a shard that a
+`--capacity-retries` pass recovers reports the sum over every pass that
+launched its job, and the pause between passes counts towards neither
+field. The key is omitted for a
+job this client only collected (`--attach`, or a shard `--resume` re-attaches
+to), which has no original provenance, and for a shard that never launched; a
+launch made during `--resume` reports its own values. Additive fields only; no
+`schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md), "Three budgets, and
+the fleet's whole-job ceiling".
+
 `klt sim --backend batch --dry-run`'s `published_runner.images[]` entries
 (issue #5851) gain the additive `ngspice_version` and `pdk_snapshot` fields
 each AMI-manifest image publishes, `null` for a legacy entry — the same
