@@ -26,6 +26,18 @@ COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
 _INCLUDE_LABEL_PREFIX = "include "
 
 
+def staged_include_sources(staged: sim_staging.StagedNetlist | None) -> dict[str, str]:
+    """Map upload names to original files, including sources rewritten for upload."""
+    if staged is None:
+        # A legacy attach can collect artifacts without a local staging manifest.
+        return {}
+    return {
+        item.staged_name: os.path.abspath(item.source_path)
+        for item in staged.includes
+        if item.source_path is not None
+    }
+
+
 def submitted_digests(spec: BatchJobSpec) -> tuple[str, list[str]]:
     """Staged deck and include digests in worker resolution order."""
     deck, *includes = [
