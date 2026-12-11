@@ -102,7 +102,11 @@ def test_engine_scripts_elaborate_and_lower_each_side_in_order(tmp_path):
     proc_idxs = [i for i, line in enumerate(comb_lines) if line == "proc"]
     assert len(proc_idxs) == 2
     for i in proc_idxs:
-        assert comb_lines[i + 1 : i + 3] == ["opt_clean", "hierarchy -check -top top"]
+        # Issue #9770: the combinational recipe elaborates (`hierarchy`) before
+        # `proc` too, so a `-defer`red module-qualified override is materialized
+        # before it is lowered. No `memory_map` here: it is sequential-only.
+        assert comb_lines[i - 1] == "hierarchy -check -top top"
+        assert comb_lines[i + 1] == "opt_clean"
 
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
