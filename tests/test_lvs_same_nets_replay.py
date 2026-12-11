@@ -202,9 +202,13 @@ def test_a_rejected_pair_is_echoed_and_replays_its_own_mismatch(tmp_path):
         "layout": "A",
         "layout_id": 0,
         "layout_structural_id": None,
+        "layout_circuit": None,
+        "layout_anchor": None,
         "reference": "Y",
         "reference_id": 1,
         "reference_structural_id": None,
+        "reference_circuit": None,
+        "reference_anchor": None,
     }
 
     result = _rerun(tmp_path, report, "rejected")

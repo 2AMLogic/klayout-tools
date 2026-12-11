@@ -387,6 +387,28 @@
       },
       "additionalProperties": true
     },
+    "net_anchor": {
+      "type": ["object", "null"],
+      "description": "One drawn conductor shape of a layout net (issue #9810; the layout_locations item payload without its net name): the net's first conductor shape in deck stack order, and on that layer the box that sorts first by (left, bottom, right, top), in top-cell coordinates (micrometres). Null when the layout net has no resolvable conductor shape, the layout was not extracted inline, or the row has no layout net.",
+      "required": ["cell", "layer", "datatype", "bbox_um"],
+      "properties": {
+        "cell": {"type": "string"},
+        "layer": {"type": "integer"},
+        "datatype": {"type": "integer"},
+        "bbox_um": {
+          "type": "object",
+          "required": ["left", "bottom", "right", "top"],
+          "properties": {
+            "left": {"type": "number"},
+            "bottom": {"type": "number"},
+            "right": {"type": "number"},
+            "top": {"type": "number"}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
     "options": {
       "type": "object",
       "description": "Resolved request options that shape what was compared. Keys are always present.",
@@ -833,7 +855,7 @@
         "side": {"enum": ["layout", "reference", "both"]},
         "net": {
           "type": ["object", "null"],
-          "description": "{layout, reference} names plus (klayout engine, issue #5833) each side's per-report stable net id and (issue #9342) each side's attachment-list structural id — null on a side with no net, or naming a supply group for net.supply_fragmented. Ids are unique within one report and side only; the klayout-runset engine's objects carry the two name keys only.",
+          "description": "{layout, reference} names plus (klayout engine, issue #5833) each side's per-report stable net id, (issue #9342) each side's attachment-list structural id and (issue #9810) each side's owning circuit and the layout net's drawn anchor — null on a side with no net, or naming a supply group for net.supply_fragmented. Ids are unique within one report and side only; the klayout-runset and netgen engines' objects carry the two name keys only. The four #9810 keys are optional: a version-3 report from before them lacks them.",
           "required": ["layout", "reference"],
           "properties": {
             "layout": {"type": ["string", "null"]},
@@ -841,7 +863,11 @@
             "layout_structural_id": {"type": ["string", "null"], "description": "Layout net's sorted <device>.<terminal> attachment list, comma-joined (issue #9342, klayout engine); separates same-named nets of one circuit that share layout_id. Null when the event carried no layout net or that net has no device terminal."},
             "reference": {"type": ["string", "null"]},
             "reference_id": {"type": ["integer", "null"], "minimum": 0},
-            "reference_structural_id": {"type": ["string", "null"], "description": "Reference net's attachment list, same derivation as layout_structural_id. Null when the event carried no reference net or that net has no device terminal."}
+            "reference_structural_id": {"type": ["string", "null"], "description": "Reference net's attachment list, same derivation as layout_structural_id. Null when the event carried no reference net or that net has no device terminal."},
+            "layout_circuit": {"type": ["string", "null"], "description": "Name of the circuit the layout net belongs to (issue #9810, klayout engine). Null when the row has no layout net or the finding names nets only."},
+            "layout_anchor": {"$ref": "#/$defs/net_anchor"},
+            "reference_circuit": {"type": ["string", "null"], "description": "Name of the circuit the reference net belongs to (issue #9810, klayout engine). Null when the row has no reference net or the finding names nets only."},
+            "reference_anchor": {"type": "null", "description": "Always null (issue #9810): the reference input is a netlist and has no drawn geometry."}
           },
           "additionalProperties": true
         },
@@ -917,6 +943,10 @@
         "reference": {"type": ["string", "null"], "description": "Paired reference net; null for e.g. layout-only supply pins of a gate-level-verilog run."},
         "reference_id": {"type": ["integer", "null"], "minimum": 0, "description": "Reference net's per-report stable id (issue #5833, klayout engine; null when the event carried no reference net)."},
         "reference_structural_id": {"type": ["string", "null"], "description": "Reference net's attachment list, same derivation as layout_structural_id. Null when the event carried no reference net or that net has no device terminal."},
+        "layout_circuit": {"type": ["string", "null"], "description": "Name of the circuit the layout net belongs to (issue #9810, klayout engine)."},
+        "layout_anchor": {"$ref": "#/$defs/net_anchor"},
+        "reference_circuit": {"type": ["string", "null"], "description": "Name of the circuit the reference net belongs to (issue #9810, klayout engine)."},
+        "reference_anchor": {"type": "null", "description": "Always null (issue #9810): the reference input is a netlist and has no drawn geometry."},
         "pin": {"type": "boolean"},
         "heuristic": {"type": "boolean", "description": "Present only for gate-level-verilog runs with a derivable supply universe."}
       },

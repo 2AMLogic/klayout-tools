@@ -4243,6 +4243,33 @@ database (`.lyrdb`) beside the report and changes nothing in the envelope
 envelope at exit `1`). See [`cli/lvs.md`](cli/lvs.md), "`net.merged` /
 `net.split`: layout locations and `--markers`".
 
+### `klt lvs` net rows: owning circuit and layout anchor (issue #9810)
+
+Every pair-shaped net object of the `"klayout"` engine -- each
+`mismatches[].net` and each `net_correspondence[]` row -- gains four optional
+keys beside the ids of #5833/#9342: `layout_circuit` and `reference_circuit`
+(string or `null`, the name of the circuit that side's net belongs to, read off
+the compare scope the pairing was logged in), `layout_anchor` (object or
+`null`) and `reference_anchor` (always `null`). `layout_anchor` is the
+`{cell, layer, datatype, bbox_um: {left, bottom, right, top}}` payload of a
+`layout_locations` item without its `net` name: one deterministic conductor
+bounding box **of that very net**, in top-cell coordinates, in micrometres, so
+nets that share a name, a `layout_id` and a circuit still get different
+anchors. It is `null` for a missing layout net, a net with no conductor shape
+(a substrate net), and every row of a run whose layout was not extracted inline
+(`layout.netlist` reads no layout); `reference_anchor` is `null` because the
+reference input is a netlist. The anchor is a position in this run's extraction,
+not an identity across extractions (issue #5735). The keys are **omitted** on
+`"engine": "klayout-runset"` and `"netgen"`, whose rows keep their own shapes,
+and every `"klayout"` row carries all four, `null` where a side has nothing to
+say -- including the producers that name nets only (`hints.rejected`,
+`net.supply_fragmented`, the pre-compare `device.combine_incomplete`). All four
+are declared as optional properties in the shipped `lvs-response` schema and the
+`schema_version` is unchanged (additive, **no bump**). `klt lvs --check --rerun`
+tolerates a version-3 report that lacks them (a key the committed row never
+carried cannot have drifted) and compares a key it does carry like any other
+field. See [`cli/lvs.md`](cli/lvs.md), "`net_correspondence[]` entries".
+
 ### `klt render --preset` / `--pdk` (issue #9383)
 
 `klt render` adds two always-present top-level echoes: `preset` (string or

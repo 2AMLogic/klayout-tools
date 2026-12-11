@@ -28,19 +28,41 @@ This module gives every net reference a stable id that disambiguates them:
   stable across re-extractions or runs (cross-extraction structural net
   identity is issue #5735's scope, deliberately not this one).
 
+Issue #9810 adds what the ids cannot say -- *where* a net is. Each side
+carries ``*_circuit`` (the circuit the net belongs to, read off the compare
+scope the event was logged in: a net handed to the logger is a const
+reference, whose own ``Net.circuit()`` refuses to answer) and the layout side
+a ``layout_anchor`` -- :class:`~klayout_tools.extract_net_locations.\
+LayoutNetLocations`' first drawn conductor shape of that very net. The
+reference input is a netlist, so ``reference_anchor`` is always ``None``.
+
 The display-name helpers are shared with gate-level LVS and mismatch reporting.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from .extract_base import net_attachment_id, spice_safe_net_name
 
-#: The id registry a compare logger carries: ``(side, scope, raw expanded
-#: name)`` -> 0-based per-report id, plus its per-side next-id counters.
-#: ``side`` is ``"layout"`` or ``"reference"``.
-NetIdRegistry = dict[tuple[str, int, str], int]
+if TYPE_CHECKING:
+    from .extract_net_locations import LayoutNetLocations
+
+
+class NetIdRegistry(dict[tuple[str, int, str], int]):
+    """The identity registry a compare logger carries: ``(side, scope, raw
+    expanded name)`` -> 0-based per-report id (``side`` is ``"layout"`` or
+    ``"reference"``), plus in :attr:`circuits` the name of the circuit each
+    ``(side, scope)`` compares (issue #9810). Both are filled by
+    :func:`record_circuit_nets`; the per-side next-id counters ride beside it
+    (:func:`new_registry`).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.circuits: dict[tuple[str, int], str | None] = {}
+
 
 #: The four id keys every pair-shaped ``net`` object carries, all ``None``
 #: -- for a producer that has no net object to read an id or an attachment
@@ -52,6 +74,19 @@ NULL_NET_IDS: dict[str, None] = {
     "reference_id": None,
     "reference_structural_id": None,
 }
+
+#: Issue #9810's four keys -- each side's owning circuit and its drawn anchor
+#: -- all ``None``, for the same producers as :data:`NULL_NET_IDS` and for one
+#: that carries net *names* only (a ``hints.same_nets`` declaration).
+NULL_NET_ANCHORS: dict[str, None] = {
+    "layout_circuit": None,
+    "layout_anchor": None,
+    "reference_circuit": None,
+    "reference_anchor": None,
+}
+
+#: Every key beyond the two names that a synthetic pair-shaped ``net`` carries.
+NULL_NET_IDENTITY: dict[str, None] = {**NULL_NET_IDS, **NULL_NET_ANCHORS}
 
 
 def _name_or_none(obj: Any) -> str | None:
@@ -115,7 +150,7 @@ def _subcircuit_ref_name(obj: Any) -> str | None:
 def new_registry() -> tuple[NetIdRegistry, dict[str, int]]:
     """An empty id registry and its per-side counters -- one pair per
     compare logger (see ``_make_compare_logger``)."""
-    return {}, {"layout": 0, "reference": 0}
+    return NetIdRegistry(), {"layout": 0, "reference": 0}
 
 
 def record_circuit_nets(
@@ -135,8 +170,10 @@ def record_circuit_nets(
     ``begin_circuit`` twice keeps its first numbering. Defensive against
     stand-in objects (test doubles) that expose neither ``each_net`` nor
     ``expanded_name``: they simply contribute no ids, and every lookup for
-    their nets reports ``None``.
+    their nets reports ``None``. The circuit's own name is recorded under
+    ``(side, scope)`` as well (issue #9810), first one winning like the ids.
     """
+    registry.circuits.setdefault((side, scope), _name_or_none(circuit))
     each_net = getattr(circuit, "each_net", None)
     if each_net is None:
         return
@@ -184,11 +221,42 @@ def name_key(scope: int | None, net: Any) -> tuple[int, str] | None:
     return None if name is None else (scope, name)
 
 
+def circuit_of(
+    registry: NetIdRegistry | None, side: str, key: tuple[int, str] | None
+) -> str | None:
+    """The name of the circuit one side's ``_NetKey`` belongs to (issue
+    #9810): the circuit that side compared at the key's compare scope.
+
+    Read off the scope because the nets a compare logger receives are const
+    references and ``Net.circuit()`` refuses them. ``None`` where the key is
+    missing (a one-sided event, a stand-in net) or the scope never opened --
+    the same null spelling as :func:`lookup`.
+    """
+    if registry is None or key is None:
+        return None
+    return registry.circuits.get((side, key[0]))
+
+
+def anchor_of(locations: LayoutNetLocations | None, net: Any) -> dict[str, Any] | None:
+    """``net``'s drawn anchor (issue #9810): the extraction's first conductor
+    shape of that very net -- ``{"cell", "layer", "datatype", "bbox_um"}``,
+    the payload of ``layout_locations`` less its ``net`` name.
+
+    ``None`` without a net, without a bound extraction (a pre-extracted
+    ``layout.netlist``, the fake-logger tests) or when the extraction has no
+    shape to give (:meth:`LayoutNetLocations.locate`).
+    """
+    if locations is None or net is None:
+        return None
+    return locations.locate(net)
+
+
 def pair(
     registry: NetIdRegistry | None,
     a: Any,
     b: Any,
     keys: tuple[tuple[int, str] | None, tuple[int, str] | None],
+    locations: LayoutNetLocations | None = None,
 ) -> dict[str, Any]:
     """One ``mismatches[].net``/``net_correspondence[]`` object for an
     event's net pair (issue #5833): the display names ``_name_or_none``
@@ -201,8 +269,16 @@ def pair(
     circuit, which share one ``layout_id``, still differ here. ``None``
     where that side has no net or the net has no device terminal.
 
+    Issue #9810 adds each side's ``*_circuit`` (:func:`circuit_of`) and the
+    layout side's ``layout_anchor`` (:func:`anchor_of`, read off ``locations``
+    for the net object ``a`` itself, so same-named sibling nets each get
+    their own). ``reference_anchor`` is always ``None``: the reference input
+    is a netlist and has no drawn geometry. Where ``locations`` is ``None``
+    the layout side has no anchor either, and says so with ``None`` -- never
+    by omitting the key.
+
     Every producer of those two shapes builds them through this one
-    function, so the two new id fields can never drift apart from the
+    function, so the new id fields can never drift apart from the
     names they disambiguate -- and every entry carries the keys, never
     omits them (the same null-not-omitted convention ``_mismatch``'s own
     docstring pins for ``net`` itself).
@@ -211,7 +287,60 @@ def pair(
         "layout": _name_or_none(a),
         "layout_id": lookup(registry, "layout", keys[0]),
         "layout_structural_id": net_attachment_id(a),
+        "layout_circuit": circuit_of(registry, "layout", keys[0]),
+        "layout_anchor": anchor_of(locations, a),
         "reference": _name_or_none(b),
         "reference_id": lookup(registry, "reference", keys[1]),
         "reference_structural_id": net_attachment_id(b),
+        "reference_circuit": circuit_of(registry, "reference", keys[1]),
+        "reference_anchor": None,
     }
+
+
+def _net_objects(list_name: str, entries: list[Any]) -> dict[tuple[str, ...], Any]:
+    """The pair-shaped net object of each item of one report list, keyed by
+    its concrete path: ``mismatches[i].net`` or ``net_correspondence[i]``."""
+    objects: dict[tuple[str, ...], Any] = {}
+    for index, entry in enumerate(entries):
+        if list_name == "mismatches":
+            net = entry.get("net") if isinstance(entry, Mapping) else None
+            objects[("mismatches", str(index), "net")] = net
+        else:
+            objects[(list_name, str(index))] = entry
+    return objects
+
+
+def circuit_anchor_rerun_excludes(
+    committed: Mapping[str, Any], fresh: Mapping[str, Any]
+) -> set[tuple[str, ...]]:
+    """The paths a rerun diff skips because the committed report predates
+    the owning-circuit and anchor keys of issue #9810.
+
+    A row is skipped only where the committed one lacks the key and the fresh
+    one carries it: a field a report never carried cannot itself have
+    drifted, so an older version-3 report still replays clean -- while a key
+    the committed row does carry is compared like any other field, so a
+    changed anchor or circuit still drifts. The paths are concrete, one per
+    fresh row, because the shared diff rejects list wildcards; a length
+    mismatch in either list drifts as a whole anyway and excludes nothing.
+    """
+    exclude: set[tuple[str, ...]] = set()
+    for list_name in ("mismatches", "net_correspondence"):
+        committed_list = committed.get(list_name)
+        fresh_list = fresh.get(list_name)
+        if not (
+            isinstance(committed_list, list)
+            and isinstance(fresh_list, list)
+            and len(committed_list) == len(fresh_list)
+        ):
+            continue
+        committed_rows = _net_objects(list_name, committed_list)
+        for path, fresh_row in _net_objects(list_name, fresh_list).items():
+            committed_row = committed_rows[path]
+            if isinstance(fresh_row, Mapping) and isinstance(committed_row, Mapping):
+                exclude.update(
+                    (*path, key)
+                    for key in NULL_NET_ANCHORS
+                    if key in fresh_row and key not in committed_row
+                )
+    return exclude
