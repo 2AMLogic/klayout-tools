@@ -27,6 +27,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from ._spice_text import strip_spice_inline_comment
 from .lvs_base import LvsError
 from .netlist_normalize import quote_spice_includes, tokenize
 
@@ -175,16 +176,14 @@ def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
     )
 
 
-def _logical_line(lines: Sequence[str], start: int) -> tuple[int, str]:
-    """``(index past the card, card text)`` for the logical line that begins
-    at ``lines[start]``: every following ``+`` continuation is folded onto it
-    with a single space, the way :func:`fold_spice_continuations` does."""
+def _logical_line(lines: Sequence[str], start: int, strip: bool) -> tuple[int, str]:
+    """The card's end index and folded text, folded as
+    :func:`fold_spice_continuations` does; ``strip`` drops each line's comment."""
     end = start + 1
     while end < len(lines) and lines[end].strip().startswith("+"):
         end += 1
-    return end, " ".join(
-        [lines[start].strip(), *(lines[i].strip()[1:] for i in range(start + 1, end))]
-    )
+    parts = [lines[start].strip(), *(ln.strip()[1:] for ln in lines[start + 1 : end])]
+    return end, " ".join(map(strip_spice_inline_comment, parts) if strip else parts)
 
 
 def _track_scope(scope: list[str], card: str) -> None:
@@ -255,7 +254,8 @@ def strip_source_cards(
     scope: list[str] = []
     start = 0
     while start < len(lines):
-        end, card = _logical_line(lines, start)
+        selected = lines[start].strip()[:1].upper() in policy
+        end, card = _logical_line(lines, start, selected)
         first = card[:1]
         if first == ".":
             _track_scope(scope, card)
