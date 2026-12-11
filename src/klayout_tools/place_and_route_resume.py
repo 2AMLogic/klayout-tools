@@ -21,6 +21,7 @@ import os
 from typing import Any
 
 from ._provenance import sha256_file
+from .place_and_route_base import DETAILED_PLACEMENT_STAGES
 
 COMMIT_SCHEMA = "klt.place_and_route.stage_commit/1"
 
@@ -42,6 +43,7 @@ def input_files(
 
 def stage_input_hash(
     *,
+    stage: str,
     previous_hash: str | None,
     request: dict[str, Any],
     script_lines: list[str],
@@ -49,6 +51,10 @@ def stage_input_hash(
 ) -> str:
     """Digest of everything the stage's output depends on."""
     digest = hashlib.sha256()
+    # The Tcl did not change when we began rejecting unconverged placement.
+    # Invalidate pre-gate checkpoints and any descendants chained to them.
+    if stage in DETAILED_PLACEMENT_STAGES:
+        digest.update(b"DPL-0701\0")
     digest.update((previous_hash or "").encode())
     trimmed = {k: v for k, v in request.items() if k not in _REQUEST_HASH_EXCLUDE}
     digest.update(json.dumps(trimmed, sort_keys=True, default=str).encode())

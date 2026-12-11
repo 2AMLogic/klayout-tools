@@ -11,6 +11,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import synthesize
 from klayout_tools import synthesize_abc_timing as recovery
+from klayout_tools.cli.synthesize_cmd import _print_text
 from test_synthesize import (
     _GCD_MODULE_STATS,
     _setup_success_env,
@@ -113,7 +114,9 @@ def _native_stub_yosys(monkeypatch, **kwargs):
     monkeypatch.setattr(synthesize.subprocess, "run", fake_run)
 
 
-def test_run_synthesize_recovers_timing_from_the_statistics_dump(tmp_path, monkeypatch):
+def test_run_synthesize_recovers_timing_from_the_statistics_dump(
+    tmp_path, monkeypatch, capsys
+):
     """The issue's own shape, end to end: WASI-wheel engine, an ABC log
     with the region banner but no `stime` summary, one absolute dump
     record -- `timing` recovers with its reduced precision named, and no
@@ -128,14 +131,20 @@ def test_run_synthesize_recovers_timing_from_the_statistics_dump(tmp_path, monke
 
     report = synthesize.run_synthesize(request)
 
-    assert report["timing"] == {
-        "source": "abc_stime_stats_file",
-        "wire_load": None,
-        "critical_path_ps": 771,
-        "precision_ps": 1,
-        "delay_target_ps": None,
-        "regions": [{"module": "gcd", "critical_path_ps": 771}],
-    }
+    timing = report["timing"]
+    assert timing["source"] == "abc_stime_stats_file"
+    assert timing["wire_load"] is None
+    assert timing["wire_load_reported"] is False
+    assert timing["critical_path_ps"] == 771
+    assert timing["precision_ps"] == 1
+    assert timing["delay_target_ps"] is None
+    assert timing["regions"] == [{"module": "gcd", "critical_path_ps": 771}]
+    assert timing["scope"] == "region_local"
+
+    _print_text(report)
+    text = capsys.readouterr().out
+    assert "wire_load: unknown" in text and "target: none" in text
+    assert "region-local" in text and timing["scope_note"] in text
     assert report["warnings"] == {"total": 0, "by_category": {}, "representatives": []}
     run_dir = _run_dir_of(report, tmp_path)
     assert _mapping_cwd(spawns, "synth_gcd") == [str(run_dir)]

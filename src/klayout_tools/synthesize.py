@@ -63,9 +63,9 @@ usable against a liberty-mapped netlist -- but the conclusion drawn from it
 prints one itself, inside the subprocess this module already runs, as long
 as it is invoked with ``-constr`` (see
 ``docs/design/synthesize-qor-improvements-survey.md`` section 1.2/1.4). It
-is a **pre-layout, wire-free** estimate (ABC reports ``WireLoad = "none"``),
-never signoff STA -- hence the self-labelling ``timing`` object shape
-documented in ``docs/cli/synthesize.md``, never a bare ``delay_ps`` float.
+estimates delay within each ABC region using the configured output load
+at its boundary. The response reports the maximum region delay and the
+available wire-load information (see ``docs/cli/synthesize.md``).
 Signoff timing is still Phase 4's OpenROAD/OpenSTA step.
 
 ``sta`` carries a real, whole-netlist critical-path report from
@@ -1616,9 +1616,17 @@ def _read_produced_abc_timing(
     # ABC's redirected stdout entirely -- does the run's own statistics
     # dump get a chance, and only in its unambiguous single-record form.
     timing = _read_abc_timing(path, delay_target_ps)
-    if timing is not None or stats_path is None:
-        return timing
-    return read_abc_stats_timing(path, stats_path, delay_target_ps)
+    if timing is None and stats_path is not None:
+        timing = read_abc_stats_timing(path, stats_path, delay_target_ps)
+    if timing is not None:
+        timing["scope"] = "region_local"
+        timing["scope_note"] = (
+            "ABC uses the configured output load in place of actual sink load across "
+            "region boundaries. Design-wide timing closure requires a separate check "
+            "even when every region meets the target."
+        )
+        timing["wire_load_reported"] = timing["source"] == "abc_stime"
+    return timing
 
 
 def _missing_timing_warning(
@@ -3063,38 +3071,14 @@ def _read_stats(
 def _read_abc_timing(
     abc_log_path: str | None, delay_target_ps: int | None
 ) -> dict[str, Any] | None:
-    """Parse ABC's own ``stime -p`` line out of the captured ABC log and
-    shape it into the response's ``timing`` object, or return ``None`` when
-    no such line is available.
+    """Read the maximum region-local delay and its wire-load model from ABC's log.
 
-    ``None`` covers every "no number to report" case honestly rather than
-    inventing one: no ``-constr`` was passed (the resolved ``cell_library``
-    has no :data:`_ABC_CONSTR_INPUTS` entry, so ``stime -p`` never ran), the
-    captured log is missing/unreadable, or the resolved ABC printed no
-    recognisable summary line.
-
-    The shape names its own provenance and limits -- never a bare
-    ``delay_ps`` float a caller could mistake for signoff timing (QoR survey
-    section 3.3):
-
-    ``{"source": "abc_stime", "wire_load": null, "critical_path_ps": 2485.93,
-    "delay_target_ps": 5000}``
-
-    ``wire_load`` is ABC's own ``WireLoad = "..."`` echo, normalised to
-    ``None`` for its ``"none"`` -- the load-modelling caveat made
-    machine-readable: this is a **pre-layout, wire-free** combinational
-    estimate over the cone ABC itself mapped (flip-flops are already
-    liberty-mapped by ``dfflibmap`` before ``abc`` runs, so they are outside
-    the reported path), not a register-to-register signoff number.
-
-    When a run produces several ``stime`` reports (Yosys invokes ABC once
-    per combinational region), the **maximum** reported delay is used --
-    the critical path across the whole design, not whichever region
-    happened to be mapped last. Every report is also listed, in log order, as
-    ``regions: [{"module": "top", "critical_path_ps": 130.4}, ...]``
-    (issue #4743); ``module`` is the ``Extracting gate netlist of module``
-    banner preceding that ``stime`` line, or ``null`` when the log carries
-    none. The maximum over ``regions`` equals ``critical_path_ps``.
+    Yosys invokes ABC per combinational region after ``dfflibmap`` maps the
+    flip-flops. Each ``stime -p`` summary therefore measures one mapped cone.
+    Keep all region delays in log order, with the module from the preceding
+    extraction banner (or ``None`` without a banner). The slowest region
+    supplies the headline delay and its wire-load echo (``None`` for "none").
+    Return ``None`` when the log is unavailable or carries no such summary.
     """
     if abc_log_path is None or not os.path.isfile(abc_log_path):
         return None
