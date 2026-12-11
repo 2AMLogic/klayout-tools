@@ -1,11 +1,12 @@
 """Environment-failure classification for OpenROAD runs (issue #4440).
 
-Subprocess is stubbed throughout: neither Docker nor OpenROAD is required.
+Tests use stubs for Docker and OpenROAD.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -184,6 +185,35 @@ def test_rejected_invocation_names_the_stderr_head_and_engine_version(monkeypatc
         " -- first stderr lines: Usage: openroad [-help] [-version] [-no_init]"
         " | -threads count | -exit | -metrics file | -log file"
         " -- openroad -version: 26Q4-1310-gabc -- hint"
+    )
+
+
+@pytest.mark.parametrize(
+    ("probe", "version_clause"),
+    [
+        pytest.param("echo 26Q4-test", " -- openroad -version: 26Q4-test", id="valid"),
+        pytest.param("echo 'Usage: openroad cmd_file'; exit 2", "", id="failed-exit"),
+        pytest.param(r"printf '\377'", "", id="invalid-stdout"),
+        pytest.param(r"echo 26Q4-test; printf '\377' >&2", "", id="invalid-stderr"),
+        pytest.param("echo too-late; exec sleep 2", "", id="timeout"),
+    ],
+)
+def test_rejected_invocation_preserves_stage_error_through_version_probe(
+    tmp_path, monkeypatch, probe, version_clause
+):
+    openroad = tmp_path / "openroad"
+    openroad.write_text(f'#!/bin/sh\n[ "$1" = -version ] || exit 1\n{probe}\n')
+    openroad.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setattr(engine, "_OPENROAD_VERSION_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(_openroad_io, "openroad_version", engine.openroad_version)
+
+    message = format_engine_error(
+        _completed(17, stderr="Usage: openroad route.tcl"), context="'route' stage"
+    )
+    assert message == (
+        "openroad 'route' stage exited with code 17: Usage: openroad route.tcl"
+        + version_clause
     )
 
 
