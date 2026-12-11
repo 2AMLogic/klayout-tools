@@ -10,6 +10,9 @@ import test_lvs_runset_reference as ref
 from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from klayout_tools.lvs_runset_reference import convert_reference, tolerant_spice_reader
+from test_lvs_runset_net_ties_report import (
+    _assert_conforms_to_shipped_schema as _assert_net_tie_schema,
+)
 from test_lvs_runset_source_cards import _assert_conforms_to_shipped_schema
 
 tmp_path = ref.tmp_path
@@ -65,6 +68,39 @@ def test_bound_cards_reach_runset_and_replay(tmp_path, fake_klayout, form):
     committed.write_text(json.dumps(report))
     result = rerun_lvs_report(str(committed))
     assert result["status"] == "match", result
+
+
+@FORMS
+def test_net_ties_rewrite_bound_resistor_nodes_and_replay(tmp_path, fake_klayout, form):
+    source = ".subckt TOP RAIL VSS\nR1 local b 1k\n.ends\n"
+    policy = {"top": {"R1": {**RESISTOR, "substrate": "bulk"}}}
+    hints = {"short_nets": {"nets": [["RAIL", "local"], ["VSS", "bulk"]]}}
+    fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
+    request = ref._sg13g2_request(tmp_path, source, ideal_passives=policy)
+    request["reference"]["form"] = form
+    if form == "subckt-call":
+        request["reference"]["deck"] = "sg13g2"
+    request["hints"] = hints
+
+    report, seen = ref._capture_reference(request)
+
+    assert "R1 RAIL b VSS rppd w=0.5u l=1.675u m=1" in seen["text"].splitlines()
+    assert Path(report["reference"]).read_text() == source
+    assert report["hints"] == hints
+    conversion = report["reference_conversion"]
+    assert conversion["ideal_passives"] == policy
+    assert conversion["net_ties"] == [
+        {"scope": "TOP", "from": "local", "to": "RAIL"},
+        {"scope": "TOP", "from": "bulk", "to": "VSS"},
+    ]
+    _assert_net_tie_schema(report)
+
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report))
+    replay = rerun_lvs_report(str(committed))
+    assert replay["status"] == "match", replay["drift"]
+    assert replay["fresh"]["reference_conversion"] == conversion
+    assert replay["fresh"]["hints"] == hints
 
 
 @pytest.mark.parametrize(

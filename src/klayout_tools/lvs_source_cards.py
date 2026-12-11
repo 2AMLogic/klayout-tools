@@ -156,7 +156,9 @@ def _refuse_unsupported_policy(
 def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
     """Why ``engine`` refuses a ``"short"`` entry of ``policy`` (issue #9316).
 
-    The runset's own reader owns the parse, so klt cannot join nets in it.
+    The runset's own reader owns the parse, so a removed card cannot join
+    nets in it; a caller can still join them in the reference text (issue
+    #9731).
     """
     letters = ", ".join(
         repr(key) for key in SOURCE_CARD_LETTERS if policy.get(key) == "short"
@@ -165,8 +167,9 @@ def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
         'request.reference.source_cards: "short" is not supported for '
         f"{letters} by engine '{engine}' -- the two nets are joined in the "
         "reference netlist klt parses itself, and on this engine the runset's "
-        "own reader owns that parse; when the nodes must be joined, have the "
-        "schematic flow export an LVS reference that represents that "
+        "own reader owns that parse; when the nodes must be joined, name them "
+        "in hints.short_nets.nets on this engine, have the schematic flow "
+        "export an LVS reference that represents that "
         "connectivity, or use engine 'klayout' (see docs/cli/lvs.md, "
         '"klayout-runset")'
     )
@@ -213,10 +216,7 @@ def _take_source_card(
     path: str,
     records: list[SourceCard],
 ) -> bool:
-    """Record ``card`` in ``records`` when its element letter is selected.
-
-    A line :func:`tokenize` reads as no tokens -- a full-line ``$`` comment
-    (issue #9747) -- names no element: nothing is recorded."""
+    """Record selected elements, skipping tokenless ``$`` comments (#9747)."""
     tokens = tokenize(card)
     if not tokens:
         return False

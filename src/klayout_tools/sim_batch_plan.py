@@ -241,11 +241,24 @@ def plan_deck_job(
 
 
 def plan_explicit_batch_fleet(
-    request: dict[str, Any], *, unit_count: int, timeout_s: float, hosts: int
+    request: dict[str, Any],
+    *,
+    unit_count: int,
+    timeout_s: float,
+    hosts: int,
+    capacity_wait_flag: float | None = None,
 ) -> tuple[BatchConfig, dict[str, Any], int]:
-    """Resolve the launch config once and assess the outstanding shards."""
+    """Resolve the launch config once and assess the outstanding shards.
+
+    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it, so
+    the config can record where its capacity-wait budget came from (#9729)."""
     refuse_hosts_over_units(hosts, unit_count)
-    config = resolve_batch_config(request, corner_count=unit_count, timeout_s=timeout_s)
+    config = resolve_batch_config(
+        request,
+        corner_count=unit_count,
+        timeout_s=timeout_s,
+        capacity_wait_flag=capacity_wait_flag,
+    )
     assessment, effective_hosts = plan_batch_job(
         config, unit_count=unit_count, timeout_s=timeout_s, hosts=hosts, request=request
     )

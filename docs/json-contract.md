@@ -812,6 +812,22 @@ upgrade and carries the new `side: "layout"` warning.
 `docs/schemas/lvs-response.schema.json` describes the new key. See
 `docs/cli/lvs.md`'s "`device.class_paired`".
 
+`klt lvs` on `"engine": "klayout-runset"` gains two additive response fields
+and one accepted request shape (issue #9731), with no `schema_version` bump.
+`hints.short_nets.nets` — `{"short_nets": {"nets": [[canonical, net, ...]]}}`
+— joins nets of the *reference text* before the runset reads it, where
+`reference.source_cards: "open"` already acts; every other `hints` entry stays
+refused on that engine. The response echoes the request's groups verbatim as
+a top-level `hints` object, present only when the request declared them, and
+records the renames applied under `reference_conversion.net_ties` as
+`{scope, from, to}` rows — evidence a `--check --rerun` recomputes from the
+`hints` echo, which is what it replays. `reference` and
+`environment.reference_sha256` keep naming the schematic flow's own file, so
+a net tie no longer needs a hand-derived copy whose report bound the copy.
+Every other request's report is byte-identical to before;
+`docs/schemas/lvs-response.schema.json` describes both fields. See
+`docs/cli/lvs.md`'s "Reference net ties: `hints.short_nets.nets`".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,
@@ -1181,6 +1197,29 @@ a reason string must treat the reason set as open. Additive fields and a new
 enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
+
+**Capacity-wait provenance in `klt sim` batch reports (issue #9729).** For a
+corner-mode `batch` job that the reporting client launched,
+`environment.remote` (and each `fleet[]` member of a sharded run) gains the
+additive `capacity_wait` object, `{requested_s, source, waited_s, attempts}`.
+`requested_s` is the capacity-wait budget in seconds as configured --
+`--wait-for-capacity`, else `batch.capacity_wait_s`, else `0` -- before any
+shard's share of a run-wide deadline. `source` is `flag`, `request` or
+`default`, which keeps an explicit `0` (a flag or a request field) distinct
+from a setting that was never given. `waited_s` is the client's elapsed
+backoff sleep after retryable capacity refusals (`batch_no_capacity` /
+`batch_concurrency_cap`), rounded to a millisecond, and `attempts` the
+re-launches that followed those sleeps; both are zero when the first launch
+succeeded, and upload, the provisioner's own run and polling never count.
+Each launched job carries its own observed values; a shard that a
+`--capacity-retries` pass recovers reports the sum over every pass that
+launched its job, and the pause between passes counts towards neither
+field. The key is omitted for a
+job this client only collected (`--attach`, or a shard `--resume` re-attaches
+to), which has no original provenance, and for a shard that never launched; a
+launch made during `--resume` reports its own values. Additive fields only; no
+`schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md), "Three budgets, and
+the fleet's whole-job ceiling".
 
 `klt sim --backend batch --dry-run`'s `published_runner.images[]` entries
 (issue #5851) gain the additive `ngspice_version` and `pdk_snapshot` fields

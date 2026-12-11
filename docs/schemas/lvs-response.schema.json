@@ -77,7 +77,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog', and (issue #9183) for a plain-element reference whose request set reference.source_cards, reference.device_bulk, or SG13G2 reference.ideal_passives. `source_cards`, when present, is the applied request.reference.source_cards policy with element letters normalised to upper case; --check --rerun replays it. `device_bulk`, when present on any form, is the request.reference.device_bulk map as given; --check --rerun re-applies it. The klayout-runset engine emits the block the same way for an \"open\"-only policy on either SPICE form (issue #9316).",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316). For SG13G2, it applies ideal_passives before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -88,6 +88,7 @@
             "source_cards": {"$ref": "#/$defs/source_card_policy"},
             "ideal_passives": {"$ref": "#/$defs/ideal_passives"},
             "device_bulk": {"$ref": "#/$defs/device_bulk"},
+            "net_ties": {"$ref": "#/$defs/net_ties"},
             "passthrough_callees": {"type": "array", "items": {"type": "string"}, "description": "klayout-runset engine only (issue #5796): sorted subcircuit names of the X cards the conversion left untouched for the runset's own reader (deck DEVICE_LIST passthrough, issue #5402); [] when none. Optional: absent on other engines and on reports committed before it existed."},
             "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."},
             "native_cards": {"type": "boolean", "description": "klayout-runset engine only (issue #9437): true when the runset is IHP's sg13g2.lvs or sg13cmos5l.lvs, whose shared reader converts no X card, so the subckt-call reference took the native-card conversion (MOS, bipolar incl. pnpMPA, cap_cmim and poly-resistor calls written as the reader's own M/Q/C/R cards); false for every other runset. Optional: absent on other engines and on reports committed before it existed."}
@@ -106,16 +107,42 @@
         },
         {
           "required": ["form"],
-          "anyOf": [{"required": ["source_cards"]}, {"required": ["device_bulk"]}, {"required": ["ideal_passives"]}],
+          "anyOf": [
+            {"required": ["source_cards"]},
+            {"required": ["device_bulk"]},
+            {"required": ["ideal_passives"]},
+            {"required": ["net_ties"]}
+          ],
           "properties": {
             "form": {"const": "plain-element"},
             "source_cards": {"$ref": "#/$defs/source_card_policy"},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"},
             "ideal_passives": {"$ref": "#/$defs/ideal_passives"},
-            "device_bulk": {"$ref": "#/$defs/device_bulk"}
+            "net_ties": {"$ref": "#/$defs/net_ties"}
           }
         }
       ],
       "additionalProperties": true
+    },
+    "hints": {
+      "type": "object",
+      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets: the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
+      "required": ["short_nets"],
+      "properties": {
+        "short_nets": {
+          "type": "object",
+          "required": ["nets"],
+          "properties": {
+            "nets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "array", "minItems": 2, "items": {"type": "string", "minLength": 1}}
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "parameter_tolerance": {"type": ["number", "null"]},
     "options": {"$ref": "#/$defs/options"},
@@ -285,6 +312,20 @@
       "description": "Issue #9183. The applied request.reference.source_cards policy: independent source element letter (I or V, any case in the request) -> \"open\" or \"short\" (\"open\" only on the klayout-runset engine, issue #9316). Each selected card was removed from the reference text before it was read and is disclosed as one reference.source_card_applied mismatches[] entry.",
       "patternProperties": {"^[IV]$": {"enum": ["open", "short"]}},
       "additionalProperties": false
+    },
+    "net_ties": {
+      "type": "array",
+      "description": "Issue #9731. klayout-runset engine only: the renames hints.short_nets.nets applied to the reference text before the runset read it, one row per group, subcircuit and replaced net, in request order. Evidence only: a committed report is replayed from the top-level hints echo, which recomputes these. [] when the hint renamed nothing.",
+      "items": {
+        "type": "object",
+        "required": ["scope", "from", "to"],
+        "properties": {
+          "scope": {"type": ["string", "null"], "description": "The .subckt the rewritten card sits in, as the reference spells it; null for a card outside every .subckt."},
+          "from": {"type": "string", "description": "The replaced net, as the request spells it."},
+          "to": {"type": "string", "description": "The group's first member, written in place of from: a port of that subcircuit where there is one, else a local node of that name."}
+        },
+        "additionalProperties": false
+      }
     },
     "path_value": {
       "description": "A path string, or when request.portable_paths is true (issue #3798), a {path, scope} object with scope 'repo' or 'external'. PDK-rooted paths use '$PDK_ROOT/...' strings when portable_paths is true. PDK-rooted provenance.pin_order_sources[].path entries use that form even when portable_paths is false or omitted (issue #5812).",

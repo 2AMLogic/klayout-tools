@@ -30,6 +30,8 @@ from test_sim_batch_capacity_retry import _NO_CAPACITY, _fleet, _LaunchAwareRunn
 
 _REFUSED = 2
 
+_real_sleep = time.sleep
+
 
 def _one_unit_per_shard_set(tmp_path, monkeypatch, *, retries):
     """Run a one-member set shaped like the issue's: three units split into
@@ -112,7 +114,7 @@ def _cli_one_unit_per_shard_set(
         # A refusal in force for real seconds: sleep for real, but briefly.
         monkeypatch.setattr(sim_set, "CAPACITY_RETRY_BACKOFF_S", 0.01)
         monkeypatch.setattr(
-            sb, "_abortable_sleep", lambda abort: lambda s: time.sleep(min(s, 0.01))
+            sb, "_abortable_sleep", lambda abort: lambda s: _real_sleep(min(s, 0.01))
         )
         first: list[float] = []
 
