@@ -78,6 +78,13 @@ _PDK_RES_FLAVOR_HEAD_LEN_UM: dict[str, dict[str, float]] = {
 }
 
 
+# Both IHP maximal decks measure GatPoly | PolyRes, including the end heads.
+_IHP_RES_MASK_ENCLOSURE_UM = {
+    (111, 0): 0.18,  # EXTBlock -- Rsil.e / Rppd.d / Rhi.e
+    (14, 0): 0.18,  # pSD      -- Rppd.b / pSD.n / Rhi.c
+    (7, 0): 0.18,  # nSD      -- Rhi.c
+}
+
 #: Enclosure (um) of the whole poly resistor -- body *and* contacted end
 #: heads -- by each requires-mask, keyed by family then mask layer (issues
 #: #2449, #9799). A mask absent here keeps the body-only marker box. The
@@ -107,11 +114,8 @@ _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM: dict[str, dict[tuple[int, int], float]] = {
         (94, 20): 0.11,  # psdm -- rpm.4
         (95, 20): 0.095,  # npc  -- sky130A.tech cifoutput "xpc surrounds ... 0.095um"
     },
-    "sg13g2": {
-        (111, 0): 0.18,  # EXTBlock -- Rsil.e / Rppd.d / Rhi.e
-        (14, 0): 0.18,  # pSD      -- Rppd.b / pSD.n / Rhi.c
-        (7, 0): 0.18,  # nSD      -- Rhi.c
-    },
+    "sg13g2": _IHP_RES_MASK_ENCLOSURE_UM,
+    "sg13cmos5l": _IHP_RES_MASK_ENCLOSURE_UM,
 }
 
 
