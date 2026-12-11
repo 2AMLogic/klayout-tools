@@ -16,7 +16,7 @@ import pytest
 
 import test_lvs as base
 from klayout_tools.cli import main
-from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
+from klayout_tools.lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -77,14 +77,15 @@ def test_run_lvs_default_keeps_non_pdk_pin_order_files_absolute(tmp_path):
 def test_pin_order_tokenisation_preserves_existing_tokens_and_relative_paths(
     tmp_path, monkeypatch
 ):
-    from klayout_tools.lvs_report import _tokenise_pdk_pin_order_sources
+    from klayout_tools.lvs_netgen_sources import portable_pin_order_sources
 
     monkeypatch.chdir(tmp_path)
     sources = [
         {"path": "$PDK_ROOT/lib.spice", "cells": 2},
         {"path": "relative/lib.spice", "cells": 1},
+        {"path": {"path": "lib.spice", "scope": "repo"}, "cells": 3},
     ]
-    assert _tokenise_pdk_pin_order_sources(sources, str(tmp_path)) == sources
+    assert portable_pin_order_sources(sources, str(tmp_path), str(tmp_path)) == sources
 
 
 @pytest.mark.parametrize("source", ["libraries", "repo", "pdk", "repo-only"])
@@ -205,3 +206,185 @@ def test_pdk_rooted_library_include_is_pinned_under_the_portable_token(
     assert main(args) == 4 and failing() == [token]
     extra.write_text("* extra models\n", encoding="utf-8")
     assert main(args) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Issue #9778: the default report spells a pin-order file by scope
+# --------------------------------------------------------------------------- #
+
+
+def _git_repo(path: Path) -> Path:
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
+
+
+def _pin_order_spellings(report: dict) -> tuple[list, list]:
+    """``(reference_conversion.pin_order_files, pin_order_sources[].path)``."""
+    return (
+        report["reference_conversion"]["pin_order_files"],
+        [entry["path"] for entry in report["provenance"]["pin_order_sources"]],
+    )
+
+
+def test_default_report_records_a_repo_local_pin_order_file_repo_relative(
+    tmp_path, monkeypatch
+):
+    """The repo-only case, no PDK: both fields carry the file as the committable
+    ``{path, scope}`` envelope, never the producing checkout's absolute path."""
+    repo = _git_repo(tmp_path / "project")
+    monkeypatch.chdir(repo)
+    report = run_lvs(base._gate_level_replay_request(repo, with_library=False))
+    assert report["status"] == "match"
+    envelope = {"path": "all_cells.spice", "scope": "repo"}
+    assert _pin_order_spellings(report) == ([envelope], [envelope])
+    assert str(repo) not in json.dumps(report["provenance"]["pin_order_sources"])
+    base._assert_lvs_report_conforms(report)
+
+
+@pytest.mark.parametrize("placement", ["repo", "pdk", "outside"])
+def test_default_report_spells_each_pin_order_file_by_scope(
+    tmp_path, monkeypatch, placement
+):
+    """A file under the resolved PDK root is a ``$PDK_ROOT`` token even though
+    this PDK sits inside the checkout; one inside the checkout is repo-relative;
+    one in neither scope keeps the absolute path it was read from. The library
+    resolved from the PDK is a token whatever the file beside it is."""
+    repo = _git_repo(tmp_path / "project")
+    monkeypatch.chdir(repo)
+    request = json.loads(base._gate_level_replay_request(repo, with_library=True))
+    reference = request["reference"]
+    macro = Path(reference["pin_order_files"][0])
+    expected: object = {"path": "macro.spice", "scope": "repo"}
+    if placement != "repo":
+        target = (
+            Path(reference["pdk_root"]) / "custom.spice"
+            if placement == "pdk"
+            else tmp_path / "macro.spice"
+        )
+        macro.rename(target)
+        reference["pin_order_files"] = [str(target)]
+        expected = "$PDK_ROOT/custom.spice" if placement == "pdk" else str(target)
+    report = run_lvs(json.dumps(request))
+    assert report["status"] == "match"
+    files, paths = _pin_order_spellings(report)
+    assert files == [expected] and paths[-1] == expected
+    assert paths[0].startswith("$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/")
+    base._assert_lvs_report_conforms(report)
+    # A token expands against the root the request named (it is not in the
+    # environment here), and replay finds each file in its recorded scope.
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    result = rerun_lvs_report(base._commit_report(repo, report))
+    assert result["status"] == "match" and result["drift"] == []
+
+
+def test_default_report_keeps_a_git_ignored_pin_order_file_absolute(
+    tmp_path, monkeypatch
+):
+    """The existing checkout rules apply: a path the repository excludes names
+    nothing a clone holds, so it is not recorded under ``scope: "repo"``."""
+    repo = _git_repo(tmp_path / "project")
+    (repo / ".gitignore").write_text("vendor/\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    request = json.loads(base._gate_level_replay_request(repo, with_library=False))
+    ignored = repo / "vendor" / "all_cells.spice"
+    ignored.parent.mkdir()
+    Path(request["reference"]["pin_order_files"][0]).rename(ignored)
+    request["reference"]["pin_order_files"] = [str(ignored)]
+    report = run_lvs(json.dumps(request))
+    files, paths = _pin_order_spellings(report)
+    assert [Path(item).resolve() for item in (*files, *paths)] == [
+        ignored.resolve()
+    ] * 2
+    assert all(
+        isinstance(item, str) and os.path.isabs(item) for item in (*files, *paths)
+    )
+
+
+def test_pin_order_includes_take_only_the_pdk_token(tmp_path):
+    """Scope of #9778: an include is read by a library, not named by the
+    request; its repo-local path keeps the spelling it had."""
+    from klayout_tools.lvs_netgen_sources import portable_pin_order_sources
+
+    root, repo = tmp_path / "pdk", tmp_path / "repo"
+    sources = [
+        {
+            "path": str(repo / "lib.spice"),
+            "includes": [{"path": str(repo / "m.spice")}, {"path": str(root / "x")}],
+        }
+    ]
+    (entry,) = portable_pin_order_sources(sources, str(root), str(repo))
+    assert entry["path"] == {"path": "lib.spice", "scope": "repo"}
+    assert [i["path"] for i in entry["includes"]] == [
+        str(repo / "m.spice"),
+        "$PDK_ROOT/x",
+    ]
+
+
+@pytest.mark.parametrize("pdk", [False, True], ids=["repo-only", "with-pdk"])
+def test_default_report_checks_and_replays_from_a_relocated_checkout(
+    tmp_path, monkeypatch, capsys, pdk
+):
+    """The report is saved under a subdirectory of the checkout, the checkout
+    moves so the producer's paths are gone, and the verifier runs from outside
+    it: ``--check`` is clean, 3 when the pin-order file's bytes change, 4 when it
+    is missing, and ``--rerun`` reports no drift."""
+    repo = _git_repo(tmp_path / "producer")
+    monkeypatch.chdir(repo)
+    if pdk:
+        monkeypatch.setenv("PDK_ROOT", base._make_fake_macro_pdk(repo))
+        macro = base._write(repo / "macro.spice", base._SRAM_MACRO_SPICE)
+        extra = {"library": "sky130_fd_sc_hd", "pdk": "sky130A"}
+        request = base._macro_request(repo, {**extra, "pin_order_files": [macro]})
+    else:
+        request = base._gate_level_replay_request(repo, with_library=False)
+    report = run_lvs(request)
+    assert report["status"] == "match"
+    evidence = repo / "evidence"
+    evidence.mkdir()
+    committed = Path(base._commit_report(evidence, report))
+    saved = committed.read_bytes()
+
+    checkout = tmp_path / "verifier"
+    monkeypatch.chdir(tmp_path)
+    repo.rename(checkout)
+    committed = checkout / committed.relative_to(repo)
+    if pdk:
+        monkeypatch.setenv("PDK_ROOT", str(checkout / "pdk_install"))
+    pins = checkout / ("macro.spice" if pdk else "all_cells.spice")
+    check = ["lvs", "--check", str(committed), "--format", "json"]
+    stale = f"provenance.pin_order_sources[{1 if pdk else 0}].sha256"
+
+    def failing() -> list[str]:
+        checks = json.loads(capsys.readouterr().out)["checks"]
+        return [item["field"] for item in checks if not item["match"]]
+
+    assert main(check) == 0
+    capsys.readouterr()
+    original = pins.read_text(encoding="utf-8")
+    pins.write_text(original + "\n* edited\n", encoding="utf-8")
+    assert main(check) == 3 and failing() == [stale]
+    pins.unlink()
+    assert main(check) == 4 and failing() == [stale]
+    pins.write_text(original, encoding="utf-8")
+    assert main([*check, "--rerun"]) == 0
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["status"] == "match" and replay["drift"] == []
+    assert committed.read_bytes() == saved
+
+
+def test_report_with_absolute_pin_order_paths_still_checks_and_replays(
+    tmp_path, monkeypatch
+):
+    """A report an earlier build wrote -- the files spelled as absolute paths --
+    verifies and replays where those paths resolve, with no drift for how this
+    build would have spelled them."""
+    repo = _git_repo(tmp_path / "project")
+    monkeypatch.chdir(repo)
+    report = run_lvs(base._gate_level_replay_request(repo, with_library=False))
+    pins = str(repo / "all_cells.spice")
+    report["reference_conversion"]["pin_order_files"] = [pins]
+    report["provenance"]["pin_order_sources"][0]["path"] = pins
+    committed = base._commit_report(repo, report)
+    assert check_lvs_report(committed)["status"] == "match"
+    result = rerun_lvs_report(committed)
+    assert result["status"] == "match" and result["drift"] == []

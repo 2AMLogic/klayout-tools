@@ -100,7 +100,7 @@
             "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
             "pdk": {"type": ["string", "null"]},
             "pdk_root": {"type": ["string", "null"]},
-            "pin_order_files": {"type": ["array", "null"], "items": {"type": "string"}},
+            "pin_order_files": {"type": ["array", "null"], "items": {"$ref": "#/$defs/path_value"}},
             "device_bulk": {"$ref": "#/$defs/device_bulk"}
           }
         },
@@ -303,7 +303,7 @@
       }
     },
     "path_value": {
-      "description": "A path string, or when request.portable_paths is true (issue #3798), a {path, scope} object with scope 'repo' or 'external'. PDK-rooted paths use '$PDK_ROOT/...' strings when portable_paths is true. PDK-rooted provenance.pin_order_sources[].path entries use that form even when portable_paths is false or omitted (issue #5812).",
+      "description": "A path string, or when request.portable_paths is true (issue #3798), a {path, scope} object with scope 'repo' or 'external'. PDK-rooted paths use '$PDK_ROOT/...' strings when portable_paths is true. PDK-rooted provenance.pin_order_sources[].path entries use that form even when portable_paths is false or omitted (issue #5812). So does reference_conversion.pin_order_files[] (issue #9778), and in the same default report both it and provenance.pin_order_sources[].path record a pin-order file inside the request's checkout as the {path, scope: 'repo'} object; a pin-order file in neither scope stays an absolute path string.",
       "oneOf": [
         {"type": "string"},
         {

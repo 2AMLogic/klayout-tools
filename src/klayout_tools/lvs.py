@@ -2107,7 +2107,7 @@ def rerun_lvs_report(
     exclude = (
         passthrough_rerun_excludes(committed)
         | netlist_closures_rerun_excludes(committed)
-        | pin_order_rerun_excludes(committed)
+        | pin_order_rerun_excludes(committed, fresh)
         | legacy_stock_mode_excludes(committed, fresh)
     )
     if isinstance(committed.get("reference"), str) and not isinstance(

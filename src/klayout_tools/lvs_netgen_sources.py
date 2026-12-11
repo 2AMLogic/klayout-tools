@@ -27,6 +27,7 @@ from typing import Any, NamedTuple
 from ._digest import sha256_file
 from ._report_verify import get_path, hash_check, resolve_committed_path
 from ._report_verify_hints import input_not_found_entry
+from .env_provenance import repo_relative_path
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
 from .pdk_root_token import (
@@ -187,29 +188,62 @@ def prepare_netgen_command(
     ]
 
 
-def tokenise_pdk_pin_order_sources(sources: Any, pdk_root: str | None) -> Any:
-    """Issue #5812: ``pin_order_sources[].path`` (and each ``includes[].path``,
-    #8306) for a file under the resolved PDK root is recorded as
-    ``"$PDK_ROOT/<relative>"`` (the token ``portable_paths`` already produces)
-    rather than an absolute host path, so a committed report does not leak the
-    PDK's install location. Paths outside the PDK root (caller-supplied
-    ``reference.pin_order_files``) are left absolute -- ``portable_paths: true``
-    still handles those. Same types, no new fields beyond ``includes``; the
-    compare itself already ran on the real paths."""
-    if not pdk_root or not isinstance(sources, list):
+def portable_pin_order_path(
+    path: Any, pdk_root: str | None, repo_root: str | None
+) -> Any:
+    """The default-report spelling of one pin-order file path (issues #5812,
+    #9778): ``"$PDK_ROOT/<relative>"`` for a file under the resolved PDK root
+    (checked first, so a PDK installed inside the checkout still tokenises),
+    else the ``{"path": "<repo-relative>", "scope": "repo"}`` envelope every
+    other input path of the report uses (``repo_root`` is the report's one
+    checkout root, so git's exclusion verdicts apply), else the absolute path
+    unchanged -- a file in neither scope, or with no checkout at all, keeps
+    the host path it was read from. Anything that is not an absolute path
+    string (an existing token or envelope, a relative path) is returned as is.
+    The compare itself already ran on the real paths."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return path
+    token = tokenise_pdk_path(path, pdk_root)
+    if token != path or repo_root is None:
+        return token
+    envelope = repo_relative_path(path, repo_root=repo_root)
+    return envelope if envelope["scope"] == "repo" else path
+
+
+def portable_pin_order_files(
+    files: Any, pdk_root: str | None, repo_root: str | None
+) -> Any:
+    """``reference_conversion.pin_order_files`` in the default-report spelling
+    :func:`portable_pin_order_path` gives each entry (issue #9778)."""
+    if not isinstance(files, list):
+        return files
+    return [portable_pin_order_path(path, pdk_root, repo_root) for path in files]
+
+
+def portable_pin_order_sources(
+    sources: Any, pdk_root: str | None, repo_root: str | None
+) -> Any:
+    """``provenance.pin_order_sources[].path`` in the default-report spelling
+    :func:`portable_pin_order_path` gives it (issues #5812, #9778), so a
+    committed report neither leaks the PDK's install location nor pins the
+    producing checkout's absolute path. Each ``includes[].path`` (#8306) takes
+    the PDK token alone: an include is a file the library reads, not a
+    pin-order file the request names. Same types, no new fields."""
+    if not isinstance(sources, list):
         return sources
 
-    def tokenise(item: Any) -> Any:
+    def rewrite(item: Any, repo: str | None) -> Any:
         if not isinstance(item, dict):
             return item
         path, includes = item.get("path"), item.get("includes")
-        if isinstance(path, str) and os.path.isabs(path):
-            item = {**item, "path": tokenise_pdk_path(path, pdk_root)}
+        portable = portable_pin_order_path(path, pdk_root, repo)
+        if portable is not path:
+            item = {**item, "path": portable}
         if isinstance(includes, list):
-            item = {**item, "includes": [tokenise(inc) for inc in includes]}
+            item = {**item, "includes": [rewrite(inc, None) for inc in includes]}
         return item
 
-    return [tokenise(entry) for entry in sources]
+    return [rewrite(entry, repo_root) for entry in sources]
 
 
 def discard_unseen_preparation(
@@ -384,16 +418,55 @@ def source_route_replay_options(committed: dict[str, Any]) -> dict[str, Any]:
     return {SERIALIZED_ROUTE_OPTION: True} if predates_source_route(committed) else {}
 
 
-def pin_order_rerun_excludes(committed: dict[str, Any]) -> set[tuple[str, ...]]:
-    """``--rerun`` drift paths to ignore for reports written before issue #8306
-    added ``sha256`` (and its ``includes`` closure) to
-    ``provenance.pin_order_sources``."""
+def _respelled(committed: Any, fresh: Any) -> bool:
+    """Whether ``committed`` is an absolute path an earlier build wrote where
+    this one writes the same file portably (:func:`portable_pin_order_path`)."""
+    return (
+        isinstance(committed, str) and os.path.isabs(committed) and fresh != committed
+    )
+
+
+def _respelled_pin_order_paths(
+    committed: dict[str, Any], fresh: dict[str, Any]
+) -> set[tuple[str, ...]]:
+    """Pin-order path fields (issue #9778) a report records as an absolute
+    string that the fresh rerun records as a ``$PDK_ROOT`` token or a
+    ``{path, scope}`` envelope. The spelling differs, not the file: each
+    library's ``sha256`` is still diffed."""
+    found: set[tuple[str, ...]] = set()
+    for field, key in (
+        (("reference_conversion", "pin_order_files"), None),
+        (("provenance", "pin_order_sources"), "path"),
+    ):
+        old, new = get_path(committed, field), get_path(fresh, field)
+        if not (isinstance(old, list) and isinstance(new, list)):
+            continue
+        for index, (was, now) in enumerate(zip(old, new, strict=False)):
+            if key is not None:
+                was = was.get(key) if isinstance(was, dict) else None
+                now = now.get(key) if isinstance(now, dict) else None
+            if _respelled(was, now):
+                found.add((*field, str(index), *((key,) if key else ())))
+    return found
+
+
+def pin_order_rerun_excludes(
+    committed: dict[str, Any], fresh: dict[str, Any]
+) -> set[tuple[str, ...]]:
+    """``--rerun`` drift paths to ignore for pin-order records an earlier build
+    wrote differently: those of a report written before issue #8306 added
+    ``sha256`` (and its ``includes`` closure) to
+    ``provenance.pin_order_sources``, and (issue #9778) a path it spelled as an
+    absolute string where this build records the file portably."""
     sources = get_path(committed, ("provenance", "pin_order_sources"))
-    if not isinstance(sources, list):
-        return set()
-    return {
-        ("provenance", "pin_order_sources", str(index), key)
-        for index, entry in enumerate(sources)
-        if isinstance(entry, dict) and "sha256" not in entry
-        for key in ("sha256", "includes")
-    }
+    legacy = (
+        {
+            ("provenance", "pin_order_sources", str(index), key)
+            for index, entry in enumerate(sources)
+            if isinstance(entry, dict) and "sha256" not in entry
+            for key in ("sha256", "includes")
+        }
+        if isinstance(sources, list)
+        else set()
+    )
+    return legacy | _respelled_pin_order_paths(committed, fresh)
