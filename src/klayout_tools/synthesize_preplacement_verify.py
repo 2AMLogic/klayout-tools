@@ -233,15 +233,21 @@ def verify_repair(
         timeout_s=equiv_timeout_s,
     )
     sinks = directory / "preplacement_sinks.txt"
+    original_sinks = sinks
     try:
         sinks.write_text("".join(f"{name}\n" for name in diff.sinks), encoding="utf-8")
+        if diff.original_sinks != diff.sinks:
+            original_sinks = directory / "preplacement_original_sinks.txt"
+            original_sinks.write_text(
+                "".join(f"{name}\n" for name in diff.original_sinks), encoding="utf-8"
+            )
     except OSError as exc:
         raise SynthesizeError(f"could not write the sink list: {exc}") from exc
     deltas = _deltas(
         before,
         after,
         diff.resizes,
-        _analyse(run_session, "baseline", original, sinks),
+        _analyse(run_session, "baseline", original, original_sinks),
         _analyse(run_session, "candidate", candidate, sinks),
     )
     return {

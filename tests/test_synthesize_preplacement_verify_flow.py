@@ -10,6 +10,7 @@ order, and what each failure stops. The real engines stay with the live tier.
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -221,6 +222,95 @@ def test_bus_members_can_declare_their_own_direction_and_names(tmp_path):
     after[-1] = "memory mem (.D(n2));"
     with pytest.raises(SynthesizeError, match=r"bus 'D' has 1 connected bit"):
         _check(tmp_path, library, after, before=before)
+
+
+@pytest.mark.parametrize(
+    ("style", "bits", "grouped"),
+    [
+        (None, ("D[1]", "D[0]"), ("D[1]", "D[0]")),
+        ("%s[%d]", ("D[1]", "D[0]"), ("D[1]", "D[0]")),
+        ("%s<%d>", ("D<1>", "D<0>"), ("D<1>", "D<0>")),
+        ("%s_%d", ("D_1", "D_0"), ("D[1]", "D[0]")),
+        ("p_%s_%d_q", ("p_D_1_q", "p_D_0_q"), ("D[1]", "D[0]")),
+    ],
+)
+def test_bus_naming_style_names_the_bits_and_the_sink(tmp_path, style, bits, grouped):
+    macro_lib = tmp_path / "mem.lib"
+    attribute = f'bus_naming_style : "{style}";' if style else ""
+    macro_lib.write_text(
+        f"library (mem_lib) {{ {attribute} type (data) {{ bit_from : 1; bit_to : 0; }} "
+        "cell (memory) { bus (D) { bus_type : data; direction : input; } } }"
+    )
+    stdcell_lib = tmp_path / "stdcell.lib"
+    stdcell_lib.write_text(_LIBERTY)
+    library = Library([str(macro_lib), str(stdcell_lib)])
+    assert library.bus_pins("memory", "D") == bits
+
+    before = [*_BEFORE, "wire n;", "memory mem (.D({n, b}));"]
+    # A grouped port follows OpenSTA's bus style. An explicit port in an
+    # export supplies its own spelling, including a Liberty-style identifier.
+    for connections, sink in [
+        (".D({n2, b})", grouped[0]),
+        (rf".\{grouped[0]} (n2), .\{grouped[1]} (b)", grouped[0]),
+        (rf".\{bits[0]} (n2), .\{bits[1]} (b)", bits[0]),
+    ]:
+        after = [*_AFTER, "wire n2;", f"memory mem ({connections});"]
+        diff = _check(
+            tmp_path, library, after, before=before, violations=[f"mem/{grouped[0]}"]
+        )
+        assert diff.original_sinks == ["ff0/D", "ff1/D", "ff2/D", f"mem/{grouped[0]}"]
+        assert diff.sinks == ["ff0/D", "ff1/D", "ff2/D", f"mem/{sink}"]
+
+
+def test_each_analysis_reads_the_pin_names_of_its_own_export(flow):
+    macro = flow.dir / "mem.lib"
+    macro.write_text(
+        'library (mem) { bus_naming_style : "%s_%d"; '
+        "type (data) { bit_from : 1; bit_to : 0; } cell (memory) { "
+        'bus (D) { bus_type : data; pin ("D_1:0") { direction : input; } } } }'
+    )
+    flow.original.write_text(
+        _verilog([*_BEFORE, "wire n;", "memory mem (.D({n, b}));"])
+    )
+    candidate = _verilog([*_AFTER, "memory mem (.D_1(n2), .D_0(b));"])
+    flow.candidate.write_text(candidate)
+    flow.repeats = dict.fromkeys((1, 2), candidate)
+    flow.violators.write_text(_VIOLATORS.replace("u0/X", "mem/D[1]"))
+
+    flow.run(libraries=[flow.liberty, str(macro)])
+
+    for stage, path, pin in [
+        ("baseline", flow.dir / "preplacement_original_sinks.txt", "mem/D[1]"),
+        ("candidate", flow.dir / "preplacement_sinks.txt", "mem/D_1"),
+    ]:
+        assert (
+            flow.sessions[stage].commands[0]
+            == f"set sinks_path {tcl_literal(str(path))}"
+        )
+        assert path.read_text().splitlines() == ["ff0/D", "ff1/D", "ff2/D", pin]
+
+
+@pytest.mark.parametrize("style", ["%s", "%d", "%d_%s", "%s%%d", "%s_%d_%d", "bus"])
+def test_an_unreadable_bus_naming_style_is_named_not_replaced_by_brackets(
+    tmp_path, style
+):
+    liberty = tmp_path / "odd.lib"
+    liberty.write_text(
+        f'library (odd) {{ bus_naming_style : "{style}"; '
+        "type (data) { bit_from : 1; bit_to : 0; } "
+        "cell (memory) { bus (D) { bus_type : data; direction : input; } } "
+        "cell (plain) { pin (A) { direction : input; } } }"
+    )
+    library = Library([str(liberty)])
+
+    # Asked twice: a failed read must not leave a bracket-named cell behind.
+    for _ in range(2):
+        with pytest.raises(
+            SynthesizeError, match=re.escape(f"bus_naming_style '{style}'")
+        ):
+            library.bus_pins("memory", "D")
+    # A cell with no bus never needed the style.
+    assert library.pins("plain") == {"A": ("input", "")}
 
 
 def test_every_check_runs_cheapest_first_and_is_reported(flow):
