@@ -1,0 +1,254 @@
+"""Checks a pre-placement repair export must pass before it is published (#9773).
+
+The repair stage (:mod:`synthesize_preplacement`) already proves the export
+reloads without a max-capacitance or max-slew violator. These checks keep it
+from passing while damaging the netlist: connectivity and scope (pure
+comparison of the two flat netlists), functional equivalence (``klt equiv``),
+deltas measured under identical STA inputs, and byte-identical repeat runs.
+Any failure is a :class:`SynthesizeError`; nothing is published on one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from ._openroad_io import read_metrics
+from ._tcl import tcl_literal
+from .equiv import EquivError, run_equiv
+from .equiv_verdict import require_equivalence
+from .synthesize_abc_stages import SynthesizeError
+from .synthesize_equiv_declarations import equiv_declarations
+from .synthesize_preplacement_netlist import (
+    FlatNetlist,
+    Library,
+    check_repair,
+    read_flat_netlist,
+    violation_names,
+)
+
+#: ``run_session(stage, netlist, repair_commands=..., threads=...)``: one fresh
+#: OpenROAD process on ``netlist`` with the request's Liberty, LEF and clocks.
+RunSession = Callable[..., str | None]
+
+_DETERMINISM_THREADS = (1, 2)
+
+# Runs after the shared session prelude, so both netlists see the same
+# Liberty, LEF and clocks. A slack or arrival OpenSTA reports as infinity is
+# unconstrained: it is left out of the metrics, not recorded as a number.
+_ANALYSIS = r"""
+set_cmd_units -time ns -capacitance pF
+utl::metric_float preplacement__area_um2 [expr {[rsz::design_area] * 1e12}]
+foreach {key mode} {setup max hold min} {
+    set slack [sta::worst_slack_cmd $mode]
+    if {abs($slack) < 1e29} {
+        utl::metric_float preplacement__${key}_slack_ns [expr {$slack * 1e9}]
+    }
+}
+set worst ""
+set sinks [open $sinks_path r]
+while {[gets $sinks name] >= 0} {
+    set pin [sta::find_pin $name]
+    if {$pin eq "NULL"} { error "cannot resolve sink pin: $name" }
+    foreach property {arrival_max_rise arrival_max_fall} {
+        set arrival [get_property $pin $property]
+        if {![string is double -strict $arrival] || abs($arrival) >= 1e29} continue
+        if {$worst eq "" || $arrival > $worst} { set worst $arrival }
+    }
+}
+close $sinks
+if {$worst ne ""} { utl::metric_float preplacement__worst_arrival_ns $worst }
+"""
+
+
+def session_files(directory: Path, stage: str) -> tuple[Path, Path, Path]:
+    """The Tcl script, violator report and metrics file of one session."""
+    script = directory / f"preplacement_{stage}.tcl"
+    return script, script.with_suffix(".rpt"), script.with_suffix(".json")
+
+
+def _analyse(run_session: RunSession, stage: str, netlist: Path, sinks: Path) -> dict:
+    commands = [f"set sinks_path {tcl_literal(str(sinks))}", _ANALYSIS]
+    run_session(stage, netlist, repair_commands=commands)
+    metrics = session_files(netlist.parent, stage)[2]
+    return read_metrics(
+        str(metrics), label=f"preplacement {stage}", error_cls=SynthesizeError
+    )
+
+
+def _pair(before: dict, after: dict, key: str, digits: int) -> dict[str, Any]:
+    old, new = before.get(key), after.get(key)
+    delta = None if old is None or new is None else round(new - old, digits)
+    return {"before": old, "after": new, "delta": delta}
+
+
+def _deltas(
+    before: FlatNetlist,
+    after: FlatNetlist,
+    resizes: list[dict[str, str]],
+    old: dict,
+    new: dict,
+) -> dict[str, Any]:
+    was, now = Counter(before.cells.values()), Counter(after.cells.values())
+    return {
+        "instances": {
+            "before": len(before.cells),
+            "after": len(after.cells),
+            "by_type": {
+                cell: {"before": was[cell], "after": now[cell]}
+                for cell in sorted(was.keys() | now.keys())
+                if was[cell] != now[cell]
+            },
+        },
+        "area_um2": _pair(old, new, "preplacement__area_um2", 3),
+        "driver_resizes": resizes,
+        "timing": {
+            "worst_arrival_ns": _pair(old, new, "preplacement__worst_arrival_ns", 4),
+            "setup_slack_ns": _pair(old, new, "preplacement__setup_slack_ns", 4),
+            "hold_slack_ns": _pair(old, new, "preplacement__hold_slack_ns", 4),
+        },
+    }
+
+
+def _prove_equivalent(
+    original: Path,
+    candidate: Path,
+    *,
+    top: str,
+    liberty_path: str,
+    macro_inputs: list[dict[str, str]],
+    timeout_s: float | None,
+) -> dict[str, Any]:
+    """Prove the export equals the mapped netlist; both are gate-level."""
+    # `klt equiv` keeps its artifacts under `<request dir>/.klt/equiv`, which
+    # for the run directory would overwrite synthesis's own RTL equivalence.
+    directory = candidate.parent / "preplacement_equiv"
+    gold, gate = equiv_declarations(
+        sources=(), liberty_path=liberty_path, macro_inputs=macro_inputs
+    )
+    request: dict[str, Any] = {"engine": "yosys-sequential"}
+    for side, path, extra in (("gold", original, gold), ("gate", candidate, gate)):
+        request[side] = {
+            "sources": [str(path)],
+            "top": top,
+            "liberty": liberty_path,
+            **extra,
+        }
+    request_path = directory / "request.json"
+    try:
+        directory.mkdir(exist_ok=True)
+        request_path.write_text(json.dumps(request, indent=2), encoding="utf-8")
+        report = run_equiv(str(request_path), timeout_s=timeout_s)
+    except (OSError, EquivError) as exc:
+        raise SynthesizeError(
+            f"preplacement equivalence check could not be completed: {exc}"
+        ) from exc
+    return require_equivalence(
+        report,
+        error_cls=SynthesizeError,
+        counterexample_prefix=(
+            "the repaired netlist is NOT equivalent to the mapped netlist"
+        ),
+        no_verdict_prefix="equivalence check of the repaired netlist",
+    )
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _repeat_repairs(
+    run_session: RunSession,
+    repair_commands: Callable[[Path], list[str]],
+    original: Path,
+    candidate: Path,
+    *,
+    top: str,
+) -> dict[str, Any]:
+    """Repeat the repair at fixed thread counts; every export must match."""
+    reference = _digest(candidate)
+    for threads in _DETERMINISM_THREADS:
+        export = candidate.parent / f"{top}_preplacement.threads{threads}.v"
+        run_session(
+            f"threads{threads}",
+            original,
+            repair_commands=repair_commands(export),
+            threads=threads,
+        )
+        if not export.is_file() or _digest(export) != reference:
+            raise SynthesizeError(
+                f"preplacement repair is not deterministic: the export at "
+                f"-threads {threads} ('{export}') differs from the published one"
+            )
+        export.unlink()
+    return {
+        "status": "identical",
+        "threads": list(_DETERMINISM_THREADS),
+        "sha256": reference,
+    }
+
+
+def verify_repair(
+    *,
+    run_session: RunSession,
+    repair_commands: Callable[[Path], list[str]],
+    original: Path,
+    candidate: Path,
+    violators: Path,
+    libraries: list[str],
+    liberty_path: str,
+    macro_inputs: list[dict[str, str]],
+    top: str,
+    equiv_timeout_s: float | None,
+) -> dict[str, Any]:
+    """Run every check on ``candidate``, the unpublished export of ``original``.
+
+    ``violators`` is the report of the session that found the violations;
+    ``repair_commands(path)`` rebuilds that session's repair with a new export
+    path. Cheap comparisons come first so a damaged export fails fast.
+    """
+    directory = candidate.parent
+    flat = directory / f"{top}_preplacement.original.v"
+    run_session(
+        "original",
+        original,
+        repair_commands=[f"write_verilog {tcl_literal(str(flat))}"],
+    )
+    library = Library(libraries)
+    before, after = (
+        read_flat_netlist(flat, library),
+        read_flat_netlist(candidate, library),
+    )
+    diff = check_repair(before, after, library, violation_names(violators))
+    equivalence = _prove_equivalent(
+        original,
+        candidate,
+        top=top,
+        liberty_path=liberty_path,
+        macro_inputs=macro_inputs,
+        timeout_s=equiv_timeout_s,
+    )
+    sinks = directory / "preplacement_sinks.txt"
+    try:
+        sinks.write_text("".join(f"{name}\n" for name in diff.sinks), encoding="utf-8")
+    except OSError as exc:
+        raise SynthesizeError(f"could not write the sink list: {exc}") from exc
+    deltas = _deltas(
+        before,
+        after,
+        diff.resizes,
+        _analyse(run_session, "baseline", original, sinks),
+        _analyse(run_session, "candidate", candidate, sinks),
+    )
+    return {
+        **diff.summary,
+        "equivalence": equivalence,
+        "deltas": deltas,
+        "determinism": _repeat_repairs(
+            run_session, repair_commands, original, candidate, top=top
+        ),
+    }

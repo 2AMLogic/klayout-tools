@@ -107,6 +107,28 @@ class Group:
 
 _TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[(){}:;,]|[^\s(){}:;,"]+')
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_BIT_RANGE_RE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
+_BIT_INDEX_RE = re.compile(r"-?[0-9]+")
+
+
+def bus_bit_indices(bus_type: Group | None) -> range | None:
+    """Bit indices in declaration order, or ``None`` for an unknown range."""
+    if bus_type is None:
+        return None
+    attrs = bus_type.attributes
+    first, last = attrs.get("bit_from", ""), attrs.get("bit_to", "")
+    if _BIT_INDEX_RE.fullmatch(first) and _BIT_INDEX_RE.fullmatch(last):
+        start, stop = int(first), int(last)
+    elif match := _BIT_RANGE_RE.fullmatch(attrs.get("bit_range", "").strip()):
+        start, stop = int(match[1]), int(match[2])
+    else:
+        width = attrs.get("bit_width", "").strip()
+        if not width.isdecimal() or int(width) == 0:
+            return None
+        top = int(width) - 1
+        start, stop = (top, 0) if attrs.get("downto") in ("true", "1") else (0, top)
+    step = 1 if start <= stop else -1
+    return range(start, stop + step, step)
 
 
 def parse_liberty(path: str, *, strict: bool = False) -> Group:

@@ -197,6 +197,7 @@ def test_scoped_repair_on_mapped_fixture(tmp_path, sky130_views, sinks):
     before = (tmp_path / "preplacement_repair.rpt").read_text()
     if sinks == 8:
         assert stage["status"] == "skipped" and stage["repaired_netlist_path"] is None
+        assert "verification" not in stage  # nothing was repaired to verify
         assert "(VIOLATED)" not in before
         assert (
             not repaired.exists()
