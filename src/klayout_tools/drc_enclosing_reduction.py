@@ -21,10 +21,10 @@ It is not free, though: its four extra KLayout passes are paid in full whether
 or not they drop anything. On a layout drawn at the deck's own minimum
 enclosure every cut sits within reach of a conductor edge, nothing is dropped,
 and the reduction ran 4.6x to 6.6x *slower* than the plain primitive (review of
-#9797). So :func:`reduction_pays` decides first, from a cheap probe of a fixed
-sample of the cuts (:func:`sampled_near_edge_cuts`), and the reduction runs only
-when few cuts are near an edge. The probe only chooses between two routes that
-report identical edge pairs, so it can never change a result -- only the time.
+#9797). :func:`reduction_pays` first checks the number of conductor edges per
+cut, since even the probe scans those edges. It then samples the cuts
+(:func:`sampled_near_edge_cuts`) and reduces only when few are near an edge.
+Both routes report identical edge pairs.
 """
 
 from __future__ import annotations
@@ -56,6 +56,12 @@ _PROBE_MIN_SAMPLE = 2000
 # 323 s plain) and sends only ``comp.enclosing.contact.1`` (15 %) back to the
 # plain primitive, which the reduction had sped up from 127 s to 96 s.
 _MAX_NEAR_FRACTION = 0.10
+
+# On the 200,000-cut stubbed straps from #9800, varying the stub pitch gave
+# reduced/plain times of 0.87x at 1.35 edges per cut, 0.96x at 1.61 and 1.10x
+# at 2.01. Leave some margin below break-even. On die_top, Metal1 has 0.12
+# edges per contact and 0.29 per via1.
+_MAX_EDGES_PER_CUT = 1.5
 
 
 def enclosing_operands(region: Any, other_region: Any, d: int) -> tuple[Any, Any]:
@@ -125,13 +131,20 @@ def sampled_near_edge_cuts(region: Any, other_region: Any, d: int) -> tuple[int,
 def reduction_pays(region: Any, other_region: Any, d: int) -> bool:
     """Whether :func:`enclosing_operands` is expected to beat the plain primitive.
 
-    ``True`` only when the sample is large enough to judge and at most
-    ``_MAX_NEAR_FRACTION`` of it sits within reach of a conductor edge. A
-    layout with too few cuts to sample is checked plainly: that is the
-    behaviour from before the reduction, and it is cheap at that size.
+    Probe the near-edge share only when the conductor edges fit the per-cut
+    budget. The sample must then be large enough to judge and at most
+    ``_MAX_NEAR_FRACTION`` of it may sit within reach of a conductor edge.
     """
-    if region.is_empty() or other_region.count() < _PROBE_MIN_SAMPLE:
+    cut_count = other_region.count()
+    if region.is_empty() or cut_count < _PROBE_MIN_SAMPLE:
         return False
+    # Each hull or hole vertex contributes one edge. Count vertices on the
+    # existing polygons so we can stop early without allocating an Edges layer.
+    remaining_edges = _MAX_EDGES_PER_CUT * cut_count
+    for polygon in region.each():
+        remaining_edges -= polygon.num_points()
+        if remaining_edges < 0:
+            return False
     near, sampled = sampled_near_edge_cuts(region, other_region, d)
     return sampled >= _PROBE_MIN_SAMPLE and near <= _MAX_NEAR_FRACTION * sampled
 

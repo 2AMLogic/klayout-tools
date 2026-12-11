@@ -2605,7 +2605,7 @@ def test_lvs_sg13cmos5l_stdcell_inv_1_matches_own_subckt(tmp_path, label_layers,
         "layout": layout,
         "reference": {
             "netlist": str(spice),
-            "cell": "sg13cmos5l_inv_1",
+            "top": "sg13cmos5l_inv_1",
             "form": "subckt-call",
         },
         "engine": "klayout",
