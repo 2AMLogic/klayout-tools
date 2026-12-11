@@ -41,8 +41,8 @@ def reference_conversion_echo(
     ``net_ties`` (issue #9731) is the ``hints.short_nets.nets`` join applied
     to the staged reference: its renames are recorded as the block's
     ``net_ties``, evidence a rerun recomputes from the top-level ``hints``
-    echo, which is what it replays. On a ``plain-element`` reference the
-    block exists for them alone; without a hint nothing is added."""
+    echo. The renames can create the ``plain-element`` block or share it
+    with other conversions such as ``ideal_passives``."""
     from .lvs_runset_reference import is_sg13g2_runset
 
     form = ref_spec.get("form", "plain-element")
