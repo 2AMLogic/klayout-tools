@@ -203,6 +203,24 @@ def _run_check(args: argparse.Namespace) -> int:
     return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
 
 
+def _print_abc_timing(report: dict) -> None:
+    timing = report["timing"]
+    if timing is None:
+        return
+    target = timing["delay_target_ps"]
+    target_text = "none" if target is None else f"{target} ps"
+    wire_load = timing["wire_load"] or (
+        "none" if timing["wire_load_reported"] else "unknown"
+    )
+    print(
+        f"critical_path_ps: {timing['critical_path_ps']} "
+        f"({timing['scope'].replace('_', '-')} pre-layout estimate, "
+        f"source: {timing['source']}, target: {target_text}, "
+        f"wire_load: {wire_load}, output_load: {report['abc_constr']['load_ff']:g} fF)"
+    )
+    print(f"  {timing['scope_note']}")
+
+
 def _print_sta(report: dict) -> None:
     """`--format text` rendering of the native gate-level `sta` stage.
 
@@ -280,16 +298,7 @@ def _print_text(report: dict) -> None:
     print(f"sequential_area_um2: {report['sequential_area_um2']}")
     print(f"leakage_power_nw: {report.get('leakage_power_nw')}")
 
-    timing = report["timing"]
-    if timing:
-        target = timing["delay_target_ps"]
-        print(
-            f"critical_path_ps: {timing['critical_path_ps']} "
-            f"(source: {timing['source']}, target: "
-            f"{'none' if target is None else f'{target} ps'}, "
-            f"wire_load: {timing['wire_load'] or 'none'} -- pre-layout estimate)"
-        )
-
+    _print_abc_timing(report)
     _print_sta(report)
 
     instance_counts_by_type = report["instance_counts_by_type"]

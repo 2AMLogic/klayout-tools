@@ -409,6 +409,7 @@ def run_drc_batch(
         timeout_flag="--batch-timeout-s",
         err_cls=DrcBatchError,
         no_fallback=_NO_FALLBACK,
+        enforce=True,
     )
     job_id = _batch_common.make_job_id("drc")
 

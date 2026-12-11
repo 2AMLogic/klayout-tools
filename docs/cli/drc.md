@@ -740,10 +740,17 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   batch-only flags given to a local run are refused.
 - **Timeout and ceiling.** `--batch-timeout-s` (default 3000 s) bounds the
   runner's `klt drc`; the job's `timeout_seconds` is that plus the batch
-  overhead. One above the fleet's `max_job_seconds` is warned about, or
-  refused with `batch_job_ceiling_exceeded` under
-  `job_ceiling_check: enforce`, before any S3 write. `--timeout-s` keeps its
-  local meaning (the klayout subprocess budget) on the runner.
+  overhead (120 s). The fleet kills a job still running at its whole-job
+  ceiling, `max_job_seconds`: 3600 s by default, so the largest admissible
+  runner timeout with those defaults is 3480 s. The effective limit follows
+  the fleet's configuration (`$KLT_BATCH_MAX_JOB_SECONDS` / the fleet env),
+  not this repo. A bound above the resolved ceiling is refused before any S3
+  write: exit `1` with `error.code: batch_job_ceiling_exceeded`, naming the
+  ceiling, its source and the largest admissible `--batch-timeout-s`. A bound
+  equal to the ceiling is submitted, and the report's `job_ceiling.check`
+  reads `enforce`. `klt extract` and `klt sim` keep warning by default.
+  `--timeout-s` keeps its local meaning (the klayout subprocess budget) on
+  the runner.
 - **A stopped run keeps what it finished** (issue #9786). A curated run
   that is killed part-way -- `--batch-timeout-s` expiring, or the fleet
   stopping the job -- still fails exactly as above, and additionally writes
