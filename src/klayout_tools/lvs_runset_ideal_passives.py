@@ -46,7 +46,7 @@ def _bindings(value: Any) -> dict[tuple[str, str], Any]:
 
 
 def _value_only(positional: list[str], params: dict[str, str], element: str) -> bool:
-    """Distinguish a scalar from a model, including CDL's MODEL= spelling."""
+    """Distinguish a value or expression from a model, including CDL's MODEL=."""
     if "model" in params or "$model" in params:
         return False
     if len(positional) == 2:
@@ -55,9 +55,13 @@ def _value_only(positional: list[str], params: dict[str, str], element: str) -> 
         return False
     scalar = positional[2]
     if scalar[:1] in ("'", '"') and scalar[-1:] == scalar[:1]:
-        scalar = scalar[1:-1]
-    return bool(
-        NUMBER_RE.fullmatch(scalar) or (scalar.startswith("{") and scalar.endswith("}"))
+        scalar = scalar[1:-1].strip()
+        if re.search(r"[-+*/%^]", scalar):
+            return True
+    return (
+        NUMBER_RE.fullmatch(scalar) is not None
+        or (scalar.startswith("{") and scalar.endswith("}"))
+        or (scalar.startswith("(") and scalar.endswith(")"))
     )
 
 

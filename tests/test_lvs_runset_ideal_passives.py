@@ -27,7 +27,18 @@ FORMS = pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
 
 
 @FORMS
-@pytest.mark.parametrize("cards", [[R], [C], [R, C], [C, R], [L]])
+@pytest.mark.parametrize(
+    "cards",
+    [
+        [R],
+        [C],
+        [R, C],
+        [C, R],
+        [L],
+        ["R1 a b '1k * 2'", 'C1 a b "100p * 2"', "L1 a b '10n-2n'"],
+        ["R1 a b (1k * 2)", "C1 a b (100p * 2)", "L1 a b (10n * 2)"],
+    ],
+)
 def test_cli_names_each_unbound_card_before_launch(
     tmp_path, fake_klayout, capsys, cards, form
 ):
@@ -45,8 +56,17 @@ def test_cli_names_each_unbound_card_before_launch(
 
 
 @FORMS
-def test_bound_cards_reach_runset_and_replay(tmp_path, fake_klayout, form):
-    source = ".subckt TOP\nR1 a b 1k ; ohms\n+ M = 2\nC1 a b 100p\n.ends\n"
+@pytest.mark.parametrize(
+    ("resistance", "capacitance"),
+    [("1k", "100p"), ("'1k * 2'", '"100p * 2"'), ("(1k * 2)", "(100p * 2)")],
+)
+def test_bound_cards_reach_runset_and_replay(
+    tmp_path, fake_klayout, form, resistance, capacitance
+):
+    source = (
+        f".subckt TOP\nR1 a b {resistance} ; ohms\n+ M = 2\n"
+        f"C1 a b {capacitance}\n.ends\n"
+    )
     policy = {"top": {"r1": RESISTOR, "C1": CAPACITOR}}
     fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
     request = ref._sg13g2_request(tmp_path, source, ideal_passives=policy)
@@ -146,7 +166,8 @@ def test_instance_binding_is_scoped_before_top_rename(tmp_path):
 def test_modeled_controls_and_other_runset_pass_through(tmp_path):
     source = (
         ".subckt dut a b\nR1 a b 0 rppd w=1u l=1u\nC1 a b cap_cmim w=1u l=1u\n"
-        "L1 a b sub inductor w=5u\nR2 a b 100 model=rhigh\n.ends\n"
+        "L1 a b sub inductor w=5u\nR2 a b (1k * 2) model=rhigh\n"
+        "R3 a b '1k * 2' rhigh\nC2 a b 'cap_cmim' w=1u l=1u\n.ends\n"
     )
     request = ref._sg13g2_request(tmp_path, source)
     request["reference"]["form"] = "plain-element"

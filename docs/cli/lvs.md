@@ -612,7 +612,8 @@ card's class for the second, and the reader aborts on an invalid terminal.
 On either SPICE reference form, klt now stops before launching the runset.
 Its JSON error on stderr (exit 1) lists each unbound two-node R, C or L card
 in the reference file with its original line, circuit, instance, element
-letter and the native inputs it needs.
+letter and the native inputs it needs. This also covers quoted or parenthesized
+arithmetic values such as `R1 a b '1k * 2'` and `R1 a b (1k * 2)`.
 
 To bind an ideal R or C, add `ideal_passives` to the request's `reference`
 object. For example, this reference maps two cards in `.subckt dut`.
@@ -633,8 +634,9 @@ Circuit and instance names match case-insensitively in the file named by
 `reference.netlist`, before top renaming. Use `.TOP` for cards outside
 any `.subckt`. Included files are read by the runset. Supply positive
 SPICE dimension strings for `w` and `l`. The model and geometry replace
-the ideal scalar. The original nodes retain their order and the original
-`m` carries through (default `1`). For example, `R1 a b 1k m=2` becomes
+the ideal value without evaluating its expression. The original nodes retain
+their order and the original `m` carries through (default `1`). For example,
+`R1 a b 1k m=2` becomes
 `R1 a b GND rppd w=0.5u l=1.675u m=2`, and `C1 a b 100p` becomes
 `C1 a b cap_cmim w=1u l=1u m=1`. Poly resistors support `rppd`, `rhigh`
 and `rsil`, each with an explicit third substrate node and optional
