@@ -11,6 +11,15 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-11
 
+- **PR #9808**: test: select the SG13CMOS5L inverter with reference.top
+- **PR #9803**: fix: make sg13g2 res_array masks pass the maximal DRC deck
+- **PR #9792**: feat: verify the pre-placement repair export before publishing it
+- **PR #9797**: perf(drc): run enclosing_check only on operands that can pair
+- **PR #9791**: feat(drc): keep completed-rule findings when a batch run is stopped
+- **Issue #9807** (closed): test_lvs_sg13cmos5l_stdcell_inv_1_matches_own_subckt sends a reference.cell field klt lvs rejects, failing wherever the cmos5l PDK exists
+- **Issue #9799** (closed): klt gen res_array (sg13g2): stripe heads, head contacts, SalBlock, pSD and EXTBlock are not complete for the PDK deck
+- **Issue #9751** (closed): synthesize: add an opt-in pre-placement repair scoped to Liberty violators (repair_design -pre_placement)
+- **Issue #9773** (closed): synthesize: pre-placement repair verification checks (part B of #9751)
 - **PR #9794**: fix: disclose region-local ABC timing in arithmetic measurements
 - **PR #9793**: fix: record pin-order files repo-relative in the default LVS report
 - **PR #9789**: fix(place-and-route): fail stages when legalization leaves violations
