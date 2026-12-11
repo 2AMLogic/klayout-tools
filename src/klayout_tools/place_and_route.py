@@ -297,15 +297,11 @@ from .place_and_route_sta import _spef_sta_script_lines as _spef_sta_script_line
 from .place_and_route_sta import _sweep_macro_libs as _sweep_macro_libs
 from .place_and_route_sta import def_pin_names as def_pin_names
 
-# The OpenROAD stage-output subsystem (issue #8224 split) lives in
-# `place_and_route_stage_output.py`: the per-stage engine-failure message and
-# multicycle check, the antenna-violation count, the placement-routability
-# carry-forward and the `stages[]` entry builder. The five names below are the
-# ones `run_place_and_route` calls itself; they are imported (not called via a
-# qualified `place_and_route_stage_output.<name>`) so
-# `klayout_tools.place_and_route.<name>` keeps resolving for the test suite,
-# same convention as the blocks above and below.
+# Stage-output helpers live in place_and_route_stage_output (#8224). Keep the
+# individual imports so callers of klayout_tools.place_and_route can still
+# access the engine diagnostics and stage metrics they use.
 from .place_and_route_stage_output import (
+    _check_detailed_placement,
     _check_multicycle_error,
     _count_antenna_violations,
     _engine_error_message,
@@ -1107,6 +1103,7 @@ def _run_single_corner(
         # Issue #4411: reuse a committed stage under `--resume`; always drop
         # a stale record before (re)running so a crash mid-stage leaves none.
         stage_hash = _resume.stage_input_hash(
+            stage=stage,
             previous_hash=previous_hash,
             request=request,
             script_lines=lines,
@@ -1156,6 +1153,7 @@ def _run_single_corner(
         )
         _check_multicycle_error(completed)
         with completed.diagnostics(PlaceAndRouteError):
+            _check_detailed_placement(stage, completed)
             if completed.returncode != 0:
                 raise PlaceAndRouteError(
                     _engine_error_message(
