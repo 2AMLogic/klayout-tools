@@ -372,6 +372,76 @@ unchanged capacitance solve for a tiled U winding, drawn out of electrical
 order. The retarded-coupling checks (`fullwave.rs`,
 `tests/test_mom_fullwave_validation.py`) are listed in `mom-validation.md`.
 
+### Increment (iv) — 45-degree legs from a polygon outline
+
+**Scope ([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434),
+additive).** Increment (iii) still read every shape as its bbox, so a
+winding drawn with 45-degree segments (an octagonal spiral) arrived as
+overlapping near-square boxes and was refused. The Python layer
+(`mom.py::_stackup_boxes`) now also sends the exact outline of every
+non-box shape in a new optional `ConductorRequest::polygons` field
+(`PolygonRequest`: hull, holes, z-extent); `boxes` is unchanged and remains
+the capacitance geometry. `geometry/polygon_path.rs` routes a conductor that
+carries outlines **before** the box checks, so a bar-shaped bbox never hides
+a jog, and decomposes the one shape it accepts into the same
+`OrientedPath` every consumer already handles — no change to the Neumann
+kernel (two legs at 45 degrees already couple through the skew-pair closed
+form of increment (ii)), to the series L/R aggregation, or to the retarded
+sweep.
+
+**What decomposes, and how.** One hole-free outline, every edge along x, y
+or a 45-degree diagonal, that is the mitered offset of an open centreline by
+a constant half-width, with square-cut ends. Such an outline's edge
+directions read `d_1..d_n, cap, -d_n..-d_1, cap` around the contour; the
+split is found by matching that pattern at every rotation. Leg `k`'s two
+side edges then face each other across the width, and corner `k` has one
+vertex on each side; the electrical vertex is their midpoint, exact for a
+mitered corner of any turn angle (the outer and inner miter vertices lie at
+equal distances from the centreline vertex along its bisector). Increment
+(iii)'s centreline convention therefore carries over unchanged: the legs
+sweep exactly the outline's area, which is also the final validity check.
+`PathSegment` gained a unit `direction` (its `axis`/`transverse_um` become
+`Option`, `None` for a diagonal leg) and an explicit `extent_um`; an
+axis-aligned leg evaluates exactly the expressions it did before.
+
+**What the layout does to an outline, and what is refused for it.** The
+decomposition's tolerances are distances, not angles, because that is how a
+database-unit grid perturbs an outline: an edge whose far endpoint lies
+within 0.02 um of the nearest exact 45-degree direction reads as that
+direction, and widths are measured against that exact direction (a
+quantised vertex tilts a long edge by ~1e-5 rad, which across a leg-length
+lever arm would move the measured width far more than the vertex moved).
+GDS has no holes: a ring is written as one boundary with a zero-width cut
+whose area is perfectly conserved, so only a self-contact test (two edges
+that do not share a vertex meet or cross) tells it from an open trace.
+Refused by name: holes; a closed ring; non-45-degree edges; a zero-width
+spike; varying width; a turn other than 45 or 90 degrees; a non-perpendicular
+end cap; an outline that is not two facing sides (a pad, a T); a leg too
+short to be a bar; and, at the shape level, a conductor mixing boxes with
+polygons or drawn as several polygons (merge first, or draw boxes).
+
+**Backward compatibility.** A request without `polygons` is byte-for-byte
+what it was: `boxes` still feeds the capacitance solve, and the box
+classifiers are untouched (only their contact primitives moved to
+`geometry/solid.rs`, unchanged). Outlines that are axis-aligned rectangles
+are their own bbox and keep the box route. The merged outline of the tiled
+two-turn spiral decomposes to the box classifier's centreline and gives
+bit-identical `L` and `R`.
+
+**Validation.** Native tests in `geometry/polygon_path/tests.rs`: the
+merged-spiral oracle against the box classifier; the 45-degree bend vertex
+and solid; a chamfered corner mixing axis and diagonal legs, with its
+filament grid; orientation/rotation/permutation invariance of the input
+outline; every refusal above; the GDS ring-with-cut; and a 1
+nm-quantised rotated outline against the exact one.
+`tests/test_mom_polygon_winding.py` covers the public contract: the
+two-turn octagonal spiral (finite `L`, `R` within 1e-3 of
+`rho * L / (w * t)`); the rotation oracle — the benchmark square spiral
+rotated by 45 degrees as one polygon against the same spiral drawn as
+boxes, `L` and `R` within 1e-3 (measured R +4.2e-5, L +4.7e-6, the database-
+unit quantisation of a rotated 45-degree trace); capacitance still from the
+bbox; the retarded sweep; and the refusals end to end.
+
 ## Out of scope
 
 - Any change to the full-field `klt em`/geode-fem direction (epic #708) —
@@ -399,7 +469,10 @@ Historical record — all increments planned here have shipped. The plan in
   [#2728](https://github.com/2AMLogic/klayout-tools/issues/2728),
   [#2729](https://github.com/2AMLogic/klayout-tools/issues/2729) and
   [#2730](https://github.com/2AMLogic/klayout-tools/issues/2730), all closed.
+- Increment (iv) (45-degree legs from a polygon outline):
+  [#9434](https://github.com/2AMLogic/klayout-tools/issues/9434).
 
-For the shipped state, see "Series windings (static solve)" in
+For the shipped state, see "Series windings (static solve)" and "Windings
+with 45-degree segments" in
 [`docs/cli/mom.md`](../cli/mom.md). The parent tracking issue is
 [#1519](https://github.com/2AMLogic/klayout-tools/issues/1519).

@@ -1369,7 +1369,8 @@ def _run_single_corner(
                     multicycle=multicycle,
                     checkpoint_in=checkpoint_path,
                     macros=macros,
-                    pdk_info=pdk_info,  # issue #9323
+                    pdk_info=pdk_info,
+                    cell_lef=cell_lef,
                     # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
                     sdf_time_unit=post_route_sdf_time_unit,
@@ -1388,10 +1389,9 @@ def _run_single_corner(
     # here rather than threaded back out, exactly like `def_path`/the DRC report path
     # above already do. `null` at `"floorplan"` (no DEF exists yet) and at `"route"`
     # (the routed `def_path` above is the right artifact there; this field never doubles
-    # up with it). This is gap 1's "smaller" resolution from issue #1826's own
-    # discussion -- reusing the DEF `_stage_script_lines` already produces internally,
-    # rather than giving `klt sta` a from-scratch netlist-input mode (the alternative
-    # shape #1825 proposes for the same underlying gap).
+    # up with it). Issue #1826 resolves gap 1 by reusing the DEF
+    # `_stage_script_lines` already writes, instead of adding a from-scratch
+    # netlist-input mode to `klt sta` (issue #1825).
     unrouted_def_path = (
         os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
         if target_stage in ("place", "cts")
@@ -1734,8 +1734,8 @@ def _run_single_corner(
         "verilog_path": verilog_path,
         # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
         # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
-        # top-level estimate-derived `worst_slack_ns`/etc. `sdf_path` (#1002) and
-        # `sdf_time_unit` (#8332) are opt-in. The extraction abstracts `macros` (#9312).
+        # top-level timing fields; opt-in: `sdf_path` (#1002), `sdf_time_unit` (#8332).
+        # The extraction abstracts `macros` (#9312) and the standard cells (#9324).
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,

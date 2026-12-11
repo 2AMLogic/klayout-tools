@@ -812,6 +812,22 @@ upgrade and carries the new `side: "layout"` warning.
 `docs/schemas/lvs-response.schema.json` describes the new key. See
 `docs/cli/lvs.md`'s "`device.class_paired`".
 
+`klt lvs` on `"engine": "klayout-runset"` gains two additive response fields
+and one accepted request shape (issue #9731), with no `schema_version` bump.
+`hints.short_nets.nets` — `{"short_nets": {"nets": [[canonical, net, ...]]}}`
+— joins nets of the *reference text* before the runset reads it, where
+`reference.source_cards: "open"` already acts; every other `hints` entry stays
+refused on that engine. The response echoes the request's groups verbatim as
+a top-level `hints` object, present only when the request declared them, and
+records the renames applied under `reference_conversion.net_ties` as
+`{scope, from, to}` rows — evidence a `--check --rerun` recomputes from the
+`hints` echo, which is what it replays. `reference` and
+`environment.reference_sha256` keep naming the schematic flow's own file, so
+a net tie no longer needs a hand-derived copy whose report bound the copy.
+Every other request's report is byte-identical to before;
+`docs/schemas/lvs-response.schema.json` describes both fields. See
+`docs/cli/lvs.md`'s "Reference net ties: `hints.short_nets.nets`".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,

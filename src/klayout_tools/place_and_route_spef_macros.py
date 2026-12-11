@@ -22,16 +22,26 @@ into the two ``run_extract`` arguments that switch on
   ``klt extract``-style pin labels, a generated one may draw them but declare
   its LEF ports as ``PATH`` geometry the LEF parser does not read).
 
+The platform's standard cells are abstracted the same way (issue #9324).
+The pass never wants what a standard cell's interior yields -- it times the
+top-level routing, and a standard cell's internal nodes never annotate -- so
+every ``MACRO`` the platform's own cell LEF declares is a pattern too, with
+that LEF as the pin source, always on: there is no request knob, because
+this pass has one right answer. That is a statement about what is extracted,
+not a runtime one: measured on a 120-cell top with one SRAM, device
+recognition over the flat standard cells and fillers costs about 20 s, and
+the pass's time is in the parasitics computation over the routing metal an
+abstracted cell keeps.
+
 What the mode does to the layout is ``klt extract``'s own contract (see
 :func:`klayout_tools.extract.run_extract`'s ``abstract_cell_patterns``
 paragraph): a matched cell's device-recognition layers are erased and its
 instances become pin-only ``kdb.SubCircuit`` objects, while its routing,
 via and label layers stay so a parent's connection to a pin still reaches
 through. Everything not matched is extracted exactly as it is without the
-mode, so the standard cells around the macro stay flat. The macro's pins
-reach the written SPEF's ``*CONN`` entries through the routed DEF's own
-``NETS`` section (``def_net_connections``, issue #961) like any other
-instance's, independently of the abstraction.
+mode. A macro's pins reach the written SPEF's ``*CONN`` entries through the
+routed DEF's own ``NETS`` section (``def_net_connections``, issue #961) like
+any other instance's, independently of the abstraction.
 
 Headless invariant: ``klayout.db`` is imported lazily and only on the one
 path that has to read the routed GDS (see :func:`abstract_cell_args`); no
@@ -119,19 +129,23 @@ def abstract_cell_kwargs(
     gds_path: str | None = None,
     deck_name: str | None = None,
     pdk_info: Mapping[str, Any] | None = None,
+    *,
+    cell_lef: str | None = None,
 ) -> dict[str, Any]:
-    """The macro-abstraction keyword arguments ``run_extract`` takes:
-    :func:`abstract_cell_args`'s two tuples, plus (issue #9323) the PDK the
-    caller already resolved.
+    """Build the abstraction keyword arguments for ``run_extract``.
+
+    Start with the hard macros from :func:`abstract_cell_args` and append
+    every ``MACRO`` and the LEF path from the platform's ``cell_lef`` (#9324).
+    The extractor fails by name if it cannot resolve an instantiated standard
+    cell's pins. A library LEF with no ``MACRO`` adds neither patterns nor a path.
 
     ``pdk_info`` is the ``variant``/``root`` record ``_run_single_corner``
     resolved the liberty and the LEFs against -- never the raw ``--pdk``
     flags, whose ``None`` resolves nothing here and whose default search can
     land on another PDK family. It reaches ``run_extract`` as
     ``pdk_variant``/``pdk_root`` only when a macro's LEF is a pin source
-    (``abstract_cell_lef_paths`` non-empty -- the condition under which
-    ``run_extract`` builds its LEF layer-role lookup), and only for a deck
-    ``klt extract`` takes ``--pdk`` on. Given then, each ``PORT`` is probed on
+    and only for a deck ``klt extract`` takes ``--pdk`` on. Given the PDK,
+    ``run_extract`` builds its LEF layer-role lookup and probes each ``PORT`` on
     its own declared ``LAYER`` (``lef_layer_probe_roles``, issue #2658) rather
     than bottom-up, which on a macro whose ports sit on an upper metal over
     its own interior wiring bound signal pins to synthesized nets in the
@@ -139,17 +153,25 @@ def abstract_cell_kwargs(
     that lookup: it also binds the deck's device models to PDK subcircuits
     (the ``M`` cards of the same by-product deck become ``X`` cards, as ``klt
     extract --pdk`` writes them; the SPEF and every field the pass returns
-    are unchanged), so a request with no macro keeps its extraction call
-    exactly as before. A FinFET deck (asap7) is refused ``--pdk`` by
+    are unchanged). A standard-cell LEF alone leaves device-model binding
+    at the extractor's default. A FinFET deck (asap7) is refused ``--pdk`` by
     ``run_extract`` and never consults the lookup, so the PDK is withheld
     there rather than failing the pass.
     """
-    patterns, lef_paths = abstract_cell_args(macros or (), gds_path, deck_name)
+    patterns, macro_lef_paths = abstract_cell_args(macros or (), gds_path, deck_name)
+    lef_paths = macro_lef_paths
+    if cell_lef is not None:
+        library_patterns = tuple(
+            glob.escape(name) for name in read_lef_macro_pin_ports(cell_lef)
+        )
+        if library_patterns:
+            patterns += library_patterns
+            lef_paths += (cell_lef,)
     kwargs: dict[str, Any] = {
         "abstract_cell_patterns": patterns,
         "abstract_cell_lef_paths": lef_paths,
     }
-    if lef_paths and pdk_info is not None:
+    if macro_lef_paths and pdk_info is not None:
         # Lazy, like `_masters_with_pin_labels`: this module is imported on
         # every `klt place-and-route` run, the FinFET registry on very few.
         from .extract_finfet import is_finfet_deck_name
