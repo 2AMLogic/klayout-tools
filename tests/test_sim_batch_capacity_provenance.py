@@ -19,18 +19,21 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_capacity import CapacityWait, CapacityWaitObserved
 from test_sim_batch import (
+    _SET_MEASUREMENT,
     FAKE_BUCKET,
     _batch_request,
     _config,
     _corner_points,
     _FakeClock,
     _FakeRunner,
+    _grade_shard_reports,
     _measurements_spec,
     _provision_script,
     _queue_refusals,
     _SbTime,
     _shard_resume_fixture,
     _sim_report,
+    _split_runner,
     _status,
     _unlaunch,
     _write_body,
@@ -288,6 +291,33 @@ def test_a_poll_timeout_still_reports_the_capacity_wait_of_its_launch(
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize(
+    ("run_kwargs", "expected_source"),
+    [({"capacity_wait_s": 600}, "flag"), ({}, "request")],
+    ids=["flag-over-request", "request-only"],
+)
+def test_each_launched_shard_reports_the_capacity_wait_source(
+    tmp_path, monkeypatch, run_kwargs, expected_source
+):
+    runner, _ = _split_runner(monkeypatch)
+    _grade_shard_reports(runner, monkeypatch)
+    request = _batch_request(
+        tmp_path,
+        corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [0, 1]},
+        measurements=[_SET_MEASUREMENT],
+    )
+    request["batch"].update(capacity_wait_s=300, max_concurrent_jobs=1)
+    _write_body(tmp_path)
+    path = _write_request(tmp_path, request)
+
+    report = sim.run_sim(str(path), hosts=2, **run_kwargs)
+
+    assert len(runner.argvs_matching("launch", "--apply")) == 2
+    fleet = report["environment"]["remote"]["fleet"]
+    sources = [entry["capacity_wait"]["source"] for entry in fleet]
+    assert sources == [expected_source, expected_source]
+
+
 class _ShardRefusals(_LaunchAwareRunner):
     """Refuse the first ``counts[index]`` launches of shard ``index`` -- the
     index read from the request the job uploads -- for fleet capacity."""
@@ -418,7 +448,7 @@ def test_a_collection_only_resume_omits_the_field_for_every_job(tmp_path, monkey
 def test_a_shard_resubmitted_under_a_spent_deadline_reports_the_configured_budget(
     tmp_path, monkeypatch
 ):
-    # Uncapped two-shard resume, --wait-for-capacity 600. Shard 1's old job
+    # Uncapped two-shard resume, batch.capacity_wait_s = 600. Shard 1's old job
     # polls ``running`` four times (each read costs 100 s of clock) and then
     # fails, so the shard is submitted afresh with only the tail of the
     # run-wide deadline left, and that launch is refused once. The report
