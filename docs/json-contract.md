@@ -458,8 +458,8 @@ carries a top-level `engine`, `deck_file` and `deck_vars`, plus
 PDK resolution ran. Every field the default engine documents keeps its
 meaning, and a **default-engine report is byte-identical** to one produced
 before the flag existed — it does not even carry `engine`. So **no
-`schema_version` bump** (`klt extract` stays at 4). A consumer that wants to
-tell the two apart reads `engine`, whose absence means the curated engine.
+`schema_version` bump**. A consumer that wants to tell the two apart reads
+`engine`, whose absence means the curated engine.
 See `docs/cli/extract.md`'s "Engine" section.
 
 **An opt-in echo field, absent when its flag is, is additive.** Issue #5513
@@ -470,9 +470,8 @@ the report carries a top-level `device_params`
 it is not, the key is **absent** rather than `null`, so a report without the
 flag is byte-identical to one produced before it existed. `warnings[]`'s
 per-class dropped-parameter entries then name only what is *still* not
-carried. Every existing field keeps its meaning: **no `schema_version` bump**
-(`klt extract` stays at 4). See `docs/cli/extract.md`'s "Carrying measured
-parameters".
+carried. Every existing field keeps its meaning, so **no `schema_version` bump**.
+See `docs/cli/extract.md`'s "Carrying measured parameters".
 
 **A diagnostic field present only when it has a finding is additive the
 same way.** Issue #9407 added `klt extract --parasitics`'s
@@ -492,8 +491,8 @@ field.** Issue #9516 added `net_id` to every `klt extract --parasitics`
 `parasitics.nets[].coupled[]` entry: the counterpart's own
 `parasitics.nets[].net_id`, which tells two same-labelled islands apart
 where `net` alone names both. No field was removed, renamed or retyped, so
-**no `schema_version` bump** (`klt extract` stays at 4); the key is absent
-only from reports written before the change. The same change moved the
+**no `schema_version` bump**. The key is absent only from reports written
+before the change. The same change moved the
 overlap between two same-labelled nets from ground capacitance to a real
 coupling capacitor, which alters extracted values on such layouts, and that
 is what `parasitics.model_revision` (now `3`) discloses, per "a change to
@@ -4232,7 +4231,7 @@ comparer still paired. The key is **omitted, never `null`**, when nothing
 was located, on every other category, for a pre-extracted `layout.netlist`
 compare (no layout was read), and on `"engine": "netgen"` /
 `"klayout-runset"`; an entry that carries none is byte-identical to its
-pre-issue shape, so **no `schema_version` bump** (`klt lvs` stays at `2`).
+pre-issue shape, so **no `schema_version` bump**.
 `status`, `mismatch_count`, `category_counts` and every existing entry field
 are unchanged; the shipped `lvs-response` schema describes the field.
 `klt lvs --check --rerun` compares it like any other field, except against
