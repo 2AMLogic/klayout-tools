@@ -300,24 +300,50 @@ def test_default_report_keeps_a_git_ignored_pin_order_file_absolute(
     )
 
 
-def test_pin_order_includes_take_only_the_pdk_token(tmp_path):
-    """Scope of #9778: an include is read by a library, not named by the
-    request; its repo-local path keeps the spelling it had."""
-    from klayout_tools.lvs_netgen_sources import portable_pin_order_sources
+@pytest.mark.parametrize("use_env", [False, True], ids=["explicit-pdk", "env-pdk"])
+def test_default_report_spells_library_includes_by_scope(
+    tmp_path, monkeypatch, use_env
+):
+    repo = _git_repo(tmp_path / "project")
+    monkeypatch.chdir(repo)
+    request = json.loads(base._gate_level_replay_request(repo, with_library=True))
+    reference = request["reference"]
+    (repo / ".gitignore").write_text("ignored.spice\n", encoding="utf-8")
+    pdk = Path(reference["pdk_root"])
+    if use_env:
+        monkeypatch.setenv("PDK_ROOT", reference.pop("pdk_root"))
+    paths = (
+        repo / "extra.spice",
+        repo / "ignored.spice",
+        pdk / "model.spice",
+        tmp_path / "external.spice",
+    )
+    with Path(reference["pin_order_files"][0]).open("a", encoding="utf-8") as library:
+        for path in paths:
+            path.write_text("* model\n", encoding="utf-8")
+            library.write(f"\n.include {os.path.relpath(path, repo)}\n")
+    report = run_lvs(json.dumps({**request, "portable_paths": False}))
+    base._assert_lvs_report_conforms(report)
+    includes = report["provenance"]["pin_order_sources"][-1]["includes"]
+    assert [entry["path"] for entry in includes] == [
+        {"path": "extra.spice", "scope": "repo"},
+        str(repo / "ignored.spice"),
+        "$PDK_ROOT/model.spice",
+        str(tmp_path / "external.spice"),
+    ]
+    for entry, path in zip(includes, paths, strict=True):
+        entry["path"] = str(path)
+    saved = base._commit_report(repo, report)
+    assert check_lvs_report(saved)["status"] == "match"
+    assert rerun_lvs_report(saved)["drift"] == []
 
-    root, repo = tmp_path / "pdk", tmp_path / "repo"
-    sources = [
-        {
-            "path": str(repo / "lib.spice"),
-            "includes": [{"path": str(repo / "m.spice")}, {"path": str(root / "x")}],
-        }
-    ]
-    (entry,) = portable_pin_order_sources(sources, str(root), str(repo))
-    assert entry["path"] == {"path": "lib.spice", "scope": "repo"}
-    assert [i["path"] for i in entry["includes"]] == [
-        str(repo / "m.spice"),
-        "$PDK_ROOT/x",
-    ]
+
+def _add_sibling_include(pin_order_file: Path) -> Path:
+    include = pin_order_file.with_name("extra.spice")
+    include.write_text("* original\n", encoding="utf-8")
+    with pin_order_file.open("a", encoding="utf-8") as library:
+        library.write("\n.include extra.spice\n")
+    return include
 
 
 @pytest.mark.parametrize("pdk", [False, True], ids=["repo-only", "with-pdk"])
@@ -337,6 +363,8 @@ def test_default_report_checks_and_replays_from_a_relocated_checkout(
         request = base._macro_request(repo, {**extra, "pin_order_files": [macro]})
     else:
         request = base._gate_level_replay_request(repo, with_library=False)
+    library_name = "macro.spice" if pdk else "all_cells.spice"
+    _add_sibling_include(repo / library_name)
     report = run_lvs(request)
     assert report["status"] == "match"
     evidence = repo / "evidence"
@@ -350,9 +378,8 @@ def test_default_report_checks_and_replays_from_a_relocated_checkout(
     committed = checkout / committed.relative_to(repo)
     if pdk:
         monkeypatch.setenv("PDK_ROOT", str(checkout / "pdk_install"))
-    pins = checkout / ("macro.spice" if pdk else "all_cells.spice")
     check = ["lvs", "--check", str(committed), "--format", "json"]
-    stale = f"provenance.pin_order_sources[{1 if pdk else 0}].sha256"
+    source = f"provenance.pin_order_sources[{1 if pdk else 0}]"
 
     def failing() -> list[str]:
         checks = json.loads(capsys.readouterr().out)["checks"]
@@ -360,12 +387,16 @@ def test_default_report_checks_and_replays_from_a_relocated_checkout(
 
     assert main(check) == 0
     capsys.readouterr()
-    original = pins.read_text(encoding="utf-8")
-    pins.write_text(original + "\n* edited\n", encoding="utf-8")
-    assert main(check) == 3 and failing() == [stale]
-    pins.unlink()
-    assert main(check) == 4 and failing() == [stale]
-    pins.write_text(original, encoding="utf-8")
+    for path, field in (
+        (checkout / library_name, f"{source}.sha256"),
+        (checkout / "extra.spice", f"{source}.includes[0].sha256"),
+    ):
+        original = path.read_bytes()
+        path.write_bytes(original + b"\n* edited\n")
+        assert main(check) == 3 and failing() == [field]
+        path.unlink()
+        assert main(check) == 4 and failing() == [field]
+        path.write_bytes(original)
     assert main([*check, "--rerun"]) == 0
     replay = json.loads(capsys.readouterr().out)
     assert replay["status"] == "match" and replay["drift"] == []
@@ -380,11 +411,28 @@ def test_report_with_absolute_pin_order_paths_still_checks_and_replays(
     build would have spelled them."""
     repo = _git_repo(tmp_path / "project")
     monkeypatch.chdir(repo)
-    report = run_lvs(base._gate_level_replay_request(repo, with_library=False))
+    request = base._gate_level_replay_request(repo, with_library=False)
+    include = _add_sibling_include(repo / "all_cells.spice")
+    report = run_lvs(request)
     pins = str(repo / "all_cells.spice")
     report["reference_conversion"]["pin_order_files"] = [pins]
-    report["provenance"]["pin_order_sources"][0]["path"] = pins
+    (source,) = report["provenance"]["pin_order_sources"]
+    source["path"] = pins
+    source["includes"][0]["path"] = str(include)
     committed = base._commit_report(repo, report)
     assert check_lvs_report(committed)["status"] == "match"
     result = rerun_lvs_report(committed)
     assert result["status"] == "match" and result["drift"] == []
+    include.write_text("* changed\n", encoding="utf-8")
+    assert [item["field"] for item in rerun_lvs_report(committed)["drift"]] == [
+        "provenance.pin_order_sources.0.includes.0.sha256"
+    ]
+    # A different recorded file with identical bytes is a real path change.
+    other = repo / "other.spice"
+    other.write_bytes(include.read_bytes())
+    report = run_lvs(request)
+    report["provenance"]["pin_order_sources"][0]["includes"][0]["path"] = str(other)
+    result = rerun_lvs_report(base._commit_report(repo, report))
+    assert [item["field"] for item in result["drift"]] == [
+        "provenance.pin_order_sources.0.includes.0.path"
+    ]

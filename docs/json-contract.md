@@ -1321,10 +1321,10 @@ identity is in `provenance.pdk`); a file inside the request's checkout is the
 of the report uses (issue #9778), which `klt lvs --check` resolves from the
 committed report's own repository, so the report verifies from any clone. A
 file in neither scope (or with no checkout at all) stays absolute unless the
-request sets `portable_paths: true`. `reference_conversion.pin_order_files`
-carries the same two spellings. The record's `path` is the string-or-envelope
-value the schema already allowed there; no `schema_version` bump. See
-[`docs/cli/lvs.md`](cli/lvs.md)'s "Digital gate-level LVS".
+request sets `portable_paths: true`. Both `reference_conversion.pin_order_files`
+and the library's hashed `includes[].path` entries follow these rules. The
+schema accepts both string and envelope paths at these fields. See
+"Digital gate-level LVS" in the [LVS CLI reference](cli/lvs.md).
 
 Since issue #8493 the same token is how `klt drc --engine klayout` records the
 deck it ran (`deck`, `native_deck.deck_file`) and `klt lvs --engine
