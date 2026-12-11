@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-11T04:31:38Z (snapshot; compare against live labels)_
+_Generated: 2026-12-11T07:46:57Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,14 +46,11 @@ Issues currently being built (`loom:building`).
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
-- **#9739**: synthesize: disclose the region scope of ABC's timing target and delay
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9773**: synthesize: pre-placement repair verification checks (part B of #9751)
-- **#9778**: klt lvs: provenance.pin_order_sources records non-PDK pin-order files as absolute paths, so --check fails from another checkout
-- **#9782**: place-and-route: reports status ok after the legalizer leaves illegal cells (DPL-0701 "did not fully converge"); no placement-legality gate
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts
 - **#9786**: Recover and resume curated DRC results after a batch timeout
-- **#9787**: Reject over-ceiling DRC batch timeouts before submission
+- **#9799**: klt gen res_array (sg13g2): stripe heads, head contacts, SalBlock, pSD and EXTBlock are not complete for the PDK deck
 
 ## PRs Awaiting Review
 
@@ -65,15 +62,14 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
-- **#9769**: fix: diagnose and bind ideal SG13G2 reference passives before LVS
-- **#9788**: fix(drc): refuse over-ceiling batch timeouts before submitting
-- **#9789**: fix(place-and-route): fail stages when legalization leaves violations
+- **#9792**: feat: verify the pre-placement repair export before publishing it
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9784**: fix: report ABC synthesis delay and targets as region-local — closes #9739
+- **#9791**: feat(drc): keep completed-rule findings when a batch run is stopped — closes #9786
+- **#9797**: perf(drc): run enclosing_check only on operands that can pair
 
 ## Proposed
 
@@ -100,15 +96,12 @@ Issues carrying `loom:curated`.
 - **#9367**: ci: narrow PR Python test matrix to 3.10 + 3.12 (2-way sharded), keep full 3.10–3.14 on merge_group + schedule *(curated)* *(held)*
 - **#9369**: ci: shard + narrow PR Python test matrix (PR 2 of #9367) *(curated)* *(held)*
 - **#9372**: extract: parasitics_compute, not device recognition, is the ~28 min of the post_route_spef extraction on a macro + filler top *(curated)* *(held)*
-- **#9739**: synthesize: disclose the region scope of ABC's timing target and delay *(curated)*
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card *(curated)*
 - **#9763**: place-and-route: OpenROAD invocation.json does not record the command line, so a rejected-invocation failure cannot be diagnosed *(curated)* *(held)*
 - **#9773**: synthesize: pre-placement repair verification checks (part B of #9751) *(curated)*
-- **#9778**: klt lvs: provenance.pin_order_sources records non-PDK pin-order files as absolute paths, so --check fails from another checkout *(curated)*
-- **#9782**: place-and-route: reports status ok after the legalizer leaves illegal cells (DPL-0701 "did not fully converge"); no placement-legality gate *(curated)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)*
-- **#9787**: Reject over-ceiling DRC batch timeouts before submission *(curated)*
+- **#9799**: klt gen res_array (sg13g2): stripe heads, head contacts, SalBlock, pSD and EXTBlock are not complete for the PDK deck *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -127,11 +120,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 11 |
-| Held, no other bucket | 29 |
-| PRs awaiting review | 9 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 30 |
+| In Progress (`loom:building`) | 8 |
+| Held, no other bucket | 30 |
+| PRs awaiting review | 7 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 27 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
