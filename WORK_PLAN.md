@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-11T13:43:32Z (snapshot; compare against live labels)_
+_Generated: 2026-12-11T17:20:22Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -47,9 +47,8 @@ Issues currently being built (`loom:building`).
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
-- **#9810**: lvs: report owning circuits and layout anchors for unmatched and corresponding nets
-- **#9823**: klt erc: scope supply reachability to expected wire geometry on shared routing layers
-- **#9825**: docs/json-contract.md says klt lvs "stays at 2" while SCHEMA_VERSION and the shipped schema are 3
+- **#9835**: fix(erc): route nets[].expected_conductor_boxes through grid_box so 1e300 rides the error envelope
+- **#9836**: extract: run_extract docstring example names a stale schema_version 7 (extract_base.SCHEMA_VERSION is 8)
 
 ## PRs Awaiting Review
 
@@ -61,13 +60,14 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
-- **#9824**: feat: check ERC conductor footprints against net reachability
+- **#9837**: docs: correct the schema version in the run_extract example
+- **#9838**: fix(erc): route expected_conductor_boxes through grid_box
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9822**: feat: report owning circuit and layout anchor on lvs net rows — closes #9810
+_None._
 
 ## Proposed
 
@@ -98,9 +98,8 @@ Issues carrying `loom:curated`.
 - **#9763**: place-and-route: OpenROAD invocation.json does not record the command line, so a rejected-invocation failure cannot be diagnosed *(curated)* *(held)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
-- **#9810**: lvs: report owning circuits and layout anchors for unmatched and corresponding nets *(curated)*
-- **#9823**: klt erc: scope supply reachability to expected wire geometry on shared routing layers *(curated)*
-- **#9825**: docs/json-contract.md says klt lvs "stays at 2" while SCHEMA_VERSION and the shipped schema are 3 *(curated)*
+- **#9835**: fix(erc): route nets[].expected_conductor_boxes through grid_box so 1e300 rides the error envelope *(curated)*
+- **#9836**: extract: run_extract docstring example names a stale schema_version 7 (extract_base.SCHEMA_VERSION is 8) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -119,11 +118,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
+| In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 28 |
-| PRs awaiting review | 7 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 28 |
+| PRs awaiting review | 8 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 27 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->

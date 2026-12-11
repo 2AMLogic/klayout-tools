@@ -11,6 +11,15 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-11
 
+- **PR #9827**: docs: remove stale LVS and extract versions from the JSON contract
+- **PR #9834**: test: ignore cold-start wall time in ASCII drift report comparison
+- **PR #9832**: fix(erc): report an out-of-range box coordinate through the error envelope
+- **PR #9831**: docs: clarify attestation inventory schema versions
+- **PR #9828**: fix: read every SG13G2 three-terminal D model in the source census
+- **PR #9824**: feat: check ERC conductor footprints against net reachability
+- **PR #9822**: feat: report owning circuit and layout anchor on lvs net rows
+- **PR #9818**: fix: read native three-terminal SG13G2 ESD clamp cards in the source census
+- **PR #9819**: test: run SG13CMOS5L inverter LVS with pinned fixtures
 - **PR #9812**: fix(synthesize): name macro bus bits from any Liberty bus_naming_style
 - **PR #9816**: fix: discover shared SG13G2 installs for simulation and DRC tests
 - **PR #9813**: fix(gen): correct SG13CMOS5L resistor contacts and mask enclosures
@@ -21,6 +30,15 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **PR #9792**: feat: verify the pre-placement repair export before publishing it
 - **PR #9797**: perf(drc): run enclosing_check only on operands that can pair
 - **PR #9791**: feat(drc): keep completed-rule findings when a batch run is stopped
+- **Issue #9825** (closed): docs/json-contract.md says klt lvs "stays at 2" while SCHEMA_VERSION and the shipped schema are 3
+- **Issue #9833** (closed): Stabilize the ASCII drift report test when cold-start durations differ
+- **Issue #9829** (closed): klt erc: an out-of-range box coordinate escapes as a RuntimeError traceback instead of the JSON error envelope
+- **Issue #9830** (closed): docs: attestation-inventory schema_version in the JSON contract names a stale 1 (build mints 2)
+- **Issue #9821** (closed): SG13G2 source census still rejects the sibling three-terminal D models (4kv, idiodev*, schottky_nbl1, isolbox)
+- **Issue #9823** (closed): klt erc: scope supply reachability to expected wire geometry on shared routing layers
+- **Issue #9810** (closed): lvs: report owning circuits and layout anchors for unmatched and corresponding nets
+- **Issue #9814** (closed): SG13G2 LVS source census rejects native three-terminal ESD diode cards
+- **Issue #9811** (closed): No CI tier exercises the sg13cmos5l stdcell LVS regression, so klt lvs schema renames break it silently on PDK hosts
 - **Issue #9802** (closed): synthesize: pre-placement verification mis-reads a separator-only Liberty bus_naming_style
 - **Issue #9806** (closed): find_ihp_sg13g2() ignores shared PDK roots, so every native sg13g2 test tier skips on hosts that do have the PDK
 - **Issue #9804** (closed): klt gen res_array (sg13cmos5l): masks do not pass sg13cmos5l_maximal.drc, the sg13g2 defect #9799 fixed
