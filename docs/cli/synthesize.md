@@ -906,13 +906,20 @@ and `constrained_sta_request.json` for diagnosis.
 
 ## `timing`: ABC's own pre-layout estimate, **not** signoff STA
 
-`timing` carries ABC's `stime -p` critical-path number — the one delay
-figure this flow produces — shaped so it can never be mistaken for the
-OpenSTA-backed number Phase 4's P&R step will eventually report:
+`critical_path_ps` is the largest delay ABC reported for any single
+combinational region. When a target is supplied, ABC applies the same
+`-D` value independently to each region. At a region output, ABC uses
+`abc_constr.load_ff` in place of the actual load of sinks in other
+regions. A driver can meet the target with this configured load and
+miss it when driving all its sinks. Checking design-wide timing closure requires timing analysis
+across those boundaries.
 
 ```json
 "timing": {
   "source": "abc_stime",
+  "scope": "region_local",
+  "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+  "wire_load_reported": true,
   "wire_load": null,
   "critical_path_ps": 2485.93,
   "delay_target_ps": null,
@@ -921,8 +928,8 @@ OpenSTA-backed number Phase 4's P&R step will eventually report:
 ```
 
 `regions` lists every `stime` report in log order — one per ABC invocation,
-i.e. per combinational region — so you can see which hierarchy module holds
-the critical path. `module` is taken from the `Extracting gate netlist of
+i.e. per combinational region — so you can see which module contains
+the slowest measured region. `module` is taken from the `Extracting gate netlist of
 module` banner Yosys prints before each ABC run, and is `null` when the log
 carries none. The maximum over `regions` equals `critical_path_ps`.
 
@@ -936,10 +943,10 @@ flags so there is nothing to chain) or use `--restructure-timing`.
 
 **Read the caveats before using this number:**
 
-- **It is wire-free.** ABC reports `WireLoad = "none"` on every run of this
-  flow, echoed here as `"wire_load": null`. There is no placement, so there
-  are no wire RCs in it at all — a real post-layout critical path will be
-  longer, often substantially.
+- **Wire load** describes the wire-load model ABC reported for the slowest
+  region. For `abc_stime`, `wire_load_reported` is true and `wire_load`
+  gives the model name or `null` for ABC's explicit `WireLoad = "none"`.
+  The configured output load still applies when wire load is `"none"`.
 - **It is combinational, over the cone ABC itself mapped.** `dfflibmap`
   maps every flip-flop to a liberty cell *before* `abc` runs, so registers
   are outside the reported path; this is not a register-to-register signoff
@@ -972,6 +979,9 @@ above — and reports:
 ```json
 "timing": {
   "source": "abc_stime_stats_file",
+  "scope": "region_local",
+  "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+  "wire_load_reported": false,
   "wire_load": null,
   "critical_path_ps": 771,
   "precision_ps": 1,
@@ -980,10 +990,10 @@ above — and reports:
 }
 ```
 
-The differences from the `abc_stime` shape are the honest labels: ABC
-writes the dump's delay as an **integer** (truncated, not rounded — echoed
-as `precision_ps`), and it carries no wire-load echo at all, so
-`wire_load` is `null` because it is *unknown*, not because it is `"none"`.
+ABC truncates the dump's delay to whole picoseconds, as recorded in
+`precision_ps`. The dump omits the wire-load model, so the report sets
+`wire_load_reported` to false and `wire_load` to `null`. Text output displays
+`wire_load: unknown`.
 Only the unambiguous case is reported: exactly one measured region. A
 design whose ABC runs once per region leaves percentage records in the
 dump (ratios to the first region, not delays), so multi-region designs on
@@ -991,14 +1001,12 @@ a WASI engine stay `timing: null` with the `timing_unavailable` warning —
 run a native `yosys` for those. And because the integer is truncated, a
 `critical_path_ps` *equal to* `delay_target_ps` does not establish that
 the target was met (the true delay may sit anywhere in the truncated
-value's one-picosecond window); only a value strictly below the target
-does.
+value's one-picosecond window). A value strictly below the target meets
+that target within the measured region.
 
-`timing` is `null` — never a fabricated number — when the resolved
-`cell_library` has no ABC constraint-table entry (so `-constr`, and
-therefore `stime`, never ran), when the resolved ABC printed no
-recognisable summary line, or when the statistics dump is missing or
-ambiguous (the multi-region case above).
+`timing` is `null` when neither the request nor the library supplies ABC
+constraints, or when neither the log nor the statistics dump yields a
+region delay.
 
 ## `sta`: the native gate-level critical-path report
 
@@ -1058,7 +1066,7 @@ full `worst_path.hops` array is 12 entries, one per cell on the path.)
 
 **`sta` and `timing` are different numbers, and neither replaces the
 other.** `timing` is ABC's own `stime -p` line (see above): pre-layout,
-wire-free, and confined to the largest *combinational* cone ABC mapped, with
+confined to the slowest *combinational* region ABC mapped, with
 no path or cell breakdown available at all. `sta` is a real timing-graph
 walk over the **whole** mapped netlist, rise/fall-aware, with a full per-hop
 cell breakdown — `worst_path` is the globally worst path whatever its
@@ -1759,6 +1767,9 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
   },
   "timing": {
     "source": "abc_stime",
+    "scope": "region_local",
+    "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+    "wire_load_reported": true,
     "wire_load": null,
     "critical_path_ps": 2485.93,
     "delay_target_ps": null
@@ -1841,7 +1852,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `leakage_power_nw` | number \| null | Static leakage power, in nanowatts — issue #1626. `sum(cell_leakage_power[cell_type] * instance_count[cell_type])` over `instance_counts_by_type`, read from the same resolved liberty already loaded for `dfflibmap`/`abc -liberty` (no second liberty fetch). **Not** switching/dynamic power — that needs an activity factor this command has no vectors to supply, and is out of scope. `null` when the resolved liberty reports no `cell_leakage_power` for *any* instantiated cell type — see "`leakage_power_nw`/`leakage_by_type_nw`" below. |
 | `leakage_by_type_nw` | object\<string, number\> \| null | Per-cell-type leakage, in nanowatts — the liberty `cell_leakage_power` entry `leakage_power_nw` was summed from, one entry per instantiated cell type that had one. Keys sorted for determinism. A caller can diff this object's keys against `instance_counts_by_type`'s to spot an instantiated cell type with no leakage data (e.g. a `-dont_use`d or otherwise-unmapped type) for free. `null` exactly when `leakage_power_nw` is `null`. |
 | `clock_targets` | object | Always present (issue #2883). `{clocks, delay_target_ps, delay_target_basis, per_clock_enforced}`: `clocks` echoes the validated `constraints.clocks` (`[]` when none); `delay_target_ps` equals `timing.delay_target_ps`; `delay_target_basis` is `"none"`, `"clock_period_ns"` (single global shorthand), or `"min_clocks_period_ns"` (tightest listed clock); `per_clock_enforced` is always `false` — only one global ABC target is used, so `timing.critical_path_ps` vs `delay_target_ps` is not a per-domain result for a multi-clock design. |
-| `timing` | object \| null | ABC's own `stime -p` critical-path estimate: `{source, wire_load, critical_path_ps, delay_target_ps, regions}`. `source` is `"abc_stime"`; `wire_load` is ABC's own `WireLoad` echo, `null` for its `"none"`; `critical_path_ps` is picoseconds; `delay_target_ps` echoes the `-D` value derived from `constraints.clock_period_ns` (`null` when none was given); `regions` is `[{module, critical_path_ps}]`, one per `stime` report in log order (`module` is `null` when the log names none; the max equals `critical_path_ps`). `null` when no `stime` number is available at all. **Pre-layout and wire-free, never signoff STA** — see "`timing`" above. **`critical_path_ps` contains no register content at all**: no clk-to-Q launch and no setup/hold — `dfflibmap` maps every flip-flop to a liberty cell *before* `abc` runs, so registers bound the cone ABC times rather than appearing in it. See "Registers, clk-to-Q, and setup/hold" above. |
+| `timing` | object \| null | Region-local ABC delay and target comparison. `scope` is `"region_local"` and `scope_note` explains the boundary load. `regions` lists each measured module and delay in log order. `critical_path_ps` is the maximum, and `delay_target_ps` echoes the applied global target or `null`. Registers bound the combinational region, so its delay excludes clk-to-Q and setup/hold. See the timing section above for the `abc_stime` and `abc_stime_stats_file` sources, wire-load reporting, and fallback precision. The entire field is `null` when a delay is unavailable. |
 | `sta` | object \| null | `klt-statime-native`'s gate-level critical-path report over the whole mapped netlist: `{source, input_transition_ns, output_load_pf, top, num_cells, num_nets, worst_path, worst_reg_to_reg_path}`. `source` is `"klt_statime_native"`; `input_transition_ns`/`output_load_pf` echo the uniform boundary condition this run used. `worst_path` is the globally worst path — `{startpoint, startpoint_kind, endpoint, endpoint_kind, delay_ns, hops}`, where `hops` is the per-cell breakdown (`{point, cell, edge, arrival_ns, slew_ns}`) — and `worst_reg_to_reg_path` is the same shape for the worst *pure* register-to-register path (`null` for a purely combinational design). For a multi-module design the analysis runs over a flattened temp copy of the netlist (hops carry flattened instance names). `null` when the optional `klt_statime_native` extension is not installed or the engine could not analyze this netlist/liberty pair — `sta_unavailable_reason` below says which. **A path delay, never slack, and never signoff STA** — no SDC/`create_clock`, still wire-free; see "`sta`" above. **`worst_reg_to_reg_path.delay_ns` models the launching register's clk-to-Q but excludes setup/hold**, which are parsed and then dropped from delay propagation; see "Registers, clk-to-Q, and setup/hold" above. Additive as of issue #925 — `timing` is unaffected. |
 | `sta_unavailable_reason` | string \| null | **Always present** (issue #2628) — why `sta` is `null`, so "STA unavailable here" and "STA not applicable to this netlist" are not the same value. `null` **exactly when** `sta` is non-`null`; a non-`null` string exactly when `sta` is `null`. Two cases are distinguished: the optional `klt_statime_native` extension is not installed (the reason names the install path — `uv sync --group statime`; a caller can act on this one and retry), or the engine ran and raised `StaError` while analyzing this netlist/liberty pair (the reason carries `StaError`'s own message, e.g. a mapped cell type with no liberty entry). A multi-module (hierarchical) netlist is flattened into a throwaway copy for the `sta` stage only — the committed `netlist_path` stays hierarchical — and if that flatten fails the reason says the netlist is hierarchical and points to `klt sta` with a `verilog` request. **Free text for humans, not a fixed vocabulary** — match on `sta`'s own `null`-ness for control flow, matching the `unavailable_reason` precedent in `klt place-and-route`'s `power.placed` block. Additive field, no `schema_version` bump. |
 | `constrained_timing` | object, optional | Standalone Verilog-mode timing on the mapped netlist when multicycle paths are requested. Includes per-entry endpoint counts and setup/hold measurements. |
@@ -2606,6 +2617,9 @@ $ klt synthesize request.json --format json
   "sequential_area_um2": 1251.2,
   "timing": {
     "source": "abc_stime",
+    "scope": "region_local",
+    "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+    "wire_load_reported": true,
     "wire_load": null,
     "critical_path_ps": 2485.93,
     "delay_target_ps": null
@@ -2663,7 +2677,8 @@ on that build):
 ```console
 $ klt synthesize request.json
 ...
-critical_path_ps: 2584.58 (source: abc_stime, target: none, wire_load: none -- pre-layout estimate)
+critical_path_ps: 2584.58 (region-local pre-layout estimate, source: abc_stime, target: none, wire_load: none, output_load: 5 fF)
+  ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.
 sta.worst_path: 2.8642 ns (_721_/Q -> _019_, source: klt_statime_native)
 sta.worst_reg_to_reg_path: 2.8642 ns (_721_/Q -> _019_)
 ```
@@ -2814,7 +2829,7 @@ from the run directory instead, so this layout does not resolve there (see
   Running the default `yosys` engine against a design with flip-flops,
   latches, or memories still fails the gate with a clear scope error.
 - **Signoff timing.** Neither delay this command reports is signoff STA.
-  `timing` is ABC's pre-layout, wire-free, combinational-cone-only estimate
+  `timing` is ABC's pre-layout, region-local combinational delay estimate
   (see "`timing`" above); `sta` walks the whole netlist and does report
   register-to-register paths, but is still wire-free and still models no
   clock at all — a path delay, never slack (see "`sta`" above). Real STA
