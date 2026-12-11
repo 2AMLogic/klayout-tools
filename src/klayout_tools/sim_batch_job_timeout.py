@@ -197,6 +197,7 @@ def check_single_unit_job_ceiling(
     timeout_flag: str,
     err_cls: Callable[..., _E],
     no_fallback: str,
+    enforce: bool = False,
 ) -> dict[str, Any]:
     """The pre-submit whole-job ceiling assessment for a single-unit batch
     verb (``unit_count=1``), acted on before any S3 write: refused as
@@ -206,6 +207,9 @@ def check_single_unit_job_ceiling(
     ``remote.hosts``. Shared by ``klt drc`` and ``klt extract`` (issue
     #8550): ``verb`` names the job and the warning, ``timeout_flag`` the
     flag to lower and ``no_fallback`` the verb's no-fallback suffix.
+    ``enforce`` (``klt drc``, issue #9787) refuses an exceeded ceiling
+    whatever mode the request resolved to, and the assessment returned
+    reports ``check: "enforce"``, the check that was applied.
     ``sim_batch`` is looked up by attribute at call time, so
     ``monkeypatch.setattr(sim_batch, "assess_job_ceiling", ...)`` reaches
     it as before."""
@@ -214,6 +218,8 @@ def check_single_unit_job_ceiling(
     assessment = sim_batch.assess_job_ceiling(
         unit_count=1, per_unit_timeout_s=timeout_s, config=config
     )
+    if enforce:
+        assessment = {**assessment, "check": "enforce"}
     if not assessment["exceeds_ceiling"]:
         return assessment
     ceiling = assessment["max_job_seconds"]
