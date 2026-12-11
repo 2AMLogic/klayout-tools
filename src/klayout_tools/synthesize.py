@@ -1478,6 +1478,7 @@ def run_synthesize(
             clocks=response["clock_targets"]["clocks"],
             macros=macros,
             macro_inputs=macro_inputs,
+            dont_use=dont_use_globs,
             repo_root=out_root,
         )
     )

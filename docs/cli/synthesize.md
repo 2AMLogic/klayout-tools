@@ -1196,6 +1196,14 @@ fanout limit for repair. A fanout count alone cannot trigger repair. Loads
 at this stage are pin capacitances only. The `place` stage still runs its
 placement-based repair.
 
+Repair never inserts or resizes to a cell the run excludes. Before repair,
+OpenROAD receives each pattern in the response's `cell_exclusions.effective`
+as `set_dont_use`, so `constraints.dont_use` and the built-in per-library
+table bind the buffers and the driver sizes it chooses, as they bind mapping.
+When the Yosys build cannot express `-dont_use`, `effective` is empty and
+repair gets no exclusions either; the `dont_use_unsupported` warning already
+reports that case.
+
 The response's `preplacement_repair.status` is `"skipped"` when both checks
 are clean. In that case `repaired_netlist_path` is null. After repair, a fresh
 OpenROAD process reads the exported netlist with the same library views and

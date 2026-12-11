@@ -147,8 +147,16 @@ def repair_fields(
     clocks: list[dict[str, Any]],
     macros: list[dict[str, Any]],
     macro_inputs: list[dict[str, str]],
+    dont_use: tuple[str, ...],
     repo_root: str | None,
 ) -> dict[str, Any]:
+    """Repair violating nets and publish the repaired netlist when needed.
+
+    ``dont_use`` is the request's resolved ``cell_exclusions.effective`` list.
+    The resizer picks its own buffers and drivers, so it must not choose a cell
+    the request excludes from mapping. The argument is required so a caller
+    cannot forget it.
+    """
     if not config.get("enabled"):
         return {}
     mapped = Path(netlist_path)
@@ -160,6 +168,9 @@ def repair_fields(
     ]
     design_lefs = [*lefs, *(macro["lef"] for macro in macros if macro["lef"])]
     commands = [f"set candidate {tcl_literal(str(candidate))}"]
+    # After the liberty load, before any resizer step. The pattern regex bars
+    # braces, so brace-quoting passes each glob through Tcl unchanged.
+    commands.extend(f"set_dont_use {{{glob}}}" for glob in dont_use)
     if "max_fanout" in config:
         commands.append(f"set_max_fanout {config['max_fanout']} [current_design]")
     commands.append(_SCOPE_REPAIR)

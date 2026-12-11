@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -166,13 +167,12 @@ def sky130_views():
     return liberty, lefs
 
 
-@pytest.mark.parametrize("sinks", [8, 256])
-def test_scoped_repair_on_mapped_fixture(tmp_path, sky130_views, sinks):
-    liberty, lefs = sky130_views
-    mapped = tmp_path / "top_synth.v"
+def _repair(directory, views, sinks, dont_use=()):
+    """Run the stage on the fixture mapped into ``directory``; return its record."""
+    liberty, lefs = views
+    mapped = directory / "top_synth.v"
     mapped.write_text(_fixture_netlist(sinks))
-    digest = hashlib.sha256(mapped.read_bytes()).digest()
-    stage = preplacement.repair_fields(
+    return preplacement.repair_fields(
         {"enabled": True, "max_fanout": 4 if sinks == 8 else 16},
         netlist_path=str(mapped),
         hdl_toplevel="top",
@@ -181,8 +181,17 @@ def test_scoped_repair_on_mapped_fixture(tmp_path, sky130_views, sinks):
         clocks=[{"port": "clk", "period_ns": 10.0}],
         macros=[],
         macro_inputs=[],
-        repo_root=str(tmp_path),
+        dont_use=dont_use,
+        repo_root=str(directory),
     )["preplacement_repair"]
+
+
+@pytest.mark.parametrize("sinks", [8, 256])
+def test_scoped_repair_on_mapped_fixture(tmp_path, sky130_views, sinks):
+    mapped = tmp_path / "top_synth.v"
+    mapped.write_text(_fixture_netlist(sinks))
+    digest = hashlib.sha256(mapped.read_bytes()).digest()
+    stage = _repair(tmp_path, sky130_views, sinks)
     assert hashlib.sha256(mapped.read_bytes()).digest() == digest
     repaired = tmp_path / "top_preplacement.v"
     before = (tmp_path / "preplacement_repair.rpt").read_text()
@@ -215,3 +224,77 @@ def test_scoped_repair_on_mapped_fixture(tmp_path, sky130_views, sinks):
     )
     assert sorted(controls) == list("01234567")
     assert flat.count("(en_lo)") == 9  # driver plus those eight DE pins
+
+
+# One buffer the resizer inserts and one driver it resizes when unrestricted.
+_RESIZER_CHOICES = ("sky130_fd_sc_hd__buf_12", "sky130_fd_sc_hd__and2_4")
+
+
+def _instance_counts(netlist):
+    """Instance count per cell type, from the declarations OpenROAD wrote."""
+    return Counter(
+        re.findall(r"(?m)^\s*(sky130_fd_sc_hd__\w+)\s+\S+\s*\(", netlist.read_text())
+    )
+
+
+def test_repair_never_picks_an_excluded_cell(tmp_path, sky130_views):
+    """The resizer honors the request's exclusions for insertion and sizing (#9775)."""
+    free, held = tmp_path / "free", tmp_path / "held"
+    free.mkdir()
+    held.mkdir()
+    _repair(free, sky130_views, 256)
+    unrestricted = _instance_counts(free / "top_preplacement.v")
+    # Without the exclusions the fixture exercises both choices; otherwise the
+    # assertions below could pass without testing anything.
+    assert all(unrestricted[cell] for cell in _RESIZER_CHOICES)
+
+    # The built-in sky130 table plus the request's own patterns, as the stage
+    # receives them from `cell_exclusions.effective`.
+    excluded = (
+        "sky130_fd_sc_hd__lpflow_*",
+        "sky130_fd_sc_hd__probe*",
+        *_RESIZER_CHOICES,
+    )
+    stage = _repair(held, sky130_views, 256, dont_use=excluded)
+    assert stage["status"] == "repaired" and stage["reload_violations"] == 0
+    restricted = _instance_counts(held / "top_preplacement.v")
+    assert restricted and not any(restricted[cell] for cell in _RESIZER_CHOICES)
+    repair = (held / "preplacement_repair.tcl").read_text()
+    for glob in excluded:
+        assert f"set_dont_use {{{glob}}}" in repair
+    assert repair.rindex("set_dont_use") < repair.index("repair_design -pre_placement")
+
+
+@pytest.mark.parametrize("excluded", [(), ("sky130_fd_sc_hd__buf_12",)])
+def test_stubbed_repair_script_carries_the_exclusions(tmp_path, monkeypatch, excluded):
+    """The request's exclusions reach the repair session, ahead of the repair."""
+    path = Path(_setup_success_env(tmp_path, monkeypatch))
+    _stub_yosys_success(monkeypatch)
+    monkeypatch.setattr(
+        preplacement, "_resolve_lef", lambda *args: (str(path), str(path))
+    )
+    monkeypatch.setattr(synthesize, "_abc_supports_dont_use", lambda: True)
+    request = json.loads(path.read_text())
+    request.update(
+        preplacement_repair={"enabled": True},
+        constraints={"clock_period_ns": 4, "dont_use": list(excluded)},
+    )
+    path.write_text(json.dumps(request))
+    scripts = {}
+
+    def run(script_path, metrics_path, **kwargs):
+        script = Path(script_path)
+        scripts[script.stem] = script.read_text()
+        script.with_suffix(".rpt").write_text("")
+        return _openroad_engine.OpenRoadResult(0, "", "", {})
+
+    monkeypatch.setattr(_openroad_engine, "run_openroad", run)
+    report = synthesize.run_synthesize(str(path))
+    assert report["preplacement_repair"]["status"] == "skipped"
+    assert set(excluded) <= set(report["cell_exclusions"]["effective"])
+    repair = scripts["preplacement_repair"]
+    assert repair.count("set_dont_use") == len(report["cell_exclusions"]["effective"])
+    for glob in report["cell_exclusions"]["effective"]:
+        assert repair.index(f"set_dont_use {{{glob}}}") < repair.index(
+            "repair_design -pre_placement"
+        )
