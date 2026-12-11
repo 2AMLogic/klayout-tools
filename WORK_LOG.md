@@ -11,11 +11,21 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-11
 
+- **PR #9812**: fix(synthesize): name macro bus bits from any Liberty bus_naming_style
+- **PR #9816**: fix: discover shared SG13G2 installs for simulation and DRC tests
+- **PR #9813**: fix(gen): correct SG13CMOS5L resistor contacts and mask enclosures
+- **PR #9815**: fix: record repo-relative includes in LVS pin-order provenance
+- **PR #9809**: perf(drc): skip enclosure reduction on edge-heavy conductors
 - **PR #9808**: test: select the SG13CMOS5L inverter with reference.top
 - **PR #9803**: fix: make sg13g2 res_array masks pass the maximal DRC deck
 - **PR #9792**: feat: verify the pre-placement repair export before publishing it
 - **PR #9797**: perf(drc): run enclosing_check only on operands that can pair
 - **PR #9791**: feat(drc): keep completed-rule findings when a batch run is stopped
+- **Issue #9802** (closed): synthesize: pre-placement verification mis-reads a separator-only Liberty bus_naming_style
+- **Issue #9806** (closed): find_ihp_sg13g2() ignores shared PDK roots, so every native sg13g2 test tier skips on hosts that do have the PDK
+- **Issue #9804** (closed): klt gen res_array (sg13cmos5l): masks do not pass sg13cmos5l_maximal.drc, the sg13g2 defect #9799 fixed
+- **Issue #9796** (closed): klt lvs: pin_order_sources[].includes[].path stays absolute, so --check of a default report still fails from another checkout
+- **Issue #9800** (closed): drc: the enclosing-reduction gate weighs cut near-share but not conductor edge cost
 - **Issue #9807** (closed): test_lvs_sg13cmos5l_stdcell_inv_1_matches_own_subckt sends a reference.cell field klt lvs rejects, failing wherever the cmos5l PDK exists
 - **Issue #9799** (closed): klt gen res_array (sg13g2): stripe heads, head contacts, SalBlock, pSD and EXTBlock are not complete for the PDK deck
 - **Issue #9751** (closed): synthesize: add an opt-in pre-placement repair scoped to Liberty violators (repair_design -pre_placement)
