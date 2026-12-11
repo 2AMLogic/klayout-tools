@@ -609,7 +609,9 @@ For either IHP runset, `device_census.reference_source` and the unresolved-call
 scan now read the converted reference with a reader that keeps the valueless
 `R`/`C`/`L` cards the runset's own reader keeps (a stand-in value, a varactor
 or `inductor3` read as an `M` card, any other card KLayout refuses as a device
-of a generic class named by its model). The plain reader raised on such a card,
+of a generic class named by its model) and the native three-terminal ESD clamp
+`D` cards `diodevdd_2kv` and `diodevss_2kv` (issue #9814), kept as devices of a
+generic class with all three nets. The plain reader raised on such a card,
 which made `reference_source` `null` (so `klt signoff` failed closed on a
 matching report) and hid any unresolved `X` call in the same file. A reference
 that cannot be read even so is still `null` / unscanned, and every other deck
@@ -969,7 +971,8 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   cards count with their siblings), over the reference *source* netlist re-read with the
   plain SPICE reader (hierarchy intact, no deck delegate; for the IHP
   `sg13g2.lvs` and `sg13cmos5l.lvs` the variant that also keeps their
-  valueless `R`/`C`/`L` cards, issues #7855 and #9437),
+  valueless `R`/`C`/`L` cards, issues #7855 and #9437, and the three-terminal
+  `diodevdd_2kv`/`diodevss_2kv` ESD clamp `D` cards, issue #9814),
   one count per card per circuit definition. In scope are exactly the cards the runset's
   reader delegate is responsible for keeping: subcircuit calls whose callee
   is in the deck's `DEVICE_LIST` (the ones the delegate converts to devices,
@@ -982,8 +985,9 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   N cards identical in device class, nets and `key=value` parameters count
   once, as the one multiplied device the runset made of them does in
   `device_census.reference`. The fold is narrower than the runset's: series
-  chains, cards that differ in a parameter, the reader's generic RF classes
-  (varactors, inductors) and a call the runset cannot convert are never folded,
+  chains, cards that differ in a parameter, the reader's generic classes
+  (RF varactors and inductors, ESD clamps) and a call the runset cannot convert
+  are never folded,
   so a genuinely lost card is still counted. Every other deck keeps one count
   per card.
   `reference_source_subcircuits` counts the subset read as in-scope

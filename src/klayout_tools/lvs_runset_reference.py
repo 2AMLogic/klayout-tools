@@ -332,20 +332,6 @@ def _restore_poly_card(
         card.net_names = [*card.net_names, tail.strings[0]]
 
 
-def _stand_in_card(card: str, element: str) -> tuple[str, str]:
-    """``(card, element)`` to re-parse a valueless ``R``/``C``/``L`` card the
-    plain parse refused: the retries of IHP's ``CustomReader#parse_element``
-    (``rule_decks/custom_reader.lvs``), in its order. A varactor is read as an
-    ``M`` card, a four-net ``inductor3`` as an ``M`` card with a stand-in
-    ``L=0``, anything else with a stand-in ``C=0``/``R=0``/``L=0``."""
-    low = card.lower()
-    if element == "C" and "varicap" in low:
-        return card, "M"
-    if element == "L" and "inductor3" in low:
-        return f"{card} L=0", "M"
-    return f"{card} {element}=0", element
-
-
 def _create_generic_device(
     circuit: Any,
     name: str,
@@ -390,8 +376,11 @@ def tolerant_spice_reader() -> Any:
     Read model-last terminals as net names, including numeric substrates.
     Valued poly resistors take their substrate from the CDL SUB parameter.
     Other valueless cards use the deck's stand-in value. RF inductor and
-    varactor cards that KLayout still refuses use a generic device class."""
+    varactor cards that KLayout still refuses use a generic device class, as
+    do the native three-terminal ESD clamp ``D`` cards (issue #9814)."""
     import klayout.db as kdb
+
+    from .lvs_runset_sg13g2_cards import stand_in_card, with_esd_clamps
 
     registry: dict[str, kdb.DeviceClass] = {}
 
@@ -421,7 +410,7 @@ def tolerant_spice_reader() -> Any:
             try:
                 card = super().parse_element(s, element)
             except RuntimeError:
-                card = super().parse_element(*_stand_in_card(s, element))
+                card = super().parse_element(*stand_in_card(s, element))
 
             if element == "R":
                 _restore_poly_card(self, s, card)
@@ -447,7 +436,8 @@ def tolerant_spice_reader() -> Any:
             _create_generic_device(circuit, name, model, nets, registry)
             return True
 
-    return kdb.NetlistSpiceReader(_Delegate())
+    clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
+    return kdb.NetlistSpiceReader(clamps())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
