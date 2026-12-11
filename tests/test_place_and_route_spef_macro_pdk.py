@@ -226,10 +226,8 @@ def test_post_route_spef_binds_upper_metal_macro_pins_to_their_def_nets(
 
 
 def test_post_route_spef_never_hands_a_finfet_deck_the_pdk(tmp_path, monkeypatch):
-    """`run_extract` refuses `--pdk` on a FinFET deck, and that path never
-    consults the LEF roles, so for asap7 the pass withholds the PDK it was
-    given rather than failing every `post_route_spef` run on it. The fake
-    `run_extract` applies the real refusal, so a leaked PDK fails here."""
+    """ASAP7 extraction receives both the hard macro and standard-cell LEFs.
+    The stub applies the real FinFET refusal if the pass also forwards its PDK."""
     with pytest.raises(extract_module.ExtractError, match="FinFET"):
         refuse_run_options("asap7", pdk_variant="asap7", pdk_root="/nonexistent")
 
@@ -241,12 +239,19 @@ def test_post_route_spef_never_hands_a_finfet_deck_the_pdk(tmp_path, monkeypatch
         {"A": (0.2, 0.2, 0.8, 0.8), "Y": (3.2, 3.2, 3.8, 3.8)},
         layers=_MET3_PORTS,
     )
+    inverter = "INVx1_ASAP7_75t_R"
+    cell_lef = _write_macro_lef_with_ports(
+        tmp_path / "cells.lef",
+        inverter,
+        {"A": (0.04, 0.06, 0.06, 0.10), "Y": (0.10, 0.12, 0.12, 0.16)},
+        layers={"A": "M1", "Y": "M1"},
+    )
     def_path = tmp_path / "TOP.def"
     def_path.write_text(_UPPER_METAL_FIXTURE_DEF, encoding="utf-8")
     calls = []
 
     def refusing_run_extract(path, deck_name, **kwargs):
-        calls.append(kwargs)
+        calls.append((deck_name, kwargs))
         refuse_run_options(
             deck_name,
             pdk_variant=kwargs.get("pdk_variant"),
@@ -269,11 +274,13 @@ def test_post_route_spef_never_hands_a_finfet_deck_the_pdk(tmp_path, monkeypatch
         clocks=ClockConstraints(port="in_a", period_ns=1.1),
         checkpoint_in=str(tmp_path / "TOP_route.odb"),
         macros=[{"cell_name": "macro_block", "lef": str(lef_path)}],
+        cell_lef=str(cell_lef),
         pdk_info={"variant": "asap7", "root": "/nonexistent"},
     )
 
-    (kwargs,) = calls
-    # A LEF is being probed, yet no PDK is offered with it.
-    assert kwargs["abstract_cell_lef_paths"] == (str(lef_path),)
+    ((deck_name, kwargs),) = calls
+    assert deck_name == "asap7"
+    assert kwargs["abstract_cell_patterns"] == ("macro_block", inverter)
+    assert kwargs["abstract_cell_lef_paths"] == (str(lef_path), str(cell_lef))
     assert "pdk_variant" not in kwargs
     assert "pdk_root" not in kwargs
