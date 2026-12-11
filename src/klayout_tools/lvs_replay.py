@@ -73,10 +73,8 @@ def _reference_conversion_echo(
     source_cards`` policy, echoed as ``source_cards`` inside the block so
     ``--rerun`` re-applies it -- without it a reference that only parses
     because its source cards were filtered would fail the plain re-read. A
-    ``plain-element`` report carries the block only for that policy or for
-    ``request.reference.device_bulk`` (issue #9362), echoed the same way on
-    any form; with neither, every other form still emits ``{}``,
-    byte-identical to before.
+    ``plain-element`` report also records device_bulk and SG13G2 ideal_passives
+    when either mapping is applied.
     """
     echo: dict[str, Any]
     device_bulk = reference_spec.get("device_bulk")
@@ -94,12 +92,14 @@ def _reference_conversion_echo(
             "pdk_root": reference_spec.get("pdk_root"),
             "pin_order_files": list(pin_order_files) if pin_order_files else None,
         }
-    elif source_cards or device_bulk:
+    elif source_cards or device_bulk or reference_spec.get("ideal_passives"):
         echo = {"form": reference_form}
     else:
         return {}
     if source_cards:
         echo["source_cards"] = dict(source_cards)
+    if reference_spec.get("ideal_passives"):
+        echo["ideal_passives"] = reference_spec["ideal_passives"]
     if device_bulk:
         echo["device_bulk"] = dict(device_bulk)
     return {"reference_conversion": echo}
@@ -124,8 +124,7 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     -- those stay best-effort, as documented).
 
     Issue #9183: the echoed ``source_cards`` policy is replayed too. Issue
-    #9362: so is ``device_bulk``, on any form -- and with no policy it is the
-    only payload a ``plain-element`` echo carries."""
+    #9362: so is ``device_bulk``. SG13G2 bindings replay on both SPICE forms."""
     echoed = committed.get("reference_conversion")
     if not isinstance(echoed, dict):
         return {}
@@ -134,7 +133,11 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     if echoed.get("form") == "gate-level-verilog":
         spec = _replay_gate_level_conversion(echoed)
     else:
-        source_cards = echoed.get("source_cards")
+        spice_options = {
+            key: dict(echoed[key])
+            for key in ("source_cards", "ideal_passives")
+            if isinstance(echoed.get(key), dict)
+        }
         if echoed.get("form") == "subckt-call":
             spec = {"form": "subckt-call"}
             if echoed.get("deck") is not None:
@@ -142,13 +145,12 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
             if isinstance(echoed.get("device_map"), dict):
                 spec["device_map"] = dict(echoed["device_map"])
         elif echoed.get("form") == "plain-element" and (
-            isinstance(source_cards, dict) or isinstance(device_bulk, dict)
+            spice_options or isinstance(device_bulk, dict)
         ):
             spec = {"form": "plain-element"}
         else:
             return {}
-        if isinstance(source_cards, dict):
-            spec["source_cards"] = dict(source_cards)
+        spec.update(spice_options)
     if isinstance(device_bulk, dict):
         spec["device_bulk"] = dict(device_bulk)
     return spec

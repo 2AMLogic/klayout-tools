@@ -51,6 +51,7 @@ def write_lvsdb(
     extract: bool = True,
     compare: bool = True,
     configure_netlists=None,
+    reference_reader=None,
 ) -> None:
     ly = kdb.Layout()
     ly.read(gds)
@@ -74,7 +75,7 @@ def write_lvsdb(
     patched = schem + ".stock.sp"
     with open(schem) as src, open(patched, "w") as dst:
         dst.write(src.read().replace(" sky130_fd_pr__model", " 0 sky130_fd_pr__model"))
-    ref.read(patched, kdb.NetlistSpiceReader())
+    ref.read(patched, reference_reader or kdb.NetlistSpiceReader())
     if configure_netlists is not None:
         configure_netlists(l2n.netlist(), ref)
     l2n.reference = ref

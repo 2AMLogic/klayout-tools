@@ -773,6 +773,7 @@
         "klayout_tools.lvs_resistor_bends",
         "klayout_tools.lvs_runset",
         "klayout_tools.lvs_runset_abstract",
+        "klayout_tools.lvs_runset_ideal_passives",
         "klayout_tools.lvs_runset_name_binding",
         "klayout_tools.lvs_runset_passthrough",
         "klayout_tools.lvs_runset_reference",

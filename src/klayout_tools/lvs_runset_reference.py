@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .lvs_base import LvsError
+from .lvs_runset_ideal_passives import bind_ideal_passives
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
 from .lvs_runset_top import (
@@ -41,7 +42,6 @@ def refuse_unsupported(
                 f"the {RUNSET_ENGINE} engine delegates the whole compare to "
                 "the PDK's own runset"
             )
-    # Only subckt-call conversion consumes deck and device_map.
     ref_form = ref_spec.get("form", "plain-element")
     if ref_form not in _RUNSET_REFERENCE_FORMS:
         raise LvsError(
@@ -49,9 +49,9 @@ def refuse_unsupported(
             f"'{RUNSET_ENGINE}' (supported: "
             f"{', '.join(repr(f) for f in _RUNSET_REFERENCE_FORMS)})"
         )
-    ref_allowed: tuple[str, ...] = ("netlist", "top", "form", "source_cards")
+    ref_allowed = ["netlist", "top", "form", "source_cards", "ideal_passives"]
     if ref_form == "subckt-call":
-        ref_allowed += ("deck", "device_map")
+        ref_allowed.extend(("deck", "device_map"))
     if "device_map" in ref_spec and not isinstance(ref_spec["device_map"], dict):
         raise LvsError("request.reference.device_map must be a JSON object")
     # Issue #9316: "open" only on this engine; a malformed policy fails here too.
@@ -232,15 +232,15 @@ def prepare_reference(
             f"could not read reference netlist '{reference}': {exc}"
         ) from exc
     source_cards = filter_source_cards(raw_text, ref_spec, reference, RUNSET_ENGINE)
-    text, effective_top, source_top, top_changed = prepare_reference_top(
-        source_cards.text, layout_top=layout_top, ref_top=ref_top
+    text = bind_ideal_passives(source_cards.text, ref_spec, reference, deck_file)
+    text, effective_top, source_top, _ = prepare_reference_top(
+        text, layout_top=layout_top, ref_top=ref_top
     )
     rename = bool(layout_top and effective_top and layout_top != effective_top)
     scan_top = source_top and (layout_top or effective_top)
     passthrough = Passthrough([], 0)
-    if not subckt_call and not rename and not top_changed and not source_cards.removed:
+    if not subckt_call and not rename and text == raw_text:
         return reference, scan_top, source_top, passthrough, source_cards
-    # The converted copy lives in work_dir: keep relative .include paths valid.
     text = resolve_relative_includes(text, os.path.dirname(os.path.abspath(reference)))
     converted = text
     if subckt_call:

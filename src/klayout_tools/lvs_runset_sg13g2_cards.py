@@ -138,10 +138,16 @@ def native_source_cards(lines: Sequence[str], explicit: frozenset[str]) -> set[i
     return kept
 
 
-def _passive_card(
-    tokens: list[str], nodes: list[str], callee: str, params: dict[str, str]
+def passive_card(
+    instance: str, nodes: list[str], callee: str, params: dict[str, str]
 ) -> str | None:
-    prefix, terminals, optional = _PASSIVES[callee.upper()]
+    """Write a supported native R/C card, preserving its instance name."""
+    rule = _PASSIVES.get(callee.upper())
+    if rule is None:
+        return None
+    prefix, terminals, optional = rule
+    if instance[:1].upper() != prefix:
+        return None
     if len(nodes) != terminals or not params.get("w") or not params.get("l"):
         return None
     written = {
@@ -152,7 +158,7 @@ def _passive_card(
     }
     return " ".join(
         [
-            f"{prefix}{tokens[0]}",
+            instance,
             *nodes,
             callee,
             *(f"{key}={value}" for key, value in written.items()),
@@ -223,7 +229,7 @@ def native_card(
     nodes, callee = positional[:-1], positional[-1]
     key = callee.upper()
     if key in _PASSIVES:
-        return _passive_card(tokens, nodes, callee, params)
+        return passive_card(_PASSIVES[key][0] + tokens[0], nodes, callee, params)
     if key in _PNP:
         return _pnp_card(tokens, nodes, callee, params)
     if len(nodes) != _TERMINALS:

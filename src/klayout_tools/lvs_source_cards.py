@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from .lvs_base import LvsError
@@ -194,10 +194,26 @@ def _track_scope(scope: list[str], card: str) -> None:
         scope.pop()
 
 
+def scoped_element_cards(
+    lines: Sequence[str],
+) -> Iterator[tuple[int, int, str | None, str]]:
+    """Yield physical spans, original circuit names and logical element cards."""
+    scope: list[str] = []
+    start = 0
+    while start < len(lines):
+        end, card = _logical_line(lines, start)
+        first = card[:1]
+        if first == ".":
+            _track_scope(scope, card)
+        elif first not in ("", "*", "+"):
+            yield start, end, scope[-1] if scope else None, card
+        start = end
+
+
 def _take_source_card(
     card: str,
     policy: Mapping[str, str],
-    scope: list[str],
+    circuit: str | None,
     line: int,
     path: str,
     records: list[SourceCard],
@@ -217,7 +233,7 @@ def _take_source_card(
             letter,
             tokens[0],
             (tokens[1], tokens[2]),
-            scope[-1] if scope else None,
+            circuit,
             line,
             policy[letter],
         )
@@ -243,18 +259,9 @@ def strip_source_cards(
     """
     lines = text.split("\n")
     records: list[SourceCard] = []
-    scope: list[str] = []
-    start = 0
-    while start < len(lines):
-        end, card = _logical_line(lines, start)
-        first = card[:1]
-        if first == ".":
-            _track_scope(scope, card)
-        elif first not in ("", "*", "+") and _take_source_card(
-            card, policy, scope, start + 1, path, records
-        ):
+    for start, end, circuit, card in scoped_element_cards(lines):
+        if _take_source_card(card, policy, circuit, start + 1, path, records):
             lines[start:end] = [""] * (end - start)
-        start = end
     return "\n".join(lines), records
 
 

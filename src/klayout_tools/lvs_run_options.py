@@ -130,6 +130,8 @@ def _validate_request_fields(request: dict[str, Any]) -> None:
     """Check field names before engine-specific parsing."""
     check_known_fields(request, _REQUEST_FIELDS, verb="lvs", error_cls=LvsError)
     for section, known in _REQUEST_SECTION_FIELDS.items():
+        if section == "reference" and request.get("engine") == "klayout-runset":
+            known = (*known, "ideal_passives")
         spec = request.get(section)
         if isinstance(spec, dict):
             check_known_fields(
