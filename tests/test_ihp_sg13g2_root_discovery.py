@@ -23,12 +23,16 @@ from helpers.ihp_sg13g2_root import (
     STDCELL_LIB,
     VARIANT,
     find_ihp_sg13g2,
+    find_sg13g2_maximal_deck,
 )
+from helpers.pdk_install_fixtures import scrub_pdk_search_space
+from klayout_tools import pdk
 
 
 @pytest.fixture(autouse=True)
-def clear_host_ihp_override(monkeypatch):
+def isolate_host_pdks(monkeypatch):
     monkeypatch.delenv("KLT_IHP_SG13G2_ROOT", raising=False)
+    scrub_pdk_search_space(monkeypatch)
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -150,3 +154,53 @@ def test_model_only_shared_checkout_requires_git_metadata(main_checkout, monkeyp
 
     monkeypatch.setenv("PATH", "")
     assert find_ihp_sg13g2(repo, require_stdcell=False) is None
+
+
+def test_shared_prefix_follows_override_and_both_checkouts(
+    main_checkout, tmp_path, monkeypatch
+):
+    repo = tmp_path / "worktree"
+    _git(main_checkout, "worktree", "add", "-q", "--detach", str(repo))
+    prefix = tmp_path / "share/pdk"
+    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [str(prefix)])
+    monkeypatch.setenv("PDK", "ihp-sg13cmos5l")
+    _install(prefix / "ihp-sg13cmos5l")
+    host = _install(prefix / "ihp-sg13g2")
+    main = _install(main_checkout / VARIANT)
+    local = _install(repo / VARIANT)
+    override = _install(tmp_path / "override")
+    monkeypatch.setenv("KLT_IHP_SG13G2_ROOT", str(override))
+
+    for expected in (override, local, main, host):
+        assert find_ihp_sg13g2(repo) == expected
+        (expected / OSDI_MODEL).unlink()
+    assert find_ihp_sg13g2(repo) is None
+
+
+def test_maximal_deck_skips_models_only_root_for_deck_only_shared_install(
+    tmp_path, monkeypatch
+):
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    models = _install(tmp_path / "models" / "ihp-sg13g2")
+    monkeypatch.setenv("PDK_ROOT", str(models))  # Flat install, searched first.
+    prefix = tmp_path / "share/pdk"
+    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [str(prefix)])
+    deck_path = Path("libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc")
+    deck = prefix / "ihp-sg13g2" / deck_path
+    deck.parent.mkdir(parents=True)
+    deck.touch()
+
+    assert find_ihp_sg13g2(repo) == models
+    assert find_sg13g2_maximal_deck(repo) == deck
+
+    override = tmp_path / "override"
+    override_deck = override / deck_path
+    override_deck.parent.mkdir(parents=True)
+    override_deck.touch()
+    monkeypatch.setenv("KLT_IHP_SG13G2_ROOT", str(override))
+    assert find_sg13g2_maximal_deck(repo) == override_deck
+    override_deck.unlink()
+    assert find_sg13g2_maximal_deck(repo) == deck
+    deck.unlink()
+    assert find_sg13g2_maximal_deck(repo) is None

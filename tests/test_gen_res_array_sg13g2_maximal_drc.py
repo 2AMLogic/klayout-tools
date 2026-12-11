@@ -25,7 +25,6 @@ so a clean result cannot be a rule that never saw the contacts.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -33,7 +32,7 @@ from typing import Any
 import klayout.db as kdb
 import pytest
 
-from helpers.ihp_sg13g2_root import find_ihp_sg13g2
+from helpers.ihp_sg13g2_root import find_sg13g2_maximal_deck
 from klayout_tools.cli import main
 from klayout_tools.gen import generate
 from klayout_tools.gen_res_head import (
@@ -62,8 +61,6 @@ _MASKS_BY_FLAVOR = {
     "rhigh": (_EXTBLOCK, _PSD, _NSD, _SALBLOCK),
 }
 _SALICIDE_BLOCKED = ("rppd", "rhigh")
-
-_MAXIMAL_DECK = Path("libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc")
 
 
 def _gen(
@@ -243,23 +240,9 @@ def test_mask_enclosure_resolver_keeps_sky130_and_leaves_the_markers_alone():
 # --------------------------------------------------------------------------- #
 
 
-def _maximal_deck() -> Path | None:
-    roots = []
-    override = os.environ.get("KLT_IHP_SG13G2_ROOT")
-    if override:
-        roots.append(Path(override))
-    fetched = find_ihp_sg13g2(require_stdcell=False)
-    if fetched is not None:
-        roots.append(fetched)
-    return next(
-        (root / _MAXIMAL_DECK for root in roots if (root / _MAXIMAL_DECK).is_file()),
-        None,
-    )
-
-
 @pytest.fixture(scope="module")
 def maximal_deck() -> Path:
-    deck = _maximal_deck()
+    deck = find_sg13g2_maximal_deck()
     if deck is None or shutil.which("klayout") is None:
         pytest.skip("needs KLayout and a fetched IHP-Open-PDK sg13g2_maximal.drc")
     return deck
