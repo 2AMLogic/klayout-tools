@@ -269,7 +269,7 @@ def test_metal1_enclosure_report_is_unchanged_by_the_reduction(
 # -- the gate: the reduction only runs where it can pay (review of #9797) -----
 
 
-def _strap_layout(near_straps, short_straps=(), straps=200, per=100):
+def _strap_layout(near_straps, short_straps=(), straps=200, per=100, *, stubs=False):
     """`straps` Metal1 straps, each holding `per` 220-nm cuts, 20k cuts in all.
 
     The probe's bands each touch about one cut per strap, so it is the strap
@@ -278,6 +278,7 @@ def _strap_layout(near_straps, short_straps=(), straps=200, per=100):
     A strap in `near_straps` is drawn at CO.6's own 5 nm minimum enclosure, so
     every one of its cuts sits within reach of an edge; one in `short_straps`
     at 4 nm, which CO.6 reports; the rest at a comfortable 60 nm.
+    Optional stubs add eight conductor edges in the gap after each cut.
     """
     conductor, cuts = kdb.Region(), kdb.Region()
     for strap in range(straps):
@@ -287,6 +288,8 @@ def _strap_layout(near_straps, short_straps=(), straps=200, per=100):
         for i in range(per):
             x = enc + i * 440
             cuts.insert(kdb.Box(x, y0 + enc, x + 220, y0 + enc + 220))
+            if stubs:
+                conductor.insert(kdb.Box(x + 260, y0 - 40, x + 300, y0 + 260 + 2 * enc))
     return conductor.merged(), cuts.merged()
 
 
@@ -335,6 +338,23 @@ def test_a_layout_with_few_cuts_near_an_edge_takes_the_reduced_route(monkeypatch
     assert plain, "the short straps must be reported, or this compares nothing"
     assert _pair_keys(two_layer_edge_pairs("enclosing", conductor, cuts, 5)) == plain
     assert calls == [5]
+
+
+def test_edge_heavy_straps_skip_the_probe_and_use_the_plain_route(monkeypatch):
+    conductor, cuts = _strap_layout(near_straps=(), short_straps={7}, stubs=True)
+    near, sampled = sampled_near_edge_cuts(conductor, cuts, 5)
+    assert sampled >= reduction._PROBE_MIN_SAMPLE
+    assert 0 < near <= reduction._MAX_NEAR_FRACTION * sampled
+
+    def unexpected_probe(*args):
+        pytest.fail("the conductor edge count already rules out reduction")
+
+    monkeypatch.setattr(reduction, "sampled_near_edge_cuts", unexpected_probe)
+    calls = _spy_on_the_reduction(monkeypatch)
+    plain = _pair_keys(conductor.enclosing_check(cuts, 5))
+    assert plain
+    assert _pair_keys(two_layer_edge_pairs("enclosing", conductor, cuts, 5)) == plain
+    assert calls == []
 
 
 def test_the_probe_estimates_the_share_the_reduction_would_keep(monkeypatch):
