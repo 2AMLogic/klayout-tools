@@ -325,6 +325,7 @@ def _print_text(report: dict) -> None:
         print(f"  {category}: {warnings['by_category'][category]}")
 
     _print_memory_mapping(report)
+    _print_preplacement_repair(report.get("preplacement_repair"))
 
     print()
     # Issue #1844: `netlist_path`/`script_path` are the `{path, scope}`
@@ -382,6 +383,16 @@ def _print_text(report: dict) -> None:
     arithmetic = report.get("arithmetic")
     if arithmetic is not None:
         _print_arithmetic(arithmetic)
+
+
+def _print_preplacement_repair(stage: dict | None) -> None:
+    if stage is None:
+        return
+    print(f"preplacement_repair: {stage['status']}")
+    path = stage["repaired_netlist_path"]
+    if path is not None:
+        print(f"  repaired_netlist_path: {render_path_field(path)}")
+    print(f"  {stage['disclosure']}")
 
 
 def _print_cell_exclusions(report: dict) -> None:
