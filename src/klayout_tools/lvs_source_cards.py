@@ -173,18 +173,14 @@ def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
     )
 
 
-def _logical_line(
-    lines: Sequence[str], start: int, policy: Mapping[str, str]
-) -> tuple[int, str]:
-    """Return the end index and folded text. Strip selected cards' comments per line."""
-    parts = [lines[start].strip()]
+def _logical_line(lines: Sequence[str], start: int, strip: bool) -> tuple[int, str]:
+    """The card's end index and folded text, folded as
+    :func:`fold_spice_continuations` does; ``strip`` drops each line's comment."""
     end = start + 1
     while end < len(lines) and lines[end].strip().startswith("+"):
-        parts.append(lines[end].strip()[1:])
         end += 1
-    if parts[0][:1].upper() in policy:
-        parts = [strip_spice_inline_comment(part) for part in parts]
-    return end, " ".join(parts)
+    parts = [lines[start].strip(), *(ln.strip()[1:] for ln in lines[start + 1 : end])]
+    return end, " ".join(map(strip_spice_inline_comment, parts) if strip else parts)
 
 
 def _track_scope(scope: list[str], card: str) -> None:
@@ -249,7 +245,8 @@ def strip_source_cards(
     scope: list[str] = []
     start = 0
     while start < len(lines):
-        end, card = _logical_line(lines, start, policy)
+        selected = lines[start].strip()[:1].upper() in policy
+        end, card = _logical_line(lines, start, selected)
         first = card[:1]
         if first == ".":
             _track_scope(scope, card)
