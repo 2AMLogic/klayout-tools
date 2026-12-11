@@ -1410,16 +1410,14 @@ heads, so the old geometry never exercised them. A cell's `bbox_um` now
 includes the mask halo (with the default spacing it starts at `-0.25`, `-0.20`
 µm), as for sky130's precision flavours.
 
-sg13cmos5l (issue #1462) exposes the identical three classes with the
-identical mask sets, transcribed byte-for-byte from `sg13g2`'s own table
-(cmos5l's resistor LVS rules are themselves symlinks into the pinned sibling
-`ihp-sg13g2` checkout) — with one difference: this family's lowest-sheet-rho
-class is reachable by *either* `"generic"` (the cross-family default every
-other family uses) or `"rsil"` (its own literal device-class name), both
-resolving to the identical `EXTBlock` + `Res` mask set. The head-spanning
-masks and the `SalBlock` clearance above are sg13g2-only: sg13cmos5l still
-draws every mask over the body, and its default cells are not clean on
-`sg13cmos5l_maximal.drc`.
+SG13CMOS5L supports the same three resistor classes and mask enclosures.
+`"generic"` and `"rsil"` both select the silicided resistor with `EXTBlock`
+and `RES`. Its 0.42 µm heads center a 0.16 µm square contact 0.13 µm from
+`RES`, clearing the 0.12 µm minimum (`Rsil.b`). The `rppd` and `rhigh`
+heads are 0.56 µm long, placing the same square cut exactly 0.20 µm from
+`SalBlock`. For a single 4.0 × 1.0 µm stripe with no dummies, all three
+flavors report zero violations on `sg13cmos5l_maximal.drc` (IHP-Open-PDK
+`f7bca326`, KLayout 0.30.12, flat mode).
 
 `metal_level` (issue #1639, default `0`) switches this generator entirely off
 the poly-body path above: `1`..`5` on sky130 instead draws that level's

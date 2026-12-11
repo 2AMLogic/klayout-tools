@@ -16,8 +16,16 @@ from __future__ import annotations
 import math
 from typing import Any
 
+# Sal.c (poly enclosure), Sal.e and Rppd.c/Rhi.d (exact contact clearance)
+# agree in the sg13g2 and sg13cmos5l maximal decks.
+_IHP_RES_SAB_UM = {
+    "layer": (28, 0),
+    "contact_exact_space_um": 0.20,
+    "side_extension_um": 0.20,
+}
+
 #: Salicide-block (SAB) geometry for ``res_array``'s poly body, keyed by family:
-#: gf180mcu (issue #3000) and sg13g2 (issue #9799). gf180mcu's ``sab.drc``
+#: gf180mcu (#3000), sg13g2 (#9799) and sg13cmos5l (#9804). gf180mcu's ``sab.drc``
 #: constrains an unsalicided poly resistor in two directions the body-only
 #: marker box violated:
 #:
@@ -52,11 +60,8 @@ _PDK_RES_SAB_UM: dict[str, dict[str, Any]] = {
         "contact_space_um": 0.15,
         "side_extension_um": 0.22,
     },
-    "sg13g2": {
-        "layer": (28, 0),
-        "contact_exact_space_um": 0.20,
-        "side_extension_um": 0.20,
-    },
+    "sg13g2": _IHP_RES_SAB_UM,
+    "sg13cmos5l": _IHP_RES_SAB_UM,
 }
 
 
@@ -102,20 +107,16 @@ def _res_sab_head_len_um(family: str, flavor: str, metal_level: int = 0) -> floa
     ``space`` of poly sits between the cut and the body (where the SAB ends)
     and one beyond the cut, which also keeps the poly's far-side contact
     enclosure at ``space``. ``cut`` is the side the cut is finally clamped to
-    (:func:`~klayout_tools.gen_layer_params.cut_fixed_size_um`); a layer with
+    (:func:`~klayout_tools.gen_layer_params._res_contact_fixed_size_um`); a layer with
     no fixed size leaves nothing to size the head from, so ``0.0``."""
-    from .gen_layer_params import (
-        _PDK_RES_FLAVOR_LAYERS,
-        PDK_ROLE_LAYERS,
-        cut_fixed_size_um,
-    )
+    from .gen_layer_params import _PDK_RES_FLAVOR_LAYERS, _res_contact_fixed_size_um
 
     entry = _PDK_RES_SAB_UM.get(family)
     if entry is None or metal_level or "contact_exact_space_um" not in entry:
         return 0.0
     if entry["layer"] not in _PDK_RES_FLAVOR_LAYERS[family].get(flavor, ()):
         return 0.0
-    cut_um = cut_fixed_size_um(family, PDK_ROLE_LAYERS[family].get("contact"))
+    cut_um = _res_contact_fixed_size_um(family)
     if cut_um <= 0.0:
         return 0.0
     return round(cut_um + 2 * entry["contact_exact_space_um"], 9)
