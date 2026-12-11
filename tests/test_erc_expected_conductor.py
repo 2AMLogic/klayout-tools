@@ -149,6 +149,27 @@ def test_each_box_must_survive_grid_conversion(tmp_path):
         run_erc(_layout(tmp_path, severed=False), spec)
 
 
+@pytest.mark.parametrize("extent", [1e300, 1e12], ids=["1e300", "1e12"])
+def test_out_of_range_box_exits_through_the_error_envelope(tmp_path, capsys, extent):
+    """A finite coordinate the layout grid cannot hold is a spec error, not a
+    traceback. KLayout reports ``1e300`` as a bare ``RuntimeError`` wrapping an
+    ``OverflowError`` and ``1e12`` as a ``TypeError``; the former used to escape
+    ``klt erc`` with an empty stdout and no envelope (issue #9835)."""
+    gds = _layout(tmp_path, severed=False)
+    spec = _spec(
+        tmp_path, expected_conductor_boxes={"wire": [[0.0, 0.0, extent, extent]]}
+    )
+    assert main(["erc", gds, spec, "--format", "json"]) == 1
+    streams = capsys.readouterr()
+    assert streams.out == ""
+    envelope = json.loads(streams.err)
+    assert "schema_version" in envelope
+    assert envelope["error"]["command"] == "erc"
+    message = envelope["error"]["message"]
+    assert "expected_conductor_boxes.wire[0]" in message
+    assert "exceeds the layout grid range" in message
+
+
 def test_absent_conductors_report_each_missing_region_by_role(tmp_path):
     layout = kdb.Layout()
     layout.dbu = 0.001
