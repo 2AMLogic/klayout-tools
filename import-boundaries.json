@@ -193,6 +193,7 @@
         "klayout_tools.drc_batch",
         "klayout_tools.drc_butted_diffusion",
         "klayout_tools.drc_check_kinds",
+        "klayout_tools.drc_checkpoint",
         "klayout_tools.drc_crosscheck",
         "klayout_tools.drc_deck_includes",
         "klayout_tools.drc_edge_band",
