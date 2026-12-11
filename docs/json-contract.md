@@ -3439,10 +3439,10 @@ once, it is a public, versioned contract in its own right, because the
 envelope `--attest` emits pins its raw-byte hash and a fleet of block repos
 depends on its meaning staying fixed:
 
-- The inventory carries its own `schema_version` (currently `1`),
-  independent of `klt signoff`'s output `schema_version`. A build refuses
-  (exit `1`) any version it does not read rather than guessing at its
-  semantics.
+- The inventory carries its own `schema_version`, independent of `klt signoff`'s
+  output `schema_version`. New inventories use version `2`, and this build
+  reads versions `1` and `2`. A build refuses (exit `1`) any version it does
+  not read rather than guessing at its semantics.
 - Within a version, the inventory is **closed**: unknown top-level fields
   are refused, so a typo cannot silently drop a check. Adding a new optional
   field or a new item therefore lands as a new inventory `schema_version`,
