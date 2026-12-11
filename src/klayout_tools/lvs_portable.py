@@ -32,6 +32,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .env_provenance import find_absolute_path_fields
+from .pdk_root_token import is_pdk_root_token
 from .place_and_route_portable import portable_response
 
 
@@ -52,3 +54,27 @@ def portable_lvs_response(
         pdk_root=pdk_root,
         output_dir=lvs_artifacts_dir(request_dir),
     )
+
+
+def portable_lvs_replay(
+    fresh: Any, committed: Any, *, request_dir: str, pdk_root: str | None = None
+) -> Any:
+    """``fresh``, a ``--rerun``'s report, in the spelling of the ``committed``
+    one it is diffed against (issue #9778): the :func:`portable_lvs_response`
+    walk when ``committed`` carries no absolute host path -- what
+    ``portable_paths: true`` guarantees -- else ``fresh`` untouched, so a
+    default report is not drifted by a rewrite it never had."""
+    if find_absolute_path_fields(committed):
+        return fresh
+    return portable_lvs_response(fresh, request_dir=request_dir, pdk_root=pdk_root)
+
+
+def explicit_pdk_root(echoed: Any) -> str | None:
+    """The ``reference.pdk_root`` a report echoed as a plain path that exists
+    here, else ``None`` (issue #9778): a default report's ``$PDK_ROOT`` tokens
+    expand against the root its caller named, as ``--check`` does; a token, an
+    envelope, or a root recorded on another host leaves the choice to
+    ``$PDK_ROOT`` and the host's PDK stores."""
+    if isinstance(echoed, str) and not is_pdk_root_token(echoed):
+        return echoed if os.path.isdir(echoed) else None
+    return None

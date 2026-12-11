@@ -21165,7 +21165,7 @@ def test_run_lvs_gate_level_verilog_pin_order_files_merge_into_the_lookup(tmp_pa
     sources = report["provenance"]["pin_order_sources"]
     # The explicit file belongs to no named library, and is read last.
     assert sources[-1]["library"] is None
-    assert os.path.basename(sources[-1]["path"]) == "macro.spice"
+    assert sources[-1]["path"] == {"path": "macro.spice", "scope": "repo"}  # #9778
 
 
 def test_run_lvs_gate_level_verilog_pin_order_files_alone_needs_no_pdk(tmp_path):
@@ -23339,7 +23339,7 @@ def test_rerun_replays_gate_level_verilog_reference(tmp_path, with_library):
     assert echo["form"] == "gate-level-verilog"
     assert echo["library"] == ("sky130_fd_sc_hd" if with_library else None)
     assert echo["pdk"] == ("sky130A" if with_library else None)
-    assert all(os.path.isabs(path) for path in echo["pin_order_files"])
+    assert [p["scope"] for p in echo["pin_order_files"]] == ["repo"]  # #9778
     result = rerun_lvs_report(_commit_report(tmp_path, report))
     assert result["status"] == "match", result
 

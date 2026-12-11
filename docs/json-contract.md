@@ -1316,9 +1316,14 @@ omitted entirely (never an empty list) for every reference form that reads no
 pin-order source. A file under the resolved PDK root is recorded as the
 string `"$PDK_ROOT/<relative>"` (issue #5812) rather than an absolute host
 path, so a committed report does not leak where the PDK is installed (the PDK
-identity is in `provenance.pdk`); a `reference.pin_order_files` entry outside
-the PDK root stays absolute unless the request sets `portable_paths: true`.
-Same field and type, no `schema_version` bump. See
+identity is in `provenance.pdk`); a file inside the request's checkout is the
+`{"path": "<repo-relative>", "scope": "repo"}` envelope every other input path
+of the report uses (issue #9778), which `klt lvs --check` resolves from the
+committed report's own repository, so the report verifies from any clone. A
+file in neither scope (or with no checkout at all) stays absolute unless the
+request sets `portable_paths: true`. `reference_conversion.pin_order_files`
+carries the same two spellings. The record's `path` is the string-or-envelope
+value the schema already allowed there; no `schema_version` bump. See
 [`docs/cli/lvs.md`](cli/lvs.md)'s "Digital gate-level LVS".
 
 Since issue #8493 the same token is how `klt drc --engine klayout` records the

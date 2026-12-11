@@ -6,9 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_device_class_pairs import device_class_pairs_option
-from .lvs_netgen_sources import (
-    tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
-)
+from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_replay import _same_nets_echo
 
 if TYPE_CHECKING:
@@ -178,19 +176,6 @@ def assemble_lvs_report(
         resolve_deck_options=True,
         include_klayout_version_mismatch=True,
     )
-    if reference_pin_order_sources:
-        # Issue #2693: *which* pin-order sources this compare's cell pin
-        # orders came from -- one record per file read, in read order. A
-        # macro-backed `gate-level-verilog` reference resolves several
-        # (`sky130_fd_sc_hd`'s aggregate library file plus one file per
-        # instantiated SRAM macro), so `provenance.pdk` alone cannot answer
-        # "where did this cell's pin order come from". Omitted entirely for
-        # every other `reference.form`, which reads no pin-order source at
-        # all -- never a spuriously present empty list.
-        provenance["pin_order_sources"] = _tokenise_pdk_pin_order_sources(
-            reference_pin_order_sources, (reference_pdk_info or {}).get("root")
-        )
-
     # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
     # field by git's verdict on that path (a `.git`-less copy of a checkout
     # under an unrelated repository reports `external`); `common_repo_root`
@@ -199,6 +184,20 @@ def assemble_lvs_report(
         [layout_hash_source, reference_netlist_path],
         find_repo_root=env_provenance.find_checkout_root,
     )
+    pdk_root = (reference_pdk_info or {}).get("root")
+    if reference_pin_order_sources:
+        # Issue #2693: *which* pin-order sources this compare's cell pin
+        # orders came from -- one record per file read, in read order. A
+        # macro-backed `gate-level-verilog` reference resolves several
+        # (`sky130_fd_sc_hd`'s aggregate library file plus one file per
+        # instantiated SRAM macro), so `provenance.pdk` alone cannot answer
+        # "where did this cell's pin order come from". Omitted entirely for
+        # every other `reference.form`, which reads no pin-order source at
+        # all -- never a spuriously present empty list. Issue #9778: paths in
+        # the `$PDK_ROOT`/repo-relative spelling, like `reference_conversion`.
+        provenance["pin_order_sources"] = portable_pin_order_sources(
+            reference_pin_order_sources, pdk_root, repo_root
+        )
     report = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,
@@ -257,7 +256,7 @@ def assemble_lvs_report(
         **_reference_conversion_echo(
             reference_form,
             reference_spec,
-            reference_pin_order_files,
+            portable_pin_order_files(reference_pin_order_files, pdk_root, repo_root),
             source_cards=opts.source_cards,
         ),
         # Issue #589: the effective `options.parameter_tolerance`, echoed so a
@@ -496,5 +495,5 @@ def assemble_lvs_report(
         report,
         portable=portable_paths,
         request_dir=request_dir,
-        pdk_root=(reference_pdk_info or {}).get("root"),
+        pdk_root=pdk_root,
     )
