@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from . import drc_checkpoint
 from ._layout import load_layout
 from .drc import CODE_NEGATIVE_CONTROL_FAILED, DrcError, run_drc
 
@@ -111,17 +112,19 @@ def run_curated_control(
 ) -> dict[str, Any]:
     """:func:`klayout_tools.drc.run_drc` over the fixture with the real
     run's deck, ``rules`` and pdk options -- and no waivers, which must not
-    hide the control's violations (issue #4320)."""
-    return run_negative_control(
-        run_drc,
-        control_path,
-        top,
-        categories,
-        deck_name=deck_name,
-        pdk_variant=pdk_variant,
-        pdk_root=pdk_root,
-        rules=rules,
-    )
+    hide the control's violations (issue #4320). It never writes the batch
+    run's rule checkpoint (issue #9786): that belongs to the real layout."""
+    with drc_checkpoint.suppressed():
+        return run_negative_control(
+            run_drc,
+            control_path,
+            top,
+            categories,
+            deck_name=deck_name,
+            pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
+            rules=rules,
+        )
 
 
 def _grade_negative_control(

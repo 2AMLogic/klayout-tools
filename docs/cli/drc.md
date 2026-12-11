@@ -744,10 +744,83 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   refused with `batch_job_ceiling_exceeded` under
   `job_ceiling_check: enforce`, before any S3 write. `--timeout-s` keeps its
   local meaning (the klayout subprocess budget) on the runner.
+- **A stopped run keeps what it finished** (issue #9786). A curated run
+  that is killed part-way -- `--batch-timeout-s` expiring, or the fleet
+  stopping the job -- still fails exactly as above, and additionally writes
+  the findings of every rule that completed to a partial artifact; see
+  [Partial results after a timeout](#partial-results-after-a-timeout).
 - **No fallback, ever.** Every batch failure is exit `1` with a `batch_*`
   `error.code` where the transport assigns one, or the runner's own error,
   and names the job id (`error.job_id`); DRC is never run on this host
   instead.
+
+### Partial results after a timeout
+
+The curated engine builds its report only after the whole rule loop, so on a
+large layout a run stopped mid-way used to leave an empty `report.json` and
+lose every finished rule. On the runner, `klt drc` now appends one durable
+record per rule (flushed and `fsync`-ed) to `drc-checkpoint.ndjson` in the
+job's `outputs/`, so a kill at any instant loses at most the rule in flight.
+The batch job command exports its path as `KLT_DRC_CHECKPOINT`; a local run
+never sets it, and its report and stdout are byte-identical with or without
+the variable.
+
+When the job fails and at least one rule had completed, the collected
+checkpoint becomes a `klt.drc.partial/1` artifact:
+
+- **Where.** Beside `-o`/`--output` as `<stem>.partial.json` (`-o r.json` →
+  `r.partial.json`), else `klt-<job id>.partial.json` in the temp directory.
+- **How it is exposed.** The error is the one the job always raised -- same
+  message, `error.code` (`batch_job_failed` for the runner's own `timeout`,
+  exit 124; `batch_job_timeout` when the fleet stopped it) and exit `1` --
+  with a line naming the file appended to `error.message`, and, in the JSON
+  envelope, `error.partial_report` (the path) and `error.partial_rules`
+  (`completed`, `skipped`, `pending` counts and the `interrupted` rule id).
+  If the artifact cannot be written, `error.partial_report_error` says why;
+  the timeout is still reported.
+- **No rule finished yet** (the first rule is the slow one), no checkpoint
+  came back, or the engine is not `curated` (`klayout` and `both` write no
+  checkpoint): nothing is recovered and the error is the plain timeout.
+
+| Field | Meaning |
+|-------|---------|
+| `schema`, `schema_version`, `status` | `"klt.drc.partial/1"`, `1`, always `"partial"` -- never a verdict; there is no exit code to derive from it. |
+| `job_id`, `request` | The batch job, and the request that ran (caller-side `output` / `portable_paths` dropped): the layout, deck, `top`, `rules`, ... |
+| `deck`, `deck_content_hash` | The deck the runner ran and its content hash (the report's `provenance.deck.content_hash`). |
+| `top`, `tile` | The run's scope, as in the report. |
+| `rules.completed` | Rules checked against geometry, in deck order. |
+| `rules.skipped` | Rules evaluated but inapplicable (an input layer absent): the report's `coverage.rules_skipped`. Separate from `completed`. |
+| `rules.pending` | Rules not finished, in deck order. The rule the kill landed in is the first, and is also named `rules.interrupted` (`null` when the kill fell between rules). |
+| `rules.not_selected` | Rules a `--rules` selection left out; they are never pending. |
+| `violations`, `violation_count`, `rule_counts` | The completed rules' findings, in the report's own shape and order, **before** waivers and `--max-violations` (neither is applied to a partial). Under `--tile` they are already restricted to the centre instance. |
+| `continuation.rules` | The pending rule ids: pass them to `--rules`. |
+
+To finish the run, rerun the same layout, top and deck with only the pending
+rules. Rule ids are exact `--rules` selectors, and the continuation runs the
+pending rules only -- no completed rule is evaluated again:
+
+```bash
+klt drc layout/top.gds --deck gf180mcu --pdk gf180mcuD --top top --format json \
+    --backend batch --batch-timeout-s 3000 -o rest.json \
+    --rules "$(jq -r '.continuation.rules | join(",")' r.partial.json)"
+```
+
+The completed and continued runs together account for the same rule outcomes
+as one uninterrupted run: `rules.completed` + the continuation's
+`coverage.rules_checked`, `rules.skipped` + its `coverage.rules_skipped`, and
+the findings of both. The continuation's own report is a `--rules` subset, so
+it rolls up `clean_partial` rather than `clean` even when it finds nothing;
+the combined verdict is yours to draw from the two. A rule that dominates the
+runtime stays pending until it fits `--batch-timeout-s` (the
+`drc: rule <id> took <n>s` lines in the error's `remote_stderr_tail` show
+which rules were slow).
+
+The artifact is rebuilt from the job's collected `outputs/`, nothing else. The
+runner's own `timeout` ends the job with a non-zero exit, and `outputs/` is
+collected from a failed job the same way its `stderr.log` already is. Whether
+a job the fleet itself terminated (`batch_job_timeout`) uploads `outputs/`
+first is the fleet harness's behaviour, not this verb's; a job that uploaded
+nothing has nothing to recover and reports the plain error.
 
 ## Engine
 

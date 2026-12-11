@@ -35,12 +35,20 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
 4. **No fallback, ever.** Every batch failure is a :class:`DrcBatchError`
    (exit 1, a ``batch_*`` code where the transport assigns one) naming the job
    id; nothing here runs DRC on this host.
+5. **A stopped run keeps what it finished** (issue #9786). The runner's curated
+   engine checkpoints each completed rule to ``drc-checkpoint.ndjson``
+   (:mod:`klayout_tools.drc_checkpoint`); when the job fails -- ``timeout``
+   killed ``klt drc``, or the fleet watchdog did -- the collected checkpoint
+   becomes a ``klt.drc.partial/1`` artifact written beside ``--output`` (else
+   to the temp dir), and ``error.details.partial_report`` names it. The error
+   itself -- message, ``code``, exit 1 -- is the one the job always raised.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import math
 import os
 import sys
@@ -53,6 +61,7 @@ from . import (
     _batch_collect,
     _batch_common,
     _batch_tree,
+    drc_checkpoint,
     remote_transport,
     sim_batch,
     sim_batch_job_timeout,
@@ -222,11 +231,14 @@ def build_job_spec(
 ) -> sim_batch.BatchJobSpec:
     """The DRC job: runner-version preflight, extract the tree, run ``klt drc
     request.json`` there under ``timeout`` (report to ``report.json``, stderr
-    teed to ``stderr.log``). Exit 3/4 are verdicts carried by the report, so
-    they finish the job ``done``; any other non-zero exit fails it."""
+    teed to ``stderr.log``, per-rule checkpoint to ``drc-checkpoint.ndjson``).
+    Exit 3/4 are verdicts carried by the report, so they finish the job
+    ``done``; any other non-zero exit fails it."""
     command = _batch_common.build_job_command(
         tree_member=BATCH_TREE_FILENAME,
         run=(
+            f'{drc_checkpoint.CHECKPOINT_ENV}="$EDA_OUTPUT_DIR/'
+            f'{drc_checkpoint.CHECKPOINT_FILENAME}" '
             f"{BACKEND_ENV}=local timeout --kill-after=30 "
             f"{int(math.ceil(timeout_s))} "
             f"klt drc {BATCH_REQUEST_FILENAME} --format json"
@@ -246,6 +258,109 @@ def build_job_spec(
         tree_label="layout tree",
         tarball_path=tarball_path,
         timeout_s=timeout_s,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Partial results of a stopped run (issue #9786)
+# --------------------------------------------------------------------------- #
+
+
+def _collect(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    status: dict[str, Any],
+    collected: str,
+    request: dict[str, Any],
+    base_dir: str,
+    runner: remote_transport.CommandRunner | None,
+) -> None:
+    """Collect ``outputs/``. A job that did not finish ``done`` raises exactly
+    the error it always did -- same message prefix, ``code`` and exit -- plus
+    the partial artifact :func:`_with_partial` recovered, if any."""
+    try:
+        _batch_collect.collect(
+            config,
+            job_id,
+            status,
+            collected,
+            runner=runner,
+            err_cls=DrcBatchError,
+            no_fallback=_NO_FALLBACK,
+            job_failure=functools.partial(
+                _batch_common.job_failure,
+                err_cls=DrcBatchError,
+                no_fallback=_NO_FALLBACK,
+            ),
+        )
+    except DrcBatchError as exc:
+        enriched = _with_partial(exc, collected, request, base_dir, job_id)
+        if enriched is exc:
+            raise
+        raise enriched from exc
+
+
+def _partial_path(request: dict[str, Any], base_dir: str, job_id: str) -> str:
+    """Beside ``output`` as ``<stem>.partial.json``, else in the temp dir."""
+    output = request.get("output")
+    if isinstance(output, str) and output:
+        return f"{os.path.splitext(_abs(output, base_dir))[0]}.partial.json"
+    return os.path.join(tempfile.gettempdir(), f"klt-{job_id}.partial.json")
+
+
+def _with_partial(
+    exc: DrcBatchError,
+    collected: str,
+    request: dict[str, Any],
+    base_dir: str,
+    job_id: str,
+) -> DrcBatchError:
+    """``exc`` with the run's completed-rule findings attached, or ``exc``
+    itself when there is nothing to recover: no checkpoint came back, no rule
+    had completed, or the engine is not the curated one (``klayout`` / ``both``
+    do not checkpoint). The artifact (:func:`drc_checkpoint.read_partial`) is
+    written to :func:`_partial_path`; its path and a rule-count summary join
+    ``error.details`` (``partial_report``, ``partial_rules``). A failure to
+    write it is reported there too, never raised over the original error."""
+    if request.get("engine") not in (None, "curated"):
+        return exc
+    artifact = drc_checkpoint.read_partial(
+        os.path.join(collected, drc_checkpoint.CHECKPOINT_FILENAME),
+        request={
+            key: value
+            for key, value in request.items()
+            if key not in CALLER_SIDE_FIELDS
+        },
+        job_id=job_id,
+    )
+    if artifact is None:
+        return exc
+    rules = artifact["rules"]
+    details = {
+        **exc.details,
+        "partial_rules": {
+            **{key: len(rules[key]) for key in ("completed", "skipped", "pending")},
+            "interrupted": rules["interrupted"],
+        },
+    }
+    path = _partial_path(request, base_dir, job_id)
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(artifact, handle, indent=2)
+            handle.write("\n")
+    except OSError as err:
+        details["partial_report_error"] = f"cannot write {path}: {err}"
+        note = f"partial results were recovered but {details['partial_report_error']}"
+    else:
+        details["partial_report"] = path
+        note = (
+            f"partial results ({len(rules['completed']) + len(rules['skipped'])} "
+            f"rules finished, {len(rules['pending'])} pending, "
+            f"{artifact['violation_count']} violation(s)) saved to {path}; rerun "
+            "the pending rules with --rules (continuation.rules in that file)"
+        )
+    return DrcBatchError(
+        f"{exc}\n{note}", code=exc.code, job_id=job_id, details=details
     )
 
 
@@ -317,20 +432,7 @@ def run_drc_batch(
                 job_id, exc, DrcBatchError, _NO_FALLBACK
             ) from exc
         collected = os.path.join(scratch, "outputs")
-        _batch_collect.collect(
-            config,
-            job_id,
-            status,
-            collected,
-            runner=runner,
-            err_cls=DrcBatchError,
-            no_fallback=_NO_FALLBACK,
-            job_failure=functools.partial(
-                _batch_common.job_failure,
-                err_cls=DrcBatchError,
-                no_fallback=_NO_FALLBACK,
-            ),
-        )
+        _collect(config, job_id, status, collected, request, base_dir, runner)
         report = _batch_collect.read_collected_unit_report(
             collected,
             job_id,

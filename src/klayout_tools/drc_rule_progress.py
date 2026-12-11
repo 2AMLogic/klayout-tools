@@ -26,6 +26,8 @@ import sys
 import time
 from typing import TYPE_CHECKING
 
+from . import drc_checkpoint
+
 if TYPE_CHECKING:
     from .drc import DrcRule, _DrcSetup, _DrcState
 
@@ -57,9 +59,17 @@ def run_rules(rules: list[DrcRule], setup: _DrcSetup, state: _DrcState) -> None:
     """
     from .drc import _evaluate_rule  # local: `drc` imports this module
 
-    for rule in rules:
-        started = time.monotonic()
-        _evaluate_rule(rule, setup, state)
-        elapsed_s = time.monotonic() - started
-        if elapsed_s >= SLOW_RULE_SECONDS:
-            _report_slow_rule(rule.id, elapsed_s)
+    # Issue #9786: when `$KLT_DRC_CHECKPOINT` names a file (only the batch job
+    # command sets it), each rule's findings are made durable as it finishes.
+    checkpoint = drc_checkpoint.begin(rules, setup)
+    try:
+        for rule in rules:
+            checkpoint.start(rule.id, state)
+            started = time.monotonic()
+            _evaluate_rule(rule, setup, state)
+            elapsed_s = time.monotonic() - started
+            checkpoint.done(rule.id, setup, state)
+            if elapsed_s >= SLOW_RULE_SECONDS:
+                _report_slow_rule(rule.id, elapsed_s)
+    finally:
+        checkpoint.close()
