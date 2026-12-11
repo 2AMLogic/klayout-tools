@@ -1480,13 +1480,10 @@ def _run_corner_session(
         corner_fields["spef_annotation"] = spef_annotation
     else:
         corner_fields["spef_annotation"] = None
-    # Additive field (issue #3005): max-transition / max-capacitance checks
-    # against this session's parasitics; `null` in netlist mode (no routed
-    # geometry to check).
-    corner_fields["electrical_checks"] = (
-        _electrical_checks_block(completed.stdout or "", spef_path is not None)
-        if has_def
-        else None
+    # Additive field (issue #3005): the electrical limit checks against this
+    # session's parasitics, in both input modes (issue #9740).
+    corner_fields["electrical_checks"] = _electrical_checks_block(
+        completed.stdout or "", spef_path is not None
     )
     # Issue #2739: the propagated-clock evidence block -- what propagation
     # actually reached -- parsed from this session's `report_clock_latency`
@@ -3013,8 +3010,7 @@ def _build_sta_session_lines(
     lines += _instance_path_lines(report_instances)
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
-    if isinstance(design, _DefStaInput):
-        lines += _electrical_check_lines()
+    lines += _electrical_check_lines()
     lines += _generated.evidence_lines(clock_extras)
     lines += _constraint_completeness_lines()
     return lines

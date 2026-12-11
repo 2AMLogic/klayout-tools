@@ -311,7 +311,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `spef_content_hash` | string | SHA-256 of the input SPEF bytes, prefixed with `sha256:`. A scalar SPEF has one top-level digest, including when several Liberty corners share it. A map puts the corresponding digest in each `corners[]` entry. Runs without a SPEF omit the field. STA resolves SPEF symlinks before hashing and rejects a run if the bytes of a resolved file change during analysis (the digest is re-checked at engine exit); a metadata-only change that leaves the bytes identical, such as `touch`, `chmod` or a byte-identical rewrite, does not fail the run. |
 | `macros` | array\<object\> | **Always present** (issue #2635). Echo of `request.macros`, resolved to absolute paths (`cell`, `lef`, `lib` per corner, `gds`, `verilog_blackbox`) — the same shape `klt synthesize`'s own `macros` response field carries. `[]` when the request declared none. On a `pdk.corners` (list) response this is hoisted to the top level like every other field that cannot vary per corner — see "Multi-corner characterization" below. |
 | `worst_slack_ns` / `total_negative_slack_ns` | number \| null | Setup WNS/TNS from `report_worst_slack_metric -setup`/`report_tns_metric -setup`. Negative values are expected, not an error. A design with **no constrained path at all** reports OpenSTA's own unconstrained sentinel (`1e+39`/`0`) here rather than a real number — check `timing_status` below before treating this as a measurement. |
-| `worst_hold_slack_ns` / `total_negative_hold_slack_ns` | number \| null | Hold WNS/TNS from `report_worst_slack_metric -hold`/`report_tns_metric -hold` — the same field name/pairing convention `klt place-and-route`'s own `worst_hold_slack_ns` uses, so a caller correlating the two commands' output does not hit a naming mismatch on the one field they share. A hold-clean design still reports a real (positive) margin here, not `null` — `null` only when OpenSTA has no hold path to measure at all (e.g. a purely combinational design with no register-to-register path). |
+| `worst_hold_slack_ns` / `total_negative_hold_slack_ns` | number \| null | Hold WNS/TNS from `report_worst_slack_metric -hold`/`report_tns_metric -hold` — the same field name/pairing convention `klt place-and-route`'s own `worst_hold_slack_ns` uses, so a caller correlating the two commands' output does not hit a naming mismatch on the one field they share. A hold-clean design still reports a real (positive) margin here, not `null` — `null` only when OpenSTA has no hold path to measure at all (e.g. a purely combinational design with no register-to-register path). `klt signoff` accepts `null` as unmeasured by default; its opt-in `require_measured_hold_slack` evidence key grades a cited envelope `unmet` on it ([`signoff.md`](signoff.md)). |
 | `timing_status` | string \| null | Additive field (issue #1865). `"constrained"` \| `"unconstrained"` \| `null` — whether the four slack fields above are measurements at all, or OpenSTA's unconstrained-design sentinel (`1e+39`) restated. `"unconstrained"` whenever either setup or hold WNS carries the sentinel; `null` when the run reported no slack metric at all. **Require `timing_status == "constrained"` before reading any slack number**: `1e+39` is a positive value, so a `worst_slack_ns >= 0` gate otherwise reports "timing closed" on a design that was never timed. The slack fields themselves are unchanged and still report exactly what OpenSTA reported — this field is additive and retypes nothing. Computed identically to `klt place-and-route`'s field of the same name, so the two commands' responses can be correlated directly. See "I/O timing constraints" below. |
 | `constraint_completeness` | object | Additive field (issue #2780), present on every response and every `corners[]` entry. Whether every timing endpoint is constrained and every register is clocked in this session — **separate from `timing_status`**, which only says whether the slack numbers are measurements: a design can report a finite WNS (`timing_status: "constrained"`) and still have unconstrained endpoints or unclocked registers. `{status, unconstrained_endpoints, unclocked_registers, sample_limit}`; `status` is `"complete"` \| `"incomplete"` \| `"unknown"`. Each check is `{status: "ok" \| "unavailable", count, sample, truncated, reason}` — a check that could not run reports `count: null`, never `0`. See "Constraint completeness" below. |
 | `liberty_warnings` | object | Additive field (issue #7411), present on every response and every `corners[]` entry. The OpenSTA Liberty-reader warnings that **discarded a timing model**: `STA-1253` (a timing table names a `lu_table_template` the library does not define) and `STA-1311` (the timing group left with no table models). The group is dropped, so the arc has no delay model and the reported slacks may omit the paths it would have launched — for a sequential cell's CLK-to-Q group, typically every register-launched path. `{count, by_code, sample, sample_limit, truncated}`; `by_code` always carries both keys (zeroed on a clean deck, `count: 0`), and `sample` holds up to 5 verbatim warning lines with the deck quoted by its report identity, never an absolute host path. A warning, not a refusal — `status`/`timing_status`/exit codes are unchanged. See "Liberty model warnings" below. |
@@ -334,7 +334,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
 | `spef_annotation` | object \| null | `null` unless `request.spef` was given. See "Annotation evidence" below for the field shapes — and read it before quoting a SPEF-annotated timing number as a real-parasitics measurement. |
 | `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
-| `electrical_checks` | object \| null | Additive field (issue #3005). **`def` mode only** (`null` with `verilog`). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers, so with a `spef` they are against the extracted parasitics. Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
+| `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. |
 
@@ -449,8 +449,9 @@ consume the same declaration.
 ```
 
 - `parasitics_source` — `"spef"` when the request gave a `spef`, `"none"`
-  otherwise (LEF/DEF-only parasitics: never read those numbers as
-  extracted-route numbers).
+  otherwise: LEF/DEF-only parasitics, or a `verilog` session's wire-load
+  estimate (issue #9740). Never read `"none"` numbers as extracted-route
+  numbers.
 - `coverage` — `"checked"` (the report ran; `violation_count: 0` is a real
   zero), `"unsupported"` (OpenSTA rejected the report command, or a marked
   violator row of that class could not be parsed — see "Unreadable rows"
@@ -501,6 +502,22 @@ consume the same declaration.
   3 000-violator set, with the same rows clean from `sta::redirect_string`
   itself and from line-at-a-time output), which dropped the whole class on
   large designs.
+
+**Verilog netlists (issue #9740).** A `verilog` request runs the same four
+checks in the same session as its slack numbers, so a driver that exceeds
+its Liberty `max_capacitance` is reported here instead of only as an
+implausible slack. With no placement or routing there is no wire RC to
+extract or estimate: the load behind the `max_capacitance` and
+`max_transition` numbers is the pin capacitance of each net plus whatever
+the session's wire-load model adds. `constraints.wire_load_model` selects
+that model and the `wire_load` block records which one is in effect (see
+"From-scratch netlist input"); with both settings omitted the pinned build
+adds no wire capacitance. `parasitics_source` stays `"none"` for every
+`verilog` run. OpenSTA leaves
+the pins in the fanout of an ideal clock out of the max-transition and
+max-capacitance counts, and `verilog` mode is always ideal-clock, so a
+driver the clock feeds directly (a gated or inverted clock net) never
+appears in them.
 
 Report only: no pass/fail verdict is derived from these counts. This is
 independent of `place-and-route`'s in-flow `max_transition_violation_count`
@@ -2494,6 +2511,45 @@ which is exactly why `geometry_source: "netlist_estimate"` is a third,
 distinct value from `"routed"`/`"placement_estimate"`: a consumer must never
 conflate a wire-load-model-only estimate with either a real placement's
 bounding-box RC or a routed design's actual RC.
+
+**Electrical limit checks (issue #9740).** This mode runs the same
+`electrical_checks` block a DEF session does, so a driver that exceeds its
+Liberty `max_capacitance` is reported as a pin and a count instead of
+leaving an unbuffered net's only symptom an implausible slack. The numbers
+are read against the wire-load estimate above: the pin capacitance of each
+net's loads plus the selected model's wire capacitance. `parasitics_source`
+is `"none"` — the estimate's basis is the `wire_load` object beside it.
+For a hierarchical `sky130_fd_sc_hd` netlist at `tt_025C_1v80` with no
+wire-load model, whose top-level `inv_1` output and a sub-module's `inv_1`
+output each drive far more input pins than the cell's Liberty limit, the
+report includes:
+
+```json
+"electrical_checks": {
+  "parasitics_source": "none",
+  "max_transition": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 354, "net_count": 2, "worst_excess": 3.44109, "worst_pin": "u_ctrl/u_drv/Y" },
+  "max_capacitance": { "coverage": "checked", "limit_source": "liberty", "unit": "pF",
+    "violation_count": 2, "net_count": 2, "worst_excess": 0.4335, "worst_pin": "u_ctrl/u_drv/Y" },
+  "min_pulse_width": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null },
+  "min_period": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null }
+}
+```
+
+Each class has the shape, units and `checked` / `unsupported` / `not_run`
+coverage states of "Electrical limit checks" above, and on a `pdk.corners`
+request every `corners[]` entry carries its own. `max_capacitance` lists the
+two overloaded drivers; `max_transition` lists every pin whose slew exceeds
+its own Liberty limit, so each overloaded net contributes its driver and the
+input pins it drives. On OpenROAD `26Q3-1510-g6cb3f2b704` each count and
+pin here equals a direct `report_check_types -max_slew -max_capacitance
+-violators` run over the same netlist, Liberty and constraints.
+Selecting `wire_load_model` adds the model's wire estimate to the load
+(`"Huge"` moves the worst `max_capacitance` excess above from 0.4335 to
+0.4644 pF). A driver the clock feeds directly is not listed: see "Verilog
+netlists" under "Electrical limit checks" above.
 
 **Not supported in this mode**: `spef` (there is no routed or placement
 geometry for a SPEF to annotate real parasitics onto — a request error if

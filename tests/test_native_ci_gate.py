@@ -81,6 +81,7 @@ def history(tmp_path):
         ("pull_request", "src/klayout_tools/cli/parser.py", False),
         ("pull_request", ".github/workflows/ci.yml", True),
         ("pull_request", "tests/test_mom_pypeec_cross_validation.py", True),
+        ("pull_request", "tests/test_mom_polygon_winding.py", True),
         ("pull_request", "scripts/native_source_fingerprint.py", True),
         ("merge_group", "src/klayout_tools/wave.py", True),
         ("merge_group", "native/statime/src/lib.rs", True),
