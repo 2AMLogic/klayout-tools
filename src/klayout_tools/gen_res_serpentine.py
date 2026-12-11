@@ -50,7 +50,7 @@ from .gen_layer_params import (
     mfg_grid_um,
     pdk_family,
 )
-from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_res_head import _res_end_contact_um, _res_head_note, _res_unit_head_len_um
 from .gen_snap import _grid_snapped
 
 #: PDK families whose ``runs > 1`` serpentine is characterised end to end
@@ -415,7 +415,9 @@ def _res_serpentine_describe(
     family = pdk_family(pdk_info["variant"])
     flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
     end_contact = _res_end_contact_um(family, flavor)
-    head_len_um = _res_head_len_um(family, flavor)
+    # Issue #9805: the head length `_resistor_layer_params` builds from (the PDK
+    # table and the SalBlock-to-contact clearance, #5704/#9799), not the table alone.
+    head_len_um = _res_unit_head_len_um(family, flavor)
     roles = PDK_ROLE_LAYERS[family]
     grid_um = _res_serpentine_grid_um(
         mfg_grid_um(family, roles.get("poly")), params.get("snap", True), dbu
