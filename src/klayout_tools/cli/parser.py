@@ -1927,17 +1927,16 @@ def _add_synthesize_parser(subparsers: argparse._SubParsersAction) -> None:
             "CLI surface. Phase 2 of Epic #391. `pdk.cell_library`/`corner` "
             "are resolved to a liberty file via the same `find_pdk()`/ "
             "`libs_ref` discovery `klt pdk`/`klt cells` already use -- no "
-            "new PDK-fetch mechanism; any standard-cell library the "
-            "resolved PDK install ships resolves the same way (sky130 is "
-            "the first proven example, not the only one). `timing` is "
-            "always `null` in this contract, deferred to a future "
-            "OpenROAD/OpenSTA step. Runs Yosys as a subprocess -- requires "
+            "new PDK-fetch mechanism. Runs Yosys as a subprocess -- requires "
             "a `yosys` binary on `$PATH`. Takes a request-document path "
             "(like `klt lvs`/`klt sim`), not positional RTL file args. "
             "`--verify-equivalence` optionally gates the produced netlist "
             "through `klt equiv` against its own source RTL before "
             "returning -- a hard failure on a non-equivalent verdict, "
-            "never a silent warning (#704 Phase 1)."
+            "never a silent warning (#704 Phase 1). Set "
+            '"preplacement_repair": {"enabled": true} in the request to '
+            "repair Liberty max-capacitance and max-slew violations with "
+            "OpenROAD and reload the flat netlist for verification."
         ),
     )
     synthesize_parser.add_argument(
