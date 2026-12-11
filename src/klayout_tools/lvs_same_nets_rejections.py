@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 
 from .lvs_base import CATEGORY_HINTS_REJECTED, DERIVED_NET_ANCHOR_METHOD
 from .lvs_mismatch import _mismatch, _NetKey
-from .lvs_net_identity import lookup
+from .lvs_net_identity import NULL_NET_ANCHORS, lookup
 
 
 def _same_nets_assertion_pairs(
@@ -209,6 +209,9 @@ def _same_nets_rejections(
                         None if top_scope is None else (top_scope, reference_name),
                     ),
                     "reference_structural_id": None,
+                    # Issue #9810: nor does it name a circuit or a drawn
+                    # shape -- the same four nulls every name-only net has.
+                    **NULL_NET_ANCHORS,
                 },
                 details=provenance,
             )

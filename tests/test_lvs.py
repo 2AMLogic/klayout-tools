@@ -8015,8 +8015,8 @@ def test_combine_incomplete_entry_carries_circuit_device_and_net(tmp_path, monke
     assert warning["device"]["layout"] == "1"
     assert warning["device"]["reference"] is None
     assert warning["device"]["class"] == "NFET"
-    # ...gate G wired to net A; #5833/#9342: id keys present, null (pre-compare).
-    sides, kinds = ("layout", "reference"), ("id", "structural_id")
+    # ...gate G wired to net A; #5833/#9342/#9810: these keys present (pre-compare).
+    sides, kinds = ("layout", "reference"), ("id", "structural_id", "circuit", "anchor")
     assert set(warning["net"]) == {*sides, *(f"{s}_{k}" for s in sides for k in kinds)}
     assert [warning["net"][k] for k in ("layout", "reference")] == ["A", None]
     # The raw KLayout message is still available verbatim.

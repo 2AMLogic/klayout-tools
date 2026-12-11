@@ -172,27 +172,39 @@
       "layout": "VIN",
       "layout_id": 0,
       "layout_structural_id": "A.d,A.g,B.g",
+      "layout_circuit": "CURRENT_MIRROR",
+      "layout_anchor": null,
       "reference": "VIN",
       "reference_id": 0,
       "reference_structural_id": "1.d,1.g,2.g",
+      "reference_circuit": "CURRENT_MIRROR",
+      "reference_anchor": null,
       "pin": true
     },
     {
       "layout": "VOUT",
       "layout_id": 1,
       "layout_structural_id": "B.d",
+      "layout_circuit": "CURRENT_MIRROR",
+      "layout_anchor": null,
       "reference": "VOUT",
       "reference_id": 1,
       "reference_structural_id": "2.d",
+      "reference_circuit": "CURRENT_MIRROR",
+      "reference_anchor": null,
       "pin": true
     },
     {
       "layout": "VSS",
       "layout_id": 2,
       "layout_structural_id": "A.b,A.s,B.b,B.s",
+      "layout_circuit": "CURRENT_MIRROR",
+      "layout_anchor": null,
       "reference": "VSS",
       "reference_id": 2,
       "reference_structural_id": "1.b,1.s,2.b,2.s",
+      "reference_circuit": "CURRENT_MIRROR",
+      "reference_anchor": null,
       "pin": true
     }
   ]

@@ -312,7 +312,7 @@ from .lvs_net_identity import (
 )
 from .lvs_net_merge_split import (
     _annotate_case_collision_merges,
-    layout_locations_rerun_excludes,
+    net_location_rerun_excludes,
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
@@ -2148,7 +2148,7 @@ def rerun_lvs_report(
             exclude.add(("options", option))
     exclude.update(
         _combine_lineage_rerun_excludes(committed, fresh),
-        layout_locations_rerun_excludes(committed, fresh),
+        net_location_rerun_excludes(committed, fresh),
     )
     return rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude

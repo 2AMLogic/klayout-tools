@@ -76,6 +76,12 @@ class LayoutNetLocations:
         self._layers: list[tuple[int, tuple[int, int]]] = []
         self._dbu = 0.0
         self._top_cell = ""
+        #: ``cluster_id`` -> the settled answer for that cluster, a miss
+        #: (``None``) included. Several report rows name one net (a
+        #: ``net.merged``/``net.split`` entry and the correspondence row of a
+        #: fragment it points at), and a miss costs a scan of the whole
+        #: conductor stack, so each cluster is scanned at most once.
+        self._memo: dict[int, dict[str, Any] | None] = {}
 
     def bind(self, l2n: kdb.LayoutToNetlist, deck: ExtractionDeck) -> None:
         """Take ownership of ``l2n``, the extractor a flat extraction of
@@ -85,6 +91,14 @@ class LayoutNetLocations:
         self._layers = conductor_layers(l2n, deck)
         self._dbu = l2n.internal_layout().dbu
         self._top_cell = top_cell.name if top_cell is not None else ""
+        self._memo = {}
+
+    @property
+    def distinct_lookups(self) -> int:
+        """How many distinct layout clusters :meth:`locate` has scanned the
+        conductor stack for -- the lookup cost of a run, whatever number of
+        report rows asked."""
+        return len(self._memo)
 
     def locate(self, net: Any) -> dict[str, Any] | None:
         """The first drawn conductor shape of ``net``, in top-cell
@@ -103,17 +117,37 @@ class LayoutNetLocations:
         net drawn on no conductor layer (a bare device terminal), and for
         anything the extractor refuses: a location is a debugging aid and
         must never be the reason a compare fails to report.
+
+        The answer is per layout *cluster* (``cluster_id``), not per name, so
+        same-named nets that are distinct clusters each get their own, and a
+        cluster is scanned once however many rows ask -- the extraction is
+        flat, so the id is unique across it. Every call returns a fresh
+        ``dict``, so a caller may keep or alter its copy.
         """
         if self._l2n is None:
             return None
+        try:
+            cluster = net.cluster_id
+        except Exception:  # a stand-in with no cluster has no location
+            return None
+        if cluster == 0:
+            return None
+        if cluster not in self._memo:
+            self._memo[cluster] = self._first_conductor_shape(self._l2n, net)
+        found = self._memo[cluster]
+        return None if found is None else {**found, "bbox_um": dict(found["bbox_um"])}
+
+    def _first_conductor_shape(
+        self, l2n: kdb.LayoutToNetlist, net: Any
+    ) -> dict[str, Any] | None:
+        """The uncached scan behind :meth:`locate`: layers in stack order up
+        to the first holding a non-text shape of ``net``."""
         import klayout.db as kdb
 
         try:
-            if net.cluster_id == 0:
-                return None
             for index, (layer, datatype) in self._layers:
                 shapes = kdb.Shapes()
-                self._l2n.shapes_of_net(net, index, True, shapes)
+                l2n.shapes_of_net(net, index, True, shapes)
                 boxes = [shape.bbox() for shape in shapes.each() if not shape.is_text()]
                 if boxes:
                     box = min(boxes, key=lambda b: (b.left, b.bottom, b.right, b.top))
@@ -123,6 +157,6 @@ class LayoutNetLocations:
                         "datatype": datatype,
                         "bbox_um": _bbox_um_rounded(box, self._dbu),
                     }
-        except Exception:  # a location is a debugging aid; see the docstring
+        except Exception:  # a location is a debugging aid; see ``locate``
             return None
         return None
