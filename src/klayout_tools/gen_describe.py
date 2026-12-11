@@ -91,7 +91,7 @@ from .gen_layer_params import (
     _metal_res_layers,
     _mos_array_well_tap_role_layer,
     _reject_deferred_family,
-    _res_flavor_layers,
+    _res_body_masks,
     _res_flavor_min_width_um_floor,
     _res_sab_geometry_um,
     _ring_implant_margin_um,
@@ -102,7 +102,7 @@ from .gen_layer_params import (
     pdk_family,
 )
 from .gen_pitch import _pitch_hints_and_warnings
-from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_res_head import _res_end_contact_um, _res_head_note, _res_unit_head_len_um
 from .gen_res_metal_floors import _res_spacing_widen_reason
 from .gen_res_rounding import _res_array_rounding
 from .gen_res_serpentine import (
@@ -934,15 +934,15 @@ def _res_min_length_floor_um(
     family: str, params: dict[str, Any]
 ) -> tuple[str, float] | None:
     """``(rule id, um)`` of the largest deck minimum mask width among the
-    body-sized masks of a poly ``res_array``'s flavour (issue #4203), or
-    ``None`` where no salicide block is drawn (:func:`_res_sab_geometry_um`;
-    today only gf180mcu has one) or the deck declares no such rule. The
-    minimum is read from the deck rule, never restated."""
+    body-sized masks (:func:`_res_body_masks`; whole-unit masks do not track
+    ``length_um``) of a poly ``res_array``'s flavour (issue #4203), or ``None``
+    where no salicide block is drawn (:func:`_res_sab_geometry_um`) or the deck
+    declares no such rule. The minimum is read from the deck rule, never restated."""
     flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
     if _res_sab_geometry_um(family, flavor) == (0.0, 0.0):
         return None
     worst: tuple[str, float] | None = None
-    for pair in _res_flavor_layers(family, flavor):
+    for pair in _res_body_masks(family, flavor):
         rule = _deck_min_width_um(family, pair)
         if rule is not None and (worst is None or rule[1] > worst[1]):
             worst = rule
@@ -1053,9 +1053,9 @@ def _res_array_describe(
         else {key: 0.0 for key in _METAL_RES_GEOMETRY_MIN_KEYS}
     )
     flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
-    # Issues #2449/#5704: sky130 high/xhigh draw a rectangular licon + long head.
+    # Issues #2449/#5704/#9799: head length, as `_resistor_layer_params` resolves it.
     end_contact = _res_end_contact_um(family, flavor, metal_level)
-    head_len_um = _res_head_len_um(family, flavor, metal_level)
+    head_len_um = _res_unit_head_len_um(family, flavor, metal_level)
     info = _res_array_layout(
         params["length_um"],
         params["width_um"],

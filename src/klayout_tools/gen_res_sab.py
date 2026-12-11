@@ -16,9 +16,10 @@ from __future__ import annotations
 import math
 from typing import Any
 
-#: gf180mcu salicide-block (SAB) geometry for ``res_array``'s poly body (issue
-#: #3000), keyed by family. The runset's ``sab.drc`` constrains an unsalicided
-#: poly resistor in two directions the body-only marker box violated:
+#: Salicide-block (SAB) geometry for ``res_array``'s poly body, keyed by family:
+#: gf180mcu (issue #3000) and sg13g2 (issue #9799). gf180mcu's ``sab.drc``
+#: constrains an unsalicided poly resistor in two directions the body-only
+#: marker box violated:
 #:
 #: - ``contact_space_um``: ``SB.4``, SAB-to-contact space >= 0.15um. The SAB is
 #:   drawn on the body segment, so the end head is lengthened until the
@@ -32,14 +33,29 @@ from typing import Any
 #:   extension, so :func:`_res_sab_geometry_um` widens it further wherever the
 #:   deck's minimum-area rule on the SAB layer (gf180mcu ``SB.13``, issue
 #:   #9059) needs more -- the default body's 1.72um^2 SAB (issue #9085).
+#: - ``contact_exact_space_um`` (issue #9799): a SAB-to-contact space that is a
+#:   minimum *and* a maximum, so the head cannot simply be lengthened until the
+#:   rule is met. IHP sg13g2's ``Sal.e`` is 0.20um and ``Rppd.c``/``Rhi.d`` pin
+#:   the same 0.20um from above ("Min. and max. SalBlock space to Cont"). The
+#:   drawn cut is the PDK's fixed 0.16um, not the generic 0.22um the
+#:   ``contact_space_um`` path sizes the head from, so the head is instead
+#:   ``cut + 2 * space`` long (:func:`_res_sab_head_len_um`) and its centred cut
+#:   lands exactly ``space`` from the SAB. ``Sal.c`` (SAB extension over
+#:   GatPoly, 0.20um) is the ``side_extension_um``.
 #:
 #: Values are from the open GF180MCU DRM / ``sab.drc`` (SB.4: 0.15um,
-#: SB.9/SB.10: 0.22um). A family absent here draws the body-only SAB.
+#: SB.9/SB.10: 0.22um) and IHP-Open-PDK 0.3.0's ``sg13g2_maximal.drc``. A
+#: family absent here draws the body-only SAB.
 _PDK_RES_SAB_UM: dict[str, dict[str, Any]] = {
     "gf180mcu": {
         "layer": (49, 0),
         "contact_space_um": 0.15,
         "side_extension_um": 0.22,
+    },
+    "sg13g2": {
+        "layer": (28, 0),
+        "contact_exact_space_um": 0.20,
+        "side_extension_um": 0.20,
     },
 }
 
@@ -73,7 +89,36 @@ def _res_sab_geometry_um(
             side_extension_um,
             _sab_area_side_extension_um(family, entry["layer"], length_um, width_um),
         )
-    return (entry["contact_space_um"], side_extension_um)
+    return (entry.get("contact_space_um", 0.0), side_extension_um)
+
+
+def _res_sab_head_len_um(family: str, flavor: str, metal_level: int = 0) -> float:
+    """Minimum end-head length (um) that puts each end contact exactly the
+    table's ``contact_exact_space_um`` from the salicide block (issue #9799),
+    or ``0.0`` for a family without one, a flavour that draws no SAB, or a
+    ``metal_level`` (metal-body) request.
+
+    The head is ``cut + 2 * space``: the contact is centred in it, so one
+    ``space`` of poly sits between the cut and the body (where the SAB ends)
+    and one beyond the cut, which also keeps the poly's far-side contact
+    enclosure at ``space``. ``cut`` is the side the cut is finally clamped to
+    (:func:`~klayout_tools.gen_layer_params.cut_fixed_size_um`); a layer with
+    no fixed size leaves nothing to size the head from, so ``0.0``."""
+    from .gen_layer_params import (
+        _PDK_RES_FLAVOR_LAYERS,
+        PDK_ROLE_LAYERS,
+        cut_fixed_size_um,
+    )
+
+    entry = _PDK_RES_SAB_UM.get(family)
+    if entry is None or metal_level or "contact_exact_space_um" not in entry:
+        return 0.0
+    if entry["layer"] not in _PDK_RES_FLAVOR_LAYERS[family].get(flavor, ()):
+        return 0.0
+    cut_um = cut_fixed_size_um(family, PDK_ROLE_LAYERS[family].get("contact"))
+    if cut_um <= 0.0:
+        return 0.0
+    return round(cut_um + 2 * entry["contact_exact_space_um"], 9)
 
 
 def _sab_area_side_extension_um(
