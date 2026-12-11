@@ -184,16 +184,6 @@ def _logical_line(lines: Sequence[str], start: int) -> tuple[int, str]:
     )
 
 
-def _track_scope(scope: list[str], card: str) -> None:
-    """Keep ``scope`` holding the enclosing ``.subckt`` names, as written."""
-    keyword = card.split(None, 1)[0].lower()
-    if keyword == ".subckt":
-        names = tokenize(card)
-        scope.append(names[1] if len(names) > 1 else "")
-    elif keyword.startswith(".ends") and scope:
-        scope.pop()
-
-
 def scoped_element_cards(
     lines: Sequence[str],
 ) -> Iterator[tuple[int, int, str | None, str]]:
@@ -204,7 +194,12 @@ def scoped_element_cards(
         end, card = _logical_line(lines, start)
         first = card[:1]
         if first == ".":
-            _track_scope(scope, card)
+            keyword = card.split(None, 1)[0].lower()
+            if keyword == ".subckt":
+                names = tokenize(card)
+                scope.append(names[1] if len(names) > 1 else "")
+            elif keyword.startswith(".ends") and scope:
+                scope.pop()
         elif first not in ("", "*", "+"):
             yield start, end, scope[-1] if scope else None, card
         start = end
