@@ -1440,9 +1440,8 @@ only a real claim if the measurement is reproducible afterwards.
 
 The winner is then, in order:
 
-1. Among candidates that **met** `constraints.clock_period_ns`: the one with
-   the smallest `area_um2` (ties broken on delay). This is the issue's "keeps
-   the one meeting `clock_period_ns` at least area".
+1. Among candidates whose measured delay meets `constraints.clock_period_ns`,
+   select the one with the smallest `area_um2` (ties broken on delay).
 2. With **no** target given: the fastest candidate (ties broken on area). A
    caller who stated no period asked for the best structure available, not
    for "whatever the default did".
@@ -1459,12 +1458,18 @@ the response's own `instance_count`/`area_um2`/`timing`/`sta` describe the
 selected architecture. `arithmetic.selected_measured` restates that final
 measurement in the same comparable shape the candidate rows use.
 
-**`delay_ns` prefers the native `sta` worst path and falls back to ABC's own
-`stime` estimate**, recording which in `delay_source`. The two are *not*
-interchangeable numbers (see "`timing`" and "`sta`" above), so a caller
-comparing two reports must check they came from the same source. Every
-candidate within one sweep is measured the same way, so the *ranking* inside
-a single report is always consistent.
+`delay_ns` uses the native `sta` worst path when available. When it falls
+back to ABC, both the log and stats-file estimates have
+`delay_source: "abc_stime"`. The trial's `measured` and the final run's
+`selected_measured` each copy `scope: "region_local"` and `scope_note`
+from their own ABC timing report. ABC applies the configured output load
+at each region boundary in place of the actual sink load. The selector uses
+this region-local delay to compare candidates against the clock period.
+A `true` value for `meets_constraint` on an ABC row therefore means the
+slowest measured region met the period under that load. Design-wide timing
+closure requires a separate check. Measurements from native STA or without
+a delay omit both scope fields. When comparing delays across runs, check
+that the measurements use the same `delay_source`.
 
 With an explicit architecture there is nothing to select: **no trials are
 run at all**, the one requested architecture is substituted directly, and the
@@ -1522,6 +1527,8 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
         "area_um2": 28525.9968,
         "delay_ns": 23.79036,
         "delay_source": "abc_stime",
+        "scope": "region_local",
+        "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
         "meets_constraint": false,
         "label": "default",
         "netlist_path": { "path": ".klt/synthesize/<run_id>/arith/default/modexp_synth.v", "scope": "repo" },
@@ -1535,7 +1542,7 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
       "max_fanout": 8,
       "adder_equivalence": [{"width": 18, "status": "equivalent", "detail": null}],
       "disqualified_reason": null,
-      "measured": {"instance_count": 728, "area_um2": 27083.7504, "delay_ns": 21.99447, "delay_source": "abc_stime", "meets_constraint": true, "...": "..."}
+      "measured": {"instance_count": 728, "area_um2": 27083.7504, "delay_ns": 21.99447, "delay_source": "abc_stime", "scope": "region_local", "meets_constraint": true, "...": "..."}
     }
   ],
   "selected_measured": {
@@ -1543,6 +1550,8 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
     "area_um2": 27083.7504,
     "delay_ns": 21.99447,
     "delay_source": "abc_stime",
+    "scope": "region_local",
+    "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
     "meets_constraint": true
   }
 }
@@ -1562,7 +1571,7 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
 | `candidates[].prefix_cells` / `.logic_levels` / `.max_fanout` | integer \| null | The generated network's structural metrics, summed/maximised over every substituted width. `null` on the `"default"` row — Yosys's own expansion has no cell map. |
 | `candidates[].adder_equivalence` | array | `{width, status, detail}` per proven adder. Empty when `verify_adders` is `false` or on the `"default"` row. `status` is `klt equiv`'s own verdict, plus `"error"` when the proof could not be attempted at all. |
 | `candidates[].disqualified_reason` | string \| null | Why this candidate was excluded from selection (an unproven adder). `null` for an eligible candidate. |
-| `candidates[].measured` | object \| null | `{instance_count, area_um2, delay_ns, delay_source, meets_constraint, label, netlist_path, script_path}` from that candidate's own trial synthesis — `netlist_path`/`script_path` are the same `{path, scope}` shape as the top-level fields (issue #1844). `null` when the candidate was disqualified, when its trial synthesis failed outright (one architecture Yosys cannot map is not a reason to abandon the others), or in explicit mode. |
+| `candidates[].measured` | object \| null | `{instance_count, area_um2, delay_ns, delay_source, meets_constraint, label, netlist_path, script_path}` from that candidate's own trial synthesis, plus `scope` and `scope_note` for ABC delay estimates. The `netlist_path`/`script_path` are the same `{path, scope}` shape as the top-level fields (issue #1844). `null` when the candidate was disqualified, when its trial synthesis failed outright (one architecture Yosys cannot map is not a reason to abandon the others), or in explicit mode. |
 | `selected_measured` | object \| null | The **real** run's own measurement in the same comparable shape (without the trial-specific `label`/paths) — always present when `arithmetic` is non-`null` and a netlist was produced. |
 
 ### Worked example: `modexp` at `WIDTH=16`
@@ -1580,21 +1589,20 @@ sensitive, per the note under `constraints.clock_period_ns` above; the
 arithmetic: mode=auto requested=auto status=ok selected=sklansky
   substituted $add widths: 18
 
-architecture  cells  levels  instances    area_um2  delay_ns  meets  disqualified
-------------  -----  ------  ---------  ----------  --------  -----  ------------
-default           -       -        706  28525.9968   23.7904  False  -
-ripple           17      17        726  27351.8784   21.9945   True  -
-brent-kung       29       6        721  27095.0400   21.9945   True  -
-han-carlson      38       5        725  27349.0560   21.9945   True  -
-sklansky         35       5        728  27083.7504   21.9945   True  -
-kogge-stone      59       5        744  27509.9328   21.8305   True  -
+architecture  cells  levels  instances    area_um2  delay_ns  meets  scope         disqualified
+------------  -----  ------  ---------  ----------  --------  -----  ------------  ------------
+default           -       -        706  28525.9968   23.7904  False  region_local  -
+ripple           17      17        726  27351.8784   21.9945   True  region_local  -
+brent-kung       29       6        721  27095.0400   21.9945   True  region_local  -
+han-carlson      38       5        725  27349.0560   21.9945   True  region_local  -
+sklansky         35       5        728  27083.7504   21.9945   True  region_local  -
+kogge-stone      59       5        744  27509.9328   21.8305   True  region_local  -
 ```
 
-This is issue #1722's acceptance criterion 2 in one table: **Yosys's own
-expansion missed the 22 ns constraint (23.79 ns); every prefix architecture
-met it**, and the selection rule kept `sklansky` — the smallest of the ones
-that met it — rather than the fastest. Tightening the constraint to 6 ns (a
-target nothing reaches on this design) instead produces
+The slowest ABC region in Yosys's default expansion exceeded the 22 ns
+target (23.79 ns). Every prefix architecture met the region-local target,
+and `sklansky` had the smallest area among them. Tightening the constraint
+to 6 ns (a target none of the candidates reaches) produces
 `status: "ok"`, `selected_architecture: "kogge-stone"`, and
 
 ```

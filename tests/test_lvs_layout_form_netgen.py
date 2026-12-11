@@ -164,9 +164,11 @@ def test_pin_order_sources_record_sha256_and_check_detects_library_drift(
     assert drifted["status"] == "drifted"
     (bad,) = [c for c in drifted["checks"] if not c["match"]]
     assert bad["field"] == "provenance.pin_order_sources[0].sha256"
-    assert bad["file"] == str(lib_path)
+    # Issue #9778: a library inside the checkout is recorded (and named)
+    # repo-relative, so the report verifies from any clone.
+    assert bad["file"] == lib_path.name
     assert main(["lvs", "--check", str(report_path), "--format", "text"]) == 3
-    assert str(lib_path) in capsys.readouterr().out
+    assert lib_path.name in capsys.readouterr().out
 
     # Missing library -> unverifiable (exit 4).
     lib_path.unlink()

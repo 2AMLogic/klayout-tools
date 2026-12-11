@@ -471,6 +471,7 @@ def _print_arithmetic(arithmetic: dict) -> None:
                 _cell(measured.get("area_um2")),
                 _cell(measured.get("delay_ns")),
                 _cell(measured.get("meets_constraint")),
+                _cell(measured.get("scope")),
                 candidate["disqualified_reason"] or "-",
             )
         )
@@ -483,10 +484,11 @@ def _print_arithmetic(arithmetic: dict) -> None:
             "area_um2",
             "delay_ns",
             "meets",
+            "scope",
             "disqualified",
         ),
         rows,
-        left_aligned={0, 7},
+        left_aligned={0, 7, 8},
     )
 
 

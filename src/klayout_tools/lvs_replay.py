@@ -17,7 +17,7 @@ from typing import Any
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
-from .lvs_portable import portable_lvs_response
+from .lvs_portable import explicit_pdk_root, portable_lvs_replay
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
 
@@ -192,7 +192,7 @@ def rerun_with_conversion_paths(
     if any(is_pdk_root_token(path) for path in paths):
         resolved_variant = variant or get_path(committed, ("provenance", "pdk", "name"))
         try:
-            install = find_pdk(variant=resolved_variant)
+            install = find_pdk(variant=resolved_variant, root=explicit_pdk_root(root))
             pdk_root = install["root"]
             ref["pdk"] = install["variant"]
         except PdkNotFoundError as exc:
@@ -213,8 +213,9 @@ def rerun_with_conversion_paths(
         # Keep the original request echo. The selected library variant is
         # independently recorded and compared in provenance.pdk.name.
         fresh["reference_conversion"]["pdk"] = variant
-    return portable_lvs_response(
+    return portable_lvs_replay(
         fresh,
+        committed,
         request_dir=os.path.dirname(os.path.abspath(report_path)),
         pdk_root=pdk_root,
     )

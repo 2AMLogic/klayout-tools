@@ -11,6 +11,19 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-11
 
+- **PR #9788**: fix(drc): refuse over-ceiling batch timeouts before submitting
+- **PR #9784**: fix: report ABC synthesis delay and targets as region-local
+- **PR #7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log
+- **PR #9775**: feat(synthesize): repair Liberty violations before placement
+- **PR #9771**: fix: elaborate each side before proc in the combinational equiv recipe
+- **PR #9777**: test(place-and-route): cover ASAP7 standard-cell LEFs in post-route SPEF
+- **Issue #9787** (closed): Reject over-ceiling DRC batch timeouts before submission
+- **Issue #9737** (closed): synthesize: the ABC -D target is judged without cross-boundary fanout load, so a high-fanout control net leaves as one minimum-drive gate while the log reports the target met
+- **Issue #9739** (closed): synthesize: disclose the region scope of ABC's timing target and delay
+- **Issue #7905** (closed): klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path
+- **Issue #9772** (closed): synthesize: opt-in pre-placement repair stage scoped to Liberty violators (part A of #9751)
+- **Issue #9770** (closed): fix: combinational equiv engine builds a vacuous miter with module-qualified parameter overrides
+- **Issue #9759** (closed): place-and-route: asap7 standard-cell abstraction in post_route_spef is unverified (its only real lane is skipped in CI)
 - **PR #9774**: test: cover capacity-wait source on sharded batch runs
 - **PR #9762**: fix(lvs): strip source-card comments before folding continuations
 - **PR #9768**: feat(place-and-route): retain the OpenROAD argv and name the stderr head and version on a rejected run
