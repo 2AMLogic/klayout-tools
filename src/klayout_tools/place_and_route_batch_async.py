@@ -43,8 +43,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import output_lock, remote_transport, sim_batch, sim_batch_async
-from . import place_and_route_batch as _par_batch
-from . import place_and_route_batch_single as _single
 from .place_and_route import (
     PlaceAndRouteError,
     _own_stage_root,
@@ -260,6 +258,12 @@ def submit_only(
 ) -> dict[str, Any]:
     """Upload and launch the whole flow as one job, write the manifest and
     return the ``status: "submitted"`` payload at once."""
+    # Deferred: `place_and_route_batch_single` imports `place_and_route_batch`,
+    # which loads the `klayout_tools.sim` orchestrator. Importing it at module
+    # scope would undo the `sim_errors` split for the light `--job-status` path
+    # (tests/test_import_isolation.py).
+    from . import place_and_route_batch_single as _single
+
     with tempfile.TemporaryDirectory(prefix="klt-par-batch-") as scratch:
         submitted = _single.submit_single(
             request_path,
@@ -317,6 +321,11 @@ def attach(
     """Collect the job ``manifest_path`` records: wait for it (bounded by the
     request's ``batch.poll_timeout_s``), install its artifacts and return the
     report a blocking run would have returned. Never launches a job."""
+    # Deferred for the same reason as in `submit_only`: both modules reach
+    # `klayout_tools.sim` through `place_and_route_batch`.
+    from . import place_and_route_batch as _par_batch
+    from . import place_and_route_batch_single as _single
+
     manifest = read_manifest(manifest_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     config = resolve_fleet_config(
@@ -390,6 +399,9 @@ def run_async(
     """The ``--submit-only`` / ``--attach`` branch of ``run_place_and_route``:
     resolve the backend, refuse what the async forms cannot represent, then
     submit or collect the one job."""
+    # Deferred for the same reason as in `submit_only`.
+    from . import place_and_route_batch as _par_batch
+
     selected = _par_batch.resolve_backend(
         backend, request, units=len(rebuild_corners) if rebuild_corners else 1
     )
