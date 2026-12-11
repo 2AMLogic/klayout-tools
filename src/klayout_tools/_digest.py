@@ -1,8 +1,7 @@
 """SHA-256 digest helpers shared by the verbs' provenance envelopes.
 
 Re-exported from :mod:`klayout_tools._provenance`, which stays the public
-home of these names — except :func:`legacy_combined_content_hash`, which only
-``synthesize``'s ``--check`` consumes (issue #9738).
+home of these names. Report checks use the legacy digest helpers here.
 """
 
 from __future__ import annotations
@@ -122,7 +121,9 @@ def content_hash_bytes(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def legacy_combined_content_hash(paths: list[str]) -> str | None:
+def legacy_combined_content_hash(
+    paths: list[str], *, current_hash: str | None = None
+) -> str | None:
     """:func:`klayout_tools._provenance.combined_content_hash` as every release
     through 0.10.0 recorded it: the *paths* sorted, the per-file digests
     concatenated in that order (issue #9738).
@@ -133,7 +134,8 @@ def legacy_combined_content_hash(paths: list[str]) -> str | None:
     verify a report recorded before the change: the same bytes under the same
     path order give the same digest, so a match still proves the sources are
     unchanged. Never record it -- it moves with a checkout's layout (issue
-    #9036). ``None`` if any file cannot be hashed.
+    #9036). ``None`` if any file cannot be hashed. When supplied, the current
+    hash must also match these same bytes, which may have changed since a rerun.
     """
     if not all(paths):
         return None
@@ -143,4 +145,17 @@ def legacy_combined_content_hash(paths: list[str]) -> str | None:
         if digest is None:
             return None
         digests.append(digest)
-    return "sha256:" + hashlib.sha256("".join(digests).encode("utf-8")).hexdigest()
+    if current_hash is not None and current_hash != content_hash_bytes(
+        "".join(sorted(digests)).encode()
+    ):
+        return None
+    return content_hash_bytes("".join(digests).encode())
+
+
+def matches_legacy_source_hash(
+    paths: list[str], recorded: str | None, current: str | None
+) -> bool:
+    """Check a mismatched multi-source pin against the path-ordered digest."""
+    if len(paths) < 2 or recorded is None or current is None or recorded == current:
+        return False
+    return recorded == legacy_combined_content_hash(paths, current_hash=current)

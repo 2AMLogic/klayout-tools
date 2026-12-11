@@ -108,6 +108,35 @@ def _by_field(result: dict) -> dict:
     return {check["field"]: check for check in result["checks"]}
 
 
+@pytest.mark.parametrize("use_legacy", [False, True], ids=["current", "legacy"])
+def test_rerun_two_source_digest_and_verdict_drift(repo_path, monkeypatch, use_legacy):
+    request, report, path, legacy, current = _two_source_report(repo_path, monkeypatch)
+    if use_legacy:
+        report["provenance"]["input"]["content_hash"] = legacy
+        _write_report(Path(path), report)
+    result = synthesize.rerun_synthesize_report(path, request)
+    assert (result["status"], result["drift"]) == ("match", [])
+    assert result["fresh"]["provenance"]["input"]["content_hash"] == current
+
+    report["area_um2"] += 1
+    _write_report(Path(path), report)
+    result = synthesize.rerun_synthesize_report(path, request)
+    assert result["status"] == "drifted"
+    assert [entry["field"] for entry in result["drift"]] == ["area_um2"]
+
+
+def test_rerun_legacy_digest_detects_edited_source(repo_path, monkeypatch):
+    request, path, legacy, _ = _legacy_committed(repo_path, monkeypatch)
+    (repo_path / "zzz_pad.v").write_text("module edited; endmodule\n")
+    result = synthesize.rerun_synthesize_report(path, request)
+    assert result["status"] == "drifted"
+    assert any(
+        entry["field"] == "provenance.input.content_hash"
+        and entry["committed"] == legacy
+        for entry in result["drift"]
+    )
+
+
 def test_check_accepts_the_digest_a_pre_9036_release_recorded(repo_path, monkeypatch):
     """The issue's case: request, report, sources and netlist all unchanged,
     the report carrying the digest 0.10.0 recorded. Cheap mode says `match`

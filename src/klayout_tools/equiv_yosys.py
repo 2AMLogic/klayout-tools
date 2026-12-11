@@ -231,12 +231,9 @@ def _side_prep_lines(
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
     hierarchy = f"hierarchy -check -top {side['top']}"
     if extra_opt:
-        lines += [
-            "proc",
-            "memory_map",  # #5369: equiv_make rejects $mem
-            "opt_clean",
-            hierarchy,
-        ]
+        # Module-qualified overrides defer elaboration. Materialize the design
+        # before lowering processes and memories for equiv_make.
+        lines += [hierarchy, "proc", "memory_map", "opt_clean"]
     else:
         # Issue #9770: elaborate before lowering. A module-qualified override
         # (#4698) reads the RTL with `-defer`, so modules stay abstract until

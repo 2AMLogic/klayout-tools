@@ -56,10 +56,7 @@ def _side(sources: list[str], top: str = "top", **extra) -> dict:
     return {"sources": sources, "top": top, **extra}
 
 
-def test_sequential_engine_scripts_lower_memories_after_proc(tmp_path):
-    """Issue #5369: both sequential script stages run `memory_map` right
-    after `proc` on each side (so `equiv_make` never sees a `$mem`); the
-    combinational engine's script does not."""
+def test_engine_scripts_elaborate_and_lower_each_side_in_order(tmp_path):
     gold = _side([_write(tmp_path / "gold.v", _GOLD_DFF_RTL)])
     gate = _side([_write(tmp_path / "gate.v", _GATE_DFF_RTL_BUFFERED)])
 
@@ -88,6 +85,7 @@ def test_sequential_engine_scripts_lower_memories_after_proc(tmp_path):
         proc_idxs = [i for i, line in enumerate(lines) if line == "proc"]
         assert len(proc_idxs) == 2
         for i in proc_idxs:
+            assert lines[i - 1] == "hierarchy -check -top top"
             assert lines[i + 1] == "memory_map"
 
     comb_path = str(tmp_path / "comb.ys")
@@ -101,6 +99,14 @@ def test_sequential_engine_scripts_lower_memories_after_proc(tmp_path):
     )
     comb_lines = Path(comb_path).read_text(encoding="utf-8").splitlines()
     assert "memory_map" not in comb_lines
+    proc_idxs = [i for i, line in enumerate(comb_lines) if line == "proc"]
+    assert len(proc_idxs) == 2
+    for i in proc_idxs:
+        # Issue #9770: the combinational recipe elaborates (`hierarchy`) before
+        # `proc` too, so a `-defer`red module-qualified override is materialized
+        # before it is lowered. No `memory_map` here: it is sequential-only.
+        assert comb_lines[i - 1] == "hierarchy -check -top top"
+        assert comb_lines[i + 1] == "opt_clean"
 
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")

@@ -25,6 +25,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from ._digest import matches_legacy_source_hash
 from ._provenance import (
     INPUT_ROLE_SOURCE,
     build_provenance,
@@ -396,17 +397,10 @@ def check_equiv_report_with(
     report at ``report_path`` still reproduces from the request at
     ``request``, without invoking Yosys at all.
 
-    Re-resolves the request's ``gold``/``gate`` sources (the same
-    :func:`_resolve_side` a real run uses, so an unreadable source is the
-    same clean :class:`EquivError` a run would raise) and re-hashes them
-    (:func:`_equiv_input_hash`), comparing against the committed report's
-    ``provenance.input.content_hash``. Returns the shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result` -- ``status:
-    "match"`` when every check agrees, ``"drifted"`` otherwise -- the same
-    contract every other ``--check`` verb shares. A recorded hash that is
-    itself ``None`` never counts as a match (see
-    :func:`klayout_tools._report_verify.hash_check`'s "nothing recorded is
-    never a pass" rule).
+    Re-resolves the gold and gate sources with :func:`_resolve_side` and
+    compares their current or legacy digest to the committed source pin.
+    A missing digest fails the check. The result reports the current digest
+    even when the recorded digest uses legacy path ordering.
 
     A side's ``defines`` and ``parameters`` are request values, not files,
     so the content hash does not cover them (issue #9668): each is compared
@@ -439,13 +433,13 @@ def check_equiv_report_with(
     request_doc, request_dir = load_request_arg_fn(request)
     gold = _resolve_side(request_doc.get("gold"), request_dir, "gold")
     gate = _resolve_side(request_doc.get("gate"), request_dir, "gate")
-    checks = [
-        hash_check(
-            "provenance.input.content_hash",
-            get_path(committed, ("provenance", "input", "content_hash")),
-            _equiv_input_hash(gold, gate),
-        )
-    ]
+    recorded = get_path(committed, ("provenance", "input", "content_hash"))
+    current = _equiv_input_hash(gold, gate)
+    source_check = hash_check("provenance.input.content_hash", recorded, current)
+    source_check["match"] |= matches_legacy_source_hash(
+        gold["sources"] + gate["sources"], recorded, current
+    )
+    checks = [source_check]
     for field in _SIDE_VALUE_FIELDS:
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
