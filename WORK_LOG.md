@@ -11,6 +11,17 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-11
 
+- **PR #9774**: test: cover capacity-wait source on sharded batch runs
+- **PR #9762**: fix(lvs): strip source-card comments before folding continuations
+- **PR #9768**: feat(place-and-route): retain the OpenROAD argv and name the stderr head and version on a rejected run
+- **PR #9767**: feat(place-and-route): submit a single-unit batch route and collect it later
+- **PR #9765**: fix(signoff): count identical parallel unit cards once in the runset source census
+- **PR #9766**: fix: verify legacy multi-source digests in synthesis and offline checks
+- **Issue #9735** (closed): klt sim: no test covers capacity_wait source=flag on a sharded batch run
+- **Issue #9757** (closed): lvs: source-card filter reads a ';' inline comment as a node name
+- **Issue #9761** (closed): place-and-route: a route longer than the invoking session can neither finish nor be collected: no checkpoint inside the route stage, no submit-only or late collect for --backend batch, and declared inputs outside the request directory are refused
+- **Issue #9753** (closed): Friction: klt signoff refuses a matching klayout-runset LVS report (runset_unrecognised_device) when the reference states one multiplied device as parallel unit cards: the source-class count is taken before the runset's simplification and the reference census after it
+- **Issue #9745** (closed): pre-#9036 multi-source content_hash still reads as drift in synthesize --rerun and the equiv/formal/functional-verification checks
 - **PR #9764**: fix: elaborate sequential equivalence designs before memory lowering
 - **PR #9732**: feat(sim): report capacity_wait for launched batch jobs
 - **PR #9744**: feat: join runset reference nets with hints.short_nets.nets
