@@ -21,7 +21,6 @@ from . import (
     design_centering_cmd,
     draw_cmd,
     equiv_cmd,
-    erc_cmd,
     eval_cmd,
     evidence_cmd,
     fill_cmd,
@@ -57,12 +56,7 @@ from . import (
     techmap_cmd,
     trajectory_cmd,
     wave_cmd,
-    yield_campaign_cmd,
-    yield_cmd,
     yield_csv_cmd,
-    yield_samples_cmd,
-    yield_sensitivity_cmd,
-    yield_threshold_cmd,
 )
 from ._argv_flags import _REQUEST_ARGV_FLAG_EXCLUDE as _REQUEST_ARGV_FLAG_EXCLUDE
 from ._argv_flags import _record_request_argv_flags as _record_request_argv_flags
@@ -82,6 +76,7 @@ from .parsers.deck import add_deck_parser
 from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
 from .parsers.env_provenance import add_env_provenance_parser
+from .parsers.erc import add_erc_parser
 from .parsers.extract import add_extract_parser
 from .parsers.inspect import add_inspect_parser
 from .parsers.liberty import add_liberty_parser
@@ -91,6 +86,13 @@ from .parsers.pex import add_pex_parser
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
 from .parsers.version import add_version_parser
+from .parsers.yield_parsers import (
+    add_yield_campaign_parser,
+    add_yield_parser,
+    add_yield_samples_parser,
+    add_yield_sensitivity_parser,
+    add_yield_threshold_parser,
+)
 
 
 def _add_format_arg(
@@ -285,7 +287,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     _add_formal_parser(subparsers)
 
-    _add_erc_parser(subparsers)
+    add_erc_parser(subparsers, _deck_names_str, _add_format_arg)
 
     add_functional_verification_parser(subparsers, _add_pdk_args, _add_format_arg)
     _add_place_and_route_parser(subparsers)
@@ -335,16 +337,16 @@ def create_parser() -> argparse.ArgumentParser:
 
     _add_power_parser(subparsers)
 
-    _add_yield_parser(subparsers)
+    add_yield_parser(subparsers, _add_format_arg)
 
-    _add_yield_samples_parser(subparsers)
+    add_yield_samples_parser(subparsers, _add_format_arg)
     yield_csv_cmd.add_parser(subparsers, _add_format_arg)
 
-    _add_yield_campaign_parser(subparsers)
+    add_yield_campaign_parser(subparsers, _add_format_arg)
 
-    _add_yield_sensitivity_parser(subparsers)
+    add_yield_sensitivity_parser(subparsers, _add_format_arg)
 
-    _add_yield_threshold_parser(subparsers)
+    add_yield_threshold_parser(subparsers, _add_format_arg)
 
     _add_design_centering_parser(subparsers)
 
@@ -817,426 +819,6 @@ def _add_power_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(power_parser)
     power_parser.set_defaults(func=power_cmd.run)
-
-
-def _add_yield_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``yield`` verb for Monte Carlo yield estimation.
-
-    Turns a Monte Carlo sample set and its spec limits into a yield
-    estimate that always carries its confidence interval, Cpk/sigma-to-spec,
-    and a sample-size verdict (issue #816, Phase 1a of the statistical/
-    yield epic #710). Requires the klt_yield_native Rust extension -- see
-    docs/cli/yield.md#building-the-native-extension.
-    """
-    yield_parser = subparsers.add_parser(
-        "yield",
-        help=(
-            "Monte Carlo sample set + spec limits -> yield estimate with CIs "
-            "(needs the klt-yield-native extension)"
-        ),
-        description=(
-            "Turn a Monte Carlo sample set and its spec limits into a yield "
-            "estimate that always carries its confidence interval, "
-            "Cpk/sigma-to-spec, and a sample-size verdict -- issue #816, "
-            "Phase 1a of the statistical/yield epic #710. A `klt sim` Monte "
-            "Carlo report is consumed directly (no intermediate format). "
-            "The tool never emits a bare point estimate: a request that "
-            "could only produce one -- a single sample, a confidence level "
-            "of 0 or 1, a measurement with no limits -- is an error, not a "
-            "warning. Statistics run in the klt_yield_native Rust "
-            "extension (native/yield/). Install it with the extra: "
-            "`pip install 'klayout-tools[yield]'` pulls the prebuilt "
-            "`klt-yield-native` wheel (Linux x86_64, macOS arm64); other "
-            "platforms need a repo checkout plus a Rust toolchain. See "
-            "docs/cli/yield.md#building-the-native-extension for the "
-            "input/output schema and install/build options."
-        ),
-    )
-    yield_parser.add_argument(
-        "samples",
-        help=(
-            "path to a `klt sim --format json` Monte Carlo report, or a "
-            "sample-set document ({'measurements': [{'name', 'samples', "
-            "'limits'}, ...]}) -- auto-detected; see docs/cli/yield.md"
-        ),
-    )
-    yield_parser.add_argument(
-        "--limits",
-        default=None,
-        help=(
-            "path to a spec-limits file supplying (or overriding) each "
-            "measurement's min/max/target_yield, plus optional run-level "
-            "confidence/target_ci_halfwidth/min_samples defaults. Required "
-            "when the sample document carries no limits of its own"
-        ),
-    )
-    yield_parser.add_argument(
-        "--confidence",
-        type=float,
-        default=None,
-        help=(
-            "two-sided confidence level for every reported interval, "
-            "strictly between 0 and 1 (default: 0.95). A value of 1 admits "
-            "no finite interval and is rejected"
-        ),
-    )
-    yield_parser.add_argument(
-        "--target-ci-halfwidth",
-        dest="target_ci_halfwidth",
-        type=float,
-        default=None,
-        help=(
-            "half-width, in absolute yield, the sample-size verdict is "
-            "measured against (default: 0.01, i.e. +/-1 percentage point)"
-        ),
-    )
-    yield_parser.add_argument(
-        "--min-samples",
-        dest="min_samples",
-        type=int,
-        default=None,
-        help=(
-            "minimum usable samples per measurement (default and hard "
-            "floor: 2 -- below that no confidence interval exists)"
-        ),
-    )
-    yield_parser.add_argument(
-        "--measurement",
-        action="append",
-        default=None,
-        metavar="NAME",
-        help=(
-            "restrict the analysis to this measurement; repeatable, and "
-            "comma-separated names are accepted. A named measurement with "
-            "no spec limits is an error rather than a silent skip"
-        ),
-    )
-    _add_format_arg(yield_parser)
-    yield_parser.set_defaults(func=yield_cmd.run)
-
-
-def _add_yield_samples_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``yield-samples`` verb (issue #2563).
-
-    Derives a `klt yield` sample-set document from two `klt sim` Monte Carlo
-    reports -- the nominal campaign and a seeded known-bad variant that
-    becomes each measurement's ``negative_control`` -- so a negative control
-    can be graded without hand-editing a committed sim response. Pure JSON
-    transformation; needs no native extension.
-    """
-    parser = subparsers.add_parser(
-        "yield-samples",
-        help=(
-            "two `klt sim` MC reports (nominal + known-bad) -> a `klt yield` "
-            "sample-set document carrying a negative control"
-        ),
-        description=(
-            "Derive a `klt yield` sample-set document from two unedited `klt "
-            "sim --format json` Monte Carlo reports: the nominal campaign and a "
-            "seeded known-bad variant whose draw becomes each matched "
-            "measurement's negative_control (issue #2563). Both reports are "
-            "read with `klt yield`'s own sim-report reader; measurements match "
-            "by exact name and unit; the control is graded against the nominal "
-            "limits. The --format json output is the sample-set document "
-            "itself (plus schema_version and a `derivation` block recording "
-            "both source paths and SHA-256 hashes) -- redirect it to a file "
-            "and pass that to `klt yield`. Does not run simulations or grade "
-            "yield. See docs/cli/yield.md's 'Deriving a sample set from two "
-            "`klt sim` reports'."
-        ),
-    )
-    parser.add_argument(
-        "nominal",
-        help=(
-            "path to the nominal campaign's `klt sim --format json` Monte Carlo report"
-        ),
-    )
-    parser.add_argument(
-        "--negative-control",
-        dest="negative_control",
-        required=True,
-        metavar="REPORT",
-        help=(
-            "path to the seeded known-bad variant's own `klt sim --format "
-            "json` Monte Carlo report; its draw becomes each matched "
-            "measurement's negative_control"
-        ),
-    )
-    parser.add_argument(
-        "--description",
-        default=None,
-        help=(
-            "optional description of the deliberate defect, recorded as every "
-            "derived negative_control's description"
-        ),
-    )
-    parser.add_argument(
-        "--measurement",
-        action="append",
-        default=None,
-        metavar="NAME",
-        help=(
-            "derive only this nominal measurement; repeatable, and "
-            "comma-separated names are accepted (default: every measurement "
-            "in the nominal report's rollup)"
-        ),
-    )
-    _add_format_arg(parser)
-    parser.set_defaults(func=yield_samples_cmd.run)
-
-
-def _add_yield_threshold_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``yield-threshold`` verb (issue #2976).
-
-    Probit fit of a binary outcome against a swept stimulus: the threshold
-    distribution of a comparator/latch/trip point. Pure Python; needs no
-    native extension.
-    """
-    parser = subparsers.add_parser(
-        "yield-threshold",
-        help=(
-            "per-sample (stimulus, binary outcome) records -> probit threshold "
-            "mean/sigma with profile-likelihood CIs, per corner"
-        ),
-        description=(
-            "Fit P(decided high | stimulus) = Phi((stimulus - mu) / sigma) to "
-            "per-sample binary outcomes, per corner (issue #2976): the "
-            "input-referred offset of a comparator, latch or trip point is never "
-            "observed directly, only through which way each sample decided. "
-            "Reports mu/sigma with profile-likelihood confidence intervals, "
-            "per-stimulus proportions with Clopper-Pearson intervals, a "
-            "chi-square goodness of fit and, with --target-error-rate, the "
-            "stimulus at that error rate (flagged extrapolated beyond what the "
-            "sample count resolves). Degenerate data (one outcome, separation, "
-            "fewer than 2 stimulus levels) yields null estimates and a "
-            "fit.status, never a fabricated sigma. See docs/cli/yield-threshold.md."
-        ),
-    )
-    parser.add_argument(
-        "records",
-        help=(
-            'path to the records JSON document: {"corners": [{"name", '
-            '"records": [{"stimulus", "outcome"}]}]} or a flat '
-            '{"records": [...]} with an optional per-record "corner"'
-        ),
-    )
-    parser.add_argument(
-        "--confidence",
-        type=float,
-        default=0.95,
-        help="two-sided confidence level for every interval (default: 0.95)",
-    )
-    parser.add_argument(
-        "--target-error-rate",
-        dest="target_error_rate",
-        type=float,
-        default=None,
-        metavar="RATE",
-        help=(
-            "also report the stimulus at which the wrong-decision rate reaches "
-            "RATE (0 < RATE < 0.5), flagged extrapolated when RATE is below "
-            "what the sample count resolves"
-        ),
-    )
-    parser.add_argument(
-        "--threshold",
-        type=float,
-        default=None,
-        help=(
-            "derive each record's outcome from its numeric `value` against "
-            "this threshold instead of reading a given `outcome`"
-        ),
-    )
-    parser.add_argument(
-        "--outcome-when",
-        dest="outcome_when",
-        choices=["above", "below"],
-        default="above",
-        help="with --threshold: decided high when value is above (default) or below it",
-    )
-    _add_format_arg(parser)
-    parser.set_defaults(func=yield_threshold_cmd.run)
-
-
-def _add_yield_campaign_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``yield-campaign`` verb for launching Monte Carlo yield campaigns.
-
-    Launches and manages a Monte Carlo yield campaign directly from a spec,
-    dispatching via `klt sim`'s own --backend/--hosts sharding and
-    analysing the result with `klt yield`'s unmodified Phase 1 pipeline
-    (issue #906, Phase 2a of epic #710). See docs/cli/yield.md's 'Campaign
-    orchestration' section.
-    """
-    yield_campaign_parser = subparsers.add_parser(
-        "yield-campaign",
-        help=(
-            "launch + analyse a Monte Carlo yield campaign from a spec "
-            "(needs the klt-yield-native extension)"
-        ),
-        description=(
-            "Launch and manage a Monte Carlo yield campaign directly, "
-            "rather than requiring a pre-run `klt sim` report -- issue #906, "
-            "Phase 2a of the statistical/yield epic #710. A campaign spec is "
-            "a `klt sim` request document with a mandatory `monte_carlo` "
-            "block; seeds are derived deterministically when omitted so the "
-            "same spec re-run reproduces the same sample set, dispatch "
-            "reuses `klt sim`'s own `--backend`/`--hosts` (Epic #375's "
-            "shard/merge engine, including a real EC2 fleet for `backend: "
-            '"remote"` + `hosts > 1`), and the resulting `klt sim` report '
-            "is analysed by `klt yield`'s own unmodified Phase 1 pipeline -- "
-            "see docs/cli/yield.md's 'Campaign orchestration' section. "
-            "That pipeline requires the klt_yield_native Rust extension "
-            "(install it with `pip install 'klayout-tools[yield]'`, as for "
-            "`klt yield`) -- see "
-            "docs/cli/yield.md#building-the-native-extension."
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "spec", help="path to a campaign spec JSON file; see docs/cli/yield.md"
-    )
-    yield_campaign_parser.add_argument(
-        "-o",
-        "--out-dir",
-        dest="out_dir",
-        default=None,
-        help=(
-            "directory to write the dispatched `klt sim` request, its "
-            "report, and artifacts into (default: a `.klt/yield-campaign/` "
-            "directory next to the spec file)"
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "--backend",
-        default=None,
-        help=(
-            "execution backend for the campaign's `klt sim` dispatch "
-            "(default: local, or the spec's own `backend` field); see "
-            "docs/cli/sim.md"
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "--hosts",
-        dest="hosts",
-        type=int,
-        default=None,
-        help=(
-            "shard the campaign's corner/Monte-Carlo-sample grid across "
-            "this many hosts (default: 1, or the spec's own `remote.hosts` "
-            "field); see docs/cli/sim.md's 'Fleet sharding' section"
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "--seed",
-        type=int,
-        default=None,
-        help=(
-            "override the campaign's Monte Carlo seed (default: the spec's "
-            "own `monte_carlo.seed`, or one derived deterministically from "
-            "the spec's own content)"
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "--confidence",
-        type=float,
-        default=None,
-        help=(
-            "two-sided confidence level for every reported interval, "
-            "strictly between 0 and 1 (default: 0.95, or the spec's own "
-            "'confidence' field)"
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "--target-ci-halfwidth",
-        dest="target_ci_halfwidth",
-        type=float,
-        default=None,
-        help=(
-            "half-width, in absolute yield, the sample-size verdict is "
-            "measured against (default: 0.01, or the spec's own "
-            "'target_ci_halfwidth' field)"
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "--min-samples",
-        dest="min_samples",
-        type=int,
-        default=None,
-        help=(
-            "minimum usable samples per measurement (default: 2, or the "
-            "spec's own 'min_samples' field)"
-        ),
-    )
-    yield_campaign_parser.add_argument(
-        "--measurement",
-        action="append",
-        default=None,
-        metavar="NAME",
-        help=(
-            "restrict the analysis to this measurement; repeatable, and "
-            "comma-separated names are accepted"
-        ),
-    )
-    _add_format_arg(yield_campaign_parser)
-    yield_campaign_parser.set_defaults(func=yield_campaign_cmd.run)
-
-
-def _add_yield_sensitivity_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``yield-sensitivity`` verb for parameter contribution ranking.
-
-    Ranks a completed Monte Carlo campaign's device/process parameters by
-    their contribution to an output metric's variance (issue #923, Phase 3
-    of the statistical/yield epic #710). See docs/cli/yield-sensitivity.md.
-    """
-    yield_sensitivity_parser = subparsers.add_parser(
-        "yield-sensitivity",
-        help=(
-            "campaign parameter draws + output values -> ranked "
-            "contribution to the spread (needs the klt-yield-native extension)"
-        ),
-        description=(
-            "Rank a completed Monte Carlo campaign's device/process "
-            "parameters by their contribution to an output metric's "
-            "variance -- issue #923, Phase 3 of the statistical/yield epic "
-            "#710. Reads a sensitivity sample document (per-sample "
-            "parameter draws paired with the resulting output value; see "
-            "docs/cli/yield-sensitivity.md's 'Input' section), and emits a "
-            "ranked list of parameters with a stated contribution metric "
-            "(a standardized regression coefficient when the sample count "
-            "supports it, else a Pearson-correlation fallback -- never a "
-            "full Sobol/variance-based decomposition, a deliberate "
-            "simplification the report itself states). A distinct "
-            "top-level verb from `klt yield`, mirroring `klt "
-            "yield-campaign`/`klt gen-compose`'s own precedent for a "
-            "second analysis mode of existing data. Statistics run in the "
-            "klt_yield_native Rust extension (native/yield/, the same "
-            "crate `klt yield` uses, installed the same way: `pip install "
-            "'klayout-tools[yield]'` for the prebuilt wheel on Linux "
-            "x86_64 / macOS arm64, else build from a checkout -- see "
-            "docs/cli/yield.md#building-the-native-extension)."
-        ),
-    )
-    yield_sensitivity_parser.add_argument(
-        "samples",
-        help=(
-            "path to a sensitivity sample document ({'measurements': "
-            "[{'name', 'samples': [{'parameters': {name: value, ...}, "
-            "'output': value}, ...]}, ...]}) -- see "
-            "docs/cli/yield-sensitivity.md"
-        ),
-    )
-    yield_sensitivity_parser.add_argument(
-        "--measurement",
-        action="append",
-        default=None,
-        metavar="NAME",
-        help=(
-            "restrict the analysis to this measurement; repeatable, and "
-            "comma-separated names are accepted. A named measurement "
-            "absent from the document is an error rather than a silent skip"
-        ),
-    )
-    _add_format_arg(yield_sensitivity_parser)
-    yield_sensitivity_parser.set_defaults(func=yield_sensitivity_cmd.run)
 
 
 def _add_design_centering_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -3169,194 +2751,6 @@ def _add_seam_check_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(seam_parser)
     seam_parser.set_defaults(func=seam_check_cmd.run)
-
-
-def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``erc`` verb: connectivity model + antenna-ratio verdict."""
-    erc_parser = subparsers.add_parser(
-        "erc",
-        help=(
-            "build a per-gate layer-by-layer connectivity model and "
-            "antenna-ratio verdict (antenna/ERC signoff)"
-        ),
-        description=(
-            "Build the klt erc layer-by-layer connectivity model (issue "
-            "#859, Phase 1a) and the per-gate antenna-ratio verdict (issue "
-            "#860, Phase 1b) of the antenna + ERC signoff epic #713. For "
-            "every net whose geometry includes the declared gate-role "
-            "layer, accumulate that net's connected conductor area at each "
-            "fabrication step (the spec's stackup order), and, when --pdk "
-            "is given, compare each level's cumulative-area/gate-area "
-            "ratio against that PDK's real antenna-ratio limit. Also "
-            "reports the ERC finding list (issue #861, Phase 1c) and, for "
-            "every antenna violation, a diode-insertion/layer-jumping "
-            "remedy naming the specific net and layer (issue #908, "
-            "Phase 3). See docs/cli/erc.md for the spec-file schema and "
-            "the JSON contract."
-        ),
-    )
-    erc_input_group = erc_parser.add_mutually_exclusive_group()
-    erc_input_group.add_argument(
-        "file",
-        nargs="?",
-        help=("path to the routed GDSII or OASIS layout for an ERC run"),
-    )
-    erc_parser.add_argument(
-        "spec",
-        nargs="?",
-        help=(
-            "path to a JSON spec file: a 'stackup' array (>= 2 entries) "
-            "mapping GDS layer/datatype pairs to fabrication-order "
-            'conductor roles -- stackup[0] sets "role": "gate" -- and '
-            "an optional 'vias' array -- see docs/cli/erc.md's 'Spec file' "
-            "section. Required for an ERC run"
-        ),
-    )
-    erc_parser.add_argument(
-        "--top",
-        help=(
-            "top cell to analyse when the stream has more than one "
-            "(required in that case -- klt erc operates on exactly one "
-            "top cell, unlike klt layers' default of summing across all)"
-        ),
-    )
-    erc_parser.add_argument(
-        "--pdk",
-        help=(
-            "PDK antenna-ratio limit table to check each level's "
-            "antenna_ratio against (currently: sky130, ihp-sg13g2, gf180mcu). "
-            "Optional -- omit to still report every level's antenna_ratio, "
-            "just with verdict 'unchecked' everywhere. Not validated by argparse -- "
-            "an unknown name exits 1 with a clean error, per "
-            "docs/cli/erc.md's exit-code contract, rather than argparse's "
-            "usage-error exit 2."
-        ),
-    )
-    erc_parser.add_argument(
-        "--deck",
-        help=(
-            "curated extraction deck (currently: "
-            f"{_deck_names_str()}) whose own device-body marker "
-            "declarations (poly resistors, MiM/MOM caps) are auto-"
-            "detected and carved out of the matching 'stackup'/'vias' "
-            "role wherever a marker's conducting-body layer equals that "
-            "role's own layer exactly -- the deck-driven alternative to "
-            "hand-transcribing a 'devices[]' entry (issue #2183). "
-            "Independent of --pdk (which selects only the antenna-ratio "
-            "limit table) -- needs no PDK install, the same curated "
-            "registry 'klt extract --deck'/'klt lvs --deck' resolve. An "
-            "explicit 'devices[]' entry for a role still wins over this "
-            "deck's own detection for that role. Optional -- omitted, no "
-            "auto-detection is attempted and every output is byte-"
-            "identical to a run before this flag existed. Not validated "
-            "by argparse -- an unknown name exits 1 with a clean error, "
-            "per docs/cli/erc.md's exit-code contract, rather than "
-            "argparse's usage-error exit 2."
-        ),
-    )
-    erc_parser.add_argument(
-        "--findings-only",
-        action="store_true",
-        help=(
-            "report the erc_findings half only, skipping the per-gate "
-            "per-level antenna accumulation that dominates runtime on a "
-            "dense layout (issue #2219). Every ERC finding is identical "
-            "to a full run -- including erc.floating_gate, whose predicate "
-            "is evaluated directly off the connectivity graph -- while "
-            "gates[].levels[]'s accumulated areas/ratios come back null, "
-            "every antenna verdict 'unchecked', and status 'not_checked' "
-            "(exit 4), with every level in coverage.skipped for reason "
-            "'findings_only'. Gate on erc_status, as any --pdk-less run "
-            "already must. Mutually exclusive with --pdk (a limit table "
-            "with nothing to grade) -- passing both exits 1."
-        ),
-    )
-    erc_parser.add_argument(
-        "--omit-antenna-tables",
-        action="store_true",
-        help=(
-            "drop the all-ungraded gates[] array "
-            "(gate_count keeps the real count) and collapse the antenna "
-            "coverage's per-gate skipped/gate_reference_level entries to "
-            "one aggregate entry each, so a dense layout's report is small "
-            "enough to commit verbatim (issue #3011). Sets "
-            "antenna_tables_omitted: true; every verdict, erc_findings and "
-            "the exit code are identical to the same run without it. "
-            "Valid with --findings-only, or without --pdk when no antenna "
-            "level is graded (issue #4385); with --pdk (no --findings-only) "
-            "or spec antenna_limits that grade a level it exits 1, so a "
-            "real verdict is never dropped."
-        ),
-    )
-    erc_parser.add_argument(
-        "--compact",
-        action="store_true",
-        help=(
-            "with --findings-only, replace the per-gate gates[] rows, the "
-            "per-(gate, level) coverage.skipped 'findings_only' records and "
-            "the per-gate erc.floating_gate checked ids with one aggregate "
-            "record each plus a top-level 'compact' counts block "
-            "(issue #2965). gates stays a list (empty); nets, erc_findings, "
-            "erc_status and the tie entries of erc_coverage are unchanged. "
-            "Requires --findings-only -- passing it alone exits 1. Omitted, "
-            "output is byte-identical."
-        ),
-    )
-    erc_parser.add_argument(
-        "-o",
-        "--output",
-        metavar="PATH",
-        help="also write the full ERC report as JSON (gzip for .gz) on a layout run",
-    )
-    erc_input_group.add_argument(
-        "--check",
-        metavar="REPORT",
-        help=(
-            "verify a previously committed 'klt erc --format json' report "
-            "(REPORT) instead of running a fresh check: mutually exclusive "
-            "with the positional 'file'/'spec' arguments, since inputs are "
-            "read from REPORT itself (issue #3060). Cheap mode (default): "
-            "re-hash REPORT's layout and spec (and --deck source, when one "
-            "was used) and compare against the recorded "
-            "provenance.input/spec/deck content_hash values, no ERC re-run. "
-            "Combine with --rerun for full mode. Exits 0 if still "
-            "consistent, 3 if drifted -- see docs/cli/erc.md, "
-            "'--check / --rerun'"
-        ),
-    )
-    erc_input_group.add_argument(
-        "--pnr-response",
-        metavar="RUN",
-        help="generate a Sky130 HD supply spec from a routed place-and-route response",
-    )
-    erc_input_group.add_argument(
-        "--validate-spec",
-        metavar="SPEC",
-        help=(
-            "validate the JSON spec file SPEC (schema, unknown keys, and "
-            "cross-references such as ties[].connect_to, vias[].between, "
-            "nets[].same_net_as and devices[].on) without reading any "
-            "layout and without producing a verdict (issue #4034). Exits 0 "
-            "with status 'valid', or 1 with the usual field-path error. "
-            "Mutually exclusive with 'file' and --check; the layout-only "
-            "flags (--output, --top, --pdk, --deck, --findings-only, "
-            "--omit-antenna-tables, --compact, --rerun) are rejected"
-        ),
-    )
-    erc_parser.add_argument(
-        "--rerun",
-        action="store_true",
-        help=(
-            "full mode for --check (issue #3060): re-run ERC from REPORT's "
-            "echoed file/spec/pdk/findings_only (and provenance.deck) and "
-            "diff verdict-bearing fields against the committed report, "
-            "excluding provenance.klt_version/klayout_version/pdk.version. "
-            "--top is not echoed in the report, so it is not replayed. "
-            "Requires --check; a clean error (exit 1) otherwise"
-        ),
-    )
-    _add_format_arg(erc_parser)
-    erc_parser.set_defaults(func=erc_cmd.run)
 
 
 def _add_corner_matrix_parser(subparsers: argparse._SubParsersAction) -> None:

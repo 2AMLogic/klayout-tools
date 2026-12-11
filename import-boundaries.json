@@ -90,7 +90,8 @@
         "klayout_tools.cli.color",
         "klayout_tools.cli.output",
         "klayout_tools.cli.parser",
-        "klayout_tools.cli.parsers"
+        "klayout_tools.cli.parsers",
+        "klayout_tools.cli.parsers.yield_parsers"
       ],
       "public_import_any": true
     },
@@ -300,6 +301,7 @@
       "description": "`klt erc` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.erc_cmd",
+        "klayout_tools.cli.parsers.erc",
         "klayout_tools.erc",
         "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",

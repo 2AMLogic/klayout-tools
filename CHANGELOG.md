@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.2 (2026-12-11)
+
 - **`klt signoff` no longer refuses a matching IHP runset LVS report whose
   reference states one multiplied device as parallel unit cards** (#9753,
   2026-12-10): `sg13g2.lvs` and `sg13cmos5l.lvs` simplify their reference, so
