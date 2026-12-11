@@ -14,7 +14,7 @@ import argparse
 from ..sim import SimError, load_request
 from ..sim_batch_async import read_job_status
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
-from .sim_job_text import _print_job_status_text
+from .sim_job_text import print_job_status_text
 
 EXIT_PASS = 0
 
@@ -53,5 +53,5 @@ def _run_job_status(args: argparse.Namespace) -> int:
         status = read_job_status(request, args.job_status)
     except SimError as exc:
         return emit_error("sim", str(exc), args.format, code=exc.code)
-    emit_success(status, args.format, _print_job_status_text)
+    emit_success(status, args.format, print_job_status_text)
     return EXIT_PASS

@@ -42,6 +42,7 @@ from ..place_and_route import (
 from ..place_and_route_merge_only import run_merge_from_def
 from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
+from .place_and_route_async_cmd import add_async_arguments, handle_async_flags
 from .sta_cmd import FMAX_CAVEAT
 
 #: Aliases for the --check/--rerun outcome (issue #2224) -- the same 0/3
@@ -111,9 +112,12 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
     add_wait_for_capacity_arg(
         parser,
         "The budget applies to each unit's launch (one per "
-        "`pdk.rebuild_corners` corner). Refused for a local run, and with "
-        "--check unless --rerun (issue #9692).",
+        "`pdk.rebuild_corners` corner), and to --submit-only's one launch. "
+        "Refused for a local run, with --check unless --rerun, and with "
+        "--attach or --job-status, which launch nothing (issues #9692, "
+        "#9761).",
     )
+    add_async_arguments(parser)
 
 
 def _capacity_wait_conflict(args: argparse.Namespace) -> str | None:
@@ -136,6 +140,10 @@ def run(args: argparse.Namespace) -> int:
     conflict = _capacity_wait_conflict(args)
     if conflict is not None:
         return emit_error("place-and-route", conflict, args.format)
+
+    handled = handle_async_flags(args, _emit_fresh_run_report)
+    if handled is not None:
+        return handled
 
     if args.from_def is not None:
         return _run_from_def(args)
