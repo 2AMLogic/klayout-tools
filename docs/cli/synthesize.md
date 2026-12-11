@@ -1214,6 +1214,50 @@ and a `{path, scope}` in `repaired_netlist_path` for
 uses escaped hierarchical names. The top-level `netlist_path` and its
 digests continue to describe the original mapped netlist.
 
+### Verification of the repaired netlist
+
+The reload check proves the limits hold; it does not prove the repair left the
+rest of the netlist alone. A repaired export is therefore published only after
+every check below passes. A failing check fails synthesis with an error that
+names it, and no `<top>_preplacement.v` is written (the unverified export stays
+beside it as `<top>_preplacement.pending.v`). When `status` is `"skipped"` there
+is nothing to verify and `verification` is absent, like `reload_violations`.
+
+```json
+"verification": {
+  "connectivity": {"status": "passed", "repaired_nets": 1, "inserted_buffers": 18,
+                   "sinks": 256, "unchanged_endpoints": 1337},
+  "scope": {"status": "passed", "violating_nets": 1, "inserted_buffers": 18,
+            "resized_drivers": 1},
+  "equivalence": {"status": "equivalent", "engine": "yosys-sequential",
+                  "engine_version": "0.67+post", "timeout_s": 60.0,
+                  "elapsed_s": 0.9, "artifacts": {"...": "..."}},
+  "deltas": {
+    "instances": {"before": 266, "after": 284,
+                  "by_type": {"sky130_fd_sc_hd__buf_12": {"before": 0, "after": 18}}},
+    "area_um2": {"before": 7940.12, "after": 8302.96, "delta": 362.84},
+    "driver_resizes": [{"instance": "u_en", "from": "sky130_fd_sc_hd__and2_1",
+                        "to": "sky130_fd_sc_hd__and2_4"}],
+    "timing": {"worst_arrival_ns": {"before": 5.78575, "after": 0.591706, "delta": -5.194},
+               "setup_slack_ns": {"before": null, "after": null, "delta": null},
+               "hold_slack_ns": {"before": null, "after": null, "delta": null}}
+  },
+  "determinism": {"status": "identical", "threads": [1, 2], "sha256": "4c35f2a8..."}
+}
+```
+
+| Field | What it checks or reports |
+| --- | --- |
+| `connectivity` | Both netlists are read as sets of the pins and ports each net joins, so net names never matter. Every original instance must survive, every instance the repair added must be a buffer (a Liberty cell with one input and one output whose function is the input), and merging the nets each added buffer joins must reproduce exactly the original nets. That means each repaired net keeps its sinks, every sink hangs below the original driver through buffers only, and every connection outside the repaired trees is unchanged. `sinks` counts the input pins on repaired nets; `unchanged_endpoints` counts the pins and ports outside them. |
+| `scope` | The diff is confined to the violating nets' trees and their drivers. Each buffered net must contain a pin the first check reported as violating, and each instance whose cell changed must drive such a net and be a drive-strength variant of its old cell (same pins, directions and output functions). |
+| `equivalence` | `klt equiv` with the `yosys-sequential` engine proves the mapped netlist and the export equivalent, each read with the mapping Liberty and the request's macro declarations. Anything but `equivalent`, a timeout included, fails synthesis; `--equiv-timeout-s` bounds the proof. Its evidence is under `preplacement_equiv/.klt/equiv/` beside the mapped netlist, apart from synthesis's own RTL proof. |
+| `deltas` | `instances.by_type` counts cells in the two flat netlists and lists only the types whose count changed; `driver_resizes` names each resized driver. `area_um2` and `timing` are measured by OpenROAD sessions that give both netlists the same Liberty, LEF and clocks; `area_um2` is OpenROAD's design area. `worst_arrival_ns` is the latest arrival at the sink pins of the repaired nets; `setup_slack_ns` and `hold_slack_ns` are the design's worst slacks under `constraints.clocks`. A figure OpenSTA reports as infinity is unconstrained and is `null`, with no `delta`; a design without input and output delays on its paths usually has none. These compare the two netlists with pin capacitances only. They do not predict post-placement timing. |
+| `determinism` | The repair is repeated at `-threads 1` and `-threads 2`, and each export must be byte-identical to the one published. `sha256` is that export's digest. |
+
+OpenROAD's flat export of the mapped netlist, `<top>_preplacement.original.v`,
+is what `connectivity` and `scope` compare against; it and each session's
+script and report stay beside the mapped netlist, like the repair's own.
+
 ## Timing-driven restructuring
 
 [Epic #704](https://github.com/2AMLogic/klayout-tools/issues/704) Phase 3
@@ -2569,8 +2613,9 @@ drift on `equivalence.engine`.
 Run-scoped bookkeeping is dropped from **both** sides before the diff:
 `run_id`, `netlist_path`, `script_path`, `run_script_path`,
 `restructuring.restructured_netlist_path`, `preplacement_repair.repaired_netlist_path`,
-`arithmetic.candidates[].measured.{netlist_path,script_path}`, and
-`equivalence.artifacts.*`. Each is minted fresh per invocation (every run gets
+`arithmetic.candidates[].measured.{netlist_path,script_path}`,
+`equivalence.artifacts.*`, and
+`preplacement_repair.verification.equivalence.{artifacts,elapsed_s}`. Each is minted fresh per invocation (every run gets
 its own `.klt/synthesize/<run_id>/`), so leaving them in would make `--rerun`
 report `"drifted"` unconditionally. The embedded `fresh` report in the
 response is never canonicalized — read the real paths off it.

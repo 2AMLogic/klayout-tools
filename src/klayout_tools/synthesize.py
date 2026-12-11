@@ -1484,6 +1484,7 @@ def run_synthesize(
             macro_inputs=macro_inputs,
             dont_use=dont_use_globs,
             repo_root=out_root,
+            equiv_timeout_s=equiv_timeout_s,
         )
     )
     _attach_latch_map_report(
@@ -3956,10 +3957,9 @@ def _canonicalize_synthesize_report_for_rerun_diff(
     """Drop run bookkeeping and proof durations from the replay comparison."""
     view = strip_keys(report, RERUN_BOOKKEEPING_KEYS)
     for path in (("equivalence",), ("restructuring", "equivalence")):
-        proof = get_path(view, path)
-        if isinstance(proof, dict):
+        if isinstance(proof := get_path(view, path), dict):
             proof.pop("elapsed_s", None)
-    return view
+    return preplacement.without_run_evidence(view)
 
 
 def _synthesize_provenance_hashes(

@@ -392,6 +392,12 @@ def _print_preplacement_repair(stage: dict | None) -> None:
     path = stage["repaired_netlist_path"]
     if path is not None:
         print(f"  repaired_netlist_path: {render_path_field(path)}")
+    if (checks := stage.get("verification")) is not None:
+        instances = checks["deltas"]["instances"]
+        print(
+            "  verified: connectivity, scope, equivalence, determinism; "
+            f"{instances['after'] - instances['before']:+d} instances"
+        )
     print(f"  {stage['disclosure']}")
 
 
