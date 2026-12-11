@@ -1630,6 +1630,7 @@
         "klayout_tools.synthesize_library_hint",
         "klayout_tools.synthesize_memory",
         "klayout_tools.synthesize_netlist_normalize",
+        "klayout_tools.synthesize_preplacement",
         "klayout_tools.synthesize_script",
         "klayout_tools.synthesize_timeout",
         "klayout_tools.synthesize_x_scan"
@@ -2551,6 +2552,12 @@
     }
   ],
   "shared_private_permissions": [
+    {
+      "consumer": "klayout_tools.synthesize_preplacement",
+      "exporter": "klayout_tools.place_and_route_request",
+      "symbol": "_resolve_lef",
+      "reason": "Issue #9772 uses the placement LEF pair from the PDK install already resolved for synthesis mapping."
+    },
     {
       "consumer": "klayout_tools.lvs_runset_label_layers",
       "exporter": "klayout_tools.drc_deck_includes",

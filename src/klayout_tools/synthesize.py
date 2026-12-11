@@ -102,30 +102,16 @@ runs Yosys's ``hilomap`` pass with the resolved library's own tie-high/
 tie-low cells (:data:`_TIE_CELLS`, ORFS's ``TIEHI_CELL_AND_PORT``/
 ``TIELO_CELL_AND_PORT`` values), exactly as ORFS's own ``synth.tcl`` does.
 
-**Acceptance gate**: :func:`run_synthesize`'s ``verify_equivalence`` flag
-(the CLI's ``--verify-equivalence``, default off/additive) wires the just-
-produced netlist through ``klt equiv``
-(:func:`klayout_tools.equiv.run_equiv`, #726) against the same source RTL
-this run just synthesized -- a synthesized netlist is not considered done
-until ``klt equiv`` reports it ``"equivalent"`` to its own RTL. A non-
-equivalent or inconclusive verdict is a hard :class:`SynthesizeError`, never
-a silent warning. Combinational designs only, matching ``klt equiv``'s own
-Phase 0 scope (#707) -- see ``docs/cli/synthesize.md``'s "Equivalence gate"
-section. This is Phase 1 of Epic #704.
+Optional stages consume the mapped netlist independently:
 
-``restructure_timing`` (the CLI's ``--restructure-timing`` flag; issue #926,
-Epic #704 Phase 3) runs :func:`klayout_tools.restructure.restructure_for_timing`
--- a bounded cell-resizing loop -- against the just-produced ``sta`` critical
-path whenever it exceeds ``constraints.clock_period_ns``, and reports the
-outcome in the response's ``restructuring`` field. Off by default
-(additive/opt-in, same posture as ``verify_equivalence``); requires both
-``constraints.clock_period_ns`` (the target to restructure against) and a
-working ``sta`` stage (the optional ``klt_statime_native`` extension) -- see
-:func:`_run_timing_restructuring` and ``docs/cli/synthesize.md``'s
-"Timing-driven restructuring" section. Any resize actually applied is
-validated by ``klt equiv`` against the same source RTL before it is ever
-handed back -- a restructured netlist that cannot be proven equivalent is a
-hard failure, never a silent "trust me" (acceptance criterion 3).
+- ``--verify-equivalence`` runs ``klt equiv`` against the source RTL. A
+  non-equivalent or inconclusive verdict raises :class:`SynthesizeError`.
+- ``--restructure-timing`` uses the target period and the ``sta`` critical
+  path for bounded cell resizing. :func:`_run_timing_restructuring` proves
+  equivalence to the RTL after a resize.
+- ``preplacement_repair.enabled`` scopes OpenROAD repair to nets violating
+  Liberty capacitance or slew limits. A fresh reload verifies the flat
+  netlist before the response includes its path.
 
 ``arithmetic`` (the request's own ``arithmetic`` field; issue #1722) is the
 arithmetic-**architecture** lever: instead of always taking whatever adder
@@ -233,6 +219,7 @@ from typing import Any, NamedTuple
 from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
+from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
 from ._digest import (
     legacy_combined_content_hash,
@@ -788,6 +775,7 @@ _ALLOWED_REQUEST_KEYS = frozenset(
         "defines",
         "yosys_timeout_s",
         "synthesis",
+        "preplacement_repair",
         "macros",
     }
 )
@@ -819,6 +807,7 @@ def load_request(request_path: str) -> dict[str, Any]:
         request, _ALLOWED_REQUEST_KEYS, request_path, "", SynthesizeError
     )
     _validate_outputs(request, request_path)
+    preplacement.validate_request(request, request_path)
     return request
 
 
@@ -1003,6 +992,8 @@ def run_synthesize(
     liberty_path, corner, pdk_info = _resolve_liberty(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
     )
+    repair_config = request.get("preplacement_repair", {})
+    repair_lefs = preplacement.repair_lefs(repair_config, cell_library, pdk_info)
     dont_use_validated = _validate_dont_use_against_liberty(
         dont_use_requested, liberty_path
     )
@@ -1034,7 +1025,7 @@ def run_synthesize(
     ]
     input_state = {
         path: _input_file_state(path)
-        for path in [*resolved_sources, liberty_path, *macro_input_paths]
+        for path in [*resolved_sources, liberty_path, *repair_lefs, *macro_input_paths]
     }
     input_state[request_path] = request_state
     # Hash before any engine invocation. The final state check also covers
@@ -1481,6 +1472,20 @@ def run_synthesize(
         "baseline": None,
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
+    response.update(
+        preplacement.repair_fields(
+            repair_config,
+            netlist_path=netlist_path,
+            hdl_toplevel=hdl_toplevel,
+            liberty_path=liberty_path,
+            lefs=repair_lefs,
+            clocks=response["clock_targets"]["clocks"],
+            macros=macros,
+            macro_inputs=macro_inputs,
+            dont_use=dont_use_globs,
+            repo_root=out_root,
+        )
+    )
     _attach_latch_map_report(
         response, latch_map_report, latch_techmap_path, repo_root=out_root
     )
@@ -3918,16 +3923,8 @@ def _compute_baseline(
 #: Run-scoped bookkeeping keys dropped from *both* sides of a ``--rerun``
 #: diff (issue #2224), via :func:`klayout_tools._report_verify.strip_keys`.
 #:
-#: Every one of these is a name (or a path derived from a name) this module
-#: mints fresh per invocation -- ``run_id`` defaults to a ``uuid4`` and every
-#: artifact path below is written *inside* ``.klt/synthesize/<run_id>/`` -- so
-#: two runs of the identical request against identical sources always
-#: disagree on them. None of them is verdict-bearing: what the run *found*
-#: lives in ``instance_count``/``area_um2``/``timing``/``sta``/``structural``/
-#: ``warnings``/``equivalence.status``/``arithmetic.selected_architecture``,
-#: all of which stay in the diff. A consumer that wants the fresh artifact
-#: paths reads them off the embedded ``fresh`` report, which is never
-#: canonicalized.
+#: Every run gets its own artifact directory. Compare stage results across
+#: runs and retain the new artifact paths in the embedded ``fresh`` report.
 RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
     {
         "run_id",
@@ -3936,6 +3933,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         "script_path",
         "run_script_path",
         "restructured_netlist_path",
+        "repaired_netlist_path",
         "log_path",
         "stage2_script_path",
         "stage2_log_path",

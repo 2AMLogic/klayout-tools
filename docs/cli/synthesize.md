@@ -1181,6 +1181,39 @@ flattening it into a code), following the same `unavailable_reason`
 convention `klt place-and-route`'s `power.placed` block already uses —
 **branch on `sta === null`, not on the reason's wording.**
 
+## Pre-placement electrical repair
+
+Add `"preplacement_repair": {"enabled": true}` to the request to check the
+mapped netlist with OpenROAD. This requires the mapping corner's Liberty
+and the technology and cell LEFs from the same PDK. OpenROAD creates a
+clock for each port in `constraints.clocks`. A bare
+`constraints.clock_period_ns` supplies only the global mapping target.
+
+OpenROAD checks max capacitance and max slew, protects every net with no
+violating pin, and runs `repair_design -pre_placement` on the eligible nets.
+An optional positive integer `max_fanout` in the same object sets a design
+fanout limit for repair. A fanout count alone cannot trigger repair. Loads
+at this stage are pin capacitances only. The `place` stage still runs its
+placement-based repair.
+
+Repair never inserts or resizes to a cell the run excludes. Before repair,
+OpenROAD receives each pattern in the response's `cell_exclusions.effective`
+as `set_dont_use`, so `constraints.dont_use` and the built-in per-library
+table bind the buffers and the driver sizes it chooses, as they bind mapping.
+When the Yosys build cannot express `-dont_use`, `effective` is empty and
+repair gets no exclusions either; the `dont_use_unsupported` warning already
+reports that case.
+
+The response's `preplacement_repair.status` is `"skipped"` when both checks
+are clean. In that case `repaired_netlist_path` is null. After repair, a fresh
+OpenROAD process reads the exported netlist with the same library views and
+named clocks and checks every driver and load again. Any remaining violation
+fails synthesis. On success, the stage reports `"repaired"`, `reload_violations: 0`,
+and a `{path, scope}` in `repaired_netlist_path` for
+`<top>_preplacement.v` beside the mapped netlist. The export is flat and
+uses escaped hierarchical names. The top-level `netlist_path` and its
+digests continue to describe the original mapped netlist.
+
 ## Timing-driven restructuring
 
 [Epic #704](https://github.com/2AMLogic/klayout-tools/issues/704) Phase 3
@@ -1626,6 +1659,7 @@ separately if it turns out to matter for evidence-record committing.
 | `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
 | `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout`. Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
 | `yosys_timeout_s` | number \| omitted | Wall-clock budget, in seconds, for each `yosys -s` invocation, including synthesis, trials and evidence passes. The generic ABC stage uses `synthesis.abc_timeout_s` when set. Finite, `> 0` and `<= 3600`; a bool, string, `NaN`, `inf`, non-positive or over-cap value is a structured error naming the field and the cap. Default `300` when omitted. A run that exceeds it fails with `yosys did not complete within <N>s` (an error, exit 1, not a verdict). With `arithmetic: auto` the budget is paid **per trial** (10+ runs), so a raised value multiplies the worst-case wall time. The `help abc` capability probe keeps the default. The request field is the **lowest-precedence** source: `--yosys-timeout-s` and the `KLT_YOSYS_TIMEOUT_S` environment variable override it — see "Yosys budget overrides" below. |
 | `run_id` | string \| omitted | Optional safe identifier for an exclusively created invocation directory; see "Artifacts". Omit to allocate a new ID automatically. Reusing an existing ID fails. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
@@ -2534,7 +2568,7 @@ drift on `equivalence.engine`.
 
 Run-scoped bookkeeping is dropped from **both** sides before the diff:
 `run_id`, `netlist_path`, `script_path`, `run_script_path`,
-`restructuring.restructured_netlist_path`,
+`restructuring.restructured_netlist_path`, `preplacement_repair.repaired_netlist_path`,
 `arithmetic.candidates[].measured.{netlist_path,script_path}`, and
 `equivalence.artifacts.*`. Each is minted fresh per invocation (every run gets
 its own `.klt/synthesize/<run_id>/`), so leaving them in would make `--rerun`

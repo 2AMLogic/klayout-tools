@@ -235,7 +235,14 @@ def _side_prep_lines(
         # before lowering processes and memories for equiv_make.
         lines += [hierarchy, "proc", "memory_map", "opt_clean"]
     else:
-        lines += ["proc", "opt_clean", hierarchy]
+        # Issue #9770: elaborate before lowering. A module-qualified override
+        # (#4698) reads the RTL with `-defer`, so modules stay abstract until
+        # `hierarchy`; a `proc` that runs first lowers nothing, Yosys then
+        # skips the still-unlowered top ("Ignoring module top because it
+        # contains processes"), and `miter -equiv` emits a constant-`1`
+        # assertion -- a vacuous "equivalent" that also hides every `$dff`
+        # from the sequential-scope guard in `_write_script`.
+        lines += [hierarchy, "proc", "opt_clean"]
     lines += ["flatten", "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
@@ -260,7 +267,7 @@ def _write_script(
     """Generate the ``.ys`` equivalence-check script.
 
     The recipe (canonical, from the Yosys manual's own equivalence-checking
-    worked example): read + ``proc`` + flatten each side into a single
+    worked example): read + ``hierarchy`` + ``proc`` + flatten each side into a single
     module under its own design *stash* namespace (so both sides may
     legally share a top-level module name, e.g. both called ``top``);
     reject either side if it contains sequential cells (combinational-only
