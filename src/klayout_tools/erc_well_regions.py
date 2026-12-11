@@ -80,17 +80,19 @@ def _boxes_region(
     caller's coordinates become geometry.
 
     ``[left, bottom, right, top]`` micrometres go through the same
-    :func:`~klayout_tools._layout.clip_box` conversion ``klt clip`` uses, and
-    the boxes are merged, so adjacent or overlapping boxes become one polygon
+    :func:`~klayout_tools._layout.clip_box` conversion ``klt clip`` uses,
+    guarded by :func:`~klayout_tools.erc_spec_boxes.grid_box` so a coordinate
+    the grid cannot hold is an :class:`ErcError` (issue #9829), and the boxes
+    are merged, so adjacent or overlapping boxes become one polygon
     -- which is load-bearing for ``well_boxes`` (each merged polygon must
     independently hold a tap) and harmless for the selection keys, which only
     ever ask whether a well shape interacts with the union.
     """
-    from ._layout import clip_box as _clip_box
+    from .erc_spec_boxes import grid_box
 
     region = kdb.Region()
     for box_um in boxes:
-        region += kdb.Region(_clip_box(kdb, box_um, layout.dbu))
+        region += kdb.Region(grid_box(kdb, box_um, layout.dbu))
     return region.merged()
 
 

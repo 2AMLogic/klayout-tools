@@ -1093,13 +1093,13 @@ def _unlabelled_state(
 
     import klayout.db as kdb
 
-    from ._layout import clip_box as _clip_box
+    from .erc_spec_boxes import grid_box
 
     dbu = l2n.internal_layout().dbu
     boxes = decl["unlabelled_allowed_boxes"]
     allowed = kdb.Region()
     for box_um in boxes:
-        allowed += kdb.Region(_clip_box(kdb, box_um, dbu))
+        allowed += kdb.Region(grid_box(kdb, box_um, dbu, "unlabelled_allowed_boxes"))
     allowed = allowed.merged()
 
     allow_device = decl["unlabelled_allow_device_connected"]

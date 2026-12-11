@@ -1,6 +1,8 @@
 """Micrometre-box parsers and small tie-key validators for ``ties[]`` /
 ``nets[]`` spec entries (split out of ``erc_spec.py`` to keep that file
-under its size ceiling, issues #5343, #9067 and #9357).
+under its size ceiling, issues #5343, #9067 and #9357), and
+:func:`grid_box`, the one place ERC turns a validated box into grid
+coordinates (issue #9829).
 """
 
 from __future__ import annotations
@@ -294,3 +296,39 @@ def validate_common_native_substrate(
                     f"spec '{spec_path}': common_native_substrate conflicts with "
                     f"ties[{i}].isolation_boxes"
                 )
+
+
+def grid_box(
+    kdb_module: Any,
+    box_um: tuple[float, float, float, float],
+    dbu: float,
+    field: str | None = None,
+) -> Any:
+    """The integer-dbu ``kdb.Box`` for a validated micrometre box -- every ERC
+    box key converts through here (issue #9829).
+
+    :func:`_parse_um_box` knows no ``dbu``, so it accepts any *finite*
+    coordinate; whether the layout's grid can hold it is only decidable here.
+    KLayout's coordinates are 32-bit, and it reports a value past them as
+    three different exceptions: a ``TypeError`` ("Value out of range") for a
+    moderate overflow such as ``1e12`` um, a bare ``RuntimeError`` wrapping an
+    ``OverflowError`` for ``1e300`` um, and an ``OverflowError`` from
+    ``round`` once ``coordinate / dbu`` is itself infinite. All three become
+    an :class:`ErcError`, so ``klt erc`` ends in the error envelope instead of
+    a traceback with an empty stdout. ``field`` names the spec key when the
+    caller knows it; the box is always echoed.
+
+    :func:`~klayout_tools._layout.clip_box` stays as it is: other verbs share
+    it and report their own failures.
+    """
+    from ._layout import clip_box
+    from .erc_spec import ErcError  # deferred: erc_spec imports this module
+
+    try:
+        return clip_box(kdb_module, box_um, dbu)
+    except (OverflowError, RuntimeError, TypeError) as exc:
+        where = f"{field}: " if field else ""
+        raise ErcError(
+            f"{where}box {list(box_um)} um exceeds the layout grid range "
+            f"(dbu {dbu:g} um); shrink it to coordinates the layout can hold"
+        ) from exc
