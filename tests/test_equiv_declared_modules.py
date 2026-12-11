@@ -144,9 +144,9 @@ def test_side_script_is_unchanged_without_declarations():
     side = {"top": "t", "sources": ["/a.v"], "liberty": None}
     assert _side_prep_lines("gold", side, {}) == [
         "read_verilog /a.v",
+        "hierarchy -check -top t",
         "proc",
         "opt_clean",
-        "hierarchy -check -top t",
         "flatten",
         "opt_clean",
         "design -stash gold_design",

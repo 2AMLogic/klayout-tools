@@ -229,14 +229,24 @@ def _side_prep_lines(
     lines += [f"read_liberty -lib {path}" for path in side.get("blackbox_liberty", ())]
     # Issue #3466: optional top-level parameter overrides.
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
-    lines += [
-        "proc",
-        *(["memory_map"] if extra_opt else []),  # #5369: equiv_make rejects $mem
-        "opt_clean",
-        f"hierarchy -check -top {side['top']}",
-        "flatten",
-        "opt_clean",
-    ]
+    hierarchy = f"hierarchy -check -top {side['top']}"
+    if extra_opt:
+        lines += [
+            "proc",
+            "memory_map",  # #5369: equiv_make rejects $mem
+            "opt_clean",
+            hierarchy,
+        ]
+    else:
+        # Issue #9770: elaborate before lowering. A module-qualified override
+        # (#4698) reads the RTL with `-defer`, so modules stay abstract until
+        # `hierarchy`; a `proc` that runs first lowers nothing, Yosys then
+        # skips the still-unlowered top ("Ignoring module top because it
+        # contains processes"), and `miter -equiv` emits a constant-`1`
+        # assertion -- a vacuous "equivalent" that also hides every `$dff`
+        # from the sequential-scope guard in `_write_script`.
+        lines += [hierarchy, "proc", "opt_clean"]
+    lines += ["flatten", "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
     if label == "gate" and port_map:
@@ -260,7 +270,7 @@ def _write_script(
     """Generate the ``.ys`` equivalence-check script.
 
     The recipe (canonical, from the Yosys manual's own equivalence-checking
-    worked example): read + ``proc`` + flatten each side into a single
+    worked example): read + ``hierarchy`` + ``proc`` + flatten each side into a single
     module under its own design *stash* namespace (so both sides may
     legally share a top-level module name, e.g. both called ``top``);
     reject either side if it contains sequential cells (combinational-only
