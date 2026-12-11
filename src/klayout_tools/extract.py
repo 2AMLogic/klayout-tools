@@ -1422,7 +1422,7 @@ def run_extract(
     section 2a)::
 
         {
-            "schema_version": 7,
+            "schema_version": 8,
             "file": {"path": <repo-relative path>, "scope": "repo"},
             "deck": <deck name>,
             "top": <top cell name>,
