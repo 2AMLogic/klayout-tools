@@ -202,8 +202,13 @@ def _take_source_card(
     path: str,
     records: list[SourceCard],
 ) -> bool:
-    """Record ``card`` in ``records`` when its element letter is selected."""
+    """Record ``card`` in ``records`` when its element letter is selected.
+
+    A line :func:`tokenize` reads as no tokens -- a full-line ``$`` comment
+    (issue #9747) -- names no element: nothing is recorded."""
     tokens = tokenize(card)
+    if not tokens:
+        return False
     letter = tokens[0][0].upper()
     if letter not in policy:
         return False
@@ -234,12 +239,13 @@ def strip_source_cards(
 
     Lexical, like the other reference pre-passes: a non-comment, non-directive
     line is an element card named by its first letter (KLayout's own reading
-    -- it reports ``e`` for a line whose ``.ends`` lost its dot), a ``+`` line
-    continues the card above it, and ``.subckt``/``.ends`` track the circuit
-    that owns each card. A removed card's every physical line becomes an
-    empty line, so each surviving card keeps the line number the reader
-    reports for it. Only this text is filtered: a selected card inside a file
-    an ``.include`` pulls in is not seen here.
+    -- it reports ``e`` for a line whose ``.ends`` lost its dot), a full-line
+    ``$`` or ``;`` comment is no card and stays where it was written (issue
+    #9747), a ``+`` line continues the card above it, and ``.subckt``/``.ends``
+    track the circuit that owns each card. A removed card's every physical
+    line becomes an empty line, so each surviving card keeps the line number
+    the reader reports for it. Only this text is filtered: a selected card
+    inside a file an ``.include`` pulls in is not seen here.
     """
     lines = text.split("\n")
     records: list[SourceCard] = []

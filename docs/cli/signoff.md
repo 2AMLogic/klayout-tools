@@ -287,9 +287,11 @@ two steps:
    its *reported timing* rather than a `status` field (that verb's `status`
    is always `"ok"`, and a present non-`"ok"` one fails: every corner it
    reports must be `timing_status: "constrained"` with non-negative setup and
-   hold slack; `geometry_source` is disclosed but not graded unless the entry
-   opts in with `require_routed_geometry` — see "Digital-flow
-   evidence: `klt sta` and `klt functional-verification`" below), and a
+   hold slack, where a `null` hold slack passes unless the entry opts in with
+   `require_measured_hold_slack`; `geometry_source` is disclosed but not
+   graded unless the entry opts in with `require_routed_geometry` — see
+   "Digital-flow evidence: `klt sta` and `klt functional-verification`"
+   below), and a
    **generic**
    evidence envelope on its own `status: "pass"` (see "Generic evidence
    (opt-in, non-`klt`-native)" below). `klt extract` has no independent pass/fail — a
@@ -5620,8 +5622,11 @@ the run reported must satisfy both of:
    was never timed at all. [`sta.md`](sta.md) makes this check mandatory
    before reading any slack number, and `klt signoff` enforces it.
 2. Non-negative setup slack (`worst_slack_ns >= 0`) and either no hold path
-   to measure (`worst_hold_slack_ns: null`, e.g. a purely combinational
-   design) or non-negative hold slack.
+   to measure (`worst_hold_slack_ns: null`, e.g. a purely combinational design)
+   or non-negative hold slack. **The `null` case is an allowance, not a
+   measurement**: a corner that reported no hold slack at all grades exactly
+   like a hold-clean one. Require a measured value with
+   `require_measured_hold_slack` (issue #9742, below).
 
 An empty `corners` list never passes — a characterization of zero corners
 proves nothing.
@@ -5658,8 +5663,9 @@ the item is `unmet` with reason `check_failed` and
   carries the original JSON value, or `null` for an absent key. The default
   still reports `unrecognized_envelope` for these shapes.
 - A non-boolean value makes the entry malformed (`invalid_evidence`).
-- It composes with the two opt-ins below on one entry; when several fail,
-  the first of annotation, constraints, geometry is the one reported.
+- It composes with the other opt-ins below on one entry; when several fail,
+  the first of annotation, constraints, geometry, measured hold slack is the
+  one reported.
 
 It does not re-derive routedness from the DEF: the label is the caller's
 claim (see [`sta.md`](sta.md)), and the option only requires that the claim
@@ -5710,6 +5716,45 @@ only; `null` when that check was `unavailable`, never `0`). Semantics:
   `constraint_completeness_status` of the worst corner.
 
 Both are additive; `schema_version` is unchanged.
+
+**Opt-in: `require_measured_hold_slack` (issue #9742).** Rule 2 above accepts
+a corner's `worst_hold_slack_ns: null` as "no hold path to measure" — the
+right default for a combinational-only design, but it also means a corner
+whose hold slack was never reported grades exactly like one whose hold slack
+was measured and clean. A setup-and-hold claim could rest its hold half on
+nothing, with no status, reason or detail to tell the two apart. An evidence
+entry citing a `klt sta` envelope may add `"require_measured_hold_slack":
+true` (same entry-level shape as `require_annotation_complete`). Then, for
+**every** graded corner (or the flat envelope), `worst_hold_slack_ns` must be
+a number; otherwise the item is `unmet` with reason `check_failed` and
+`detail.sta_hold_slack_unmeasured` lists each affected corner, in envelope
+order, as `{corner, worst_hold_slack_ns}` carrying the value that corner
+reported (`null` for an absent key). Semantics:
+
+- Absent or `false` → grading is unchanged (the default).
+- `null` or a missing `worst_hold_slack_ns` → unmet. This is the case the
+  opt-in exists for: the default rule passes it.
+- A non-number (a string, a boolean, an array) → unmet. The default rule
+  already fails it as `check_failed`; under the opt-in that same failure also
+  names the corner, beside the `cited_evidence` it carries.
+- Every affected corner is listed — including a shortfall on a corner other
+  than the worst-setup one, which a passing citation's `worst_corner` summary
+  never names.
+- `0` and any positive number satisfy the requirement.
+- A negative hold slack is a measurement, so it is not listed; the default
+  rule still fails it (`check_failed`), opt-in or not. The opt-in only adds a
+  requirement: every other timing rule (`timing_status`, setup slack, the
+  envelope's own `status`) still governs the result.
+- A flat (single-corner) envelope is graded on its top-level value and yields
+  one entry for that single corner. `corner` is the envelope's own `corner`
+  value when it carries one; a `klt sta` single-corner response carries none
+  ([`sta.md`](sta.md)), so the entry is `corner: null` with `single_corner:
+  true` identifying it as the single corner.
+- A non-boolean value makes the entry malformed (`invalid_evidence`).
+- It has no effect on a citation of any other kind.
+
+The key and `detail.sta_hold_slack_unmeasured` are additive: no existing field
+changes meaning, so `schema_version` is unchanged.
 
 When a cited STA run reports multicycle exceptions, its check and item 5
 citation carry `detail.applied_exceptions`. The block identifies the STA
