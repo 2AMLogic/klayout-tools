@@ -67,13 +67,18 @@ _MAXIMAL_DECK = Path("libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc")
 
 
 def _gen(
-    tmp_path: Path, root: Path, flavor: str, **params: Any
+    tmp_path: Path,
+    root: Path,
+    flavor: str,
+    *,
+    variant: str = _SG13G2_VARIANT,
+    **params: Any,
 ) -> tuple[Path, dict[str, Any]]:
     output = tmp_path / f"res_{flavor}.gds"
     report = generate(
         {
             "generator": "res_array",
-            "pdk": {"variant": _SG13G2_VARIANT, "root": str(root)},
+            "pdk": {"variant": variant, "root": str(root)},
             "params": {
                 "flavor": flavor,
                 "num": 1,

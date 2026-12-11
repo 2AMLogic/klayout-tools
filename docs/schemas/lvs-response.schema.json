@@ -303,7 +303,7 @@
       }
     },
     "path_value": {
-      "description": "A path string, or when request.portable_paths is true (issue #3798), a {path, scope} object with scope 'repo' or 'external'. PDK-rooted paths use '$PDK_ROOT/...' strings when portable_paths is true. PDK-rooted provenance.pin_order_sources[].path entries use that form even when portable_paths is false or omitted (issue #5812). So does reference_conversion.pin_order_files[] (issue #9778), and in the same default report both it and provenance.pin_order_sources[].path record a pin-order file inside the request's checkout as the {path, scope: 'repo'} object; a pin-order file in neither scope stays an absolute path string.",
+      "description": "A path string or a {path, scope} object. With request.portable_paths true, checkout paths use scope 'repo', external paths use scope 'external', and paths under the resolved PDK root use '$PDK_ROOT/...' strings. Even with portable_paths false or omitted, reference_conversion.pin_order_files[], provenance.pin_order_sources[].path and its includes[].path entries use the PDK token under that root, a repo-scoped object for other checkout files, and an absolute string for all others (issues #5812, #9778, #9796).",
       "oneOf": [
         {"type": "string"},
         {

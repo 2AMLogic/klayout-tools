@@ -63,7 +63,9 @@ def test_pin_order_library_includes_are_pinned_and_checked(tmp_path, capsys, eng
     validate_schema(report)
     (source,) = report["provenance"]["pin_order_sources"]
     digest = hashlib.sha256(inc_path.read_bytes()).hexdigest()
-    assert source["includes"] == [{"path": str(inc_path), "sha256": digest}]
+    assert source["includes"] == [
+        {"path": {"path": inc_path.name, "scope": "repo"}, "sha256": digest}
+    ]
     saved = Path(_write(tmp_path / "saved.json", json.dumps(report)))
 
     def check(fmt: str = "json") -> tuple[int, str]:
@@ -77,8 +79,8 @@ def test_pin_order_library_includes_are_pinned_and_checked(tmp_path, capsys, eng
     assert code == 3
     (bad,) = [c for c in json.loads(out)["checks"] if not c["match"]]
     assert bad["field"] == "provenance.pin_order_sources[0].includes[0].sha256"
-    assert bad["file"] == str(inc_path)
-    assert str(inc_path) in check("text")[1]
+    assert bad["file"] == inc_path.name
+    assert inc_path.name in check("text")[1]
     if engine == "netgen":  # Netgen reads the include, so the fresh compare agrees.
         assert main(["lvs", req_path, "--format", "json"]) == 3
         capsys.readouterr()
@@ -365,7 +367,8 @@ def test_library_include_is_pinned_through_the_public_cli(
     ]
     pinned = [i["path"] for i in source["includes"] if i["sha256"]]
     absent = [i["target"] for i in source["includes"] if not i["sha256"]]
-    assert pinned == [str(devices)]
+    label = "models/devices.spice"
+    assert pinned == [{"path": label, "scope": "repo"}]
     assert absent == (["intentionally-absent.spice"] if "absent" in directive else [])
 
     def check() -> tuple[int, dict]:
@@ -379,12 +382,12 @@ def test_library_include_is_pinned_through_the_public_cli(
     assert code == 0 and len(result.get("skipped", [])) == len(absent)
     devices.write_text(body.replace("w=520000u", "w=1040000u", 1), encoding="utf-8")
     code, result = check()
-    assert code == 3 and failing(result) == [str(devices)]
+    assert code == 3 and failing(result) == [label]
     if engine == "netgen":  # Netgen read that file: a fresh compare agrees.
         assert main(["lvs", req_path, "--format", "json"]) == 3
         capsys.readouterr()
     devices.unlink()
     code, result = check()
-    assert code == 4 and failing(result) == [str(devices)]
+    assert code == 4 and failing(result) == [label]
     devices.write_text(body, encoding="utf-8")
     assert check()[0] == 0

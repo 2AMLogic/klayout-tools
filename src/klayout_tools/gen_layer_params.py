@@ -1878,25 +1878,25 @@ def _device_layer_params(
     return layer_params
 
 
+def _res_contact_fixed_size_um(family: str) -> float:
+    """Fixed side of an ordinary square poly-resistor contact, in µm."""
+    if family == "sg13cmos5l":
+        # Its maximal deck selects Cont_SQ at exactly 0.16 x 0.16 µm.
+        # Larger areas are contact bars with separate width and length rules.
+        return 0.16
+    return cut_fixed_size_um(family, PDK_ROLE_LAYERS[family].get("contact"))
+
+
 def _resistor_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
     """Hidden layer params for ``res_array`` (a poly-body unit resistor/cap
     array -- no separate active-layer role).
 
-    Also resolves the PDK's resistor-ID ("marker") layer covering each unit's
-    resistive body segment -- without it, `klt extract` cannot recognise the
-    drawn poly body as a resistor device: it is absorbed into ordinary poly
-    interconnect and the two terminals come out shorted together (issue
-    #369). The marker alone selects the *base* device class; the
-    higher-sheet-rho flavours a family recognises are selected by additionally
-    drawing that class's own implant/precision-resistor masks over the same
-    segment (see :data:`_PDK_RES_FLAVOR_LAYERS`). The ``flavor`` request param
-    picks which flavour -- sky130's `res_generic_po` (default) needs no extra
-    mask at all, while `res_high_po`/`res_xhigh_po` each need the psdm implant
-    plus their own rpm/urpm mask; gf180mcu's single `ppolyf_u` needs both
-    Pplus and SAB; sg13g2's `rsil`/`rppd`/`rhigh` need two/three/four masks
-    respectively (issue #1451).
+    The resistor-ID marker identifies the resistive body for extraction
+    (#369). ``flavor`` selects additional masks from :data:`_PDK_RES_FLAVOR_LAYERS`.
+    The IHP implant and EXTBlock masks enclose the contacted heads as well
+    as the body. SalBlock covers the body with the specified contact clearance.
 
     The resolved masks are handed to the PCell positionally, as
     :data:`_MAX_RES_FLAVOR_LAYERS` ``res_flavor_<i>_layer``/
@@ -1988,11 +1988,9 @@ def _resistor_layer_params(
         "poly_layer": _role_layer_info(family, "poly"),
         "contact_layer": _role_layer_info(family, "contact"),
         "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
-        "contact_fixed_size_um": (
-            0.0
-            if end_w_um > 0.0
-            else cut_fixed_size_um(family, PDK_ROLE_LAYERS[family].get("contact"))
-        ),
+        "contact_fixed_size_um": 0.0
+        if end_w_um > 0.0
+        else _res_contact_fixed_size_um(family),
         "end_contact_w_um": end_w_um,
         "end_contact_h_um": end_h_um,
         "metal_layer": _role_layer_info(family, "metal"),
@@ -2020,7 +2018,7 @@ def _resistor_layer_params(
         )
     resolved["res_contact_space_um"] = sab_contact_space_um
     # Issues #5704/#9799: sky130 high/xhigh end-head length (licon.1c + li.5)
-    # and the sg13g2 SalBlock-to-contact clearance (Sal.e / Rppd.c / Rhi.d).
+    # and the IHP SalBlock-to-contact clearance (Sal.e / Rppd.c / Rhi.d).
     resolved["res_head_len_um"] = _res_unit_head_len_um(family, flavor)
     return resolved
 
