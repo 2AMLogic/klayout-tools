@@ -10,9 +10,19 @@ root="$(cd "$scripts_dir/../../.." && pwd)"
 roles="$root/.claude/commands/loom"
 [[ -d "$roles" ]] || roles="$root/defaults/.claude/commands/loom"
 
-for role in doctor builder-pr; do
-    for prompt in "$roles/$role.md" "$root/.agents/skills/loom-$role/SKILL.md"; do
-        guide="$(sed -n 's/.*`\([^`]*commit-signoff\.md\)`.*/\1/p' "$prompt")"
+skills="$root/.agents/skills"
+[[ -d "$skills" ]] || skills="$root/defaults/.agents/skills"
+tmp_bundle="$(mktemp -d)"
+trap 'rm -rf "$tmp_bundle"' EXIT
+cat "$roles/builder-pr.md" "$roles/builder-pr-checks.md" > "$tmp_bundle/cmd-builder-pr.md"
+cat "$skills/loom-builder/references/builder-pr.md" "$skills/loom-builder/references/builder-pr-checks.md" > "$tmp_bundle/skill-builder-pr.md"
+
+for spec in \
+    "doctor:$roles/doctor.md:$skills/loom-doctor/SKILL.md" \
+    "builder-pr:$tmp_bundle/cmd-builder-pr.md:$tmp_bundle/skill-builder-pr.md"; do
+    IFS=: read -r role cmd_prompt skill_prompt <<< "$spec"
+    for prompt in "$cmd_prompt" "$skill_prompt"; do
+        guide="$(sed -n 's/.*`\([^`]*commit-signoff\.md\)`.*/\1/p' "$prompt" | head -n1)"
         if [[ "$guide" != .loom/docs/commit-signoff.md || ! -r "$root/$guide" ]]; then
             echo "$prompt refers to an unavailable installed guide: $guide" >&2
             exit 1

@@ -9,14 +9,6 @@ if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
 else
     GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
-if [[ -f "$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md"
-elif [[ -f "$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md"
-else
-    SKILL_MD=""
-fi
-
 source "$SCRIPT_DIR/lib/assert.sh"
 
 if [[ ! -f "$GUIDE_MD" ]]; then
@@ -26,13 +18,6 @@ fi
 if ! command -v jq >/dev/null 2>&1; then
     echo "SKIP: jq not available"
     exit 0
-fi
-
-COPIES=("guide.md:$GUIDE_MD")
-if [[ -n "$SKILL_MD" ]]; then
-    COPIES+=("SKILL.md:$SKILL_MD")
-else
-    echo "SKIP: no loom-guide SKILL.md mirror in this layout" >&2
 fi
 
 UNREADABLE_MODES="fail empty blank garbage null object stream truncated"
@@ -48,8 +33,26 @@ section_of() { awk -v h="## $1" '$0 ~ "^"h {f=1; next} /^## /{f=0} f' <<<"$2"; }
 rows() { grep '^- ' <<<"$1" || true; }
 balance_row() { grep -F -- "| $1 |" <<<"$2" || true; }
 
-TMPROOT="$(mktemp -d)"
+TMPROOT="$(mktemp -d)" || exit 1
 trap 'rm -rf "$TMPROOT"' EXIT
+
+COPIES=("guide-documents.md:$GUIDE_MD")
+if [[ -f "$REPO_ROOT/.agents/skills/loom-guide/SKILL.md" ]]; then
+    GUIDE_REFS="$REPO_ROOT/.agents/skills/loom-guide/references"
+elif [[ -f "$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_REFS="$REPO_ROOT/defaults/.agents/skills/loom-guide/references"
+else
+    GUIDE_REFS=""
+fi
+if [[ -n "$GUIDE_REFS" ]]; then
+    # Recipes can live in any of the generated continuation files.
+    [[ -f "$GUIDE_REFS/guide-documents.md" ]] || { fail "missing generated Guide reference in $GUIDE_REFS"; exit 1; }
+    cat "$GUIDE_REFS"/guide-documents*.md > "$TMPROOT/guide-references.md" || exit 1
+    COPIES+=("Guide references:$TMPROOT/guide-references.md")
+else
+    echo "SKIP: no installed Guide skill in this layout" >&2
+fi
+
 FIX="$TMPROOT/fixtures"
 mkdir -p "$FIX" "$TMPROOT/bin"
 

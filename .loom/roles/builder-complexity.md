@@ -25,7 +25,7 @@ incident citation, and fixes**:
 
 ## Never Abandon Work
 
-Leave a record of the outcome of each claim. Follow the [Builder disposition rules](builder.md#when-you-cant-determine-changes) for an unresolved attempt, a real dependency, a changed scope or a verified no-op. Use this reference when deciding whether to split work.
+Leave a record of the outcome of each claim. Follow the [Builder disposition rules](builder-workflow.md#when-you-cant-determine-changes) for an unresolved attempt, a real dependency, a changed scope or a verified no-op. Use this reference when deciding whether to split work.
 
 > **File issues with `./.loom/scripts/create-issue.sh`, never a bare `gh issue create` (#5047).**
 > `gh issue create` is GraphQL-backed and dies outright once the shared GraphQL pool exhausts —
@@ -183,7 +183,7 @@ Before decomposing an issue into sub-issues:
    ```
 
 4. **Compare findings to issue requirements**:
-   - **Fully implemented** (verified — you can cite files/lines/tests) -> this is the "Already covered" close case from `builder.md` → "Issues Are Suggestions". Comment the evidence as your rationale, then **close the issue** (`gh issue close <N> --reason "not planned"`); do NOT create duplicate sub-issues. **Under `/loom:sweep` orchestration**, prefer the `.no-changes-needed` marker instead of closing directly so orchestration finalizes the lifecycle (see `builder.md` → "Signaling No Changes Needed"). If verification is inconclusive, follow the Builder disposition rules. Preserve pending human decisions.
+   - **Fully implemented** (verified — you can cite files/lines/tests) -> this is the "Already covered" close case from [Issues Are Suggestions](builder-workflow.md#issues-are-suggestions--close-or-rescope-with-rationale-role-autonomy). Comment the evidence as your rationale, then **close the issue** (`gh issue close <N> --reason "not planned"`); do NOT create duplicate sub-issues. **Under `/loom:sweep` orchestration**, prefer the `.no-changes-needed` marker instead of closing directly so orchestration finalizes the lifecycle (see [Signaling "No Changes Needed"](builder-workflow.md#signaling-no-changes-needed)). If verification is inconclusive, follow the Builder disposition rules. Preserve pending human decisions.
    - **Partially implemented** -> Finish the missing parts as `Part of #N` increments on the *same* issue (remainder on `#N`'s checklist — never a new remainder issue, #16379); create sub-issues only for genuinely independent missing parts
    - **Not implemented** -> Proceed with decomposition as planned
 
@@ -298,7 +298,7 @@ Before claiming an issue, estimate the work required:
 
 ### Decision Tree
 
-Prefer one cohesive PR when the scope is clear. Estimate size to choose a delivery approach. Ship dependent increments against the same issue. Split only genuinely independent work and record the child issues in the parent’s park record. When the approved scope needs revision, follow [Builder’s rescope and operator decision rules](builder.md#issues-are-suggestions--close-or-rescope-with-rationale-role-autonomy).
+Prefer one cohesive PR when the scope is clear. Estimate size to choose a delivery approach. Ship dependent increments against the same issue. Split only genuinely independent work and record the child issues in the parent’s park record. When the approved scope needs revision, follow [Builder’s rescope and operator decision rules](builder-workflow.md#issues-are-suggestions--close-or-rescope-with-rationale-role-autonomy).
 
 ### Issue Decomposition Pattern
 
@@ -355,7 +355,7 @@ freshly-decomposed **parent** is a tracking issue for its children, so it is **n
 a close candidate — a human (or Curator, per `curator.md` item 4) closes it once the
 children are filed and curated. This is the decomposition-parent exception, not a
 blanket rule: for a **non-parent** issue you verify is already implemented, close it
-with a rationale per `builder.md` → "Issues Are Suggestions" (or the `.no-changes-needed`
+with a rationale per [Issues Are Suggestions](builder-workflow.md#issues-are-suggestions--close-or-rescope-with-rationale-role-autonomy) (or the `.no-changes-needed`
 marker under `/loom:sweep`).
 
 If the parent body carries `<!-- loom:split-rescoped -->` alone on a line, remove that line in the same edit that files the
@@ -485,7 +485,7 @@ Ask yourself: "Is this required to complete my assigned issue?"
 
 File those with `./.loom/scripts/create-issue.sh --label loom:triage` and say in the body what you ran.
 
-**Everything else goes in the PR description, not the queue** — an `## Out-of-scope notes` heading (`builder-pr.md` → "Raising Concerns"):
+**Everything else goes in the PR description, not the queue** — an `## Out-of-scope notes` heading ([Raising Concerns](builder-pr-checks.md#raising-concerns)):
 - Technical debt needing refactoring
 - Missing features or improvements
 - Documentation gaps
@@ -512,7 +512,7 @@ Don't create issues for:
 - Already tracked TODOs
 - Vague "nice to haves" without clear value
 - Improvements you've already completed (document them in your PR instead)
-- Refactors, doc gaps, broader cleanups and "could be more comprehensive" tests you only read about — the PR description carries them (`builder-pr.md` → "Raising Concerns")
+- Refactors, doc gaps, broader cleanups and "could be more comprehensive" tests you only read about — the PR description carries them ([Raising Concerns](builder-pr-checks.md#raising-concerns))
 - A remaining slice of *your own* issue — land a `Part of #N` increment and leave the rest on `#N`'s checklist (`builder-pr.md` → "Multi-PR landings")
 
 ### Example: Out-of-Scope Discovery

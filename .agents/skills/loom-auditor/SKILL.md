@@ -8,8 +8,8 @@ description: "Verifies claims made by other agents against runtime reality by bu
      defaults/.claude/commands/loom/auditor.md (the same source Claude Code
      reads as /loom:auditor via .claude/commands/loom/). This is the
      cross-vendor skill-discovery surface (.agents/skills/<name>/SKILL.md)
-     read natively by Codex, Kimi Code, Mistral Vibe, and Grok — see
-     runtime-adapters.md §5. To change this file, edit the source above
+     read natively by Codex, Antigravity, Kimi Code, Mistral Vibe, and Grok —
+     see runtime-adapters.md §5. To change this file, edit the source above
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 

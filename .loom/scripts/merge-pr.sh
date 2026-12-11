@@ -224,7 +224,9 @@
 #       re-date remedy are gone; never emitted.
 #   5 = held: a required context is missing or pending on this head (#10688),
 #       or the forge refused the merge call because a required status check is
-#       pending or red (#12063 slice 2). Re-queue.
+#       pending or red (#12063 slice 2). On a strict base, merge-exec may
+#       update a BEHIND head once before this hold so CI runs on the new head
+#       (#17231). The shell fallback leaves the branch update to its owner.
 #   7 = held by a sequencing order (#11330): the PR carries loom:pr +
 #       loom:sequenced and no other blocker. Prints `LOOM-SEQUENCED-HOLD
 #       pr=<N> after=<M>`; the predecessor landing clears it (#9378). Re-queue

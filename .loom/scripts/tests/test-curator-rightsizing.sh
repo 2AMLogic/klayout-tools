@@ -31,9 +31,17 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # Assert against the defaults/ SOURCE (what this repo ships and what the
 # generated skills are built from), not an installed .claude/ mirror that may
 # lag a resync.
-CURATOR_MD="$REPO_ROOT/defaults/.claude/commands/loom/curator.md"
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf "$scratch"' EXIT
+cat "$REPO_ROOT/defaults/.claude/commands/loom/curator.md" \
+    "$REPO_ROOT/defaults/.claude/commands/loom/curator-finding-work.md" \
+    "$REPO_ROOT/defaults/.claude/commands/loom/curator-activities.md" \
+    "$REPO_ROOT/defaults/.claude/commands/loom/curator-dependencies.md" > "$scratch/curator-bundle.md"
+cat "$REPO_ROOT/defaults/.agents/skills/loom-curator/SKILL.md" \
+    "$REPO_ROOT/defaults/.agents/skills/loom-curator/references"/curator-*.md > "$scratch/curator-skill-bundle.md"
+CURATOR_MD="$scratch/curator-bundle.md"
 GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
-CURATOR_SKILL="$REPO_ROOT/defaults/.agents/skills/loom-curator/SKILL.md"
+CURATOR_SKILL="$scratch/curator-skill-bundle.md"
 GUIDE_SKILL="$REPO_ROOT/defaults/.agents/skills/loom-guide/SKILL.md"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -116,8 +124,12 @@ CHECK="$(section "$CURATOR_MD" '^## Issue Quality Checklist')"
 expect "Quality Checklist has a Right-sized item"     "$CHECK" "**Right-sized**"
 DECOMP="$(section "$CURATOR_MD" '^## Decomposing Oversized Issues')"
 expect "decomposition sizes children per rightsizing" "$DECOMP" "size each child per \"Backlog Rightsizing\""
-TOC="$(awk '/<!-- toc:begin/,/<!-- toc:end -->/' "$CURATOR_MD")"
-expect "TOC lists the new section"                    "$TOC" "[Backlog Rightsizing (#9026)]"
+TOC="$(awk '/<!-- toc:begin/,/<!-- toc:end -->/' "$REPO_ROOT/defaults/.claude/commands/loom/curator-activities.md")"
+if [[ -n "$TOC" ]]; then
+    expect "TOC lists the new section" "$TOC" "[Backlog Rightsizing (#9026)]"
+else
+    expect "sub-doc carries Backlog Rightsizing heading" "$(cat "$CURATOR_MD")" "## Backlog Rightsizing (#9026)"
+fi
 
 echo ""
 echo "Test group 4: guide.md hands sibling micro-issues to Curator"
@@ -164,8 +176,6 @@ for prompt in "$CURATOR_MD" "$CURATOR_SKILL" "$REPO_ROOT/defaults/.claude/agents
 done
 
 # Exercise the instructions Curator and the attended sweep actually run.
-scratch=$(mktemp -d) || exit 1
-trap 'rm -rf "$scratch"' EXIT
 wave="$REPO_ROOT/defaults/.claude/commands/loom/sweep-wave-lifecycle.md"
 prompt_block() {
     awk -v marker="$2" '

@@ -12,7 +12,8 @@ Follow explicit operator direction for the pass. For a named request, inspect th
 
 | Reference | When to load |
 |-----------|--------------|
-| [Hermit patterns](hermit-patterns.md) | When comparing implementations, running Backlog-Pruning Mode, or selecting a runner, dependency, discovery or sampling check. |
+| [Hermit patterns](hermit-patterns.md) | Code smell examples, dependency/dead-code analysis scripts, and Backlog-Pruning Mode. |
+| [Hermit templates](hermit-templates.md) | Random file review workflow, goal discovery scripts, and full removal proposal templates. |
 
 ## Verify the simplification
 

@@ -4678,6 +4678,90 @@ report_unwired_hooks() {
 }
 report_unwired_hooks
 
+# ---------- .agents/hooks.json wiring for Antigravity (`agy`, #17277) ----------
+#
+# Like .claude/settings.json, .agents/hooks.json can be co-owned by sibling tools
+# (e.g. "repo-skills-handoff"). When guard-agy-bridge.sh is installed under
+# .loom/hooks/, idempotently merge only the top-level "loom-guards" bundle while
+# preserving every unrelated key. Antigravity runs .agents/hooks.json commands
+# with cwd = .agents/, so the command path is "../.loom/hooks/guard-agy-bridge.sh".
+ensure_agents_hooks_json() {
+    local bridge="$WRITE_ROOT/.loom/hooks/guard-agy-bridge.sh"
+    local hooks_dir="$WRITE_ROOT/.agents"
+    local hooks_json="$hooks_dir/hooks.json"
+    [[ -f "$bridge" ]] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    is_ignored ".agents/hooks.json" && return 0
+    if [[ -L "$hooks_dir" || -L "$hooks_json" ]]; then
+        return 0
+    fi
+
+    local bundle
+    bundle="$(jq -nc '{
+        PreToolUse: [
+            {
+                matcher: "*",
+                hooks: [
+                    {
+                        type: "command",
+                        command: "../.loom/hooks/guard-agy-bridge.sh"
+                    }
+                ]
+            }
+        ],
+        Stop: [
+            {
+                type: "command",
+                command: "../.loom/hooks/guard-agy-bridge.sh"
+            }
+        ]
+    }' 2>/dev/null)" || return 0
+
+    if [[ ! -e "$hooks_json" ]]; then
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            note "  would create .agents/hooks.json (wiring \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
+            return 0
+        fi
+        mkdir -p "$hooks_dir"
+        local tmp
+        tmp="$(mktemp "$hooks_dir/.hooks.json.XXXXXX")" || return 0
+        if jq --indent 2 -n --argjson bundle "$bundle" '{"loom-guards": $bundle}' > "$tmp" 2>/dev/null; then
+            chmod 0644 "$tmp" 2>/dev/null || true
+            mv "$tmp" "$hooks_json"
+            note "  ${GREEN}created${NC}   .agents/hooks.json (wired \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
+        else
+            rm -f "$tmp"
+            warn "Failed to generate .agents/hooks.json."
+        fi
+        return 0
+    fi
+
+    if ! jq -e 'type == "object"' "$hooks_json" >/dev/null 2>&1; then
+        warn ".agents/hooks.json is not a valid JSON object — leaving untouched."
+        return 0
+    fi
+
+    if jq -e --argjson bundle "$bundle" '.["loom-guards"] == $bundle' "$hooks_json" >/dev/null 2>&1; then
+        return 0
+    fi
+
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        note "  would update .agents/hooks.json (merge \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
+        return 0
+    fi
+
+    local tmp
+    tmp="$(mktemp "$hooks_dir/.hooks.json.XXXXXX")" || return 0
+    if jq --indent 2 --argjson bundle "$bundle" '. + {"loom-guards": $bundle}' "$hooks_json" > "$tmp" 2>/dev/null; then
+        cp "$tmp" "$hooks_json" && rm -f "$tmp"
+        note "  ${GREEN}updated${NC}   .agents/hooks.json (merged \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
+    else
+        rm -f "$tmp"
+        warn "Failed to merge \"loom-guards\" into .agents/hooks.json — leaving untouched."
+    fi
+}
+ensure_agents_hooks_json
+
 # ---------- forge merge-configuration check (#9287) ----------
 #
 # merge-pr.sh can only merge when the repository's allow_* merge flags and

@@ -26,10 +26,19 @@
 #     Until #15851 that splice lived in a 274-line inline bash function that
 #     the Codex runtime read as a spec and hand-wrote around, so the line
 #     never reached its PRs.
+#   - #17358: the `written` receipt is the splice verb's. The prompt used to
+#     hash the body inline and hand the result to `work-plan-receipt record`,
+#     which persisted whatever it was given, including a hash of the STAMPED
+#     region: syntactically valid, and it fails Judge's #15220 gate. The verb
+#     now derives the hash from the plan body it wrote, records the receipt
+#     itself and prints the hash; `record` refuses `written`. The inline hash
+#     remains for the outcomes that do not write.
 #
 # Verifies that:
 #   1. guide.md's update_work_plan() sets WORK_PLAN_RECEIPT at each of its
-#      outcome branches and computes the render hash.
+#      outcome branches and computes the render hash for the ones that do
+#      not write; the `written` branch captures the verb's hash instead and
+#      never records that outcome itself.
 #   2. The NOT RUN default exists (documented tick initialization), and a
 #      tick with no receipt file renders NOT RUN / none.
 #   3. Step 5 names the verb, guide.md carries no inline create_docs_pr() or
@@ -44,7 +53,9 @@
 #      against fixture values, produce each classification. Since #15219 the
 #      receipt file is owned by `loom-daemon guide work-plan-receipt`, which
 #      this suite runs for real from the pinned binary.
-#   6. The render-hash line computes the real sha256 prefix of the body.
+#   6. The render-hash line computes the real sha256 prefix of the body, and
+#      THE VERB's derived hash for a stamped splice of that same body is the
+#      same stamp-free value (#17358).
 #   7. The generated SKILL.md mirror is in sync (#14204).
 #
 # Needs a BUILT loom-daemon (lib/require-daemon-bin.sh): since #15851 the
@@ -114,14 +125,38 @@ assert_contains "$UWP_BODY" 'record_work_plan_receipt "debounced (elapsed ${elap
     "the debounce suppression records receipt 'debounced' with elapsed vs window figures"
 assert_contains "$UWP_BODY" 'record_work_plan_receipt "provenance-refused"' \
     "the provenance gate records receipt 'provenance-refused'"
-assert_contains "$UWP_BODY" 'record_work_plan_receipt "written"' \
-    "the successful splice records receipt 'written'"
 assert_contains "$UWP_BODY" 'record_work_plan_receipt "write-failed"' \
     "a failed splice records receipt 'write-failed' instead of leaving a stale value"
+
+# #17358: the `written` receipt is the splice verb's. The prompt neither
+# records that outcome nor hashes the written region: on success it captures
+# the hash the verb derived, and only then classifies the tick.
+assert_not_contains "$UWP_BODY" 'record_work_plan_receipt "written"' \
+    "the prompt never records 'written' through work-plan-receipt record: the splice verb does (#17358)"
+assert_contains "$UWP_BODY" 'if ! written_render_hash="$(splice_plan_body "$(printf '"'"'%s\n%s\n'"'"' "$stamp" "$new_body")")"; then' \
+    "the splice call's output — the hash the verb derived — is captured, and its failure is the write-failed branch (#17358)"
+assert_contains "$UWP_BODY" 'WORK_PLAN_RENDER_HASH="$written_render_hash"' \
+    "a written plan's render hash is the verb's, never a hash the prompt computed (#17358)"
+assert_contains "$UWP_BODY" 'WORK_PLAN_RECEIPT="written"' \
+    "a successful splice still classifies the tick as 'written'"
+WRITTEN_SPLICE_LINE="$(grep -nF 'written_render_hash="$(splice_plan_body' <<<"$UWP_BODY" | head -1 | cut -d: -f1)"
+WRITTEN_ASSIGN_LINE="$(grep -nF 'WORK_PLAN_RECEIPT="written"' <<<"$UWP_BODY" | head -1 | cut -d: -f1)"
+if [[ -n "$WRITTEN_SPLICE_LINE" && -n "$WRITTEN_ASSIGN_LINE" && "$WRITTEN_SPLICE_LINE" -lt "$WRITTEN_ASSIGN_LINE" ]]; then
+    pass "the tick is classified 'written' only after the splice verb succeeded"
+else
+    fail "WORK_PLAN_RECEIPT=\"written\" must follow the successful splice (splice at ${WRITTEN_SPLICE_LINE:-none}, assignment at ${WRITTEN_ASSIGN_LINE:-none})"
+fi
 assert_contains "$UWP_BODY" 'WORK_PLAN_RENDER_HASH="$(printf' \
-    "update_work_plan() fingerprints the rendered body into WORK_PLAN_RENDER_HASH"
+    "update_work_plan() fingerprints the rendered body into WORK_PLAN_RENDER_HASH for the outcomes that do not write"
 assert_contains "$UWP_BODY" 'cut -c1-12' \
     "the render hash is truncated to its first 12 hex characters"
+assert_contains "$UWP_BODY" 'WORK_PLAN_RENDER_HASH="$(printf '"'"'%s\n'"'"' "$new_body" | { sha256sum' \
+    "the only hash the prompt computes is of the rendered body — never of the stamped region"
+if [[ "$(grep -v '^[[:space:]]*#' <<<"$UWP_BODY" | grep -c 'sha256sum')" == "1" ]]; then
+    pass "exactly one inline hash remains in update_work_plan(), for the outcomes that do not write (#17358)"
+else
+    fail "update_work_plan() must carry exactly one inline hash line (the non-written outcomes')"
+fi
 
 # The receipt variables must NOT be declared local — the Step 5 verb cannot
 # see shell state, but the same-call echo of the outcome still relies on them.
@@ -218,17 +253,49 @@ assert_contains "$CALLS" '--title docs: Guide document maintenance update --labe
     "3b-a: gh pr create receives the title, the label and the body"
 
 # 3b-b. (#14259) SEPARATE PROCESSES: Step 3 records the receipt in one
-# process (the real receipt verb), Step 5 renders it in another.
+# process (the real splice verb), Step 5 renders it in another. #17358: the
+# receipt carries the hash the splice derived from the body it wrote — the
+# stamp-free one the #15220 gate recomputes — never the stamped region's.
 tick b
-"$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt record --docs-worktree "$GDP_WT" \
-    --outcome written --render-hash 6c47a827e98f
+GDP_STAMP='_Generated: 2026-12-10T09:00:00Z (snapshot; compare against live labels)_'
+GDP_REGION='## Ready
+
+- **#1**: First
+- **#2**: Second'
+printf '# Work Plan\n\n<!-- guide:plan-body:start -->\nOLD\n<!-- guide:plan-body:end -->\n' > "$GDP_WT/WORK_PLAN.md"
+hash_of() { { sha256sum 2>/dev/null || shasum -a 256; } 2>/dev/null | cut -c1-12; }
+# Judge's #15220 recomputation (judge-docs-only-fast-path.md, Step 5).
+judge_head_hash() {
+    local region body
+    region="$(git -C "$1" show HEAD:WORK_PLAN.md | awk '/^<!-- guide:plan-body:start -->$/ { if (s) exit 1; s = NR; next }
+         /^<!-- guide:plan-body:end -->$/   { if (!s || e) exit 1; e = NR; next }
+         s && !e { print }
+         END { if (!s || !e) exit 1 }')" || return 1
+    body="$(printf '%s\n' "$region" | sed -e '1{/^_Generated: .* (snapshot; compare against live labels)_$/d;}')"
+    printf '%s\n' "$body" | hash_of
+}
+GDP_STAMP_FREE="$(printf '%s\n' "$GDP_REGION" | hash_of)"
+GDP_STAMPED="$(printf '%s\n%s\n' "$GDP_STAMP" "$GDP_REGION" | hash_of)"
+if [[ "$GDP_STAMP_FREE" != "$GDP_STAMPED" ]]; then
+    pass "3b-b: fixture — the stamp-free hash differs from the stamped region's"
+else
+    fail "3b-b: fixture — the stamp must change the hash (both are '$GDP_STAMP_FREE')"
+fi
+GDP_VERB_HASH="$("$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$GDP_WT" \
+    <<<"$(printf '%s\n%s\n' "$GDP_STAMP" "$GDP_REGION")")"
+assert_eq "$GDP_VERB_HASH" "$GDP_STAMP_FREE" \
+    "3b-b: the splice verb prints the stamp-free hash it derived from the body it wrote"
 guide_docs_pr_run
 assert_eq "$GDP_RC" "0" "3b-b: the tick exits 0"
 assert_body_shape "3b-b"
-assert_contains "$(guide_docs_pr_body)" '- **WORK_PLAN check**: written (render-hash 6c47a827e98f, ' \
-    "3b-b: a receipt recorded by another process is rendered as 'written (render-hash <hash>, ...)'"
-assert_eq "$(git -C "$GDP_WT" show --name-only --format= HEAD)" 'WORK_LOG.md' \
-    "3b-b: the receipt file is never staged (staging is by exact path)"
+assert_contains "$(guide_docs_pr_body)" "- **WORK_PLAN check**: written (render-hash $GDP_STAMP_FREE, " \
+    "3b-b: a receipt recorded by another process is rendered as 'written (render-hash <hash>, ...)' with the stamp-free hash"
+assert_not_contains "$(guide_docs_pr_body)" "$GDP_STAMPED" \
+    "3b-b: the PR body never carries the stamped region's hash"
+assert_eq "$(git -C "$GDP_WT" show --name-only --format= HEAD)" $'WORK_LOG.md\nWORK_PLAN.md' \
+    "3b-b: the commit carries the two edited documents and never the receipt file (staging is by exact path)"
+assert_eq "$(judge_head_hash "$GDP_WT")" "$GDP_STAMP_FREE" \
+    "3b-b: Judge's #15220 recomputation of the committed head region reproduces the receipt hash"
 assert_eq "$(grep -c 'lock:release' "$GDP_CALLS")" "1" "3b-b: the verb released the docs-guide lock exactly once"
 assert_eq "yes" "$(awk '/^telemetry:record/{t=NR} /^lock:release/{r=NR} END{print (t && r && t<r) ? "yes" : "no"}' "$GDP_CALLS")" \
     "3b-b: telemetry is recorded BEFORE the lock is released, so the record can carry the lock-hold age (#6136)"
@@ -254,6 +321,99 @@ guide_docs_pr_run
 assert_eq "$GDP_RC" "0" "3b-d: the tick exits 0"
 assert_contains "$(guide_docs_pr_body)" '- **WORK_PLAN check**: NOT RUN (render-hash none, ' \
     "3b-d: an empty receipt value falls back to NOT RUN / none"
+
+# 3b-e. (#17358) A caller-supplied `written` receipt is refused. The hash of
+# the STAMPED region is what a tick used to publish; it can no longer be
+# recorded by hand, and the refused call publishes nothing.
+tick e
+if "$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt record --docs-worktree "$GDP_WT" \
+    --outcome written --render-hash "$GDP_STAMPED" 2>/dev/null; then
+    fail "3b-e: work-plan-receipt record must refuse outcome 'written'"
+else
+    pass "3b-e: work-plan-receipt record refuses outcome 'written'"
+fi
+if [[ -e "$GDP_WT/.loom-work-plan-receipt" ]]; then
+    fail "3b-e: the refused call left a receipt file behind"
+else
+    pass "3b-e: the refused call published no receipt"
+fi
+
+# 3b-f. (#17358) A failed splice publishes no `written` receipt — not even
+# an earlier one. A first splice succeeds and leaves its receipt; a second
+# then faces this fixture's marker-less WORK_PLAN.md, refuses, and must take
+# the stale receipt with it so nothing can be read as this call's write.
+tick f
+printf '# Work Plan\n\n<!-- guide:plan-body:start -->\nOLD\n<!-- guide:plan-body:end -->\n' > "$GDP_WT/WORK_PLAN.md"
+"$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$GDP_WT" \
+    <<<"$(printf '%s\n%s\n' "$GDP_STAMP" "$GDP_REGION")" >/dev/null
+if [[ -e "$GDP_WT/.loom-work-plan-receipt" ]]; then
+    pass "3b-f: fixture — the first splice left a written receipt"
+else
+    fail "3b-f: fixture — the first splice must leave a written receipt"
+fi
+echo plan > "$GDP_WT/WORK_PLAN.md"
+if "$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$GDP_WT" <<<"X" 2>/dev/null; then
+    fail "3b-f: a plan without the marker pair must refuse the splice"
+else
+    pass "3b-f: a plan without the marker pair refuses the splice"
+fi
+if [[ -e "$GDP_WT/.loom-work-plan-receipt" ]]; then
+    fail "3b-f: a failed splice left a receipt file behind"
+else
+    pass "3b-f: a failed splice leaves no receipt, stale or fresh, so it can never be read as 'written'"
+fi
+guide_docs_pr_run
+assert_eq "$GDP_RC" "0" "3b-f: the tick exits 0"
+assert_contains "$(guide_docs_pr_body)" '- **WORK_PLAN check**: NOT RUN (render-hash none, ' \
+    "3b-f: after a failed splice Step 5 renders NOT RUN, never 'written'"
+assert_eq "$(git -C "$GDP_WT" show --name-only --format= HEAD)" 'WORK_LOG.md' \
+    "3b-f: only the work log was committed"
+
+# 3b-g. Git runs clean filters at the worktree root. Exercise both the
+# optional driver's silent fallback and the required driver's hard error
+# when the tracked rules file is missing from the filtering context.
+for required in false true; do
+    tick "filter-$required"
+    printf 'WORK_PLAN.md filter=plan\n' > "$GDP_WT/.gitattributes"
+    printf 's/working title/canonical title/g\n' > "$GDP_WT/plan-clean.sed"
+    git -C "$GDP_WT" config filter.plan.clean 'sed -f plan-clean.sed'
+    git -C "$GDP_WT" config filter.plan.required "$required"
+    printf '<!-- guide:plan-body:start -->\nold title\n<!-- guide:plan-body:end -->\n' > "$GDP_WT/WORK_PLAN.md"
+    git -C "$GDP_WT" add -- .gitattributes plan-clean.sed WORK_PLAN.md
+    git -C "$GDP_WT" commit -qm 'Add plan filter fixture'
+    if ! verb_hash="$(printf '%s\nworking title\n' "$GDP_STAMP" | \
+        "$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$GDP_WT")"; then
+        fail "3b-g (required=$required): splice with a repository-local clean filter"
+        continue
+    fi
+    guide_docs_pr_run
+    assert_eq "$GDP_RC" 0 "3b-g (required=$required): create-docs-pr succeeds"
+    oracle_hash="$(judge_head_hash "$GDP_WT")"
+    assert_eq "$oracle_hash" "$(printf 'canonical title\n' | hash_of)" \
+        "3b-g (required=$required): Git committed the filtered plan"
+    assert_eq "$verb_hash" "$oracle_hash" "3b-g (required=$required): splice prints the committed hash"
+    assert_contains "$(guide_docs_pr_body)" "- **WORK_PLAN check**: written (render-hash $oracle_hash, " \
+        "3b-g (required=$required): the PR receipt carries the committed hash"
+done
+
+# If the required filter itself fails, preserve even uncommitted plan text
+# and leave Step 5 with neither an index change nor a stale written receipt.
+printf 'uncommitted footer\n' >> "$GDP_WT/WORK_PLAN.md"
+cp "$GDP_WT/WORK_PLAN.md" "$GDP_SANDBOX/plan-before"
+before_index="$(git -C "$GDP_WT" rev-parse :WORK_PLAN.md)"
+git -C "$GDP_WT" config filter.plan.clean false
+if "$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$GDP_WT" <<<"different title" 2>/dev/null; then
+    fail "3b-g: a failed required filter must refuse the splice"
+else
+    pass "3b-g: a failed required filter refuses the splice"
+fi
+if cmp -s "$GDP_SANDBOX/plan-before" "$GDP_WT/WORK_PLAN.md" && [[ ! -e "$GDP_WT/.loom-work-plan-receipt" ]]; then
+    pass "3b-g: filter failure preserves the working plan and clears the previous receipt"
+else
+    fail "3b-g: filter failure must preserve the working plan and clear the previous receipt"
+fi
+assert_eq "$(git -C "$GDP_WT" rev-parse :WORK_PLAN.md)" "$before_index" \
+    "3b-g: the failed preview preserves the real index entry"
 
 # ---------------------------------------------------------------------------
 # Test 4: the no-free-text rule is stated in the role text
@@ -340,15 +500,16 @@ assert_not_contains "$UWP_BODY" 'rm -f ' \
 # Test 6: the render-hash line computes the real sha256 prefix
 # ---------------------------------------------------------------------------
 echo ""
-echo "Test 6: WORK_PLAN_RENDER_HASH is the first 12 hex of the body's sha256"
+echo "Test 6: the prompt's inline render hash (the outcomes that do not write) is the first 12 hex of the body's sha256"
 
 HASH_LINE="$(grep -m1 'WORK_PLAN_RENDER_HASH="$(printf' "$GUIDE_MD" | sed 's/^[[:space:]]*//')"
 SANDBOX_RUN="$SANDBOX/hash"
 mkdir -p "$SANDBOX_RUN"
 FIXTURE_RENDER='## Ready
 
-- **#1234**: fixture issue
-'
+- **#1234**: fixture issue'
+# No trailing newline: `new_body` arrives through `$(...)`, which strips them,
+# so the inline hash and the verb's derived hash (Test 6b) see the same body.
 {
     printf 'new_body=%q\n' "$FIXTURE_RENDER"
     printf '%s\n' "$HASH_LINE"
@@ -359,6 +520,88 @@ EXPECTED_HASH="$(printf '%s\n' "$FIXTURE_RENDER" | { sha256sum 2>/dev/null || sh
 assert_eq "$RESULT" "$EXPECTED_HASH" \
     "the extracted hash assignment equals an independently computed 12-hex sha256 prefix"
 
+# 6b. (#17358) The verb's derived hash for a STAMPED splice of that same body
+# is the same stamp-free value: one render, one hash, whichever side
+# computes it — and never the hash of the stamped region the verb wrote.
+echo ""
+echo "Test 6b: the splice verb derives the same stamp-free hash for a stamped write (#17358)"
+STAMP_LINE='_Generated: 2026-12-10T09:00:00Z (snapshot; compare against live labels)_'
+STAMPED_HASH="$(printf '%s\n%s\n' "$STAMP_LINE" "$FIXTURE_RENDER" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)"
+SPLICE_WT="$SANDBOX/hash-splice"
+git init -q "$SPLICE_WT"
+printf 'head\n<!-- guide:plan-body:start -->\nOLD\n<!-- guide:plan-body:end -->\ntail\n' > "$SPLICE_WT/WORK_PLAN.md"
+VERB_HASH="$("$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$SPLICE_WT" \
+    <<<"$(printf '%s\n%s\n' "$STAMP_LINE" "$FIXTURE_RENDER")")"
+assert_eq "$VERB_HASH" "$RESULT" \
+    "the verb's printed hash for a stamped write equals the prompt's inline hash of the bare body"
+assert_eq "$VERB_HASH" "$EXPECTED_HASH" \
+    "the verb's printed hash is the independently computed stamp-free 12-hex sha256 prefix"
+if [[ "$VERB_HASH" != "$STAMPED_HASH" ]]; then
+    pass "the derived hash is not the stamped region's hash ($STAMPED_HASH)"
+else
+    fail "the derived hash must differ from the stamped region's hash"
+fi
+assert_eq "$("$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt read --docs-worktree "$SPLICE_WT" --field receipt)" "written" \
+    "the splice verb recorded outcome 'written' itself"
+assert_eq "$("$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt read --docs-worktree "$SPLICE_WT" --field render_hash)" "$VERB_HASH" \
+    "the recorded receipt carries the derived stamp-free hash"
+
+# 6c. Compare the public verb with Judge on actual commits. An existing
+# CRLF blob under text=auto is preserved by git add, even though a fresh
+# path under that attribute would be normalized.
+echo ""
+echo "Test 6c: receipt parity with the committed WORK_PLAN.md blob"
+for mode in lf crlf verbatim legacy-auto; do
+    SPLICE_WT="$SANDBOX/hash-$mode"
+    git init -q "$SPLICE_WT"
+    git -C "$SPLICE_WT" config user.name test
+    git -C "$SPLICE_WT" config user.email test@example.com
+    git -C "$SPLICE_WT" config commit.gpgsign false
+    git -C "$SPLICE_WT" config core.autocrlf false
+    git -C "$SPLICE_WT" config core.safecrlf false
+    payload=$'A\r\nB'
+    case "$mode" in
+        lf|crlf) attr="text eol=$mode" ;;
+        verbatim) attr=-text; payload=$'A\001CR\001\r\nB' ;;
+        legacy-auto) attr=-text ;;
+    esac
+    printf 'WORK_PLAN.md %s\n' "$attr" > "$SPLICE_WT/.gitattributes"
+    printf 'head\n<!-- guide:plan-body:start -->\nOLD\r\n<!-- guide:plan-body:end -->\ntail\n' > "$SPLICE_WT/WORK_PLAN.md"
+    git -C "$SPLICE_WT" add -- .gitattributes WORK_PLAN.md
+    git -C "$SPLICE_WT" commit -qm base
+    if [[ "$mode" == crlf ]]; then
+        rm -- "$SPLICE_WT/WORK_PLAN.md"
+        git -C "$SPLICE_WT" checkout-index -- WORK_PLAN.md
+        assert_eq "$(grep -F '<!-- guide:plan-body:start -->' "$SPLICE_WT/WORK_PLAN.md")" \
+            $'<!-- guide:plan-body:start -->\r' "6c ($mode): Git checked out a CRLF marker line"
+    elif [[ "$mode" == legacy-auto ]]; then
+        printf 'WORK_PLAN.md text=auto\n' > "$SPLICE_WT/.gitattributes"
+    fi
+    before_index="$(git -C "$SPLICE_WT" rev-parse :WORK_PLAN.md)"
+    if ! VERB_HASH="$(printf '%s\n%s\n' "$STAMP_LINE" "$payload" | \
+        "$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$SPLICE_WT")"; then
+        fail "6c ($mode): the splice must accept these inputs"
+        continue
+    fi
+    assert_eq "$(git -C "$SPLICE_WT" rev-parse :WORK_PLAN.md)" "$before_index" \
+        "6c ($mode): the splice leaves the real Git index untouched"
+    git -C "$SPLICE_WT" add -- WORK_PLAN.md
+    git -C "$SPLICE_WT" commit -qm splice
+    oracle_hash="$(judge_head_hash "$SPLICE_WT")"
+    assert_eq "$VERB_HASH" "$oracle_hash" "6c ($mode): the splice prints Judge's hash of the committed region"
+    assert_eq "$("$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt read --docs-worktree "$SPLICE_WT" --field render_hash)" \
+        "$oracle_hash" "6c ($mode): the receipt carries Judge's hash of the committed region"
+done
+
+# A later stdin failure must invalidate the successful CLI receipt.
+if printf '\377' | "$LOOM_DAEMON_SELF_BIN" guide work-plan-splice --docs-worktree "$SPLICE_WT" 2>/dev/null; then
+    fail "6c: invalid UTF-8 on stdin must refuse the splice"
+else
+    pass "6c: invalid UTF-8 on stdin refuses the splice"
+fi
+assert_eq "$("$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt read --docs-worktree "$SPLICE_WT" --field receipt)" "" \
+    "6c: invalid UTF-8 leaves no stale written receipt"
+
 # ---------------------------------------------------------------------------
 # Test 7: the generated SKILL.md mirror is in sync (#14204)
 # ---------------------------------------------------------------------------
@@ -368,10 +611,13 @@ echo "Test 7: the loom-guide SKILL.md mirror carries the receipt contract"
 # Same installed-first resolution as guide.md above: the skill mirror ships
 # under defaults/, and a consumer repo's installed copy (if it has one) sits
 # at .agents/skills/. Neither layout present -> nothing to assert here.
-if [[ -f "$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md"
-elif [[ -f "$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md"
+SKILL_MD_TMP=""
+if [[ -f "$REPO_ROOT/.agents/skills/loom-guide/references/guide-documents.md" ]]; then
+    SKILL_MD_TMP="$(mktemp)"; cat "$REPO_ROOT/.agents/skills/loom-guide/references"/guide-documents*.md > "$SKILL_MD_TMP"
+    SKILL_MD="$SKILL_MD_TMP"
+elif [[ -f "$REPO_ROOT/defaults/.agents/skills/loom-guide/references/guide-documents.md" ]]; then
+    SKILL_MD_TMP="$(mktemp)"; cat "$REPO_ROOT/defaults/.agents/skills/loom-guide/references"/guide-documents*.md > "$SKILL_MD_TMP"
+    SKILL_MD="$SKILL_MD_TMP"
 else
     echo "SKIP: no loom-guide SKILL.md mirror in this layout" >&2
     SKILL_MD=""
@@ -385,6 +631,11 @@ if [[ -n "$SKILL_MD" ]]; then
         "the generated SKILL.md mirror carries the Step 5 verb call (#15851)"
     assert_doc_lacks "$SKILL_MD" 'create_docs_pr() {' \
         "the generated SKILL.md mirror no longer carries the inline function"
+    assert_doc_contains "$SKILL_MD" 'WORK_PLAN_RENDER_HASH="$written_render_hash"' \
+        "the generated SKILL.md mirror carries the verb-derived hash of a written plan (#17358)"
+    assert_doc_lacks "$SKILL_MD" 'record_work_plan_receipt "written"' \
+        "the generated SKILL.md mirror never records 'written' from the prompt (#17358)"
+    rm -f "$SKILL_MD_TMP"
 fi
 
 # ---------------------------------------------------------------------------

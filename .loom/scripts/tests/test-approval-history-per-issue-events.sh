@@ -64,8 +64,8 @@ resolve_shipped() {
     fi
 }
 
-GUIDE_MD="$(resolve_shipped ".claude/commands/loom/guide.md" "defaults/.claude/commands/loom/guide.md")"
-SKILL_MD="$(resolve_shipped ".agents/skills/loom-guide/SKILL.md" "defaults/.agents/skills/loom-guide/SKILL.md")"
+GUIDE_MD="$(resolve_shipped ".claude/commands/loom/guide-unblocking.md" "defaults/.claude/commands/loom/guide-unblocking.md")"
+SKILL_MD="$(resolve_shipped ".agents/skills/loom-guide/references/guide-unblocking.md" "defaults/.agents/skills/loom-guide/references/guide-unblocking.md")"
 PARK_MD="$(resolve_shipped ".loom/docs/park-record.md" "defaults/docs/park-record.md")"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"

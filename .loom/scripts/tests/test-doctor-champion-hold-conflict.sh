@@ -18,7 +18,7 @@ if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
 else
     PROMPT_DIR="$(cd "$SCRIPTS_DIR/../.claude/commands/loom" && pwd)"
 fi
-DOCTOR_MD="$PROMPT_DIR/doctor.md"
+DOCTOR_MD="$PROMPT_DIR/doctor-finding-work.md"
 
 TESTS_RUN=0
 TESTS_FAILED=0

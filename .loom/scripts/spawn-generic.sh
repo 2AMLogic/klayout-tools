@@ -202,6 +202,50 @@ if [[ -n "${LOOM_SERVICE_TIER:-}" ]]; then
     log_warn "spawn-generic($RUNTIME_NAME): LOOM_SERVICE_TIER='$LOOM_SERVICE_TIER' has no equivalent for this runtime; ignoring it"
 fi
 
+# --- Non-stock `/loom:<role>` prompt expansion for Tier-3 adapters (`agy`, etc.; #17339) ---
+# Under `"stock"` (the default), passthrough argv is untouched byte-for-byte.
+# Under `"minimal"`, `"freehand"`, or `"auto"`, `/loom:<role> [args]` expands into
+# the `<3.5 KB` minimal role contract + truthful `Time budget:` header from the
+# trusted primary checkout (`--git-common-dir` parent, never an untrusted PR worktree).
+_resolve_generic_trusted_workspace() {
+    if [[ -n "${LOOM_WORKSPACE:-}" && -d "${LOOM_WORKSPACE}" ]]; then
+        (cd "$LOOM_WORKSPACE" && pwd -P)
+        return 0
+    fi
+    local _gc=""
+    if _gc="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && [[ -n "$_gc" && -d "$_gc/.." ]]; then
+        (cd "$_gc/.." && pwd -P)
+        return 0
+    fi
+    if _gc="$(git rev-parse --show-toplevel 2>/dev/null)" && [[ -n "$_gc" && -d "$_gc" ]]; then
+        (cd "$_gc" && pwd -P)
+        return 0
+    fi
+    pwd -P
+}
+
+if [[ "$HAS_PROMPT" == "true" && "$PROMPT" == /loom:* && -f "${_SCRIPT_DIR}/lib/expand-role-prompt.sh" ]]; then
+    # shellcheck source=./lib/expand-role-prompt.sh
+    source "${_SCRIPT_DIR}/lib/expand-role-prompt.sh"
+    _gen_ws="$(_resolve_generic_trusted_workspace)"
+    _gen_role="$(loom_extract_prompt_role "$PROMPT")"
+    _gen_req="$(loom_read_configured_prompt_profile "$_gen_ws" "$_gen_role")"
+    _gen_eff="$(loom_resolve_effective_prompt_profile "$_gen_req" "$RUNTIME_NAME" "${LOOM_MODEL:-}" "$PROMPT")"
+    if [[ "$_gen_eff" == "minimal" || "$_gen_eff" == "freehand" ]]; then
+        _gen_expanded="$(loom_expand_role_prompt "$PROMPT" "$_gen_ws" "$_gen_eff")"
+        _gen_max_bytes="${LOOM_GENERIC_MAX_ARGV_PROMPT_BYTES:-100000}"
+        _gen_exp_bytes="$(LC_ALL=C printf '%s' "$_gen_expanded" | wc -c | tr -d '[:space:]')"
+        if (( _gen_exp_bytes <= _gen_max_bytes )); then
+            PROMPT="$_gen_expanded"
+            log_info "spawn-generic($RUNTIME_NAME): promptProfile=$_gen_eff role=${_gen_role:-none} expanded_bytes=$_gen_exp_bytes"
+        else
+            log_warn "spawn-generic($RUNTIME_NAME): expanded prompt for role=${_gen_role:-none} is ${_gen_exp_bytes}B (> ${_gen_max_bytes}B MAX_ARG_STRLEN guard); keeping unexpanded prompt"
+        fi
+        unset _gen_expanded _gen_max_bytes _gen_exp_bytes
+    fi
+    unset _gen_ws _gen_role _gen_req _gen_eff
+fi
+
 # --- Prompt delivery: configured flag, else positional (last argv element) ---
 # The guarded ${arr[@]+"${arr[@]}"} expansion (matches spawn-codex.sh) avoids
 # an "unbound variable" error under `set -u` on bash 3.2 (macOS's default

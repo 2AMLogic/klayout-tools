@@ -68,7 +68,7 @@ else
     PROMPT_DIR="$(cd "$SCRIPTS_DIR/../.claude/commands/loom" && pwd)"
 fi
 CHAMPION_MD="$PROMPT_DIR/champion-pr-merge.md"
-GUIDE_MD="$PROMPT_DIR/guide.md"
+GUIDE_MD="$PROMPT_DIR/guide-unblocking.md"
 
 source "$TEST_DIR/lib/assert.sh"
 

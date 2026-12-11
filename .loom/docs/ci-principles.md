@@ -237,8 +237,8 @@ to ignore red. So the `report` job is part of the mechanism, not a nicety:
   Identity lives in the title, which is why the lookup ignores labels and the
   issue body asks that the title be left unchanged.
 
-SigNoz needs nothing workflow-side: `loom-daemon ci-telemetry` captures every
-run of every workflow of the configured owners by auto-discovery, so the daily
+SigNoz needs nothing workflow-side: the `github-events` path captures every
+run of every workflow of the captured owners, so the daily
 run's durations, outcomes and logs are queryable from the day it lands
 ([`ci-observability.md`](ci-observability.md)).
 

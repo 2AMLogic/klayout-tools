@@ -158,22 +158,93 @@ assert_decision allow "CDPATH: Bash redirect inside the managed worktree still a
     "$(run_guard "$BASHES" "$(bash_input "echo x > $WT/src/f.sh" "$TMPROOT")" "$DECOY")"
 
 echo ""
-echo "--- source contract: every quoted parent-relative cd in the shipped hooks clears CDPATH (prose excepted) ---"
+echo "--- source contract scanner: judges each cd on a line by the CDPATH= before that cd (fixture lines, not shipped hooks) ---"
+# Prints `file:line:<cd …>` for every cd whose text up to the next cd on its line holds
+# `..` and that has no `CDPATH=` assignment immediately before it. Comment-only lines
+# are prose. Per cd, not per line (#17316): `[^"]*` cannot cross the inner quote of
+# cd "$(dirname "$0")/..", and a line-wise CDPATH= filter hides an unguarded cd that
+# shares a line with a guarded one.
+scan_unguarded_parent_cd() {
+    awk '
+        /^[[:space:]]*#/ { next }
+        {
+            work = " " $0
+            n = 0; off = 0; rest = work
+            while (match(rest, /[^A-Za-z0-9_]cd[[:space:]]/)) {
+                n++; starts[n] = off + RSTART + 1
+                off = starts[n] + 2
+                rest = substr(work, off + 1)
+            }
+            for (i = 1; i <= n; i++) {
+                end = length(work)
+                if (i < n) {
+                    lead = substr(work, 1, starts[i + 1] - 1)
+                    sub(/( *[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)+[[:space:]]*$/, "", lead)
+                    end = length(lead)
+                }
+                seg = substr(work, starts[i], end - starts[i] + 1)
+                before = substr(work, 1, starts[i] - 1)
+                sub(/[[:space:]]*(&&|\|\||[;&|])[[:space:]]*$/, "", seg)
+                if (seg !~ /\.\./ || before ~ /[^A-Za-z0-9_]CDPATH=[^[:space:]]*[[:space:]]+$/) continue
+                printf "%s:%d:%s\n", FILENAME, FNR, seg
+            }
+        }' "$@"
+}
+
+SCANFX="$TMPROOT/cdpath-scan"
+mkdir -p "$SCANFX"
+cat > "$SCANFX/mixed.sh" <<'EOF'
+root="$(CDPATH='' cd -- "$common/.." && pwd)"; cd "$other/.."
+cd "$first/.." && CDPATH='' cd -- "$second/.."
+EOF
+cat > "$SCANFX/nested.sh" <<'EOF'
+lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib" 2>/dev/null && pwd)/x.sh"
+cd -- "x/.."
+EOF
+cat > "$SCANFX/clear.sh" <<'EOF'
+    # cd "x/.." and CDPATH='' cd "y/.." are prose on a comment-only line
+lib="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib" 2>/dev/null && pwd)/x.sh"
+root=$(cd "$dir" 2>/dev/null && CDPATH='' cd -- "$common/.." 2>/dev/null && pwd -P) || return 0
+cd "$plain" && pwd
+EOF
+scan_out="$(cd "$SCANFX" && scan_unguarded_parent_cd mixed.sh nested.sh clear.sh)"
+scan_shown="${scan_out//$'\n'/ | }"
+scan_shown="${scan_shown:-nothing}"
+if grep -qxF 'mixed.sh:1:cd "$other/.."' <<<"$scan_out" && grep -qxF 'mixed.sh:2:cd "$first/.."' <<<"$scan_out" \
+        && ! grep -q 'CDPATH=' <<<"$scan_out"; then
+    pass "scanner: one guarded and one unguarded parent-relative cd on a line flags the unguarded cd alone, in either order"
+else
+    fail "scanner: one guarded and one unguarded parent-relative cd on a line flags the unguarded cd alone, in either order (got: $scan_shown)"
+fi
+if grep -qxF 'nested.sh:1:cd "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib" 2>/dev/null && pwd)/x.sh"' <<<"$scan_out" \
+        && grep -qxF 'nested.sh:2:cd -- "x/.."' <<<"$scan_out"; then
+    pass "scanner: a nested-quote cd operand holding .. is flagged without CDPATH= right before it (cd -- form included)"
+else
+    fail "scanner: a nested-quote cd operand holding .. is flagged without CDPATH= right before it (cd -- form included) (got: $scan_shown)"
+fi
+scan_n="$(printf '%s\n' "$scan_out" | grep -c '^.' || true)"
+if [[ "$scan_n" -eq 4 && "$scan_out" != *"clear.sh:"* ]]; then
+    pass "scanner: CDPATH='' right before the cd, a ..-free cd and comment-only lines are not flagged"
+else
+    fail "scanner: CDPATH='' right before the cd, a ..-free cd and comment-only lines are not flagged (got: $scan_shown)"
+fi
+
+echo ""
+echo "--- source contract: every parent-relative cd in the shipped hooks has CDPATH= right before it (prose excepted) ---"
 static_files=()
 for _f in "$HOOKS_DIR"/*.sh "$REPO_ROOT/defaults/hooks"/*.template "$WRAPPER"; do
     [[ -f "$_f" ]] && static_files+=("${_f#"$REPO_ROOT/"}")
 done
 static_bad=""
 if [[ "${#static_files[@]}" -gt 0 ]]; then
-    static_bad="$(cd "$REPO_ROOT" && grep -nE 'cd +(-- +)?"[^"]*\.\.' "${static_files[@]}" 2>/dev/null \
-        | grep -v 'CDPATH=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+    static_bad="$(cd "$REPO_ROOT" && scan_unguarded_parent_cd "${static_files[@]}")"
 fi
 if [[ "${#static_files[@]}" -eq 0 ]]; then
     fail "source: no hook sources found under $HOOKS_DIR (discovery broke; not a pass)"
 elif [[ -z "$static_bad" ]]; then
-    pass "source: every quoted parent-relative cd in the hook sources clears CDPATH (${#static_files[@]} files scanned)"
+    pass "source: every parent-relative cd in the shipped hooks has CDPATH= right before it, each cd judged on its own (${#static_files[@]} files scanned)"
 else
-    fail "source: every quoted parent-relative cd in the hook sources clears CDPATH; offending lines:
+    fail "source: every parent-relative cd in the shipped hooks has CDPATH= right before it, each cd judged on its own; offending cds:
 $static_bad"
 fi
 

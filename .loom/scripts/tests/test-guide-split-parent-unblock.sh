@@ -34,12 +34,20 @@ was_previously_approved() { echo "$APPROVED"; }
 
 POSTED=""
 
-for copy in \
-    "defaults/.claude/commands/loom/guide.md" \
-    "defaults/.agents/skills/loom-guide/SKILL.md"; do
-    f="$REPO_ROOT/$copy"
+BUNDLE_TMP="$(mktemp -d)"
+trap 'rm -rf "$BUNDLE_TMP"' EXIT
+cat "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking.md" \
+    "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking-pr.md" > "$BUNDLE_TMP/cmd.md"
+cat "$REPO_ROOT/defaults/.agents/skills/loom-guide/references/guide-unblocking.md" \
+    "$REPO_ROOT/defaults/.agents/skills/loom-guide/references/guide-unblocking-pr.md" > "$BUNDLE_TMP/skill.md"
+
+for copy_spec in \
+    "defaults/.claude/commands/loom/guide-unblocking*.md:$BUNDLE_TMP/cmd.md" \
+    "defaults/.agents/skills/loom-guide/references/guide-unblocking*.md:$BUNDLE_TMP/skill.md"; do
+    copy="${copy_spec%%:*}"
+    f="${copy_spec#*:}"
     echo "Copy: $copy"
-    if [[ ! -f "$f" ]]; then fail "$copy exists"; continue; fi
+    if [[ ! -s "$f" ]]; then fail "$copy exists"; continue; fi
 
     BLOCK="$(sed -n '/^      split_out=\$(loom-daemon forge parent split-state/,/^      fi$/p' "$f")"
     if [[ -z "$BLOCK" ]]; then fail "extract split-parent block from $copy"; continue; fi

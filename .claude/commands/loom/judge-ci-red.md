@@ -5,6 +5,7 @@ disable-model-invocation: true
 
 **Load when**: `loom-daemon forge wait-checks` printed `LOOM-CHECKS-RED`, or
 `post-verdict.sh … approved` exited 6, and a CI-failing verdict is next.
+For pending CI with no check-runs, follow [Zero check-runs at the reviewed head](judge-ci-pending.md#zero-check-runs-at-the-reviewed-head).
 
 ## Why this exists
 
@@ -30,17 +31,18 @@ If you came here from a raw RED or an approval refusal without that evidence,
 take one bounded snapshot:
 
 ```bash
-err="$(mktemp)"; first="$(loom-daemon forge wait-checks <number> --timeout 20 --settle-red 2>"$err" | head -n1)"
+loom-daemon forge wait-checks <number> --timeout 20 --settle-red
 ```
 
-Treat a snapshot stamped for a different head as `LOOM-CHECKS-HEAD-MOVED`.
+Read the first stdout line and any stderr directly from the tool result, including after an `agy` wakeup. Treat a snapshot stamped for a different head as `LOOM-CHECKS-HEAD-MOVED`.
 
 | First line | Action |
 |---|---|
 | `LOOM-CHECKS-HEAD-MOVED*` | Hand back per judge.md "When CI is Pending" so a later Judge reviews the new head. |
 | `LOOM-CHECKS-TIMEOUT*` | CI is pending: nothing has failed yet, or the only failure is a check no Actions read can address (the stderr `--settle-red: already failing` note names it; such a check waits for every check to settle, #12011). A CI-failing verdict requires a failing job whose log is readable. Hand back per judge.md "When CI is Pending" in a daemon Judge step (`step-judge-*` sweep id) or a batch. Only an attended/manual single-PR invocation without a `step-judge-*` sweep id may instead wait in the foreground with `--timeout 1800 --settle-red`. |
+| `LOOM-CHECKS-NO-RUN*` | Follow judge.md "When CI is Pending", including the zero-check-runs exception. |
 | `LOOM-CHECKS-GREEN*` / `-NONE*` | The red was superseded. Continue the review. |
-| `LOOM-CHECKS-RED*` | Red: every failing job has completed, whether or not its run has. `$err` holds `<name>\t<url>\t<run_id>` per failing check. Go to step 2. |
+| `LOOM-CHECKS-RED*` | Red: every failing job has completed, whether or not its run has. Stderr prints `<name>\t<url>\t<run_id>` per failing check. Go to step 2. |
 | `-ERROR*` or empty (older binary without `--settle-red`, or Gitea) | Run `gh pr checks <number>` once. If any check is still pending, treat it as TIMEOUT. |
 
 ## 2. Name the failing test or step
@@ -67,7 +69,7 @@ gh api repos/{owner}/{repo}/actions/runs/<run_id>/jobs --jq '.jobs[] | select(.c
   `--allow-escape-sequences` is required: a runner log carries ANSI color
   codes, and without it `gh api` exits 1 printing nothing (measured). A `gh`
   too old for the flag rejects it (`unknown flag`): run the same command
-  without it, as `ci_telemetry` falls back to.
+  without it.
 
 Write down the failing **test** (full path, e.g.
 `observability::sender::tests::a_batch_is_cut_at_the_byte_budget_and_never_below_one_envelope`).
@@ -190,4 +192,3 @@ green, but only for a verdict carrying `<!-- loom:ci-gate-only -->` (put it in
 the body only when CI is the **sole** finding) and no `loom:blocked` other than
 a park record with no blocker and `reason="ci-gate"`. If you must park it:
 `loom-daemon park-record apply --issue <number> --reason ci-gate --by judge`.
-
