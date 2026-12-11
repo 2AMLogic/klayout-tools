@@ -662,6 +662,16 @@ unit-tested per capability:
 | `forge-secrets` | `gh secret`, `gh variable`, `gh auth token/login/refresh/logout/setup-git`, `gh auth status --show-token`, `gh api …/secrets` or `…/variables`, also behind leading options (`gh -R o/r secret list`) |
 | `credential-store` | any word, redirect target or Edit/Write path is under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.git-credentials`, `~/.kube`, `~/.azure`, `~/.config/gh`, `~/.config/gcloud`, `~/.docker/config.json`, `~/.loom/tokens` or `~/.claude/.credentials.json` |
 
+**Heredoc bodies** are data only when every command on the heredoc's line is a
+recognised non-executing reader (`cat`, `tee`, `printf`, `echo`, `git commit`) and any file it writes
+is a data file (`.md`, `.txt`, `.json`, `.yml`, `.log`), so a review body that
+starts a line with `ssh` or `kubectl` can be written with `cat > f.md <<'EOF'`.
+Everything else is live and scanned like commands: a shell or interpreter
+(`bash`, `sh -s`, `python`, `ssh host`), a pipe into one (`cat <<'EOF' | bash`),
+an unknown consumer, a `.sh`, extensionless or other-extension target, and a
+line the lexer cannot classify. An unquoted delimiter's `$( )`/backtick bodies
+are scanned regardless of the target.
+
 A command word is found the way the shell would find it. Quotes and backslashes
 are honoured, so `"s"sh` is `ssh` and `gh pr comment --body "use ssh"` is not a
 command. `;`, `&&`, `|` and newlines separate commands. `$(…)`, backticks and
@@ -2639,7 +2649,7 @@ contamination, preserved for investigation." The pop happened to conflict, so
 nothing was lost this time (the Judge ran `git reset --hard` to discard the
 partial application and verified the stash stack was intact afterward) — but a
 **clean** pop would have silently dropped the preserved entry with no recovery
-path. See `defaults/roles/judge.md`'s "Rebase Check" section for the
+path. See `defaults/.claude/commands/loom/judge-merge-conflicts.md` (ex-`judge.md`'s "Rebase Check" section, issue #13957) for the
 prescribed alternative (merge `origin/main` into the PR branch inside an
 isolated worktree, never a main-checkout test-merge).
 

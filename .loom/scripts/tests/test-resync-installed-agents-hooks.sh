@@ -150,6 +150,74 @@ if [[ "$(cat "$REPO/.claude/settings.json")" == "$before" && "$OUT" != *"not wir
     pass "a pinned settings.json is neither wired nor reported on"
 else fail "out=$OUT"; fi
 
+echo "Case 7: resync creates and idempotently merges .agents/hooks.json (#17277)"
+make_fixture
+printf '#!/usr/bin/env bash\n' > "$REPO/defaults/hooks/guard-agy-bridge.sh"
+printf '#!/usr/bin/env bash\n' > "$REPO/.loom/hooks/guard-agy-bridge.sh"
+chmod +x "$REPO/defaults/hooks/guard-agy-bridge.sh" "$REPO/.loom/hooks/guard-agy-bridge.sh"
+run
+if [[ -f "$REPO/.agents/hooks.json" ]] \
+      && jq -e '.["loom-guards"].PreToolUse[0].matcher == "*" and .["loom-guards"].PreToolUse[0].hooks[0].command == "../.loom/hooks/guard-agy-bridge.sh" and .["loom-guards"].Stop[0].command == "../.loom/hooks/guard-agy-bridge.sh"' \
+         "$REPO/.agents/hooks.json" >/dev/null 2>&1; then
+    pass "fresh .agents/hooks.json created with loom-guards"
+else fail "rc=$RC out=$OUT hooks=$(cat "$REPO/.agents/hooks.json" 2>/dev/null || true)"; fi
+snap="$(cat "$REPO/.agents/hooks.json")"
+run
+if [[ "$(cat "$REPO/.agents/hooks.json")" == "$snap" && "$OUT" != *".agents/hooks.json"* ]]; then
+    pass "repeat resync leaves .agents/hooks.json untouched"
+else fail "out=$OUT"; fi
+
+echo "Case 8: resync merges loom-guards into existing .agents/hooks.json preserving sibling keys"
+make_fixture
+printf '#!/usr/bin/env bash\n' > "$REPO/defaults/hooks/guard-agy-bridge.sh"
+printf '#!/usr/bin/env bash\n' > "$REPO/.loom/hooks/guard-agy-bridge.sh"
+chmod +x "$REPO/defaults/hooks/guard-agy-bridge.sh" "$REPO/.loom/hooks/guard-agy-bridge.sh"
+mkdir -p "$REPO/.agents"
+cat > "$REPO/.agents/hooks.json" <<'JSON'
+{
+  "repo-skills-handoff": {
+    "Stop": [{"type": "command", "command": "./handoff.sh"}]
+  }
+}
+JSON
+run
+if jq -e '.["repo-skills-handoff"].Stop[0].command == "./handoff.sh" and .["loom-guards"].PreToolUse[0].hooks[0].command == "../.loom/hooks/guard-agy-bridge.sh"' \
+      "$REPO/.agents/hooks.json" >/dev/null 2>&1; then
+    pass "sibling key repo-skills-handoff preserved alongside loom-guards"
+else fail "hooks=$(cat "$REPO/.agents/hooks.json") out=$OUT"; fi
+
+echo "Case 9: --dry-run previews .agents/hooks.json without writing; invalid JSON, pinned, and symlinked left untouched"
+make_fixture
+printf '#!/usr/bin/env bash\n' > "$REPO/defaults/hooks/guard-agy-bridge.sh"
+printf '#!/usr/bin/env bash\n' > "$REPO/.loom/hooks/guard-agy-bridge.sh"
+chmod +x "$REPO/defaults/hooks/guard-agy-bridge.sh" "$REPO/.loom/hooks/guard-agy-bridge.sh"
+OUT="$(cd "$REPO" && LOOM_DAEMON_BIN="$FAKE" bash "$RESYNC" --dry-run 2>&1)"; RC=$?
+if [[ "$OUT" == *"would create .agents/hooks.json"* && ! -e "$REPO/.agents/hooks.json" ]]; then
+    pass "--dry-run previews without creating .agents/hooks.json"
+else fail "rc=$RC out=$OUT"; fi
+
+mkdir -p "$REPO/.agents"
+printf '{broken\n' > "$REPO/.agents/hooks.json"
+run
+if [[ "$(cat "$REPO/.agents/hooks.json")" == "{broken" ]]; then
+    pass "invalid JSON .agents/hooks.json untouched"
+else fail "out=$OUT"; fi
+
+rm -f "$REPO/.agents/hooks.json"
+printf '.agents/hooks.json\n' > "$REPO/.loom/resync-ignore"
+run
+if [[ ! -e "$REPO/.agents/hooks.json" ]]; then
+    pass "pinned .agents/hooks.json not created"
+else fail "out=$OUT"; fi
+
+rm -rf "$REPO/.agents" "$REPO/.loom/resync-ignore"
+mkdir -p "$WORKDIR/linked-agents"
+ln -s "$WORKDIR/linked-agents" "$REPO/.agents"
+run
+if [[ ! -e "$WORKDIR/linked-agents/hooks.json" ]]; then
+    pass "symlinked .agents not written through"
+else fail "out=$OUT"; fi
+
 echo
 echo "Ran $TESTS_RUN checks, $TESTS_FAILED failed"
 [[ $TESTS_FAILED -eq 0 ]]

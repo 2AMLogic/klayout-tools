@@ -7,7 +7,7 @@ for fn in check_and_unblock_prs pr_has_superseding_block pr_trusted_marker pr_co
   eval "$(sed -n "/^$fn() {\$/,/^}\$/p" "$DOC")"
 done
 # #15193: the PR twin's all-or-nothing gate, shared with guide.md's issue side.
-eval "$(sed -n "/^deps_fully_resolved() {\$/,/^}\$/p" "$HERE/../../.claude/commands/loom/guide.md")"
+eval "$(sed -n "/^deps_fully_resolved() {\$/,/^}\$/p" "$HERE/../../.claude/commands/loom/guide-unblocking.md")"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

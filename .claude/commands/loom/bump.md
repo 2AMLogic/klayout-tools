@@ -1,3 +1,6 @@
+---
+description: "Quick-bump and tag a generic project's version across package.json, Cargo.toml, or VERSION"
+---
 # Version Bump + Tag (generic)
 
 You are bumping the version of this repository — a **generic project**, not necessarily Loom itself.

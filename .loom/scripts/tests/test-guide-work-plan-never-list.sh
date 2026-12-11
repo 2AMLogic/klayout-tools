@@ -56,10 +56,12 @@ if [[ -f "$REPO_ROOT/.loom/roles/guide-documents.md" ]]; then
 else
     ROLE_MD="$REPO_ROOT/defaults/roles/guide-documents.md"
 fi
-if [[ -f "$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md"
-elif [[ -f "$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md"
+if [[ -f "$REPO_ROOT/.agents/skills/loom-guide/references/guide-documents.md" ]]; then
+    SKILL_MD="$(mktemp)"; trap 'rm -f "$SKILL_MD"' EXIT
+    cat "$REPO_ROOT/.agents/skills/loom-guide/references"/guide-documents*.md > "$SKILL_MD"
+elif [[ -f "$REPO_ROOT/defaults/.agents/skills/loom-guide/references/guide-documents.md" ]]; then
+    SKILL_MD="$(mktemp)"; trap 'rm -f "$SKILL_MD"' EXIT
+    cat "$REPO_ROOT/defaults/.agents/skills/loom-guide/references"/guide-documents*.md > "$SKILL_MD"
 else
     echo "SKIP: no loom-guide SKILL.md mirror in this layout" >&2
     SKILL_MD=""

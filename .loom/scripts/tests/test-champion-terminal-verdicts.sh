@@ -55,7 +55,7 @@ DOCS_DIR="$(pick_dir .loom/docs defaults/docs)"
 CHAMPION_MD="$ROLE_DIR/champion.md"
 PROMO_MD="$ROLE_DIR/champion-issue-promo.md"
 TARGETED_MD="$ROLE_DIR/champion-targeted.md"
-CURATOR_MD="$ROLE_DIR/curator.md"
+CURATOR_RAW_MD="$ROLE_DIR/curator.md"
 THROUGHPUT_DOC="$DOCS_DIR/promotion-throughput.md"
 STATE_DOC="$DOCS_DIR/label-state-machine.md"
 LABELS_YML="$REPO_ROOT/.github/labels.yml"
@@ -93,7 +93,7 @@ echo "================================"
 echo "test-champion-terminal-verdicts.sh (#11860)"
 echo "================================"
 
-for f in "$CHAMPION_MD" "$PROMO_MD" "$TARGETED_MD" "$CURATOR_MD" "$THROUGHPUT_DOC" "$STATE_DOC" "$LABELS_YML"; do
+for f in "$CHAMPION_MD" "$PROMO_MD" "$TARGETED_MD" "$CURATOR_RAW_MD" "$THROUGHPUT_DOC" "$STATE_DOC" "$LABELS_YML"; do
     if [[ ! -f "$f" ]]; then
         echo "FATAL: shipped file not found: $f" >&2
         exit 1
@@ -106,6 +106,11 @@ fi
 
 FIXTURE_DIR="$(mktemp -d)"
 trap 'rm -rf "$FIXTURE_DIR"' EXIT
+cat "$ROLE_DIR/curator.md" \
+    "$ROLE_DIR/curator-finding-work.md" \
+    "$ROLE_DIR/curator-activities.md" \
+    "$ROLE_DIR/curator-dependencies.md" > "$FIXTURE_DIR/curator-bundle.md"
+CURATOR_MD="$FIXTURE_DIR/curator-bundle.md"
 mkdir -p "$FIXTURE_DIR/bin" "$FIXTURE_DIR/view/bin" "$FIXTURE_DIR/view/.loom/scripts"
 
 cat >"$FIXTURE_DIR/issues.json" <<'EOF'

@@ -14,7 +14,7 @@ pass() { TESTS_RUN=$((TESTS_RUN + 1)); echo "  PASS: $1"; }
 fail() { TESTS_RUN=$((TESTS_RUN + 1)); TESTS_FAILED=$((TESTS_FAILED + 1)); echo "  FAIL: $1"; }
 rec() { printf '{"at":"%s","transient":{"cause":"%s","attempt":%s}}' "$1" "$2" "$3"; }
 
-for copy in "defaults/.claude/commands/loom/guide.md" "defaults/.agents/skills/loom-guide/SKILL.md"; do
+for copy in "defaults/.claude/commands/loom/guide-unblocking-pr.md" "defaults/.agents/skills/loom-guide/references/guide-unblocking-pr.md"; do
     f="$REPO_ROOT/$copy"; echo "Copy: $copy"
     [[ -f "$f" ]] || { fail "$copy exists"; continue; }
     LINE="$(grep -m1 '^[[:space:]]*first_at=\$(jq' "$f")"

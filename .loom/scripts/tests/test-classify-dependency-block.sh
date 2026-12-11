@@ -1234,8 +1234,10 @@ echo "--- Doc pins: the Champion prose actually calls the gate ---"
         "champion-reference.md's decision table documents the defer condition"
     assert_doc_lacks "$CURATOR_MD" "--check-fact-unescalate" \
         "curator.md no longer removes loom:operator via the fact de-escalation (#11861)"
-    assert_doc_contains "$CURATOR_MD" "Operator-held issues: no Curator action (#11861)" \
-        "curator.md states the retirement in its own section"
+    assert_doc_lacks "$PROMPT_DIR/curator-dependencies.md" "--check-fact-unescalate" \
+        "curator-dependencies.md no longer removes loom:operator via the fact de-escalation (#11861)"
+    assert_doc_contains "$PROMPT_DIR/curator-dependencies.md" "Operator-held issues: no Curator action (#11861)" \
+        "curator-dependencies.md states the retirement in its own section"
     assert_doc_contains "$CHAMPION_PROMO_MD" "## Revision" \
         "champion-issue-promo.md documents how a Curator-appended Revision section interacts with BODY_HASH (#7650)"
 }

@@ -95,7 +95,8 @@ of author; `label` and `incident-report` stay scoped to their populations.
 ## The record
 
 A gated issue proceeds only once a **premise record** exists in its body or one
-of its comments. The last chunk carrying a marker wins.
+of its comments. The latest marker opener wins. An unterminated latest
+marker makes the record malformed.
 
 ```text
 <!-- loom:premise-check exists=yes deliberate=yes reversal=yes verdict=operator-decision -->
@@ -114,7 +115,8 @@ premise-evidence: defaults/scripts/tests/test-loom-daemon-watchdog.sh:1118 — T
 typo like `delibrate=no` silently defaulting to "absent" is the one failure a
 gate must not have.
 
-Companion lines, in the **same** comment as the marker:
+Companion lines go after the marker in the same body or comment. A newer
+marker in that body or comment starts a new record with its own lines.
 
 - `premise-evidence: <path>[:line] — <what it asserts>`
 - `premise-searched: <path>` — what you read

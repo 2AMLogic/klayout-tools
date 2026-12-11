@@ -16,7 +16,7 @@ check() { # name expected_rc body [blocked_at]
     if [[ "$rc" == "$2" ]]; then pass "$1"; else fail "$1 (rc=$rc, expected $2)"; fi
 }
 
-for copy in "defaults/.claude/commands/loom/guide.md" "defaults/.agents/skills/loom-guide/SKILL.md"; do
+for copy in "defaults/.claude/commands/loom/guide-unblocking-pr.md" "defaults/.agents/skills/loom-guide/references/guide-unblocking-pr.md"; do
     f="$REPO_ROOT/$copy"; echo "Copy: $copy"
     [[ -f "$f" ]] || { fail "$copy exists"; continue; }
     FN="$(sed -n '/^awaiting_revision_park() {/,/^}$/p' "$f")"

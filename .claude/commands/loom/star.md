@@ -1,3 +1,6 @@
+---
+description: "File one loom:triage + loom:important (or loom:very-important) issue via create-issue.sh"
+---
 # Star (file one `loom:important` issue)
 
 File exactly one issue in the current repo, labelled `loom:triage` and

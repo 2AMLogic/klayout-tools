@@ -3,7 +3,7 @@
 #
 # A PR can implement requirements the issue superseded before Judge review.
 # judge.md "Spec Reconciliation" has Judge record the reviewed spec via
-# spec_reconcile() (judge-reference.md). This suite EXTRACTS that function from
+# spec_reconcile() (defined once in judge-evaluation.md, the owner of that section). This suite EXTRACTS that function from
 # the shipped markdown and RUNS it on canned issue/comment JSON (no prose
 # assertions, #7992). Hermetic: no forge, no network.
 #
@@ -18,7 +18,14 @@ if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
 else
     PROMPT_DIR="$(cd "$SCRIPTS_DIR/../.claude/commands/loom" && pwd)"
 fi
-JUDGE_REF_MD="$PROMPT_DIR/judge-reference.md"
+# The Judge prompt is split (#17278): judge.md is the core index, and the
+# `## Spec Reconciliation` procedure (with spec_reconcile()) is owned by
+# judge-evaluation.md, which core step 4 links. Defined exactly once, in that
+# owner (#17340 single-source invariant); neither the core nor judge-reference.md
+# may hold a second copy.
+JUDGE_CORE_MD="$PROMPT_DIR/judge.md"
+JUDGE_MD="$PROMPT_DIR/judge-evaluation.md"
+JUDGE_REF_MD="$PROMPT_DIR/judge-reference.md"  # sibling: must NOT define the function (#17340)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 TESTS_RUN=0; TESTS_FAILED=0
@@ -28,20 +35,29 @@ assert_contains() { [[ "$1" == *"$2"* ]] && pass "$3" || fail "$3 (missing '$2' 
 assert_not_contains() { [[ "$1" != *"$2"* ]] && pass "$3" || fail "$3 (unexpected '$2' in: ${1//$'\n'/ | })"; }
 
 command -v jq >/dev/null || { echo "FATAL: jq required" >&2; exit 1; }
-[[ -f "$JUDGE_REF_MD" ]] || { echo "FATAL: not found: $JUDGE_REF_MD" >&2; exit 1; }
+[[ -f "$JUDGE_MD" ]] || { echo "FATAL: not found: $JUDGE_MD" >&2; exit 1; }
 
 FN_SRC="$(awk '
     /^spec_reconcile\(\) \{$/ { infn = 1 }
     infn { print }
     infn && /^\}$/ { exit }
-' "$JUDGE_REF_MD")"
+' "$JUDGE_MD")"
 if [[ -z "$FN_SRC" ]] || ! bash -n <(printf '%s\n' "$FN_SRC"); then
-    echo "FATAL: could not extract a parseable spec_reconcile() from $JUDGE_REF_MD" >&2
+    echo "FATAL: could not extract a parseable spec_reconcile() from $JUDGE_MD" >&2
     exit 1
 fi
-pass "spec_reconcile() extracted from the shipped judge-reference.md and parses as bash"
+pass "spec_reconcile() extracted from the shipped judge-evaluation.md owner and parses as bash"
 # shellcheck disable=SC1090
 eval "$FN_SRC"
+
+# Single source (#17340): defined exactly once in the owner, never in the core index or the sibling.
+CORE_DEFS="$(grep -c '^spec_reconcile() {$' "$JUDGE_MD")"
+INDEX_DEFS="$(grep -c '^spec_reconcile() {$' "$JUDGE_CORE_MD" || true)"
+[[ "$INDEX_DEFS" -eq 0 ]] && pass "judge.md core index holds no second definition" || fail "judge.md core index defines spec_reconcile() ($INDEX_DEFS)"
+grep -q 'judge-evaluation.md' "$JUDGE_CORE_MD" && pass "judge.md core links the owning judge-evaluation.md" || fail "judge.md core does not link judge-evaluation.md"
+REF_DEFS="$(grep -c '^spec_reconcile() {$' "$JUDGE_REF_MD" || true)"
+[[ "$CORE_DEFS" -eq 1 ]] && pass "judge-evaluation.md defines spec_reconcile() exactly once" || fail "judge-evaluation.md defines spec_reconcile() $CORE_DEFS times"
+[[ "$REF_DEFS" -eq 0 ]] && pass "judge-reference.md holds no second definition" || fail "judge-reference.md still defines spec_reconcile() ($REF_DEFS)"
 
 # listing <body> <comment-12-updated_at>: REST shape, issue first.
 listing() {

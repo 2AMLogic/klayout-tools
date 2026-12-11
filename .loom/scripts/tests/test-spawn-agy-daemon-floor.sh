@@ -42,14 +42,16 @@ for target in "$SCRIPTS_DIR/spawn-worker.sh" "$SCRIPTS_DIR/spawn-agy.sh"; do
     fi
 done
 
-# Build an isolated consumer-layout workspace holding the shipped scripts.
+# Build an isolated consumer-layout workspace holding the shipped scripts and guard bridge.
 FAKE_ROOT="$TMPROOT/ws"
-mkdir -p "$FAKE_ROOT/.loom/scripts" "$TMPROOT/empty-install" "$TMPROOT/empty-target"
+mkdir -p "$FAKE_ROOT/.loom/scripts" "$FAKE_ROOT/.loom/hooks" "$TMPROOT/empty-install" "$TMPROOT/empty-target"
 git init -q "$FAKE_ROOT" >/dev/null 2>&1
 for f in spawn-worker.sh spawn-agy.sh spawn-aider.sh spawn-generic-launch.sh spawn-generic.sh; do
     cp "$SCRIPTS_DIR/$f" "$FAKE_ROOT/.loom/scripts/$f"
     chmod +x "$FAKE_ROOT/.loom/scripts/$f"
 done
+cp "$SCRIPTS_DIR/../hooks/guard-agy-bridge.sh" "$FAKE_ROOT/.loom/hooks/guard-agy-bridge.sh"
+chmod +x "$FAKE_ROOT/.loom/hooks/guard-agy-bridge.sh"
 cp -R "$SCRIPTS_DIR/lib" "$FAKE_ROOT/.loom/scripts/lib"
 
 SHIPPED_WORKER="$FAKE_ROOT/.loom/scripts/spawn-worker.sh"

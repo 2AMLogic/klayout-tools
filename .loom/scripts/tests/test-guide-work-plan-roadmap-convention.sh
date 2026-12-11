@@ -37,9 +37,14 @@ grep_lacks() { # file pattern description
     if grep -q -- "$2" "$1" 2>/dev/null; then fail "$3 (forbidden pattern found in $1)"; else pass "$3"; fi
 }
 
-for copy in "defaults/.claude/commands/loom/guide-documents.md" "defaults/.agents/skills/loom-guide-documents/SKILL.md"; do
-    f="$REPO_ROOT/$copy"; echo "Copy: $copy"
-    [[ -f "$f" ]] || { fail "$copy exists"; continue; }
+GUIDE_DOCS_SKILL_TMP="$(mktemp)"
+trap 'rm -f "$GUIDE_DOCS_SKILL_TMP"' EXIT
+cat "$REPO_ROOT/defaults/.agents/skills/loom-guide/references"/guide-documents*.md > "$GUIDE_DOCS_SKILL_TMP"
+
+for copy in "defaults/.claude/commands/loom/guide-documents.md" "defaults/.agents/skills/loom-guide/references/guide-documents*.md"; do
+    if [[ "$copy" == *"*"* ]]; then f="$GUIDE_DOCS_SKILL_TMP"; else f="$REPO_ROOT/$copy"; fi
+    echo "Copy: $copy"
+    [[ -s "$f" ]] || { fail "$copy exists"; continue; }
 
     # 1. Table row names the snapshot role.
     grep_has "$f" '| \*\*WORK_PLAN.md\*\* | Backlog snapshot from current GitHub label state |' \

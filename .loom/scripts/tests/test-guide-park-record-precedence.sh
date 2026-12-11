@@ -114,8 +114,13 @@ gh() {
     esac
 }
 
+cat "$REPO_ROOT/defaults/.claude/commands/loom/guide.md" \
+    "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking.md" > "$TMPD/cmd-guide-bundle.md"
+cat "$REPO_ROOT/defaults/.agents/skills/loom-guide/SKILL.md" \
+    "$REPO_ROOT/defaults/.agents/skills/loom-guide/references/guide-unblocking.md" > "$TMPD/skill-guide-bundle.md"
+
 for copy in "defaults/.claude/commands/loom/guide.md" "defaults/.agents/skills/loom-guide/SKILL.md"; do
-    f="$REPO_ROOT/$copy"; echo "Copy: $copy"
+    if [[ "$copy" == *"SKILL.md" ]]; then f="$TMPD/skill-guide-bundle.md"; else f="$TMPD/cmd-guide-bundle.md"; fi; echo "Copy: $copy"
     [[ -f "$f" ]] || { fail "$copy exists"; continue; }
     PD="$(sed -n '/^parse_dependencies() {$/,/^}$/p' "$f")"
     HR="$(sed -n '/^has_restore_note() {/,/^}$/p' "$f")"

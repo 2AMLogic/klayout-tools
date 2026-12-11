@@ -87,18 +87,18 @@ else
     PROMPT_DIR="$(cd "$SCRIPTS_DIR/../.claude/commands/loom" && pwd)"
     SKILLS_DIR="$(cd "$SCRIPTS_DIR/../.agents/skills" && pwd)"
 fi
-JUDGE_MD="$PROMPT_DIR/judge.md"
-DOCTOR_MD="$PROMPT_DIR/doctor.md"
-JUDGE_SKILL="$SKILLS_DIR/loom-judge/SKILL.md"
-DOCTOR_SKILL="$SKILLS_DIR/loom-doctor/SKILL.md"
+JUDGE_RAW_MD="$PROMPT_DIR/judge.md"
+DOCTOR_RAW_MD="$PROMPT_DIR/doctor.md"
+JUDGE_RAW_SKILL="$SKILLS_DIR/loom-judge/SKILL.md"
+DOCTOR_RAW_SKILL="$SKILLS_DIR/loom-doctor/SKILL.md"
 SHARED_MD="$PROMPT_DIR/resync-pr-upstream-defects.md"
-SHARED_SKILL="$SKILLS_DIR/loom-resync-pr-upstream-defects/SKILL.md"
+SHARED_SKILL="$SKILLS_DIR/loom-judge/references/resync-pr-upstream-defects.md"
 LAND_RESYNC="$SCRIPTS_DIR/land-resync-commit.sh"
 RESYNC="$SCRIPTS_DIR/resync-installed.sh"
 
 source "$TEST_DIR/lib/assert.sh"
 
-for f in "$JUDGE_MD" "$DOCTOR_MD" "$JUDGE_SKILL" "$DOCTOR_SKILL" "$SHARED_MD" "$SHARED_SKILL" "$LAND_RESYNC" "$RESYNC"; do
+for f in "$JUDGE_RAW_MD" "$DOCTOR_RAW_MD" "$JUDGE_RAW_SKILL" "$DOCTOR_RAW_SKILL" "$SHARED_MD" "$SHARED_SKILL" "$LAND_RESYNC" "$RESYNC"; do
     [[ -f "$f" ]] || { echo "FATAL: subject not found: $f" >&2; exit 1; }
 done
 
@@ -148,6 +148,14 @@ WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-resync-pr.XXXXXX")"
 # shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
 cleanup() { rm -rf "$WORKDIR" 2>/dev/null || true; }
 trap cleanup EXIT
+JUDGE_MD="$WORKDIR/judge-bundle.md"
+DOCTOR_MD="$WORKDIR/doctor-bundle.md"
+JUDGE_SKILL="$WORKDIR/judge-skill-bundle.md"
+DOCTOR_SKILL="$WORKDIR/doctor-skill-bundle.md"
+cat "$JUDGE_RAW_MD" "$PROMPT_DIR/judge-rebase.md" > "$JUDGE_MD"
+cat "$DOCTOR_RAW_MD" "$PROMPT_DIR/doctor-worktree.md" "$PROMPT_DIR/doctor-resync-gate.md" > "$DOCTOR_MD"
+cat "$JUDGE_RAW_SKILL" "$SKILLS_DIR/loom-judge/references/judge-rebase.md" > "$JUDGE_SKILL"
+cat "$DOCTOR_RAW_SKILL" "$SKILLS_DIR/loom-doctor/references/doctor-worktree.md" "$SKILLS_DIR/loom-doctor/references/doctor-resync-gate.md" > "$DOCTOR_SKILL"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 

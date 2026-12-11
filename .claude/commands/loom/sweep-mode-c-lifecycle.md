@@ -41,7 +41,7 @@ OPEN_ISSUES_START=$(gh api --paginate "repos/{owner}/{repo}/issues?state=open&pe
 echo "open issues at sweep start: ${OPEN_ISSUES_START} (${SWEEP_START_TS})"
 ```
 
-Carry both forward like `RUN_ID`, and append `role=#M` to `FILED_THIS_RUN` (`judge` / `doctor` / `orchestrator`) whenever a Judge or Doctor subagent's result reports an issue it created (`Filed: #M`) or you file one yourself — a Judge's follow-up still files under its own role's bar (`judge.md` → "Creating Follow-up Issues"), a Doctor's under `doctor.md`, and a PR opened during the run is not appended to this candidate list (the set is frozen: `sweep-arguments.md` → "Frozen candidate set"). If the read fails, proceed with `OPEN_ISSUES_START` empty; C3 then prints the end count without the delta.
+Carry both forward like `RUN_ID`, and append `role=#M` to `FILED_THIS_RUN` (`judge` / `doctor` / `orchestrator`) whenever a Judge or Doctor subagent's result reports an issue it created (`Filed: #M`) or you file one yourself — a Judge's follow-up still files under its own role's bar ([Handling Minor Concerns](judge-evaluation.md#handling-minor-concerns)), a Doctor's under `doctor.md`, and a PR opened during the run is not appended to this candidate list (the set is frozen: `sweep-arguments.md` → "Frozen candidate set"). If the read fails, proceed with `OPEN_ISSUES_START` empty; C3 then prints the end count without the delta.
 
 ### C0. Per-PR pre-flight (before any role dispatch)
 
