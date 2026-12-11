@@ -3115,6 +3115,7 @@ def _run_sim_corners(
         "probe_abort": probe_abort,
         **local_engine_kwargs,
     }
+    resume_subset = len(dispatch_points) < len(corner_points) and attach_job_id is None
     if not dispatch_points and backend in OFFHOST_BACKENDS and attach_job_id is None:
         # An all-covered resume dispatches nothing (#5775).
         corners_new, backend_engine_version, remote_environment = [], None, None
@@ -3126,10 +3127,8 @@ def _run_sim_corners(
                 {
                     "shard_fingerprint": shard_fingerprint,
                     "batch_netlist": netlist_digests,
-                    "explicit_points": dispatch_points
-                    if len(dispatch_points) < len(corner_points)
-                    and attach_job_id is None
-                    else None,
+                    "capacity_wait_flag": capacity_wait_s,
+                    "explicit_points": dispatch_points if resume_subset else None,
                 }
                 if backend == "batch"
                 else {}
@@ -3146,6 +3145,7 @@ def _run_sim_corners(
                 unit_count=len(dispatch_points),
                 timeout_s=timeout_s,
                 hosts=fleet_hosts,
+                capacity_wait_flag=capacity_wait_s,
             )
             shard_kwargs = {
                 "config": config,
