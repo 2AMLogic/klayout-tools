@@ -85,6 +85,43 @@ def _parse_um_boxes(
     ]
 
 
+def _parse_expected_conductor_boxes(
+    entry: dict[str, Any], spec_path: str, index: int, stackup_names: list[str]
+) -> dict[str, list[tuple[float, float, float, float]]]:
+    """Validate each role's expected footprint in selected-top coordinates."""
+    from .erc_spec import ErcError
+
+    key = "expected_conductor_boxes"
+    if key not in entry:
+        return {}
+    field = f"nets[{index}].{key}"
+    raw = entry[key]
+    if not isinstance(raw, dict) or not raw:
+        raise ErcError(f"spec '{spec_path}': {field} must be a non-empty object")
+    for conflict in (
+        "roles",
+        "unlabelled_allowed_boxes",
+        "unlabelled_allow_device_connected",
+    ):
+        if conflict in entry:
+            raise ErcError(f"spec '{spec_path}': {field} conflicts with {conflict}")
+    result = {}
+    for role, boxes in raw.items():
+        if role not in stackup_names:
+            raise ErcError(
+                f"spec '{spec_path}': {field} names unknown stackup role {role!r}"
+            )
+        if not isinstance(boxes, list) or not boxes:
+            raise ErcError(
+                f"spec '{spec_path}': {field}.{role} must be a non-empty array of boxes"
+            )
+        result[role] = [
+            _parse_um_box(box, f"{field}.{role}[{i}]", spec_path)
+            for i, box in enumerate(boxes)
+        ]
+    return result
+
+
 def _parse_tap_boxes(
     entry: dict[str, Any], spec_path: str, index: int
 ) -> list[tuple[float, float, float, float]]:
