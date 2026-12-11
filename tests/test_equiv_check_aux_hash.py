@@ -33,7 +33,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv
-from klayout_tools._digest import content_hash
+from klayout_tools._digest import content_hash, legacy_combined_content_hash
 from klayout_tools._provenance import combined_content_hash
 from klayout_tools.cli import main
 from klayout_tools.equiv import check_equiv_report, run_equiv
@@ -246,6 +246,37 @@ def test_sides_without_a_liberty_hash_to_nothing(tmp_path):
     _, gold, gate = _scenario(tmp_path)
 
     assert equiv._equiv_aux_hash(gold, gate) is None
+
+
+def test_check_legacy_source_digest_preserves_auxiliary_drift(tmp_path):
+    liberty = tmp_path / "cells.lib"
+    _write(liberty, _INVERTER_LIB)
+    _write(tmp_path / "a_gold.v", _RTL)
+    request, gold, gate = _scenario(
+        tmp_path, gold=_side(["a_gold.v"]), gate=_side(["gate.v"], liberty=liberty.name)
+    )
+    block = _input_block(gold, gate, liberty)
+    current = block["content_hash"]
+    legacy = legacy_combined_content_hash(gold["sources"] + gate["sources"])
+    assert legacy is not None and legacy != current
+    committed = _commit(tmp_path, {**block, "content_hash": legacy})
+
+    result = check_equiv_report(committed, request)
+    assert result["status"] == "match"
+    assert _entry(result, SOURCES_FIELD)["actual"] == current
+
+    _write(liberty, _BUFFER_LIB)
+    result = check_equiv_report(committed, request)
+    assert result["status"] == "drifted"
+    assert _entry(result, SOURCES_FIELD)["match"]
+    assert not _entry(result, AUX_FIELD)["match"]
+
+    _write(liberty, _INVERTER_LIB)
+    _write(tmp_path / "a_gold.v", _RTL + "// edit\n")
+    result = check_equiv_report(committed, request)
+    assert result["status"] == "drifted"
+    assert not _entry(result, SOURCES_FIELD)["match"]
+    assert _entry(result, AUX_FIELD)["match"]
 
 
 def test_check_matches_on_an_unchanged_liberty(tmp_path):
