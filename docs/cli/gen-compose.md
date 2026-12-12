@@ -3918,17 +3918,19 @@ second from the west side it faces. Omit both and the derived port carries no
 **Label to net.** The macro is extracted with `LayoutToNetlist` over the
 resolved PDK extraction deck's `metals`/`vias` stack (the connectivity model
 `klt extract` and `landed_on_block` use; this pass registers no devices, see
-"Landing distance" below). The port takes the metal the label sits on (a
-label on the deck's `metal_labels` purpose maps to its metal), its `net` is
-the label name, and `layer` is that metal. A name matching no text, a label
-on no conductor, or one name on two different nets is a hard error naming the
-label.
+"Landing distance" below). The label name becomes the port's `net`. A label
+on the deck's `metal_labels` purpose maps to its corresponding metal.
+A name matching no text, a label on no conductor, or one name on two
+different nets is a hard error naming the label.
 
-**Landing search (`access`).** Without `access` the port sits at the label
-position. With it, the port net's own shapes on the label's metal are searched
-for the nearest grid point where the via ladder up to `access.up_to` (a
-routing layer role such as `metal4`, as in `routing.layer_role`) is legal. The
-ladder and every pad/cut size are exactly what the router draws at a pin
+**Landing search (`access`).** Without `access` the port sits at the label's
+position on its metal layer. With `access`, the search tries that metal first.
+If it finds no legal point there and has budget left, it tries each higher
+metal on the via ladder in order, through `access.up_to` (a routing layer
+role such as `metal4`). Only shapes electrically connected to the label
+qualify. The derived port and its landing both report the chosen start
+layer in `layer`. The router draws only the remaining ladder from there.
+The ladder and every pad/cut size are exactly what the router draws at a pin
 (the via-drop ladder of #454/#1567 and its #1501/#2072/#2074/#2585 sizing;
 under `routing.minimal_ladder` that is the mode's smaller port-layer and
 intermediate pads, issue #9526 — a pin only those pads fit gets a landing),
@@ -3942,16 +3944,19 @@ and the rules come from the active deck:
 | a pad, merged with the layer metal it touches, *introduces* a notch narrower than the layer's `space` rule (the port net's own metal included: a pad wider than the run it lands on protrudes past it and notches the merged polygon). A notch the layer already carries away from the pad does not count — that is `klt drc`'s finding, not the landing's | `self_notch` |
 | a pad is closer than its metal's `space` rule to a *separate, non-touching* shape of the port net's own metal (a pad landing between two islands of one net leaves a gap to each; a shape the pad overlaps is the intended landing and is exempt) | `self_space` |
 
-The port is reported on the net's own layer at the chosen point, so the
-router's existing via-drop draws the stack there. Candidates are ranked by
-distance to the label (ties by `x`, then `y`), so the result is deterministic.
+Within each layer, candidates are ranked by distance to the label (ties by
+`x`, then `y`).
 `access` keys: `up_to` (required), `via_array` (`[rows, cols]`, default
 `[1, 1]`, each side at most 16), `keepout_layers`, `grid_um` (default a quarter of the pad side,
 snapped to the manufacturing grid; points are enumerated per net polygon, so long thin
-nets are fine, and a polygon the grid misses still gets one fallback point near its centre) and `max_candidates` (default 20000; a hit
-cap adds a `warnings[]` entry and `truncated: true`). When no point is legal
-the request fails (exit 1) with the per-category rejection counts and example
-candidates. An `up_to` role outside the metals stack (`"poly"`, `"tap"`) is
+nets are fine, and a polygon the grid misses still gets one fallback point near its centre) and `max_candidates`
+(default 20000 per port, shared across layers). `candidates_evaluated` counts
+points tested across those layers. When the cap cuts a layer's candidate
+list short, a successful landing reports `truncated: true` and adds a
+`warnings[]` entry. If the search finds no legal point, the request fails
+(exit 1) with rejection counts and examples. The error includes
+`[candidate cap reached]` when the budget cut the search short.
+An `up_to` role outside the metals stack (`"poly"`, `"tap"`) is
 rejected too, since no via ladder reaches the label's metal from it (issue
 #7957); the error names the effective `access.up_to` and tells you to set
 `ports_from_labels.access.up_to`, or the name's own `access.up_to`, to a metal
