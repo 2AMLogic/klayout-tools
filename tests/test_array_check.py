@@ -451,6 +451,42 @@ def test_bad_inputs(tmp_path, kwargs, match):
         run_array_check(str(path), layers, **kwargs)
 
 
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        (
+            {"cell": "BIT", "pitch_um": 10**400, "count": 2},
+            "--pitch must be finite, got 10",
+        ),
+        (
+            {"cell": "BIT", "pitch_um": float("inf"), "count": 2},
+            "--pitch must be finite, got inf",
+        ),
+        (
+            {"cell": "BIT", "pitch_um": True, "count": 2},
+            "--pitch must be a number, got True",
+        ),
+        (
+            {"layers": [_L], "mirror_axis": "x", "at_um": 10**400},
+            "--at must be finite, got 10",
+        ),
+        (
+            {"cell": "BIT", "pitch_um": 10.0, "count": 2, "tolerance_um": 10**400},
+            "--tolerance must be finite, got 10",
+        ),
+        (
+            {"layers": [_L], "translate_um": (10**400, 0.0)},
+            "--translate must be finite, got 10",
+        ),
+    ],
+)
+def test_non_finite_and_huge_int_inputs_raise_array_check_error(kwargs, match):
+    layers = kwargs.get("layers")
+    rest = {k: v for k, v in kwargs.items() if k != "layers"}
+    with pytest.raises(ArrayCheckError, match=match):
+        run_array_check("unread.gds", layers, **rest)
+
+
 def test_cli_json_and_exit_codes(tmp_path, capsys):
     path = tmp_path / "a.gds"
     _write(path)
