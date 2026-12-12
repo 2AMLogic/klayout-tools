@@ -481,10 +481,8 @@ def test_bad_inputs(tmp_path, kwargs, match):
     ],
 )
 def test_non_finite_and_huge_int_inputs_raise_array_check_error(kwargs, match):
-    layers = kwargs.get("layers")
-    rest = {k: v for k, v in kwargs.items() if k != "layers"}
     with pytest.raises(ArrayCheckError, match=match):
-        run_array_check("unread.gds", layers, **rest)
+        run_array_check("unread.gds", **kwargs)
 
 
 def test_cli_json_and_exit_codes(tmp_path, capsys):
