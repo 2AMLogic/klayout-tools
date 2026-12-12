@@ -91,6 +91,7 @@
         "klayout_tools.cli.output",
         "klayout_tools.cli.parser",
         "klayout_tools.cli.parsers",
+        "klayout_tools.cli.parsers.layout_inspect",
         "klayout_tools.cli.parsers.physical_checks",
         "klayout_tools.cli.parsers.verification",
         "klayout_tools.cli.parsers.yield_parsers"
