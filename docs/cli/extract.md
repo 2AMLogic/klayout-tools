@@ -403,11 +403,9 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   the batch overhead (120 s) and is never capped client-side; the runner wraps
   the extraction in `timeout` for `--timeout-s`. If that exceeds the fleet's
   `max_job_seconds` (default 3600 s; `$KLT_BATCH_MAX_JOB_SECONDS` / the fleet
-  env) the job would be killed at the ceiling, so before any S3 write the
-  client warns on stderr — or refuses with
-  `batch_job_ceiling_exceeded` under `job_ceiling_check: enforce` — naming the
-  setting to raise. Raising the ceiling is a fleet/worker change, not this
-  repo's.
+  env), before any S3 write the client warns on stderr — naming the setting to
+  raise — and still submits the job; the fleet kills a job still running at
+  the ceiling. Raising the ceiling is a fleet/worker change, not this repo's.
 - **No local fallback.** Every batch failure is an error (exit `1`) naming the
   job id, with the same `batch_*` `error.code` values as `klt netlist`, never
   a silent local run. `--check` re-verifies on this host only; combining it

@@ -334,17 +334,6 @@ def test_timeout_above_ceiling_warns_by_default_and_is_not_capped(
     )
 
 
-def test_timeout_above_ceiling_is_refused_when_enforced(
-    repo, fake, no_local_extract, monkeypatch, tmp_path, capsys
-):
-    monkeypatch.setattr(sim_batch, "_resolve_job_ceiling_check", lambda spec: "enforce")
-    assert main(_argv(repo, tmp_path / "o.spice", "--timeout-s", "5000")) == 1
-    error = _error(capsys)
-    assert error["code"] == sim_batch.BATCH_JOB_CEILING_CODE
-    assert sim_batch.MAX_JOB_SECONDS_ENV in error["message"]
-    assert fake.aws_calls() == []
-
-
 def test_raised_ceiling_admits_a_longer_timeout_silently(
     repo, fake, monkeypatch, tmp_path, capsys
 ):
