@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_int, require_finite_number
 from ._layout import validate_cells
 
 
@@ -18,11 +17,13 @@ class ArrayCheckError(Exception):
 
 
 def _finite(value: Any, flag: str) -> float:
-    if not is_number(value):
-        raise ArrayCheckError(f"{flag} must be a number, got {value!r}")
-    if not math.isfinite(value):
-        raise ArrayCheckError(f"{flag} must be finite, got {value!r}")
-    return float(value)
+    return require_finite_number(
+        value,
+        ArrayCheckError,
+        flag,
+        number_message="{field} must be a number, got {value!r}",
+        finite_message="{field} must be finite, got {value!r}",
+    )
 
 
 def _validate_symmetry(
