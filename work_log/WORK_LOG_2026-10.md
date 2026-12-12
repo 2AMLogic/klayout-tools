@@ -2,6 +2,65 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-12
+
+- **PR #3172**: feat(spec): accept inert _comment annotation in erc/power/mom specs
+- **PR #3171**: feat(sim-batch): pre-submit whole-job ceiling check for one-job batch requests
+- **PR #3170**: feat(signoff): grade T1 item 11 edge power ports + LEF abstract (provisional)
+- **PR #3169**: feat(lvs): opt-in strict top-level pin count check (#2845)
+- **PR #3166**: feat(scripts): bootstrap-auditor-python.sh for Python-less Linux audit hosts
+- **PR #3165**: Output-directory lock for pex/sim/place-and-route (#2770)
+- **PR #3164**: fix(build): give post-tag builds a distinct distribution version
+- **PR #3163**: klt sim: document expr/.meas limits and attribute .meas errors (#2826)
+- **PR #3162**: feat(asap7-drc): BEOL M1-M9 / V0-V9 rules for the ASAP7 deck (#2810)
+- **PR #3146**: feat(sta): report per-corner constraint completeness and unclocked registers
+- **PR #3145**: ci: enforce verb-module import boundaries statically
+- **PR #3142**: docs: P&R iteration-cost design spike and checkpoint-reuse spec (#2783)
+- **PR #3141**: docs: verify corner-aware slew/cap repair behavior (design spike)
+- **PR #3140**: feat(place-and-route): declare metal density coverage as unsupported (#2781)
+- **PR #3136**: feat(lef-abstract): structural self-check of emitted LEF (#2769)
+- **PR #3135**: docs(sim): clarify monte_carlo.seed reproducibility is per engine build (#2490)
+- **PR #3130**: feat(extract): --resistance-path shortest series path resistance query
+- **PR #3129**: feat(drc): list deck rules and run a selected rule subset (#2768)
+- **PR #3128**: feat(sta): opt-in propagated_clock for DEF mode + clock_mode response field
+- **PR #3127**: pex: per-net parasitic RC network integrity report
+- **PR #3126**: Document and regression-test the --repeat 0 attribution-only ERC profile recipe
+- **PR #3121**: perf(erc): bound active_layer gate-area intersection to per-net window (#2751)
+- **PR #3119**: feat(pdk): repoint SG13CMOS5L fetch to IHP-Open-PDK dev (#2720)
+- **PR #3118**: synthesize: report memory-mapping evidence (#2745)
+- **PR #2749**: chore(deps): lock file maintenance
+- **Issue #3150** (closed): Auditor Capability Request: Python and uv on klayout-tools audit host
+- **Issue #3131** (closed): Guard decision review: keep redirected stash creation flagged
+- **Issue #3120** (closed): Auditor Capability Request: provide a runnable Python environment for CLI smoke validation
+- **Issue #3105** (closed): signoff: no verb produces the artifact-anchored generic envelopes for T1 items 1, 9, 10
+- **Issue #2845** (closed): klt lvs reports status=match when the layout netlist has a top-level pin with no reference counterpart
+- **Issue #2839** (closed): T1 item 11: require edge-accessible power ports and LEF abstracts in klt signoff
+- **Issue #2837** (closed): klt pex --measure-command is unreleased, and extraction model differs between release 0.6.0 and main under the same version string
+- **Issue #2833** (closed): klt sim --backend batch: a 3600 s whole-job timeout discards every corner's results, and no per-job runtime estimate or auto-split
+- **Issue #2829** (closed): Auditor Capability Request: portable Python runtime on Linux audit host
+- **Issue #2826** (closed): klt sim: expr cannot reference .meas results; .meas WHEN expression failure surfaces only as 'produced no value'
+- **Issue #2823** (closed): Dev builds report version '<tag>+g<sha>', which satisfies '==<tag>' pins and silently replaces the tagged release
+- **Issue #2822** (closed): Spec-file verbs (klt erc etc.): strict unknown-key rejection breaks inline annotation keys like _comment
+- **Issue #2810** (closed): ASAP7 DRC deck phase 2: BEOL M1-M9 / V1-V9 and remaining V0 rules
+- **Issue #2783** (closed): Design spike: measure P&R iteration cost and specify safe checkpoint reuse
+- **Issue #2782** (closed): Design spike: verify corner-aware slew and capacitance repair behavior
+- **Issue #2781** (closed): place-and-route: declare metal-fill and density-check coverage
+- **Issue #2780** (closed): sta: report per-corner constraint completeness and unclocked registers
+- **Issue #2770** (closed): Output-directory lock so concurrent agent runs can't interleave
+- **Issue #2769** (closed): lef-abstract: structural self-check of emitted LEF
+- **Issue #2768** (closed): drc: list deck rules and run a selected rule subset
+- **Issue #2767** (closed): ci: enforce verb-module import boundaries statically
+- **Issue #2765** (closed): pex: point-to-point resistance query over a net's RC network
+- **Issue #2764** (closed): pex: per-net parasitic RC network integrity report (opens, islands, short candidates, bad R, C delta)
+- **Issue #2753** (closed): Allow sampled ERC walk attribution without a full profiling run
+- **Issue #2751** (closed): klt erc: active_layer gate-area intersection is O(nets x active polygons) and dominates runtime on dense layouts
+- **Issue #2745** (closed): synthesize: report memory-mapping evidence
+- **Issue #2739** (closed): klt sta times a routed post-CTS DEF with an ideal clock, so boundary hold checks miss the clock-tree insertion delay
+- **Issue #2736** (closed): design-agent: add an unscored sky130 analog charge-pump PLL alongside the behavioral reference
+- **Issue #2720** (closed): Repoint SG13CMOS5L PDK fetch to IHP-Open-PDK (the ihp-sg13cmos5l repo is archived)
+- **Issue #2490** (closed): sim: document that monte_carlo.seed is reproducible per engine build, not across them
+- **Issue #1779** (closed): Epic: ship unscored sky130 VCO/PLL variants alongside behavioral benchmark references
+
 ### 2026-10-11
 
 - **PR #3116**: docs(synthesize): observability negative-control design spike (#2746)

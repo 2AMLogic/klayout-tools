@@ -92,6 +92,7 @@
         "klayout_tools.cli.parser",
         "klayout_tools.cli.parsers",
         "klayout_tools.cli.parsers.physical_checks",
+        "klayout_tools.cli.parsers.verification",
         "klayout_tools.cli.parsers.yield_parsers"
       ],
       "public_import_any": true
@@ -590,6 +591,7 @@
         "klayout_tools.gen_compose_port_access",
         "klayout_tools.gen_compose_port_request",
         "klayout_tools.gen_compose_port_search",
+        "klayout_tools.gen_compose_port_stack",
         "klayout_tools.gen_compose_routing",
         "klayout_tools.gen_compose_same_net",
         "klayout_tools.gen_compose_via_cuts",

@@ -447,7 +447,11 @@ def derive_label_ports(
             "net": name,
             "x_um": landing["x_um"] if landing else x * dbu,
             "y_um": landing["y_um"] if landing else y * dbu,
-            "layer": {"layer": metal[0], "datatype": metal[1]},
+            "layer": (
+                dict(landing["layer"])
+                if landing
+                else {"layer": metal[0], "datatype": metal[1]}
+            ),
             **face,
         }
         if landing and landing["pad_side_um"] > 0:
