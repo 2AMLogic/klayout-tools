@@ -349,6 +349,7 @@ from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
+from .pdk_root_token import PdkRootSource, lazy_pdk_root_for_cell_library
 from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported names
     _CLOCK_LATENCY_BEGIN,
     _CLOCK_LATENCY_END,
@@ -654,11 +655,14 @@ def run_sta(
 
     cell_library, requested_corner, requested_corners = _resolve_pdk_selection(request)
 
-    # Issue #2635: the shared hard-macro declaration. Shape-validated here,
-    # before any PDK resolution or engine invocation; the corner-dependent
-    # half (which of a macro's per-corner liberties applies) is resolved
-    # per corner inside `_run_corner_session`.
-    macros = _validate_macros(request.get("macros"), request_dir, has_def=has_def)
+    macros = _validate_macros(
+        request.get("macros"),
+        request_dir,
+        has_def=has_def,
+        pdk_root=lazy_pdk_root_for_cell_library(
+            cell_library, PostRouteStaError, variant=pdk_variant, root=pdk_root
+        ),
+    )
 
     (
         clock_port,
@@ -2452,7 +2456,11 @@ def _validate_wire_load_estimate(
 
 
 def _validate_macros(
-    macros: Any, request_dir: str, *, has_def: bool = False
+    macros: Any,
+    request_dir: str,
+    *,
+    has_def: bool = False,
+    pdk_root: PdkRootSource = None,
 ) -> list[dict[str, Any]]:
     """Bind physical macro views and permit LEF-less black boxes in Verilog mode."""
     if has_def:
@@ -2463,6 +2471,7 @@ def _validate_macros(
         error_cls=PostRouteStaError,
         allow_blackbox=not has_def,
         allow_lef_binding=True,
+        pdk_root=pdk_root,
     )
 
 
@@ -2473,17 +2482,7 @@ def _resolve_liberty(
     variant: str | None = None,
     root: str | None = None,
 ) -> tuple[str, str, dict[str, Any]]:
-    """Resolve ``(liberty_path, corner, pdk_info)`` for ``cell_library``.
-    Raises :class:`PostRouteStaError` (never
-    :class:`~klayout_tools.pdk.PdkNotFoundError`).
-
-    Thin wrapper around :func:`klayout_tools.pdk_cells.resolve_liberty_for_cell_library`
-    (issue #1652) -- that shared implementation (including the IHP
-    single-underscore liberty-filename fallback, issue #1790) is what
-    ``synthesize.py`` and ``place_and_route.py``'s own ``_resolve_liberty``
-    wrappers call too, so all three modules stay in sync by construction;
-    only the exception type raised on each failure differs per module.
-    """
+    """Resolve ``(liberty_path, corner, pdk_info)`` for ``cell_library``."""
     return resolve_liberty_for_cell_library(
         cell_library,
         requested_corner,

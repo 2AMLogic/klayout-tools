@@ -331,7 +331,7 @@ def _preflight(
     """The checks done before any upload. The local backend's whole request
     contract runs first (#7583), so a request defect is one error before any
     fleet spend and outranks a packaging or fleet-config problem."""
-    checks = _validate_request_level(request, request_dir)
+    checks = _validate_request_level(request, request_dir, pdk_variant=pdk_variant)
     input_hash = _provenance.content_hash(checks.netlist_path)
     cell_library = checks.cell_library
     files = package_tree(request, request_dir)
