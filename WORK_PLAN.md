@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-12T07:22:41Z (snapshot; compare against live labels)_
+_Generated: 2026-12-12T21:32:49Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -47,6 +47,7 @@ Issues currently being built (`loom:building`).
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
+- **#9795**: klt extract docs advertise an unreachable job_ceiling_check: enforce mode
 - **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError)
 
 ## PRs Awaiting Review
@@ -60,6 +61,7 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
+- **#9869**: docs: align klt extract ceiling docs and tests with warn-and-submit
 
 ## Approved (Awaiting Merge)
 
@@ -96,6 +98,7 @@ Issues carrying `loom:curated`.
 - **#9763**: place-and-route: OpenROAD invocation.json does not record the command line, so a rejected-invocation failure cannot be diagnosed *(curated)* *(held)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
+- **#9795**: klt extract docs advertise an unreachable job_ceiling_check: enforce mode *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -114,11 +117,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
-| Held, no other bucket | 28 |
-| PRs awaiting review | 7 |
+| In Progress (`loom:building`) | 6 |
+| Held, no other bucket | 27 |
+| PRs awaiting review | 8 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 25 |
+| Curated | 26 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
