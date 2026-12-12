@@ -8,7 +8,7 @@ formatting -- no KLayout ``db`` dependency.
 from __future__ import annotations
 
 import math
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 from .decks import UnknownDeckError, get_deck, get_nominal_dbu
 from .gen import GenError
@@ -19,7 +19,14 @@ from .gen_layer_params import mfg_grid_um
 
 _LayerPair = tuple[int, int]
 _ViaHop = tuple[_LayerPair, _LayerPair, _LayerPair]
-_LayerFailure = tuple[int, bool, int, dict[str, int], dict[str, list[str]]]
+
+
+class _LayerFailure(NamedTuple):
+    evaluated: int
+    truncated: bool
+    step: int
+    counts: dict[str, int]
+    samples: dict[str, list[str]]
 
 
 def _min_spacing_um(variant: str, layer: _LayerPair) -> float:
@@ -111,36 +118,36 @@ def _candidate_ladders(
 
 def _raise_no_landing(
     name: str,
-    net_layer: _LayerPair,
     up_to: str,
     dbu: float,
-    primary: _LayerFailure,
-    extra: list[tuple[_LayerPair, int, dict[str, int]]],
+    failures: list[tuple[_LayerPair, _LayerFailure]],
+    truncated: bool,
 ) -> NoReturn:
-    n_cands, truncated, step, counts, samples = primary
-    if not n_cands:
+    net_layer, primary = failures[0]
+    if not any(failure.evaluated for _, failure in failures):
         raise GenComposeError(
             f"ports_from_labels: no candidate landing point for port '{name}' on "
             f"layer {net_layer[0]}/{net_layer[1]}: no grid point at "
-            f"grid_um={step * dbu:g} falls inside the net shapes and the net has "
-            "no shape to place a fallback point in -- lower access.grid_um or "
-            "check the net's geometry"
+            f"grid_um={primary.step * dbu:g} falls inside the net shapes and the "
+            "net has no shape to place a fallback point in -- lower access.grid_um "
+            "or check the net's geometry"
         )
-    summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
-    detail_lines = "; ".join(s for key in counts for s in samples[key])
+    summary = ", ".join(f"{k}: {v}" for k, v in primary.counts.items())
+    detail_lines = "; ".join(s for samples in primary.samples.values() for s in samples)
     higher = "".join(
-        f"; higher layer {layer[0]}/{layer[1]}: {count} candidate(s) rejected ("
-        + ", ".join(f"{k}: {v}" for k, v in sub_counts.items())
+        f"; higher layer {layer[0]}/{layer[1]}: "
+        f"{failure.evaluated} candidate(s) rejected ("
+        + ", ".join(f"{k}: {v}" for k, v in failure.counts.items())
         + ")"
-        for layer, count, sub_counts in extra
+        for layer, failure in failures[1:]
     )
     raise GenComposeError(
         f"ports_from_labels: no legal landing for port '{name}' on layer "
         f"{net_layer[0]}/{net_layer[1]} up to '{up_to}' -- "
-        f"{n_cands} candidate(s) rejected ({summary})"
-        + (" [candidate cap reached]" if truncated else "")
+        f"{primary.evaluated} candidate(s) rejected ({summary})"
         + (f". e.g. {detail_lines}" if detail_lines else "")
         + higher
+        + (" [candidate cap reached]" if truncated else "")
     )
 
 

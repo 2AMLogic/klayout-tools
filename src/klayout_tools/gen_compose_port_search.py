@@ -318,6 +318,7 @@ def _search_layer(
     ladder: tuple[_ViaHop, ...],
     label_xy: tuple[int, int],
     access: dict[str, Any],
+    remaining: int,
     keepout: Any,
     net_region: Any,
     pad_override_um: float | None,
@@ -342,7 +343,7 @@ def _search_layer(
     )
     step = max(mfg_dbu, (wanted_dbu // mfg_dbu) * mfg_dbu)
     candidates, truncated = _grid_candidates(
-        net_region, label_xy, step, access["max_candidates"], mfg_dbu
+        net_region, label_xy, step, remaining, mfg_dbu
     )
     counts = {
         "keep_out": 0,
@@ -377,7 +378,7 @@ def _search_layer(
         counts[category] += 1
         if len(samples[category]) < _REJECTION_SAMPLES:
             samples[category].append(f"({x * dbu:g}, {y * dbu:g}) um: {detail}")
-    return None, (len(candidates), truncated, step, counts, samples)
+    return None, _LayerFailure(len(candidates), truncated, step, counts, samples)
 
 
 def _search_landing(
@@ -405,14 +406,18 @@ def _search_landing(
     if ladder_error is not None:
         raise GenComposeError(f"ports_from_labels: port '{name}': {ladder_error}")
     keepout = _keepout_region(nets, access["keepout_layers"])
-    primary: _LayerFailure | None = None
-    extra: list[tuple[_LayerPair, int, dict[str, int]]] = []
+    failures: list[tuple[_LayerPair, _LayerFailure]] = []
     evaluated = 0
-    any_truncated = False
+    truncated = False
     for start_layer, sub_ladder in _candidate_ladders(net_layer, ladder or ()):
         net_region = nets.net_shapes(net, start_layer)
         if start_layer != net_layer and net_region.is_empty():
             continue
+        remaining = access["max_candidates"] - evaluated
+        if remaining == 0:
+            # The preceding layer used the last candidate; this one is unsearched.
+            truncated = True
+            break
         landing, failure = _search_layer(
             nets,
             variant,
@@ -422,6 +427,7 @@ def _search_landing(
             sub_ladder,
             label_xy,
             access,
+            remaining,
             keepout,
             net_region,
             pad_override_um,
@@ -429,14 +435,11 @@ def _search_landing(
         )
         if landing is not None:
             landing["candidates_evaluated"] += evaluated
-            landing["truncated"] = any_truncated or landing["truncated"]
             return landing
         assert failure is not None
-        evaluated += failure[0]
-        any_truncated = any_truncated or failure[1]
-        if primary is None:
-            primary = failure
-        else:
-            extra.append((start_layer, failure[0], failure[3]))
-    assert primary is not None
-    _raise_no_landing(name, net_layer, access["up_to"], nets.dbu, primary, extra)
+        failures.append((start_layer, failure))
+        evaluated += failure.evaluated
+        if failure.truncated:
+            truncated = True
+            break
+    _raise_no_landing(name, access["up_to"], nets.dbu, failures, truncated)
