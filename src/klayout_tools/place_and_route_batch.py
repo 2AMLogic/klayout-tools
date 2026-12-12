@@ -118,14 +118,24 @@ def package_tree(request: dict[str, Any], request_dir: str) -> list[tuple[str, s
 
 
 def _build_tarball(files: list[tuple[str, str]], path: str) -> None:
+    archived: dict[str, str] = {}
     with tarfile.open(path, "w:gz") as archive:
         for source, name in files:
+            if source in archived:
+                # Keep the original tree path and give the worker a safe alias.
+                link = tarfile.TarInfo(name)
+                link.type = tarfile.LNKTYPE
+                link.linkname = archived[source]
+                link.mode = os.stat(source).st_mode & 0o777
+                archive.addfile(_batch_common.scrub_tarinfo(link))
+                continue
             archive.add(
                 source,
                 arcname=name,
                 recursive=False,
                 filter=_batch_common.scrub_tarinfo,
             )
+            archived[source] = name
 
 
 def new_job_id() -> str:

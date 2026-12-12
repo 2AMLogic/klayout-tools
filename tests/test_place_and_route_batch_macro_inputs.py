@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import pdk
+from klayout_tools import pdk, place_and_route_batch
 from klayout_tools._digest import content_hash
 from klayout_tools.cli import main
 from test_macros_pdk_root import _populate_pdk_macros, _token_entry
@@ -65,6 +65,14 @@ def test_batch_ships_validated_macro_files(
     fake, monkeypatch, capsys, mode, lib_key, install_name
 ):
     args, files = _prepare(fake, monkeypatch, lib_key, mode, install_name)
+    request_path = Path(fake.request_path)
+    root = request_path.parent
+    tree = place_and_route_batch.package_tree(
+        json.loads(request_path.read_text()), str(root)
+    )
+    input_bytes = sum(Path(source).stat().st_size for source, _ in tree)
+    monkeypatch.setattr(place_and_route_batch, "MAX_BATCH_TREE_BYTES", input_bytes)
+
     status = main(args + (["--submit-only"] if mode == "async" else []))
     captured = capsys.readouterr()
     assert status == 0, captured.err
@@ -75,9 +83,14 @@ def test_batch_ships_validated_macro_files(
         names = {"lef": macro["lef"], "gds": macro["gds"]}
         names.update({f"lib:{corner}": macro[lib_key][corner] for corner in CORNERS})
         with tarfile.open(fake.upload(job, "tree.tar.gz")) as archive:
+            assert sum(member.size for member in archive) == input_bytes
             for field, name in names.items():
                 assert not Path(name).is_absolute() and "$" not in name
                 assert archive.extractfile(name).read() == files[field].read_bytes()
+                if "$" in install_name:
+                    alias = archive.getmember(name)
+                    assert alias.islnk()
+                    assert alias.linkname == files[field].relative_to(root).as_posix()
     if mode == "async":
         assert main(args + ["--attach", report["manifest_path"]]) == 0
         assert len(fake.launched) == 1

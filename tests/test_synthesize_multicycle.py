@@ -78,7 +78,14 @@ def test_synthesize_mapped_sta_preserves_literal_macro_paths(
     assert all(files["lef"].name in script for script in scripts)
     assert all(files[f"lib:{_CORNER_TT}"].name in script for script in scripts)
     (sta_request,) = workspace.rglob("constrained_sta_request.json")
-    assert json.loads(sta_request.read_text())["macros"] == [
+    status = main(
+        ["sta", str(sta_request), "--pdk-root", str(pdk_root), "--format", "json"]
+    )
+    captured = capsys.readouterr()
+    assert status == 0, captured.err
+    replay = json.loads(captured.out)
+    assert replay["multicycle_paths"] == [record]
+    assert replay["macros"] == [
         {
             "cell": "sram_8x8",
             "lef": str(files["lef"]),
@@ -179,7 +186,7 @@ def test_sta_receives_named_clocks_resolved_macro_paths_and_all_entries(
         "multicycle_paths": records,
     }
 
-    def measure(path, *, pdk_root, pdk_variant, _resolved_macros):
+    def measure(path, *, pdk_root, pdk_variant):
         saved = json.loads(Path(path).read_text())
         assert saved == {
             "verilog": "mapped.v",
@@ -189,7 +196,6 @@ def test_sta_receives_named_clocks_resolved_macro_paths_and_all_entries(
             "macros": [macro],
         }
         assert (pdk_root, pdk_variant) == (str(tmp_path), "sky130A")
-        assert _resolved_macros == [macro]
         if engine_fails:
             raise post_route_sta.PostRouteStaError("openroad executable is missing")
         return {**metrics, "schema": "klt.sta.response/1"}

@@ -4999,13 +4999,16 @@ saved value even if PDK discovery on the attaching host would find another
 install. For older manifests without the field, attach resolves the deck
 locally using the supplied `--pdk-root` or normal PDK discovery.
 
-`--attach` refuses to install a job's artifacts next to a request that did not
-produce them. `request_sha256` is the sha256 of the staged unit request
-(sorted-key JSON) **without** the submit-side keys `batch` and `threads`, so a
-different `--threads`, `--wait-for-capacity`, poll interval or job timeout
-never makes a finished job uncollectable, while any change to the flow itself
-(`seed`, `netlist`, `floorplan`, `pdk`, ...) does. A manifest's bucket, region
-and jobs prefix must also equal what this host's fleet config resolves.
+`--attach` matches a job to the request that submitted it. To reproduce
+`request_sha256`, start with the caller's request. Remove `backend`, `batch`
+and `threads`, replace a one-entry `pdk.rebuild_corners` with `pdk.corner`,
+and make absolute `netlist`, macro `lef` and `gds`, and floorplan `def_path`
+values relative to the request directory using their real paths. Hash the
+UTF-8 bytes of `json.dumps(unit, sort_keys=True)` with SHA-256. This uses the
+original macro spellings before upload rewrites them to archive members.
+Changing the thread count, capacity wait, poll interval or job timeout leaves
+the digest unchanged. The manifest's bucket, region and jobs prefix must
+also match the attaching host's fleet config.
 
 | `error.code` | When |
 | --- | --- |

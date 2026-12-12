@@ -69,7 +69,7 @@ def package_inputs(
     """Use the macro files selected at preflight for both containment and upload."""
     root = os.path.realpath(request_dir)
     files = _tree_files(request_dir)
-    members = {name for _, name in files}
+    members = {name: path for path, name in files}
     aliases: dict[str, str] = {}
 
     def macro_member(path: str) -> str:
@@ -86,7 +86,7 @@ def package_inputs(
             if name not in aliases:
                 basename = os.path.basename(name).replace("$", "_")
                 aliases[name] = f".klt/batch-inputs/{len(aliases)}/{basename}"
-                files.append((os.path.join(root, name), aliases[name]))
+                files.append((members[name], aliases[name]))
             return aliases[name]
         return "./" + name if name.startswith("~") else name
 
@@ -100,7 +100,7 @@ def package_inputs(
         }
     for path in _declared_inputs(request, request_dir):
         _archive_member(path, root, request_dir)
-    total = sum(os.path.getsize(path) for path, _ in files)
+    total = sum(os.path.getsize(path) for path in members.values())
     if total > max_bytes:
         raise PlaceAndRouteError(
             f"batch backend: the request directory holds {total} bytes of "

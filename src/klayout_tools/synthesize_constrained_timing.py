@@ -120,6 +120,11 @@ def mapped_sta_macros(
     return declarations
 
 
+def _sta_macro_path(path: str | None) -> str | None:
+    """Serialize a resolved filename containing dollars as a literal file URI."""
+    return Path(path).as_uri() if path is not None and "$" in path else path
+
+
 def constrained_timing_fields(
     constraints: dict[str, Any] | None,
     *,
@@ -144,7 +149,9 @@ def constrained_timing_fields(
         "constraints": constraints,
         "macros": [
             macro if macro["lef"] is not None else {"cell": macro["cell"]}
-            for macro in macro_spec.macros_response(sta_macros)
+            for macro in macro_spec.macros_response(
+                sta_macros, normalize_path=_sta_macro_path
+            )
         ],
     }
     try:
@@ -153,7 +160,6 @@ def constrained_timing_fields(
             str(request_path),
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
-            _resolved_macros=sta_macros,
         )
     except (OSError, PostRouteStaError) as exc:
         count = len(constraints["multicycle_paths"])

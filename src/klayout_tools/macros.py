@@ -89,6 +89,7 @@ import os
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote_to_bytes
 
 from klayout_tools._macros_blackbox import (
     _LIB_FIELD_ALIASES,
@@ -153,7 +154,11 @@ def resolve_macro_path(
     error_cls: type[Exception] = ValueError,
     field: str = "request.macros",
 ) -> str:
-    """Resolve ``value`` against ``pdk_root`` (leading token) and ``request_dir``."""
+    """Resolve a literal local file URI or expand a request path."""
+    if value.startswith("file:///"):
+        return os.path.abspath(
+            os.fsdecode(unquote_to_bytes(value.removeprefix("file://")))
+        )
     path, base = pdk_request_path_parts(value, request_dir, pdk_root)
     return os.path.abspath(resolve_request_path(path, base, error_cls, field))
 

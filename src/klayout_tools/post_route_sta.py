@@ -592,13 +592,11 @@ def run_sta(
     *,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
-    _resolved_macros: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run OpenSTA timing and power analysis on one DEF or structural Verilog input.
 
     ``pdk_variant`` and ``pdk_root`` optionally pin PDK discovery, as with the
-    CLI flags. Mapped-netlist synthesis passes its validated macro records
-    through ``_resolved_macros`` to preserve literal filenames.
+    CLI flags.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/sta.md``). Raises :class:`PostRouteStaError` for anything
@@ -656,7 +654,6 @@ def run_sta(
         pdk_root=lazy_pdk_root_for_cell_library(
             cell_library, PostRouteStaError, variant=pdk_variant, root=pdk_root
         ),
-        resolved=_resolved_macros,
     )
 
     (
@@ -2456,11 +2453,8 @@ def _validate_macros(
     *,
     has_def: bool = False,
     pdk_root: PdkRootSource = None,
-    resolved: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Bind physical macro views and permit LEF-less black boxes in Verilog mode."""
-    if resolved is not None:
-        return resolved
     if has_def:
         macro_blackbox.reject_lefless_in_def(macros, error_cls=PostRouteStaError)
     return macro_spec.validate_macros(

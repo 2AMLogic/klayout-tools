@@ -141,8 +141,7 @@ def _refuse_unsupported(
 
 
 def request_digest(unit: dict[str, Any]) -> str:
-    """sha256 of the flow-defining part of the staged unit request: what a
-    later session must present again for ``--attach`` to accept the manifest."""
+    """Hash the caller's unit request before rewriting macro paths for upload."""
     identity = {k: v for k, v in unit.items() if k not in _SUBMIT_SIDE_KEYS}
     encoded = json.dumps(identity, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
