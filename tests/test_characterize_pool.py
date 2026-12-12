@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
@@ -79,109 +78,69 @@ def test_run_cells_concurrently_overlaps_and_keeps_order():
     assert peak == 4
 
 
-def _complete_future(
-    future: Future[dict[str, Any]],
-    fn: Callable[[int], dict[str, Any]],
-    index: int,
-) -> None:
-    try:
-        result = fn(index)
-    except BaseException as exc:
-        future.set_exception(exc)
-    else:
-        future.set_result(result)
-
-
-class _ControlledExecutor:
-    def __init__(
-        self,
-        max_workers: int,
-        *,
-        immediate: set[int],
-        running: set[int],
-    ) -> None:
-        self.max_workers = max_workers
-        self._immediate = immediate
-        self._running_indices = running
-        self.futures: list[Future[dict[str, Any]]] = []
-        self._running: list[
-            tuple[int, Callable[[int], dict[str, Any]], Future[dict[str, Any]]]
-        ] = []
-        self._queued: list[
-            tuple[int, Callable[[int], dict[str, Any]], Future[dict[str, Any]]]
-        ] = []
-        self.running_at_shutdown: list[int] = []
-        self.cancelled_at_shutdown: list[int] = []
-
-    def __enter__(self) -> _ControlledExecutor:
-        return self
-
-    def submit(
-        self, fn: Callable[[int], dict[str, Any]], index: int
-    ) -> Future[dict[str, Any]]:
-        future: Future[dict[str, Any]] = Future()
-        self.futures.append(future)
-        if index in self._immediate:
-            assert future.set_running_or_notify_cancel()
-            _complete_future(future, fn, index)
-        elif index in self._running_indices:
-            assert future.set_running_or_notify_cancel()
-            self._running.append((index, fn, future))
-        else:
-            self._queued.append((index, fn, future))
-        return future
-
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> bool:
-        self.running_at_shutdown = [
-            index for index, _, future in self._running if future.running()
-        ]
-        self.cancelled_at_shutdown = [
-            index for index, future in enumerate(self.futures) if future.cancelled()
-        ]
-        for index, fn, future in self._running:
-            _complete_future(future, fn, index)
-        for index, fn, future in self._queued:
-            if future.set_running_or_notify_cancel():
-                _complete_future(future, fn, index)
-        return False
-
-
-def test_run_cells_concurrently_failure_cancels_pending_and_lowest_index_wins():
+def test_run_cells_concurrently_failure_cancels_pending_and_lowest_index_wins(
+    monkeypatch,
+):
+    futures: list[Future[dict[str, Any] | None]] = []
+    running_at_shutdown: list[int] = []
     started: list[int] = []
-    executors: list[_ControlledExecutor] = []
+    all_started = threading.Barrier(3)
+    release_workers = threading.Event()
 
-    def make_executor(max_workers: int) -> _ControlledExecutor:
-        executor = _ControlledExecutor(
-            max_workers=max_workers,
-            immediate={2},
-            running={0, 1},
-        )
-        executors.append(executor)
-        return executor
+    @contextmanager
+    def controlled_executor(max_workers):
+        assert max_workers == 3
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            submit = pool.submit
+
+            def submit_or_hold(fn, index):
+                # Run the first batch on real workers. Keep the remaining futures
+                # pending so the coordinator's cancellation is observable.
+                future = submit(fn, index) if index < max_workers else Future()
+                futures.append(future)
+                return future
+
+            monkeypatch.setattr(pool, "submit", submit_or_hold)
+            try:
+                yield pool
+            finally:
+                running_at_shutdown.extend(
+                    i for i, future in enumerate(futures) if future.running()
+                )
+                release_workers.set()
 
     def run_one(i: int) -> dict[str, Any]:
         started.append(i)
+        all_started.wait(timeout=5)
         if i == 2:
             raise characterize.CharacterizeError("cell 'c2': boom")
+        assert release_workers.wait(timeout=5), "pool did not reach shutdown"
         if i == 1:
             raise characterize.CharacterizeError("cell 'c1': boom")
         return {"i": i}
 
-    with patch.object(characterize_pool, "ThreadPoolExecutor", make_executor):
-        with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
-            characterize_pool.run_cells_concurrently(run_one, 6, 3)
+    monkeypatch.setattr(characterize_pool, "ThreadPoolExecutor", controlled_executor)
+    with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
+        characterize_pool.run_cells_concurrently(run_one, 6, 3)
 
-    assert len(executors) == 1
-    executor = executors[0]
-    assert executor.max_workers == 3
-    assert executor.running_at_shutdown == [0, 1]
-    assert executor.cancelled_at_shutdown == [3, 4, 5]
-    assert [future.cancelled() for future in executor.futures] == [
-        False,
-        False,
-        False,
-        True,
-        True,
-        True,
-    ]
     assert sorted(started) == [0, 1, 2]
+    assert running_at_shutdown == [0, 1]
+    assert [i for i, future in enumerate(futures) if future.cancelled()] == [3, 4, 5]
+
+
+def test_run_cells_concurrently_skips_queued_cells_before_cancel(monkeypatch):
+    real_wait = characterize_pool.wait
+    monkeypatch.setattr(
+        characterize_pool, "wait", lambda futures, **_kwargs: real_wait(futures)
+    )
+    started = []
+
+    def run_one(i):
+        started.append(i)
+        if i == 1:
+            raise characterize.CharacterizeError("cell 'c1': boom")
+        return {"i": i}
+
+    with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
+        characterize_pool.run_cells_concurrently(run_one, 5, 1)
+    assert started == [0, 1]
