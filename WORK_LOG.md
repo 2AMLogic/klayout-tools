@@ -11,6 +11,12 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-12
 
+- **PR #9862**: test: make characterize pool cancellation test deterministic
+- **PR #9853**: refactor(cli): extract verification parsers into cli/parsers
+- **PR #9855**: fix(gen-compose): search connected higher metal in port access
+- **Issue #9859** (closed): Characterization pool cancellation test races with worker scheduling
+- **Issue #9850** (closed): Move equiv, formal, clip, and render parser registrations into cli/parsers/verification.py
+- **Issue #9854** (closed): gen-compose ports_from_labels.access: fails on pins that already have an existing via to the next metal layer
 - **PR #9851**: refactor(cli): extract physical-check parsers into cli/parsers
 - **Issue #9848** (closed): Move physical-check parser registrations out of cli/parser.py into cli/parsers/physical_checks.py
 

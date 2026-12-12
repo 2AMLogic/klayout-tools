@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-12T02:05:00Z (snapshot; compare against live labels)_
+_Generated: 2026-12-12T04:30:42Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -23,7 +23,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9849**: Move layout inspection parser registrations out of cli/parser.py into cli/parsers/layout_inspect.py
-- **#9850**: Move equiv, formal, clip, and render parser registrations into cli/parsers/verification.py
 
 ## Ready
 
@@ -50,8 +49,8 @@ Issues currently being built (`loom:building`).
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9849**: Move layout inspection parser registrations out of cli/parser.py into cli/parsers/layout_inspect.py
-- **#9850**: Move equiv, formal, clip, and render parser registrations into cli/parsers/verification.py
-- **#9854**: gen-compose ports_from_labels.access: fails on pins that already have an existing via to the next metal layer
+- **#9857**: gen-compose ports_from_labels: a zero-cut landing skips keepout_layers and the far-landing warning
+- **#9861**: Flaky: test_run_cells_concurrently_failure_cancels_pending races cancel() against the pool's queue pull
 
 ## PRs Awaiting Review
 
@@ -63,15 +62,15 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
-- **#9855**: fix(gen-compose): search connected higher metal in port access
+- **#9852**: refactor(cli): extract layout-inspection parsers into cli/parsers
+- **#9858**: fix(gen-compose): honor keep-outs and warn on distant zero-cut landings
+- **#9863**: fix: skip queued cells after first failure in characterize pool
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#9847**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
-- **#9852**: refactor(cli): extract layout-inspection parsers into cli/parsers — closes #9849
-- **#9853**: refactor(cli): extract verification parsers into cli/parsers — closes #9850
 
 ## Proposed
 
@@ -103,12 +102,13 @@ Issues carrying `loom:curated`.
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
 - **#9849**: Move layout inspection parser registrations out of cli/parser.py into cli/parsers/layout_inspect.py *(curated)*
-- **#9850**: Move equiv, formal, clip, and render parser registrations into cli/parsers/verification.py *(curated)*
-- **#9854**: gen-compose ports_from_labels.access: fails on pins that already have an existing via to the next metal layer *(curated)*
+- **#9857**: gen-compose ports_from_labels: a zero-cut landing skips keepout_layers and the far-landing warning *(curated)*
+- **#9861**: Flaky: test_run_cells_concurrently_failure_cancels_pending races cancel() against the pool's queue pull *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
+- **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError) *(hermit)*
 
 ## Epics
 
@@ -121,13 +121,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 4 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 7 |
 | Held, no other bucket | 28 |
-| PRs awaiting review | 7 |
-| Approved PRs awaiting merge | 3 |
+| PRs awaiting review | 9 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 28 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
