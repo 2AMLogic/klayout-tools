@@ -11,6 +11,9 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-12
 
+- **PR #9868**: fix: expand $PDK_ROOT and check unset env vars in request.macros
+- **Issue #9867** (closed): request.macros[]: $PDK_ROOT is not expanded from --pdk-root or find_pdk() and unset vars report "not found"
+- **Issue #9780** (closed): test flake: OpenROAD wrapper outlives the stuck-driver teardown test on Python 3.11
 - **PR #9863**: fix: skip queued cells after first failure in characterize pool
 - **PR #9852**: refactor(cli): extract layout-inspection parsers into cli/parsers
 - **PR #9858**: fix(gen-compose): honor keep-outs and warn on distant zero-cut landings
