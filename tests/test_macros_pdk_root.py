@@ -128,6 +128,34 @@ def test_validate_macros_expands_pdk_root_tokens_with_env_unset(
     assert macro["verilog_blackbox"] == str(files["bb"])
 
 
+@pytest.mark.parametrize("prefix", ["$PDK_ROOT", "$PDK_ROOT/", "${PDK_ROOT}//"])
+@pytest.mark.parametrize("install_name", ["pdk", "workspace$RUN/pdk"])
+def test_macro_token_keeps_literal_install_root(
+    tmp_path, monkeypatch, prefix, install_name
+):
+    monkeypatch.delenv("RUN", raising=False)
+    monkeypatch.setenv("VARIANT", "/sky130A")
+    root = tmp_path / install_name
+    files = _populate_pdk_macros(root)
+    entry = _token_entry(prefix=prefix)
+    entry["lef"] = entry["lef"].replace("sky130A", "${VARIANT}")
+    (macro,) = macro_spec.validate_macros(
+        [entry], str(tmp_path), error_cls=_Err, pdk_root=str(root)
+    )
+    assert macro["lef"] == str(files["lef"])
+    assert macro["verilog_blackbox"] == str(files["bb"])
+    assert macro["gds"] == str(files["gds"])
+    assert macro["lib"] == {_CORNER_TT: str(files[f"lib:{_CORNER_TT}"])}
+
+    monkeypatch.delenv("VARIANT")
+    with pytest.raises(
+        _Err, match=r"macros\[0\]\.lef.*unset environment variable \$VARIANT"
+    ):
+        macro_spec.validate_macros(
+            [entry], str(tmp_path), error_cls=_Err, pdk_root=str(root)
+        )
+
+
 def test_validate_macros_selected_pdk_root_beats_conflicting_env(tmp_path, monkeypatch):
     env_pdk = tmp_path / "env_pdk"
     selected_pdk = tmp_path / "selected_pdk"

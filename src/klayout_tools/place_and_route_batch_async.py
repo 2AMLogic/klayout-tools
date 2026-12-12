@@ -253,6 +253,7 @@ def submit_only(
     corner: str | None,
     *,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -270,13 +271,17 @@ def submit_only(
             request,
             corner,
             pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
             scratch=scratch,
             runner=runner,
             sleep=sleep,
         )
     config, job_id = submitted.config, submitted.job_id
     launched_at = _utc_now()
-    digest = request_digest(submitted.unit)
+    # Attach compares the caller's request without reopening submit-host inputs.
+    digest = request_digest(
+        _single.single_unit_request(request, corner, submitted.request_dir)
+    )
     manifest_path = os.path.join(submitted.unit_dir, MANIFEST_NAME)
     _write_manifest(
         manifest_path,
@@ -395,6 +400,7 @@ def run_async(
     backend: str | None,
     capacity_wait_s: float | None,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """The ``--submit-only`` / ``--attach`` branch of ``run_place_and_route``:
     resolve the backend, refuse what the async forms cannot represent, then
@@ -420,7 +426,9 @@ def run_async(
         return attach(
             request_path, request, corner, attach_manifest, pdk_variant=pdk_variant
         )
-    return submit_only(request_path, request, corner, pdk_variant=pdk_variant)
+    return submit_only(
+        request_path, request, corner, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
 
 
 @output_lock.owns_run
@@ -430,6 +438,7 @@ def run_place_and_route_async(
     submit_only: bool = False,
     attach: str | None = None,
     pdk_variant: str | None = None,
+    pdk_root: str | None = None,
     backend: str | None = None,
     threads: int | str | None = None,
     resume: bool = False,
@@ -460,6 +469,7 @@ def run_place_and_route_async(
         backend=backend,
         capacity_wait_s=capacity_wait_s,
         pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
     )
 
 

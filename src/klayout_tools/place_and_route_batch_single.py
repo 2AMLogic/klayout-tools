@@ -109,6 +109,7 @@ def submit_single(
     corner: str | None,
     *,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     scratch: str,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -124,13 +125,13 @@ def submit_single(
     upload.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    _, cell_library, files, timeout_s, config = _par_batch._preflight(
-        request, request_dir, pdk_variant
+    _, cell_library, staged, files, timeout_s, config = _par_batch._preflight(
+        request, request_dir, pdk_variant, pdk_root
     )
     job_id = _par_batch.new_job_id()
     tarball = os.path.join(scratch, _par_batch.BATCH_TREE_FILENAME)
     _par_batch._build_tarball(files, tarball)
-    unit = single_unit_request(request, corner, request_dir)
+    unit = single_unit_request(staged, corner, request_dir)
     spec = _par_batch.build_job_spec(
         request_name=os.path.basename(request_path),
         unit=unit,
@@ -191,6 +192,7 @@ def run_single_batch(
     corner: str | None,
     *,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -209,6 +211,7 @@ def run_single_batch(
             request,
             corner,
             pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
             scratch=scratch,
             runner=runner,
             sleep=sleep,
@@ -234,6 +237,7 @@ def run_batch(
     *,
     resume: bool,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """The ``batch`` branch of ``run_place_and_route``: refuse what the fleet
@@ -255,6 +259,7 @@ def run_batch(
             request,
             rebuild_corners,
             pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
             ownership=ownership,
         )
     return run_single_batch(
@@ -262,6 +267,7 @@ def run_batch(
         request,
         rebuild_corners[0] if rebuild_corners else None,
         pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
     )
 
 

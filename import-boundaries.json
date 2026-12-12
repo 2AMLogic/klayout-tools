@@ -996,6 +996,7 @@
         "klayout_tools.place_and_route_base",
         "klayout_tools.place_and_route_batch",
         "klayout_tools.place_and_route_batch_async",
+        "klayout_tools.place_and_route_batch_inputs",
         "klayout_tools.place_and_route_batch_job",
         "klayout_tools.place_and_route_batch_single",
         "klayout_tools.place_and_route_deck_warnings",

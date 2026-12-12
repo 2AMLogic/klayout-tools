@@ -139,6 +139,7 @@ def handle_async_flags(
             submit_only=submit,
             attach=attach,
             pdk_variant=args.pdk,
+            pdk_root=args.pdk_root,
             backend=args.backend,
             threads=getattr(args, "threads", None),
             resume=args.resume,

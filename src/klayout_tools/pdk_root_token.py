@@ -147,23 +147,18 @@ def host_pdk_roots(token: str) -> list[str]:
     return roots
 
 
-def expand_pdk_root_request_token(value: str, pdk_root: PdkRootSource) -> str:
-    """Expand a leading ``$PDK_ROOT`` or ``${PDK_ROOT}`` token against ``pdk_root``.
-
-    ``pdk_root`` may be a path string or a zero-arg callable resolved lazily
-    only when ``value`` carries a leading token. Non-token values or a ``None``
-    / empty root return ``value`` unchanged.
-    """
-    if value == _PDK_ROOT_BRACED_TOKEN:
-        token = PDK_ROOT_TOKEN
-    elif value.startswith(f"{_PDK_ROOT_BRACED_TOKEN}/"):
-        token = f"{PDK_ROOT_TOKEN}/{value.removeprefix(f'{_PDK_ROOT_BRACED_TOKEN}/')}"
-    elif is_pdk_root_token(value):
-        token = value
-    else:
-        return value
-    root = pdk_root() if callable(pdk_root) else pdk_root
-    return expand_pdk_root_token(token, root) if root else value
+def pdk_request_path_parts(
+    value: str, request_dir: str, pdk_root: PdkRootSource
+) -> tuple[str, str]:
+    """Return the request text to expand and its literal base directory."""
+    token, separator, suffix = value.partition("/")
+    if token in (PDK_ROOT_TOKEN, _PDK_ROOT_BRACED_TOKEN):
+        root = pdk_root() if callable(pdk_root) else pdk_root
+        if root:
+            # Keep the suffix relative, even if it begins with another slash,
+            # a tilde, or a variable expanding to an absolute path.
+            return "." + separator + suffix, os.path.join(request_dir, root)
+    return value, request_dir
 
 
 def lazy_pdk_root_for_cell_library(

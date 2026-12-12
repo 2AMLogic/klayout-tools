@@ -694,18 +694,18 @@ def run_place_and_route(
     request = place_and_route_batch_job.with_capacity_wait_override(
         request, capacity_wait_s, selected
     )
+    assert _ownership is not None  # supplied by `owns_run`
     if selected == "batch":
-        assert _ownership is not None
         return place_and_route_batch_single.run_batch(
             request_path,
             request,
             rebuild_corners,
             resume=resume,
             pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
             ownership=_ownership,
         )
     if rebuild_corners is not None:
-        assert _ownership is not None  # supplied by `owns_run`
         return _run_rebuild_corners(
             request_path,
             request,

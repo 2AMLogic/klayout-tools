@@ -100,7 +100,7 @@ from klayout_tools.macro_blackbox import (
     check_blackbox_declares_cell,
     resolve_lefless_identity,
 )
-from klayout_tools.pdk_root_token import PdkRootSource, expand_pdk_root_request_token
+from klayout_tools.pdk_root_token import PdkRootSource, pdk_request_path_parts
 from klayout_tools.request_paths import resolve_request_path
 
 #: The reserved ``macros[].lib`` key meaning "use this liberty for any
@@ -154,10 +154,8 @@ def resolve_macro_path(
     field: str = "request.macros",
 ) -> str:
     """Resolve ``value`` against ``pdk_root`` (leading token) and ``request_dir``."""
-    expanded = expand_pdk_root_request_token(value, pdk_root)
-    return os.path.abspath(
-        resolve_request_path(expanded, request_dir, error_cls, field)
-    )
+    path, base = pdk_request_path_parts(value, request_dir, pdk_root)
+    return os.path.abspath(resolve_request_path(path, base, error_cls, field))
 
 
 def _require_non_empty_string(
