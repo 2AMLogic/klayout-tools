@@ -694,18 +694,18 @@ def run_place_and_route(
     request = place_and_route_batch_job.with_capacity_wait_override(
         request, capacity_wait_s, selected
     )
+    assert _ownership is not None  # supplied by `owns_run`
     if selected == "batch":
-        assert _ownership is not None
         return place_and_route_batch_single.run_batch(
             request_path,
             request,
             rebuild_corners,
             resume=resume,
             pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
             ownership=_ownership,
         )
     if rebuild_corners is not None:
-        assert _ownership is not None  # supplied by `owns_run`
         return _run_rebuild_corners(
             request_path,
             request,
@@ -992,7 +992,13 @@ def _run_single_corner(
         multicycle,
         post_route_sdf_time_unit,
         timing_margins,
-    ) = _validate_request_level(request, request_dir, corner_override=corner_override)
+    ) = _validate_request_level(
+        request,
+        request_dir,
+        corner_override=corner_override,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+    )
 
     liberty_path, corner, pdk_info = _resolve_liberty(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
@@ -1826,19 +1832,12 @@ def _run_rebuild_corners(
     pdk_root: str | None,
     ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """Run :func:`_run_single_corner` serially once per ``corners`` entry and
-    aggregate the results into one ``corner_runs`` report (issue #3507).
+    """Run :func:`_run_single_corner` serially per ``corners`` entry into
+    ``corner_runs`` (issues #3507, #7538).
 
-    Request-level problems raise before any unit starts (issue #7538):
-    :func:`_validate_request_level` runs once, before the corner loop, over
-    every corner-independent field (netlist readability, ``hdl_toplevel``,
-    the ``pdk`` shape, ``floorplan``/``library``/``io``/``macros``/
-    ``instance_groups``/``power``/``constraints``, ``seed``,
-    ``target_stage``, the routing/placement knobs, ``post_route_spef``/
-    ``post_route_sdf``, ``portable_paths``, ``output_dbu_um``), and each
-    ``corners`` name is resolved against the cell library's shipped corners
-    below. A unit that then fails is recorded in its own entry and does not
-    stop the others; the top-level ``status`` is ``"failed"`` if any did.
+    :func:`_validate_request_level` runs once before the loop so request-level
+    defects raise a single error; each corner resolves below, and per-corner
+    failures are recorded in their own entries without stopping peers.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     netlist_path = _resolve_netlist(request["netlist"], request_dir)
@@ -1847,9 +1846,10 @@ def _run_rebuild_corners(
     if not isinstance(cell_library, str) or not cell_library:
         raise PlaceAndRouteError("request.pdk.cell_library is required")
 
-    # Issue #7538: one request-level defect, one raised error -- never N
-    # identical `corner_runs[].error` entries.
-    _validate_request_level(request, request_dir)
+    # Issue #7538: fail once on request-level defects before the corner loop.
+    _validate_request_level(
+        request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
 
     deck_hashes: dict[str, str | None] = {}
     for name in corners:

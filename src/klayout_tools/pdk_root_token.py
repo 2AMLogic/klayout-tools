@@ -23,10 +23,12 @@ carves out of verb self-containment, which is why this module sits in the
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 PDK_ROOT_TOKEN = "$PDK_ROOT"
+_PDK_ROOT_BRACED_TOKEN = "${PDK_ROOT}"
+PdkRootSource = str | Callable[[], str | None] | None
 
 
 def path_under_root(path: str, root: str) -> str | None:
@@ -143,3 +145,48 @@ def host_pdk_roots(token: str) -> list[str]:
                 continue
             break
     return roots
+
+
+def pdk_request_path_parts(
+    value: str, request_dir: str, pdk_root: PdkRootSource
+) -> tuple[str, str]:
+    """Return the request text to expand and its literal base directory."""
+    token, separator, suffix = value.partition("/")
+    if token in (PDK_ROOT_TOKEN, _PDK_ROOT_BRACED_TOKEN):
+        root = pdk_root() if callable(pdk_root) else pdk_root
+        if root:
+            # Keep the suffix relative, even if it begins with another slash,
+            # a tilde, or a variable expanding to an absolute path.
+            return "." + separator + suffix, os.path.join(request_dir, root)
+    return value, request_dir
+
+
+def lazy_pdk_root_for_cell_library(
+    cell_library: str,
+    error_cls: type[Exception],
+    *,
+    variant: str | None = None,
+    root: str | None = None,
+) -> Callable[[], str]:
+    """Return a cached resolver for the PDK install root serving ``cell_library``.
+
+    Applies the same ``find_pdk`` + ``default_variant_shipping`` selection as
+    liberty resolution, deferred until invoked so requests without ``$PDK_ROOT``
+    tokens do not trigger early PDK discovery.
+    """
+    resolved: str | None = None
+
+    def _resolve() -> str:
+        nonlocal resolved
+        if resolved is None:
+            from . import pdk, pdk_cells
+
+            try:
+                info = pdk.find_pdk(variant=variant, root=root)
+            except pdk.PdkNotFoundError as exc:
+                raise error_cls(str(exc)) from exc
+            info = pdk_cells.default_variant_shipping(cell_library, info, variant, root)
+            resolved = info["root"]
+        return resolved
+
+    return _resolve

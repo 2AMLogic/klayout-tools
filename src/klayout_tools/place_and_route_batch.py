@@ -40,14 +40,19 @@ from .place_and_route import (
     SCHEMA_VERSION,
     PlaceAndRouteError,
     _resolve_liberty,
-    _resolve_netlist,
+)
+from .place_and_route_batch_inputs import (
+    _NO_FALLBACK,
+    BATCH_INPUT_OUTSIDE_TREE_CODE,
+    BATCH_INPUT_TOO_LARGE_CODE,
+    _declared_inputs,  # noqa: F401 -- retained for callers of this module
+    package_inputs,
 )
 from .place_and_route_batch_job import (
     BATCH_JOB_TOOL,
     BATCH_THREADS_EXCEED_VCPUS_CODE,
     BATCH_TREE_FILENAME,
     build_job_spec,
-    declared_input_fields,
     resolve_fleet_config,
     unit_request,
 )
@@ -72,15 +77,7 @@ DEFAULT_JOB_TIMEOUT_S = 4 * 3600.0
 BATCH_POLL_TIMEOUT_CODE = "batch_poll_timeout"
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
 BATCH_JOB_TIMEOUT_CODE = "batch_job_timeout"
-BATCH_INPUT_TOO_LARGE_CODE = "batch_input_too_large"
-BATCH_INPUT_OUTSIDE_TREE_CODE = "batch_input_outside_tree"
 BATCH_DECK_MISMATCH_CODE = "batch_deck_mismatch"
-
-_NO_FALLBACK = "(no local fallback: OpenROAD was not run on this host)"
-
-#: Directories under the request directory that are never uploaded.
-_EXCLUDED_DIRS = frozenset({".klt", ".git"})
-
 
 # --------------------------------------------------------------------------- #
 # Backend selection
@@ -114,63 +111,31 @@ def resolve_backend(flag: str | None, request: dict[str, Any], *, units: int) ->
 # --------------------------------------------------------------------------- #
 
 
-def _tree_files(request_dir: str) -> list[tuple[str, str]]:
-    """``(absolute path, archive name)`` for every file under
-    ``request_dir`` outside :data:`_EXCLUDED_DIRS`, sorted."""
-    files: list[tuple[str, str]] = []
-    for current, dirs, names in os.walk(request_dir):
-        dirs[:] = sorted(d for d in dirs if d not in _EXCLUDED_DIRS)
-        for name in sorted(names):
-            path = os.path.join(current, name)
-            if os.path.isfile(path):
-                files.append((path, os.path.relpath(path, request_dir)))
-    return files
-
-
-def _declared_inputs(request: dict[str, Any], request_dir: str) -> list[str]:
-    """Validate the netlist and resolve every declared input against the submit root."""
-    _resolve_netlist(request["netlist"], request_dir)
-    return [
-        os.path.abspath(os.path.join(request_dir, owner[key]))
-        for owner, key in declared_input_fields(request)
-    ]
-
-
 def package_tree(request: dict[str, Any], request_dir: str) -> list[tuple[str, str]]:
-    """The files to upload, after refusing -- before any S3 write -- a
-    declared input outside ``request_dir`` or a tree above
-    :data:`MAX_BATCH_TREE_BYTES`."""
-    root = os.path.realpath(request_dir)
-    for path in _declared_inputs(request, request_dir):
-        real = os.path.realpath(path)
-        if os.path.commonpath([root, real]) != root:
-            raise PlaceAndRouteError(
-                f"batch backend: input '{path}' is outside the request "
-                f"directory '{request_dir}', so it cannot be uploaded; move it "
-                f"under the request directory {_NO_FALLBACK}",
-                code=BATCH_INPUT_OUTSIDE_TREE_CODE,
-            )
-    files = _tree_files(request_dir)
-    total = sum(os.path.getsize(path) for path, _ in files)
-    if total > MAX_BATCH_TREE_BYTES:
-        raise PlaceAndRouteError(
-            f"batch backend: the request directory holds {total} bytes of "
-            f"input files, above the {MAX_BATCH_TREE_BYTES}-byte upload cap; "
-            f"move the request into a smaller directory {_NO_FALLBACK}",
-            code=BATCH_INPUT_TOO_LARGE_CODE,
-        )
+    """Validate and measure the files to upload."""
+    _, files = package_inputs(request, request_dir, [], MAX_BATCH_TREE_BYTES)
     return files
 
 
 def _build_tarball(files: list[tuple[str, str]], path: str) -> None:
+    archived: dict[str, str] = {}
     with tarfile.open(path, "w:gz") as archive:
         for source, name in files:
+            if source in archived:
+                # Keep the original tree path and give the worker a safe alias.
+                link = tarfile.TarInfo(name)
+                link.type = tarfile.LNKTYPE
+                link.linkname = archived[source]
+                link.mode = os.stat(source).st_mode & 0o777
+                archive.addfile(_batch_common.scrub_tarinfo(link))
+                continue
             archive.add(
                 source,
                 arcname=name,
                 recursive=False,
                 filter=_batch_common.scrub_tarinfo,
             )
+            archived[source] = name
 
 
 def new_job_id() -> str:
@@ -312,13 +277,17 @@ def _runner_deck_hash(report: dict[str, Any]) -> str | None:
 
 
 def _local_deck_hash(
-    cell_library: str, corner: str | None, pdk_variant: str | None
+    cell_library: str,
+    corner: str | None,
+    pdk_variant: str | None,
+    *,
+    pdk_root: str | None = None,
 ) -> str | None:
     """This host's hash of the corner's liberty deck, or ``None`` when this
     host cannot resolve it (the runner's PDK is then the only evidence)."""
     try:
         path, _corner, _info = _resolve_liberty(
-            cell_library, corner, variant=pdk_variant, root=None
+            cell_library, corner, variant=pdk_variant, root=pdk_root
         )
     except PlaceAndRouteError:
         return None
@@ -326,15 +295,24 @@ def _local_deck_hash(
 
 
 def _preflight(
-    request: dict[str, Any], request_dir: str, pdk_variant: str | None
-) -> tuple[str | None, str, list[tuple[str, str]], float, sim_batch.BatchConfig]:
+    request: dict[str, Any],
+    request_dir: str,
+    pdk_variant: str | None,
+    pdk_root: str | None = None,
+) -> tuple[
+    str | None, str, dict[str, Any], list[tuple[str, str]], float, sim_batch.BatchConfig
+]:
     """The checks done before any upload. The local backend's whole request
     contract runs first (#7583), so a request defect is one error before any
     fleet spend and outranks a packaging or fleet-config problem."""
-    checks = _validate_request_level(request, request_dir)
+    checks = _validate_request_level(
+        request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
     input_hash = _provenance.content_hash(checks.netlist_path)
     cell_library = checks.cell_library
-    files = package_tree(request, request_dir)
+    staged, files = package_inputs(
+        request, request_dir, checks.macros, MAX_BATCH_TREE_BYTES
+    )
     timeout_s = _job_timeout_s(request)
     config = resolve_fleet_config(request, pdk_variant, timeout_s, _NO_FALLBACK)
     try:
@@ -345,7 +323,7 @@ def _preflight(
         raise PlaceAndRouteError(
             f"{exc} {_NO_FALLBACK}", code=getattr(exc, "code", None)
         ) from exc
-    return input_hash, cell_library, files, timeout_s, config
+    return input_hash, cell_library, staged, files, timeout_s, config
 
 
 def _collect_corner(
@@ -357,8 +335,7 @@ def _collect_corner(
     scratch: str,
     unit_dir: str,
     input_hash: str | None,
-    cell_library: str,
-    pdk_variant: str | None,
+    local_deck: str | None,
     fleet: list[dict[str, Any]],
     runner: remote_transport.CommandRunner | None,
     sleep: Callable[[float], None],
@@ -387,7 +364,6 @@ def _collect_corner(
         fleet.append({"corner": name, **remote})
         runner_deck = _runner_deck_hash(report)
         entry["deck_content_hash"] = runner_deck
-        local_deck = _local_deck_hash(cell_library, name, pdk_variant)
         if local_deck is not None and local_deck != runner_deck:
             raise _UnitFailed(
                 f"batch job {job_id}: the runner's '{name}' liberty deck "
@@ -421,6 +397,7 @@ def run_rebuild_corners_batch(
     corners: list[str],
     *,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     ownership: contextlib.ExitStack,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -439,9 +416,13 @@ def run_rebuild_corners_batch(
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     request_name = os.path.basename(request_path)
-    input_hash, cell_library, files, timeout_s, config = _preflight(
-        request, request_dir, pdk_variant
+    input_hash, cell_library, staged, files, timeout_s, config = _preflight(
+        request, request_dir, pdk_variant, pdk_root
     )
+    local_decks = {
+        name: _local_deck_hash(cell_library, name, pdk_variant, pdk_root=pdk_root)
+        for name in corners
+    }
 
     stage_root = os.path.join(request_dir, ".klt", "place-and-route")
     corner_runs: list[dict[str, Any]] = []
@@ -458,7 +439,7 @@ def run_rebuild_corners_batch(
             job_id = new_job_id()
             spec = build_job_spec(
                 request_name=request_name,
-                unit=unit_request(request, name, request_dir),
+                unit=unit_request(staged, name, request_dir),
                 tarball_path=tarball,
                 pdk_variant=pdk_variant,
                 timeout_s=timeout_s,
@@ -482,8 +463,7 @@ def run_rebuild_corners_batch(
                     scratch=scratch,
                     unit_dir=os.path.join(stage_root, name),
                     input_hash=input_hash,
-                    cell_library=cell_library,
-                    pdk_variant=pdk_variant,
+                    local_deck=local_decks[name],
                     fleet=fleet,
                     runner=runner,
                     sleep=sleep,
@@ -562,6 +542,8 @@ def _finish_unit(
 
 __all__ = [
     "BACKEND_ENV",
+    "BATCH_INPUT_OUTSIDE_TREE_CODE",
+    "BATCH_INPUT_TOO_LARGE_CODE",
     "BATCH_JOB_TOOL",
     "MAX_BATCH_TREE_BYTES",
     "SUPPORTED_BACKENDS",

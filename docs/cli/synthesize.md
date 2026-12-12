@@ -902,7 +902,9 @@ The existing `sta` field measures native, SDC-free delay. The `timing` and
 An omitted or empty list skips this analysis and leaves `constrained_timing`
 absent. With entries, an unavailable timing engine or a selector that matches
 nothing fails synthesis with exit 1. The run directory retains the mapped netlist
-and `constrained_sta_request.json` for diagnosis.
+and `constrained_sta_request.json`. Replay the analysis with `klt sta` on the
+saved request using the same PDK selection. Resolved macro paths containing a
+literal `$` are saved as local `file:///` URIs so the replay opens the same files.
 
 ## `timing`: ABC's own pre-layout estimate, **not** signoff STA
 

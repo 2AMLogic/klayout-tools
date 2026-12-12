@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,10 +15,85 @@ from klayout_tools.synthesize_constrained_timing import (
     mapped_sta_constraints,
     mapped_sta_macros,
 )
+from test_macros_pdk_root import _CORNER_TT, _setup_synth_env, _token_entry, _write_json
+from test_post_route_sta import _make_pdk_install as _sta_make_pdk
+from test_sta_multicycle_run import _mcp_stdout, _stub_openroad_multicycle
+from test_synthesize import _MACRO_MODULE_STATS
+from test_synthesize import _stub_yosys_success as _synth_stub_yosys
 
 CLOCK = {"port": "clk", "period_ns": 2.0}
 FEEDBACK = {"from": "ff_fb", "to": "ff_fb", "setup": 4, "hold": 3}
 PDK = {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"}
+
+
+@pytest.mark.parametrize("location", ["selected_root", "request_dir"])
+@pytest.mark.usefixtures("real_build_identity_git")
+def test_synthesize_mapped_sta_preserves_literal_macro_paths(
+    tmp_path, monkeypatch, capsys, location
+):
+    monkeypatch.delenv("RUN", raising=False)
+    workspace = tmp_path / ("workspace$RUN" if location == "request_dir" else "work")
+    workspace.mkdir()
+    req_path, pdk_root, files = _setup_synth_env(
+        workspace,
+        monkeypatch,
+        [_token_entry(lib_key="liberty")],
+        mode="explicit",
+        pdk_name="install$RUN" if location == "selected_root" else "pdk",
+    )
+    _sta_make_pdk(pdk_root, "sky130A", with_lib=False)
+    request = json.loads(Path(req_path).read_text())
+    request["constraints"] = {"clocks": [CLOCK], "multicycle_paths": [FEEDBACK]}
+    if location == "request_dir":
+        request["macros"] = [
+            {
+                "lef": str(files["lef"].relative_to(workspace)),
+                "gds": str(files["gds"].relative_to(workspace)),
+                "verilog_blackbox": str(files["bb"].relative_to(workspace)),
+                "liberty": {
+                    _CORNER_TT: str(files[f"lib:{_CORNER_TT}"].relative_to(workspace))
+                },
+            }
+        ]
+    _write_json(Path(req_path), request)
+    _synth_stub_yosys(monkeypatch, module_stats=_MACRO_MODULE_STATS)
+    run_yosys = subprocess.run
+    scripts = _stub_openroad_multicycle(monkeypatch, _mcp_stdout(3, -1, 0.5))
+    run_openroad = subprocess.run
+
+    def run_engine(cmd, **kwargs):
+        runner = run_yosys if cmd[0] == "yosys" else run_openroad
+        return runner(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_engine)
+
+    status = main(
+        ["synthesize", req_path, "--pdk-root", str(pdk_root), "--format", "json"]
+    )
+    captured = capsys.readouterr()
+    assert status == 0, captured.err
+    (record,) = json.loads(captured.out)["constrained_timing"]["multicycle_paths"]
+    assert record["setup_slack_ns"] == {"with": 3, "without": -1}
+    assert len(scripts) == 2
+    assert all(files["lef"].name in script for script in scripts)
+    assert all(files[f"lib:{_CORNER_TT}"].name in script for script in scripts)
+    (sta_request,) = workspace.rglob("constrained_sta_request.json")
+    status = main(
+        ["sta", str(sta_request), "--pdk-root", str(pdk_root), "--format", "json"]
+    )
+    captured = capsys.readouterr()
+    assert status == 0, captured.err
+    replay = json.loads(captured.out)
+    assert replay["multicycle_paths"] == [record]
+    assert replay["macros"] == [
+        {
+            "cell": "sram_8x8",
+            "lef": str(files["lef"]),
+            "gds": str(files["gds"]),
+            "verilog_blackbox": str(files["bb"]),
+            "lib": {_CORNER_TT: str(files[f"lib:{_CORNER_TT}"])},
+        }
+    ]
 
 
 def _write_request(tmp_path, constraints):
