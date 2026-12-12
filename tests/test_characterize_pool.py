@@ -76,27 +76,59 @@ def test_run_cells_concurrently_overlaps_and_keeps_order():
 
 
 def test_run_cells_concurrently_failure_cancels_pending_and_lowest_index_wins():
+    lock = threading.Lock()
     started = []
+    all_started = threading.Barrier(3)
+    c2_failing = threading.Event()
     gate = threading.Event()
 
     def run_one(i):
-        started.append(i)
+        with lock:
+            started.append(i)
+        if i < 3:
+            all_started.wait(timeout=5)
         if i == 2:
+            c2_failing.set()
             raise characterize.CharacterizeError("cell 'c2': boom")
         if i == 1:
-            gate.wait(1)
+            gate.wait(timeout=5)
             raise characterize.CharacterizeError("cell 'c1': boom")
         if i == 0:
-            gate.wait(1)
+            gate.wait(timeout=5)
         return {"i": i}
 
     # pool of 3 -> cells 0,1,2 start; cell 2 fails fast, releasing the gate
-    # after the queue has been cancelled; 3..5 never start.
+    # after the failure is recorded; 3..5 never start.
     def release_later():
-        time.sleep(0.1)
+        c2_failing.wait(timeout=5)
+        time.sleep(0.05)
         gate.set()
 
-    threading.Thread(target=release_later).start()
-    with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
-        characterize_pool.run_cells_concurrently(run_one, 6, 3)
+    releaser = threading.Thread(target=release_later, daemon=True)
+    releaser.start()
+    try:
+        with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
+            characterize_pool.run_cells_concurrently(run_one, 6, 3)
+    finally:
+        c2_failing.set()
+        gate.set()
+        releaser.join(timeout=5)
     assert sorted(started) == [0, 1, 2]
+
+
+def test_run_cells_concurrently_skips_queued_cells_before_cancel(monkeypatch):
+    real_wait = characterize_pool.wait
+    monkeypatch.setattr(
+        characterize_pool, "wait", lambda futures, **_kwargs: real_wait(futures)
+    )
+    started = []
+
+    def run_one(i):
+        started.append(i)
+        if i == 1:
+            raise characterize.CharacterizeError("cell 'c1': boom")
+        return {"i": i}
+
+    with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
+        characterize_pool.run_cells_concurrently(run_one, 5, 1)
+    assert started == [0, 1]
