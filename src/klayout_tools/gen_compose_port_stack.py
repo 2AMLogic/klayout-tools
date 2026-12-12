@@ -163,11 +163,14 @@ def _landing_result(
     pitches_um: dict[_LayerPair, float],
     evaluated: int,
     truncated: bool,
+    *,
+    grid_step_um: float,
 ) -> dict[str, Any]:
     array = access["via_array"]
     return {
         "x_um": x * dbu,
         "y_um": y * dbu,
+        "grid_step_um": grid_step_um,
         "distance_from_label_um": math.hypot(
             x * dbu - label_xy[0] * dbu, y * dbu - label_xy[1] * dbu
         ),
