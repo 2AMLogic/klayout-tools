@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-11T17:20:22Z (snapshot; compare against live labels)_
+_Generated: 2026-12-12T02:05:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#9847**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -22,6 +22,8 @@ _None._
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
+- **#9849**: Move layout inspection parser registrations out of cli/parser.py into cli/parsers/layout_inspect.py
+- **#9850**: Move equiv, formal, clip, and render parser registrations into cli/parsers/verification.py
 
 ## Ready
 
@@ -47,8 +49,9 @@ Issues currently being built (`loom:building`).
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
-- **#9835**: fix(erc): route nets[].expected_conductor_boxes through grid_box so 1e300 rides the error envelope
-- **#9836**: extract: run_extract docstring example names a stale schema_version 7 (extract_base.SCHEMA_VERSION is 8)
+- **#9849**: Move layout inspection parser registrations out of cli/parser.py into cli/parsers/layout_inspect.py
+- **#9850**: Move equiv, formal, clip, and render parser registrations into cli/parsers/verification.py
+- **#9854**: gen-compose ports_from_labels.access: fails on pins that already have an existing via to the next metal layer
 
 ## PRs Awaiting Review
 
@@ -60,14 +63,15 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
-- **#9837**: docs: correct the schema version in the run_extract example
-- **#9838**: fix(erc): route expected_conductor_boxes through grid_box
+- **#9855**: fix(gen-compose): search connected higher metal in port access
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#9847**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
+- **#9852**: refactor(cli): extract layout-inspection parsers into cli/parsers — closes #9849
+- **#9853**: refactor(cli): extract verification parsers into cli/parsers — closes #9850
 
 ## Proposed
 
@@ -98,8 +102,9 @@ Issues carrying `loom:curated`.
 - **#9763**: place-and-route: OpenROAD invocation.json does not record the command line, so a rejected-invocation failure cannot be diagnosed *(curated)* *(held)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
-- **#9835**: fix(erc): route nets[].expected_conductor_boxes through grid_box so 1e300 rides the error envelope *(curated)*
-- **#9836**: extract: run_extract docstring example names a stale schema_version 7 (extract_base.SCHEMA_VERSION is 8) *(curated)*
+- **#9849**: Move layout inspection parser registrations out of cli/parser.py into cli/parsers/layout_inspect.py *(curated)*
+- **#9850**: Move equiv, formal, clip, and render parser registrations into cli/parsers/verification.py *(curated)*
+- **#9854**: gen-compose ports_from_labels.access: fails on pins that already have an existing via to the next metal layer *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -114,15 +119,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 7 |
 | Held, no other bucket | 28 |
-| PRs awaiting review | 8 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 27 |
+| PRs awaiting review | 7 |
+| Approved PRs awaiting merge | 3 |
+| Curated | 28 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
