@@ -4884,10 +4884,10 @@ The aggregated report keeps the shape above and adds:
 | `corner_runs[].job_id` | string | The unit's batch job. |
 | `corner_runs[].error_code` | string | Failed batch units only, when the transport or the runner's klt set one (`batch_no_capacity`, `batch_poll_timeout`, `batch_job_timeout`, `batch_deck_mismatch`, ...). |
 
-`corner_runs[].deck_content_hash` is the hash of the liberty deck the runner
-used; if this host can resolve the same corner's deck and the hashes differ,
-the unit fails with `batch_deck_mismatch` (the fleet image's PDK does not match
-this host's).
+`corner_runs[].deck_content_hash` is the hash of the Liberty deck the runner
+used. If the submitter can resolve the same corner's deck from the selected
+PDK install, collection compares the submit-time hash with the runner's hash.
+A difference fails the unit with `batch_deck_mismatch`.
 
 #### OpenROAD threads
 
@@ -4987,11 +4987,17 @@ the bucket, region and profile it resolves.
 **The manifest** is the only state the two sessions share, so a new session
 needs nothing but it and the request file. It holds `schema_version`, `job_id`,
 `bucket`, `region`, `jobs_prefix`, `launched_at`, `request` (the request's file
-name), `request_sha256`, `hdl_toplevel` and `target_stage`. It lives under
-`.klt/place-and-route/`, which the upload excludes, and is left in place after
-a collect (attaching again re-collects the same job). A submit that cannot
+name), `request_sha256`, `deck_content_hash`, `hdl_toplevel` and `target_stage`.
+It lives under `.klt/place-and-route/`, which the upload excludes, and stays in
+place after collection (attaching again re-collects the same job). A submit that cannot
 write it fails with `par_manifest_write_failed`, naming the launched job id
 (`--job-status` reads it; `klt sim --cancel JOB_ID` stops it).
+
+`deck_content_hash` is the submitter's selected Liberty deck hash, or `null`
+when the submitter could not resolve or hash the deck. `--attach` uses that
+saved value even if PDK discovery on the attaching host would find another
+install. For older manifests without the field, attach resolves the deck
+locally using the supplied `--pdk-root` or normal PDK discovery.
 
 `--attach` refuses to install a job's artifacts next to a request that did not
 produce them. `request_sha256` is the sha256 of the staged unit request
@@ -5004,7 +5010,7 @@ and jobs prefix must also equal what this host's fleet config resolves.
 | `error.code` | When |
 | --- | --- |
 | `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
-| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a field, or names a job id outside `[A-Za-z0-9._-]`. |
+| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, or names a job id outside `[A-Za-z0-9._-]`. |
 | `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. |
 | `par_manifest_write_failed` | The job launched but its manifest could not be written. |
 | `batch_poll_timeout` | `--attach` waited out `request.batch.poll_timeout_s`; the job may still finish and the manifest stays valid, so attach again later. |

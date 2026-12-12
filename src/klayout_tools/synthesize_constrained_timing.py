@@ -8,6 +8,7 @@ from typing import Any
 
 from . import macros as macro_spec
 from ._jsonnum import is_number
+from ._macros_blackbox import validate_blackbox_entry
 from ._sta_multicycle import validate_multicycle_paths
 from .post_route_sta_errors import PostRouteStaError
 from .synthesize_abc_stages import SynthesizeError
@@ -98,11 +99,11 @@ def mapped_sta_constraints(constraints: dict[str, Any] | None) -> dict[str, Any]
 def mapped_sta_macros(
     constraints: dict[str, Any] | None, macros: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Build Verilog-mode STA declarations before synthesis starts."""
+    """Prepare validated Verilog-mode STA macro records before synthesis."""
     if constraints is None:
         return []
-    declarations = macro_spec.macros_response(macros)
-    for index, macro in enumerate(declarations):
+    declarations = list(macros)
+    for index, macro in enumerate(macros):
         if macro["lef"] is None:
             if macro["lib"] is not None:
                 raise SynthesizeError(
@@ -111,7 +112,11 @@ def mapped_sta_macros(
                 )
             # Synthesis consumed the Verilog declaration. STA links the
             # mapped instance using its cell-only, untimed black-box form.
-            declarations[index] = {"cell": macro["cell"]}
+            declarations[index] = validate_blackbox_entry(
+                {"cell": macro["cell"]},
+                label=f"request.macros[{index}]",
+                error_cls=SynthesizeError,
+            )
     return declarations
 
 
@@ -137,13 +142,19 @@ def constrained_timing_fields(
         "hdl_toplevel": hdl_toplevel,
         "pdk": {"cell_library": cell_library, "corner": corner},
         "constraints": constraints,
-        # These paths were resolved relative to the synthesis request. Keep
-        # those inputs when running STA from the synthesis artifact directory.
-        "macros": sta_macros,
+        "macros": [
+            macro if macro["lef"] is not None else {"cell": macro["cell"]}
+            for macro in macro_spec.macros_response(sta_macros)
+        ],
     }
     try:
         request_path.write_text(json.dumps(request, indent=2) + "\n", encoding="utf-8")
-        report = run_sta(str(request_path), pdk_variant=pdk_variant, pdk_root=pdk_root)
+        report = run_sta(
+            str(request_path),
+            pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
+            _resolved_macros=sta_macros,
+        )
     except (OSError, PostRouteStaError) as exc:
         count = len(constraints["multicycle_paths"])
         scope = "constraints.multicycle_paths[0]"

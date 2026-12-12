@@ -267,13 +267,17 @@ def _runner_deck_hash(report: dict[str, Any]) -> str | None:
 
 
 def _local_deck_hash(
-    cell_library: str, corner: str | None, pdk_variant: str | None
+    cell_library: str,
+    corner: str | None,
+    pdk_variant: str | None,
+    *,
+    pdk_root: str | None = None,
 ) -> str | None:
     """This host's hash of the corner's liberty deck, or ``None`` when this
     host cannot resolve it (the runner's PDK is then the only evidence)."""
     try:
         path, _corner, _info = _resolve_liberty(
-            cell_library, corner, variant=pdk_variant, root=None
+            cell_library, corner, variant=pdk_variant, root=pdk_root
         )
     except PlaceAndRouteError:
         return None
@@ -321,8 +325,7 @@ def _collect_corner(
     scratch: str,
     unit_dir: str,
     input_hash: str | None,
-    cell_library: str,
-    pdk_variant: str | None,
+    local_deck: str | None,
     fleet: list[dict[str, Any]],
     runner: remote_transport.CommandRunner | None,
     sleep: Callable[[float], None],
@@ -351,7 +354,6 @@ def _collect_corner(
         fleet.append({"corner": name, **remote})
         runner_deck = _runner_deck_hash(report)
         entry["deck_content_hash"] = runner_deck
-        local_deck = _local_deck_hash(cell_library, name, pdk_variant)
         if local_deck is not None and local_deck != runner_deck:
             raise _UnitFailed(
                 f"batch job {job_id}: the runner's '{name}' liberty deck "
@@ -407,6 +409,10 @@ def run_rebuild_corners_batch(
     input_hash, cell_library, staged, files, timeout_s, config = _preflight(
         request, request_dir, pdk_variant, pdk_root
     )
+    local_decks = {
+        name: _local_deck_hash(cell_library, name, pdk_variant, pdk_root=pdk_root)
+        for name in corners
+    }
 
     stage_root = os.path.join(request_dir, ".klt", "place-and-route")
     corner_runs: list[dict[str, Any]] = []
@@ -447,8 +453,7 @@ def run_rebuild_corners_batch(
                     scratch=scratch,
                     unit_dir=os.path.join(stage_root, name),
                     input_hash=input_hash,
-                    cell_library=cell_library,
-                    pdk_variant=pdk_variant,
+                    local_deck=local_decks[name],
                     fleet=fleet,
                     runner=runner,
                     sleep=sleep,

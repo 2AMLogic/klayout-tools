@@ -288,10 +288,12 @@ def test_validate_macros_preserves_abs_relative_and_exported_vars(
     )
 
 
-def _setup_synth_env(tmp_path: Path, monkeypatch, macros: list[dict], *, mode: str):
+def _setup_synth_env(
+    tmp_path: Path, monkeypatch, macros: list[dict], *, mode: str, pdk_name: str = "pdk"
+):
     (tmp_path / ".git").mkdir(exist_ok=True)
     _isolate_pdk(monkeypatch, tmp_path)
-    pdk_root = tmp_path / "pdk"
+    pdk_root = tmp_path / pdk_name
     _synth_make_pdk(pdk_root, "sky130A")
     files = _populate_pdk_macros(pdk_root)
     _wire_pdk_mode(tmp_path, monkeypatch, pdk_root, _synth_make_pdk, mode)

@@ -59,18 +59,14 @@ def single_unit_request(
 def _check_deck(
     report: dict[str, Any],
     job_id: str,
-    cell_library: str,
-    corner: str | None,
-    pdk_variant: str | None,
+    local_deck: str | None,
 ) -> None:
-    """Fail the job when this host resolves a different liberty deck than the
-    runner used (a fleet image whose PDK differs from this host's)."""
+    """Compare the runner's Liberty deck with the submitter's selected deck."""
     runner_deck = _par_batch._runner_deck_hash(report)
-    local_deck = _par_batch._local_deck_hash(cell_library, corner, pdk_variant)
     if local_deck is not None and local_deck != runner_deck:
         raise _par_batch._UnitFailed(
             f"batch job {job_id}: the runner's liberty deck ({runner_deck}) "
-            f"differs from this host's ({local_deck}); the fleet image's PDK "
+            f"differs from the expected deck ({local_deck}); the fleet image's PDK "
             f"does not match {_par_batch._NO_FALLBACK}",
             code=_par_batch.BATCH_DECK_MISMATCH_CODE,
             job_id=job_id,
@@ -83,7 +79,7 @@ class SubmittedUnit:
 
     config: sim_batch.BatchConfig
     job_id: str
-    cell_library: str
+    deck_content_hash: str | None
     unit: dict[str, Any]
     request_dir: str
 
@@ -132,6 +128,9 @@ def submit_single(
     tarball = os.path.join(scratch, _par_batch.BATCH_TREE_FILENAME)
     _par_batch._build_tarball(files, tarball)
     unit = single_unit_request(staged, corner, request_dir)
+    deck_content_hash = _par_batch._local_deck_hash(
+        cell_library, unit["pdk"].get("corner"), pdk_variant, pdk_root=pdk_root
+    )
     spec = _par_batch.build_job_spec(
         request_name=os.path.basename(request_path),
         unit=unit,
@@ -145,18 +144,15 @@ def submit_single(
         sim_batch.launch_job(config, job_id, runner=runner, sleep=sleep)
     except sim_batch.BatchError as exc:
         raise _failure_error(_par_batch._transport_failure(job_id, exc)) from exc
-    return SubmittedUnit(config, job_id, cell_library, unit, request_dir)
+    return SubmittedUnit(config, job_id, deck_content_hash, unit, request_dir)
 
 
 def collect_single(
     config: sim_batch.BatchConfig,
     job_id: str,
     *,
-    request: dict[str, Any],
     request_dir: str,
-    cell_library: str,
-    corner: str | None,
-    pdk_variant: str | None,
+    deck_content_hash: str | None,
     scratch: str,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -173,13 +169,7 @@ def collect_single(
             runner=runner,
             sleep=sleep,
         )
-        _check_deck(
-            report,
-            job_id,
-            cell_library,
-            corner or request["pdk"].get("corner"),
-            pdk_variant,
-        )
+        _check_deck(report, job_id, deck_content_hash)
     except _par_batch._UnitFailed as exc:
         raise _failure_error(exc) from exc
     report.setdefault("environment", {}).update(backend="batch", remote=remote)
@@ -219,11 +209,8 @@ def run_single_batch(
         return collect_single(
             submitted.config,
             submitted.job_id,
-            request=request,
             request_dir=submitted.request_dir,
-            cell_library=submitted.cell_library,
-            corner=corner,
-            pdk_variant=pdk_variant,
+            deck_content_hash=submitted.deck_content_hash,
             scratch=scratch,
             runner=runner,
             sleep=sleep,

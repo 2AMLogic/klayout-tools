@@ -5,12 +5,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 import tarfile
 from pathlib import Path
 
 import pytest
 
 from klayout_tools import pdk
+from klayout_tools._digest import content_hash
 from klayout_tools.cli import main
 from test_macros_pdk_root import _populate_pdk_macros, _token_entry
 from test_place_and_route_batch import fake
@@ -79,6 +81,54 @@ def test_batch_ships_validated_macro_files(
     if mode == "async":
         assert main(args + ["--attach", report["manifest_path"]]) == 0
         assert len(fake.launched) == 1
+
+
+@pytest.mark.parametrize("mode", ["single", "rebuild", "async", "legacy_attach"])
+@pytest.mark.parametrize("worker_matches", [True, False])
+def test_batch_collection_checks_the_selected_deck(
+    fake, tmp_path, monkeypatch, capsys, mode, worker_matches
+):
+    args, _ = _prepare(fake, monkeypatch, "lib", mode)
+    root_index = args.index("--pdk-root")
+    selected = Path(args[root_index + 1])
+    other = tmp_path / "other-pdk"
+    shutil.copytree(selected, other)
+    other_lib = other / "sky130A/libs.ref/sky130_fd_sc_hd/lib"
+    for liberty in other_lib.glob("*.lib"):
+        with liberty.open("a") as handle:
+            handle.write("\n/* different install */\n")
+    monkeypatch.setenv("PDK_ROOT", str(other))
+
+    if not worker_matches:
+        wrong_deck = other_lib / f"sky130_fd_sc_hd__{CORNERS[0]}.lib"
+        fake.deck_hash[CORNERS[0]] = content_hash(str(wrong_deck))
+
+    if mode in {"async", "legacy_attach"}:
+        assert main(args + ["--submit-only"]) == 0
+        manifest_path = Path(json.loads(capsys.readouterr().out)["manifest_path"])
+        if mode == "legacy_attach":
+            manifest = json.loads(manifest_path.read_text())
+            manifest.pop("deck_content_hash", None)
+            manifest_path.write_text(json.dumps(manifest))
+        else:
+            del args[root_index : root_index + 2]
+            selected.rename(tmp_path / "moved-install")
+        args += ["--attach", str(manifest_path)]
+
+    status = main(args)
+    captured = capsys.readouterr()
+    if worker_matches:
+        assert status == 0, captured
+        assert json.loads(captured.out)["status"] == "ok"
+    elif mode == "rebuild":
+        assert status == 1
+        report = json.loads(captured.out)
+        assert report["failed_corners"] == [CORNERS[0]]
+        assert report["corner_runs"][0]["error_code"] == "batch_deck_mismatch"
+    else:
+        assert status == 1
+        error = json.loads(captured.err[captured.err.index("{") :])["error"]
+        assert error["code"] == "batch_deck_mismatch"
 
 
 @pytest.mark.parametrize("mode", ["single", "rebuild"])
