@@ -14,6 +14,7 @@ NEVER_RAN = (
     "budget_exceeded",
     "orphaned",
     "lost_shard",
+    "batch_launch_credentials",
     "timeout_budget_unreachable",
     "batch_job_failed",
     "batch_job_timeout",

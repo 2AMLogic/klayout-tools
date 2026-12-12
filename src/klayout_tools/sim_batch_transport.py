@@ -1,10 +1,13 @@
-"""Checked fleet commands and the provisioner's paid-launch contract."""
+"""Checked fleet commands, sharded metadata env policy, and launch classification."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING
 
 from . import remote_transport
@@ -21,9 +24,160 @@ if TYPE_CHECKING:
 
 LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
 LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
+BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
 _RETRYABLE_LAUNCH_CODES = frozenset(
     {BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE}
 )
+
+DEFAULT_AWS_METADATA_SERVICE_TIMEOUT = "10"
+DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS = "10"
+BATCH_METADATA_ENV_DEFAULTS: dict[str, str] = {
+    "AWS_METADATA_SERVICE_TIMEOUT": DEFAULT_AWS_METADATA_SERVICE_TIMEOUT,
+    "AWS_METADATA_SERVICE_NUM_ATTEMPTS": DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS,
+}
+
+_SHARDED_METADATA_ENV: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "klt_sim_batch_sharded_metadata_env", default=False
+)
+_SUBPROCESS_ENV_DEFAULTS: contextvars.ContextVar[Mapping[str, str] | None] = (
+    contextvars.ContextVar("klt_sim_batch_subprocess_env_defaults", default=None)
+)
+
+
+@contextlib.contextmanager
+def scope_sharded_metadata_env() -> Iterator[None]:
+    """Scope metadata timeout/attempt defaults for sharded upload/launch."""
+    token = _SHARDED_METADATA_ENV.set(True)
+    try:
+        yield
+    finally:
+        _SHARDED_METADATA_ENV.reset(token)
+
+
+@contextlib.contextmanager
+def apply_sharded_metadata_env() -> Iterator[None]:
+    """Activate :data:`BATCH_METADATA_ENV_DEFAULTS` when sharded dispatch scoped it."""
+    if not _SHARDED_METADATA_ENV.get():
+        yield
+        return
+    token = _SUBPROCESS_ENV_DEFAULTS.set(BATCH_METADATA_ENV_DEFAULTS)
+    try:
+        yield
+    finally:
+        _SUBPROCESS_ENV_DEFAULTS.reset(token)
+
+
+def subprocess_env(base: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """Child process environment for :func:`sim_batch._run_subprocess`.
+
+    Returns ``None`` (inherit parent environment unchanged) unless a scoped
+    default policy is active. When active, returns a copy of ``os.environ``
+    (or ``base``) filling in only unset or blank policy keys so explicit caller
+    overrides and AWS profile settings take precedence.
+    """
+    defaults = _SUBPROCESS_ENV_DEFAULTS.get()
+    if not defaults:
+        return None
+    env = dict(os.environ if base is None else base)
+    for key, value in defaults.items():
+        if not env.get(key, "").strip():
+            env[key] = value
+    return env
+
+
+_CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "imds",
+        re.compile(
+            r"\b169\.254\.169\.254\b"
+            r"|fd00:ec2::254"
+            r"|\binstance[- ]metadata\b"
+            r"|\bimds(?:v2)?\b"
+            r"|/latest/(?:api/token|meta-data/iam/security-credentials)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "profile",
+        re.compile(
+            r"\bthe config profile\b.*\bcould not be found\b|\bProfileNotFound\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "expired_or_invalid",
+        re.compile(
+            r"\b(?:ExpiredToken(?:Exception)?|InvalidClientTokenId"
+            r"|UnrecognizedClientException|InvalidAccessKeyId"
+            r"|SignatureDoesNotMatch|AuthFailure|InvalidToken"
+            r"|TokenRefreshRequired|UnauthorizedSSOTokenError)\b"
+            r"|\bsecurity token included in the request is (?:invalid|expired)\b"
+            r"|\bprovided token has expired\b"
+            r"|\bSSO session associated with this profile has expired\b"
+            r"|\bError loading SSO Token\b"
+            r"|\bToken has expired and refresh failed\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "unresolvable",
+        re.compile(
+            r"\bUnable to locate credentials\b"
+            r"|\bNoCredentialsError\b"
+            r"|\bPartialCredentialsError\b"
+            r"|\bPartial credentials found\b"
+            r"|\bCredentialRetrievalError\b"
+            r"|\bError when retrieving credentials from\b"
+            r"|\b(?:failed|unable|could not) (?:to )?"
+            r"(?:retrieve|resolve|load|fetch|obtain|locate) (?:aws )?credentials\b"
+            r"|\bNo credentials (?:found|available|could be loaded)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_CREDENTIAL_FAILURE_DETAILS: dict[str, str] = {
+    "imds": (
+        "EC2 instance metadata (IMDS) request failed or timed out; "
+        "check host IMDS availability, raise AWS_METADATA_SERVICE_TIMEOUT / "
+        "AWS_METADATA_SERVICE_NUM_ATTEMPTS "
+        f"(sharded defaults: {DEFAULT_AWS_METADATA_SERVICE_TIMEOUT}s / "
+        f"{DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS} attempts) or reduce "
+        "fan-out with --max-concurrent-jobs, then re-run with --resume"
+    ),
+    "profile": (
+        "configured AWS profile was not found; check batch.profile / "
+        "$KLT_BATCH_PROFILE and your AWS config, then re-run with --resume"
+    ),
+    "expired_or_invalid": (
+        "AWS credentials or session token are invalid or expired; refresh the "
+        "credentials for the configured AWS profile, then re-run with --resume"
+    ),
+    "unresolvable": (
+        "AWS credentials could not be resolved (on EC2 this often occurs when "
+        "IMDS times out under concurrent shard launches); verify the AWS "
+        "profile/credentials, raise AWS_METADATA_SERVICE_TIMEOUT / "
+        "AWS_METADATA_SERVICE_NUM_ATTEMPTS "
+        f"(sharded defaults: {DEFAULT_AWS_METADATA_SERVICE_TIMEOUT}s / "
+        f"{DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS} attempts) or lower "
+        "--max-concurrent-jobs, then re-run with --resume"
+    ),
+}
+
+
+def _classify_credential_reason(stderr: str) -> str | None:
+    for category, pattern in _CREDENTIAL_FAILURE_PATTERNS:
+        if pattern.search(stderr):
+            return category
+    return None
+
+
+def _format_credential_error(label: str, returncode: int, stderr: str) -> str:
+    category = _classify_credential_reason(stderr) or "unresolvable"
+    detail = _CREDENTIAL_FAILURE_DETAILS[category]
+    return (
+        f"AWS credential resolution failed during {label} (exit {returncode}): {detail}"
+    )
 
 
 def _run_checked(
@@ -41,6 +195,7 @@ def _run_checked(
     ``redact`` (the bucket name) is replaced by ``<bucket>`` in the error
     message -- after classification, so ``classify`` sees the raw stderr --
     because the message can reach committed reports (issue #3890).
+    Credential failures never copy raw stderr into the error message.
     """
     try:
         result = runner(argv, timeout_s)
@@ -51,6 +206,11 @@ def _run_checked(
     if result.returncode != 0:
         detail = (result.stderr or "").strip()
         code = classify(detail, result.returncode) if classify is not None else None
+        if code == BATCH_LAUNCH_CREDENTIALS_CODE:
+            raise BatchError(
+                _format_credential_error(label, result.returncode, detail),
+                code=code,
+            )
         if redact:
             detail = detail.replace(redact, "<bucket>")
         raise BatchError(
@@ -79,9 +239,19 @@ _CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
 _VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
 
 
+def _classify_upload_failure(stderr: str, returncode: int) -> str | None:
+    """Classify an S3 upload failure; returns :data:`BATCH_LAUNCH_CREDENTIALS_CODE`
+    for identifiable credential/IMDS errors, else ``None``."""
+    del returncode
+    if _classify_credential_reason(stderr) is not None:
+        return BATCH_LAUNCH_CREDENTIALS_CODE
+    return None
+
+
 def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
     """Exit 76 is terminal. Known refusals keep their stderr-based codes,
-    and exit 75 covers temporary capacity refusals with unfamiliar wording."""
+    exit 75 covers temporary capacity refusals with unfamiliar wording, and
+    identifiable credential/IMDS failures get :data:`BATCH_LAUNCH_CREDENTIALS_CODE`."""
     if returncode == 76:
         return LAUNCH_LIMIT_EXHAUSTED
     if _CAPACITY_REFUSAL_MARKER in stderr:
@@ -90,6 +260,8 @@ def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
         return BATCH_CONCURRENCY_CAP_CODE
     if _VCPU_BUDGET_MARKER in stderr or returncode == 75:
         return BATCH_NO_CAPACITY_CODE
+    if _classify_credential_reason(stderr) is not None:
+        return BATCH_LAUNCH_CREDENTIALS_CODE
     return None
 
 
@@ -109,7 +281,10 @@ def _verify_launch_limit(
             redact=config.bucket,
         )
     except (BatchError, UnicodeError) as exc:
-        if isinstance(exc, BatchError) and exc.code in _RETRYABLE_LAUNCH_CODES:
+        if isinstance(exc, BatchError) and (
+            exc.code in _RETRYABLE_LAUNCH_CODES
+            or exc.code == BATCH_LAUNCH_CREDENTIALS_CODE
+        ):
             raise
         raise BatchError(
             f"could not verify max_launch_attempts={limit}: {exc}",
