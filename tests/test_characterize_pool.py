@@ -75,12 +75,22 @@ def test_run_cells_concurrently_overlaps_and_keeps_order():
     assert peak == 4
 
 
-def test_run_cells_concurrently_failure_cancels_pending_and_lowest_index_wins():
+def test_run_cells_concurrently_failure_cancels_pending_and_lowest_index_wins(
+    monkeypatch,
+):
     lock = threading.Lock()
     started = []
     all_started = threading.Barrier(3)
-    c2_failing = threading.Event()
     gate = threading.Event()
+    real_wait = characterize_pool.wait
+
+    def wait_and_release(futures, *, return_when):
+        result = real_wait(futures, return_when=return_when)
+        # Release cells 0 and 1 only after the pool observes cell 2's failure.
+        gate.set()
+        return result
+
+    monkeypatch.setattr(characterize_pool, "wait", wait_and_release)
 
     def run_one(i):
         with lock:
@@ -88,31 +98,15 @@ def test_run_cells_concurrently_failure_cancels_pending_and_lowest_index_wins():
         if i < 3:
             all_started.wait(timeout=5)
         if i == 2:
-            c2_failing.set()
             raise characterize.CharacterizeError("cell 'c2': boom")
+        if i < 2:
+            assert gate.wait(timeout=5), "pool did not observe cell 2's failure"
         if i == 1:
-            gate.wait(timeout=5)
             raise characterize.CharacterizeError("cell 'c1': boom")
-        if i == 0:
-            gate.wait(timeout=5)
         return {"i": i}
 
-    # pool of 3 -> cells 0,1,2 start; cell 2 fails fast, releasing the gate
-    # after the failure is recorded; 3..5 never start.
-    def release_later():
-        c2_failing.wait(timeout=5)
-        time.sleep(0.05)
-        gate.set()
-
-    releaser = threading.Thread(target=release_later, daemon=True)
-    releaser.start()
-    try:
-        with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
-            characterize_pool.run_cells_concurrently(run_one, 6, 3)
-    finally:
-        c2_failing.set()
-        gate.set()
-        releaser.join(timeout=5)
+    with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
+        characterize_pool.run_cells_concurrently(run_one, 6, 3)
     assert sorted(started) == [0, 1, 2]
 
 
