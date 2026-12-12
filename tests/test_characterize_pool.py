@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from typing import Any
 
 import pytest
 
@@ -78,36 +81,51 @@ def test_run_cells_concurrently_overlaps_and_keeps_order():
 def test_run_cells_concurrently_failure_cancels_pending_and_lowest_index_wins(
     monkeypatch,
 ):
-    lock = threading.Lock()
-    started = []
+    futures: list[Future[dict[str, Any] | None]] = []
+    running_at_shutdown: list[int] = []
+    started: list[int] = []
     all_started = threading.Barrier(3)
-    gate = threading.Event()
-    real_wait = characterize_pool.wait
+    release_workers = threading.Event()
 
-    def wait_and_release(futures, *, return_when):
-        result = real_wait(futures, return_when=return_when)
-        # Release cells 0 and 1 only after the pool observes cell 2's failure.
-        gate.set()
-        return result
+    @contextmanager
+    def controlled_executor(max_workers):
+        assert max_workers == 3
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            submit = pool.submit
 
-    monkeypatch.setattr(characterize_pool, "wait", wait_and_release)
+            def submit_or_hold(fn, index):
+                # Run the first batch on real workers. Keep the remaining futures
+                # pending so the coordinator's cancellation is observable.
+                future = submit(fn, index) if index < max_workers else Future()
+                futures.append(future)
+                return future
 
-    def run_one(i):
-        with lock:
-            started.append(i)
-        if i < 3:
-            all_started.wait(timeout=5)
+            monkeypatch.setattr(pool, "submit", submit_or_hold)
+            try:
+                yield pool
+            finally:
+                running_at_shutdown.extend(
+                    i for i, future in enumerate(futures) if future.running()
+                )
+                release_workers.set()
+
+    def run_one(i: int) -> dict[str, Any]:
+        started.append(i)
+        all_started.wait(timeout=5)
         if i == 2:
             raise characterize.CharacterizeError("cell 'c2': boom")
-        if i < 2:
-            assert gate.wait(timeout=5), "pool did not observe cell 2's failure"
+        assert release_workers.wait(timeout=5), "pool did not reach shutdown"
         if i == 1:
             raise characterize.CharacterizeError("cell 'c1': boom")
         return {"i": i}
 
+    monkeypatch.setattr(characterize_pool, "ThreadPoolExecutor", controlled_executor)
     with pytest.raises(characterize.CharacterizeError, match="cell 'c1'"):
         characterize_pool.run_cells_concurrently(run_one, 6, 3)
+
     assert sorted(started) == [0, 1, 2]
+    assert running_at_shutdown == [0, 1]
+    assert [i for i, future in enumerate(futures) if future.cancelled()] == [3, 4, 5]
 
 
 def test_run_cells_concurrently_skips_queued_cells_before_cancel(monkeypatch):
