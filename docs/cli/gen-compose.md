@@ -3936,7 +3936,7 @@ and the rules come from the active deck:
 
 | Check | Rejection category |
 |---|---|
-| any footprint overlaps a `keepout_layers` shape | `keep_out` |
+| a pad or cut overlaps a `keepout_layers` shape, or a landing without a ladder lies inside or on the edge of one | `keep_out` |
 | a cut is closer than the via layer's `space` rule to an existing cut | `via_spacing` |
 | a pad is closer than its metal's `space` rule to a *different* net | `clearance` |
 | a pad, merged with the layer metal it touches, *introduces* a notch narrower than the layer's `space` rule (the port net's own metal included: a pad wider than the run it lands on protrudes past it and notches the merged polygon). A notch the layer already carries away from the pad does not count — that is `klt drc`'s finding, not the landing's | `self_notch` |
@@ -3963,9 +3963,8 @@ own pad, so `landing.distance_from_label_um` reports how far the chosen point
 is from `label_um`. A landing more than one ladder footprint away -- the
 largest `pad_sides_um` entry -- adds a `warnings[]` entry of its own, naming
 the block, the port and the distance; one at or within a footprint adds
-none. Without a ladder (`up_to` is the label's own metal) there is no
-footprint and nothing is far: every grid point is legal, so the landing is
-the label's nearest grid point. The entry is worded separately from the
+none. Without a ladder, the warning threshold is one search grid step
+after snapping to the manufacturing grid. The entry is worded separately from the
 candidate-cap one, and both can fire. The request still succeeds, because
 the search certifies that the ladder is legal at that point, not which
 *net* the point is on. "Label to net" has no devices, so a derived landing

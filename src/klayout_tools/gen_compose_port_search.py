@@ -14,7 +14,8 @@ router draws at a pin (the via-drop ladder of
 #1501/#2072/#2074/#2585 sizing), so a caller drawing what the search
 certified reproduces the checked geometry. Each landing carries its
 ``distance_from_label_um``; ``gen_compose_landing_warning`` flags one more
-than a ladder footprint from its label (#9528).
+than a ladder footprint from its label, or one search grid step for a
+landing without a ladder.
 
 Dependency direction mirrors ``gen_compose_port_access.py``:
 ``gen_compose`` and ``gen_compose_port_access`` names are imported only
@@ -217,6 +218,14 @@ def _first_rejection(
     """``(category, detail)`` for the first rule the candidate breaks, or
     ``None`` when the whole stack at ``(x, y)`` is legal."""
     if keepout is not None:
+        if not pad_half and not cut_half:
+            import klayout.db as kdb
+
+            # A zero-area box vanishes from a Region. A point edge tests the
+            # landing itself, including the boundary of a keep-out polygon.
+            point = kdb.Edges(kdb.Edge(x, y, x, y))
+            if not keepout.interacting(point).is_empty():
+                return "keep_out", "landing point on a keep-out layer"
         for pair, half in {**pad_half, **cut_half}.items():
             if not (keepout & _box(x, y, half)).is_empty():
                 return "keep_out", f"{pair[0]}/{pair[1]} footprint on a keep-out layer"
@@ -434,6 +443,7 @@ def _search_landing(
             return {
                 "x_um": x * dbu,
                 "y_um": y * dbu,
+                "grid_step_um": step * dbu,
                 "distance_from_label_um": math.hypot(
                     x * dbu - label_xy[0] * dbu, y * dbu - label_xy[1] * dbu
                 ),
