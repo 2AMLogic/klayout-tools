@@ -23,21 +23,25 @@ inside functions (or under ``TYPE_CHECKING``), never at module level.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from .decks import UnknownDeckError, get_deck, get_nominal_dbu
-from .gen import GenError
-from .gen_compose_base import GenComposeError, LayerRuleError
+from .gen_compose_base import GenComposeError
 from .gen_compose_pad_notch import _pad_introduced_notches_dbu
+from .gen_compose_port_stack import (
+    _candidate_ladders,
+    _landing_result,
+    _layer_stack_footprint,
+    _LayerFailure,
+    _raise_no_landing,
+    _ViaHop,
+)
 from .gen_compose_routing import (
     _BACKBONE_OFF_METALS_REASON,
     _resolve_via_drop_layer,
     pdk_family,
     resolve_route_layer,
 )
-from .gen_compose_via_cuts import _array_extra_um, _stack_sizes, landing_pad_half_dbu
 from .gen_layer_params import mfg_grid_um
 
 if TYPE_CHECKING:
@@ -49,46 +53,6 @@ _MAX_ENUMERATED_POINTS = 4_000_000
 
 #: Sample rejected candidates kept per category in a no-legal-point error.
 _REJECTION_SAMPLES = 3
-
-
-def _min_spacing_um(variant: str, layer: _LayerPair) -> float:
-    """Tightest plain ``space`` rule (um) on ``layer``; ``0.0`` if none."""
-    try:
-        family = pdk_family(variant)
-        rules = get_deck(family)
-        dbu_um = get_nominal_dbu(family)
-    except (GenError, UnknownDeckError):
-        return 0.0
-    best = 0.0
-    for rule in rules:
-        if (
-            rule.check == "space"
-            and rule.layer == layer
-            and rule.other_layer is None
-            and rule.derived_layer is None
-        ):
-            best = max(best, rule.threshold_dbu * dbu_um)
-    return best
-
-
-def _array_pitches_um(
-    variant: str,
-    cuts_um: dict[_LayerPair, float],
-    array: tuple[int, int],
-    dbu_um: float,
-) -> dict[_LayerPair, float]:
-    """Centre-to-centre pitch (um) of each via layer's cut array: cut side +
-    the deck's via spacing, rounded up to a multiple of twice the
-    manufacturing grid so every cut of an even-sized array stays on grid
-    when the array is centred on the landing point. Empty for ``[1, 1]``."""
-    if array == (1, 1):
-        return {}
-    pitches: dict[_LayerPair, float] = {}
-    for via, side in cuts_um.items():
-        unit = 2 * (mfg_grid_um(pdk_family(variant), via) or dbu_um)
-        raw = side + _min_spacing_um(variant, via)
-        pitches[via] = math.ceil(raw / unit - 1e-9) * unit
-    return pitches
 
 
 def _box(x: int, y: int, half: int, grow: int = 0) -> Any:
@@ -345,6 +309,78 @@ def _keepout_region(nets: MacroNets, layers: list[_LayerPair]) -> Any:
     return keepout
 
 
+def _search_layer(
+    nets: MacroNets,
+    variant: str,
+    net: Any,
+    start_layer: _LayerPair,
+    up_to_layer: _LayerPair,
+    ladder: tuple[_ViaHop, ...],
+    label_xy: tuple[int, int],
+    access: dict[str, Any],
+    remaining: int,
+    keepout: Any,
+    net_region: Any,
+    pad_override_um: float | None,
+    minimal_ladder: bool,
+) -> tuple[dict[str, Any] | None, _LayerFailure | None]:
+    dbu = nets.dbu
+    pads_um, pad_half, cut_half, pitches_um, space_dbu = _layer_stack_footprint(
+        variant,
+        start_layer,
+        up_to_layer,
+        ladder,
+        access["via_array"],
+        dbu,
+        pad_override_um,
+        minimal_ladder,
+    )
+    obstacles, self_region = _stack_obstacles(nets, net, pad_half, cut_half)
+    mfg = mfg_grid_um(pdk_family(variant), start_layer) or dbu
+    mfg_dbu = max(1, int(round(mfg / dbu)))
+    wanted_dbu = int(
+        round((access["grid_um"] or pads_um.get(start_layer, 0.0) / 4.0) / dbu)
+    )
+    step = max(mfg_dbu, (wanted_dbu // mfg_dbu) * mfg_dbu)
+    candidates, truncated = _grid_candidates(
+        net_region, label_xy, step, remaining, mfg_dbu
+    )
+    counts = {
+        "keep_out": 0,
+        "via_spacing": 0,
+        "clearance": 0,
+        "self_notch": 0,
+        "self_space": 0,
+    }
+    samples: dict[str, list[str]] = {key: [] for key in counts}
+    for idx, (x, y) in enumerate(candidates, 1):
+        rejection = _first_rejection(
+            x, y, pad_half, cut_half, space_dbu, obstacles, keepout, self_region
+        )
+        if rejection is None:
+            return (
+                _landing_result(
+                    x,
+                    y,
+                    dbu,
+                    label_xy,
+                    start_layer,
+                    access,
+                    ladder,
+                    pads_um,
+                    pitches_um,
+                    idx,
+                    truncated,
+                ),
+                None,
+            )
+        category, detail = rejection
+        counts[category] += 1
+        if len(samples[category]) < _REJECTION_SAMPLES:
+            samples[category].append(f"({x * dbu:g}, {y * dbu:g}) um: {detail}")
+    return None, _LayerFailure(len(candidates), truncated, step, counts, samples)
+
+
 def _search_landing(
     nets: MacroNets,
     variant: str,
@@ -357,18 +393,10 @@ def _search_landing(
     minimal_ladder: bool = False,
 ) -> dict[str, Any]:
     """Find the nearest legal via-stack landing on ``net``; raises a
-    ``GenComposeError`` listing per-category rejections when none exists.
-
-    ``minimal_ladder`` (``routing.minimal_ladder``, issues #6058/#9526) sizes
-    the pads the way the router then draws them: the one on the label's own
-    metal at the port-layer deck floor and the planes between it and
-    ``access.up_to`` at their intermediate floors, so a pin those pads fit
-    is not refused for the baseline's sake."""
+    ``GenComposeError`` listing per-category rejections when none exists."""
     up_to_layer = resolve_route_layer(variant, access["up_to"])
     ladder, ladder_error = _resolve_via_drop_layer(nets.deck, up_to_layer, net_layer)
     if ladder_error == _BACKBONE_OFF_METALS_REASON:
-        # That reason is worded for a routing leg; this search takes its layer
-        # from access.up_to alone, so no routing field recovers it (#7957).
         ladder_error = (
             f"access.up_to '{access['up_to']}' resolves to {up_to_layer}, outside "
             f"the PDK's metals stack, with no contact to this label's metal "
@@ -377,98 +405,41 @@ def _search_landing(
         )
     if ladder_error is not None:
         raise GenComposeError(f"ports_from_labels: port '{name}': {ladder_error}")
-    dbu = nets.dbu
-    ladder = ladder or ()
-    try:
-        hop_pads_um, cuts_um = _stack_sizes(
-            variant, ladder, pad_override_um, minimal_ladder, (net_layer, up_to_layer)
-        )
-    except LayerRuleError as exc:
-        # The block fixes its label-access ladder independently of every route.
-        raise GenComposeError(str(exc)) from exc
-    array = access["via_array"]
-    pitches_um = _array_pitches_um(variant, cuts_um, array, dbu)
-    pads_um: dict[_LayerPair, float] = {} if ladder else {net_layer: 0.0}
-    pad_half: dict[_LayerPair, int] = {}
-    cut_half: dict[_LayerPair, int] = {}  # Round outward with a DBU tolerance.
-    for via, lower, upper in ladder:
-        extra = _array_extra_um(array, pitches_um[via]) if pitches_um else 0.0
-        for metal in (lower, upper):
-            side = hop_pads_um[metal, via] + extra
-            pads_um[metal] = max(pads_um.get(metal, 0.0), side)
-            half = landing_pad_half_dbu(side, cuts_um[via], dbu)
-            pad_half[metal] = max(pad_half.get(metal, 0), half)
-        cut_half[via] = max(1, math.ceil((cuts_um[via] + extra) / (2 * dbu) - 1e-9))
-    space_dbu = {
-        pair: int(round(_min_spacing_um(variant, pair) / dbu))
-        for pair in {**pad_half, **cut_half}
-    }
-
-    obstacles, self_region = _stack_obstacles(nets, net, pad_half, cut_half)
     keepout = _keepout_region(nets, access["keepout_layers"])
-
-    mfg = mfg_grid_um(pdk_family(variant), net_layer) or dbu
-    mfg_dbu = max(1, int(round(mfg / dbu)))
-    wanted_dbu = int(
-        round((access["grid_um"] or pads_um.get(net_layer, 0.0) / 4.0) / dbu)
-    )
-    step = max(mfg_dbu, (wanted_dbu // mfg_dbu) * mfg_dbu)
-
-    net_region = nets.net_shapes(net, net_layer)
-    candidates, truncated = _grid_candidates(
-        net_region, label_xy, step, access["max_candidates"], mfg_dbu
-    )
-    counts: dict[str, int] = {
-        "keep_out": 0,
-        "via_spacing": 0,
-        "clearance": 0,
-        "self_notch": 0,
-        "self_space": 0,
-    }
-    samples: dict[str, list[str]] = {key: [] for key in counts}
-    for x, y in candidates:
-        rejection = _first_rejection(
-            x, y, pad_half, cut_half, space_dbu, obstacles, keepout, self_region
+    failures: list[tuple[_LayerPair, _LayerFailure]] = []
+    evaluated = 0
+    truncated = False
+    for start_layer, sub_ladder in _candidate_ladders(net_layer, ladder or ()):
+        net_region = nets.net_shapes(net, start_layer)
+        if start_layer != net_layer and net_region.is_empty():
+            continue
+        remaining = access["max_candidates"] - evaluated
+        if remaining == 0:
+            # The preceding layer used the last candidate; this one is unsearched.
+            truncated = True
+            break
+        landing, failure = _search_layer(
+            nets,
+            variant,
+            net,
+            start_layer,
+            up_to_layer,
+            sub_ladder,
+            label_xy,
+            access,
+            remaining,
+            keepout,
+            net_region,
+            pad_override_um,
+            minimal_ladder,
         )
-        if rejection is None:
-            return {
-                "x_um": x * dbu,
-                "y_um": y * dbu,
-                "distance_from_label_um": math.hypot(
-                    x * dbu - label_xy[0] * dbu, y * dbu - label_xy[1] * dbu
-                ),
-                "layer": {"layer": net_layer[0], "datatype": net_layer[1]},
-                "up_to": access["up_to"],
-                "via_count": len(ladder) * array[0] * array[1],
-                "via_array": list(array),
-                "via_pitch_um": {
-                    f"{via[0]}/{via[1]}": pitch for via, pitch in pitches_um.items()
-                },
-                "pad_sides_um": {
-                    f"{pair[0]}/{pair[1]}": side for pair, side in pads_um.items()
-                },
-                "pad_side_um": pads_um.get(net_layer, 0.0),
-                "candidates_evaluated": candidates.index((x, y)) + 1,
-                "truncated": truncated,
-            }
-        category, detail = rejection
-        counts[category] += 1
-        if len(samples[category]) < _REJECTION_SAMPLES:
-            samples[category].append(f"({x * dbu:g}, {y * dbu:g}) um: {detail}")
-    if not candidates:
-        raise GenComposeError(
-            f"ports_from_labels: no candidate landing point for port '{name}' on "
-            f"layer {net_layer[0]}/{net_layer[1]}: no grid point at "
-            f"grid_um={step * dbu:g} falls inside the net shapes and the net has "
-            "no shape to place a fallback point in -- lower access.grid_um or "
-            "check the net's geometry"
-        )
-    summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
-    detail_lines = "; ".join(s for key in counts for s in samples[key])
-    raise GenComposeError(
-        f"ports_from_labels: no legal landing for port '{name}' on layer "
-        f"{net_layer[0]}/{net_layer[1]} up to '{access['up_to']}' -- "
-        f"{len(candidates)} candidate(s) rejected ({summary})"
-        + (" [candidate cap reached]" if truncated else "")
-        + (f". e.g. {detail_lines}" if detail_lines else "")
-    )
+        if landing is not None:
+            landing["candidates_evaluated"] += evaluated
+            return landing
+        assert failure is not None
+        failures.append((start_layer, failure))
+        evaluated += failure.evaluated
+        if failure.truncated:
+            truncated = True
+            break
+    _raise_no_landing(name, access["up_to"], nets.dbu, failures, truncated)
