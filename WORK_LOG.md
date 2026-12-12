@@ -11,6 +11,12 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-12
 
+- **PR #9863**: fix: skip queued cells after first failure in characterize pool
+- **PR #9852**: refactor(cli): extract layout-inspection parsers into cli/parsers
+- **PR #9858**: fix(gen-compose): honor keep-outs and warn on distant zero-cut landings
+- **Issue #9861** (closed): Flaky: test_run_cells_concurrently_failure_cancels_pending races cancel() against the pool's queue pull
+- **Issue #9849** (closed): Move layout inspection parser registrations out of cli/parser.py into cli/parsers/layout_inspect.py
+- **Issue #9857** (closed): gen-compose ports_from_labels: a zero-cut landing skips keepout_layers and the far-landing warning
 - **PR #9862**: test: make characterize pool cancellation test deterministic
 - **PR #9853**: refactor(cli): extract verification parsers into cli/parsers
 - **PR #9855**: fix(gen-compose): search connected higher metal in port access
