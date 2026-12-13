@@ -193,6 +193,8 @@ def print_layout_stream_mismatch(item: dict) -> None:
         citation = conflict["citation"]
         if "pointer" in conflict:
             citation += f"#{conflict['pointer']}"
+        if "cwd" in conflict:
+            citation += f" [cwd={conflict['cwd']}]"
         print(
             f"        layout stream: item {conflict['item']} {conflict['kind']} "
             f"({citation}) hashed {conflict['content_hash']}, "

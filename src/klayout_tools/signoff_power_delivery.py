@@ -44,7 +44,7 @@ from typing import Any, cast
 
 from ._jsonnum import is_finite_number, is_int
 from ._provenance import content_hash
-from .signoff_artifact import report_artifact_unavailable
+from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
 from .signoff_power_delivery_substrate import (
@@ -637,39 +637,35 @@ def _resolve_power_delivery_parts(
     repo_root: str | Path | None = None,
 ) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
     """Resolve every part of T1 item 11's compound citation (issue #2025) and
-    index the resolutions by :func:`~klayout_tools.signoff._classify` kind --
-    ``(by_kind, None)`` on
-    success, ``(None, <_REASON_* constant>)`` on the first part that cannot
-    be used.
+    index the resolutions by :func:`~klayout_tools.signoff._classify` kind.
+    All parts are resolved before validation so item 2 can compare every
+    cited layout digest. Item 11 still reports the first failure in manifest
+    order, including the detail of an unavailable artifact.
 
     Each part goes through :func:`~klayout_tools.signoff._resolve_evidence`,
-    the same
-    read/run/classify/hash path every single-artifact item's citation uses,
-    and is then subject to the three rules that apply to a part *as a part*:
-    an ``error`` envelope is ``check_errored``, a kind outside
-    :data:`_POWER_DELIVERY_KINDS` is ``wrong_kind`` (it proves nothing about
-    power delivery), and a part whose own pinned ``content_hash`` no longer
-    matches is ``stale_evidence`` when the resolved envelope carries a
-    different, non-``None`` hash, or
-    :data:`~klayout_tools.signoff._REASON_UNVERIFIABLE_PROVENANCE`
-    when it carries no input hash at all (issue #2182 -- see that constant's
-    docstring). The item-specific rules (:func:`_grade_power_delivery`) apply
-    only to a set that survives all of these.
+    the same read/run/classify/hash path as a single-artifact citation. An
+    error envelope is ``check_errored`` and a kind outside
+    :data:`_POWER_DELIVERY_KINDS` is ``wrong_kind``. A pin that disagrees
+    with the resolved hash is ``stale_evidence``. A pin with no resolved
+    hash is ``unverifiable_provenance`` (issue #2182).
 
-    Two parts of the same kind is a manifest authoring mistake, not a shape
-    this grading has a meaning for: issue #5597 renders it
-    :data:`~klayout_tools.signoff._REASON_INVALID_EVIDENCE` instead of
-    letting the last one named win. Last-wins was order-dependent -- a
-    failing stream cited *first* beside a clean one graded ``"met"`` on the
-    clean one alone -- and once the grouped form
-    (:func:`~klayout_tools.signoff_grouped_citations.normalize_evidence_groups`)
-    gives several streams a shape of their own, the mistake is unambiguous.
+    Duplicate kinds within a group are ``invalid_evidence`` (issue #5597).
+    Use one group per stream. Once all parts in a group pass these checks,
+    :func:`_grade_power_delivery` applies the item-specific rules.
     """
     from .signoff import _resolve_evidence
 
-    by_kind: dict[str, dict[str, Any]] = {}
+    resolved: list[tuple[dict[str, Any] | None, str | ArtifactUnavailable | None]] = []
     for spec in specs:
-        resolution, reason = _resolve_evidence(spec, repo_root)
+        try:
+            resolved.append(_resolve_evidence(spec, repo_root))
+        except ArtifactUnavailable as exc:
+            resolved.append((None, exc))
+
+    by_kind: dict[str, dict[str, Any]] = {}
+    for spec, (resolution, reason) in zip(specs, resolved, strict=True):
+        if isinstance(reason, ArtifactUnavailable):
+            raise reason
         if resolution is None:
             return None, reason
         kind = resolution["kind"]
@@ -679,9 +675,11 @@ def _resolve_power_delivery_parts(
             return None, _REASON_WRONG_KIND
         expected_hash = spec.get("content_hash")
         if expected_hash is not None and resolution["content_hash"] != expected_hash:
-            if resolution["content_hash"] is None:
-                return None, _REASON_UNVERIFIABLE_PROVENANCE
-            return None, _REASON_STALE_EVIDENCE
+            return None, (
+                _REASON_UNVERIFIABLE_PROVENANCE
+                if resolution["content_hash"] is None
+                else _REASON_STALE_EVIDENCE
+            )
         if kind in by_kind:
             return None, _REASON_INVALID_EVIDENCE
         by_kind[kind] = resolution

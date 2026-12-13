@@ -164,15 +164,17 @@ def _conflicts(
             continue
         digest = layout_input_digest(kind, resolution["envelope"])
         if digest is not None and digest not in attested:
-            conflicts.append(
-                {
-                    "item": item_id,
-                    "kind": kind,
-                    "citation": _citation_label(resolution["spec"]),
-                    **_citation_pointer(resolution["spec"]),
-                    "content_hash": digest,
-                }
-            )
+            spec = resolution["spec"]
+            conflict = {
+                "item": item_id,
+                "kind": kind,
+                "citation": _citation_label(spec),
+                **_citation_pointer(spec),
+                "content_hash": digest,
+            }
+            if spec.get("cwd") is not None:
+                conflict["cwd"] = spec["cwd"]
+            conflicts.append(conflict)
     return conflicts
 
 
