@@ -7,7 +7,7 @@ Epic #153, following the layout-vs-schematic pattern
 
 ```
 klt lvs <request> [--expect-deck-hash <hash>] [-o <report.json[.gz]>] [--markers <markers.lyrdb>] [--format text|json]
-klt lvs --check <report.json> [--layout <path>] [--reference <path>] [--rerun] [--format text|json]
+klt lvs --check <report.json> [--layout <path>] [--reference <path>] [--pin-order-file <INDEX=PATH>] [--skip-external-pin-order] [--rerun] [--format text|json]
 ```
 
 This is phase 3 of Epic #153 (`klt lvs`/`klt extract`), the build carried by
@@ -4741,7 +4741,7 @@ the unrecognized fields and lists the known fields in the affected object.
 | ----- | ---- | ----------- |
 | `schema` | string | Request contract identifier (not required — `load_request` does not validate it, matching `klt sim`'s convention for user-authored input). |
 | `engine` | string | Engine selector: `"klayout"` (default) or `"netgen"` — see "Engine" above. |
-| `portable_paths` | boolean \| omitted | Additive field (issue #3798, mirroring `klt place-and-route`'s from #3820). With the default `false`, paths retain their emitted form. Since #5812, `provenance.pin_order_sources[].path` for a file under the resolved PDK root is always the `"$PDK_ROOT/<relative>"` string, never an absolute host path, and since #9778 so is the file's entry in `reference_conversion.pin_order_files`; a pin-order file inside the request's checkout is recorded in both as `{"path": "<repo-relative>", "scope": "repo"}` by the same checkout rules as `layout`/`reference` (the PDK token wins when the PDK sits inside the checkout; an input git ignores stays absolute), and one in neither scope stays absolute; since #8493 the `klayout-runset` engine's `deck_file` and `provenance.runset.deck_file` are written the same way for a runset inside a PDK install. `true` rewrites every absolute host path in the *returned* report (the compare still runs on the real paths) — the `layout`/`reference` echoes, `provenance.pin_order_sources[].path`, `environment.extracted_netlist`, `environment.netgen_binary`, and paths embedded in messages — so it can be committed as evidence and passes `klt env-provenance lint-envelope`: inside the repo → `{"path": "<repo-relative>", "scope": "repo"}`; outside it (or no git root) → `{"path": null, "scope": "external"}`; under the PDK root → a `"$PDK_ROOT/<relative>"` string. Since issue #9514 "the repo" is the request's *checkout*, decided per path by git as the `layout`/`reference` envelopes are under #9457 — a `.git`-less copy of a checkout staged under an unrelated repository is wholly `external` instead of carrying the sandbox prefix, and an input git ignores is `external` too — while `environment.extracted_netlist` (under `.klt/lvs/`) is the run's output and follows the request's directory, keeping its handle in an ordinary checkout; every tracked or un-ignored path is byte-identical. For `engine: "klayout-runset"` it also rewrites an absolute `deck_file` and `provenance.runset.deck_file` (a `$PDK_ROOT/` token is already portable and is left as is), and `environment.klayout_binary` is the binary's basename string in default mode too (issue #5795; the version stays in `environment.engine_version` and `provenance.runset.klayout_application_version`). Limitation: `klt lvs --check` of a portable report reports `unverifiable` for recorded digests whose rewritten input paths cannot be resolved; keep a default-mode report if you need `--check`/`--rerun`. Not a boolean → `LvsError`. No `schema_version` bump. |
+| `portable_paths` | boolean \| omitted | Additive field (issue #3798, mirroring `klt place-and-route`'s from #3820). With the default `false`, paths retain their emitted form. Since #5812, `provenance.pin_order_sources[].path` for a file under the resolved PDK root is always the `"$PDK_ROOT/<relative>"` string, never an absolute host path, and since #9778 so is the file's entry in `reference_conversion.pin_order_files`; a pin-order file inside the request's checkout is recorded in both as `{"path": "<repo-relative>", "scope": "repo"}` by the same checkout rules as `layout`/`reference` (the PDK token wins when the PDK sits inside the checkout; an input git ignores stays absolute), and one in neither scope stays absolute; since #8493 the `klayout-runset` engine's `deck_file` and `provenance.runset.deck_file` are written the same way for a runset inside a PDK install. `true` rewrites every absolute host path in the *returned* report (the compare still runs on the real paths) — the `layout`/`reference` echoes, `provenance.pin_order_sources[].path`, `environment.extracted_netlist`, `environment.netgen_binary`, and paths embedded in messages — so it can be committed as evidence and passes `klt env-provenance lint-envelope`: inside the repo → `{"path": "<repo-relative>", "scope": "repo"}`; outside it (or no git root) → `{"path": null, "scope": "external"}`; under the PDK root → a `"$PDK_ROOT/<relative>"` string. Since issue #9514 "the repo" is the request's *checkout*, decided per path by git as the `layout`/`reference` envelopes are under #9457 — a `.git`-less copy of a checkout staged under an unrelated repository is wholly `external` instead of carrying the sandbox prefix, and an input git ignores is `external` too — while `environment.extracted_netlist` (under `.klt/lvs/`) is the run's output and follows the request's directory, keeping its handle in an ordinary checkout; every tracked or un-ignored path is byte-identical. For `engine: "klayout-runset"` it also rewrites an absolute `deck_file` and `provenance.runset.deck_file` (a `$PDK_ROOT/` token is already portable and is left as is), and `environment.klayout_binary` is the binary's basename string in default mode too (issue #5795; the version stays in `environment.engine_version` and `provenance.runset.klayout_application_version`). Limitation: `klt lvs --check` of a portable report reports `unverifiable` for recorded digests whose rewritten input paths cannot be resolved; for the pin-order digests, `--pin-order-file INDEX=PATH` supplies the file and `--skip-external-pin-order` waives them (issue #9886); keep a default-mode report if you need `--check`/`--rerun` of the rest. Not a boolean → `LvsError`. No `schema_version` bump. |
 | `omit_mismatches` | boolean \| omitted | Additive field (issue #5610, the request-document counterpart of `klt lvs --omit-mismatches`, mirroring `klt erc --omit-antenna-tables`). Default `false`: the response is unchanged apart from the always-present `mismatches_omitted: false` echo. `true` emits the response's `mismatches[]` as `[]` (the key stays present; it is schema-required) beside `mismatches_omitted: true`, so a failing flat compare's report stays small enough to commit verbatim — while `status`, `mismatch_count`, `error_count`, `category_counts`, `category_error_counts` and the exit code keep their full-run values: the compare still runs in full and the per-category tally still runs over the full list, only the per-entry echo is dropped. Applied for every engine (`"klayout"`, `"netgen"`, `"klayout-runset"`). The `--omit-mismatches` flag wins over this field when both name it; a non-boolean value is an application error (exit 1). `klt lvs --check` verifies such a report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from the report's own `mismatches_omitted` echo. No `schema_version` bump. |
 | `layout` | object | The layout side — see "`layout` shapes" below. Exactly one of `file`/`netlist` is required. |
 | `layout.deck_options` | object\<string, string\> | Optional `{"<key>": "<value>"}` pairs, the JSON-request-document counterpart of `klt extract --deck-option <key>=<value>` (issue #600/#595) — selects a caller-visible sheet-rho flavour of a shared-geometry resistor family (e.g. gf180mcu's `poly_res`, one of `1k`/`2k`/`3k`). Honored for both `layout` shapes wherever `layout.deck` is given — inline extraction (`layout.file`) and the pre-extracted `layout.netlist` shape (issue #585). Omitting it (or giving `{}`) resolves every deck exactly as before this field existed. An unrecognised key or value is an application error (exit 1), not a silent no-op or a silently-kept default; giving it without `layout.deck` is likewise an application error (there is no deck to apply it to). The fully resolved mapping — every option key the deck declares, including those it applied by default because `deck_options` did not name them (issue #2394) — is recorded under `provenance.deck.options`, alongside `provenance.deck.options_explicit`/`options_hash`; see "`layout` shapes" below and the `provenance` row further down. |
@@ -8267,7 +8267,9 @@ rerun" error.
 `--deck-file` applies to a fresh `klayout-runset` run, never to `--check`.
 An override replaces its side's whole include closure too, not only the
 top-level hash: the includes are re-walked from the given file ("Cheap
-mode" below).
+mode" below). The pin-order digests of a `gate-level-verilog` report have
+their own override and waiver, `--pin-order-file` and
+`--skip-external-pin-order` (issue #9886, "Cheap mode" below).
 
 ### Cheap mode (default)
 
@@ -8417,6 +8419,51 @@ followed), and an include recorded unhashed is listed under `skipped`. Reports
 written before `sha256` was recorded omit those checks and exclude the added
 keys on `--rerun`, which replays them on the serialized-SPICE route that wrote
 them.
+
+**External pin-order files of a portable report (issue #9886).** Under
+`portable_paths: true`, a pin-order file outside the resolved PDK root and the
+checkout (git decides the latter, as for every other input) — for example a
+library unpacked to a scratch directory under `$PDK_ROOT` on the producing
+host — is recorded as
+`{"path": null, "scope": "external"}` beside its `sha256`. Its content was
+pinned, so plain `--check` reports that digest `unverifiable` (exit 4) even
+where the external library is absent by design and every other input matches.
+Two cheap-mode options handle this without relaxing the default:
+
+- `--pin-order-file INDEX=PATH` (repeatable) supplies the file for one
+  recorded digest. `INDEX` is the zero-based position of the source in
+  `provenance.pin_order_sources`; the file at `PATH` is hashed against that
+  entry's `sha256` in place of its recorded path, redacted or not, the way
+  `--layout`/`--reference` stand in for their inputs. A relative `PATH`
+  resolves against the current directory. Identical bytes leave the report
+  `match` (exit 0), changed bytes report `drifted` (exit 3) naming the field
+  and the supplied file, and a missing or unreadable file is `unverifiable`
+  (exit 4). A value that is not `INDEX=PATH`, an `INDEX` given twice, or an
+  `INDEX` naming no source with a recorded digest is a clean error (exit 1).
+  The source's recorded includes are still checked at their own recorded
+  paths.
+- `--skip-external-pin-order` waives every pin-order source and include
+  digest whose recorded path is exactly `{"path": null, "scope": "external"}`.
+  Each waived digest moves from `checks[]` to the additive `skipped` list
+  (`{"field", "reason"}` entries), so the output says which digests did not
+  run and a `match` under the flag means every check that ran matched:
+
+  ```text
+  status: match
+    [OK] environment.layout_sha256
+    [OK] environment.reference_sha256
+    [SKIPPED] provenance.pin_order_sources[0].sha256: recorded path is {"path": null, "scope": "external"}: the report names no location for this pin-order source, so its digest is waived by --skip-external-pin-order
+  ```
+
+  Nothing else is waived: the layout, the reference, the deck, repo-local
+  pin-order files and resolvable `$PDK_ROOT` inputs still drift the report
+  (exit 3), and a path that is unresolvable for any other reason — a token no
+  root places, a `scope: "absent"` entry, a recorded file that has gone —
+  stays `unverifiable`. A source named by `--pin-order-file` is still checked
+  when both options are given.
+
+Both are clean errors (exit 1) without `--check` and with `--rerun`, which
+re-reads the pin-order files instead of hashing them.
 
 **`advisories` (issue #1373):** a list, always present (possibly empty), of
 non-fatal notices that the *engine itself* differs between the committed
@@ -8636,7 +8683,9 @@ repo-scoped envelopes (the default spelling since #9778, and every portable repo
 the verifier locates the recorded PDK variant on its host and resolves repo-scoped
 files relative to the report’s repository. A report an earlier build wrote with absolute
 pin-order paths replays where they resolve; the new spelling is not drift.
-An external portable pin-order file has no recorded location and cannot be replayed.
+An external portable pin-order file has no recorded location and cannot be replayed
+(`--pin-order-file`/`--skip-external-pin-order` verify digests in cheap mode only,
+issue #9886).
 Reports predating the conversion echo retain best-effort replay.
 A `layout.label_layers` override **is** replayed (issue #2686) from the
 report's top-level `label_layers` echo, `null` roles included; a report
@@ -8721,6 +8770,9 @@ Text output marks that field `[UNVERIFIABLE]`. If every other input matches
 or is also unavailable, the overall status is `unverifiable` (exit 4).
 A changed digest takes precedence (exit 3), with both field results visible.
 A missing or unparseable report is a command error (exit 1).
+`--pin-order-file` and `--skip-external-pin-order` (issue #9886) decide which
+pin-order digests are checked (see "Cheap mode" above); an invalid
+`--pin-order-file` selector is a command error (exit 1).
 
 ## Exit codes
 
