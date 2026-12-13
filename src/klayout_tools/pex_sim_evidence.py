@@ -117,9 +117,9 @@ def job_reference(remote: Any) -> dict[str, Any] | None:
 def unfinished_leg(
     testbench: str, side: str, sim_report: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    """Issue #5282: one ``unfinished[]`` entry for a sim leg that lost shards
-    (``lost_shard`` corners and/or ``environment.remote.unfinished_shards``),
-    else ``None``. The ``resumable`` / ``shard_map`` / ``unfinished_shards``
+    """One ``unfinished[]`` entry for a sim leg with lost shards, credential
+    failures, or shards listed in ``environment.remote.unfinished_shards``.
+    The ``resumable`` / ``shard_map`` / ``unfinished_shards``
     data comes from `klt sim`'s own environment, transported unchanged."""
     if sim_report is None:
         return None
@@ -129,18 +129,21 @@ def unfinished_leg(
     def _find(key: str) -> Any:
         return remote.get(key, environment.get(key))
 
-    lost = [
+    unfinished = [
         corner["corner_id"]
         for corner in sim_report.get("corners", [])
-        if any(d.get("code") == "lost_shard" for d in corner.get("diagnostics") or [])
+        if any(
+            d.get("code") in ("lost_shard", "batch_launch_credentials")
+            for d in corner.get("diagnostics") or []
+        )
     ]
     shards = copy.deepcopy(_find("unfinished_shards") or [])
-    if not lost and not shards:
+    if not unfinished and not shards:
         return None
     return {
         "testbench": testbench,
         "side": side,
-        "corner_ids": lost,
+        "corner_ids": unfinished,
         "unfinished_shards": shards,
         "resumable": bool(_find("resumable")),
         "shard_map": _find("shard_map"),
