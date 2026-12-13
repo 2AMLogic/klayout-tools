@@ -256,6 +256,16 @@ def _print_report_notices(report: dict) -> None:
     """Show optional mismatch-compaction and extraction notices."""
     if report.get("mismatches_omitted"):
         print("mismatches_omitted: True (--omit-mismatches)")
+    if report.get("ignore_devices_in_cells") is not None:
+        cells = report.get("ignored_device_cells") or []
+        if cells:
+            summary = ", ".join(
+                f"{c['cell']}={c['devices_dropped']} ({c['instance_count']} inst)"
+                for c in cells
+            )
+            print(f"ignored_device_cells: {summary}")
+        else:
+            print("ignored_device_cells: none matched")
     for warning in report.get("warnings", []):
         print(f"warning: {warning}")
 

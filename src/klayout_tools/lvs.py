@@ -278,6 +278,7 @@ from .lvs_gate_level_prune import (
     _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
+from .lvs_ignore_devices import ignore_devices_replay
 from .lvs_include_closure import (
     closure_check_result,
     has_netlist_closure,
@@ -1375,6 +1376,8 @@ def run_lvs(
         layout_declared_cell_pins,
         layout_placeholder_classes,
         layout_net_locations,
+        layout_ignored_device_cells,
+        layout_ignore_devices_warnings,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1522,7 +1525,12 @@ def run_lvs(
         geometry_warnings=comparison.geometry_warnings,
         flatten_warnings=flatten_warnings,
         power_only_pruning_warnings=power_only_pruning_warnings,
-        precompare_findings=family_findings + layout_dimensions + ref_stage.dimensions,
+        precompare_findings=(
+            family_findings
+            + layout_dimensions
+            + ref_stage.dimensions
+            + layout_ignore_devices_warnings
+        ),
         gate_level_port_alias_warnings=gate_level_port_alias_warnings,
         reference_gate_level_case_folds=ref_stage.reference_gate_level_case_folds,
         layout_pin_renames=layout_pin_renames,
@@ -1556,6 +1564,7 @@ def run_lvs(
         layout_input_role=layout_input_role,
         layout_circuit=layout_circuit,
         layout_abstracted_cells=layout_abstracted_cells,
+        layout_ignored_device_cells=layout_ignored_device_cells,
         layout_pin_options_echo=layout_pin_options_echo,
         reference_circuit=reference_circuit,
         reference_form=ref_stage.reference_form,
@@ -1829,6 +1838,7 @@ def _reconstruct_lvs_request(
         layout_spec.update(_layout_connectivity_replay(committed))
         # Issue #2853: replay the cell-level black-box abstraction too.
         layout_spec.update(_layout_abstraction_replay(committed))
+        layout_spec.update(ignore_devices_replay(committed))
         # Issue #8203: replay the applied pin restrictions the same way.
         layout_spec.update(_layout_pin_options_replay(committed))
     else:
@@ -2371,6 +2381,8 @@ def _resolve_layout(
     join_same_named_nets: bool = False,
     net_locations: LayoutNetLocations | None = None,
     engine: str = "klayout",
+    ignore_devices_in_cells: tuple[str, ...] = (),
+    ignored_device_cells_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2501,38 +2513,12 @@ def _resolve_layout(
         progress_scope.enter_context(active_timer(StageTimer(progress=progress)))
         progress_scope.enter_context(stage("extract_layout"))
         try:
-            # Black-box regions affect connectivity as in klt extract. The 7th
-            # return (dummy_devices_dropped, #295) is a report-only count
-            # surfaced by `klt extract`; the compare only cares that dummy
-            # gates never became devices, which the suppression already
-            # guarantees. The 8th (unmodelled_poly, #324) and 9th
-            # (voltage_domain_warnings, #552) returns are likewise report-only
-            # structured views of `klt extract`'s own warnings, not surfaced
-            # in `klt lvs`'s response; for the 9th, the compare is unaffected
-            # by which voltage-domain model a MOS device happens to bind to.
-            # The 10th return (abstracted_cells, #620) is `klt extract
-            # --abstract-cells`'s own report; `klt lvs` forwards
-            # `request.layout.abstract_cells` (issue #2853) and echoes this
-            # report as the response's `abstracted_cells` (an empty list
-            # when no abstraction was requested). The 11th return (dead_metal,
-            # #676) is always `[]`: routing on no net cannot change the compare,
-            # so `detect_dead_metal=False` skips that pass (#8453). The
-            # 12th return (mom_crosscheck, #798) is `klt extract
-            # --mom-net`'s own report; `klt lvs` never passes that flag (LVS
-            # is topological, parasitics-free), so it is always `None` here.
-            # The 13th return preserves original labels for supply-
-            # fragmentation findings, including a supply label joined
-            # with another alias on the same physical net. The 14th return
-            # (device_instance_paths, #1666) likewise feeds `klt extract`'s
-            # own `devices[].instance_path`; `klt lvs` compares by device
-            # class/parameter equivalence, not by originating GDS-level
-            # instance, so it has no use here either. The 15th return
-            # (def_pin_promotion, #2473) reports how a `def_pins` declared
-            # port set landed; `klt lvs` does not surface it (the
-            # `layout.def_pins` echo is the DEF path itself). The 17th return
-            # (pin_renames, #2854) carries `layout.rename_declared_pins`'s
-            # own report; its error-severity findings become
-            # `pin.declared_short` mismatches[] entries in `run_lvs`.
+            # Inline extraction mirrors `klt extract`; LVS uses `netlist`,
+            # `top_cell_name`, `_abstracted_cells` (#2853),
+            # `_net_label_positions` (supply fragmentation), and
+            # `_pin_renames` (`pin.declared_short`, #2854). `detect_dead_metal`
+            # is disabled (#8453) and `ignored_device_cells_out` (#9874)
+            # receives dropped-device counts per matched cell.
             (
                 netlist,
                 top_cell_name,
@@ -2609,6 +2595,8 @@ def _resolve_layout(
                 def_pins=def_pins,
                 detect_dead_metal=False,
                 net_locations=net_locations,
+                ignore_devices_in_cells=ignore_devices_in_cells,
+                ignored_device_cells_out=ignored_device_cells_out,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
