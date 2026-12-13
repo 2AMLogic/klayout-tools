@@ -3115,24 +3115,23 @@ plain dual-diode clamp (`D0 DVSS DVDD diode_nd2ps_06v0`,
 geometry extracts as **no device at all**, so `klt lvs` cannot verify any
 diode-based clamp.
 
-| Deck | `devices[].class` | Models | Anode | Cathode | Marker | Also requires |
-| ---- | ----------------- | ------ | ----- | ------- | ------ | ------------- |
-| `gf180mcu` | `diode_nd2ps_06v0` | `gf180mcu_fd_pr__diode_nd2ps_06v0` (n+ diffusion in p-substrate) | *substrate* (no drawn mask — tied to the deck's `substrate_net`) | `Comp` 22/0 | `diode_mk` 115/5 | `Nplus` 32/0, `Dualgate` 55/0; excludes `Nwell` 21/0, `DNWELL` 12/0 |
-| `gf180mcu` | `diode_pd2nw_06v0` | `gf180mcu_fd_pr__diode_pd2nw_06v0` (p+ diffusion in Nwell) | `Comp` 22/0 | `Nwell` 21/0 | `diode_mk` 115/5 | `Pplus` 31/0, `Dualgate` 55/0; excludes `DNWELL` 12/0 |
-| `gf180mcu` | `diode_nd2ps_03v3` | `gf180mcu_fd_pr__diode_nd2ps_03v3` (n+ diffusion in p-substrate) | *substrate*, as above | `Comp` 22/0 | `diode_mk` 115/5 | `Nplus` 32/0; excludes `Nwell` 21/0, `DNWELL` 12/0, `Dualgate` 55/0, `v5_xtor` 112/1 |
-| `gf180mcu` | `diode_pd2nw_03v3` | `gf180mcu_fd_pr__diode_pd2nw_03v3` (p+ diffusion in Nwell) | `Comp` 22/0 | `Nwell` 21/0 | `diode_mk` 115/5 | `Pplus` 31/0; excludes `DNWELL` 12/0, `Dualgate` 55/0, `v5_xtor` 112/1 |
+| Deck | `devices[].class` | Models | Anode | Cathode | Marker | Also requires | Excludes |
+| ---- | ----------------- | ------ | ----- | ------- | ------ | ------------- | -------- |
+| `gf180mcu` | `diode_nd2ps_06v0` | `gf180mcu_fd_pr__diode_nd2ps_06v0` (n+ diffusion in p-substrate) | *substrate* (no drawn mask — tied to the deck's `substrate_net`) | `Comp` 22/0 | `diode_mk` 115/5 | `Nplus` 32/0, `Dualgate` 55/0 | `Nwell` 21/0, `DNWELL` 12/0 |
+| `gf180mcu` | `diode_pd2nw_06v0` | `gf180mcu_fd_pr__diode_pd2nw_06v0` (p+ diffusion in Nwell) | `Comp` 22/0 | `Nwell` 21/0 | `diode_mk` 115/5 | `Pplus` 31/0, `Dualgate` 55/0 | `DNWELL` 12/0 |
+| `gf180mcu` | `diode_nd2ps_03v3` | `gf180mcu_fd_pr__diode_nd2ps_03v3` (n+ diffusion in p-substrate) | *substrate*, as above | `Comp` 22/0 | `diode_mk` 115/5 | `Nplus` 32/0 | `Nwell` 21/0, `DNWELL` 12/0, `Dualgate` 55/0, `v5_xtor` 112/1 |
+| `gf180mcu` | `diode_pd2nw_03v3` | `gf180mcu_fd_pr__diode_pd2nw_03v3` (p+ diffusion in Nwell) | `Comp` 22/0 | `Nwell` 21/0 | `diode_mk` 115/5 | `Pplus` 31/0 | `DNWELL` 12/0, `Dualgate` 55/0, `v5_xtor` 112/1 |
 
-All four classes are **marker-gated *and* predicate-gated**: every layer in the
-last two columns has to cover the same geometry at once, and a layout
-missing any single one of them recognises nothing at all. Query that set
-from the installed deck with `klt deck devices --deck gf180mcu --class
-diode_pd2nw_06v0` rather than transcribing this table, and see "Marker-gated
-and predicate-gated device classes" below for the `warnings[]` entry a near
-miss now earns instead of a silent `device_count: 0` (issue #2365).
+For each class, the drawn terminal layers, marker and required layers must
+overlap. Excluded layers cut away geometry from that overlap. The 6 V classes
+require `Dualgate`. The 3.3 V classes exclude both `Dualgate` and `v5_xtor`.
+Run `klt deck devices --deck gf180mcu --class diode_pd2nw_06v0` to inspect
+the installed deck's predicates. See "Marker-gated and predicate-gated device
+classes" below for the near-miss diagnostic (issue #2365).
 
 KLayout forms the device from the two terminal regions' **geometric
 overlap** and reports that overlap's area (`A`) and perimeter (`P`), which
-`klt extract` surfaces as `devices[].params.area_um2`/`perimeter_um`. Both
+`klt extract` surfaces as `devices[].params.area_um2`/`perimeter_um`. These
 entries are transcribed from gf180mcu's own official KLayout LVS deck
 (`klayout/lvs/rule_decks/diode_derivations.lvs` /
 `diode_extraction.lvs`) — see `decks/gf180mcu.py`'s provenance note for the
@@ -3293,18 +3292,17 @@ found the missing `diode_mk` marker by reading the deck's Python source, and
 the second found that adding it alone *still* gave `device_count: 0` because
 the anode's `Pplus` + `Dualgate` predicates were missing too.
 
-**`klt extract` now names what is missing.** When a junction-diode entry
-recognises no device at all, but geometry on the layout satisfies every
-predicate of the class except one or more members of its
-marker/`requires` set, `warnings[]` carries one aggregate line per device
-class naming each missing layer by name *and* layer/datatype pair:
+**`klt extract` names the missing layers.** For unclaimed junction geometry
+that lacks part of a class's marker/`requires` set, `warnings[]` gives
+one aggregate line per class with layer names and layer/datatype pairs.
+Sibling classes are compared at the candidate junction even if one of them
+has extracted elsewhere in the layout.
 
 ```
 1 candidate 'diode_pd2nw_06v0' region matches every other drawn-layer
 predicate of that device class but is missing its device-recognition marker
-diode_mk (115/5) -- so this geometry extracted as no device at all rather
-than as a diode, and the zero device count for this class is not evidence
-that the layout contains none. Draw the missing layer(s), or run `klt deck
+diode_mk (115/5). This junction geometry went unrecognised.
+Draw the missing layer(s), or run `klt deck
 devices --deck gf180mcu --class diode_pd2nw_06v0` for ...
 ```
 

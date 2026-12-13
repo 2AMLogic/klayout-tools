@@ -3780,8 +3780,7 @@ def test_gf180mcu_complete_diode_junction_extracts_one_device_and_no_near_miss(
     tmp_path,
 ):
     """Golden case (a) of issue #2365: everything drawn, one diode, and the
-    near-miss diagnostic stays silent -- it only ever speaks for an entry
-    that recognised nothing."""
+    near-miss diagnostic stays silent because the junction was recognised."""
     path = _write_gds(_make_gf180mcu_pd2nw_junction(), tmp_path / "complete.gds")
     report = run_extract(path, "gf180mcu", output=str(tmp_path / "complete.spice"))
 

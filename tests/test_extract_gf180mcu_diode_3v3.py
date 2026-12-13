@@ -21,7 +21,9 @@ from klayout_tools.decks.gf180mcu import EXTRACTION_DECK as GF180MCU_DECK
 from klayout_tools.extract import run_extract
 from klayout_tools.lvs import run_lvs
 from test_extract import (
+    _diode_substrate_warnings,
     _make_gf180mcu_diode_layout,
+    _make_gf180mcu_diode_with_substrate_tie,
     _make_gf180mcu_pd2nw_junction,
     _near_miss_warnings,
     _write_gds,
@@ -126,6 +128,61 @@ def test_gf180mcu_unmarked_3v3_junction_names_only_the_closer_class(tmp_path):
     (warning,) = _near_miss_warnings(report)
     assert "diode_pd2nw_03v3" in warning
     assert "diode_mk (115/5)" in warning and "55/0" not in warning
+
+
+@pytest.mark.parametrize("junction", ["nd2ps", "pd2nw"])
+@pytest.mark.parametrize("voltage", ["03v3", "06v0"])
+def test_gf180mcu_marked_diode_preserves_near_miss_at_another_site(
+    tmp_path: Path, junction: str, voltage: str
+):
+    if junction == "nd2ps":
+        unmarked = _make_gf180mcu_diode_with_substrate_tie(pplus=True, label=None)
+        marked = _make_gf180mcu_diode_with_substrate_tie(pplus=True, label=None)
+    else:
+        unmarked = _make_gf180mcu_pd2nw_junction()
+        marked = _make_gf180mcu_pd2nw_junction()
+    unmarked.top_cell().shapes(unmarked.layer(115, 5)).clear()
+    if voltage == "03v3":
+        for layout in (unmarked, marked):
+            layout.top_cell().shapes(layout.layer(55, 0)).clear()
+    marked.top_cell().transform(kdb.Trans(20000, 0))
+
+    path = _write_gds(unmarked, tmp_path / "unmarked.gds")
+    isolated = run_extract(path, "gf180mcu", output=str(tmp_path / "isolated.spice"))
+    unmarked.top_cell().copy_tree(marked.top_cell())
+    path = _write_gds(unmarked, tmp_path / "both.gds")
+    both = run_extract(path, "gf180mcu", output=str(tmp_path / "both.spice"))
+
+    diode_class = f"diode_{junction}_{voltage}"
+    assert isolated["device_counts"] == {}
+    assert both["device_counts"] == {diode_class: 1}
+    (warning,) = _near_miss_warnings(isolated)
+    assert f"1 candidate '{diode_class}'" in warning
+    assert "diode_mk (115/5)" in warning and "55/0" not in warning
+    assert _near_miss_warnings(both) == [warning]
+
+
+@pytest.mark.parametrize("labelled_voltage", ["03v3", "06v0"])
+def test_gf180mcu_substrate_label_warns_only_at_the_labelled_diode(
+    tmp_path: Path, labelled_voltage: str
+):
+    low = _make_gf180mcu_diode_with_substrate_tie(
+        pplus=False, label="VSS" if labelled_voltage == "03v3" else None
+    )
+    high = _make_gf180mcu_diode_with_substrate_tie(
+        pplus=False, label="VSS" if labelled_voltage == "06v0" else None
+    )
+    low.top_cell().shapes(low.layer(55, 0)).clear()
+    high.top_cell().transform(kdb.Trans(20000, 0))
+    low.top_cell().copy_tree(high.top_cell())
+
+    path = _write_gds(low, tmp_path / "diodes.gds")
+    report = run_extract(path, "gf180mcu", output=str(tmp_path / "diodes.spice"))
+
+    assert report["device_counts"] == {"diode_nd2ps_03v3": 1, "diode_nd2ps_06v0": 1}
+    (warning,) = _diode_substrate_warnings(report)
+    assert f"1 diode_nd2ps_{labelled_voltage} 'a'" in warning
+    assert "(VSS)" in warning
 
 
 #: Both diodes on one signal net, as a routed antenna diode pair is.
