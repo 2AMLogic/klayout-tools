@@ -1602,6 +1602,7 @@ registered minimum, validation still runs on the worker. If validation
 fails before the simulator writes a report, inspect the per-corner
 `batch_job_failed` diagnostic and the retrieved engine-log tail.
 
+<a id="batch-configuration-fields"></a>
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
@@ -5343,15 +5344,15 @@ not just equivalent.
   job on its own diversified Spot capacity, so there is no K-instance
   launch, cost gate, or teardown to run here. `hosts` may not exceed the
   unit count, for the same reason. Sharded `batch` dispatch, including split
-  deck lists, gives EC2 IMDSv2 more time and attempts under concurrent fan-out.
+  deck lists, gives EC2 IMDSv2 more time and attempts under concurrent fan-out
+  ([#9871](https://github.com/2AMLogic/klayout-tools/issues/9871)).
   It supplies `AWS_METADATA_SERVICE_TIMEOUT=10` and
   `AWS_METADATA_SERVICE_NUM_ATTEMPTS=10` in the child environment of S3 upload
   (`aws s3 cp`) and provisioner launch (`batch-fleet-provision.sh launch`)
   subprocesses whenever those variables are unset or blank. Explicit caller
-  environment values take precedence and AWS profile selection follows
-  `--profile` and `AWS_PROFILE` as usual
-  ([#9871](https://github.com/2AMLogic/klayout-tools/issues/9871)). An
-  identifiable AWS credential-resolution or IMDS failure during upload or launch
+  values for either variable take precedence. Both commands pass an explicit
+  `--profile` selected by the [`batch.profile` precedence rules](#batch-configuration-fields).
+  An identifiable AWS credential-resolution or IMDS failure during upload or launch
   ends that shard's dispatch, including when `--resume` launches a previously
   submitted corner shard. Each affected unit receives a
   `batch_launch_credentials` diagnostic with a credential-free message

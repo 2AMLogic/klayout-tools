@@ -124,3 +124,54 @@ def test_resource_names_do_not_make_access_denied_a_credential_failure(uri):
     stderr = f"An error occurred (AccessDenied) when calling PutObject on {uri}"
     assert sim_batch_transport._classify_upload_failure(stderr, 1) is None
     assert sim_batch_transport._classify_launch_failure(stderr, 1) is None
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["expiredtoken", "authfailure", "profilenotfound", "nocredentialserror", "run 1"],
+)
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            "An error occurred (AccessDenied) when calling the PutObject operation: "
+            "Access Denied",
+            None,
+        ),
+        (
+            "An error occurred (ExpiredToken) when calling the PutObject operation: "
+            "Request rejected",
+            "expired_or_invalid",
+        ),
+        ("Unable to locate credentials", "unresolvable"),
+        ("[Errno 13] Permission denied", None),
+    ],
+)
+def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
+    key, error, expected
+):
+    stderr = (
+        f"upload failed: ./inputs/top deck.cir to "
+        f"s3://artifacts/{key}/top deck.cir {error}"
+    )
+    assert sim_batch_transport._classify_credential_reason(stderr) == expected
+    code = "batch_launch_credentials" if expected else None
+    assert sim_batch_transport._classify_upload_failure(stderr, 1) == code
+    assert sim_batch_transport._classify_launch_failure(stderr, 1) == code
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        ("fatal error: Unable to locate credentials", "unresolvable"),
+        ("launch: botocore.exceptions.ProfileNotFound: staging", "profile"),
+        ("aws: [ERROR]: The provided token has expired", "expired_or_invalid"),
+        (
+            "An error occurred (AccessDenied): arn:aws:s3:::files/ExpiredToken",
+            None,
+        ),
+        ("launch: cannot open /tmp/NoCredentialsError", None),
+    ],
+)
+def test_wrapped_aws_diagnostics(stderr, expected):
+    assert sim_batch_transport._classify_credential_reason(stderr) == expected

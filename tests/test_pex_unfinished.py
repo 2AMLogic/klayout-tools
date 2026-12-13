@@ -7,6 +7,8 @@ Split out of ``test_pex.py`` to keep that file under its size ceiling.
 
 from __future__ import annotations
 
+import pytest
+
 from klayout_tools.pex import run_pex
 from klayout_tools.pex_sim_evidence import unfinished_legs
 from test_pex import (
@@ -19,34 +21,38 @@ from test_pex import (
 )
 
 
+@pytest.mark.parametrize(
+    ("code", "shards"),
+    [
+        ("lost_shard", [{"index": 1, "job_id": "j2", "state": "pending"}]),
+        ("batch_launch_credentials", []),
+    ],
+)
 def test_run_pex_reports_unfinished_shards_and_keeps_finished_corners(
-    tmp_path, resistor_layout, monkeypatch
+    tmp_path, resistor_layout, monkeypatch, code, shards
 ):
-    """Issue #5282: an extracted leg that lost one of its shards keeps the
-    delta rows of the corners that finished, and `unfinished[]` names the
-    lost corner, the shard and the shard map to `--resume`."""
+    """An unrun extracted corner stays resumable even without a remote job."""
     import klayout_tools.pex as pex_module
 
-    lost_corner = {
+    unrun_corner = {
         "corner_id": "ss/1.620V/-40C",
         "status": "error",
         "measurements": [{**_measurement(None), "status": "error"}],
-        "diagnostics": [
-            {"severity": "error", "code": "lost_shard", "message": "shard lost"}
-        ],
+        "diagnostics": [{"severity": "error", "code": code, "message": code}],
     }
     partial = _two_corner_schematic_report()
     partial["corners"] = [
         {"corner_id": "tt/1.800V/27C", "measurements": [_measurement(1.4)]},
-        lost_corner,
+        unrun_corner,
     ]
     partial["environment"] = {
         "remote": {
-            "unfinished_shards": [{"index": 1, "job_id": "j2", "state": "pending"}],
             "resumable": True,
             "shard_map": "/tmp/art/batch-shards.json",
         }
     }
+    if shards:
+        partial["environment"]["remote"]["unfinished_shards"] = shards
     calls = {"n": 0}
 
     def _fake_run_sim(*_args, **_kwargs):
@@ -67,7 +73,7 @@ def test_run_pex_reports_unfinished_shards_and_keeps_finished_corners(
     (leg,) = report["unfinished"]
     assert leg["side"] == "extracted"
     assert leg["corner_ids"] == ["ss/1.620V/-40C"]
-    assert leg["unfinished_shards"][0]["job_id"] == "j2"
+    assert leg["unfinished_shards"] == shards
     assert leg["resumable"] is True
     assert leg["shard_map"] == "/tmp/art/batch-shards.json"
 

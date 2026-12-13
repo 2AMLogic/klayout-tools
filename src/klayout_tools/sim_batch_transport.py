@@ -90,6 +90,18 @@ _IMDS_ENDPOINT = (
     r"""["']?https?://(?:169\.254\.169\.254|\[fd00:ec2::254\])(?::\d+)?(?=[/"'\s]|$)"""
 )
 
+# Batch uploads keep the local filename at the end of the S3 key. Match it
+# there too so spaces in either path stay out of the diagnostic.
+_UPLOAD_PATHS = re.compile(
+    r"^(?:.*?: )?upload failed: (?:.*/)?(?P<filename>[^/]+?) to s3://"
+    r"(?:.+?/(?P=filename)|\S+)\s+",
+    re.IGNORECASE,
+)
+_SERVICE_ERROR = re.compile(
+    r"\bAn error occurred \(([\w.-]+)\)(?= when calling\b|:|$)", re.IGNORECASE
+)
+_MESSAGE_START = re.compile(r"(?:^|:\s+)(?:botocore\.exceptions\.)?")
+
 _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "imds",
@@ -111,7 +123,7 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "profile",
         re.compile(
-            r"\bthe config profile\b.*\bcould not be found\b|\bProfileNotFound\b",
+            r"\bthe config profile\b.*\bcould not be found\b|\bProfileNotFound(?=:|$)",
             re.IGNORECASE,
         ),
     ),
@@ -121,10 +133,10 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:ExpiredToken(?:Exception)?|InvalidClientTokenId"
             r"|UnrecognizedClientException|InvalidAccessKeyId"
             r"|SignatureDoesNotMatch|AuthFailure|InvalidToken"
-            r"|TokenRefreshRequired|UnauthorizedSSOTokenError)\b"
-            r"|\bsecurity token included in the request is (?:invalid|expired)\b"
-            r"|\bprovided token has expired\b"
-            r"|\bSSO session associated with this profile has expired\b"
+            r"|TokenRefreshRequired|UnauthorizedSSOTokenError)(?=:|$)"
+            r"|(?:the )?security token included in the request is (?:invalid|expired)\b"
+            r"|(?:the )?provided token has expired\b"
+            r"|(?:the )?SSO session associated with this profile has expired\b"
             r"|\bError loading SSO Token\b"
             r"|\bToken has expired and refresh failed\b",
             re.IGNORECASE,
@@ -134,10 +146,10 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "unresolvable",
         re.compile(
             r"\bUnable to locate credentials\b"
-            r"|\bNoCredentialsError\b"
-            r"|\bPartialCredentialsError\b"
+            r"|\bNoCredentialsError(?=:|$)"
+            r"|\bPartialCredentialsError(?=:|$)"
             r"|\bPartial credentials found\b"
-            r"|\bCredentialRetrievalError\b"
+            r"|\bCredentialRetrievalError(?=:|$)"
             r"|\bError when retrieving credentials from\b"
             r"|\b(?:failed|unable|could not) (?:to )?"
             r"(?:retrieve|resolve|load|fetch|obtain|locate) (?:aws )?credentials\b"
@@ -176,10 +188,25 @@ _CREDENTIAL_FAILURE_DETAILS: dict[str, str] = {
 }
 
 
+def _aws_diagnostics(stderr: str) -> Iterator[str]:
+    for line in stderr.splitlines():
+        detail = _UPLOAD_PATHS.sub("", line.strip())
+        service_error = _SERVICE_ERROR.search(detail)
+        if service_error:
+            # The service supplies the code. Its prose may name arbitrary keys.
+            yield service_error[1]
+        else:
+            # CLI and provisioner messages may wrap a provider error, for example
+            # "fatal error: Unable to locate credentials".
+            for start in _MESSAGE_START.finditer(detail):
+                yield detail[start.end() :]
+
+
 def _classify_credential_reason(stderr: str) -> str | None:
-    for category, pattern in _CREDENTIAL_FAILURE_PATTERNS:
-        if pattern.search(stderr):
-            return category
+    for detail in _aws_diagnostics(stderr):
+        for category, pattern in _CREDENTIAL_FAILURE_PATTERNS:
+            if pattern.match(detail):
+                return category
     return None
 
 
