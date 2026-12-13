@@ -1417,8 +1417,9 @@ callers should set `batch.capacity_wait_s` to wait out refusals before falling
 back to `--resume`.
 
 **Lost and interrupted shards are resumable too.** When a batch run ends with
-any corner that never ran (`lost_shard`, `batch_job_failed`,
-`batch_job_timeout`, `batch_poll_timeout`, `batch_job_interrupted`) and klt kept
+any corner that never ran (`lost_shard`, `batch_launch_credentials`,
+`batch_job_failed`, `batch_job_timeout`, `batch_poll_timeout`,
+`batch_job_interrupted`) and klt kept
 state to resume from (the shard map, else the `--resume` checkpoint),
 `environment.remote` additionally carries `unrun_units` (count) and
 `resumable: true`, with `shard_map` naming the retained file (repo-relative
@@ -1601,6 +1602,7 @@ registered minimum, validation still runs on the worker. If validation
 fails before the simulator writes a report, inspect the per-corner
 `batch_job_failed` diagnostic and the retrieved engine-log tail.
 
+<a id="batch-configuration-fields"></a>
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
@@ -5341,10 +5343,25 @@ not just equivalent.
   `remote` is only *who acquires the machine*: 2am's fleet schedules each
   job on its own diversified Spot capacity, so there is no K-instance
   launch, cost gate, or teardown to run here. `hosts` may not exceed the
-  unit count, for the same reason. A shard whose job fails to submit,
-  launch, or collect is a `lost_shard` exactly as above (a capacity refusal
-  included, once the shard's `batch.capacity_wait_s` budget is spent in every
-  pass of `batch.capacity_retries`, default `3`,
+  unit count, for the same reason. Sharded `batch` dispatch, including split
+  deck lists, gives EC2 IMDSv2 more time and attempts under concurrent fan-out
+  ([#9871](https://github.com/2AMLogic/klayout-tools/issues/9871)).
+  It supplies `AWS_METADATA_SERVICE_TIMEOUT=10` and
+  `AWS_METADATA_SERVICE_NUM_ATTEMPTS=10` in the child environment of S3 upload
+  (`aws s3 cp`) and provisioner launch (`batch-fleet-provision.sh launch`)
+  subprocesses whenever those variables are unset or blank. Explicit caller
+  values for either variable take precedence. Both commands pass an explicit
+  `--profile` selected by the [`batch.profile` precedence rules](#batch-configuration-fields).
+  An identifiable AWS credential-resolution or IMDS failure during upload or launch
+  ends that shard's dispatch, including when `--resume` launches a previously
+  submitted corner shard. Each affected unit receives a
+  `batch_launch_credentials` diagnostic with a credential-free message
+  (`status: "error"`, `engine_exit_code: null`, `runtime_s: 0.0`). The affected
+  units remain outstanding for `--resume` while healthy siblings continue. Any
+  other shard whose job fails to submit, launch, or collect is a `lost_shard`
+  exactly as above (a capacity refusal included, once the shard's
+  `batch.capacity_wait_s` budget is spent in every pass of
+  `batch.capacity_retries`, default `3`,
   [#9725](https://github.com/2AMLogic/klayout-tools/issues/9725)); a shard whose job
   *ran* and failed reports `batch_job_failed`/`batch_job_timeout` per unit
   instead (see "Failure classification" below).
@@ -12515,6 +12532,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `budget_exceeded`  | The corner never started: the sweep's own `options.wall_clock_budget_s` was exceeded first. See "Wall-clock budget, orphan safety, and resume" above. |
 | `orphaned`         | The corner never started: the launching process exited before its turn. See "Wall-clock budget, orphan safety, and resume" above. |
 | `lost_shard`       | The corner's `hosts > 1` shard never returned (Epic #375). See "Fleet sharding" above. |
+| `batch_launch_credentials` | Issue [#9871](https://github.com/2AMLogic/klayout-tools/issues/9871). The corner's sharded `batch` job never started because AWS credential resolution or EC2 IMDS failed during S3 upload or provisioner launch. Distinct from `lost_shard`: the message names the failing stage and remedy without quoting raw credential-bearing stderr (`status: "error"`, `engine_exit_code: null`, `runtime_s: 0.0`), healthy sibling shards finish normally, and affected corners stay outstanding for `--resume`. See "Fleet sharding" above for the `AWS_METADATA_SERVICE_TIMEOUT` / `AWS_METADATA_SERVICE_NUM_ATTEMPTS` defaults (`10` / `10`) and caller override rules. |
 | `batch_job_failed` | The corner never started, or its report was never written: the `batch` backend's fleet job reached a terminal `failed` state with an exit code outside `klt sim`'s own `0`/`3`/`4` (see "Batch backend" above). |
 | `batch_job_timeout` | The corner never completed: the `batch` job exceeded its own `timeout_seconds` on the fleet instance and was killed by 2am's harness. |
 | `all_units_at_timeout` | Report-level only (`environment.job_diagnostic`, never on a corner): every unit of a ≥2-unit run hit the time budget — see "Timeout-budget hint". |
