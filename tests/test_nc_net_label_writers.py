@@ -196,12 +196,12 @@ def _run_netgen_with_stubbed_subprocess(layout_label: str, reference_label: str)
         stdout = "Netgen 1.5.323 compiled on today"
 
     def fake_run(cmd, capture_output, text, timeout):
-        # cmd[3]/cmd[4] are the "<file> <cell>" pair per side.
-        for pair in (cmd[3], cmd[4]):
-            path = pair.rsplit(" ", 1)[0]
-            decks[path] = Path(path).read_text()
-        with open(cmd[-1], "w", encoding="utf-8") as handle:
-            handle.write("Final result: Circuits match uniquely.\n")
+        script = Path(cmd[-1])
+        for name in ("layout.spice", "reference.spice"):
+            decks[name] = script.with_name(name).read_text(encoding="utf-8")
+        script.with_name("comp.out").write_text(
+            "Final result: Circuits match uniquely.\n", encoding="utf-8"
+        )
         return _Completed()
 
     original_run = lvs_netgen.subprocess.run
@@ -224,9 +224,7 @@ def _run_netgen_with_stubbed_subprocess(layout_label: str, reference_label: str)
         lvs_netgen.subprocess.run = original_run
 
     assert status == "match", mismatches
-    (layout_deck,) = [text for path, text in decks.items() if "layout" in path]
-    (reference_deck,) = [text for path, text in decks.items() if "reference" in path]
-    return layout_deck, reference_deck
+    return decks["layout.spice"], decks["reference.spice"]
 
 
 @pytest.mark.parametrize("label", ["nc_a", "nc_ab"])

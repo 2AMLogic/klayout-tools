@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-12T21:32:49Z (snapshot; compare against live labels)_
+_Generated: 2026-12-13T04:47:18Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#9847**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -47,8 +47,12 @@ Issues currently being built (`loom:building`).
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
-- **#9795**: klt extract docs advertise an unreachable job_ceiling_check: enforce mode
 - **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError)
+- **#9871**: klt sim --backend batch: concurrent shard launches lose shards to IMDS credential timeouts, reported as lost_shard
+- **#9873**: gf180mcu LVS misses opens to 3.3 V antenna diodes: the 03v3 diode classes don't extract
+- **#9874**: klt lvs: option to ignore devices inside fill cells (decap fill makes a routed block unmatchable)
+- **#9875**: klt lvs netgen engine: cell pin labels become top-level pins and fail pin matching
+- **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
 
 ## PRs Awaiting Review
 
@@ -61,13 +65,15 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
-- **#9869**: docs: align klt extract ceiling docs and tests with warn-and-submit
+- **#9877**: fix(lvs): default top_cell_pins for netgen inline extraction
+- **#9878**: gf180mcu: extract the 3.3 V junction diodes
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9847**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
+- **#9847**: chore(loom): resync installed Loom to v0.20.125
+- **#9876**: feat: add layout.ignore_devices_in_cells option for LVS — closes #9874
 
 ## Proposed
 
@@ -98,7 +104,8 @@ Issues carrying `loom:curated`.
 - **#9763**: place-and-route: OpenROAD invocation.json does not record the command line, so a rejected-invocation failure cannot be diagnosed *(curated)* *(held)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
-- **#9795**: klt extract docs advertise an unreachable job_ceiling_check: enforce mode *(curated)*
+- **#9871**: klt sim --backend batch: concurrent shard launches lose shards to IMDS credential timeouts, reported as lost_shard *(curated)*
+- **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -113,15 +120,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 10 |
 | Held, no other bucket | 27 |
-| PRs awaiting review | 8 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 26 |
+| PRs awaiting review | 9 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 27 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->

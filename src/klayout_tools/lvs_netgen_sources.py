@@ -1,21 +1,10 @@
-"""Netgen direct-source inputs and library SHA-256 verification (issue #8306).
+"""Netgen input preparation and library SHA-256 verification (issue #8306).
 
-When ``request.layout.form`` is ``"subckt-call"`` on ``engine == "netgen"``
-against a ``reference.form == "gate-level-verilog"`` reference with no
-KLayout-side netlist flattening or combining requested, native Netgen can read
-the original Magic-style SPICE layout, the resolved SPICE/CDL cell libraries in
-declared order, and the reference Verilog directly instead of KLayout's
-pin-only stub conversion.
-
-For saved reports, ``provenance.pin_order_sources`` records each read library's
-raw SHA-256 digest and the ``.include``/``.inc`` files Netgen follows from it
-(:mod:`~klayout_tools.lvs_netgen_includes`), and ``klt lvs --check`` verifies
-those digests alongside the layout, reference, and deck hashes.
-
-Netgen reads those original files, so the in-memory preparation of the
-gate-level path (power-only pruning, ``assign`` port-alias joins) never
-reaches it: :func:`discard_unseen_preparation` drops those disclosures on this
-path rather than claim a transform the compare did not see.
+Netgen compares serialized KLayout netlists or reads the original SPICE
+layout, cell libraries, and gate-level Verilog directly. On the direct
+route, ``provenance.pin_order_sources`` records libraries and their includes
+for ``klt lvs --check``. :func:`discard_unseen_preparation` suppresses report
+disclosures for KLayout transformations the direct route bypassed.
 """
 
 from __future__ import annotations
@@ -32,6 +21,7 @@ from .env_provenance_repo import prime_exclusions
 from .env_provenance_walk import common_repo_root
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
+from .lvs_netgen_pins import pin_comparison_script
 from .lvs_portable import explicit_pdk_root
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import (
@@ -131,18 +121,16 @@ def prepare_netgen_command(
     reference_circuit: Any,
     setup_file: str | None,
     log_path: str,
+    pin_path: str,
     source_inputs: NetgenSourceInputs | None,
     tcl_word: Callable[[str], str],
 ) -> list[str]:
-    """Build the ``netgen`` argv under ``work_dir``: direct ``source <run.tcl>``
-    when ``source_inputs`` is given, else the serialized-SPICE ``lvs`` call."""
+    """Script a single LVS run with a text report and full top-level pin pairs."""
     if source_inputs is not None:
         empty_verilog = os.path.join(work_dir, "empty.v")
         open(empty_verilog, "w", encoding="utf-8").close()
-        setup_arg = tcl_word(os.path.abspath(setup_file)) if setup_file else '""'
         layout_top = tcl_word(source_inputs.layout_top)
         ref_top = tcl_word(source_inputs.reference_top)
-        log_arg = tcl_word(log_path)
         lines = [
             _FIND_CELL_PROC,
             f"cd {tcl_word(os.path.dirname(source_inputs.layout_path))}",
@@ -155,14 +143,32 @@ def prepare_netgen_command(
             f"readnet verilog {tcl_word(source_inputs.reference_path)} $circuit2",
             f"set cell1 [klt_find_cell $circuit1 {layout_top} layout]",
             f"set cell2 [klt_find_cell $circuit2 {ref_top} reference]",
-            f"lvs [list $circuit1 $cell1] [list $circuit2 $cell2]"
-            f" {setup_arg} {log_arg}",
         ]
-        script_path = os.path.join(work_dir, "run.tcl")
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-        return [binary, "-batch", "source", script_path]
+        circuits = "[list $circuit1 $cell1] [list $circuit2 $cell2]"
+    else:
+        layout_path, reference_path = _write_netgen_spice(
+            work_dir, layout_netlist, reference_netlist
+        )
+        lines = []
+        circuits = (
+            f"[list {tcl_word(layout_path)} {tcl_word(layout_circuit.name)}] "
+            f"[list {tcl_word(reference_path)} {tcl_word(reference_circuit.name)}]"
+        )
+    setup_arg = tcl_word(os.path.abspath(setup_file)) if setup_file else '""'
+    lines.append(
+        pin_comparison_script(
+            circuits, setup_arg, tcl_word(log_path), tcl_word(pin_path)
+        )
+    )
+    script_path = os.path.join(work_dir, "run.tcl")
+    with open(script_path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    return [binary, "-batch", "source", script_path]
 
+
+def _write_netgen_spice(
+    work_dir: str, layout_netlist: Any, reference_netlist: Any
+) -> tuple[str, str]:
     import klayout.db as kdb
 
     layout_path = os.path.join(work_dir, "layout.spice")
@@ -174,22 +180,15 @@ def prepare_netgen_command(
             (layout_netlist, layout_path, "layout"),
             (reference_netlist, reference_path, "reference"),
         ):
+            desc = f"klt lvs -- netgen engine {side} netlist"
             write_spice_netlist(
-                netlist, path, writer, f"klt lvs -- netgen engine {side} netlist"
+                netlist, path, writer, desc, top_pin_names=side == "layout"
             )
     except Exception as exc:
         raise LvsError(
             f"could not write a netlist for the netgen engine: {exc}"
         ) from exc
-    return [
-        binary,
-        "-batch",
-        "lvs",
-        f"{layout_path} {layout_circuit.name}",
-        f"{reference_path} {reference_circuit.name}",
-        setup_file or "",
-        log_path,
-    ]
+    return layout_path, reference_path
 
 
 def portable_pin_order_path(

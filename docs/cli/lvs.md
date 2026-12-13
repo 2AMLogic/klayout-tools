@@ -183,6 +183,25 @@ is a `klayout.db` hook, and netgen compares SPICE files through its own device
 model, which has no class-pairing equivalent; a request carrying it on this
 engine is an application error (exit 1), never a silently-ignored option.
 
+**Top-cell pin promotion for inline extraction (issue #9875).** Inline
+extraction flattens the layout, so without restriction every pin label inside
+instanced sub-cells (`A`, `Y`, `DIODE`, …) would be promoted to a top-level
+pin — which the `klayout` engine tolerates by default, while `netgen` rejects
+as `pin.unmatched: netgen: top-level cell failed pin matching`. For
+`"engine": "netgen"` with `layout.file` (when `layout.top_cell_pins` is
+omitted and none of `declared_pins`, `pin_source_cells`, `def_pins`, or
+`label_scope` is set), `layout.top_cell_pins` therefore defaults to `true`:
+only nets carrying a label drawn directly in the top cell become top-level
+pins (serialized under their single top-cell port name when unambiguous),
+while lower-cell labels still name internal nets. Pass
+`layout.top_cell_pins: false` to opt out explicitly.
+
+For the same inline block with `"engine": "klayout"` and a `subckt-call`
+reference, use `layout.label_scope: "top"` to read only top-cell labels.
+Set `options.anchor_top_level_pins: true` to catch swapped ports and
+`options.strict_top_level_pin_count: true` to catch missing ports. Keep
+`options.flatten_reference: true` when the reference is hierarchical.
+
 **Placeholder-value parity (issue #2673).** For a `reference.form:
 "subckt-call"` reference this engine excludes a converted resistor/capacitor
 class's placeholder `0` value exactly as the `klayout` engine does, via a
@@ -1303,7 +1322,10 @@ port aliases used in comparison. `layout_only_pins` and
 the full totals and their `_truncated` flags indicate an incomplete sample.
 A layout pin named for the extraction deck’s synthesized substrate appears
 under `deck_synthesized_layout_pins`. These fields describe name coverage
-independently of the topology verdict.
+independently of the topology verdict. With Netgen inline extraction and
+`top_cell_pins` enabled, this diagnostic shows the extracted layout names.
+The temporary SPICE input to Netgen uses the single top-cell label for each
+unambiguous port, so the compared name can differ from the extracted name.
 
 ##### Routed multi-cell blocks (issue #4610)
 
@@ -5135,7 +5157,7 @@ section this engine buckets rather than fully structures:
 | `abstract_cell_verification` | object | `klayout-runset` engine only, present when `layout.abstract_cells` abstracted at least one instance (issues #8427, #8560). Discloses what the boundary-only compare did **not** check: `interiors_verified` and `equivalent_parent_net_swaps_detected` are always `false`. Under `options.abstract_cell_name_binding` ("klayout-runset" above) it adds `labelled_parent_net_swaps_detected` -- `true` when the overlay bound at least one labelled parent net, as `provenance.runset.abstract_cell_name_binding.bound_parent_nets` lists -- and `unlabelled_equivalent_net_swaps_detected`, always `false`. Two unlabelled equivalent parent nets can still swap undetected. |
 | `ignore_devices_in_cells` | array\<string\> | Issue #9874. Present **only** when the request gave a non-empty `layout.ignore_devices_in_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
 | `ignored_device_cells` | array\<object\> | Issue #9874. Present **only** alongside `ignore_devices_in_cells`. Sorted list of matched instantiated cell types: `{"cell": <string>, "instance_count": <integer>, "devices_dropped": <integer>}` (`[]` when the globs matched no instantiated cell), so an over-broad or non-matching pattern is visible. |
-| `top_cell_pins` | boolean | Issue #8203. Present **only** when inline extraction applied `layout.top_cell_pins: true` (the resolved boolean); omitted otherwise, so every other report — and every report committed before the field existed — is unchanged. Replayed by `--check --rerun`. |
+| `top_cell_pins` | boolean | Issue #8203, #9875. Present when inline extraction applied `layout.top_cell_pins: true` (including the `"netgen"` engine default), or `false` when explicitly opting out of that `"netgen"` default; omitted otherwise, so every other report — and every report committed before the field existed — is unchanged. Replayed by `--check --rerun`. |
 | `declared_pins` | array\<string\> | Issue #8203. Present **only** when inline extraction applied `layout.declared_pins`: the declared net names, sorted (the report does not depend on request order). Omitted otherwise. Replayed by `--check --rerun`. |
 | `pin_source_cells` | array\<string\> | Issue #8203. Present **only** when inline extraction applied `layout.pin_source_cells`: the cell names, sorted. Omitted otherwise. Replayed by `--check --rerun`. |
 | `rename_declared_pins` | boolean | Issue #8203. Present **only** when inline extraction applied `layout.rename_declared_pins: true`; omitted otherwise. Replayed by `--check --rerun`. |

@@ -330,7 +330,7 @@ def layout_substrate_bulk(
 
     layout_file = resolve_relative(layout_spec["file"], request_dir)
     deck_name = layout_spec["deck"]
-    pin_options = parse_layout_pin_options(layout_spec)
+    pin_options = parse_layout_pin_options(layout_spec, engine=opts.engine)
     try:
         extraction = extract_netlist_from_layout(
             layout_file,
