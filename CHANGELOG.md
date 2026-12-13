@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.3 (2026-12-13)
+
 ## 0.10.2 (2026-12-11)
 
 - **`klt signoff` no longer refuses a matching IHP runset LVS report whose
