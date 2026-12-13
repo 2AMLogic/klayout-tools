@@ -948,19 +948,16 @@ def _sdf_cell_delay_spans(
 
 
 def _sdf_cell_entry_removals(
-    text: str, cell_start: int, droppable: Callable[[str], bool]
+    text: str, syntax: str, cell_start: int, droppable: Callable[[str], bool]
 ) -> tuple[list[tuple[int, int]], int]:
-    """``([spans to cut], how many entries that accounts for)`` for one
-    ``(CELL ...)`` block -- the per-cell half of every counted-exemption drop
-    pass in this module (issue #2285's alias-port drop and issue #2363's
-    physical-only-destination drop both route through here), including the
-    structural cleanup.
+    """Return the removal spans and entry count for one ``(CELL ...)``.
 
-    ``droppable`` is the only thing that differs between the passes: it is
-    handed one delay entry's full text and returns whether that entry is to
-    be removed. Everything else -- clause walking, counting, and the emptied-
-    clause cleanup Icarus's own parser forces -- is identical for both, so it
-    lives here once rather than being copied per pass.
+    The counted-exemption passes share clause walking and cleanup here
+    (#2285, #2363). Each pass supplies its own ``droppable`` predicate.
+
+    Scan ``syntax`` for clause boundaries, using its offsets to pass the
+    original delay entries from ``text`` to ``droppable``. A syntax mask
+    lets the scanner ignore comments and literals that contain parentheses.
 
     The returned spans are not always the entry spans themselves: emptying a
     delay-type clause returns *that clause's* span instead (Icarus rejects a
@@ -972,7 +969,7 @@ def _sdf_cell_entry_removals(
     ``Invalid DELAYFILE format``. The count is always the number of
     *entries* dropped, however they were cut.
     """
-    spans = _sdf_cell_delay_spans(text, cell_start)
+    spans = _sdf_cell_delay_spans(syntax, cell_start)
     if spans is None:
         return [], 0
     delay_span, type_spans = spans
@@ -981,7 +978,7 @@ def _sdf_cell_entry_removals(
     emptied_type_spans: list[tuple[int, int]] = []
     dropped = 0
     for type_start, type_end in type_spans:
-        entry_spans = _sdf_top_level_clauses(text, type_start + 1, type_end - 1)
+        entry_spans = _sdf_top_level_clauses(syntax, type_start + 1, type_end - 1)
         doomed = [
             (start, end) for start, end in entry_spans if droppable(text[start:end])
         ]
@@ -1106,13 +1103,16 @@ def _drop_sdf_interconnect_entries(
     """
     removed_spans: list[tuple[int, int]] = []
     dropped = 0
-    pattern = (
-        r'\(CELL\s*\(CELLTYPE\s+"[^"]+"\s*\)\s*\(INSTANCE\s*\)'
-        if top_only
-        else r"\(CELL\b"
-    )
-    for cell_match in re.finditer(pattern, text):
-        spans, count = _sdf_cell_entry_removals(text, cell_match.start(), droppable)
+    if top_only:
+        syntax = _sdf_syntax(text)
+        pattern = r'\(\s*CELL\s*\(\s*CELLTYPE\s+"[^"]+"\s*\)\s*\(\s*INSTANCE\s*\)'
+    else:
+        syntax = text
+        pattern = r"\(CELL\b"
+    for cell_match in re.finditer(pattern, syntax):
+        spans, count = _sdf_cell_entry_removals(
+            text, syntax, cell_match.start(), droppable
+        )
         removed_spans.extend(spans)
         dropped += count
 
@@ -1776,7 +1776,7 @@ def _drop_sdf_iopath_arcs(
             arcs.add((celltype or "", *arc))
             return True
 
-        spans, count = _sdf_cell_entry_removals(text, cell.start(), droppable)
+        spans, count = _sdf_cell_entry_removals(text, text, cell.start(), droppable)
         removed_spans.extend(spans)
         dropped += count
     if not dropped:

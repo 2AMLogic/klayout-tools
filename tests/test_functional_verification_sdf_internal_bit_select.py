@@ -434,15 +434,23 @@ def test_drop_escaped_slash_endpoints_preserves_hierarchy_and_nonzero(tmp_path):
     assert nonzero_escaped in text
 
 
-def test_drop_preserves_same_escaped_interconnect_in_child_cell(tmp_path):
+@pytest.mark.parametrize(
+    "header_comment",
+    ["", "/* ignored (DELAY */ ", "// top cell\n    "],
+    ids=["plain", "block-comment", "line-comment"],
+)
+def test_drop_preserves_same_escaped_interconnect_in_child_cell(
+    tmp_path, header_comment
+):
     pins = {"blk/driver.Y": "bus[3]", "blk/load.A": "bus[3]"}
     entry = r"(INTERCONNECT blk\/driver.Y blk\/load.A (0:0:0))"
-    child_cell = f"""(CELL (CELLTYPE "child") (INSTANCE u_child)
+    root_header = f'(CELL (CELLTYPE "dut") {header_comment}(INSTANCE)'
+    child_cell = f"""(CELL (CELLTYPE "child") /* (INSTANCE) */ (INSTANCE u_child)
     (DELAY (ABSOLUTE {entry})))"""
     sdf_path = _write(
         tmp_path / "route.sdf",
         f"""(DELAYFILE (SDFVERSION "3.0") (DIVIDER .)
-  (CELL (CELLTYPE "dut") (INSTANCE)
+  {root_header}
     (DELAY (ABSOLUTE {entry})))
   {child_cell})""",
     )
@@ -453,6 +461,7 @@ def test_drop_preserves_same_escaped_interconnect_in_child_cell(tmp_path):
     text, dropped = result
     assert dropped == 1
     assert text.count(entry) == 1
+    assert root_header in text
     assert child_cell in text
 
 
