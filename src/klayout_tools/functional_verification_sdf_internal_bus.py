@@ -210,7 +210,7 @@ def _sdf_interconnect_is_zero_delay_internal_bus_net(
 def _drop_sdf_zero_delay_internal_bus_net_interconnects(
     sdf_path: str, internal_bus_net_pins: dict[str, str]
 ) -> tuple[str, int] | None:
-    """Remove every zero-delay ``INTERCONNECT`` entry in ``sdf_path`` whose
+    """Remove every zero-delay ``INTERCONNECT`` entry in the root cell whose
     source and destination pins :func:`_collect_sdf_internal_bus_net_pins`
     resolve to the same bit-select of an internal wire, returning ``(text
     with those entries removed, how many were removed)`` -- or ``None``
@@ -239,6 +239,7 @@ def _drop_sdf_zero_delay_internal_bus_net_interconnects(
         lambda entry_text: _sdf_interconnect_is_zero_delay_internal_bus_net(
             entry_text, internal_bus_net_pins, divider
         ),
+        top_only=True,
     )
 
 

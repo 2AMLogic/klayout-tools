@@ -434,6 +434,28 @@ def test_drop_escaped_slash_endpoints_preserves_hierarchy_and_nonzero(tmp_path):
     assert nonzero_escaped in text
 
 
+def test_drop_preserves_same_escaped_interconnect_in_child_cell(tmp_path):
+    pins = {"blk/driver.Y": "bus[3]", "blk/load.A": "bus[3]"}
+    entry = r"(INTERCONNECT blk\/driver.Y blk\/load.A (0:0:0))"
+    child_cell = f"""(CELL (CELLTYPE "child") (INSTANCE u_child)
+    (DELAY (ABSOLUTE {entry})))"""
+    sdf_path = _write(
+        tmp_path / "route.sdf",
+        f"""(DELAYFILE (SDFVERSION "3.0") (DIVIDER .)
+  (CELL (CELLTYPE "dut") (INSTANCE)
+    (DELAY (ABSOLUTE {entry})))
+  {child_cell})""",
+    )
+
+    result = fvib._drop_sdf_zero_delay_internal_bus_net_interconnects(sdf_path, pins)
+
+    assert result is not None
+    text, dropped = result
+    assert dropped == 1
+    assert text.count(entry) == 1
+    assert child_cell in text
+
+
 def test_predicate_escaped_endpoints_preserve_hierarchy_and_component_guards():
     pins = {
         "blk/driver.Y": "bus[3]",
