@@ -135,6 +135,22 @@ _REASON_WRONG_ITEM = "wrong_item"
 #: pass" reasons: the remedy is to regenerate and commit the artifact, then
 #: re-attest. ``klt signoff`` never runs the generator itself.
 _REASON_STALE_ARTIFACT = "stale_artifact"
+#: Issue #9884: **Item 2 only.** The item-2 citation passed on its own terms,
+#: but a physical report the same partition's manifest cites -- item 3's
+#: `drc`, item 4's `lvs`, or item 11's `erc`/`lvs` part, list members included
+#: -- hashed a layout stream the citation does not attest. The attested
+#: layout is therefore not the one the physical checks ran on, and grading
+#: each item on its own let the two disagree: envelope-aggregation mode
+#: refuses such a pairing (:func:`~.signoff._provenance_consistency`), while
+#: `--manifest` credited both. Distinct from :data:`_REASON_STALE_EVIDENCE`
+#: (nothing here went stale: each citation is internally fresh) -- the two
+#: rows simply describe different layouts. Grouped with the "a check ran and
+#: did not pass" reasons: the fix is to re-run the named physical reports on
+#: the attested stream, or attest the stream they ran on. ``detail`` names
+#: each conflicting report and both digests. See
+#: :mod:`.signoff_layout_stream`.
+_REASON_LAYOUT_STREAM_MISMATCH = "layout_stream_mismatch"
+
 #: Issue #2342: the evidence entry carried a ``"pointer"`` (an RFC 6901 JSON
 #: Pointer naming where inside the cited document the envelope lives -- see
 #: :func:`_resolve_json_pointer`), and that pointer did not resolve to a JSON
@@ -251,6 +267,30 @@ def unmet_reason_counts(items: list[dict[str, Any]]) -> dict[str, Any]:
             reason = str(item.get("reason"))
             counts[reason] = counts.get(reason, 0) + 1
     return {"unmet_reason_counts": dict(sorted(counts.items()))} if counts else {}
+
+
+def ladder_report_rows(ladder: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The T2-T4 ladder rows a tier report renders after its T1 checklist
+    (moved from :func:`~.signoff.build_tier_report` for its file-size
+    ratchet): one ``"unmet"`` row per ladder entry below T1, each carrying
+    :data:`_REASON_TIER_NOT_SUPPORTED` -- this repository has no mechanism to
+    run a T2+ check at all. The doc's T1 entry is the itemized checklist
+    itself, not a ladder row, and is skipped."""
+    return [
+        {
+            "tier": row["tier"],
+            "id": None,
+            "title": f"{row['tier']} — {row['name']}",
+            "partition": None,
+            "text": f"{row['claim']} ({row['demonstrated_by']})",
+            "notes": [],
+            "status": "unmet",
+            "reason": _REASON_TIER_NOT_SUPPORTED,
+            "citation": None,
+        }
+        for row in ladder
+        if row["tier"] != "T1"
+    ]
 
 
 #: Issue #2109: the evidence resolved to a readable, recognised envelope of a
