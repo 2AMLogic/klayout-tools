@@ -6199,9 +6199,9 @@ def _extract_netlist(
         diode_regions.append((diode, anode_region, cathode_region))
 
     # Junction-diode near misses (issue #2365) -- folded into `warnings`
-    # further below, alongside `unmodelled_device_warnings`. A no-op list for
-    # a deck declaring no `diodes`, and for every entry that did recognise a
-    # junction; `resistors` excuses a diffusion resistor's heads (#9427).
+    # further below, alongside `unmodelled_device_warnings`. The diagnostic
+    # filters recognised junctions and diffusion resistor heads (#9427)
+    # before comparing candidates.
     diode_near_miss_warnings = _collect_diode_near_miss_warnings(
         layout, top_cell, deck, diode_terminals, poly, tap, dummy, resistors
     )
