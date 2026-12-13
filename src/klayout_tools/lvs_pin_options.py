@@ -127,6 +127,8 @@ def _layout_pin_options_echo(
     pin_source_cells: frozenset[str] | None,
     rename_declared_pins: bool,
     label_scope: str | None = None,
+    *,
+    echo_top_cell_pins_false: bool = False,
 ) -> dict[str, Any]:
     """The response's ``top_cell_pins``/``declared_pins``/``pin_source_cells``/
     ``rename_declared_pins`` fields (issue #8203) and ``label_scope`` (issue
@@ -136,13 +138,16 @@ def _layout_pin_options_echo(
     every report from a request without it -- and every report committed
     before the echo existed -- stays byte-identical. ``top_cell_pins`` echoes
     the *resolved* boolean (the request field is bool-coerced), so the replay
-    writes back a real ``true``; the two sets are echoed sorted, so the report
+    writes back a real ``true`` (or ``false`` when explicitly opted out on the
+    netgen engine, issue #9875); the two sets are echoed sorted, so the report
     does not depend on request order. :func:`_layout_pin_options_replay` reads
     them back.
     """
     echo: dict[str, Any] = {}
     if top_cell_pins_only:
         echo["top_cell_pins"] = True
+    elif echo_top_cell_pins_false:
+        echo["top_cell_pins"] = False
     if declared_pins:
         echo["declared_pins"] = sorted(declared_pins)
     if pin_source_cells:
@@ -154,7 +159,9 @@ def _layout_pin_options_echo(
     return echo
 
 
-def parse_layout_pin_options(layout_spec: Mapping[str, Any]) -> _LayoutPinOptions:
+def parse_layout_pin_options(
+    layout_spec: Mapping[str, Any], *, engine: str = "klayout"
+) -> _LayoutPinOptions:
     """Resolve the pin restrictions of an inline-extraction request, in
     the order ``_resolve_layout`` always evaluated them.
 
@@ -164,20 +171,6 @@ def parse_layout_pin_options(layout_spec: Mapping[str, Any]) -> _LayoutPinOption
     ``label_scope`` never reaches that fallback on the pre-extracted shape:
     ``_parse_lvs_run_options`` has already rejected it there.
     """
-    # Issue #291: `top_cell_pins` keeps nets named only by a label inside an
-    # instanced sub-cell internal, instead of promoting them to top-level
-    # pins the reference netlist would then have to declare as ports. LVS is
-    # topological, so the emitted extraction warning is not surfaced here
-    # (the flag is the fix); the pin counts simply match without polluting
-    # the reference interface.
-    top_cell_pins_only = bool(layout_spec.get("top_cell_pins", False))
-
-    # Issue #514: `declared_pins` is the per-*net* analogue of
-    # `top_cell_pins` above -- every promoted pin not named in this set
-    # is demoted back to an internal net (it keeps its name). Naming an
-    # internal node of a lumped schematic device (e.g. one tap of a
-    # metal-option ladder) for documentation no longer promotes it to a
-    # pin `options.combine_devices` cannot fold through.
     declared_pins_spec = layout_spec.get("declared_pins")
     declared_pins: frozenset[str] | None = None
     if declared_pins_spec is not None:
@@ -194,16 +187,6 @@ def parse_layout_pin_options(layout_spec: Mapping[str, Any]) -> _LayoutPinOption
                 "-- omit the field entirely to keep every named net promoted"
             )
 
-    # Issue #1513: `pin_source_cells` is the *positional* counterpart to
-    # `declared_pins` above -- a set of cell names whose own drawn
-    # pin-name labels (anywhere in the hierarchy, at any depth) are
-    # resolved to their real net by probing each label's own position,
-    # not by matching a promoted net's string. See `klt extract
-    # --pin-source-cells`'s own docstring (`extract.py`) for the full
-    # rationale (a `klt gen-compose`d assembly with no governing
-    # top-level DEF, where neither `top_cell_pins`/`declared_pins`'s
-    # per-cell-depth/per-net-string matching can cleanly isolate the
-    # design's own genuine top-level ports).
     pin_source_cells_spec = layout_spec.get("pin_source_cells")
     pin_source_cells: frozenset[str] | None = None
     if pin_source_cells_spec is not None:
@@ -221,18 +204,22 @@ def parse_layout_pin_options(layout_spec: Mapping[str, Any]) -> _LayoutPinOption
                 "reconciliation"
             )
 
-    # Issue #2854: `request.layout.rename_declared_pins` renames each
-    # surviving promoted pin net to its declared name, so
-    # `options.anchor_top_level_pins` (#2692) can pair it with a
-    # same-named reference pin even when the boundary conductor carries
-    # extra drawn labels. Validated by its own helper (bool shape,
-    # requires `declared_pins`).
     rename_declared_pins = _parse_layout_rename_declared_pins(layout_spec)
-
-    # Issue #9298: `label_scope` narrows which labels may name a net before
-    # any promotion runs -- the one restriction that changes the *names*,
-    # not just which named nets become pins.
     label_scope = _parse_layout_label_scope(layout_spec)
+    raw_top_cell_pins = layout_spec.get("top_cell_pins")
+    netgen_default_applies = (
+        engine == "netgen"
+        and declared_pins is None
+        and pin_source_cells is None
+        and layout_spec.get("def_pins") is None
+        and label_scope is None
+    )
+    if raw_top_cell_pins is None:
+        top_cell_pins_only = netgen_default_applies
+        echo_top_cell_pins_false = False
+    else:
+        top_cell_pins_only = bool(raw_top_cell_pins)
+        echo_top_cell_pins_false = not top_cell_pins_only and netgen_default_applies
     return _LayoutPinOptions(
         top_cell_pins_only=top_cell_pins_only,
         declared_pins=declared_pins,
@@ -245,6 +232,7 @@ def parse_layout_pin_options(layout_spec: Mapping[str, Any]) -> _LayoutPinOption
             pin_source_cells,
             rename_declared_pins,
             label_scope,
+            echo_top_cell_pins_false=echo_top_cell_pins_false,
         ),
     )
 
@@ -253,14 +241,12 @@ def _layout_pin_options_replay(committed: dict[str, Any]) -> dict[str, Any]:
     """The ``request.layout`` keys that rebuild a committed report's
     ``top_cell_pins``/``declared_pins``/``pin_source_cells``/
     ``rename_declared_pins`` echo (issue #8203) and ``label_scope`` echo
-    (issue #9298), or ``{}`` for a report without any of them (no option
-    set, or committed before the echo existed -- those replay unrestricted,
-    best-effort, exactly as before). Passed
-    through verbatim, so a malformed recorded value is rejected by the
-    request parsers on replay rather than silently becoming a different,
-    valid request."""
-    replay: dict[str, Any] = {}
-    for key in PIN_OPTION_KEYS:
-        if committed.get(key) is not None:
-            replay[key] = committed[key]
+    (issue #9298). A Netgen report with no ``top_cell_pins`` echo used
+    unrestricted promotion or another recorded restriction. Explicitly
+    disable the new default when reconstructing that request."""
+    replay = {
+        key: committed[key] for key in PIN_OPTION_KEYS if committed.get(key) is not None
+    }
+    if committed.get("engine") == "netgen":
+        replay.setdefault("top_cell_pins", False)
     return replay
