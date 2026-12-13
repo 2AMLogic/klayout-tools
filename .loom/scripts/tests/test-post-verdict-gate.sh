@@ -18,6 +18,10 @@
 #     read-after-write lag) is re-read, never re-posted, and never advised to be
 #   - #16004: a lag the REAL verb waited out is answered `STABLE listed-after=N`
 #     and recorded by the script, and the verdict still goes live
+#   - #16539: a `Part of OWNER/REPO#N` link names an issue in ANOTHER repository,
+#     read there (REST body and comments, GraphQL edits) and named so in a
+#     refusal; local and foreign issue 42 are independent targets, a bare
+#     `N=HASH` stays local and `OWNER/REPO#N=HASH` is the qualified form
 #   - #16709: every verdict records its runtime and session; a second approval
 #     of the same head from another runtime is posted (not deduped) and
 #     `forge verdict-proof` reads the pair back as COMPLETE only when each
@@ -75,6 +79,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   esac
 done
 if [[ "${1:-}" == "api" ]]; then
+  # #16539: every REST read, for assertions on which repository was asked.
+  [[ "$method" == GET && -n "$path" ]] && echo "$path" >> "$D/rest.log"
   # the #10485 final head compare reads exactly pulls/<N> (not /reviews, /comments)
   # (#16709: `forge verdict-proof` reads the same object without --jq, as JSON.)
   if [[ "$method" == GET && "$path" =~ ^repos/owner/repo/pulls/[0-9]+$ ]]; then
@@ -105,6 +111,15 @@ if [[ "${1:-}" == "api" ]]; then
       [[ -f "$D/issue-$n-read-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
       [[ -f "$D/issue-$n.json" ]] && { cat "$D/issue-$n.json"; exit 0; }
       echo '{"body":""}'; exit 0 ;;
+    # #16539: a PR linking owner/upstream#42 reads the issue from owner/upstream.
+    "GET repos/owner/upstream/issues/"*/comments)
+      [[ -f "$D/foreign-comments-read-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
+      if [[ -f "$D/foreign-comments.json" ]]; then cat "$D/foreign-comments.json"; else echo '[]'; fi; exit 0 ;;
+    "GET repos/owner/upstream/issues/"[0-9]*)
+      n="${path##*/}"
+      [[ -f "$D/foreign-issue-$n-read-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
+      [[ -f "$D/foreign-issue-$n.json" ]] && { cat "$D/foreign-issue-$n.json"; exit 0; }
+      echo "HTTP 404" >&2; exit 1 ;;
     "DELETE repos/owner/repo/issues/comments/"*)
       jq --argjson id "${path##*/}" 'map(select(.id != $id))' "$D/comments.json" > "$D/c.tmp" && mv "$D/c.tmp" "$D/comments.json"; exit 0 ;;
     "DELETE repos/owner/repo/issues/"*/labels/*)
@@ -115,7 +130,20 @@ if [[ "${1:-}" == "api" ]]; then
   esac
   # The #7647 review gate's reads: a clean, empty review state.
   if [[ "${2:-}" == "graphql" && "$*" == *userContentEdits* ]]; then
-    # #12714: the linked issue's body-edit history.
+    # #12714: the linked issue's body-edit history. #16539: record which
+    # repository (o=, n=) and issue (i=) it was asked about, and answer for
+    # the other repository from its own fixture.
+    qo="" qn="" qi=""
+    for ((k = 0; k < ${#args[@]}; k++)); do
+      case "${args[k]}" in o=*) qo="${args[k]#o=}" ;; n=*) qn="${args[k]#n=}" ;; i=*) qi="${args[k]#i=}" ;; esac
+    done
+    echo "$qo/$qn#$qi" >> "$D/edits-queries.log"
+    if [[ "$qn" == upstream ]]; then
+      [[ -f "$D/foreign-edits-read-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
+      if [[ -f "$D/foreign-edits.json" ]]; then cat "$D/foreign-edits.json"; else
+        echo '{"data":{"repository":{"issueOrPullRequest":{"userContentEdits":{"nodes":[]}}}}}'; fi
+      exit 0
+    fi
     if [[ -f "$D/edits-read-fail" ]]; then echo "HTTP 502" >&2; exit 1; fi
     if [[ -f "$D/edits.json" ]]; then cat "$D/edits.json"; else
       echo '{"data":{"repository":{"issueOrPullRequest":{"userContentEdits":{"nodes":[]}}}}}'; fi
@@ -217,7 +245,7 @@ OVERRULE="the flaky check was re-run green on this head; the size concern was wi
 state() {
   printf '%s' "$1" > "$STUB_DIR/comments.json"; shift
   printf '%s\n' "$@" | sed '/^$/d' > "$STUB_DIR/labels.txt"
-  rm -f "$STUB_DIR"/labels-*-fail "$STUB_DIR/posted.log" "$STUB_DIR/rival-verdict" "$STUB_DIR"/reconcile-answer* "$STUB_DIR/reconcile-calls" "$STUB_DIR/comments-lag" "$STUB_DIR/lag-one-read" "$STUB_DIR/lagged-id"
+  rm -f "$STUB_DIR"/labels-*-fail "$STUB_DIR/posted.log" "$STUB_DIR/rival-verdict" "$STUB_DIR"/reconcile-answer* "$STUB_DIR/reconcile-calls" "$STUB_DIR/comments-lag" "$STUB_DIR/lag-one-read" "$STUB_DIR/lagged-id" "$STUB_DIR/rest.log" "$STUB_DIR/edits-queries.log"
 }
 cr_at() { # a trusted changes-requested marker for $1, posted $2 seconds ago
   local t; t="$(date -u -d "@$(($(date +%s) - $2))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(($(date +%s) - $2))" +%Y-%m-%dT%H:%M:%SZ)"
@@ -542,6 +570,155 @@ state "[]" loom:review-requested loom:reviewing
 pv 12614 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "50=$OLD_HASH"
 check "unreadable PR/issue state fails closed: exit 7" 7 "$RC"
 rm -f "$STUB_DIR/issue-50-read-fail"
+
+echo "== #16539: a linked issue in ANOTHER repository is checked there =="
+# The PR links owner/upstream#42. The consumer's issue 42 has a different body,
+# so its hash identifies a read from the wrong repository.
+FOREIGN_BODY="the design as tracked upstream"
+FOREIGN_HASH="$(printf %s "$FOREIGN_BODY" | sha256sum | cut -d' ' -f1)"
+LOCAL_BODY="the consumer's own design"
+LOCAL_HASH="$(printf %s "$LOCAL_BODY" | sha256sum | cut -d' ' -f1)"
+printf '{"body":"%s"}' "$FOREIGN_BODY" > "$STUB_DIR/foreign-issue-42.json"
+printf '{"body":"%s"}' "$LOCAL_BODY" > "$STUB_DIR/issue-42.json"
+reads() { grep -cxF "$1" "$STUB_DIR/rest.log" 2>/dev/null || true; }
+edits_for() { grep -cxF "$1" "$STUB_DIR/edits-queries.log" 2>/dev/null || true; }
+
+jq -Rs '{body: .}' > "$STUB_DIR/issue-16539.json" <<'PR_BODY'
+Tracked as owner/upstream#42 (child of owner/upstream#7)
+
+Example: `Part of owner/upstream#8` beside the real Part of owner/upstream#42.
+
+~~~text
+Closes owner/upstream#9
+~~~
+
+Part of owner/-repo#42
+PR_BODY
+state "[]" loom:review-requested loom:reviewing
+pv 16539 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T"
+check "foreign-only link, no hash: exit 0" 0 "$RC"
+check "foreign-only link: posted" 16539 "$POSTED"
+check "foreign body read through its own REST path" 1 "$(reads "repos/owner/upstream/issues/42")"
+check "foreign comments read through its own REST path" 1 "$(reads "repos/owner/upstream/issues/42/comments")"
+check "foreign edits asked for its own owner, repository and number" 1 "$(edits_for "owner/upstream#42")"
+check "the consumer's own issue 42 is not read for a foreign-only link" 0 "$(reads "repos/owner/repo/issues/42")"
+check "an incidental 'Tracked as' / 'child of' mention is not a link" 0 "$(edits_for "owner/upstream#7")"
+check "nothing is read upstream for the incidental mention" 0 "$(reads "repos/owner/upstream/issues/7")"
+check "inline example causes no issue read" 0 "$(reads "repos/owner/upstream/issues/8")"
+check "fenced example causes no issue read" 0 "$(reads "repos/owner/upstream/issues/9")"
+check "link with malformed slug causes no issue read" 0 "$(reads "repos/owner/-repo/issues/42")"
+
+cp "$STUB_DIR/issue-16539.json" "$STUB_DIR/issue-16540.json"
+state "[]" loom:review-requested loom:reviewing
+pv 16540 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "owner/upstream#42=$FOREIGN_HASH"
+check "foreign link with its matching qualified hash: exit 0" 0 "$RC"
+check "foreign link with its matching qualified hash: posted" 16540 "$POSTED"
+check "a link and a flag for the same foreign issue read it once" 1 "$(reads "repos/owner/upstream/issues/42")"
+check "a link and a flag for the same foreign issue ask for its edits once" 1 "$(edits_for "owner/upstream#42")"
+check "no local issue read for a qualified flag" 0 "$(reads "repos/owner/repo/issues/42")"
+
+echo '{"body":"Closes #42\nPart of owner/upstream#42"}' > "$STUB_DIR/issue-16541.json"
+state "[]" loom:review-requested loom:reviewing
+pv 16541 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "42=$LOCAL_HASH" --issue-body-sha "owner/upstream#42=$FOREIGN_HASH"
+check "a PR linking local and foreign issue 42 checks both: exit 0" 0 "$RC"
+check "local and foreign issue 42: posted" 16541 "$POSTED"
+check "local issue 42 read in the consumer" 1 "$(reads "repos/owner/repo/issues/42")"
+check "foreign issue 42 read upstream" 1 "$(reads "repos/owner/upstream/issues/42")"
+check "local edits asked of the consumer" 1 "$(edits_for "owner/repo#42")"
+check "foreign edits asked upstream" 1 "$(edits_for "owner/upstream#42")"
+check "the bare hash was matched against the consumer's body, the qualified one upstream" 0 "$RC"
+
+state "[]" loom:review-requested loom:reviewing
+pv 16542 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "42=$FOREIGN_HASH"
+check "the foreign body's hash under the bare key does not match the consumer's issue 42: exit 7" 7 "$RC"
+contains "names the local issue by its bare number" "$OUT" "issue #42's body changed"
+contains "the local recipe names the consumer's placeholder repository" "$OUT" "api repos/OWNER/REPO/issues/42 --jq .body"
+lacks "the local recipe does not name upstream" "$OUT" "repos/owner/upstream/issues/42"
+check "nothing posted for the mismatched local hash" "" "$POSTED"
+
+state "[]" loom:review-requested loom:reviewing
+pv 16543 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "owner/upstream#42=$LOCAL_HASH"
+check "the consumer body's hash under the qualified key does not match upstream: exit 7" 7 "$RC"
+contains "names the foreign issue by repository and number" "$OUT" "issue owner/upstream#42's body changed"
+contains "the foreign recipe names upstream's repository" "$OUT" "api repos/owner/upstream/issues/42 --jq .body"
+lacks "the foreign refusal is not about the local issue" "$OUT" "issue #42"
+check "nothing posted for the mismatched foreign hash" "" "$POSTED"
+
+echo '{"body":"No linked issue here; the work is tracked elsewhere."}' > "$STUB_DIR/issue-16544.json"
+state "[]" loom:review-requested loom:reviewing
+pv 16544 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "owner/upstream#42=$FOREIGN_HASH"
+check "a hash-only qualified reference still reads the foreign issue: exit 0" 0 "$RC"
+check "hash-only qualified reference: posted" 16544 "$POSTED"
+check "hash-only qualified reference read upstream's body" 1 "$(reads "repos/owner/upstream/issues/42")"
+check "hash-only qualified reference read upstream's comments" 1 "$(reads "repos/owner/upstream/issues/42/comments")"
+
+for bad in "-owner/repo#42=$FOREIGN_HASH" "owner/..#42=$FOREIGN_HASH" "owner#42=$FOREIGN_HASH" "owner/example-org/tool#42=$FOREIGN_HASH" "owner/upstream#x=$FOREIGN_HASH" "owner/upstream#42"; do
+  state "[]" loom:review-requested loom:reviewing
+  pv 16545 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "$bad"
+  check "malformed qualified key '$bad': exit 7" 7 "$RC"
+  contains "malformed qualified key '$bad': names both accepted forms" "$OUT" "must be N=HASH or OWNER/REPO#N=HASH"
+  check "malformed qualified key '$bad': nothing posted" "" "$POSTED"
+  lacks "malformed qualified key '$bad': no linked issue read" "$(cat "$STUB_DIR/rest.log" 2>/dev/null)" "/issues/42"
+  check "malformed qualified key '$bad': no issue edit query" "" "$(cat "$STUB_DIR/edits-queries.log" 2>/dev/null)"
+done
+
+# Bare keys keep their local meaning: the consumer's issue 42, nothing upstream.
+echo '{"body":"Closes #42"}' > "$STUB_DIR/issue-16546.json"
+for key in "42=$LOCAL_HASH" "#42=$LOCAL_HASH"; do
+  state "[]" loom:review-requested loom:reviewing
+  pv 16546 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "$key"
+  check "bare key '$key' keeps its local meaning: exit 0" 0 "$RC"
+  check "bare key '$key': read the consumer's issue 42" 1 "$(reads "repos/owner/repo/issues/42")"
+  check "bare key '$key': nothing read upstream" 0 "$(reads "repos/owner/upstream/issues/42")"
+done
+
+# The refusal cases, each on the foreign fixture alone.
+echo '{"body":"Part of owner/upstream#42"}' > "$STUB_DIR/issue-16547.json"
+mv "$STUB_DIR/foreign-issue-42.json" "$STUB_DIR/foreign-issue-42.saved"
+state "[]" loom:review-requested loom:reviewing
+pv 16547 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T"
+check "a foreign issue that does not exist: exit 7" 7 "$RC"
+contains "a missing foreign issue is named by repository and number" "$OUT" "issue owner/upstream#42's body, edit history or comments could not be read"
+check "nothing posted for a missing foreign issue" "" "$POSTED"
+mv "$STUB_DIR/foreign-issue-42.saved" "$STUB_DIR/foreign-issue-42.json"
+
+state "[]" loom:review-requested loom:reviewing
+touch "$STUB_DIR/foreign-comments-read-fail"
+pv 16547 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T"
+rm -f "$STUB_DIR/foreign-comments-read-fail"
+check "unreadable foreign comments: exit 7" 7 "$RC"
+contains "unreadable foreign comments name the foreign issue" "$OUT" "issue owner/upstream#42's body, edit history or comments could not be read"
+
+state "[]" loom:review-requested loom:reviewing
+touch "$STUB_DIR/foreign-edits-read-fail"
+pv 16547 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T"
+rm -f "$STUB_DIR/foreign-edits-read-fail"
+check "unreadable foreign edit history: exit 7" 7 "$RC"
+contains "unreadable foreign edit history names the foreign issue" "$OUT" "issue owner/upstream#42's body, edit history or comments could not be read"
+check "nothing posted for an unreadable foreign edit history" "" "$POSTED"
+
+cat > "$STUB_DIR/foreign-edits.json" <<EDITS
+{"data":{"repository":{"issueOrPullRequest":{"userContentEdits":{"nodes":[{"editedAt":"$NOW_T","editor":{"login":"the-operator","__typename":"User"}}]}}}}}
+EDITS
+state "[]" loom:review-requested loom:reviewing
+pv 16547 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T"
+check "a human edit of the foreign body after the start: exit 7" 7 "$RC"
+contains "names the foreign edit" "$OUT" "issue owner/upstream#42's body was edited by the-operator"
+rm -f "$STUB_DIR/foreign-edits.json"
+
+jq -n --arg t "$NOW_T" '[{id: 4343, body: "rescoped upstream: review against the new body", created_at: $t, html_url: "https://example/upstream/c/4343", user: {login: "the-operator", type: "User"}, author_association: "OWNER"}]' > "$STUB_DIR/foreign-comments.json"
+state "[]" loom:review-requested loom:reviewing
+pv 16547 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T"
+check "an unacknowledged trusted human comment on the foreign issue: exit 7" 7 "$RC"
+contains "names the foreign comment" "$OUT" "a human comment landed on issue owner/upstream#42 after this review started"
+contains "names the foreign comment id and author" "$OUT" "comment 4343 by the-operator"
+check "nothing posted over an unacknowledged foreign comment" "" "$POSTED"
+state "[]" loom:review-requested loom:reviewing
+pv 16547 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --acknowledged-comment 4343
+check "the same foreign comment acknowledged: exit 0" 0 "$RC"
+check "the acknowledged foreign comment lets the approval post" 16547 "$POSTED"
+rm -f "$STUB_DIR/foreign-comments.json"
+rm -f "$STUB_DIR"/issue-16539.json "$STUB_DIR"/issue-1654[0-7].json "$STUB_DIR/issue-42.json" "$STUB_DIR/foreign-issue-42.json"
 
 echo "== a non-timeout UNKNOWN review-feedback state is refused even with --reviews-reconciled (#15781) =="
 # The T5 shape of test-review-feedback-reconciliation.sh: BOTH formal-review

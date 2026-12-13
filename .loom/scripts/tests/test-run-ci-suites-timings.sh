@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # test-run-ci-suites-timings.sh — the per-suite timings record run-ci-suites.sh
-# writes for `loom-daemon ci-telemetry` to turn into `loom.ci.suite` spans
-# (issue #9089).
+# writes as the `ci-suite-timings` artifact (issue #9089).
 #
 # The printed report has always named each suite's duration, but only a human
 # reading one job's log ever saw it: rebalancing the LOOM_CI_SHARD legs (#9065)

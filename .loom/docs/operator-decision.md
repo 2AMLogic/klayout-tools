@@ -66,7 +66,17 @@ loom-daemon operator-decision apply --new --title "Cache backend" \
    stderr and exits 1. No forge call is made and nothing changes.
 2. **Renders** a managed section: a fenced ` ```decision ` JSON block (array
    order is the ranking), then a readable numbered list with the first option
-   marked `(recommended)`.
+   marked `(recommended)`. When `apply` updates an existing issue whose latest
+   trusted `loom:premise-check` record (trusted body or trusted comment) carries
+   `deliberate=yes reversal=yes`, it automatically sets `"reversal": true` on
+   the rendered JSON block (and refuses an input that explicitly sets
+   `"reversal": false` with `REASON=reversal_mismatch`, #17347), so downstream
+   queue readers and `--yolo` gates see the reversal flag without re-scanning
+   comments. An explicit `"reversal": true` requests operator attention and
+   skips the premise lookup. If a required lookup fails, `apply` exits `4`
+   before writing. The decision digest excludes `reversal` so existing
+   resolution receipts stay valid. Treat the flag as advisory. A safety gate
+   that relies on it must confirm the trusted premise record.
 3. **Writes the body first.** In relabel mode it re-reads the issue right
    before writing. The section goes at the top and the existing body is kept
    under `## Original report`. Re-applying replaces the section rather than
@@ -97,6 +107,7 @@ backstop and the filing lock apply. Its exit codes 3 (duplicate) and 75
 | `recommended_missing` | `recommended` is not set |
 | `unknown_recommended` | `recommended` names no option |
 | `recommended_not_first` | `recommended` is not the first (best-ranked) option |
+| `reversal_mismatch` (`apply` only) | `reversal` is `false` on an issue carrying a trusted `deliberate=yes reversal=yes` premise record |
 
 ### Exit codes
 
@@ -123,7 +134,18 @@ loom-daemon operator-decision resolve 1234 --option a --dry-run
 
 # 2. Record (and, once it verifies, drop the loom:operator hold). Attended only.
 loom-daemon operator-decision resolve 1234 --option a --effect proceed --release
+
+# Cross-repo from an operator workstation (no local clone of target repo needed, #17347):
+loom-daemon operator-decision resolve 1234 --repo owner/repo --option a \
+  --attended-session --round 20261210-r34 --question r34-q1 --effect proceed --release
 ```
+
+An attended `resolve` naming an explicit repository (`--repo owner/repo` or
+`owner/repo#1234=a` in `--from`) vets `WRITE` permission on that repository
+under the resolved credential without requiring a local clone or daemon
+workspace registration on the operator workstation (#17347); omitting `--repo`
+or running under any dispatched-run marker keeps the full local workspace scope
+check (#9548).
 
 `resolve` is the only thing that mints the record, and it is attended: it needs
 a terminal on stdin and stderr, makes you type the option id to confirm, and
@@ -270,8 +292,9 @@ The exchange, in order:
 
 1. **`--prepare`** runs the review the terminal path prints, then prints the
    **reviewed slate**: a canonical document binding every item's repository,
-   issue, option id, decision digest, option digest and scope digest, plus
-   the effect, the release choice and a one-time nonce. It records nothing
+   issue, option id, decision digest, option digest, scope digest and whether
+   the operator named the repository, plus the effect, the release choice
+   and a one-time nonce. It records nothing
    and needs no terminal; the only write is the nonce, remembered as
    `nonce → slate digest` in `~/.loom/operator-decision-attestations/` for
    30 minutes. A refused item is left out of the slate and still fails the
@@ -298,6 +321,7 @@ The exchange, in order:
    decision=…
    option-digest=…
    scope=…
+   repo-explicit=false
    end
    # --- END OPERATOR-DECISION SLATE ---
    ```
@@ -333,7 +357,10 @@ The exchange, in order:
 
    The effect and the release choice come from the slate, so `--confirmation`
    takes no `--effect`, `--release`, `--issue`, `--option`, `--from`, `--repo`
-   or `--dry-run`.
+   or `--dry-run`. Only a signed `repo-explicit=true` qualifies the item for
+   the attended cross-repo scope check. Slates prepared with an inferred
+   repository or without the field require a matching checkout origin and a
+   managed repository.
 
 **A refused attestation records nothing, releases nothing and takes nothing**:
 the nonce stays for a valid attestation. Refused with exit `1`: a slate that

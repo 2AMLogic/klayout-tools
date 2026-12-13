@@ -441,20 +441,51 @@ forge_merge_pr() {
   fi
 }
 
-# Update a PR branch (rebase on base branch).
+# Update a PR branch from its base for sweep overlap revalidation.
 # Usage: forge_update_branch NWO PR_NUMBER
-# GitHub: PUT /repos/{nwo}/pulls/{n}/update-branch
-# Gitea: POST /repos/{owner}/{repo}/pulls/{n}/update
 forge_update_branch() {
-  local nwo="$1"
-  local pr_number="$2"
-
-  if [[ "$FORGE_TYPE" == "gitea" ]]; then
-    forge_split_nwo "$nwo"
-    gitea_api POST "repos/$FORGE_OWNER/$FORGE_REPO/pulls/$pr_number/update"
-  else
-    gh api "repos/$nwo/pulls/$pr_number/update-branch" -X PUT 2>&1
+  local nwo="$1" pr_number="$2" snapshot head sha head_lc nwo_lc
+  if [[ "$FORGE_TYPE" != gitea && "$FORGE_TYPE" != github ]]; then
+    echo "Unsupported forge for branch update: $FORGE_TYPE" >&2
+    return 1
   fi
+  nwo="$(loom_write_repo "$nwo")" || return 1
+  snapshot="$(forge_get_pr_nocache "$nwo" "$pr_number")" || return 1
+  if ! head="$(jq -er '.head.repo.full_name | strings' <<<"$snapshot")" ||
+     [[ ! "$head" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
+    echo "Cannot establish which repository owns the head of $nwo#$pr_number." >&2
+    return 1
+  fi
+  if [[ "$FORGE_TYPE" == github ]]; then
+    sha="$(jq -r '.head.sha | strings' <<<"$snapshot")" || return 1
+    forge_update_branch_pinned "$nwo" "$pr_number" "$head" "$sha"
+    return $?
+  fi
+  head_lc="$(printf '%s' "$head" | tr '[:upper:]' '[:lower:]')"
+  nwo_lc="$(printf '%s' "$nwo" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$head_lc" != "$nwo_lc" ]]; then
+    loom_write_repo "$head" >/dev/null || return 1
+  fi
+  forge_split_nwo "$nwo"
+  gitea_api POST "repos/$FORGE_OWNER/$FORGE_REPO/pulls/$pr_number/update"
+}
+
+# Update a GitHub PR at the caller's expected SHA. Strict-base recovery
+# passes its original gated head here directly. A distinct helper means
+# older installed files cannot silently drop that pin (#17231).
+forge_update_branch_pinned() {
+  local base="${1:-}" pr="${2:-}" head="${3:-}" sha="${4:-}" head_lc base_lc
+  if [[ "$FORGE_TYPE" != github || -z "$base" || -z "$head" || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "A pinned branch update requires GitHub, both repositories, and the gated head SHA." >&2
+    return 1
+  fi
+  base="$(loom_write_repo "$base")" || return 1
+  head_lc="$(printf '%s' "$head" | tr '[:upper:]' '[:lower:]')"
+  base_lc="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$head_lc" != "$base_lc" ]]; then
+    loom_write_repo "$head" >/dev/null || return 1
+  fi
+  forge_gh_perm_safe api "repos/$base/pulls/$pr/update-branch" -X PUT -f expected_head_sha="$sha" 2>&1
 }
 
 # Get PR details.
