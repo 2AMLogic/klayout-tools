@@ -367,3 +367,90 @@ def test_bus_port_source_pass_cannot_claim_internal_net_entries(tmp_path):
     )
     result = fvib._drop_sdf_zero_delay_internal_bus_net_interconnects(sdf_path, pins)
     assert result is not None and result[1] == 4
+
+
+_ESCAPED_SLASH_DUT_V = """\
+module dut(in, out1, out2);
+  input in;
+  output out1;
+  output out2;
+  wire [3:0] bus;
+  klt_src \\blk/driver (.A(in), .Y(bus[3]));
+  klt_load \\blk/load (.A(bus[3]), .Z(out1));
+  klt_load \\blk.load (.A(bus[3]), .Z(out2));
+endmodule
+"""
+
+
+def test_drop_escaped_slash_endpoints_preserves_hierarchy_and_nonzero(tmp_path):
+    dut = _write(tmp_path / "dut.v", _ESCAPED_SLASH_DUT_V)
+    pins = fvib._collect_sdf_internal_bus_net_pins([dut], "dut")
+    assert pins == {
+        "blk/driver.Y": "bus[3]",
+        "blk/load.A": "bus[3]",
+        "blk.load.A": "bus[3]",
+    }
+
+    zero_escaped = (
+        r"(INTERCONNECT blk\/driver.Y blk\/load.A"
+        " (0.000:0.000:0.000) (0.000:0.000:0.000))"
+    )
+    hierarchical = (
+        r"(INTERCONNECT blk\/driver.Y blk.load.A"
+        " (0.000:0.000:0.000) (0.000:0.000:0.000))"
+    )
+    nonzero_escaped = (
+        r"(INTERCONNECT blk\/driver.Y blk\/load.A"
+        " (0.000:0.000:0.001) (0.000:0.000:0.000))"
+    )
+    sdf_path = _write(
+        tmp_path / "route.sdf",
+        f"""\
+(DELAYFILE
+  (SDFVERSION "3.0")
+  (DESIGN "dut")
+  (DIVIDER .)
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "dut")
+    (INSTANCE)
+    (DELAY (ABSOLUTE
+      {zero_escaped}
+      {hierarchical}
+      {nonzero_escaped}
+    ))
+  )
+)
+""",
+    )
+
+    result = fvib._drop_sdf_zero_delay_internal_bus_net_interconnects(sdf_path, pins)
+
+    assert result is not None
+    text, dropped = result
+    assert dropped == 1
+    assert zero_escaped not in text
+    assert hierarchical in text
+    assert nonzero_escaped in text
+
+
+def test_predicate_escaped_endpoints_preserve_hierarchy_and_component_guards():
+    pins = {
+        "blk/driver.Y": "bus[3]",
+        "blk/load.A": "bus[3]",
+        "blk.load.A": "bus[3]",
+        ".Y": "bus[3]",
+        "blk/driver.": "bus[3]",
+    }
+    matches = fvib._sdf_interconnect_is_zero_delay_internal_bus_net
+
+    assert matches(r"(INTERCONNECT blk\/driver.Y blk\/load.A (0:0:0))", pins, ".")
+    assert matches(r"(INTERCONNECT blk\/driver/Y blk\/load/A (0:0:0))", pins, "/")
+    assert matches(r"(INTERCONNECT blk\/driver.Y blk\.load.A (0:0:0))", pins, ".")
+    assert not matches(r"(INTERCONNECT blk\/driver.Y blk.load.A (0:0:0))", pins, ".")
+    assert not matches(r"(INTERCONNECT blk\/driver/Y blk/load/A (0:0:0))", pins, "/")
+    assert not matches(
+        r"(INTERCONNECT blk\/driver.Y blk\/load.A (0:0.001:0))", pins, "."
+    )
+    assert not matches(r"(INTERCONNECT .Y blk\/load.A (0:0:0))", pins, ".")
+    assert not matches(r"(INTERCONNECT blk\/driver. blk\/load.A (0:0:0))", pins, ".")

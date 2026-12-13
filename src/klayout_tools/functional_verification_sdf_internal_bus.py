@@ -33,7 +33,7 @@ from .functional_verification_sdf import (
     _sdf_interconnect_is_zero_delay,
 )
 from .functional_verification_sdf_instance import _find_gate_level_module
-from .functional_verification_sdf_rename import _sdf_divider
+from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
 from .functional_verification_sdf_steps import _write_sdf_drop_step
 
 # --------------------------------------------------------------------------- #
@@ -183,21 +183,24 @@ def _sdf_interconnect_is_zero_delay_internal_bus_net(
     :func:`_drop_sdf_zero_delay_internal_bus_net_interconnects` removes an
     entry on (issue #6075).
 
-    Split endpoints on the SDF file's declared ``divider``, then use
-    the netlist pin map's ``instance.pin`` keys. A bare top-level-port
-    endpoint (no divider), a deeper hierarchical path, or endpoints outside
-    the map (or mapping to different nets) leaves the entry in place,
-    whatever its delays.
+    Split endpoints on unescaped occurrences of the SDF file's declared
+    ``divider``, decode backslash escapes in each component (for example
+    OpenSTA's ``blk\\/driver.Y`` under ``(DIVIDER .)``), require exactly
+    two nonempty components, and look up the netlist pin map's
+    ``instance.pin`` keys (issue #9888). A bare top-level-port endpoint
+    (no unescaped divider), a deeper hierarchical path, or endpoints
+    outside the map (or mapping to different nets) leaves the entry in
+    place, whatever its delays.
     """
     head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
     if head is None:
         return False
     endpoints = []
     for token in (head.group(1), head.group(2)):
-        instance, separator, pin = token.rpartition(divider)
-        if not separator or divider in instance:
+        parts = _split_sdf_path(token, divider, unescape=True)
+        if len(parts) != 2 or not all(parts):
             return False
-        endpoint = internal_bus_net_pins.get(f"{instance}.{pin}")
+        endpoint = internal_bus_net_pins.get(".".join(parts))
         if endpoint is None:
             return False
         endpoints.append(endpoint)
