@@ -534,6 +534,7 @@ from . import (
 )
 from .extraction_resistor_well import ResistorWell
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
+from .gf180mcu_diodes import DIODES_03V3
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
     _gf180mcu_lvs_provenance,
@@ -546,7 +547,7 @@ from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
 
 # Sibling modules whose bytes join this deck's `provenance.deck.content_hash`
 # (`_deck_hash.py`); a module that contributes `DECK` rules must be listed.
-DRC_RULE_SOURCES = ("gf180mcu_sab", "gf180mcu_unsalicided_resistors")
+DRC_RULE_SOURCES = ("gf180mcu_diodes", "gf180mcu_sab", "gf180mcu_unsalicided_resistors")
 
 # `RuleProvenance.source_repo`/`.commit` shared by every gf180mcu width/space
 # rule's provenance below (issue #747, piloted on this deck's 26 width/space
@@ -2923,14 +2924,8 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   and (because it is a subset of `nwell`) shares that well's net identity
 #   through `extract.py`'s well wiring.
 #
-# - The 3.3V (`_03v3`) flavours (#9873) differ from the 6V ones only in the
-#   voltage predicate: `ncomp_lv = ncomp.not(v5_xtor).not(dualgate)`, and the
-#   same for `pcomp_lv`. `Dualgate` and `v5_xtor` (112/1) are therefore in
-#   their diffusion terminal's `excludes` instead of `requires`.
-#
-# Coverage limits for the PN diodes:
-# - The `_dn` (deep-nwell) variants of both voltage flavours are excluded via
-#   `DNWELL` above rather than guessed at.
+# Coverage limits for the PN diodes (the 3.3V pair is in `gf180mcu_diodes.py`):
+# - The `_dn` (deep-nwell) variants are excluded via `DNWELL` above, not guessed.
 # - The well-diode families `diode_nw2ps_*`, `diode_pw2dw_*`, and
 #   `diode_dw2ps_*` use separate well-diode derivations.
 # - `diode_exclude` (poly2, resistor, esd, sab, fusewindow_d, polyfuse,
@@ -3439,59 +3434,7 @@ EXTRACTION_DECK = ExtractionDeck(
                 "gf180mcu_fd_pr__diode_pd2nw_06v0",
             ),
         ),
-        DiodeDevice(
-            name="diode_nd2ps_03v3",  # gf180mcu_fd_pr__diode_nd2ps_03v3
-            marker=(115, 5),  # diode_mk
-            # Anode = the p-substrate; gf180mcu draws no mask for it, so the
-            # device's own mark footprint (kept outside every well) stands in
-            # and is tied to `substrate_net`.
-            anode=None,
-            anode_excludes=(
-                (21, 0),  # Nwell  -- upstream's `diode_nd2ps_exclude` head term
-                (12, 0),  # DNWELL -> the `_dn` deep-nwell variant
-            ),
-            cathode=(22, 0),  # Comp (n+ diffusion)
-            cathode_requires=(
-                (32, 0),  # Nplus    -- n+ doped (`ncomp`)
-            ),
-            cathode_excludes=(
-                (21, 0),  # Nwell  -- n+ inside Nwell is a well tap, not this
-                (12, 0),  # DNWELL -> the `_dn` deep-nwell variant
-                (30, 0),  # Poly2   \
-                (110, 5),  # RES_MK  | modelled subset of `diode_exclude`
-                (127, 5),  # DRC_BJT /
-                (55, 0),  # Dualgate -> the `_06v0` flavour
-                (112, 1),  # v5_xtor -> upstream's 5V flavour
-            ),
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/diode_extraction.lvs",
-                "gf180mcu_fd_pr__diode_nd2ps_03v3",
-            ),
-        ),
-        DiodeDevice(
-            name="diode_pd2nw_03v3",  # gf180mcu_fd_pr__diode_pd2nw_03v3
-            marker=(115, 5),  # diode_mk
-            anode=(22, 0),  # Comp (p+ diffusion)
-            anode_requires=(
-                (31, 0),  # Pplus    -- p+ doped (`pcomp`)
-            ),
-            anode_excludes=(
-                (12, 0),  # DNWELL -> the `_dn` deep-nwell variant
-                (30, 0),  # Poly2   \
-                (110, 5),  # RES_MK  | modelled subset of `diode_exclude`
-                (127, 5),  # DRC_BJT /
-                (55, 0),  # Dualgate -> the `_06v0` flavour
-                (112, 1),  # v5_xtor -> upstream's 5V flavour
-            ),
-            cathode=(21, 0),  # Nwell -- shares this deck's own well node
-            cathode_excludes=(
-                (12, 0),  # DNWELL -> the `_dn` deep-nwell variant
-            ),
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/diode_extraction.lvs",
-                "gf180mcu_fd_pr__diode_pd2nw_03v3",
-            ),
-        ),
+        *DIODES_03V3,  # diode_nd2ps_03v3, diode_pd2nw_03v3 (#9873)
         # Schottky junction area follows the unimplanted COMP anode. The
         # native LVS deck instead measures the adjacent N+ pickup fingers.
         DiodeDevice(

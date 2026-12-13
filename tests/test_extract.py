@@ -3827,48 +3827,6 @@ def test_gf180mcu_diode_junction_missing_only_one_requires_layer_warns(tmp_path)
     assert "115/5" not in warning and "55/0" not in warning
 
 
-def test_gf180mcu_diode_junction_missing_several_predicates_names_them_all(tmp_path):
-    """The reported failure took two rounds because fixing one missing layer
-    exposed the next. The search is leave-many-out, so a layout short of
-    both the marker and an implant is told about both at once."""
-    path = _write_gds(
-        _make_gf180mcu_pd2nw_junction(marker=False, pplus=False),
-        tmp_path / "no_marker_no_pplus.gds",
-    )
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "several.spice"))
-
-    (warning,) = _near_miss_warnings(report)
-    assert "diode_mk (115/5)" in warning
-    assert "Pplus (31/0)" in warning
-
-
-def test_gf180mcu_diode_junction_without_dualgate_is_the_3v3_class(tmp_path):
-    """Without `Dualgate` the same junction is a `diode_pd2nw_03v3` (#9873),
-    and not also a near miss of the 6 V class."""
-    path = _write_gds(
-        _make_gf180mcu_pd2nw_junction(dualgate=False), tmp_path / "lv.gds"
-    )
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "lv.spice"))
-
-    assert report["device_counts"] == {"diode_pd2nw_03v3": 1}
-    assert _near_miss_warnings(report) == []
-
-
-def test_gf180mcu_unmarked_3v3_junction_names_only_the_closer_class(tmp_path):
-    """Unmarked and without `Dualgate`, the junction is one layer short of the
-    3.3 V class and two short of the 6 V one. Only the closer is reported."""
-    path = _write_gds(
-        _make_gf180mcu_pd2nw_junction(marker=False, dualgate=False),
-        tmp_path / "lv_nomark.gds",
-    )
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "lv_nomark.spice"))
-
-    assert report["device_counts"] == {}
-    (warning,) = _near_miss_warnings(report)
-    assert "diode_pd2nw_03v3" in warning
-    assert "diode_mk (115/5)" in warning and "55/0" not in warning
-
-
 def test_gf180mcu_ordinary_pmos_is_not_reported_as_a_diode_near_miss(tmp_path):
     """The false-positive guard: a 6V PMOS's p+-in-Nwell source/drain
     satisfies every `diode_pd2nw_06v0` predicate except the marker, so

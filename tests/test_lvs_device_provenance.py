@@ -1206,97 +1206,6 @@ def test_golden_pair_gf180mcu_bjt_extracts_with_provenance_cited_device(
     assert device["nets"]["c"] == GF180MCU_DECK.substrate_net
 
 
-def _make_gf180mcu_diode_layout(
-    voltage_layer: tuple[int, int] | None = (55, 0),
-) -> kdb.Layout:
-    """A minimal dual-diode ESD clamp on gf180mcu's curated diode layers --
-    mirrors `test_extract.py`'s own `_make_gf180mcu_diode_layout` (same
-    topology and coordinates), one `diode_nd2ps_06v0` (n+/p-substrate) and
-    one `diode_pd2nw_06v0` (p+/Nwell) junction, each 1um x 1um (area
-    1.0um^2, perimeter 4.0um). ``voltage_layer`` covers both junctions:
-    `Dualgate` for the 6V classes, ``None`` for the 3.3V ones."""
-    layout = kdb.Layout()
-    top = layout.create_cell("TOP")
-
-    def draw(layer: int, datatype: int, box: kdb.Box) -> None:
-        top.shapes(layout.layer(layer, datatype)).insert(box)
-
-    def label(layer: int, datatype: int, text: str, x: float, y: float) -> None:
-        li = layout.layer(layer, datatype)
-        top.shapes(li).insert(
-            kdb.Text(text, kdb.Trans(round(x / _DBU_UM), round(y / _DBU_UM)))
-        )
-
-    # diode_nd2ps_06v0: n+ diffusion in the p-substrate.
-    draw(115, 5, _box_um(-0.2, -0.2, 1.2, 1.2))  # diode_mk
-    if voltage_layer:
-        draw(*voltage_layer, _box_um(-0.2, -0.2, 1.2, 1.2))
-    draw(22, 0, _box_um(0, 0, 1, 1))  # Comp (cathode)
-    draw(32, 0, _box_um(0, 0, 1, 1))  # Nplus (n+ doped)
-    draw(33, 0, _box_um(0.3, 0.3, 0.7, 0.7))  # Contact over the cathode
-    draw(34, 0, _box_um(0.2, 0.2, 0.8, 0.8))  # Metal1 over the cathode
-    label(34, 10, "CATH", 0.5, 0.5)
-
-    # diode_pd2nw_06v0: p+ diffusion in Nwell.
-    draw(21, 0, _box_um(4, 0, 7, 3))  # Nwell (cathode)
-    draw(115, 5, _box_um(4.8, 0.8, 6.2, 2.2))  # diode_mk
-    if voltage_layer:
-        draw(*voltage_layer, _box_um(4.8, 0.8, 6.2, 2.2))
-    draw(22, 0, _box_um(5, 1, 6, 2))  # Comp (anode)
-    draw(31, 0, _box_um(5, 1, 6, 2))  # Pplus (p+ doped)
-    draw(33, 0, _box_um(5.3, 1.3, 5.7, 1.7))  # Contact over the anode
-    draw(34, 0, _box_um(5.2, 1.2, 5.8, 1.8))  # Metal1 over the anode
-    label(34, 10, "ANOD", 5.5, 1.5)
-
-    return layout
-
-
-@pytest.mark.parametrize(
-    ("voltage", "voltage_layer"), [("06v0", (55, 0)), ("03v3", None)]
-)
-def test_golden_pair_gf180mcu_diodes_extract_with_provenance_cited_devices(
-    tmp_path: Path, voltage: str, voltage_layer: tuple[int, int] | None
-):
-    """The synthetic dual-diode clamp extracts exactly the two `D` devices
-    its topology describes, each matching its own provenance-cited entry --
-    validating `EXTRACTION_DECK.diodes[].provenance`'s
-    `gf180mcu_fd_pr__diode_nd2ps_*`/`...diode_pd2nw_*` citations
-    end-to-end (issue #904; the 3.3V classes are issue #9873)."""
-    by_name = {d.name: d for d in GF180MCU_DECK.diodes}
-    assert by_name[f"diode_nd2ps_{voltage}"].provenance.rule_id == (
-        f"gf180mcu_fd_pr__diode_nd2ps_{voltage}"
-    )
-    assert by_name[f"diode_pd2nw_{voltage}"].provenance.rule_id == (
-        f"gf180mcu_fd_pr__diode_pd2nw_{voltage}"
-    )
-
-    path = _write_gds(
-        _make_gf180mcu_diode_layout(voltage_layer), tmp_path / "diode.gds"
-    )
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "diode.spice"))
-
-    assert report["device_counts"] == {
-        f"diode_nd2ps_{voltage}": 1,
-        f"diode_pd2nw_{voltage}": 1,
-    }
-    by_class = {device["class"]: device for device in report["devices"]}
-    nd2ps = by_class[f"diode_nd2ps_{voltage}"]
-    assert nd2ps["nets"] == {"a": GF180MCU_DECK.substrate_net, "c": "CATH"}
-    assert nd2ps["params"] == {"area_um2": 1.0, "perimeter_um": 4.0}
-    pd2nw = by_class[f"diode_pd2nw_{voltage}"]
-    assert pd2nw["nets"]["a"] == "ANOD"
-    assert pd2nw["params"] == {"area_um2": 1.0, "perimeter_um": 4.0}
-
-
-def test_gf180mcu_v5_xtor_junction_is_neither_diode_voltage_class(tmp_path: Path):
-    """`v5_xtor` (112/1) without `Dualgate` is neither `ncomp_lv` nor
-    `ncomp_mv` upstream, so no class may claim it (#9873)."""
-    path = _write_gds(_make_gf180mcu_diode_layout((112, 1)), tmp_path / "v5.gds")
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "v5.spice"))
-
-    assert report["device_counts"] == {}
-
-
 # --------------------------------------------------------------------------- #
 # Coverage discipline (issue #867 AC: "every compiled device rule ships a
 # golden pair"; issue #904 extends the same discipline to gf180mcu)
@@ -1382,10 +1291,10 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "gf180mcu_fd_pr__efuse",  # golden pair: test_lvs_gf180mcu_efuse.py
             "cap_mim_2f0fF",
             "BJT.3",
-            "gf180mcu_fd_pr__diode_nd2ps_06v0",
-            "gf180mcu_fd_pr__diode_pd2nw_06v0",
-            "gf180mcu_fd_pr__diode_nd2ps_03v3",
-            "gf180mcu_fd_pr__diode_pd2nw_03v3",
+            "gf180mcu_fd_pr__diode_nd2ps_06v0",  # test_extract_gf180mcu_diode_3v3.py
+            "gf180mcu_fd_pr__diode_pd2nw_06v0",  # (same)
+            "gf180mcu_fd_pr__diode_nd2ps_03v3",  # (same)
+            "gf180mcu_fd_pr__diode_pd2nw_03v3",  # (same)
             "sc_diode",  # test_extract_gf180mcu_sc_diode.py
         }
     ),
