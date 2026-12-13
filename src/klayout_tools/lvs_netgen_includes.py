@@ -7,8 +7,8 @@ and :func:`library_includes` walks the files it pulls in by *Netgen's* rules
 (first token, relative to the including file, ``$VAR`` unexpanded) instead of
 ``klt sim``'s off-host staging rules, which differ from them in ways that let
 ``klt lvs --check`` return ``match`` for a file Netgen read and that changed.
-Split from :mod:`~klayout_tools.lvs_netgen_sources`, which verifies the
-records, for the 500-line per-file ceiling.
+Split from :mod:`~klayout_tools.lvs_netgen_sources`, which records the
+sources, for the 500-line per-file ceiling.
 """
 
 from __future__ import annotations
