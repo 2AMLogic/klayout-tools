@@ -1,8 +1,7 @@
 """``klt gen diode`` on gf180mcu (issue #6614), mirroring ``test_gen_diode.py``.
 
-The generator draws the 6V (``Dualgate``) flavour -- the only diode pair the
-curated gf180mcu deck recognises -- so the gates here are the whole closed
-loop: generate -> ``klt drc`` -> ``klt extract`` -> ``klt lvs``.
+The generator draws the 6 V (``Dualgate``) flavour. These tests cover the
+full loop from generation through ``klt drc``, ``klt extract`` and ``klt lvs``.
 """
 
 from __future__ import annotations
@@ -97,7 +96,7 @@ def test_gf180mcu_diode_draws_dualgate_and_mark_but_no_excluded_layer(
     layout = kdb.Layout()
     layout.read(gds)
     comp = _region(layout, _COMP)
-    # Without Dualgate over every diffusion the diode extracts as nothing.
+    # The generated 6 V cell covers all diffusion with Dualgate.
     assert not comp.is_empty()
     assert (comp - _region(layout, _DUALGATE)).is_empty()
     assert not _region(layout, _DIODE_MK).is_empty()
@@ -145,12 +144,14 @@ def test_gf180mcu_diode_lvs_round_trip(tmp_path, pdk_root, kind, device):
     assert lvs(other)["status"] != "match"
 
 
-def test_gf180mcu_diode_describe_notes_name_dualgate(tmp_path, pdk_root):
-    report, _ = _gen(tmp_path, pdk_root, kind="n_psub")
+@pytest.mark.parametrize("kind", _KINDS)
+def test_gf180mcu_diode_describe_notes_name_dualgate(tmp_path, pdk_root, kind):
+    report, _ = _gen(tmp_path, pdk_root, kind=kind)
     notes = " ".join(report["drc_hints"]["notes"])
-    assert "Dualgate" in notes
+    assert "Dualgate (55/0)" in notes
+    assert "Without Dualgate, the diode extracts as the 3.3 V class." in notes
     assert "areaid.ed" not in notes
-    assert "substrate" in notes  # n_psub: the p-substrate is the anode
+    assert ("substrate" in notes) == (kind == "n_psub")
 
 
 def test_gf180mcu_diode_accepts_explicit_native_voltage_class(tmp_path, pdk_root):

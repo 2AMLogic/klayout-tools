@@ -273,9 +273,10 @@ def diode_notes(kind: str, voltage_class: str) -> list[str]:
     """The ``drc_hints.notes`` for a diode of this ``kind``/``voltage_class``."""
     if voltage_class == "06v0":
         notes = [
-            "Dualgate (55/0) covers the whole cell -- without it the diode "
-            "extracts as nothing; its enclosure margin is not deck-verified. "
-            "The diode_mk (115/5) mark covers the junction only"
+            "Dualgate (55/0) covers the whole cell. "
+            "Without Dualgate, the diode extracts as the 3.3 V class. "
+            "The deck leaves the Dualgate enclosure margin unverified. "
+            "The diode_mk (115/5) mark covers the junction only."
         ]
     else:
         notes = [
