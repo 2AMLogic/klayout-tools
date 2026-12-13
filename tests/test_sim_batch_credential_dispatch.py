@@ -200,16 +200,27 @@ _PROCESS_ERROR = (
 @pytest.mark.parametrize(
     ("upload_error", "launch_error", "remedy"),
     [
-        (_PROCESS_ERROR, _PROCESS_ERROR, "verify the AWS profile/credentials"),
+        (_PROCESS_ERROR, _PROCESS_ERROR, "Verify the AWS profile and credentials"),
         (
             "Credentials were refreshed, but the refreshed credentials "
             "are still expired.",
             "An error occurred (InvalidIdentityToken) when calling the "
             "AssumeRoleWithWebIdentity operation: Token rejected",
-            "refresh the credentials for the configured AWS profile",
+            "Refresh the credentials for the configured AWS profile",
+        ),
+        (
+            "An error occurred (AccessDenied) when calling the AssumeRole "
+            "operation: Access Denied",
+            "An error occurred (AccessDenied) when calling the "
+            "AssumeRoleWithWebIdentity operation: Access Denied",
+            "Check the configured AWS profile, role trust policy, and permissions",
         ),
     ],
-    ids=["nested-provider-error", "expired-refresh-and-rejected-web-identity"],
+    ids=[
+        "nested-provider-error",
+        "expired-refresh-and-rejected-web-identity",
+        "role-assumption-denied",
+    ],
 )
 def test_sharded_report_keeps_provider_stderr_out_of_failed_corners(
     tmp_path, monkeypatch, upload_error, launch_error, remedy
@@ -225,17 +236,25 @@ def test_sharded_report_keeps_provider_stderr_out_of_failed_corners(
         ),
         fail_launch_shard=2,
         launch_stderr=f"fatal error: {launch_error}\n{sentinel}",
+        lost_launch_shard=3,
+        lost_stderr=(
+            "An error occurred (AccessDenied) when calling the PutObject operation: "
+            "Access Denied"
+        ),
     )
-    request = _write_request(tmp_path, _sharded_request(tmp_path, hosts=3))
+    request = _write_request(tmp_path, _sharded_request(tmp_path, hosts=4))
     report = sim.run_sim(
         str(request), backend="batch", artifacts_dir=str(tmp_path / "out")
     )
 
-    healthy, upload, launch = report["corners"]
+    healthy, upload, launch, s3_denial = report["corners"]
     assert healthy["status"] == "pass"
     for corner in (upload, launch):
         (diagnostic,) = corner["diagnostics"]
         assert diagnostic["code"] == "batch_launch_credentials"
         assert remedy in diagnostic["message"]
         assert "--resume" in diagnostic["message"]
+    (diagnostic,) = s3_denial["diagnostics"]
+    assert diagnostic["code"] == "lost_shard"
+    assert "PutObject operation: Access Denied" in diagnostic["message"]
     assert sentinel not in json.dumps(report)

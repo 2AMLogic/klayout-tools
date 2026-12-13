@@ -292,6 +292,10 @@ def test_single_job_submit_and_launch_do_not_force_sharded_metadata_env(
     "raw_stderr",
     [
         (
+            "An error occurred (AccessDenied) when calling the "
+            f"AssumeRoleWithWebIdentity operation: {_FAKE_SESSION}"
+        ),
+        (
             'Connect timeout on endpoint URL: "http://169.254.169.254/latest/api/token"\n'
             f"X-aws-ec2-metadata-token: {_FAKE_IMDS_TOKEN} bucket={FAKE_BUCKET}"
         ),

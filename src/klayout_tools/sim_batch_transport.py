@@ -98,7 +98,9 @@ _UPLOAD_PATHS = re.compile(
     re.IGNORECASE,
 )
 _SERVICE_ERROR = re.compile(
-    r"\bAn error occurred \(([\w.-]+)\)(?= when calling\b|:|$)", re.IGNORECASE
+    r"\bAn error occurred \((?P<code>[\w.-]+)\)(?= when calling\b|:|$)"
+    r"(?: when calling (?:the )?(?P<operation>[\w.-]+))?",
+    re.IGNORECASE,
 )
 _MESSAGE_START = re.compile(r"(?:^|:\s+)(?:botocore\.exceptions\.)?")
 
@@ -163,34 +165,31 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _CREDENTIAL_FAILURE_DETAILS: dict[str, str] = {
     "imds": (
-        "EC2 instance metadata (IMDS) request failed or timed out; "
-        "check host IMDS availability, raise AWS_METADATA_SERVICE_TIMEOUT / "
-        "AWS_METADATA_SERVICE_NUM_ATTEMPTS "
-        f"(sharded defaults: {DEFAULT_AWS_METADATA_SERVICE_TIMEOUT}s / "
-        f"{DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS} attempts) or reduce "
-        "fan-out with --max-concurrent-jobs, then re-run with --resume"
+        "EC2 instance metadata (IMDS) request failed or timed out. Check host "
+        "IMDS availability and consider raising AWS_METADATA_SERVICE_TIMEOUT or "
+        "AWS_METADATA_SERVICE_NUM_ATTEMPTS"
     ),
     "profile": (
-        "configured AWS profile was not found; check batch.profile / "
-        "$KLT_BATCH_PROFILE and your AWS config, then re-run with --resume"
+        "configured AWS profile was not found. Check your profile selection "
+        "and AWS config"
     ),
     "expired_or_invalid": (
-        "AWS credentials or session token are invalid or expired; refresh the "
-        "credentials for the configured AWS profile, then re-run with --resume"
+        "AWS credentials or session token are invalid or expired. Refresh the "
+        "credentials for the configured AWS profile"
+    ),
+    "role": (
+        "AWS role assumption was denied. Check the configured AWS profile, "
+        "role trust policy, and permissions"
     ),
     "unresolvable": (
-        "AWS credentials could not be resolved (on EC2 this often occurs when "
-        "IMDS times out under concurrent shard launches); verify the AWS "
-        "profile/credentials, raise AWS_METADATA_SERVICE_TIMEOUT / "
-        "AWS_METADATA_SERVICE_NUM_ATTEMPTS "
-        f"(sharded defaults: {DEFAULT_AWS_METADATA_SERVICE_TIMEOUT}s / "
-        f"{DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS} attempts) or lower "
-        "--max-concurrent-jobs, then re-run with --resume"
+        "AWS credentials could not be resolved. Verify the AWS profile and "
+        "credentials. If using EC2 instance metadata, check IMDS availability "
+        "and its timeout and attempt settings"
     ),
 }
 
 
-def _aws_diagnostics(stderr: str) -> Iterator[str]:
+def _aws_diagnostics(stderr: str) -> Iterator[tuple[str, str | None]]:
     for line in stderr.splitlines():
         detail = _UPLOAD_PATHS.sub("", line.strip())
         service_error = _SERVICE_ERROR.search(detail)
@@ -198,13 +197,18 @@ def _aws_diagnostics(stderr: str) -> Iterator[str]:
         # Inspect the outer diagnostic first, excluding the service's own prose.
         outer = detail[: service_error.start()] if service_error else detail
         for start in _MESSAGE_START.finditer(outer):
-            yield outer[start.end() :]
+            yield outer[start.end() :], None
         if service_error:
-            yield service_error[1]
+            yield service_error["code"], service_error["operation"]
 
 
 def _classify_credential_reason(stderr: str) -> str | None:
-    for detail in _aws_diagnostics(stderr):
+    for detail, operation in _aws_diagnostics(stderr):
+        if detail.casefold() == "accessdenied" and (operation or "").casefold() in {
+            "assumerole",
+            "assumerolewithwebidentity",
+        }:
+            return "role"
         for category, pattern in _CREDENTIAL_FAILURE_PATTERNS:
             if pattern.match(detail):
                 return category
@@ -215,7 +219,8 @@ def _format_credential_error(label: str, returncode: int, stderr: str) -> str:
     category = _classify_credential_reason(stderr) or "unresolvable"
     detail = _CREDENTIAL_FAILURE_DETAILS[category]
     return (
-        f"AWS credential resolution failed during {label} (exit {returncode}): {detail}"
+        f"AWS credential resolution failed during {label} (exit {returncode}): "
+        f"{detail}."
     )
 
 

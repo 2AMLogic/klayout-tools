@@ -3220,6 +3220,10 @@ def _credential_corners(
     measurements_spec: list[dict[str, Any]],
     message: str,
 ) -> list[dict[str, Any]]:
+    message += (
+        " To finish the outstanding corners, rerun klt sim with --resume "
+        "and the same output directory."
+    )
     return [
         _unrun_corner_report(
             point, measurements_spec, BATCH_LAUNCH_CREDENTIALS_CODE, message=message
