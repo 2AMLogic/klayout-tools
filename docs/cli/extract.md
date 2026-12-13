@@ -3143,11 +3143,14 @@ Points worth knowing:
   name (`D$1 vsubs CATH diode_nd2ps_06v0 A=1P P=4U`), exactly the fidelity
   level the MOS/bipolar recognisers already provide — a consumer simulating
   the netlist supplies a matching `.model`. `--pdk` model binding (see
-  "SPICE model binding" below) binds **one** diode family today: `sg13g2`'s
-  `dantenna`/`dpantenna` are written as `X … <class> l=… w=…` calls on their
-  real PDK subcircuits (issue #5491). Every other deck's diode classes keep
-  the bare primitive form, like gf180mcu's `bjt`. Without `--pdk`, every
-  deck — `sg13g2` included — still writes the bare `D` card above.
+  "SPICE model binding" below) binds **two** diode families today: `sky130`'s
+  eight `diode_pw2nd_*`/`diode_pd2nw_*` classes are written as
+  `X … sky130_fd_pr__<class> area=… perim=…` calls in bare µm²/µm units
+  (issue #9882), and `sg13g2`'s `dantenna`/`dpantenna` are written as
+  `X … <class> l=… w=…` calls on their real PDK subcircuits (issue #5491).
+  Every other deck's diode classes (such as `gf180mcu`'s) keep the bare
+  primitive form, like gf180mcu's `bjt`. Without `--pdk`, every deck —
+  `sky130` and `sg13g2` included — still writes the bare `D` card above.
 - **Card spelling: `A=`/`P=` in the extraction, `area=`/`pj=` for ngspice.**
   The written netlist keeps KLayout's `A=`/`P=` instance parameters because
   `klt lvs` reads it back through KLayout's SPICE reader, which reads
@@ -5973,6 +5976,7 @@ X$1 Y A VGND vsubs sky130_fd_pr__nfet_01v8 L=0.15 W=0.65 AS=0.234 AD=0.234 PS=1.
 X$7 RA RB sky130_fd_pr__res_generic_po l=6 w=1
 X$8 net1 net2 sky130_fd_pr__cap_mim_m3_1 l=10 w=5
 X$9 vsubs BASE EMIT sky130_fd_pr__pnp_05v5_W0p68L0p68
+X$10 vsubs CATH sky130_fd_pr__diode_pw2nd_05v5 area=10 perim=14
 ```
 
 The device is bound via small curated per-class tables in
@@ -6026,7 +6030,7 @@ recognised analog device classes):
 | Capacitor (MiM) | ✅ | ✅ | ✅ `cap_cmim`/`rfcmim` (issue #1470) | `l`/`w` (sky130 or sg13g2) or `c_length`/`c_width` (gf180mcu), derived from the extracted plate area+perimeter |
 | Capacitor (MoM) | — (no MoM recognition in that deck) | — (no MoM recognition in that deck) | ❌ (bare, unmodelled-value card — `cap_cmomi`/`cap_cmomf` are recognised as of issue #1466, on `sg13g2` **and** `sg13cmos5l`, with no `C` at all to bind; a curated `--pdk` model table is out of scope until this device gets a real compact model to bind against) | n/a |
 | Bipolar | ✅ (`pnp`) | ❌ (carve-out) | — (no bipolar recognition in that deck yet) | none — a geometry-named variant selected by emitter area |
-| Junction diode | ❌ (bare `D` card — see the sg13g2 note below for what is and is not settled) | ❌ (bare `D` card) | ✅ `dantenna`/`dpantenna` (issue #5491) | `l`/`w`, derived from the extracted junction area+perimeter |
+| Junction diode | ✅ all 8 `diode_pw2nd_*`/`diode_pd2nw_*` classes (issue #9882) | ❌ (bare `D` card) | ✅ `dantenna`/`dpantenna` (issue #5491) | `area`/`perim` (sky130, bare µm²/µm) or `l`/`w` (sg13g2, derived from the extracted junction area+perimeter) |
 
 MOS flavour note (issue #1111, extended to sky130 by issue #1369): gf180mcu's
 and sky130's `nfet`/`pfet` bindings are no longer a single fixed subcircuit
@@ -6097,12 +6101,22 @@ left at the subcircuit default of 4 — the extractor does not measure it.
 `klt lvs` reads the same call back (`docs/cli/lvs.md` → "Per-deck coverage"):
 `X … dantenna l=.. w=..` converts to `D … dantenna A=l·w P=2(l+w)`, so a
 reference netlist calling the PDK subcircuit compares on real area and
-perimeter against the layout-extracted side. sky130's and gf180mcu's diode
-classes are deliberately **not** bound in this direction: whether their
-class-named bare `D` cards resolve against those PDKs was not re-verified
-when this landed, so no forward binding was fabricated for them (their
-subcircuits are still recognised on the *ingestion* side, where sky130's have
-been curated since issue #4319).
+perimeter against the layout-extracted side.
+
+sky130 junction-diode note (issue #9882): all eight curated classes
+(`diode_pw2nd_05v5{,_lvt,_nvt}`, `diode_pw2nd_11v0`,
+`diode_pd2nw_05v5{,_lvt,_hvt}`, `diode_pd2nw_11v0`) bind to their
+`sky130_fd_pr__`-prefixed two-terminal wrapper subcircuits
+(`X … <anode> <cathode> sky130_fd_pr__diode_pw2nd_05v5 area=10 perim=14`),
+defined in `libs.tech/ngspice/sky130_fd_pr__model__r+c.model.spice` (included
+by `sky130.lib.spice`'s `tt` library) and
+`libs.tech/combined/continuous/models_diodes.spice`. Each wrapper forwards its
+first and second terminals directly to an internal `D` card and passes `area`
+and `perim` as `area` and `pj` in bare µm²/µm units (matching the model cards'
+`1e-12`/`1e-6` junction scaling). Without `--pdk`, extraction still writes the
+bare `D … A=… P=…` card. `klt lvs` reads the `--pdk`-bound `X` call back via
+the existing issue #4319 ingestion path (`area`/`perim` → `A`/`P`). `gf180mcu`'s
+diode classes remain unbound in the forward direction (bare `D` cards).
 
 sg13g2 resistor note (issue #1457): `rsil`/`rppd`/`rhigh` bind to their real,
 identically-named 3-terminal subcircuits (`X … rsil l=… w=…`, the bulk-tie
