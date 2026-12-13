@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_device_class_pairs import device_class_pairs_option
+from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_replay import _same_nets_echo
 
@@ -48,6 +49,7 @@ def assemble_lvs_report(
     layout_input_role: Any,
     layout_circuit: Any,
     layout_abstracted_cells: Any,
+    layout_ignored_device_cells: Any = (),
     layout_pin_options_echo: dict[str, Any] | None = None,
     reference_circuit: Any,
     reference_form: Any,
@@ -221,14 +223,11 @@ def assemble_lvs_report(
         # options. Absent when not requested (byte-identical reports).
         **({"def_net_names": True} if opts.def_net_names else {}),
         **({"def_pins": opts.def_pins_echo} if opts.def_pins_echo is not None else {}),
-        # Issue #2853: the applied `layout.abstract_cells`/
-        # `abstract_cell_lef` black-box abstraction and its per-cell report
-        # -- see `_layout_abstraction_echo`. Absent when no abstraction was
-        # requested, so those reports stay byte-identical to before.
+        # Issues #2853/#9874: abstraction and ignored-device-cell echoes.
         **_layout_abstraction_echo(opts.layout_abstraction, layout_abstracted_cells),
-        # Issue #8203: the applied `layout.top_cell_pins`/`declared_pins`/
-        # `pin_source_cells`/`rename_declared_pins` pin restrictions. Absent
-        # when none was requested, so those reports stay byte-identical.
+        **ignore_devices_echo(
+            opts.ignore_devices_in_cells, layout_ignored_device_cells
+        ),
         **(layout_pin_options_echo or {}),
         # Issue #8306: the applied `layout.form` conversion context, for replay.
         **opts.layout_conversion_echo,

@@ -287,6 +287,7 @@ from .extract_flavour import (
     apportion_shared_sd,
     connect_flavour_gates,
 )
+from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
 from .extract_mom_crosscheck import (
@@ -3210,6 +3211,8 @@ def extract_netlist_from_layout(
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
     net_locations: LayoutNetLocations | None = None,
+    ignore_devices_in_cells: tuple[str, ...] = (),
+    ignored_device_cells_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3229,29 +3232,11 @@ def extract_netlist_from_layout(
     dict[str, Any] | None,
     dict[str, Any] | None,
 ]:
-    """Core extraction: read ``path``, resolve ``deck_name`` and the top
-    cell, and run flat device + connectivity extraction. Returns
-    ``(netlist, top_cell_name, dbu_um, warnings, parasitic_nets,
-    black_box_regions, dummy_devices_dropped, unmodelled_poly,
-    voltage_domain_warnings, abstracted_cells, dead_metal, mom_crosscheck,
-    net_label_positions, device_instance_paths, def_pin_promotion,
-    substrate_spreading, pin_renames)`` -- see
-    :func:`_extract_netlist`'s own docstring for ``net_label_positions``
-    (issue #1540), ``device_instance_paths`` (issue #1666),
-    ``def_pin_promotion`` (issue #2473, ``None`` unless ``def_pins`` was
-    given) and ``pin_renames`` (issue #2854, ``None`` unless
-    ``rename_declared_pins`` was given).
-
-    ``substrate_spreading`` (``--substrate-spreading <net>``, issue #2561) is
-    ``None`` unless ``substrate_spreading_net`` is given, in which case it is
-    :func:`~klayout_tools.substrate_resistance.substrate_spreading_report`'s
-    two-terminal closed-form estimate between that net's substrate-tap
-    contacts -- an estimate, explicitly **not** the N-terminal substrate
-    network solve issue #2515 tracks. A ``substrate_spreading_net`` naming no
-    net, or naming one with no drawn substrate tie, raises
-    :class:`ExtractError` rather than returning an empty block, matching
-    ``--mom-net``'s "the caller asked for something that does not exist"
-    validation.
+    """Core extraction: read ``path``, resolve ``deck_name`` and the top cell,
+    and run flat device + connectivity extraction. See :func:`_extract_netlist`
+    for the 17-tuple slots (including ``net_label_positions`` #1540,
+    ``device_instance_paths`` #1666, ``def_pin_promotion`` #2473,
+    ``substrate_spreading`` #2561, and ``pin_renames`` #2854).
 
     ``abstract_cell_patterns``/``abstract_cell_lef_paths`` (the
     ``--abstract-cells``/``--abstract-cell-lef`` flags, issue #620): when
@@ -3630,6 +3615,8 @@ def extract_netlist_from_layout(
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
         net_locations=net_locations,
+        ignore_devices_in_cells=ignore_devices_in_cells,
+        ignored_device_cells_out=ignored_device_cells_out,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -5118,6 +5105,8 @@ def _extract_netlist(
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
     net_locations: LayoutNetLocations | None = None,
+    ignore_devices_in_cells: tuple[str, ...] = (),
+    ignored_device_cells_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -6710,10 +6699,18 @@ def _extract_netlist(
     # Issue #5311: re-divide S/D shared across the per-gate flavour split.
     apportion_shared_sd(
         l2n,
-        netlist.circuit_by_name(top_cell.name),
+        top_circuit,
         [(nfet_gate, nfet_sd), (pfet_gate, pfet_sd)]
         + list(zip(flavour_nfet_gate, flavour_nfet_sd, strict=True))
         + list(zip(flavour_pfet_gate, flavour_pfet_sd, strict=True)),
+    )
+    drop_ignored_cell_devices(
+        layout,
+        top_cell,
+        deck,
+        top_circuit,
+        ignore_devices_in_cells,
+        ignored_device_cells_out,
     )
 
     # `--def-net-names` (issue #951): must run right after `l2n.netlist()` --
