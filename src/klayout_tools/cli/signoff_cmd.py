@@ -152,7 +152,6 @@ from ..signoff_generator_batch import (
     GeneratorExecution,
     resolve_execution,
 )
-from ..signoff_git_source import member_label
 from ..signoff_grouped_citations import print_group_coverage as _print_group_coverage
 from ..signoff_grouped_citations import print_power_delivery as _print_power_delivery
 from ..signoff_output import write_output_or_message
@@ -178,9 +177,11 @@ from .signoff_tier_text import (
     _print_structural_rows,
     input_verified_statement,
     print_citation_disclosures,
+    print_layout_stream_mismatch,
     print_unverified_graded_citations,
     print_upstream_source,
 )
+from .signoff_tier_text import print_binding_members as _print_binding_members
 from .signoff_tier_text import status_marker as _status_marker
 
 EXIT_PASS = 0
@@ -486,14 +487,6 @@ def _print_input_verified(citation: dict) -> None:
         print(f"        pex input {pex_input['role']}: {pex_input['status']}")
 
 
-def _print_binding_members(members: list[dict] | None) -> None:
-    """Print each member's status (issue #3044) and its ``reason``, if any (#9471)."""
-    for member in members or []:
-        path = member_label(member.get("path"))
-        suffix = f" ({member['reason']})" if member.get("reason") else ""
-        print(f"        member {path}: {member.get('status')}{suffix}")
-
-
 def _print_artifact_binding(item: dict, citation: dict) -> None:
     """Print what a met item 1/2/9/10 citation is actually bound to (issue
     #2718), or nothing for every other item.
@@ -735,6 +728,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_binding_members(
                 (item.get("detail") or {}).get("artifact_binding", {}).get("members")
             )
+            # Issue #9884: an item 2 refused on another layout stream names
+            # each conflicting physical report and both digests.
+            print_layout_stream_mismatch(item)
 
     # Issue #5691: the per-spec-row table, when the manifest declared a
     # top-level `spec_rows` map (silent otherwise, like every disclosure).

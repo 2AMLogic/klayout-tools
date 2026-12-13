@@ -13,9 +13,11 @@ from __future__ import annotations
 from ..signoff_composition import STATUS_MET_BY_COMPOSITION
 from ..signoff_coverage_disclosure import drc_citation_lines
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
+from ..signoff_git_source import member_label
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
+from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
 from .color import Palette
 
 
@@ -176,6 +178,33 @@ def _print_unmatched_evidence_keys(result: dict) -> None:
                 f"-- evidence key {finding['key']!r} matches no graded row; "
                 "it was not graded and cannot change the verdict"
             )
+
+
+def print_layout_stream_mismatch(item: dict) -> None:
+    """Issue #9884: under an item 2 refused with ``layout_stream_mismatch``,
+    the streams it attests and each cited physical report that hashed
+    another -- both digests, so the pairing reads without the JSON. Prints
+    nothing for every other item."""
+    block = (item.get("detail") or {}).get(_REASON_LAYOUT_STREAM_MISMATCH)
+    if not block:
+        return
+    print(f"        layout stream: item 2 attests {', '.join(block['attested'])}")
+    for conflict in block["conflicts"]:
+        print(
+            f"        layout stream: item {conflict['item']} {conflict['kind']} "
+            f"({conflict['citation']}) hashed {conflict['content_hash']}, "
+            "which item 2 did not attest"
+        )
+
+
+def print_binding_members(members: list[dict] | None) -> None:
+    """Print each member's status (issue #3044) and its ``reason``, if any
+    (#9471). Moved unchanged from :mod:`.signoff_cmd`, which imports it back
+    by name, for that module's file-size ratchet."""
+    for member in members or []:
+        path = member_label(member.get("path"))
+        suffix = f" ({member['reason']})" if member.get("reason") else ""
+        print(f"        member {path}: {member.get('status')}{suffix}")
 
 
 def _print_partition_boundary(result: dict) -> None:
