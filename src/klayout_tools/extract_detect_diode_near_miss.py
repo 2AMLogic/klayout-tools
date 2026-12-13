@@ -308,7 +308,9 @@ def _collect_diode_near_miss_warnings(
     predicate except the marker), tap geometry is a well/substrate tie (which
     does the same for ``diode_nd2ps_06v0``), and a plain diffusion resistor's
     heads are that resistor's `C` terminals (issue #9427). Without it, every
-    such structure on every layout would be reported.
+    such structure on every layout would be reported. A junction another
+    entry recognised is filtered the same way, and of two sibling classes that
+    nearly match the same geometry only the closer one is reported (#9873).
 
     Returns ``[]`` for a deck with no ``diodes`` entries, for a layout whose
     every entry recognised a device, and for a layout that simply draws
@@ -327,13 +329,27 @@ def _collect_diode_near_miss_warnings(
 
     mos_islands = _region(layout, top_cell, deck.active).merged().interacting(poly)
     claimed = mos_islands + tap + diffusion_terminals(resistors, deck.active)
+    # A junction one entry recognised is not a near miss of another: a 3.3 V
+    # gf180mcu diode is "missing Dualgate" only if read as the 6 V class (#9873).
+    for _diode, anode, cathode in diode_terminals:
+        claimed += anode & cathode
+
+    near_misses = [
+        (diode, *_diode_near_miss(layout, top_cell, diode, claimed, dummy))
+        for diode, _anode, _cathode in unrecognised
+    ]
 
     warnings: list[str] = []
-    for diode, _anode, _cathode in unrecognised:
-        missing, candidates, candidate_region = _diode_near_miss(
-            layout, top_cell, diode, claimed, dummy
+    for diode, missing, candidates, candidate_region in near_misses:
+        # Where a sibling class needs only some of the same missing layers, it
+        # is the closer match; report that one alone.
+        closer = any(
+            other_missing
+            and set(other_missing) < set(missing)
+            and (candidate_region - other_region).is_empty()
+            for _other, other_missing, _count, other_region in near_misses
         )
-        if missing:
+        if missing and not closer:
             unmodelled = next(
                 (
                     family

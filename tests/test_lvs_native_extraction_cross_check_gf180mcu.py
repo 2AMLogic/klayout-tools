@@ -760,6 +760,8 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "BJT.3",  # deferred (investigated)
         "gf180mcu_fd_pr__diode_nd2ps_06v0",  # deferred (investigated)
         "gf180mcu_fd_pr__diode_pd2nw_06v0",  # deferred (investigated)
+        "gf180mcu_fd_pr__diode_nd2ps_03v3",  # deferred, as the 6V classes
+        "gf180mcu_fd_pr__diode_pd2nw_03v3",  # deferred, as the 6V classes
         "sc_diode",  # test_extract_gf180mcu_sc_diode.py
     }
 )
