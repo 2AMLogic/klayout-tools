@@ -1320,7 +1320,11 @@ identity is in `provenance.pdk`); a file inside the request's checkout is the
 of the report uses (issue #9778), which `klt lvs --check` resolves from the
 committed report's own repository, so the report verifies from any clone. A
 file in neither scope (or with no checkout at all) stays absolute unless the
-request sets `portable_paths: true`. Both `reference_conversion.pin_order_files`
+request sets `portable_paths: true`, which records it as
+`{"path": null, "scope": "external"}`; that digest is then `unverifiable`
+under `klt lvs --check` unless `--pin-order-file INDEX=PATH` supplies the file
+or `--skip-external-pin-order` waives it (issue #9886). Both
+`reference_conversion.pin_order_files`
 and the library's hashed `includes[].path` entries follow these rules. The
 schema accepts both string and envelope paths at these fields. See
 "Digital gate-level LVS" in the [LVS CLI reference](cli/lvs.md).
