@@ -319,7 +319,6 @@ from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
 from .lvs_netgen_sources import (
     pin_order_rerun_excludes,
-    pin_order_source_checks,
     source_route_replay_options,
 )
 from .lvs_pin_anchors import (
@@ -338,6 +337,7 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
+from .lvs_pin_order_check import pin_order_source_checks
 from .lvs_placeholder_values import (  # noqa: F401 -- re-exported for lvs callers
     _apply_reference_placeholder_values,
     _resistor_value_classes,
@@ -1632,6 +1632,8 @@ def check_lvs_report(
     *,
     layout_path: str | None = None,
     reference_path: str | None = None,
+    pin_order_files: Mapping[int, str] | None = None,
+    skip_external_pin_order: bool = False,
 ) -> dict[str, Any]:
     """Verify a committed ``klt lvs --format json`` report without re-running
     the compare engine (``klt lvs --check``, issue #1106).
@@ -1639,12 +1641,14 @@ def check_lvs_report(
     Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
     ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``
     or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
-    ``--layout`` (#2699) and ``--reference`` (#5845) override recorded paths.
-    Raises :class:`LvsError` for a missing/unparseable report; ``advisories``
-    (#1373) carries informational version skew without affecting ``status``.
+    ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
+    override or waive recorded inputs. Raises :class:`LvsError` for a missing or
+    unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
     """
     committed = _load_committed_report(report_path, LvsError)
-    pin_checks, skipped = pin_order_source_checks(committed, report_path)
+    pin_checks, skipped = pin_order_source_checks(
+        committed, report_path, pin_order_files, skip_external_pin_order
+    )
     checks = [
         input_hash_check(
             "environment.layout_sha256",
@@ -2055,19 +2059,16 @@ def rerun_lvs_report(
     :data:`klayout_tools._report_verify.VOLATILE_PROVENANCE_PATHS`
     (``provenance.klt_version``/``klayout_version``/``pdk.version`` --
     ``pdk`` is always ``null`` for LVS, so only the first two ever apply)
-    plus ``environment.extracted_netlist`` (issue #1223: populated only
-    under ``options.keep_extracted: true``, anchored to the original
-    request document's directory and never re-asserted by reconstruction,
+    plus ``environment.extracted_netlist`` (issue #1223: written only under
+    ``options.keep_extracted: true`` and never re-asserted by reconstruction,
     so a fresh rerun reports it ``null`` -- false drift, not real) plus
     ``environment.netgen_binary`` (issue #2373: a host-local absolute path
-    that legitimately differs between the committing and verifying hosts;
-    the comparator's semantic identity stays diffed via the not-excluded
-    ``environment.engine_version``). ``status:
-    "drifted"`` names every other changed field, including a changed
-    ``status``/``mismatch_count``/``mismatches`` (the LVS-outcome-changed
-    case) as well as changed ``environment.layout_sha256``/
-    ``reference_sha256`` (the input-moved case ``--check`` also catches,
-    redundantly but harmlessly: a rerun re-hashes anyway).
+    that legitimately differs between hosts; the comparator's identity stays
+    diffed via the not-excluded ``environment.engine_version``). ``status:
+    "drifted"`` names every other changed field: the LVS outcome
+    (``status``/``mismatch_count``/``mismatches``) or an input
+    (``environment.layout_sha256``/``reference_sha256`` -- the moved-input
+    case ``--check`` also catches, redundantly but harmlessly).
 
     Additionally excludes request-echo fields issue #1205 added
     (``reference_top``, ``options``) that the *committed* report predates:
@@ -2078,9 +2079,8 @@ def rerun_lvs_report(
     ``details`` issue #9208 added to ``mismatches[]``
     (:func:`~klayout_tools.lvs_replay._combine_lineage_rerun_excludes`).
 
-    ``layout_path`` (issue #2699, ``--layout``) / ``reference_path``
-    (issue #5845, ``--reference``) override the recorded layout/reference
-    unconditionally -- how to rerun an external-scope or mis-anchored input.
+    ``layout_path`` (#2699, ``--layout``) / ``reference_path`` (#5845, ``--reference``)
+    override the recorded inputs unconditionally -- for an external or mis-anchored one.
 
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested

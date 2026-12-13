@@ -105,6 +105,44 @@ def add_lvs_parser(
         ),
     )
     lvs_parser.add_argument(
+        "--pin-order-file",
+        dest="pin_order_file",
+        action="append",
+        default=None,
+        metavar="INDEX=PATH",
+        help=(
+            "explicit pin-order file for --check (issue #9886): hashes PATH "
+            "against the digest REPORT recorded for "
+            "provenance.pin_order_sources[INDEX] (zero-based) instead of the "
+            "recorded path, unconditionally -- use it for a report whose "
+            "pin-order file is recorded with no path (scope 'external', as "
+            "portable_paths writes for a file outside the checkout). "
+            "Repeatable, one per source; identical bytes verify, changed bytes "
+            "report 'drifted' (exit 3), and a missing or unreadable file is "
+            "'unverifiable' (exit 4). A malformed or duplicate INDEX=PATH, or "
+            "one naming no recorded digest, is a clean error (exit 1). "
+            "Requires cheap --check; a clean error (exit 1) with --rerun or "
+            "without --check"
+        ),
+    )
+    lvs_parser.add_argument(
+        "--skip-external-pin-order",
+        dest="skip_external_pin_order",
+        action="store_true",
+        help=(
+            "waive the digests of the pin-order sources and included files "
+            'REPORT records as {"path": null, "scope": "external"} (issue '
+            "#9886) -- for a host that carries none of the external PDK "
+            "libraries. Each waived digest is listed under 'skipped' and every "
+            "other input (layout, reference, deck, repo-local and resolvable "
+            "PDK pin-order files) is still checked, so exit 0 means all checks "
+            "performed matched. Off by default: plain --check reports such a "
+            "digest 'unverifiable' (exit 4). A --pin-order-file override is "
+            "still checked. Requires cheap --check; a clean error (exit 1) "
+            "with --rerun or without --check"
+        ),
+    )
+    lvs_parser.add_argument(
         "--rerun",
         action="store_true",
         help=(
