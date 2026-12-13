@@ -11,6 +11,7 @@ absence for 3.3 V, and neither for a `v5_xtor` (112/1) shape.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import klayout.db as kdb
@@ -18,6 +19,7 @@ import pytest
 
 from klayout_tools.decks.gf180mcu import EXTRACTION_DECK as GF180MCU_DECK
 from klayout_tools.extract import run_extract
+from klayout_tools.lvs import run_lvs
 from test_extract import (
     _make_gf180mcu_diode_layout,
     _make_gf180mcu_pd2nw_junction,
@@ -124,3 +126,34 @@ def test_gf180mcu_unmarked_3v3_junction_names_only_the_closer_class(tmp_path):
     (warning,) = _near_miss_warnings(report)
     assert "diode_pd2nw_03v3" in warning
     assert "diode_mk (115/5)" in warning and "55/0" not in warning
+
+
+#: Both diodes on one signal net, as a routed antenna diode pair is.
+_ONE_NET_REFERENCE = """\
+.SUBCKT TOP CATH SUB WELL
+D1 SUB CATH diode_nd2ps_03v3 A=1P P=4U
+D2 CATH WELL diode_pd2nw_03v3 A=1P P=4U
+.ENDS TOP
+"""
+
+
+@pytest.mark.parametrize(("wired", "status"), [(True, "match"), (False, "mismatch")])
+def test_lvs_reports_an_open_diode_connection(tmp_path: Path, wired: bool, status: str):
+    """The reported failure (#9873): one of the net's two diodes has no wire.
+    While the class was not modelled, there was no device to miss."""
+    layout = _diode_clamp_layout(None)
+    top = layout.top_cell()
+    top.shapes(layout.layer(34, 10)).clear()  # two labels, but one net here
+    if wired:
+        metal1 = top.shapes(layout.layer(34, 0))
+        metal1.insert(kdb.Box(200, 400, 5800, 600))
+        metal1.insert(kdb.Box(5200, 400, 5800, 1300))
+    gds = _write_gds(layout, tmp_path / "clamp.gds")
+    reference = tmp_path / "ref.spice"
+    reference.write_text(_ONE_NET_REFERENCE)
+
+    request = {
+        "layout": {"file": gds, "deck": "gf180mcu", "top": "TOP"},
+        "reference": {"netlist": str(reference), "top": "TOP"},
+    }
+    assert run_lvs(json.dumps(request))["status"] == status
