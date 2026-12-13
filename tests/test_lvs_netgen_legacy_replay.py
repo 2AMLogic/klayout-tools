@@ -12,7 +12,6 @@ reported as drift.
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -57,8 +56,7 @@ def legacy_report(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def netgen_routes(monkeypatch) -> list[str]:
-    """A stand-in Netgen that records how it was invoked (``source`` for the
-    source route, ``lvs`` for serialized SPICE) and reports a clean match."""
+    """A stand-in Netgen that records which inputs each run script loads."""
     routes: list[str] = []
     real_run = subprocess.run
     monkeypatch.setattr(lvs_netgen.shutil, "which", lambda c: "/opt/netgen")
@@ -66,11 +64,13 @@ def netgen_routes(monkeypatch) -> list[str]:
     def fake_run(cmd, *args, **kwargs):
         if cmd[0] != "/opt/netgen":
             return real_run(cmd, *args, **kwargs)
-        routes.append(cmd[2])
-        source = cmd[2] == "source"
-        script = Path(cmd[-1]).read_text(encoding="utf-8") if source else ""
-        log = re.search(r"(\S+comp\.out)", script).group(1) if source else cmd[-1]
-        Path(log).write_text("Final result: Circuits match uniquely.\n")
+        script = Path(cmd[-1])
+        routes.append(
+            "direct" if "readnet verilog" in script.read_text() else "serialized"
+        )
+        script.with_name("comp.out").write_text(
+            "Final result: Circuits match uniquely.\n"
+        )
         return subprocess.CompletedProcess(cmd, 0, "Netgen 1.5.316 compiled\n", "")
 
     monkeypatch.setattr(lvs_netgen.subprocess, "run", fake_run)
@@ -100,7 +100,7 @@ def test_legacy_report_is_replayed_on_the_route_that_wrote_it(
     legacy_report, netgen_routes
 ):
     rerun_lvs_report(str(legacy_report))
-    assert netgen_routes == ["lvs"]
+    assert netgen_routes == ["serialized"]
 
 
 def test_a_report_from_the_source_route_is_replayed_on_it(tmp_path, netgen_routes):
@@ -110,7 +110,7 @@ def test_a_report_from_the_source_route_is_replayed_on_it(tmp_path, netgen_route
     assert len(source["sha256"]) == 64
     saved = _write(tmp_path / "saved.json", json.dumps(report))
     assert rerun_lvs_report(saved)["drift"] == []
-    assert netgen_routes == ["source", "source"]
+    assert netgen_routes == ["direct", "direct"]
 
 
 def test_legacy_report_replays_with_only_deck_drift_on_real_netgen(

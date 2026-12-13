@@ -2128,6 +2128,7 @@ def rerun_lvs_report(
             "ignored_layers",
             "warnings",
             "pin_set_difference",
+            "top_cell_pins",  # Legacy Netgen requests replay with an explicit opt-out.
             "mismatches_omitted",
             "sg13g2_passive_pairing",
         )

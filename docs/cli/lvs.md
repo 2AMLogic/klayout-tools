@@ -196,6 +196,12 @@ pins (serialized under their single top-cell port name when unambiguous),
 while lower-cell labels still name internal nets. Pass
 `layout.top_cell_pins: false` to opt out explicitly.
 
+For the same inline block with `"engine": "klayout"` and a `subckt-call`
+reference, use `layout.label_scope: "top"` to read only top-cell labels.
+Set `options.anchor_top_level_pins: true` to catch swapped ports and
+`options.strict_top_level_pin_count: true` to catch missing ports. Keep
+`options.flatten_reference: true` when the reference is hierarchical.
+
 **Placeholder-value parity (issue #2673).** For a `reference.form:
 "subckt-call"` reference this engine excludes a converted resistor/capacitor
 class's placeholder `0` value exactly as the `klayout` engine does, via a
@@ -1316,7 +1322,10 @@ port aliases used in comparison. `layout_only_pins` and
 the full totals and their `_truncated` flags indicate an incomplete sample.
 A layout pin named for the extraction deck’s synthesized substrate appears
 under `deck_synthesized_layout_pins`. These fields describe name coverage
-independently of the topology verdict.
+independently of the topology verdict. With Netgen inline extraction and
+`top_cell_pins` enabled, this diagnostic shows the extracted layout names.
+The temporary SPICE input to Netgen uses the single top-cell label for each
+unambiguous port, so the compared name can differ from the extracted name.
 
 ##### Routed multi-cell blocks (issue #4610)
 

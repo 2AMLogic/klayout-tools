@@ -241,14 +241,12 @@ def _layout_pin_options_replay(committed: dict[str, Any]) -> dict[str, Any]:
     """The ``request.layout`` keys that rebuild a committed report's
     ``top_cell_pins``/``declared_pins``/``pin_source_cells``/
     ``rename_declared_pins`` echo (issue #8203) and ``label_scope`` echo
-    (issue #9298), or ``{}`` for a report without any of them (no option
-    set, or committed before the echo existed -- those replay unrestricted,
-    best-effort, exactly as before). Passed
-    through verbatim, so a malformed recorded value is rejected by the
-    request parsers on replay rather than silently becoming a different,
-    valid request."""
-    replay: dict[str, Any] = {}
-    for key in PIN_OPTION_KEYS:
-        if committed.get(key) is not None:
-            replay[key] = committed[key]
+    (issue #9298). A Netgen report with no ``top_cell_pins`` echo used
+    unrestricted promotion or another recorded restriction. Explicitly
+    disable the new default when reconstructing that request."""
+    replay = {
+        key: committed[key] for key in PIN_OPTION_KEYS if committed.get(key) is not None
+    }
+    if committed.get("engine") == "netgen":
+        replay.setdefault("top_cell_pins", False)
     return replay

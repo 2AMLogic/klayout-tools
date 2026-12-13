@@ -355,19 +355,23 @@ def test_pdk_root_recorded_on_another_host_falls_back_to_host_pdk_root(
 def test_netgen_flatten_falls_back_to_serialized_spice(tmp_path, monkeypatch):
     req, _ = _buf_gate_request(tmp_path, engine="netgen")
     req["options"] = {"flatten_layout": True, "flatten_reference": True}
-    captured: list[list[str]] = []
+    captured: list[str] = []
     real_run = subprocess.run
     monkeypatch.setattr(lvs_netgen.shutil, "which", lambda c: "/opt/netgen")
 
     def fake_run(cmd, *args, **kwargs):
         if cmd[0] != "/opt/netgen":
             return real_run(cmd, *args, **kwargs)
-        captured.append(list(cmd))
-        Path(cmd[-1]).write_text(
+        script = Path(cmd[-1])
+        captured.append(script.read_text())
+        assert script.with_name("layout.spice").is_file()
+        assert script.with_name("reference.spice").is_file()
+        script.with_name("comp.out").write_text(
             "Final result: Netlists do not match.\n", encoding="utf-8"
         )
         return subprocess.CompletedProcess(cmd, 0, "Netgen 1.5.316 compiled\n", "")
 
     monkeypatch.setattr(lvs_netgen.subprocess, "run", fake_run)
     run_lvs(json.dumps(req))
-    assert captured[0][:3] == ["/opt/netgen", "-batch", "lvs"]
+    (script,) = captured
+    assert "readnet verilog" not in script

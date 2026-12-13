@@ -32,6 +32,10 @@ _GF_M1_LBL = (34, 10)
 _GF_VIA1 = (35, 0)
 _GF_M2 = (36, 0)
 _GF_M2_LBL = (36, 10)
+_KLAYOUT_PIN_OPTIONS = {
+    "anchor_top_level_pins": True,
+    "strict_top_level_pin_count": True,
+}
 
 
 @pytest.fixture
@@ -88,6 +92,7 @@ def _make_gf_block_layout(
     asymmetric: bool = True,
     missing_port: str | None = None,
     swap_inputs: bool = False,
+    input_names: tuple[str, str] = ("IN1", "IN2"),
 ) -> kdb.Layout:
     """Two-path gf180mcu block: IN1 -> inv1 -> inv2 -> OUT1 and IN2 -> inv3 -> OUT2."""
     layout = kdb.Layout()
@@ -141,7 +146,7 @@ def _make_gf_block_layout(
     )
     top.insert(kdb.CellInstArray(diode_cell.cell_index(), kdb.Trans(1700, 1350)))
 
-    in1_name, in2_name = ("IN2", "IN1") if swap_inputs else ("IN1", "IN2")
+    in1_name, in2_name = reversed(input_names) if swap_inputs else input_names
     out2_x = 1800 if asymmetric else 7800
     ports = [
         (in1_name, 1000, 1500),
@@ -202,6 +207,7 @@ def _run_block_lvs(
     asymmetric: bool = True,
     missing_port: str | None = None,
     swap_inputs: bool = False,
+    input_names: tuple[str, str] = ("IN1", "IN2"),
     layout_extra: dict | None = None,
     options_extra: dict | None = None,
 ) -> dict:
@@ -211,10 +217,13 @@ def _run_block_lvs(
         asymmetric=asymmetric,
         missing_port=missing_port,
         swap_inputs=swap_inputs,
+        input_names=input_names,
     ).write(str(gds_path))
     ref_path = _write(
         tmp_path / f"ref_{asymmetric}.spice",
-        _gf_block_reference(asymmetric=asymmetric),
+        _gf_block_reference(asymmetric=asymmetric)
+        .replace("IN1", input_names[0])
+        .replace("IN2", input_names[1]),
     )
     request = {
         "engine": engine,
@@ -239,20 +248,25 @@ def _run_block_lvs(
 def test_netgen_and_klayout_both_match_block_with_subcell_pin_labels(
     tmp_path: Path, monkeypatch
 ):
-    """Both engines match without extra pin options; netgen promotes only
+    """Both engines match on the labelled block; netgen promotes only
     top-cell labels as clean port names while lower-cell labels still name nets."""
     captured_spice: list[str] = []
     real_run = lvs_netgen.subprocess.run
 
     def spy_run(cmd, *args, **kwargs):
-        if len(cmd) >= 4 and cmd[2] == "lvs":
-            layout_spice = cmd[3].split(" ", 1)[0]
-            captured_spice.append(Path(layout_spice).read_text(encoding="utf-8"))
+        if cmd[1:3] == ["-batch", "source"]:
+            layout_spice = Path(cmd[-1]).with_name("layout.spice")
+            captured_spice.append(layout_spice.read_text(encoding="utf-8"))
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(lvs_netgen.subprocess, "run", spy_run)
 
-    klayout_report = _run_block_lvs(tmp_path, engine="klayout")
+    klayout_report = _run_block_lvs(
+        tmp_path,
+        engine="klayout",
+        layout_extra={"label_scope": "top"},
+        options_extra=_KLAYOUT_PIN_OPTIONS,
+    )
     netgen_report = _run_block_lvs(tmp_path, engine="netgen")
 
     assert klayout_report["status"] == "match"
@@ -298,8 +312,8 @@ def test_netgen_missing_top_level_port_reported_by_both_engines(tmp_path: Path):
         tmp_path,
         engine="klayout",
         missing_port="IN2",
-        layout_extra={"top_cell_pins": True},
-        options_extra={"strict_top_level_pin_count": True},
+        layout_extra={"label_scope": "top"},
+        options_extra=_KLAYOUT_PIN_OPTIONS,
     )
     assert klayout_report["status"] == "mismatch"
     assert any(
@@ -325,7 +339,7 @@ def test_netgen_swapped_top_level_ports_reported_by_both_engines(
         asymmetric=asymmetric,
         swap_inputs=True,
         layout_extra={"label_scope": "top"},
-        options_extra={"anchor_top_level_pins": True},
+        options_extra=_KLAYOUT_PIN_OPTIONS,
     )
     assert klayout_report["status"] == "mismatch"
 
@@ -358,50 +372,35 @@ def test_netgen_explicit_top_cell_pins_false_opt_out_and_rerun(tmp_path: Path):
 
 
 def test_parse_netgen_report_pin_list_altered_and_swapped_and_renamed():
-    """Older netgen builds print Result: Circuits match uniquely. even when the
-    top-level pin table was altered or swapped; different naming conventions
-    stay a match."""
-    rule = "-" * 40
-
-    def _pin_block(cell: str, rows: list[str], tail_line: str) -> str:
-        body = "\n".join(rows)
-        return (
-            f"Subcircuit pins:\nCircuit 1: {cell} |Circuit 2: {cell}\n"
-            f"{rule}|{rule}\n{body}\n{rule}{rule}\n{tail_line}\n"
-            "Circuits match uniquely.\n"
-        )
-
     ok_stdout = "Result: Circuits match uniquely.\n"
-    altered = _pin_block(
-        "TOP",
-        ["IN1 | IN1", "(no matching pin) | IN2"],
-        "Cell pin lists for TOP and TOP altered to match.",
+    altered = "Subcircuit pins:\nCell pin lists for TOP and TOP altered to match.\n"
+    equivalent = "Subcircuit pins:\nCell pin lists are equivalent.\n"
+
+    status, mismatches = _parse_netgen_report(
+        altered, stdout=ok_stdout, pin_pairs=[("IN1", "IN1")]
     )
-    status, mismatches = _parse_netgen_report(altered, stdout=ok_stdout)
     assert status == "mismatch"
     assert [m["category"] for m in mismatches] == [lvs.CATEGORY_PIN_UNMATCHED]
 
-    swapped = _pin_block(
-        "TOP",
-        ["IN2 | IN1 **Mismatch**", "IN1 | IN2 **Mismatch**", "VDD | VDD"],
-        "Cell pin lists are equivalent.",
+    status, mismatches = _parse_netgen_report(
+        equivalent,
+        stdout=ok_stdout,
+        pin_pairs=[("IN2", "IN1"), ("IN1", "IN2"), ("VDD", "VDD")],
     )
-    status, mismatches = _parse_netgen_report(swapped, stdout=ok_stdout)
     assert status == "mismatch"
     assert [m["category"] for m in mismatches] == [lvs.CATEGORY_PIN_UNMATCHED]
 
-    renamed = _pin_block(
-        "TOP",
-        ["A | IN1 **Mismatch**", "Y | OUT1 **Mismatch**", "VDD | VDD"],
-        "Cell pin lists are equivalent.",
+    status, mismatches = _parse_netgen_report(
+        equivalent,
+        stdout=ok_stdout,
+        pin_pairs=[("A", "IN1"), ("Y", "OUT1"), ("VDD", "VDD")],
     )
-    status, mismatches = _parse_netgen_report(renamed, stdout=ok_stdout)
     assert (status, mismatches) == ("match", [])
 
-    subcell_then_top = altered.replace("TOP", "SUB") + _pin_block(
-        "TOP", ["IN1 | IN1", "IN2 | IN2"], "Cell pin lists are equivalent."
+    subcell_then_top = altered.replace("TOP", "SUB") + equivalent
+    status, mismatches = _parse_netgen_report(
+        subcell_then_top, stdout=ok_stdout, pin_pairs=[("IN1", "IN1"), ("IN2", "IN2")]
     )
-    status, mismatches = _parse_netgen_report(subcell_then_top, stdout=ok_stdout)
     assert (status, mismatches) == ("match", [])
 
 

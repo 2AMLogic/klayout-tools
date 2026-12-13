@@ -45,12 +45,12 @@ from .lvs_base import (
     LvsError,
 )
 from .lvs_mismatch import _mismatch
-from .lvs_netgen_pins import top_level_pin_findings
+from .lvs_netgen_pins import read_netgen_pin_pairs, top_level_pin_findings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-#: Default ``netgen -batch lvs`` wall-clock budget -- the same idiom as
+#: Default Netgen LVS wall-clock budget -- the same idiom as
 #: ``sim.py``'s ``DEFAULT_TIMEOUT_S``/``options.timeout_s``, but a separate,
 #: larger default: an LVS graph-match on a real block can run longer than a
 #: single SPICE corner. Overridable per request via ``options.netgen_timeout_s``.
@@ -394,16 +394,15 @@ def _run_netgen_lvs(
     excluded_properties: Sequence[tuple[str, str, str]] = (),
     source_inputs: Any = None,
 ) -> tuple[str, list[dict[str, Any]], str | None]:
-    """Invoke ``netgen -batch lvs`` headlessly in netlist-vs-netlist mode and
+    """Invoke Netgen headlessly in netlist-vs-netlist mode and
     return ``(status, mismatches, engine_version)``.
 
     Writes ``layout_netlist``/``reference_netlist`` (already selected,
     pruned, and -- when ``options.combine_devices`` was set -- combined,
     identically to what the ``klayout`` engine compares) to temporary SPICE
-    files via ``klayout.db.NetlistSpiceWriter``, then runs::
-
-        <binary> -batch lvs "<layout.spice> <top>" "<reference.spice> <top>" \\
-            <setup_file_or_""> <log_path>
+    files via ``klayout.db.NetlistSpiceWriter`` unless using the direct-source
+    route. A Tcl script runs the comparison once and saves its structured
+    top-level pin correspondence alongside the text log.
 
     ``binary`` is the already-resolved netgen executable -- the caller passes
     :func:`_resolve_netgen_binary`'s result (issue #2373) rather than this
@@ -411,13 +410,6 @@ def _run_netgen_lvs(
     installs it as ``netgen-lvs`` is reachable without a ``PATH`` shim, and
     so ``environment.netgen_binary`` can record which executable actually
     produced the verdict.
-
-    -- the syntax ``netgen::lvs`` (``tcltk/netgen.tcl.in``) expects: a
-    ``"<file> <cell>"`` pair per side (a single argv token containing a
-    space, which Tcl's ``eval $argv`` re-splits into the 2-element list the
-    proc parses), an empty string for "no setup file" (netgen's own
-    documented behaviour, verified directly against a from-source build for
-    this issue), and the report log path.
 
     Never trusts the subprocess's exit code alone: like ``sim.py``'s
     ``_run_corner``, netgen exits ``0`` regardless of match/mismatch/most
@@ -442,6 +434,7 @@ def _run_netgen_lvs(
                 work_dir, setup_file, excluded_properties
             )
         log_path = os.path.join(work_dir, "comp.out")
+        pin_path = os.path.join(work_dir, "pins.tsv")
         cmd = prepare_netgen_command(
             work_dir=work_dir,
             binary=binary,
@@ -451,6 +444,7 @@ def _run_netgen_lvs(
             reference_circuit=reference_circuit,
             setup_file=setup_file,
             log_path=log_path,
+            pin_path=pin_path,
             source_inputs=source_inputs,
             tcl_word=_tcl_word,
         )
@@ -503,7 +497,10 @@ def _run_netgen_lvs(
             raise LvsError(f"could not read netgen report '{log_path}': {exc}") from exc
 
         status, mismatches = _parse_netgen_report(
-            log_text, stdout=completed.stdout, engine_version=engine_version
+            log_text,
+            stdout=completed.stdout,
+            engine_version=engine_version,
+            pin_pairs=read_netgen_pin_pairs(pin_path, _strip_ansi),
         )
         return status, mismatches, engine_version
     finally:
@@ -536,6 +533,7 @@ def _parse_netgen_report(
     *,
     stdout: str | None = None,
     engine_version: str | None = None,
+    pin_pairs: list[tuple[str, str]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Classify netgen's ``comp.out`` log text into ``(status, mismatches)``.
 
@@ -651,7 +649,7 @@ def _parse_netgen_report(
         "port errors" not in tail
     )
     if is_clean_unique_match:
-        mismatches.extend(top_level_pin_findings(log_text))
+        mismatches.extend(top_level_pin_findings(log_text, pin_pairs))
         return ("mismatch", mismatches) if mismatches else ("match", [])
 
     mismatches.extend(_parse_netgen_section_blocks(log_text))
