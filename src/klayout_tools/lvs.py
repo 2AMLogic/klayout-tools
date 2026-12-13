@@ -319,7 +319,6 @@ from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
 from .lvs_netgen_sources import (
     pin_order_rerun_excludes,
-    pin_order_source_checks,
     source_route_replay_options,
 )
 from .lvs_pin_anchors import (
@@ -338,6 +337,7 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
+from .lvs_pin_order_check import pin_order_source_checks
 from .lvs_placeholder_values import (  # noqa: F401 -- re-exported for lvs callers
     _apply_reference_placeholder_values,
     _resistor_value_classes,
