@@ -9,7 +9,7 @@ from ``test_sim_batch``.
 from __future__ import annotations
 
 import json
-import time
+import threading
 from pathlib import Path
 
 import pytest
@@ -17,10 +17,12 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_set
+from klayout_tools import sim_set_runtime as rt
 from test_sim_batch import (
     _batch_request,
     _FakeClock,
     _install_fake_batch_transport,
+    _SbTime,
     _sim_report,
     _status,
     _write_body,
@@ -29,8 +31,7 @@ from test_sim_batch import (
 from test_sim_batch_capacity_retry import _NO_CAPACITY, _fleet, _LaunchAwareRunner
 
 _REFUSED = 2
-
-_real_sleep = time.sleep
+_WAIT_S = 10.0
 
 
 def _one_unit_per_shard_set(tmp_path, monkeypatch, *, retries):
@@ -86,6 +87,86 @@ def test_a_sharded_member_recovers_refused_shards_unless_it_opts_out(
     assert [member["attempts"] for member in manifest["requests"]] == [1]
 
 
+class _SetClock:
+    """One injected clock for a set member and the scheduler watching it
+    (issue #9883). Only the member's own waits move it, so however long the
+    host stalls a thread, no shard doing its fake fleet's work can look
+    pending past its launch budget. A wait also ends only once the scheduler
+    has completed a stall scan that began at the clock's new reading, so the
+    scans this scenario exists for happen on every run."""
+
+    def __init__(self, unrefused: int) -> None:
+        self.clock = _FakeClock()
+        self.scans = 0
+        self.capacity = threading.Event()
+        self._unrefused = unrefused
+        self._left_pending: set[str] = set()
+        self._settled = threading.Event()
+        self._scanned = threading.Condition()
+        self._scanned_at = 0.0
+
+    def refused(self) -> bool:
+        """The fleet's answer to the refused job's next launch: the shards
+        that launch fine have left ``pending`` first (the clock must not move
+        while one of them is still pending), then capacity stays out until
+        the client re-attaches to this job, which only the retry pass does."""
+        self._settled.wait(_WAIT_S)
+        return not self.capacity.is_set()
+
+    def observed(self, job_id: str, state: str) -> None:
+        """Note a shard's observed state: once ``unrefused`` shards have left
+        ``pending``, the clock may move."""
+        if state != "pending":
+            self._left_pending.add(job_id)
+            if len(self._left_pending) == self._unrefused:
+                self._settled.set()
+
+    def sleep(self, seconds: float) -> None:
+        """The member's wait: ``seconds`` pass on the clock, then the
+        scheduler gets its scan in first."""
+        self.clock.sleep(seconds)
+        with self._scanned:
+            if not self._scanned.wait_for(
+                lambda: self._scanned_at >= self.clock.now, timeout=_WAIT_S
+            ):
+                raise TimeoutError(
+                    f"the set scheduler did not scan for stalled members at "
+                    f"{self.clock.now:g}s on the set clock"
+                )
+
+    def install(self, monkeypatch) -> None:
+        """Put the member's fleet and the scheduler's trackers on this clock,
+        and count the scheduler's stall scans. A sleep seen through the fleet
+        module stays off the clock: the member's own waits arrive through
+        ``_abortable_sleep``, while a thread an earlier test abandoned still
+        reaches ``time.sleep`` there and must not move this clock."""
+        set_clock = self
+        tracker, scan = rt._ShardTracker, rt._MemberScheduler._scan_stalled
+
+        class _Tracker(tracker):
+            def __init__(self) -> None:
+                super().__init__(clock=set_clock.clock.monotonic)
+
+            def on_state(self, job_id: str, state: str) -> None:
+                super().on_state(job_id, state)
+                set_clock.observed(job_id, state)
+
+        def _scan(scheduler) -> None:
+            seen = set_clock.clock.now
+            scan(scheduler)
+            with set_clock._scanned:
+                set_clock.scans += 1
+                set_clock._scanned_at = max(set_clock._scanned_at, seen)
+                set_clock._scanned.notify_all()
+
+        fleet_time = _SbTime(self.clock)
+        fleet_time.sleep = lambda seconds: None
+        monkeypatch.setattr(rt, "_ShardTracker", _Tracker)
+        monkeypatch.setattr(rt._MemberScheduler, "_scan_stalled", _scan)
+        monkeypatch.setattr(sb, "time", fleet_time)
+        monkeypatch.setattr(sb, "_abortable_sleep", lambda abort: self.sleep)
+
+
 def _cli_one_unit_per_shard_set(
     tmp_path,
     monkeypatch,
@@ -93,13 +174,15 @@ def _cli_one_unit_per_shard_set(
     flags,
     *,
     refusals=0,
-    refuse_for_s=None,
+    set_clock: _SetClock | None = None,
     stubborn=False,
 ):
     """``klt sim --batch-set`` over a three-unit, one-unit-per-shard member,
-    through the real CLI. ``refusals`` queues that many launch refusals;
-    ``refuse_for_s`` refuses the first launched job for that many real
-    seconds from its first launch (the fleet's capacity clearing mid-run)."""
+    through the real CLI. ``refusals`` queues that many launch refusals.
+    ``set_clock`` (installed by the caller) keeps the first launched job
+    refused until the capacity-retry pass re-attaches to it: the fleet is out
+    of capacity until then, so the launch budget always runs out on a
+    refusal."""
     from klayout_tools.cli import main
 
     runner = _LaunchAwareRunner()
@@ -108,22 +191,19 @@ def _cli_one_unit_per_shard_set(
     _install_fake_batch_transport(monkeypatch, runner=runner)
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
     sleeps: list[float] = []
-    if refuse_for_s is None:
+    if set_clock is None:
         monkeypatch.setattr(sb, "_abortable_sleep", lambda abort: sleeps.append)
     else:
-        # A refusal in force for real seconds: sleep for real, but briefly.
-        monkeypatch.setattr(sim_set, "CAPACITY_RETRY_BACKOFF_S", 0.01)
-        monkeypatch.setattr(
-            sb, "_abortable_sleep", lambda abort: lambda s: _real_sleep(min(s, 0.01))
-        )
-        first: list[float] = []
+        sleeps = set_clock.clock.sleeps
+        transport = sb._run_subprocess
 
-        def _in_force() -> bool:
-            if not first:
-                first.append(time.monotonic())
-            return time.monotonic() - first[0] < refuse_for_s
+        def _transport(argv, timeout_s):
+            if "head-object" in argv and any(a.endswith("/job.json") for a in argv):
+                set_clock.capacity.set()
+            return transport(argv, timeout_s)
 
-        runner.flaky_count, runner.refuse_while = 1, _in_force
+        monkeypatch.setattr(sb, "_run_subprocess", _transport)
+        runner.flaky_count, runner.refuse_while = 1, set_clock.refused
     if stubborn:
         runner.stubborn_message = _NO_CAPACITY
     _write_body(tmp_path)
@@ -145,13 +225,20 @@ def test_a_set_member_waiting_out_a_refusal_is_not_stalled_while_a_retry_is_due(
 ):
     """A shard whose launch budget ran out on a capacity refusal is awaiting
     its retry pass, not stalled: the set must not finalize the member as
-    ``not_launched`` while that pass can still recover it (issue #9725)."""
-    code, runner, _, entry, report = _cli_one_unit_per_shard_set(
+    ``not_launched`` while that pass can still recover it (issue #9725).
+
+    The member and its scheduler share an injected clock (issue #9883): the
+    refusal outlasts the budget by construction, and the scheduler is made to
+    scan for stalled members after the budget is spent and again during the
+    retry backoff, whatever the host is doing to the threads."""
+    set_clock = _SetClock(unrefused=2)
+    set_clock.install(monkeypatch)
+    code, runner, seen_sleeps, entry, report = _cli_one_unit_per_shard_set(
         tmp_path,
         monkeypatch,
         capsys,
         ["--wait-for-capacity", "0.5"],
-        refuse_for_s=0.6,
+        set_clock=set_clock,
     )
 
     assert entry["error"] is None
@@ -162,6 +249,9 @@ def test_a_set_member_waiting_out_a_refusal_is_not_stalled_while_a_retry_is_due(
     # that the member's own report is in the aggregate, not ``report: null``.
     assert code == entry["exit_code"]
     assert sum(shard["last_state"] == "done" for shard in entry["shards"]) == 3
+    assert seen_sleeps == [0.5, sim_set.CAPACITY_RETRY_BACKOFF_S]
+    assert len(runner.argvs_matching("launch")) == 5
+    assert set_clock.scans >= len(seen_sleeps)
 
 
 def _lost_corners(report):
