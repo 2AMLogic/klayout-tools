@@ -31,6 +31,7 @@ from .lvs_compare_parameters import parse_compare_parameters
 from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_finfet import prepare_finfet_request
+from .lvs_ignore_devices import parse_ignore_devices_in_cells
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
@@ -69,6 +70,7 @@ _REQUEST_SECTION_FIELDS = {
         "device_map",
         "file",
         "form",
+        "ignore_devices_in_cells",
         "join_same_named_nets",
         "label_layers",
         "label_scope",
@@ -149,6 +151,7 @@ class _LvsRunOptions:
     label_layers: Any
     join_same_named_nets: bool
     layout_abstraction: Any
+    ignore_devices_in_cells: tuple[str, ...]
     def_net_names: Any
     def_pins: Any
     def_pins_echo: Any
@@ -283,6 +286,7 @@ def _parse_lvs_run_options(
     # inline-extraction only; `abstract_cell_lef` is also accepted alone on
     # the `layout.netlist` shape, disclosure-only (#5842) -- see the parser.
     layout_abstraction = _parse_layout_abstract_cells(layout_spec, request_dir)
+    ignore_devices_in_cells = parse_ignore_devices_in_cells(layout_spec)
     # Issue #4347: `layout.def_net_names`/`def_pins` mirror `klt extract
     # --def-net-names`/`--def-pins` for inline extraction only.
     def_net_names = _parse_layout_def_net_names(layout_spec)
@@ -420,6 +424,7 @@ def _parse_lvs_run_options(
         label_layers=label_layers,
         join_same_named_nets=_parse_join_same_named_nets(layout_spec),
         layout_abstraction=layout_abstraction,
+        ignore_devices_in_cells=ignore_devices_in_cells,
         def_net_names=def_net_names,
         def_pins=def_pins,
         def_pins_echo=def_pins_echo,
