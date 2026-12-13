@@ -162,6 +162,103 @@ def test_gf180mcu_marked_diode_preserves_near_miss_at_another_site(
     assert _near_miss_warnings(both) == [warning]
 
 
+#: What each junction polarity lacks when its implant is left out.
+_IMPLANT = {"pd2nw": "Pplus (31/0)", "nd2ps": "Nplus (32/0)"}
+
+
+def _diode_site(
+    junction: str, voltage: str, *, marker: bool = True, implant: bool = True
+) -> kdb.Layout:
+    """One complete diode site, minus the marker and/or its implant."""
+    if junction == "pd2nw":
+        return _make_gf180mcu_pd2nw_junction(
+            marker=marker, pplus=implant, dualgate=voltage == "06v0"
+        )
+    layout = _make_gf180mcu_diode_with_substrate_tie(pplus=True, label=None)
+    top = layout.top_cell()
+    if voltage == "03v3":
+        top.shapes(layout.layer(55, 0)).clear()
+    if not marker:
+        top.shapes(layout.layer(115, 5)).clear()
+    if not implant:
+        top.shapes(layout.layer(32, 0)).clear()
+    return layout
+
+
+def _side_by_side(first: kdb.Layout, second: kdb.Layout) -> kdb.Layout:
+    """``second`` drawn 20 um to the right of ``first``, in ``first``'s layout."""
+    second.top_cell().transform(kdb.Trans(20000, 0))
+    first.top_cell().copy_tree(second.top_cell())
+    return first
+
+
+@pytest.mark.parametrize("junction", ["nd2ps", "pd2nw"])
+@pytest.mark.parametrize("voltage", ["03v3", "06v0"])
+def test_gf180mcu_shared_marker_does_not_hide_the_implant_a_site_lacks(
+    tmp_path: Path, junction: str, voltage: str
+):
+    """One `diode_mk` rectangle covers a recognised diode and a second site
+    that lacks only its implant. The marker is drawn at that second site, so
+    the warning names the implant alone: a recognised junction under the same
+    polygon must not make the polygon count as missing (#9873)."""
+    layout = _side_by_side(
+        _diode_site(junction, voltage), _diode_site(junction, voltage, implant=False)
+    )
+    marker = layout.top_cell().shapes(layout.layer(115, 5))
+    joined = kdb.Region(marker).bbox()
+    marker.clear()
+    marker.insert(joined)
+
+    path = _write_gds(layout, tmp_path / "shared.gds")
+    report = run_extract(path, "gf180mcu", output=str(tmp_path / "shared.spice"))
+
+    diode_class = f"diode_{junction}_{voltage}"
+    assert report["device_counts"] == {diode_class: 1}
+    (warning,) = _near_miss_warnings(report)
+    assert f"1 candidate '{diode_class}'" in warning
+    assert _IMPLANT[junction] in warning and "diode_mk" not in warning
+
+
+@pytest.mark.parametrize("junction", ["nd2ps", "pd2nw"])
+@pytest.mark.parametrize("order", ["6v_first", "3v3_first"])
+def test_gf180mcu_each_junction_keeps_its_own_missing_layer_across_voltages(
+    tmp_path: Path, junction: str, order: str
+):
+    """A 6 V junction lacking only its marker beside a marked 3.3 V junction
+    lacking only its implant: each site is read against its own voltage
+    class, so the two faults give two warnings and neither is dropped."""
+    high = _diode_site(junction, "06v0", marker=False)
+    low = _diode_site(junction, "03v3", implant=False)
+    layout = _side_by_side(*((high, low) if order == "6v_first" else (low, high)))
+
+    path = _write_gds(layout, tmp_path / "two_faults.gds")
+    report = run_extract(path, "gf180mcu", output=str(tmp_path / "two_faults.spice"))
+
+    assert report["device_counts"] == {}
+    warnings = _near_miss_warnings(report)
+    assert len(warnings) == 2
+    (high_warning,) = [w for w in warnings if f"'diode_{junction}_06v0'" in w]
+    (low_warning,) = [w for w in warnings if f"'diode_{junction}_03v3'" in w]
+    assert "diode_mk (115/5)" in high_warning
+    assert _IMPLANT[junction] not in high_warning
+    assert _IMPLANT[junction] in low_warning and "diode_mk" not in low_warning
+
+
+def test_gf180mcu_unimplanted_tie_under_the_diode_marker_is_not_missing_a_marker(
+    tmp_path: Path,
+):
+    """The #1196 fixture's tie has no implant and sits under the diode's own
+    `diode_mk`. It is a near miss of the n+ class, but the marker is drawn."""
+    layout = _make_gf180mcu_diode_with_substrate_tie(pplus=False, label="VSS")
+
+    path = _write_gds(layout, tmp_path / "tie.gds")
+    report = run_extract(path, "gf180mcu", output=str(tmp_path / "tie.spice"))
+
+    assert report["device_counts"] == {"diode_nd2ps_06v0": 1}
+    (warning,) = _near_miss_warnings(report)
+    assert "Nplus (32/0)" in warning and "diode_mk" not in warning
+
+
 @pytest.mark.parametrize("labelled_voltage", ["03v3", "06v0"])
 def test_gf180mcu_substrate_label_warns_only_at_the_labelled_diode(
     tmp_path: Path, labelled_voltage: str

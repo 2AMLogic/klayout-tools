@@ -3201,9 +3201,10 @@ Points worth knowing:
   `tap` nor `well_label` — so that terminal is a floating, anonymous net
   unless the well node picks up a name some other way. Exactly the same gap
   as the BJT base terminal's, documented above.
-- **Other PN junction flavours.** The 3.3V (`_03v3`) and deep-nwell (`_dn`)
-  variants and the `diode_nw2ps_*`, `diode_pw2dw_*` and `diode_dw2ps_*`
-  well-diode families are outside the curated deck's coverage.
+- **Other PN junction flavours.** The 3.3 V (`_03v3`) pair is modelled, as the
+  table above shows. The deep-nwell (`_dn`) variants and the `diode_nw2ps_*`,
+  `diode_pw2dw_*` and `diode_dw2ps_*` well-diode families are outside the
+  curated deck's coverage.
 
 **GF180D Schottky diode (`sc_diode`).** Inside marker 241/0 and deep N-well
 12/0, each unimplanted COMP finger forms a Schottky anode. The adjacent
@@ -3263,7 +3264,7 @@ a prerequisite the others do not:
 
 | Deck | Markerless *and* predicate-free | Marker-gated and/or predicate-gated |
 | ---- | ------------------------------- | ----------------------------------- |
-| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the `ppolyf_*`/`npolyf_u` poly resistors and `nplus_u`/`pplus_u` diffusion resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0, `Nplus` 32/0 or `Resistor` 62/0; `pplus_u` also inside `Nwell` 21/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0), `sc_diode` (Schottky marker 241/0, unimplanted COMP and Nplus COMP in DNWELL) |
+| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the `ppolyf_*`/`npolyf_u` poly resistors and `nplus_u`/`pplus_u` diffusion resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0, `Nplus` 32/0 or `Resistor` 62/0; `pplus_u` also inside `Nwell` 21/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0), `diode_nd2ps_03v3`/`diode_pd2nw_03v3` (`diode_mk` **plus** `Nplus`/`Pplus`, outside `Dualgate` and `v5_xtor` 112/1), `sc_diode` (Schottky marker 241/0, unimplanted COMP and Nplus COMP in DNWELL) |
 | `sky130` | `nfet`, both `cap_mim` classes | `pfet`, `pnp`, the eight `diode_pw2nd_*`/`diode_pd2nw_*` diodes (`areaid.diode` 81/23 **plus** `nsdm`/`psdm` and an `hvi`/`lvtn`/`hvtp` flavour predicate), every `res_*` resistor (marker-gated — one shared 66/13 marker for the three `res_*_po`, a per-level 68/13…72/13 one for each `res_generic_m*`; `res_high_po`/`res_xhigh_po` also carry implant `requires`) |
 | `sg13g2` | `nfet`, `cap_cmim` | `pfet`, `rfcmim`, both `cap_cmom*` MoM caps, every resistor, `dantenna`/`dpantenna` |
 | `sg13cmos5l` | `nfet` | `pfet`, both `cap_cmom*` MoM caps, every resistor |
@@ -3294,9 +3295,12 @@ the anode's `Pplus` + `Dualgate` predicates were missing too.
 
 **`klt extract` names the missing layers.** For unclaimed junction geometry
 that lacks part of a class's marker/`requires` set, `warnings[]` gives
-one aggregate line per class with layer names and layer/datatype pairs.
-Sibling classes are compared at the candidate junction even if one of them
-has extracted elsewhere in the layout.
+one aggregate line per class and missing-layer set, with layer names and
+layer/datatype pairs. Each unclaimed junction is judged on its own: a layer
+drawn at a different junction, or a marker polygon it shares with a
+recognised junction, never changes which layers this one is missing. Sibling
+classes are compared at the candidate junction even if one of them has
+extracted elsewhere in the layout.
 
 ```
 1 candidate 'diode_pd2nw_06v0' region matches every other drawn-layer
@@ -3311,6 +3315,14 @@ Points worth knowing:
 - **Several missing members are reported at once.** The search is
   leave-many-out, so a layout short of both the marker and an implant is told
   about both in one run rather than one per pass.
+- **Each junction names its own missing layers.** Two junctions with
+  different faults give two lines, even when they belong to sibling classes:
+  a 6 V junction without `diode_mk` beside a marked 3.3 V junction without
+  `Pplus` is reported for both. A junction that lacks only an implant under
+  a `diode_mk` shared with a recognised diode is told about the implant
+  alone. A bare, unimplanted `Comp` under a diode marker is a near miss of
+  the n+ class and is named as one, since it cannot be told apart from an n+
+  diode that lost its `Nplus`.
 - **A terminal's own declared layer is never reported as missing.** Without
   the anode/cathode conductor there is no junction-shaped region left to be
   "one layer short of a diode" — only a bare implant or marker patch, which
