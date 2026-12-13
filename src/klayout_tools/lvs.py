@@ -2369,6 +2369,7 @@ def _resolve_layout(
     *,
     join_same_named_nets: bool = False,
     net_locations: LayoutNetLocations | None = None,
+    engine: str = "klayout",
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2492,9 +2493,7 @@ def _resolve_layout(
         if not deck_name:
             raise LvsError("request.layout.deck is required when layout.file is given")
 
-        # Issues #291/#514/#1513/#2854: the four pin restrictions, parsed
-        # in one place so the response can echo what was applied (#8203).
-        pin_options = parse_layout_pin_options(layout_spec)
+        pin_options = parse_layout_pin_options(layout_spec, engine=engine)
         # Issue #4347: stderr stage/heartbeat narration for the (possibly
         # minutes-long) inline extraction, `klt extract`'s own mechanism.
         progress_scope = contextlib.ExitStack()

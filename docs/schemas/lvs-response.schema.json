@@ -46,8 +46,7 @@
     },
     "top_cell_pins": {
       "type": "boolean",
-      "const": true,
-      "description": "Issue #8203. Present only when inline extraction applied layout.top_cell_pins: true. Omitted otherwise. Replayed by --check --rerun."
+      "description": "Issue #8203, #9875. Present when inline extraction applied layout.top_cell_pins: true (including the netgen engine default), or false when explicitly opting out of that netgen default. Omitted otherwise. Replayed by --check --rerun."
     },
     "label_scope": {
       "type": "string",

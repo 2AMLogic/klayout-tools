@@ -118,9 +118,9 @@ def write_spice_netlist(
     description: str,
     *,
     aliases: list[tuple[Any, str]] | None = None,
+    top_pin_names: bool = False,
 ) -> None:
-    """Serialize SPICE while keeping physical ports and internal labels distinct."""
-    with spice_port_names(netlist, aliases=aliases):
+    with spice_port_names(netlist, aliases=aliases, top_pin_names=top_pin_names):
         _write_nc_safe_netlist(netlist, netlist_path, writer, description)
 
 

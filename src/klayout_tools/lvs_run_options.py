@@ -183,6 +183,7 @@ class _LvsRunOptions:
     layout_short_nets: Any
     layout_conversion_echo: Any
     source_cards: dict[str, str] | None
+    engine: str = "klayout"
 
 
 def _parse_flatten_reference(
@@ -454,6 +455,7 @@ def _parse_lvs_run_options(
         layout_short_nets=layout_short_nets,
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
         source_cards=source_cards,
+        engine=engine,
     )
 
 

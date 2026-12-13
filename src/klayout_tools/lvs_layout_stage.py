@@ -137,6 +137,7 @@ def _resolve_layout_stage(
         coverage,
         join_same_named_nets=opts.join_same_named_nets,
         net_locations=net_locations,
+        engine=opts.engine,
     )
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.

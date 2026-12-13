@@ -174,8 +174,9 @@ def prepare_netgen_command(
             (layout_netlist, layout_path, "layout"),
             (reference_netlist, reference_path, "reference"),
         ):
+            desc = f"klt lvs -- netgen engine {side} netlist"
             write_spice_netlist(
-                netlist, path, writer, f"klt lvs -- netgen engine {side} netlist"
+                netlist, path, writer, desc, top_pin_names=side == "layout"
             )
     except Exception as exc:
         raise LvsError(

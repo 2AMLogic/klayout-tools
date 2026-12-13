@@ -45,6 +45,7 @@ from .lvs_base import (
     LvsError,
 )
 from .lvs_mismatch import _mismatch
+from .lvs_netgen_pins import top_level_pin_findings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -650,9 +651,8 @@ def _parse_netgen_report(
         "port errors" not in tail
     )
     if is_clean_unique_match:
-        if mismatches:
-            return "mismatch", mismatches
-        return "match", []
+        mismatches.extend(top_level_pin_findings(log_text))
+        return ("mismatch", mismatches) if mismatches else ("match", [])
 
     mismatches.extend(_parse_netgen_section_blocks(log_text))
 
