@@ -171,15 +171,13 @@ def test_netgen_source_route_does_not_disclose_preparation_it_never_applied(
     def fake_run(cmd, *args, **kwargs):
         if cmd[0] != "/opt/netgen":
             return real_run(cmd, *args, **kwargs)
-        direct = cmd[2] == "source"
-        script = Path(cmd[-1]).read_text(encoding="utf-8") if direct else ""
-        layout = (
-            re.search(r"readnet spice (\S*layout\.spice)", script) if direct else None
+        script = Path(cmd[-1])
+        layout = re.search(r"readnet spice (\S*layout\.spice)", script.read_text())
+        layout_path = (
+            Path(layout.group(1)) if layout else script.with_name("layout.spice")
         )
-        layout_path = layout.group(1) if layout else cmd[3].split()[0]
-        seen.append((cmd[2], Path(layout_path).read_text(encoding="utf-8")))
-        log = re.search(r"(\S+comp\.out)", script).group(1) if direct else cmd[-1]
-        Path(log).write_text(
+        seen.append(("direct" if layout else "serialized", layout_path.read_text()))
+        script.with_name("comp.out").write_text(
             "Final result: Circuits match uniquely.\n", encoding="utf-8"
         )
         return subprocess.CompletedProcess(cmd, 0, "Netgen 1.5.316 compiled\n", "")
@@ -195,11 +193,11 @@ def test_netgen_source_route_does_not_disclose_preparation_it_never_applied(
     # Netgen reads the original files: the filler is in what it compared, so no
     # prune or alias join may be claimed.
     assert not categories({}) & PREPARATION_DISCLOSURES
-    assert seen[-1][0] == "source" and "filler" in seen[-1][1].lower()
+    assert seen[-1][0] == "direct" and "filler" in seen[-1][1].lower()
     # A requested KLayout-side transform hands Netgen the transformed netlists,
     # which carry (and so disclose) the preparation.
     assert categories({"flatten_reference": True}) >= PREPARATION_DISCLOSURES
-    assert seen[-1][0] == "lvs" and "filler" not in seen[-1][1].lower()
+    assert seen[-1][0] == "serialized" and "filler" not in seen[-1][1].lower()
 
 
 @pytest.mark.parametrize(

@@ -141,6 +141,7 @@ def _resolve_layout_stage(
         coverage,
         join_same_named_nets=opts.join_same_named_nets,
         net_locations=net_locations,
+        engine=opts.engine,
         ignore_devices_in_cells=opts.ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells,
     )
