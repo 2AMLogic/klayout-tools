@@ -85,15 +85,26 @@ def subprocess_env(base: Mapping[str, str] | None = None) -> dict[str, str] | No
     return env
 
 
+_IMDS_NAME = r"(?:EC2 )?(?:instance[- ]metadata(?: service)?|IMDS(?:v2)?)"
+_IMDS_ENDPOINT = (
+    r"""["']?https?://(?:169\.254\.169\.254|\[fd00:ec2::254\])(?::\d+)?(?=[/"'\s]|$)"""
+)
+
 _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "imds",
         re.compile(
-            r"\b169\.254\.169\.254\b"
-            r"|fd00:ec2::254"
-            r"|\binstance[- ]metadata\b"
-            r"|\bimds(?:v2)?\b"
-            r"|/latest/(?:api/token|meta-data/iam/security-credentials)",
+            # Tie metadata names and addresses to the operation that failed.
+            r"\b(?:(?:connect|read) timeout on|could not connect to the) "
+            rf"endpoint URL:\s*{_IMDS_ENDPOINT}"
+            r"|\b(?:error when retrieving credentials from|"
+            r"(?:failed|unable|could not) to (?:connect to|reach|access|contact|"
+            r"(?:retrieve|fetch|obtain) credentials from)) (?:the )?"
+            rf"{_IMDS_NAME}(?=[\s,:;)]|\.(?:\s|$)|$)"
+            r"|\b(?:failed|unable|could not) to (?:get|fetch|retrieve|obtain|request) "
+            rf"(?:an? )?{_IMDS_NAME} token\b"
+            rf"|(?<![\w/.-]){_IMDS_NAME}(?: token)?(?: (?:request|endpoint))? "
+            r"(?:failed|timed out|(?:is )?unavailable)\b",
             re.IGNORECASE,
         ),
     ),

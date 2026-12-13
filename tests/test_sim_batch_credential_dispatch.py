@@ -1,0 +1,126 @@
+"""Regressions for credential handling in sharded Batch dispatch."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from unittest.mock import Mock
+
+import pytest
+
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch_resume, sim_batch_transport, sim_decks_split
+from test_sim_batch import _shard_resume_fixture, _unlaunch
+from test_sim_decks_batch_split import _request as _deck_request
+from test_sim_decks_batch_split import _run as _run_decks
+
+
+def test_resume_credential_failure_launches_only_the_recorded_job(
+    tmp_path, monkeypatch
+):
+    runner, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
+    fleet()
+    job_id = _unlaunch(manifest_path, 1, "submitted")
+    runner.calls.clear()
+    runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+    runner.queue(
+        f"launch --job {job_id} --apply",
+        fake_completed(returncode=255, stderr="Unable to locate credentials"),
+    )
+
+    corners, _, environment = fleet(resume=True)
+
+    assert [argv[3] for argv in runner.argvs_matching("launch", "--apply")] == [job_id]
+    assert not runner.argvs_matching("/inputs", "--recursive")
+    assert [corner["status"] for corner in corners] == [
+        "pass",
+        "pass",
+        "error",
+        "error",
+    ]
+    for corner in corners[2:]:
+        (diagnostic,) = corner["diagnostics"]
+        assert diagnostic["code"] == "batch_launch_credentials"
+        assert corner["engine_exit_code"] is None and corner["runtime_s"] == 0.0
+        assert sim_batch_resume._is_unrun_batch_corner(corner)
+    assert environment["fleet"][1] is None
+    entry = json.loads(manifest_path.read_text())["shards"][1]
+    assert entry["job_id"] == job_id and entry["collected_at"] is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [({}, ("10", "10")), ({"timeout": "25", "attempts": "4"}, ("25", "4"))],
+)
+def test_split_decks_use_sharded_metadata_env(
+    tmp_path, monkeypatch, overrides, expected
+):
+    keys = {
+        "timeout": "AWS_METADATA_SERVICE_TIMEOUT",
+        "attempts": "AWS_METADATA_SERVICE_NUM_ATTEMPTS",
+    }
+    for option, key in keys.items():
+        monkeypatch.delenv(key, raising=False)
+        if option in overrides:
+            monkeypatch.setenv(key, overrides[option])
+    monkeypatch.setenv("AWS_PROFILE", "caller-profile")
+    request = _deck_request(
+        tmp_path, count=2, max_units_per_job=1, profile="deck-profile"
+    )
+
+    record = Mock(return_value=fake_completed())
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[0] in ("aws", request["batch"]["provision_script_path"]):
+            return record(argv, **kwargs)
+        return real_run(argv, **kwargs)
+
+    def collect(_config, _job_id, worker, **_kwargs):
+        return {
+            "status": "pass",
+            "units": [{"id": unit["id"], "status": "pass"} for unit in worker["decks"]],
+        }
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sim_decks_split.sim_decks_collect, "collect", collect)
+    report = _run_decks(tmp_path, request)
+
+    assert report["passed"] == 2
+    uploads = [call for call in record.call_args_list if "cp" in call.args[0]]
+    launches = [call for call in record.call_args_list if "--apply" in call.args[0]]
+    assert len(uploads) == 4 and len(launches) == 2
+    for call in [*uploads, *launches]:
+        argv, env = call.args[0], call.kwargs["env"]
+        assert env is not None
+        assert tuple(env[key] for key in keys.values()) == expected
+        assert env["AWS_PROFILE"] == "caller-profile"
+        assert argv[argv.index("--profile") + 1] == "deck-profile"
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        'Could not connect to the endpoint URL: "http://[fd00:ec2::254]/latest/api/token"',
+        "IMDSv2 token request failed",
+        "Failed to retrieve credentials from the EC2 instance metadata service",
+        "Failed to get an IMDSv2 token",
+        "Unable to reach IMDS.",
+    ],
+)
+def test_metadata_operation_failures_keep_the_imds_diagnostic(stderr):
+    assert sim_batch_transport._classify_credential_reason(stderr) == "imds"
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "s3://imds-artifacts/job.json",
+        "s3://sim-artifacts/instance-metadata/latest/api/token",
+        "arn:aws:s3:::sim-artifacts/169.254.169.254/job.json",
+    ],
+)
+def test_resource_names_do_not_make_access_denied_a_credential_failure(uri):
+    stderr = f"An error occurred (AccessDenied) when calling PutObject on {uri}"
+    assert sim_batch_transport._classify_upload_failure(stderr, 1) is None
+    assert sim_batch_transport._classify_launch_failure(stderr, 1) is None
