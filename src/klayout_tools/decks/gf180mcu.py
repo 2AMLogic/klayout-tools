@@ -534,6 +534,7 @@ from . import (
 )
 from .extraction_resistor_well import ResistorWell
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
+from .gf180mcu_diodes import DIODES_03V3
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
     _gf180mcu_lvs_provenance,
@@ -546,7 +547,7 @@ from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
 
 # Sibling modules whose bytes join this deck's `provenance.deck.content_hash`
 # (`_deck_hash.py`); a module that contributes `DECK` rules must be listed.
-DRC_RULE_SOURCES = ("gf180mcu_sab", "gf180mcu_unsalicided_resistors")
+DRC_RULE_SOURCES = ("gf180mcu_diodes", "gf180mcu_sab", "gf180mcu_unsalicided_resistors")
 
 # `RuleProvenance.source_repo`/`.commit` shared by every gf180mcu width/space
 # rule's provenance below (issue #747, piloted on this deck's 26 width/space
@@ -2923,12 +2924,8 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   and (because it is a subset of `nwell`) shares that well's net identity
 #   through `extract.py`'s well wiring.
 #
-# Coverage limits for the PN diodes:
-# - The 3.3V (`_03v3`) flavours. Upstream tells them apart by the *absence*
-#   of `Dualgate` plus `.not(v5_xtor)` (112/1, not in this curated layer
-#   set); wiring them off "no Dualgate" alone would also claim every
-#   `v5_xtor`-marked shape. Both `_dn` (deep-nwell) variants are likewise
-#   excluded via `DNWELL` above rather than guessed at.
+# Coverage limits for the PN diodes (the 3.3V pair is in `gf180mcu_diodes.py`):
+# - The `_dn` (deep-nwell) variants are excluded via `DNWELL` above, not guessed.
 # - The well-diode families `diode_nw2ps_*`, `diode_pw2dw_*`, and
 #   `diode_dw2ps_*` use separate well-diode derivations.
 # - `diode_exclude` (poly2, resistor, esd, sab, fusewindow_d, polyfuse,
@@ -3437,6 +3434,7 @@ EXTRACTION_DECK = ExtractionDeck(
                 "gf180mcu_fd_pr__diode_pd2nw_06v0",
             ),
         ),
+        *DIODES_03V3,  # diode_nd2ps_03v3, diode_pd2nw_03v3 (#9873)
         # Schottky junction area follows the unimplanted COMP anode. The
         # native LVS deck instead measures the adjacent N+ pickup fingers.
         DiodeDevice(

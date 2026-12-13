@@ -29,7 +29,7 @@ from test_extract_gf180mcu_unsalicided_resistors import (
 )
 
 #: diffusion class -> the diode class its unmarked heads are a near miss of
-_NEAR_MISS_DIODE = {"nplus_u": "diode_nd2ps_06v0", "pplus_u": "diode_pd2nw_06v0"}
+_NEAR_MISS_DIODE = {"nplus_u": "diode_nd2ps_03v3", "pplus_u": "diode_pd2nw_03v3"}
 
 
 def _near_miss_warnings(report: dict) -> list[str]:

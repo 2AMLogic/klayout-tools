@@ -8,8 +8,8 @@ description: "Tier 2 daemon-mode operator surface: observes the running Rust loo
      defaults/.claude/commands/loom/loom.md (the same source Claude Code
      reads as /loom:loom via .claude/commands/loom/). This is the
      cross-vendor skill-discovery surface (.agents/skills/<name>/SKILL.md)
-     read natively by Codex, Kimi Code, Mistral Vibe, and Grok — see
-     runtime-adapters.md §5. To change this file, edit the source above
+     read natively by Codex, Antigravity, Kimi Code, Mistral Vibe, and Grok —
+     see runtime-adapters.md §5. To change this file, edit the source above
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
@@ -29,8 +29,8 @@ Match the first slash-command argument as a complete verb. For natural-language 
 | `status` | Read the sweep registry or `loom-daemon status`, report it, and exit. An empty registry is a valid result. |
 | `health` | Read daemon status, the health gate and available recent events, then exit. |
 | `stop` | Cancel active sweeps as described below. Honor a named issue, sweep or workspace as the boundary. For bare `stop`, cancel only active sweeps verified to belong to this repository’s workspace. Cross-workspace cancellation requires an explicit request covering those workspaces. |
-| Operator-directed session or explicit request to work without a daemon | Use the named role or an explicitly requested in-session sweep. An example is `/loom:sweep 123 --no-daemon`. This route does not start, enable or repair a daemon. |
-| Bare `/loom:loom` or a request to run the daemon orchestration loop | On a daemon-backed host, observe and dispatch eligible work as described below. For a narrower request, perform only that action. |
+| Operator-directed session or explicit request to work without a daemon | Use the named role or an explicitly requested in-session sweep. An example is `/loom-sweep 123 --no-daemon`. This route does not start, enable or repair a daemon. |
+| Bare `/loom-loom` or a request to run the daemon orchestration loop | On a daemon-backed host, observe and dispatch eligible work as described below. For a narrower request, perform only that action. |
 | Unrecognized arguments | Show the accepted actions. |
 
 A local daemon and a fleet daemon both support this operator surface. An operator-directed session can work without a running daemon or fleet enrollment. Respect the established deployment mode and any host opt-out. An unavailable daemon is a normal outcome on a session-only machine. Helpers installed in a given checkout can still have their own CLI dependencies.
@@ -67,16 +67,16 @@ A destructive or outward change to a fleet host requires explicit approval for t
 
 ## HELP REFERENCE
 
-For `/loom:loom help <topic>`, explain that topic using the source below. For no topic or an unrecognized help topic, show a brief guide covering all nine. Help illustrates actions without performing them. The paths refer to the installed repository. In a Loom source worktree with no installed command directory, read the corresponding file under `defaults/.claude/commands/loom/`.
+For `/loom-loom help <topic>`, explain that topic using the source below. For no topic or an unrecognized help topic, show a brief guide covering all nine. Help illustrates actions without performing them. The paths refer to the installed repository. In a Loom source worktree with no installed command directory, read the corresponding file under `defaults/.claude/commands/loom/`.
 
 | Topic | What to cover and where to find current details |
 |-------|-----------------------------------------------|
-| `quick-start` | Choose an individual role, an in-session `/loom:sweep <N> --no-daemon`, or an existing daemon. A localhost session can use roles without fleet services. |
-| `roles` | Use the installed role list and descriptions in `.claude/commands/loom/help.md` and the requested role's `.loom/roles/<role>.md`. |
-| `commands` | Read `.claude/commands/loom/help.md` for the installed slash-command catalog and its arguments. |
+| `quick-start` | Choose an individual role, an in-session `/loom-sweep <N> --no-daemon`, or an existing daemon. A localhost session can use roles without fleet services. |
+| `roles` | Use the installed role list and descriptions in `../loom-help/SKILL.md` and the requested role's `.loom/roles/<role>.md`. |
+| `commands` | Read `../loom-help/SKILL.md` for the installed slash-command catalog and its arguments. |
 | `workflow` | Explain proposal, curation, approval, build, review, repair and merge from `.loom/docs/label-state-machine.md`. Include the guards for the requested transition. |
 | `daemon` | Use the operator commands above and `.loom/docs/daemon-reference.md` for registry, capacity and configured autonomous features. For account selection options, show `loom-daemon tokens select --help`. |
-| `sweep` | Use `.claude/commands/loom/sweep.md` for accepted issue/PR forms, dry run, in-session operation and backend selection. |
+| `sweep` | Use `../loom-sweep/SKILL.md` for accepted issue/PR forms, dry run, in-session operation and backend selection. |
 | `worktrees` | Use `.loom/roles/builder-worktree.md` for issue worktrees, existing claims and safe reuse. |
 | `labels` | Use `.loom/docs/label-state-machine.md` for definitions and the role responsible for each transition. |
 | `troubleshoot` | Use `.loom/docs/troubleshooting.md`. Diagnose reachability and host opt-out, inspect logs, and use the cancellation command for a stuck sweep. |

@@ -8,8 +8,8 @@ description: "Identifies improvement opportunities and creates proposals"
      defaults/.claude/commands/loom/architect.md (the same source Claude Code
      reads as /loom:architect via .claude/commands/loom/). This is the
      cross-vendor skill-discovery surface (.agents/skills/<name>/SKILL.md)
-     read natively by Codex, Kimi Code, Mistral Vibe, and Grok — see
-     runtime-adapters.md §5. To change this file, edit the source above
+     read natively by Codex, Antigravity, Kimi Code, Mistral Vibe, and Grok —
+     see runtime-adapters.md §5. To change this file, edit the source above
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
@@ -42,8 +42,8 @@ Describe the smallest change that meets the requirement, why it fits, what it af
 
 | Reference | When to load |
 |-----------|--------------|
-| `.claude/commands/loom/architect-patterns.md` | Drafting a proposal body, working out dependencies or planning a phased epic. |
-| `.claude/commands/loom/architect-reference.md` | An explicit operator request, prior coverage, or an uncertain product decision changes how to report the result. |
+| `./references/architect-patterns.md` | Drafting a proposal body, working out dependencies or planning a phased epic. |
+| `./references/architect-reference.md` | An explicit operator request, prior coverage, or an uncertain product decision changes how to report the result. |
 
 In Loom source worktrees without the installed command directory, use the matching reference under `defaults/.claude/commands/loom/`.
 

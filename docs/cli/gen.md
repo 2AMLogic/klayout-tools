@@ -2793,9 +2793,11 @@ it as an exclusion, so an ESD-flagged diode would not extract as `diode_*`.
 Ports are `ANODE`/`CATHODE` on `li1`.
 
 **gf180mcu** draws the `diode_mk` (115/5) mark over the junction and one
-`Dualgate` (55/0) box over the whole cell. The deck recognises only the two
-6V (`Dualgate`) flavours, so *without `Dualgate` the diode extracts as no
-device at all*; the 3.3V and deep-nwell (`_dn`) flavours are not drawn.
+`Dualgate` (55/0) box over the whole cell, which is what makes it the 6V
+flavour. The deck also recognises the 3.3V flavours, so *without `Dualgate`
+the diode extracts as `diode_nd2ps_03v3` / `diode_pd2nw_03v3`* rather than as
+no device; the generator draws only the 6V flavour, and the deep-nwell
+(`_dn`) flavours are not drawn.
 `Nwell` is drawn for `p_nwell` only, and never `DNWELL`, `Poly2`, `RES_MK` or
 `DRC_BJT` (the deck's exclusions). Ports are `ANODE`/`CATHODE` on `Metal1`.
 `Dualgate` and `Nwell` margins beyond the diffusion (0.4 µm and 0.6 µm) are

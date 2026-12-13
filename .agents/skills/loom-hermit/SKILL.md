@@ -8,8 +8,8 @@ description: "Identifies and proposes removal of unnecessary complexity, bloat, 
      defaults/.claude/commands/loom/hermit.md (the same source Claude Code
      reads as /loom:hermit via .claude/commands/loom/). This is the
      cross-vendor skill-discovery surface (.agents/skills/<name>/SKILL.md)
-     read natively by Codex, Kimi Code, Mistral Vibe, and Grok — see
-     runtime-adapters.md §5. To change this file, edit the source above
+     read natively by Codex, Antigravity, Kimi Code, Mistral Vibe, and Grok —
+     see runtime-adapters.md §5. To change this file, edit the source above
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
@@ -21,13 +21,14 @@ Find a simplification that reduces a demonstrated maintenance cost while preserv
 
 Follow explicit operator direction for the pass. For a named request, inspect that area and stop there (bypassing Backlog-Pruning Mode). On an autonomous pass, run `./.loom/scripts/hermit-backlog-candidates.sh` first:
 
-- **Exit `0` (Backlog-Pruning Mode)**: open non-PR issue count meets or exceeds `hermit.backlogPrune.threshold` (default `100`). Do **not** file new `loom:hermit` code-bloat proposals on this pass. Evaluate the returned `candidates` against active epics and goals, selecting up to `max_per_pass` (default `5`) lowest-value issues (superseded by an active rewrite/retirement epic, already delivered with only a stale manual checklist remaining, duplicate/redundant tracker, or stale speculative low-ROI item). The helper already excludes protected issues (`loom:building`, `loom:important`, `loom:very-important`, `loom:epic`, `loom:epic-phase`, `loom:frozen`, `loom:operator`, `loom:evaluating`, `loom:curating`, `loom:blocked`, plus defensive legacy alias `loom:operator-only`), open-PR-linked issues, and issues cited as `Blocked by #N` / `Depends on #N` / `Requires #N` by a protected open issue. In the default `"propose"` mode (`hermit.backlogPrune.mode`), post one `<!-- loom:hermit-prune-candidate -->` comment per selected issue (skipping issues that already carry that marker) and never mutate labels or close issues. Only when `"close"` mode is explicitly configured, run a fresh live state, label, and open-PR recheck immediately before closing via `gh issue close <N> --reason "not planned"` or `"completed"`. Follow [Hermit patterns](../loom-hermit-patterns/SKILL.md#backlog-pruning-mode) for the full procedure, templates, and live pre-close recheck.
+- **Exit `0` (Backlog-Pruning Mode)**: open non-PR issue count meets or exceeds `hermit.backlogPrune.threshold` (default `100`). Do **not** file new `loom:hermit` code-bloat proposals on this pass. Evaluate the returned `candidates` against active epics and goals, selecting up to `max_per_pass` (default `5`) lowest-value issues (superseded by an active rewrite/retirement epic, already delivered with only a stale manual checklist remaining, duplicate/redundant tracker, or stale speculative low-ROI item). The helper already excludes protected issues (`loom:building`, `loom:important`, `loom:very-important`, `loom:epic`, `loom:epic-phase`, `loom:frozen`, `loom:operator`, `loom:evaluating`, `loom:curating`, `loom:blocked`, plus defensive legacy alias `loom:operator-only`), open-PR-linked issues, and issues cited as `Blocked by #N` / `Depends on #N` / `Requires #N` by a protected open issue. In the default `"propose"` mode (`hermit.backlogPrune.mode`), post one `<!-- loom:hermit-prune-candidate -->` comment per selected issue (skipping issues that already carry that marker) and never mutate labels or close issues. Only when `"close"` mode is explicitly configured, run a fresh live state, label, and open-PR recheck immediately before closing via `gh issue close <N> --reason "not planned"` or `"completed"`. Follow [Hermit patterns](./references/hermit-patterns.md#backlog-pruning-mode) for the full procedure, templates, and live pre-close recheck.
 - **Exit `1` (normal code-simplification pass)**: backlog pruning is disabled (`threshold: 0`) or open count is below threshold. Read the current milestone, roadmap or operator priorities, then choose one check that serves that work. For an exploratory pass, usually choose a systematic check. Occasionally sample one file with `./.loom/scripts/random-file.sh`. A sample can be clean. End the pass when it yields no substantiated, worthwhile change.
 - **Exit `2` (fail-closed error)**: do not prune; report the helper diagnostic and stop.
 
 | Reference | When to load |
 |-----------|--------------|
-| [Hermit patterns](../loom-hermit-patterns/SKILL.md) | When comparing implementations, running Backlog-Pruning Mode, or selecting a runner, dependency, discovery or sampling check. |
+| [Hermit patterns](./references/hermit-patterns.md) | Code smell examples, dependency/dead-code analysis scripts, and Backlog-Pruning Mode. |
+| [Hermit templates](./references/hermit-templates.md) | Random file review workflow, goal discovery scripts, and full removal proposal templates. |
 
 ## Verify the simplification
 

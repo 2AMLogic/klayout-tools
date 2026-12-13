@@ -658,7 +658,7 @@ def test_diode_nd2ps_06v0_native_cross_check_deferred() -> None:
     ties its cathode-side anode to (`substrate_net`, see
     `decks/gf180mcu.py`'s own docstring). The compiled fixture that
     validates this entry in isolation
-    (`tests/test_lvs_device_provenance.py`'s
+    (`tests/test_extract_gf180mcu_diode_3v3.py`'s
     `test_golden_pair_gf180mcu_diodes_extract_with_provenance_cited_devices`)
     draws no `LVPWELL` region at all, so the native device does not
     recognise anything there (verified: zero devices extracted from that
@@ -758,8 +758,8 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "gf180mcu_fd_pr__efuse",  # agrees (terminals; native ignores R)
         "cap_mim_2f0fF",  # documented disagreement (#512)
         "BJT.3",  # deferred (investigated)
-        "gf180mcu_fd_pr__diode_nd2ps_06v0",  # deferred (investigated)
-        "gf180mcu_fd_pr__diode_pd2nw_06v0",  # deferred (investigated)
+        *(f"gf180mcu_fd_pr__diode_{c}_06v0" for c in ("nd2ps", "pd2nw")),  # deferred
+        *(f"gf180mcu_fd_pr__diode_{c}_03v3" for c in ("nd2ps", "pd2nw")),  # deferred
         "sc_diode",  # test_extract_gf180mcu_sc_diode.py
     }
 )

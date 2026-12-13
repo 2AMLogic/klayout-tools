@@ -811,7 +811,7 @@ vocabulary (`loom.queue.disposition`'s wire values):
 A `workspace_halted` row names its cause on `loom.queue.halt_cause` (#9673):
 the closed-vocabulary `work_finder::halt_cause` token (#9017) — `main_red`,
 `gate_pending`, `token_pool`, `preflight_advisory`, `drain`,
-`write_scope` (#9548), `ci_billing`, `install_incompatible`, `daemon_too_old`,
+`write_scope` (#9548), `install_incompatible`, `daemon_too_old`,
 `maintain_only`, `weight_zero`, `link_root_missing` (#16408: the checkout is
 a linked install whose link root is missing on this host) (`breaker` and
 `disk_reservation` were removed
@@ -1035,9 +1035,9 @@ above), not a CI check.
 **Long-running task liveness and self-update decisions (#10414).** Each
 long-running daemon loop beats a process-global liveness registry
 (`crate::task_liveness`) once per finished iteration. The loops are the
-self-update loop (`auto_update`), the CI telemetry poller (`ci_telemetry`, #12793;
-its per-cycle outcome metrics are in `telemetry-schema.md`) and each role-runner
-loop (`role_runner.<role>`). Every 60 s, on its own ticker independent of the
+self-update loop (`auto_update`), the GitHub App writer-token refresh loop
+(`github_app_refresh`, #15327) and each role-runner loop
+(`role_runner.<role>`). Every 60 s, on its own ticker independent of the
 collector pass, the daemon exports `loom.daemon.task_alive{task}`. The value
 is `1` while the loop has beaten within its staleness window. That window is
 two intervals plus 60 s, and the self-update loop adds its 35-minute tick
@@ -1478,11 +1478,11 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `session.summary` | observability/session_summary.rs | daemon | logs |  |
 | `session.analysis` | observability/session_analysis.rs | daemon | logs |  |
 | `daemon.event` | observability/daemon_event.rs, observability/daemon_lifecycle.rs | daemon | logs |  |
-| `trace.span` | ci_telemetry/records.rs, ci_telemetry/nextest.rs | daemon | spans |  |
-| `ci.run` | ci_telemetry/records.rs | daemon | logs |  |
-| `ci.job` | ci_telemetry/records.rs | daemon | logs |  |
-| `ci.duration` | ci_telemetry/records.rs | daemon | metrics (histogram) |  |
-| `ci.job.log` | ci_telemetry/logs.rs | daemon | logs | Gated off by default: `autonomous.ciTelemetry.logCaptureEnabled` (see [ci-observability](ci-observability.md)). Zero rows on a host without it is expected. |
+| `trace.span` | observability/ops.rs, observability/lifecycle.rs | daemon | spans |  |
+| `ci.run` | *(none: no longer emitted since #17199)* | daemon | logs | The CI telemetry poller was the only producer; CI telemetry reaches the store through the github-events path. The kind stays registered so pre-removal journals still decode and export. |
+| `ci.job` | *(none: no longer emitted since #17199)* | daemon | logs | Same as `ci.run`. |
+| `ci.duration` | *(none: no longer emitted since #17199)* | daemon | metrics (histogram) | Same as `ci.run`. |
+| `ci.job.log` | *(none: no longer emitted since #17199)* | daemon | logs | Same as `ci.run`; the gateway's scrub stage for this kind stays (see [ci-observability](ci-observability.md)). |
 | `metric.points` | observability/ops.rs | daemon | metrics (grouped points) |  |
 | `session.output` | observability/session_output.rs | daemon | logs | Gated off by default: `observability.liveOutput.enabled` / `LOOM_OBSERVABILITY_LIVE_OUTPUT=1`, and needs an OTLP exporter (see [session-output](session-output.md)). Zero rows on a host without it is expected. |
 | `auto_update.tick` | auto_update/tick_telemetry.rs | daemon | logs |  |
@@ -1690,7 +1690,7 @@ capture, and why) so you can produce the equivalent for your own instance.
 |---|---|
 | [`.loom/docs/telemetry-schema.md`](telemetry-schema.md) | Wire envelope, record kinds, visibility contract, local journal |
 | [`.loom/docs/telemetry-fixtures.md`](telemetry-fixtures.md) | Offline synthetic graphs, expected query manifest, and live-comparison limits |
-| [`.loom/docs/ci-observability.md`](ci-observability.md) | Standing policy: every `2amlogic` GitHub Actions run/job/duration/outcome/log captured in SigNoz — poller (#8824; phase-1 reference: config, exactly-once ledger contract, local journal schema, `loom.ci.*` allowlist), completed-job log capture (#8825; phase-2 reference: `ci.job.log` chunking contract, per-job cap + truncation marker, independent `logs_done` idempotency, and why the **gateway** is the redaction boundary), retro surfaces + retention (#8826) |
+| [`.loom/docs/ci-observability.md`](ci-observability.md) | Standing policy: every `2amlogic` GitHub Actions run/job/duration/outcome/log captured in SigNoz — now through the `github-events` path (the daemon poller, #8824/#8825, was retired by #17199); the record vocabulary it defined (`loom.ci.*` allowlist, `ci.job.log` chunking contract, and why the **gateway** is the redaction boundary), retro surfaces + retention (#8826) |
 | [`.loom/docs/telemetry-overhead.md`](telemetry-overhead.md) | What lifecycle instrumentation costs on a representative run, realised attribute/event bounds, and what the measurement excludes |
 | [`.loom/docs/session-output.md`](session-output.md) | Live agent output (`session.output`, #9764): the opt-in live producer contract — schema, content boundary (why a prompt cannot leak and why this cannot enable a managed-cloud export), ordering/de-duplication, gap + truncation signalling, the p95 ≤ 10 s latency budget and why a historical timestamp is not a latency, consumer queries, supported runtimes, rollout |
 | `loom-ui:docs/deploy-runbook.md` | Deploy your own Cloudflare backend end to end |
