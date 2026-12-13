@@ -132,10 +132,12 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b(?:ExpiredToken(?:Exception)?|InvalidClientTokenId"
             r"|UnrecognizedClientException|InvalidAccessKeyId"
-            r"|SignatureDoesNotMatch|AuthFailure|InvalidToken"
+            r"|SignatureDoesNotMatch|AuthFailure|InvalidToken|InvalidIdentityToken"
             r"|TokenRefreshRequired|UnauthorizedSSOTokenError)(?=:|$)"
             r"|(?:the )?security token included in the request is (?:invalid|expired)\b"
             r"|(?:the )?provided token has expired\b"
+            r"|Credentials were refreshed, but the refreshed credentials "
+            r"are still expired\b"
             r"|(?:the )?SSO session associated with this profile has expired\b"
             r"|\bError loading SSO Token\b"
             r"|\bToken has expired and refresh failed\b",
@@ -192,14 +194,13 @@ def _aws_diagnostics(stderr: str) -> Iterator[str]:
     for line in stderr.splitlines():
         detail = _UPLOAD_PATHS.sub("", line.strip())
         service_error = _SERVICE_ERROR.search(detail)
+        # A credential provider can wrap a service error from its subprocess.
+        # Inspect the outer diagnostic first, excluding the service's own prose.
+        outer = detail[: service_error.start()] if service_error else detail
+        for start in _MESSAGE_START.finditer(outer):
+            yield outer[start.end() :]
         if service_error:
-            # The service supplies the code. Its prose may name arbitrary keys.
             yield service_error[1]
-        else:
-            # CLI and provisioner messages may wrap a provider error, for example
-            # "fatal error: Unable to locate credentials".
-            for start in _MESSAGE_START.finditer(detail):
-                yield detail[start.end() :]
 
 
 def _classify_credential_reason(stderr: str) -> str | None:

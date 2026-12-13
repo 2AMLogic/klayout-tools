@@ -22,14 +22,14 @@ from test_pex import (
 
 
 @pytest.mark.parametrize(
-    ("code", "shards"),
+    ("code", "shards", "stage"),
     [
-        ("lost_shard", [{"index": 1, "job_id": "j2", "state": "pending"}]),
-        ("batch_launch_credentials", []),
+        ("lost_shard", [{"index": 1, "job_id": "j2", "state": "pending"}], "collect"),
+        ("batch_launch_credentials", [], "submit"),
     ],
 )
 def test_run_pex_reports_unfinished_shards_and_keeps_finished_corners(
-    tmp_path, resistor_layout, monkeypatch, code, shards
+    tmp_path, resistor_layout, monkeypatch, code, shards, stage
 ):
     """An unrun extracted corner stays resumable even without a remote job."""
     import klayout_tools.pex as pex_module
@@ -70,6 +70,7 @@ def test_run_pex_reports_unfinished_shards_and_keeps_finished_corners(
     assert by_corner["tt/1.800V/27C"]["extracted_value"] == 1.4
     assert by_corner["tt/1.800V/27C"]["status"] != "error"
     assert by_corner["ss/1.620V/-40C"]["status"] == "error"
+    assert by_corner["ss/1.620V/-40C"]["error"]["stage"] == stage
     (leg,) = report["unfinished"]
     assert leg["side"] == "extracted"
     assert leg["corner_ids"] == ["ss/1.620V/-40C"]

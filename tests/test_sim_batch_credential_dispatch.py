@@ -9,8 +9,12 @@ from unittest.mock import Mock
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim_batch_resume, sim_batch_transport, sim_decks_split
-from test_sim_batch import _shard_resume_fixture, _unlaunch
+from klayout_tools import sim, sim_batch_resume, sim_batch_transport, sim_decks_split
+from test_sim_batch import _shard_resume_fixture, _unlaunch, _write_body, _write_request
+from test_sim_batch_launch_credentials import (
+    _install_recording_subprocess,
+    _sharded_request,
+)
 from test_sim_decks_batch_split import _request as _deck_request
 from test_sim_decks_batch_split import _run as _run_decks
 
@@ -170,8 +174,68 @@ def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
             "An error occurred (AccessDenied): arn:aws:s3:::files/ExpiredToken",
             None,
         ),
+        (
+            "An error occurred (AccessDenied) when calling the PutObject operation: "
+            "Error when retrieving credentials from custom-process",
+            None,
+        ),
+        (
+            "botocore.exceptions.CredentialRetrievalError: Error when retrieving "
+            "credentials from custom-process: An error occurred (ExpiredToken)",
+            "unresolvable",
+        ),
         ("launch: cannot open /tmp/NoCredentialsError", None),
     ],
 )
 def test_wrapped_aws_diagnostics(stderr, expected):
     assert sim_batch_transport._classify_credential_reason(stderr) == expected
+
+
+_PROCESS_ERROR = (
+    "Error when retrieving credentials from custom-process: An error occurred "
+    "(AccessDenied) when calling the GetSecretValue operation: Access Denied"
+)
+
+
+@pytest.mark.parametrize(
+    ("upload_error", "launch_error", "remedy"),
+    [
+        (_PROCESS_ERROR, _PROCESS_ERROR, "verify the AWS profile/credentials"),
+        (
+            "Credentials were refreshed, but the refreshed credentials "
+            "are still expired.",
+            "An error occurred (InvalidIdentityToken) when calling the "
+            "AssumeRoleWithWebIdentity operation: Token rejected",
+            "refresh the credentials for the configured AWS profile",
+        ),
+    ],
+    ids=["nested-provider-error", "expired-refresh-and-rejected-web-identity"],
+)
+def test_sharded_report_keeps_provider_stderr_out_of_failed_corners(
+    tmp_path, monkeypatch, upload_error, launch_error, remedy
+):
+    _write_body(tmp_path)
+    sentinel = "private-provider-stderr"
+    _install_recording_subprocess(
+        monkeypatch,
+        fail_upload_shard=1,
+        upload_stderr=(
+            f"upload failed: job.json to s3://artifacts/job.json {upload_error}\n"
+            f"{sentinel}"
+        ),
+        fail_launch_shard=2,
+        launch_stderr=f"fatal error: {launch_error}\n{sentinel}",
+    )
+    request = _write_request(tmp_path, _sharded_request(tmp_path, hosts=3))
+    report = sim.run_sim(
+        str(request), backend="batch", artifacts_dir=str(tmp_path / "out")
+    )
+
+    healthy, upload, launch = report["corners"]
+    assert healthy["status"] == "pass"
+    for corner in (upload, launch):
+        (diagnostic,) = corner["diagnostics"]
+        assert diagnostic["code"] == "batch_launch_credentials"
+        assert remedy in diagnostic["message"]
+        assert "--resume" in diagnostic["message"]
+    assert sentinel not in json.dumps(report)
