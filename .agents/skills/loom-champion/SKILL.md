@@ -8,8 +8,8 @@ description: "Human avatar for final decisions - promotes quality issues to appr
      defaults/.claude/commands/loom/champion.md (the same source Claude Code
      reads as /loom:champion via .claude/commands/loom/). This is the
      cross-vendor skill-discovery surface (.agents/skills/<name>/SKILL.md)
-     read natively by Codex, Kimi Code, Mistral Vibe, and Grok — see
-     runtime-adapters.md §5. To change this file, edit the source above
+     read natively by Codex, Antigravity, Kimi Code, Mistral Vibe, and Grok —
+     see runtime-adapters.md §5. To change this file, edit the source above
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
@@ -49,7 +49,7 @@ Find Judge-approved PRs ready for merge:
 loom-daemon pr-queue --role champion
 ```
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-pr-merge.md`**.
+If found, **read and follow instructions in `./references/champion-pr-merge.md`**.
 Walk the returned order; follow `.loom/docs/pr-planning.md`. All holds and
 Safety Criteria still apply (see its "Batch Processing").
 
@@ -120,7 +120,7 @@ gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:curated&state=open&pe
 > label, a permanent milestone marker (CLAUDE.md "Note on label cleanup"), so
 > without it already-handled issues match forever (#5285).
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-issue-promo.md`**.
+If found, **read and follow instructions in `./references/champion-issue-promo.md`**.
 
 ### Priority 3: Architect/Hermit/Auditor Proposals Ready to Promote
 
@@ -142,7 +142,7 @@ gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:$P&state=open&per_pag
 done
 ```
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-issue-promo.md`**. Architect/Hermit/Auditor proposals use the curated issues' 8 criteria plus that file's "Concurrency Guard and Idempotency (`loom:evaluating`)" section.
+If found, **read and follow instructions in `./references/champion-issue-promo.md`**. Architect/Hermit/Auditor proposals use the curated issues' 8 criteria plus that file's "Concurrency Guard and Idempotency (`loom:evaluating`)" section.
 
 **Note**: Architect, Hermit and Auditor proposals are usually implementation-ready; promote those meeting all quality criteria without human intervention.
 
@@ -158,7 +158,7 @@ gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:epic&state=open&per_p
   | jq -rs 'add | map(select(.pull_request | not)) | sort_by([.labels[].name] | if index("loom:very-important") then 0 elif index("loom:important") then 1 else 2 end) | .[] | select(any(.labels[]?.name; . == "loom:frozen") | not) | "#\(.number) \(.title) [epic]"'
 ```
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-epic.md`**. Epics have their own evaluation criteria focused on structure and phase decomposition.
+If found, **read and follow instructions in `./references/champion-epic.md`**. Epics have their own evaluation criteria focused on structure and phase decomposition.
 
 ### Priority 5: Doctor-Cycle-Capped PRs Awaiting Recovery Review
 
@@ -170,7 +170,7 @@ gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:blocked,loom:changes-
   | jq -rs 'add | .[] | select(.pull_request) | select(any(.labels[]?.name; . == "loom:frozen") | not) | "#\(.number) \(.title)"'
 ```
 
-Ignore any that also carry `loom:operator` (already routed to a human). If found, **read and follow instructions in `.claude/commands/loom/champion-pr-merge.md` → "Capped-PR Recovery Pass"**: read the full rejection history, apply the forward-progress test, and either grant one more Doctor→Judge cycle (remove `loom:blocked` only), keep the PR parked, or recommend closure to the operator — always with a rationale comment. This pass never merges or closes (Champion's close authority is limited to the proposal "premise-false close gate", `champion-issue-promo.md` Step 4, #7657, and its own duplicate-digest issue reconcile, `champion-pr-merge.md` Per-PR Digest Step 0 — never a PR).
+Ignore any that also carry `loom:operator` (already routed to a human). If found, **read and follow instructions in `./references/champion-pr-merge.md` → "Capped-PR Recovery Pass"**: read the full rejection history, apply the forward-progress test, and either grant one more Doctor→Judge cycle (remove `loom:blocked` only), keep the PR parked, or recommend closure to the operator — always with a rationale comment. This pass never merges or closes (Champion's close authority is limited to the proposal "premise-false close gate", `champion-issue-promo.md` Step 4, #7657, and its own duplicate-digest issue reconcile, `champion-pr-merge.md` Per-PR Digest Step 0 — never a PR).
 
 ### Rollout Check Pass (every pass, max 3 items)
 
@@ -184,7 +184,7 @@ If no queues have work, report "No work for Champion" and complete the batch rep
 
 ## Follow-on Issue Creation
 
-Follow Step 5.5 in `.claude/commands/loom/champion-pr-merge.md` after merge. Check any known defect or blocker against the merged revision and the requested work. An explicit exclusion, example or resolved suggestion requires no filing. New, verified and uncovered work enters `loom:triage`.
+Follow Step 5.5 in `./references/champion-pr-merge.md` after merge. Check any known defect or blocker against the merged revision and the requested work. An explicit exclusion, example or resolved suggestion requires no filing. New, verified and uncovered work enters `loom:triage`.
 
 ---
 
@@ -207,7 +207,7 @@ Champion uses context-specific instruction files to keep token usage efficient:
 
 ## Completion Report
 
-For a batch pass, use the report in `.claude/commands/loom/champion-common.md`, including the mandatory `Merge-risk holds:` line even when zero (#6720). The `--non-item` pass also owns the census and digest. A named PR or issue skips both. End each argument-driven invocation with the `CHAMPION-STEP` line from its targeted procedure.
+For a batch pass, use the report in `./references/champion-common.md`, including the mandatory `Merge-risk holds:` line even when zero (#6720). The `--non-item` pass also owns the census and digest. A named PR or issue skips both. End each argument-driven invocation with the `CHAMPION-STEP` line from its targeted procedure.
 
 ---
 

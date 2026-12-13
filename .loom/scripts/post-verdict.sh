@@ -141,7 +141,7 @@
 #   post-verdict.sh <pr-number> <approved|changes-requested> <sha> \
 #       (--body TEXT | --body-file PATH) [--reviews-reconciled TEXT] \
 #       [--overrules-prior TEXT] [--review-started RFC3339] \
-#       [--issue-body-sha N=HASH]... [--acknowledged-comment ID]...
+#       [--issue-body-sha N=HASH|OWNER/REPO#N=HASH]... [--acknowledged-comment ID]...
 #
 #   PATH may be "-" to read the body from stdin.
 #
@@ -183,6 +183,11 @@
 #
 #   --issue-body-sha N=HASH   (repeatable) Issue N's body as you reviewed it:
 #       `printf %s "$(gh api repos/OWNER/REPO/issues/N --jq .body)" | sha256sum | cut -d' ' -f1`.
+#       A bare N is an issue in the PR's own repository. `OWNER/REPO#N=HASH`
+#       names an issue in ANOTHER repository (#16539) — the one a
+#       `Part of OWNER/REPO#N` link tracks the work in; the gate reads that
+#       link there on its own, so hash the body under its qualified key and
+#       pass the whole assignment as one double-quoted argument.
 #
 # Output: whatever `gh pr comment` prints on success (the comment URL) —
 # unchanged, so a caller parsing that output needs no change.
@@ -608,7 +613,11 @@ if [[ "$VERDICT" == "approved" ]]; then
   else
     LEASE_STATE="$(printf '%s\n' "$LEASE_OUT" | sed -n 's/^PR_LEASE_STATE=\([a-z-]*\).*/\1/p' | head -n1)"
     if [[ "$LEASE_STATE" != "held-self" ]]; then
-      echo "post-verdict.sh: REFUSING to post an approval on PR #$PR — the caller does not hold a live Judge lease (PR_LEASE_STATE=${LEASE_STATE:-unknown}, exit $LEASE_RC) (#13055). Nothing was posted. Stand down: do NOT retry; release the lease with the gate-refused reason so the no-verdict backstop holds the PR only briefly (loom-daemon lease pr release $PR --role judge --watch-pid ... --skip-reason gate-refused:lease)." >&2
+      LEASE_CLAIM_HINT=""
+      if [[ "$LEASE_STATE" == "free" ]]; then
+        LEASE_CLAIM_HINT=" (if no lease was claimed before reviewing, a Judge session must claim one first: loom-daemon lease pr claim $PR --role judge --watch-pid \"\${LOOM_AGENT_SESSION_PID:-\${CLAUDE_PID:-\$PPID}}\")"
+      fi
+      echo "post-verdict.sh: REFUSING to post an approval on PR #$PR — the caller does not hold a live Judge lease (PR_LEASE_STATE=${LEASE_STATE:-unknown}, exit $LEASE_RC) (#13055)${LEASE_CLAIM_HINT}. Nothing was posted. Stand down: do NOT retry; release the lease with the gate-refused reason so the no-verdict backstop holds the PR only briefly (loom-daemon lease pr release $PR --role judge --watch-pid ... --skip-reason gate-refused:lease)." >&2
       exit 10
     fi
   fi

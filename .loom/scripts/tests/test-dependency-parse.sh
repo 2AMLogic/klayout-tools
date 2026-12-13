@@ -51,7 +51,7 @@ if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
 else
     PROMPT_DIR="$(cd "$SCRIPTS_DIR/../.claude/commands/loom" && pwd)"
 fi
-GUIDE_MD="$PROMPT_DIR/guide.md"
+GUIDE_MD="$PROMPT_DIR/guide-unblocking.md"
 CHAMPION_MD="$PROMPT_DIR/champion-pr-merge.md"
 CHAMPION_COMMON_MD="$PROMPT_DIR/champion-common.md"
 

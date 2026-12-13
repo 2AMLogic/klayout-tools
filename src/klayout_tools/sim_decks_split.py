@@ -34,6 +34,7 @@ from . import (
     sim_batch,
     sim_batch_plan,
     sim_batch_shards,
+    sim_batch_transport,
     sim_decks,
     sim_decks_attach,
     sim_decks_collect,
@@ -232,9 +233,12 @@ def run_split(
                 index, ids, job_id, "failed"
             )
         try:
-            sim_batch.submit_job(config, job_id, spec)
-            manifest.mark(index, "submitted")
-            sim_batch.launch_job(config, job_id, on_phase=partial(manifest.mark, index))
+            with sim_batch_transport.scope_sharded_metadata_env():
+                sim_batch.submit_job(config, job_id, spec)
+                manifest.mark(index, "submitted")
+                sim_batch.launch_job(
+                    config, job_id, on_phase=partial(manifest.mark, index)
+                )
             manifest.mark(index, "launched")
             report = sim_decks_collect.collect(
                 config,

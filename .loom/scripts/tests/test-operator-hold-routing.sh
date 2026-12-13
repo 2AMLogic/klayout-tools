@@ -206,7 +206,7 @@ done
 # --- Test 6: Doctor reads operator direction as input (#17032)
 echo ""
 echo "Test 6: doctor.md routes operator direction into the fix cycle, not to a hold"
-DOCTOR_RULE="$(awk '/^### Routing to a human/ { on = 1; print; next } on && /^###? / { exit } on { print }' "$ROLE_DIR/doctor.md")"
+DOCTOR_RULE="$(awk '/^### Routing to a human/ { on = 1; print; next } on && /^###? / { exit } on { print }' "$ROLE_DIR/doctor-finding-work.md")"
 for needle in 'gives direction rather than asking' 'not a routing trigger' 'hand back to review'; do
     if [[ "$DOCTOR_RULE" == *"$needle"* ]]; then
         pass "doctor.md's routing section names \"$needle\""

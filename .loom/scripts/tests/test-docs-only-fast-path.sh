@@ -1018,9 +1018,9 @@ assert_doc_contains "$JUDGE_MD" \
 # edit (#15048 AC: judge.md and SKILL.md stay in lockstep). Mirror of the
 # PROMPT_DIR probe above (#6725).
 if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
-    JUDGE_SKILL_MD="$SCRIPTS_DIR/../../.agents/skills/loom-judge-docs-only-fast-path/SKILL.md"
+    JUDGE_SKILL_MD="$SCRIPTS_DIR/../../.agents/skills/loom-judge/references/judge-docs-only-fast-path.md"
 else
-    JUDGE_SKILL_MD="$SCRIPTS_DIR/../.agents/skills/loom-judge-docs-only-fast-path/SKILL.md"
+    JUDGE_SKILL_MD="$SCRIPTS_DIR/../.agents/skills/loom-judge/references/judge-docs-only-fast-path.md"
 fi
 assert_eq "$(worklog_fn_block "$JUDGE_MD")" "$(worklog_fn_block "$JUDGE_SKILL_MD")" \
     "judge-docs-only-fast-path.md and its SKILL.md ship a byte-identical worklog gate (#15048)"

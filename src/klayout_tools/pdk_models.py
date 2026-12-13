@@ -905,9 +905,8 @@ class DeviceBinding:
       them), junction ``l``/``w`` derived from the device's measured ``A``/``P``
       exactly as for a capacitor plate, and for the same reason: KLayout's
       diode extractor reports the junction's area and perimeter, not a
-      rectangle. Only emitted for a family listed in
-      :data:`~klayout_tools.pdk_diode_models.DIODE_PARAM_STYLE`
-      (issue #5491).
+      rectangle. Needs a curated call shape in :mod:`~klayout_tools.pdk_diode_models`
+      (``l``/``w``, issue #5491; or :attr:`states_area_perim`, issue #9882).
     - ``"bipolar"`` -- terminals ``C B E`` (matching the vendor subcircuit's
       real three-terminal ``c b e`` declaration); no ``L``/``W`` params (the
       geometry is encoded by :attr:`variants`, selected by measured ``AE``).
@@ -977,6 +976,7 @@ class DeviceBinding:
     flavour_subckts: dict[str, str] = field(default_factory=dict)
     geometry_style: str = GEOMETRY_STYLE_UNIT_SUFFIX
     narrow_fallback: tuple[float, str] | None = None
+    states_area_perim: bool = False
 
 
 #: (deck_name, pdk_variant_family) -> {deck ResistorDevice.name -> subckt name}.

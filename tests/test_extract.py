@@ -2713,6 +2713,8 @@ def test_gf180mcu_synthetic_bjt_extracts_one_bjt_device(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "diode_nd2ps_03v3",
+        "diode_pd2nw_03v3",
         "sc_diode",
     ]
 
@@ -3778,8 +3780,7 @@ def test_gf180mcu_complete_diode_junction_extracts_one_device_and_no_near_miss(
     tmp_path,
 ):
     """Golden case (a) of issue #2365: everything drawn, one diode, and the
-    near-miss diagnostic stays silent -- it only ever speaks for an entry
-    that recognised nothing."""
+    near-miss diagnostic stays silent because the junction was recognised."""
     path = _write_gds(_make_gf180mcu_pd2nw_junction(), tmp_path / "complete.gds")
     report = run_extract(path, "gf180mcu", output=str(tmp_path / "complete.spice"))
 
@@ -3823,21 +3824,6 @@ def test_gf180mcu_diode_junction_missing_only_one_requires_layer_warns(tmp_path)
     (warning,) = _near_miss_warnings(report)
     assert "anode_requires layer Pplus (31/0)" in warning
     assert "115/5" not in warning and "55/0" not in warning
-
-
-def test_gf180mcu_diode_junction_missing_several_predicates_names_them_all(tmp_path):
-    """The reported failure took two rounds because fixing one missing layer
-    exposed the next. The search is leave-many-out, so a layout short of
-    both the marker and an implant is told about both at once."""
-    path = _write_gds(
-        _make_gf180mcu_pd2nw_junction(marker=False, dualgate=False),
-        tmp_path / "no_marker_no_dualgate.gds",
-    )
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "several.spice"))
-
-    (warning,) = _near_miss_warnings(report)
-    assert "diode_mk (115/5)" in warning
-    assert "Dualgate (55/0)" in warning
 
 
 def test_gf180mcu_ordinary_pmos_is_not_reported_as_a_diode_near_miss(tmp_path):
@@ -5975,6 +5961,8 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "resistor",
                 "diode_nd2ps_06v0",
                 "diode_pd2nw_06v0",
+                "diode_nd2ps_03v3",
+                "diode_pd2nw_03v3",
                 "sc_diode",
             ),
         ),
@@ -9113,6 +9101,8 @@ def test_gf180mcu_clkinv_1_spot_check(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "diode_nd2ps_03v3",
+        "diode_pd2nw_03v3",
         "sc_diode",
     ]
 

@@ -58,10 +58,10 @@ PR_WORKTREE_SH="$SCRIPTS_DIR/pr-worktree.sh"
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/doctor.md" ]]; then
-    DOCTOR_MD="$REPO_ROOT/.claude/commands/loom/doctor.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/doctor-worktree.md" ]]; then
+    DOCTOR_MD="$REPO_ROOT/.claude/commands/loom/doctor-worktree.md"
 else
-    DOCTOR_MD="$REPO_ROOT/defaults/.claude/commands/loom/doctor.md"
+    DOCTOR_MD="$REPO_ROOT/defaults/.claude/commands/loom/doctor-worktree.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -1115,8 +1115,8 @@ cd "$REPO_ROOT"
 # --- Test 6: Judge guidance and helper --help agree on the fallback (#11194) ---
 echo ""
 echo "Test 6: judge.md and pr-worktree.sh --help agree (no fabricated judge-* checkout)"
-JUDGE_MD="$REPO_ROOT/defaults/.claude/commands/loom/judge.md"
-[[ -f "$REPO_ROOT/.claude/commands/loom/judge.md" ]] && JUDGE_MD="$REPO_ROOT/.claude/commands/loom/judge.md"
+JUDGE_MD="$REPO_ROOT/defaults/.claude/commands/loom/judge-worktree.md"
+[[ -f "$REPO_ROOT/.claude/commands/loom/judge-worktree.md" ]] && JUDGE_MD="$REPO_ROOT/.claude/commands/loom/judge-worktree.md"
 HELP_OUT=$("$PR_WORKTREE_SH" --help 2>&1)
 assert_grep "pr-worktree\.sh <PR_NUMBER>" "$JUDGE_MD" \
     "judge.md routes the no-builder-checkout case through pr-worktree.sh"
@@ -1167,8 +1167,8 @@ EOF
 chmod +x "$SELECT/bin/gh"
 
 for role in judge doctor; do
-    prompt="$REPO_ROOT/defaults/.claude/commands/loom/$role.md"
-    [[ -f "$prompt" ]] || prompt="$REPO_ROOT/.claude/commands/loom/$role.md"
+    prompt="$REPO_ROOT/defaults/.claude/commands/loom/$role-worktree.md"
+    [[ -f "$prompt" ]] || prompt="$REPO_ROOT/.claude/commands/loom/$role-worktree.md"
     awk '/^# PR worktree selection$/{capture=1;next}
          /^# End PR worktree selection$/{exit}
          capture && /^```$/{fence=1;next}

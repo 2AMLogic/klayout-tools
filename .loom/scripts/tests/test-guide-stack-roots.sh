@@ -43,7 +43,8 @@ if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
 else
     PROMPT_DIR="$(cd "$SCRIPTS_DIR/../.claude/commands/loom" && pwd)"
 fi
-GUIDE_MD="$PROMPT_DIR/guide.md"
+GUIDE_MD="$PROMPT_DIR/guide-unblocking-pr.md"
+GUIDE_UNBLOCKING_MD="$PROMPT_DIR/guide-unblocking.md"
 
 TESTS_RUN=0
 TESTS_FAILED=0
@@ -307,7 +308,12 @@ fi
 ROOTS_RC=
 
 echo "Test 14: the shipped cycle driver reaches guide_stack_roots (judge #15994 finding 1)"
-for f in "$GUIDE_MD" "$PROMPT_DIR/../../../.agents/skills/loom-guide/SKILL.md"; do
+if [[ -d "$SCRIPTS_DIR/../../.agents/skills" ]]; then
+    GUIDE_UNBLOCKING_SKILL="$SCRIPTS_DIR/../../.agents/skills/loom-guide/references/guide-unblocking.md"
+else
+    GUIDE_UNBLOCKING_SKILL="$SCRIPTS_DIR/../.agents/skills/loom-guide/references/guide-unblocking.md"
+fi
+for f in "$GUIDE_UNBLOCKING_MD" "$GUIDE_UNBLOCKING_SKILL"; do
     [[ -f "$f" ]] || continue
     DRIVER="$(sed -n '/^check_and_unblock() {$/,/^}$/p' "$f")"
     if grep -qE '^[[:space:]]+guide_stack_roots([[:space:]]|$)' <<<"$DRIVER"; then

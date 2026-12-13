@@ -48,10 +48,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # first (consumer repos, and Loom's own dogfooded checkout), falling back to
 # the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-unblocking.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-unblocking.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"

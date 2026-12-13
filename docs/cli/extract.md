@@ -3115,22 +3115,23 @@ plain dual-diode clamp (`D0 DVSS DVDD diode_nd2ps_06v0`,
 geometry extracts as **no device at all**, so `klt lvs` cannot verify any
 diode-based clamp.
 
-| Deck | `devices[].class` | Models | Anode | Cathode | Marker | Also requires |
-| ---- | ----------------- | ------ | ----- | ------- | ------ | ------------- |
-| `gf180mcu` | `diode_nd2ps_06v0` | `gf180mcu_fd_pr__diode_nd2ps_06v0` (n+ diffusion in p-substrate) | *substrate* (no drawn mask — tied to the deck's `substrate_net`) | `Comp` 22/0 | `diode_mk` 115/5 | `Nplus` 32/0, `Dualgate` 55/0; excludes `Nwell` 21/0, `DNWELL` 12/0 |
-| `gf180mcu` | `diode_pd2nw_06v0` | `gf180mcu_fd_pr__diode_pd2nw_06v0` (p+ diffusion in Nwell) | `Comp` 22/0 | `Nwell` 21/0 | `diode_mk` 115/5 | `Pplus` 31/0, `Dualgate` 55/0; excludes `DNWELL` 12/0 |
+| Deck | `devices[].class` | Models | Anode | Cathode | Marker | Also requires | Excludes |
+| ---- | ----------------- | ------ | ----- | ------- | ------ | ------------- | -------- |
+| `gf180mcu` | `diode_nd2ps_06v0` | `gf180mcu_fd_pr__diode_nd2ps_06v0` (n+ diffusion in p-substrate) | *substrate* (no drawn mask — tied to the deck's `substrate_net`) | `Comp` 22/0 | `diode_mk` 115/5 | `Nplus` 32/0, `Dualgate` 55/0 | `Nwell` 21/0, `DNWELL` 12/0 |
+| `gf180mcu` | `diode_pd2nw_06v0` | `gf180mcu_fd_pr__diode_pd2nw_06v0` (p+ diffusion in Nwell) | `Comp` 22/0 | `Nwell` 21/0 | `diode_mk` 115/5 | `Pplus` 31/0, `Dualgate` 55/0 | `DNWELL` 12/0 |
+| `gf180mcu` | `diode_nd2ps_03v3` | `gf180mcu_fd_pr__diode_nd2ps_03v3` (n+ diffusion in p-substrate) | *substrate*, as above | `Comp` 22/0 | `diode_mk` 115/5 | `Nplus` 32/0 | `Nwell` 21/0, `DNWELL` 12/0, `Dualgate` 55/0, `v5_xtor` 112/1 |
+| `gf180mcu` | `diode_pd2nw_03v3` | `gf180mcu_fd_pr__diode_pd2nw_03v3` (p+ diffusion in Nwell) | `Comp` 22/0 | `Nwell` 21/0 | `diode_mk` 115/5 | `Pplus` 31/0 | `DNWELL` 12/0, `Dualgate` 55/0, `v5_xtor` 112/1 |
 
-Both classes are **marker-gated *and* predicate-gated**: every layer in the
-last two columns has to cover the same geometry at once, and a layout
-missing any single one of them recognises nothing at all. Query that set
-from the installed deck with `klt deck devices --deck gf180mcu --class
-diode_pd2nw_06v0` rather than transcribing this table, and see "Marker-gated
-and predicate-gated device classes" below for the `warnings[]` entry a near
-miss now earns instead of a silent `device_count: 0` (issue #2365).
+For each class, the drawn terminal layers, marker and required layers must
+overlap. Excluded layers cut away geometry from that overlap. The 6 V classes
+require `Dualgate`. The 3.3 V classes exclude both `Dualgate` and `v5_xtor`.
+Run `klt deck devices --deck gf180mcu --class diode_pd2nw_06v0` to inspect
+the installed deck's predicates. See "Marker-gated and predicate-gated device
+classes" below for the near-miss diagnostic (issue #2365).
 
 KLayout forms the device from the two terminal regions' **geometric
 overlap** and reports that overlap's area (`A`) and perimeter (`P`), which
-`klt extract` surfaces as `devices[].params.area_um2`/`perimeter_um`. Both
+`klt extract` surfaces as `devices[].params.area_um2`/`perimeter_um`. These
 entries are transcribed from gf180mcu's own official KLayout LVS deck
 (`klayout/lvs/rule_decks/diode_derivations.lvs` /
 `diode_extraction.lvs`) — see `decks/gf180mcu.py`'s provenance note for the
@@ -3143,11 +3144,14 @@ Points worth knowing:
   name (`D$1 vsubs CATH diode_nd2ps_06v0 A=1P P=4U`), exactly the fidelity
   level the MOS/bipolar recognisers already provide — a consumer simulating
   the netlist supplies a matching `.model`. `--pdk` model binding (see
-  "SPICE model binding" below) binds **one** diode family today: `sg13g2`'s
-  `dantenna`/`dpantenna` are written as `X … <class> l=… w=…` calls on their
-  real PDK subcircuits (issue #5491). Every other deck's diode classes keep
-  the bare primitive form, like gf180mcu's `bjt`. Without `--pdk`, every
-  deck — `sg13g2` included — still writes the bare `D` card above.
+  "SPICE model binding" below) binds **two** diode families today: `sky130`'s
+  eight `diode_pw2nd_*`/`diode_pd2nw_*` classes are written as
+  `X … sky130_fd_pr__<class> area=… perim=…` calls in bare µm²/µm units
+  (issue #9882), and `sg13g2`'s `dantenna`/`dpantenna` are written as
+  `X … <class> l=… w=…` calls on their real PDK subcircuits (issue #5491).
+  Every other deck's diode classes (such as `gf180mcu`'s) keep the bare
+  primitive form, like gf180mcu's `bjt`. Without `--pdk`, every deck —
+  `sky130` and `sg13g2` included — still writes the bare `D` card above.
 - **Card spelling: `A=`/`P=` in the extraction, `area=`/`pj=` for ngspice.**
   The written netlist keeps KLayout's `A=`/`P=` instance parameters because
   `klt lvs` reads it back through KLayout's SPICE reader, which reads
@@ -3200,9 +3204,10 @@ Points worth knowing:
   `tap` nor `well_label` — so that terminal is a floating, anonymous net
   unless the well node picks up a name some other way. Exactly the same gap
   as the BJT base terminal's, documented above.
-- **Other PN junction flavours.** The 3.3V (`_03v3`) and deep-nwell (`_dn`)
-  variants and the `diode_nw2ps_*`, `diode_pw2dw_*` and `diode_dw2ps_*`
-  well-diode families are outside the curated deck's coverage.
+- **Other PN junction flavours.** The 3.3 V (`_03v3`) pair is modelled, as the
+  table above shows. The deep-nwell (`_dn`) variants and the `diode_nw2ps_*`,
+  `diode_pw2dw_*` and `diode_dw2ps_*` well-diode families are outside the
+  curated deck's coverage.
 
 **GF180D Schottky diode (`sc_diode`).** Inside marker 241/0 and deep N-well
 12/0, each unimplanted COMP finger forms a Schottky anode. The adjacent
@@ -3262,7 +3267,7 @@ a prerequisite the others do not:
 
 | Deck | Markerless *and* predicate-free | Marker-gated and/or predicate-gated |
 | ---- | ------------------------------- | ----------------------------------- |
-| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the `ppolyf_*`/`npolyf_u` poly resistors and `nplus_u`/`pplus_u` diffusion resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0, `Nplus` 32/0 or `Resistor` 62/0; `pplus_u` also inside `Nwell` 21/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0), `sc_diode` (Schottky marker 241/0, unimplanted COMP and Nplus COMP in DNWELL) |
+| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the `ppolyf_*`/`npolyf_u` poly resistors and `nplus_u`/`pplus_u` diffusion resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0, `Nplus` 32/0 or `Resistor` 62/0; `pplus_u` also inside `Nwell` 21/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0), `diode_nd2ps_03v3`/`diode_pd2nw_03v3` (`diode_mk` **plus** `Nplus`/`Pplus`, outside `Dualgate` and `v5_xtor` 112/1), `sc_diode` (Schottky marker 241/0, unimplanted COMP and Nplus COMP in DNWELL) |
 | `sky130` | `nfet`, both `cap_mim` classes | `pfet`, `pnp`, the eight `diode_pw2nd_*`/`diode_pd2nw_*` diodes (`areaid.diode` 81/23 **plus** `nsdm`/`psdm` and an `hvi`/`lvtn`/`hvtp` flavour predicate), every `res_*` resistor (marker-gated — one shared 66/13 marker for the three `res_*_po`, a per-level 68/13…72/13 one for each `res_generic_m*`; `res_high_po`/`res_xhigh_po` also carry implant `requires`) |
 | `sg13g2` | `nfet`, `cap_cmim` | `pfet`, `rfcmim`, both `cap_cmom*` MoM caps, every resistor, `dantenna`/`dpantenna` |
 | `sg13cmos5l` | `nfet` | `pfet`, both `cap_cmom*` MoM caps, every resistor |
@@ -3291,18 +3296,20 @@ found the missing `diode_mk` marker by reading the deck's Python source, and
 the second found that adding it alone *still* gave `device_count: 0` because
 the anode's `Pplus` + `Dualgate` predicates were missing too.
 
-**`klt extract` now names what is missing.** When a junction-diode entry
-recognises no device at all, but geometry on the layout satisfies every
-predicate of the class except one or more members of its
-marker/`requires` set, `warnings[]` carries one aggregate line per device
-class naming each missing layer by name *and* layer/datatype pair:
+**`klt extract` names the missing layers.** For unclaimed junction geometry
+that lacks part of a class's marker/`requires` set, `warnings[]` gives
+one aggregate line per class and missing-layer set, with layer names and
+layer/datatype pairs. Each unclaimed junction is judged on its own: a layer
+drawn at a different junction, or a marker polygon it shares with a
+recognised junction, never changes which layers this one is missing. Sibling
+classes are compared at the candidate junction even if one of them has
+extracted elsewhere in the layout.
 
 ```
 1 candidate 'diode_pd2nw_06v0' region matches every other drawn-layer
 predicate of that device class but is missing its device-recognition marker
-diode_mk (115/5) -- so this geometry extracted as no device at all rather
-than as a diode, and the zero device count for this class is not evidence
-that the layout contains none. Draw the missing layer(s), or run `klt deck
+diode_mk (115/5). This junction geometry went unrecognised.
+Draw the missing layer(s), or run `klt deck
 devices --deck gf180mcu --class diode_pd2nw_06v0` for ...
 ```
 
@@ -3311,6 +3318,14 @@ Points worth knowing:
 - **Several missing members are reported at once.** The search is
   leave-many-out, so a layout short of both the marker and an implant is told
   about both in one run rather than one per pass.
+- **Each junction names its own missing layers.** Two junctions with
+  different faults give two lines, even when they belong to sibling classes:
+  a 6 V junction without `diode_mk` beside a marked 3.3 V junction without
+  `Pplus` is reported for both. A junction that lacks only an implant under
+  a `diode_mk` shared with a recognised diode is told about the implant
+  alone. A bare, unimplanted `Comp` under a diode marker is a near miss of
+  the n+ class and is named as one, since it cannot be told apart from an n+
+  diode that lost its `Nplus`.
 - **A terminal's own declared layer is never reported as missing.** Without
   the anode/cathode conductor there is no junction-shaped region left to be
   "one layer short of a diode" — only a bare implant or marker patch, which
@@ -5973,6 +5988,7 @@ X$1 Y A VGND vsubs sky130_fd_pr__nfet_01v8 L=0.15 W=0.65 AS=0.234 AD=0.234 PS=1.
 X$7 RA RB sky130_fd_pr__res_generic_po l=6 w=1
 X$8 net1 net2 sky130_fd_pr__cap_mim_m3_1 l=10 w=5
 X$9 vsubs BASE EMIT sky130_fd_pr__pnp_05v5_W0p68L0p68
+X$10 vsubs CATH sky130_fd_pr__diode_pw2nd_05v5 area=10 perim=14
 ```
 
 The device is bound via small curated per-class tables in
@@ -6026,7 +6042,7 @@ recognised analog device classes):
 | Capacitor (MiM) | ✅ | ✅ | ✅ `cap_cmim`/`rfcmim` (issue #1470) | `l`/`w` (sky130 or sg13g2) or `c_length`/`c_width` (gf180mcu), derived from the extracted plate area+perimeter |
 | Capacitor (MoM) | — (no MoM recognition in that deck) | — (no MoM recognition in that deck) | ❌ (bare, unmodelled-value card — `cap_cmomi`/`cap_cmomf` are recognised as of issue #1466, on `sg13g2` **and** `sg13cmos5l`, with no `C` at all to bind; a curated `--pdk` model table is out of scope until this device gets a real compact model to bind against) | n/a |
 | Bipolar | ✅ (`pnp`) | ❌ (carve-out) | — (no bipolar recognition in that deck yet) | none — a geometry-named variant selected by emitter area |
-| Junction diode | ❌ (bare `D` card — see the sg13g2 note below for what is and is not settled) | ❌ (bare `D` card) | ✅ `dantenna`/`dpantenna` (issue #5491) | `l`/`w`, derived from the extracted junction area+perimeter |
+| Junction diode | ✅ all 8 `diode_pw2nd_*`/`diode_pd2nw_*` classes (issue #9882) | ❌ (bare `D` card) | ✅ `dantenna`/`dpantenna` (issue #5491) | `area`/`perim` (sky130, bare µm²/µm) or `l`/`w` (sg13g2, derived from the extracted junction area+perimeter) |
 
 MOS flavour note (issue #1111, extended to sky130 by issue #1369): gf180mcu's
 and sky130's `nfet`/`pfet` bindings are no longer a single fixed subcircuit
@@ -6097,12 +6113,22 @@ left at the subcircuit default of 4 — the extractor does not measure it.
 `klt lvs` reads the same call back (`docs/cli/lvs.md` → "Per-deck coverage"):
 `X … dantenna l=.. w=..` converts to `D … dantenna A=l·w P=2(l+w)`, so a
 reference netlist calling the PDK subcircuit compares on real area and
-perimeter against the layout-extracted side. sky130's and gf180mcu's diode
-classes are deliberately **not** bound in this direction: whether their
-class-named bare `D` cards resolve against those PDKs was not re-verified
-when this landed, so no forward binding was fabricated for them (their
-subcircuits are still recognised on the *ingestion* side, where sky130's have
-been curated since issue #4319).
+perimeter against the layout-extracted side.
+
+sky130 junction-diode note (issue #9882): all eight curated classes
+(`diode_pw2nd_05v5{,_lvt,_nvt}`, `diode_pw2nd_11v0`,
+`diode_pd2nw_05v5{,_lvt,_hvt}`, `diode_pd2nw_11v0`) bind to their
+`sky130_fd_pr__`-prefixed two-terminal wrapper subcircuits
+(`X … <anode> <cathode> sky130_fd_pr__diode_pw2nd_05v5 area=10 perim=14`),
+defined in `libs.tech/ngspice/sky130_fd_pr__model__r+c.model.spice` (included
+by `sky130.lib.spice`'s `tt` library) and
+`libs.tech/combined/continuous/models_diodes.spice`. Each wrapper forwards its
+first and second terminals directly to an internal `D` card and passes `area`
+and `perim` as `area` and `pj` in bare µm²/µm units (matching the model cards'
+`1e-12`/`1e-6` junction scaling). Without `--pdk`, extraction still writes the
+bare `D … A=… P=…` card. `klt lvs` reads the `--pdk`-bound `X` call back via
+the existing issue #4319 ingestion path (`area`/`perim` → `A`/`P`). `gf180mcu`'s
+diode classes remain unbound in the forward direction (bare `D` cards).
 
 sg13g2 resistor note (issue #1457): `rsil`/`rppd`/`rhigh` bind to their real,
 identically-named 3-terminal subcircuits (`X … rsil l=… w=…`, the bulk-tie

@@ -599,6 +599,7 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "budget_exceeded",
         "orphaned",
         "lost_shard",
+        "batch_launch_credentials",
         "timeout_budget_unreachable",
         "batch_job_failed",
         "batch_job_timeout",
@@ -628,9 +629,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         sim_mc_frozen_stat.FROZEN_STAT_CODE,
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
-        # Report-level (top-level `diagnostics[]`): a `corners.supply_v` key
-        # that is a near-miss of a readable voltage source over an unresolved
-        # include closure (issue #9463); a warning, emitted in `--dry-run` too.
+        # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
+        # unresolved include closure; a warning, emitted in `--dry-run` too.
         SUPPLY_V_NEAR_MISS_CODE,
     }
 )

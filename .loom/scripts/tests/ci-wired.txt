@@ -68,6 +68,7 @@ test-champion-park-marker-dedupe.sh
 test-champion-post-claim-recheck.sh
 test-champion-premise-false-close.sh
 test-champion-promotion-throughput.sh
+test-champion-protected-merge.sh
 test-champion-ratification-hold.sh
 test-doctor-champion-hold-conflict.sh
 test-champion-resync-waiver.sh
@@ -256,6 +257,9 @@ test-script-helper-version-floor.sh
 test-session-mode.sh
 test-spawn-codex-sandbox-noop.sh
 test-spawn-codex-session-down.sh
+# #17322: spawn-claude/spawn-codex missing-lib sandbox fallback stub refuses when the sandbox is enabled by env or config. Hermetic: temp tree, stubbed binaries, no network.
+test-spawn-sandbox-fallback.sh
+test-spawn-sandbox.sh
 test-stale-claim-standdown-suppression.sh
 test-stop-hook-subcommand-skew.sh
 test-sweep-auto-stack.sh
@@ -356,6 +360,7 @@ defaults/hooks/tests/test-hook-wiring.sh
 defaults/hooks/tests/test-methodology-inject.sh
 defaults/hooks/tests/test-skill-router.sh
 defaults/hooks/tests/test-guard-cdpath-root-resolution.sh
+defaults/hooks/tests/test-guard-agy-bridge.sh
 
 # tests/install/ — installer/uninstaller unit suites, wired since #5275 (were
 # previously orphaned entirely — appeared in ci.yml only as a paths-filter
@@ -444,3 +449,7 @@ test-spawn-agy-daemon-floor.sh
 # jq only. SKIPs (exit 0) in an installed copy, where the repo-root gate is
 # not shipped.
 test-ci-result-gate.sh
+# #17331: spawn-freehand.sh / guard-freehand-bridge.sh contract and security
+# tests plus LOOM_PROMPT_PROFILE=minimal prompt expansion. Hermetic: the
+# `gh pr merge` string is a guard-input fixture, never executed; temp dirs only.
+test-spawn-freehand.sh

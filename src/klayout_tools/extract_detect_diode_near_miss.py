@@ -1,11 +1,7 @@
 """``klt extract`` diode near-miss geometry diagnostic (issue #5736).
 
-Split out of `extract.py` to keep it under its file-size ceiling. A move, not
-a rewrite: the code below is byte-for-byte what lived inline there. It is the
-layout-geometry counterpart of `extract_detect_block.py` -- it reads
-``layout`` / ``top_cell`` / ``deck`` geometry after the extraction pass and
-only appends to ``warnings[]``; it never changes a net, a device, a bound
-model or a rule threshold. `extract.py` re-exports ``_diode_required_terms``.
+This diagnostic reads junction geometry after the extraction pass and
+appends to ``warnings[]``. `extract.py` re-exports ``_diode_required_terms``.
 """
 
 from __future__ import annotations
@@ -89,9 +85,9 @@ def _diode_near_miss(
     diode: DiodeDevice,
     claimed: kdb.Region,
     dummy: kdb.Region,
-) -> tuple[list[tuple[str, tuple[int, int]]], int, kdb.Region]:
-    """Which member(s) of ``diode``'s drawn-layer predicate set a layout is
-    missing, when that entry recognised **no** junction at all (issue #2365).
+) -> list[tuple[list[tuple[str, tuple[int, int]]], kdb.Region]]:
+    """Find the missing drawn-layer predicates at each unclaimed junction
+    that nearly matches ``diode`` (issue #2365).
 
     ``klt extract`` reporting ``device_count: 0`` with an empty ``warnings[]``
     is indistinguishable from "this layout legitimately contains no device of
@@ -103,50 +99,47 @@ def _diode_near_miss(
     "which of the N layers am I missing?" was to read the deck's
     ``DiodeDevice`` entry field by field.
 
-    The search is a single greedy pass over :func:`_diode_required_terms`:
-    intersect the candidate region with each predicate in turn, and whenever
-    a predicate would empty it, record that predicate as *missing* and carry
-    the un-narrowed region forward instead. What survives at the end is
-    geometry that satisfies every predicate except the recorded ones -- and
-    because the real junction came out empty, each recorded predicate is by
-    construction a layer that is either not drawn at all or does not cover
-    this geometry. Multiple missing members are found in one pass (the
-    reported failure took two rounds precisely because fixing one exposed
-    the next).
+    A *junction site* is one connected polygon of the diode's drawn terminal
+    layer (the anode's, else the cathode's -- at most one is substrate-formed)
+    that no other recognised structure claims. Each site runs its own greedy
+    pass over :func:`_diode_required_terms`: intersect the site's geometry with
+    each predicate in turn, and whenever a predicate would empty it, record
+    that predicate as *missing* for that site and carry the un-narrowed
+    geometry forward instead. A predicate drawn at a *different* site never
+    satisfies this one, and a marker polygon spanning a recognised site and
+    this one still covers this one -- the layers a site is missing are decided
+    before sites are grouped, never by what the rest of the layout draws.
+    Multiple missing members are found in one pass (the reported failure took
+    two rounds precisely because fixing one exposed the next).
 
     A terminal's **own** declared layer is exempt from that treatment: if
-    intersecting it empties the candidate the search stops and reports
-    nothing at all. Without the anode/cathode conductor there is no
-    junction-shaped region left to be "one layer short of a diode" -- only a
-    bare implant or marker patch, which a layout draws for all sorts of
-    unrelated reasons.
+    intersecting it empties a site's geometry the site is dropped and reports
+    nothing. Without the anode/cathode conductor there is no junction-shaped
+    region left to be "one layer short of a diode" -- only a bare implant or
+    marker patch, which a layout draws for all sorts of unrelated reasons.
 
     Both terminals' ``excludes`` (and the deck's ``dummy`` marker) are
-    applied at every step and are never dropped: geometry an ``excludes``
-    layer removes was disqualified deliberately, and a dummy-marked device
-    is suppressed deliberately, so neither is a near miss.
+    removed from the sites up front and are never dropped: geometry an
+    ``excludes`` layer removes was disqualified deliberately, and a
+    dummy-marked device is suppressed deliberately, so neither is a near miss.
 
     ``claimed`` is geometry another recognised structure already explains --
     :func:`_collect_diode_near_miss_warnings` passes the MOS active islands
     (every component of the deck's ``active`` layer a gate crosses), the
-    deck's resolved well/substrate-tap geometry and the heads of every
-    recognised diffusion resistor (issue #9427). Candidates touching it are
-    dropped, which is
-    what keeps this quiet on ordinary layouts: a 6V PMOS's p+-in-Nwell
-    source/drain satisfies every ``diode_pd2nw_06v0`` predicate but the
-    marker, an n+ substrate tie satisfies every ``diode_nd2ps_06v0``
-    predicate but the marker, and an ``nplus_u`` resistor's head is the same
-    n+-with-a-contact shape -- there the terminal of an extracted device, not
-    "no device at all". Without this filter every such structure would be
-    reported as a missing-marker near miss on every layout.
+    deck's resolved well/substrate-tap geometry, the heads of every
+    recognised diffusion resistor (issue #9427) and every recognised diode
+    junction. Sites touching it are dropped, which is what keeps this quiet on
+    ordinary layouts: a 6V PMOS's p+-in-Nwell source/drain satisfies every
+    ``diode_pd2nw_06v0`` predicate but the marker, an n+ substrate tie
+    satisfies every ``diode_nd2ps_06v0`` predicate but the marker, and an
+    ``nplus_u`` resistor's head is the same n+-with-a-contact shape -- there
+    the terminal of an extracted device, not "no device at all". Without this
+    filter every such structure would be reported as a missing-marker near
+    miss on every layout.
 
-    Returns ``(missing, candidates, region)`` -- the missing predicates as
-    ``(role, (layer, datatype))`` pairs in declaration order, how many
-    connected candidate regions survived, and those regions' geometry (so
-    :func:`_collect_diode_near_miss_warnings` can test it against the deck's
-    ``unmodelled_families``). ``([], 0, <empty>)`` when nothing survives
-    (the ordinary "this layout really has no diode there" case), which is
-    also what a layout drawing none of the predicate layers returns.
+    Returns one ``(missing, geometry)`` pair per distinct missing set, the
+    missing predicates as ``(role, (layer, datatype))`` pairs in declaration
+    order and the candidate geometry of every site sharing that set.
     """
     import klayout.db as kdb
 
@@ -157,24 +150,34 @@ def _diode_near_miss(
     if not dummy.is_empty():
         exclude_region += dummy
 
-    def survivors(region: kdb.Region) -> kdb.Region:
-        remaining = (region - exclude_region).merged()
-        if remaining.is_empty() or claimed.is_empty():
-            return remaining
-        return remaining.not_interacting(claimed)
+    # `DiodeDevice` leaves at most one terminal substrate-formed, so one of
+    # these is always a drawn layer a junction site can be read off.
+    seed_pair = diode.anode if diode.anode is not None else diode.cathode
+    if seed_pair is None:  # pragma: no cover - rejected by DiodeDevice
+        return []
+    sites = (_region(layout, top_cell, seed_pair) - exclude_region).merged()
+    if not sites.is_empty() and not claimed.is_empty():
+        sites = sites.not_interacting(claimed)
+    if sites.is_empty():
+        return []
 
-    # `None` means "not yet narrowed by anything" -- an unconstrained
-    # candidate, which cannot be tested on its own (it is the whole plane),
-    # so the first predicate that is actually drawn establishes the region.
-    region: kdb.Region | None = None
-    missing: list[tuple[str, tuple[int, int]]] = []
+    # Each group is the sites that share one missing set so far: the sites'
+    # own polygons (their identity, since narrowing can split one) and the
+    # geometry still standing in them. A predicate splits a group into the
+    # sites it covers, which narrow to it, and the sites it does not.
+    groups: list[tuple[list[tuple[str, tuple[int, int]]], kdb.Region, kdb.Region]]
+    groups = [([], sites, sites)]
     for role, pair in _diode_required_terms(diode):
         term = _region(layout, top_cell, pair)
-        trial = term if region is None else (region & term)
-        if not survivors(trial).is_empty():
-            region = trial
-            continue
-        if role in _DIODE_TERMINAL_ROLES:
+        split: list[
+            tuple[list[tuple[str, tuple[int, int]]], kdb.Region, kdb.Region]
+        ] = []
+        for missing, group_sites, region in groups:
+            trial = region & term
+            covered = group_sites.interacting(trial)
+            if not covered.is_empty():
+                split.append((missing, covered, trial))
+            uncovered = group_sites.not_interacting(trial)
             # A terminal's own declared layer is never treated as "missing":
             # without it there is no junction-shaped region at all, only a
             # bare implant/marker patch, and calling that a near miss is
@@ -183,13 +186,11 @@ def _diode_near_miss(
             # A near miss is geometry that *is* device-shaped and is one
             # narrowing predicate short, which is exactly the shape the
             # reported failures took.
-            return [], 0, kdb.Region()
-        missing.append((role, pair))
+            if role not in _DIODE_TERMINAL_ROLES and not uncovered.is_empty():
+                split.append(([*missing, (role, pair)], uncovered, region & uncovered))
+        groups = split
 
-    if region is None or not missing:
-        return [], 0, kdb.Region()
-    candidate_region = survivors(region)
-    return missing, candidate_region.count(), candidate_region
+    return [(missing, region.merged()) for missing, _, region in groups if missing]
 
 
 #: How each :func:`_diode_required_terms` role reads in a ``warnings[]``
@@ -214,7 +215,8 @@ def _diode_near_miss_warning(
     """The ``warnings[]`` line for one :func:`_diode_near_miss` result
     (issue #2365).
 
-    One aggregate line per device class with the candidate count baked in --
+    One aggregate line per device class and missing-layer set with the
+    candidate count baked in --
     the same shape ``unbiased_pmos_body_nets``/``single_terminal_nets`` use
     (issue #599) rather than one line per candidate region, which would blow
     up ``warnings[]`` on a layout that drew the wrong implant across a whole
@@ -261,12 +263,9 @@ def _diode_near_miss_warning(
     return (
         f"{candidates} candidate '{diode.name}' {region_word} {match_word} "
         f"every other drawn-layer predicate of that device class but "
-        f"{is_word} missing its {missing_str} -- so this geometry extracted "
-        "as no device at "
-        "all rather than as a diode, and the zero device count for this "
-        "class is not evidence that the layout contains none. Draw the "
-        f"missing layer(s), or run {hint} for the class's complete "
-        "marker/requires/excludes set. See docs/cli/extract.md's "
+        f"{is_word} missing its {missing_str}. This junction geometry went "
+        f"unrecognised. Draw the missing layer(s), or run {hint} for the class's "
+        "complete marker/requires/excludes set. See docs/cli/extract.md's "
         "'Marker-gated and predicate-gated device classes' section."
         f"{note}"
     )
@@ -289,15 +288,15 @@ def _collect_diode_near_miss_warnings(
         ]
     ],
 ) -> list[str]:
-    """One ``warnings[]`` line per :class:`DiodeDevice` entry that recognised
-    **no** junction on this layout while geometry that satisfies every
-    predicate but one (or a few) is drawn (issue #2365).
+    """One ``warnings[]`` line per :class:`DiodeDevice` entry and missing-layer
+    set with unclaimed junction geometry that satisfies every predicate but one
+    (or a few) (issue #2365). Each junction is judged on its own, so two faults
+    on different junctions give two lines even for sibling classes.
 
     ``diode_terminals`` is every declared entry's final ``(diode, anode,
     cathode)`` regions, as built by :func:`_extract_netlist`'s diode block --
-    including the entries it skips, which are exactly the interesting ones
-    here. An entry whose two terminals *do* overlap recognised a device and
-    is never examined.
+    including the entries it skips. The overlap of each pair claims its
+    recognised junctions while the search tests the remaining geometry.
 
     ``poly``/``tap``/``dummy`` are the deck's already-resolved gate,
     well/substrate-tap and dummy-marker regions; ``resistors`` is what
@@ -308,32 +307,44 @@ def _collect_diode_near_miss_warnings(
     predicate except the marker), tap geometry is a well/substrate tie (which
     does the same for ``diode_nd2ps_06v0``), and a plain diffusion resistor's
     heads are that resistor's `C` terminals (issue #9427). Without it, every
-    such structure on every layout would be reported.
+    such structure on every layout would be reported. A junction another
+    entry recognised is filtered the same way, and of two sibling classes that
+    nearly match the same geometry only the closer one is reported (#9873).
 
-    Returns ``[]`` for a deck with no ``diodes`` entries, for a layout whose
-    every entry recognised a device, and for a layout that simply draws
-    nothing diode-shaped -- the overwhelmingly common cases, none of which
-    pays for the ``active`` region this otherwise builds once.
+    Returns ``[]`` when there are no classes with coincident terminals or no
+    unclaimed geometry nearly matches any of their predicates.
     """
-    unrecognised = [
-        (diode, anode, cathode)
-        for diode, anode, cathode in diode_terminals
+    junction_diodes = [
+        diode
+        for diode, _anode, _cathode in diode_terminals
         # This diagnostic tests coincident predicates. A lateral diode's
         # anode and its N+ pickup deliberately occupy different COMP fingers.
-        if diode.cathode_well is None and (anode & cathode).is_empty()
+        if diode.cathode_well is None
     ]
-    if not unrecognised:
+    if not junction_diodes:
         return []
 
     mos_islands = _region(layout, top_cell, deck.active).merged().interacting(poly)
     claimed = mos_islands + tap + diffusion_terminals(resistors, deck.active)
+    # A junction one entry recognised is not a near miss of another: a 3.3 V
+    # gf180mcu diode is "missing Dualgate" only if read as the 6 V class (#9873).
+    for _diode, anode, cathode in diode_terminals:
+        claimed += anode & cathode
+
+    near_misses = [
+        (diode, missing, region)
+        for diode in junction_diodes
+        for missing, region in _diode_near_miss(layout, top_cell, diode, claimed, dummy)
+    ]
 
     warnings: list[str] = []
-    for diode, _anode, _cathode in unrecognised:
-        missing, candidates, candidate_region = _diode_near_miss(
-            layout, top_cell, diode, claimed, dummy
-        )
-        if missing:
+    for diode, missing, candidate_region in near_misses:
+        # Suppress each candidate covered by a class that needs fewer of the
+        # same missing layers.
+        for _other, other_missing, other_region in near_misses:
+            if other_missing and set(other_missing) < set(missing):
+                candidate_region = candidate_region.not_inside(other_region)
+        if not candidate_region.is_empty():
             unmodelled = next(
                 (
                     family
@@ -345,6 +356,8 @@ def _collect_diode_near_miss_warnings(
                 None,
             )
             warnings.append(
-                _diode_near_miss_warning(deck, diode, missing, candidates, unmodelled)
+                _diode_near_miss_warning(
+                    deck, diode, missing, candidate_region.count(), unmodelled
+                )
             )
     return warnings
