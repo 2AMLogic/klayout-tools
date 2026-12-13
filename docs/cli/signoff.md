@@ -3293,7 +3293,7 @@ item 2 attests makes item 2 `unmet`:
   `provenance.input.content_hash` of a one-stream attestation, or the
   individual member digests of a `provenance.input.paths` set — its
   `role: "stream"` members under an inventory `inputs` binding, or the
-  untagged ones under a stream-only multi-stream attestation. The aggregate
+  members of an entirely untagged stream-only attestation. The aggregate
   set digest and the hashes of the generator `inputs` are not streams and are
   never compared; they serve the provenance checks above.
 - **What a report contributes.** Its layout-role
@@ -3319,9 +3319,12 @@ item 2 attests makes item 2 `unmet`:
 - **The roll-up follows.** The withheld credit leaves `t1_met_count`, the row
   is counted under its reason in `unmet_reason_counts`, and the block is
   `tier: null` while any item-2 row is `unmet`. `--format text` prints the
-  attested streams and each conflicting report under the item's `reason:`. A
-  committed report that credited such a row reads `drifted` under `--check`
-  once re-graded — the verdict moved — with no exclusion.
+  attested streams and each conflicting report under the item's `reason:`.
+  When a citation selects a nested report, its conflict row includes the
+  JSON `pointer` and the text output appends it to the source, as in
+  `bundle.json#/checks/lvs`. A committed report that credited such a row
+  reads `drifted` under `--check` once re-graded — the verdict moved — with
+  no exclusion.
 
 Additive; no `schema_version` change.
 

@@ -9,6 +9,7 @@ reports it already resolved against the streams item 2 attests.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import klayout.db as kdb
@@ -199,11 +200,17 @@ def test_a_command_backed_item_2_is_judged_without_a_second_run(tmp_path):
     assert runs.read_text() == "run\nrun\n"
 
 
-def test_an_inventory_binding_compares_only_its_stream_members(tmp_path):
+@pytest.mark.parametrize("tag_generator", [True, False])
+def test_an_inventory_binding_compares_only_its_stream_members(tmp_path, tag_generator):
     repo, stream = _inputs_repo(tmp_path)
     envelope = build_stream_attestation(
         stream, inventory_path=_inv(repo, inputs=["tools/gen.py"])
     )
+    if not tag_generator:
+        generator = next(
+            p for p in envelope["provenance"]["input"]["paths"] if p["role"] == "input"
+        )
+        del generator["role"]
     committed = repo / "evidence" / "item2.json"
     committed.write_text(render_envelope(envelope))
     item2 = {"file": str(committed), "content_hash": _hash(envelope)}
@@ -281,6 +288,51 @@ def test_a_grouped_item_11_names_the_part_on_another_stream(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("source", ["file", "command"])
+def test_nested_conflicts_identify_each_pointer_in_json_and_text(
+    tmp_path, capsys, source
+):
+    rig = _Rig(tmp_path)
+    bundle = _write(
+        tmp_path,
+        "bundle.json",
+        {
+            "one": _on_stream(LVS_MATCH_ENVELOPE, rig.ha),
+            "two": _on_stream(LVS_MATCH_ENVELOPE, rig.hb),
+            "three": _on_stream(LVS_MATCH_ENVELOPE, rig.hb),
+        },
+    )
+    command = [sys.executable, "-m", "json.tool", bundle]
+    entry = {"file": bundle} if source == "file" else {"command": command}
+    evidence = {
+        "2": rig.attest(rig.a),
+        "4": [{**entry, "pointer": p} for p in ("/one", "/two", "/three")],
+    }
+    manifest = _write(
+        tmp_path,
+        "manifest.json",
+        {"block": "demo", "kind": "analog", "evidence": evidence},
+    )
+
+    assert main(["signoff", "--manifest", manifest, "--format", "json"]) == 3
+    row = _row(json.loads(capsys.readouterr().out), 2)
+    conflicts = row["detail"][REASON]["conflicts"]
+    label = bundle if source == "file" else " ".join(command)
+    assert [(c["citation"], c["pointer"], c["content_hash"]) for c in conflicts] == [
+        (label, "/two", rig.hb),
+        (label, "/three", rig.hb),
+    ]
+    assert main(["signoff", "--manifest", manifest, "--format", "text"]) == 3
+    lines = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if "layout stream: item 4" in line
+    ]
+    assert len(lines) == 2
+    for line, pointer in zip(lines, ("/two", "/three"), strict=True):
+        assert f"{label}#{pointer}" in line
+
+
 _NO_DIGEST = {
     **DRC_CLEAN_ENVELOPE,
     "provenance": {
@@ -317,6 +369,38 @@ def test_an_item_2_that_already_failed_keeps_its_own_reason(tmp_path):
 
     assert row["reason"] == "stale_evidence"
     assert REASON not in row.get("detail", {})
+
+
+def test_missing_item_2_digest_preserves_grade_with_a_hashed_report(tmp_path):
+    item2 = _write(tmp_path, "layout.json", _NO_DIGEST)
+    original = _item_2({"2": item2})
+    assert original["status"] == "met"
+
+    physical = _physical(tmp_path, "sha256:" + "a" * 64, "3")
+    report = _grade({"2": item2, "3": physical})
+
+    assert _row(report, 2) == original
+    assert report["t1_met_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("item", "envelope"),
+    [
+        (3, LVS_MATCH_ENVELOPE),
+        (3, ERC_CLEAN_ENVELOPE),
+        (4, DRC_CLEAN_ENVELOPE),
+        (4, ERC_CLEAN_ENVELOPE),
+        (11, DRC_CLEAN_ENVELOPE),
+    ],
+    ids=["3-lvs", "3-erc", "4-drc", "4-erc", "11-drc"],
+)
+def test_wrong_kind_report_cannot_withhold_item_2(tmp_path, item, envelope):
+    rig = _Rig(tmp_path)
+    wrong = _write(tmp_path, "wrong.json", _on_stream(envelope, rig.hb))
+    report = _grade({"2": rig.attest(rig.a), str(item): wrong})
+
+    assert _row(report, item)["reason"] == "wrong_kind"
+    assert _row(report, 2)["status"] == "met"
 
 
 def test_a_failing_physical_report_is_still_a_cited_one(tmp_path):

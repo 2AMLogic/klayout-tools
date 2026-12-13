@@ -49,19 +49,15 @@ from typing import Any
 
 from ._provenance import INPUT_ROLE_LAYOUT
 from .signoff_base import _citation_label
+from .signoff_details import _citation_pointer
 from .signoff_evidence_pin import common_input_hash, provenance_input_block
 from .signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
 
 #: T1 item 2 ("Layout"), whose credit the check withholds.
 LAYOUT_ITEM_ID = 2
 
-#: The T1 items whose resolved reports are compared against item 2's streams:
-#: 3 ("DRC clean"), 4 ("LVS clean") and 11 ("Power delivery (structural)",
-#: whose ``erc`` and ``lvs`` parts are read and whose other parts are not).
-PHYSICAL_CHECK_ITEMS: tuple[int, ...] = (3, 4, 11)
-
-#: The resolved kinds that hash a layout stream on the physical side.
-PHYSICAL_CHECK_KINDS: frozenset[str] = frozenset({"drc", "lvs", "erc"})
+#: The physical reports compared against item 2's streams, by checklist item.
+PHYSICAL_CHECK_KINDS = {3: ("drc",), 4: ("lvs",), 11: ("erc", "lvs")}
 
 #: The ``role`` of a stream member in an inventory set binding -- the wire
 #: value ``signoff_attest_item2_inputs.STREAM_ROLE`` writes, repeated here
@@ -91,7 +87,7 @@ def resolution_sinks(partitions: Sequence[str]) -> _Sinks:
     """
     return {
         (item_id, partition): []
-        for item_id in (LAYOUT_ITEM_ID, *PHYSICAL_CHECK_ITEMS)
+        for item_id in (LAYOUT_ITEM_ID, *PHYSICAL_CHECK_KINDS)
         for partition in partitions
     }
 
@@ -133,16 +129,6 @@ def layout_input_digest(kind: str, envelope: Mapping[str, Any]) -> str | None:
     return digest if isinstance(digest, str) and digest else None
 
 
-def _stream_member_digest(member: Any) -> str | None:
-    if isinstance(member, Mapping):
-        role = member.get("role")
-        if role is None or role == _STREAM_ROLE:
-            digest = member.get("content_hash")
-            if isinstance(digest, str) and digest:
-                return digest
-    return None
-
-
 def attested_stream_digests(kind: str, envelope: Mapping[str, Any]) -> frozenset[str]:
     """The layout streams an item-2 citation attests: every stream member of
     its ``provenance.input.paths`` set, else its single layout-role
@@ -151,8 +137,17 @@ def attested_stream_digests(kind: str, envelope: Mapping[str, Any]) -> frozenset
     _provenance, block = provenance_input_block(kind, envelope, "item 2 citation")
     paths = block.get("paths")
     if isinstance(paths, list):
+        members = [member for member in paths if isinstance(member, Mapping)]
+        # Only a wholly untagged set uses the legacy stream-only binding.
+        stream_role = (
+            _STREAM_ROLE if any("role" in member for member in members) else None
+        )
         return frozenset(
-            digest for member in paths if (digest := _stream_member_digest(member))
+            digest
+            for member in members
+            if member.get("role") == stream_role
+            and isinstance(digest := member.get("content_hash"), str)
+            and digest
         )
     single = layout_input_digest(kind, envelope)
     return frozenset({single}) if single else frozenset()
@@ -161,22 +156,20 @@ def attested_stream_digests(kind: str, envelope: Mapping[str, Any]) -> frozenset
 def _conflicts(
     item_id: int, attested: frozenset[str], resolutions: Iterable[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """One ``{item, kind, citation, content_hash}`` row per resolved report
-    of item ``item_id`` that hashed a stream outside ``attested``."""
+    """Identify each eligible report that hashed a stream outside ``attested``."""
     conflicts: list[dict[str, Any]] = []
     for resolution in resolutions:
         kind = resolution["kind"]
-        digest = (
-            None
-            if kind not in PHYSICAL_CHECK_KINDS
-            else layout_input_digest(kind, resolution["envelope"])
-        )
+        if kind not in PHYSICAL_CHECK_KINDS[item_id]:
+            continue
+        digest = layout_input_digest(kind, resolution["envelope"])
         if digest is not None and digest not in attested:
             conflicts.append(
                 {
                     "item": item_id,
                     "kind": kind,
                     "citation": _citation_label(resolution["spec"]),
+                    **_citation_pointer(resolution["spec"]),
                     "content_hash": digest,
                 }
             )
@@ -194,8 +187,10 @@ def _withhold(item: dict[str, Any], sinks: _Sinks, kind: str) -> int:
             for resolution in sinks[(LAYOUT_ITEM_ID, partition)]
         )
     )
+    if not attested:
+        return 0
     conflicts: list[dict[str, Any]] = []
-    for cited_id in PHYSICAL_CHECK_ITEMS:
+    for cited_id in PHYSICAL_CHECK_KINDS:
         conflicts += _conflicts(cited_id, attested, sinks[(cited_id, partition)])
     if not conflicts:
         return 0

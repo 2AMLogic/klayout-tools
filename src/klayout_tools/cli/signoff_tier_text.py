@@ -190,9 +190,12 @@ def print_layout_stream_mismatch(item: dict) -> None:
         return
     print(f"        layout stream: item 2 attests {', '.join(block['attested'])}")
     for conflict in block["conflicts"]:
+        citation = conflict["citation"]
+        if "pointer" in conflict:
+            citation += f"#{conflict['pointer']}"
         print(
             f"        layout stream: item {conflict['item']} {conflict['kind']} "
-            f"({conflict['citation']}) hashed {conflict['content_hash']}, "
+            f"({citation}) hashed {conflict['content_hash']}, "
             "which item 2 did not attest"
         )
 
