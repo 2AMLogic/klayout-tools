@@ -233,6 +233,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             def_net_names=False,
             def_pins_echo=None,
             layout_abstraction=SimpleNamespace(patterns=(), echo={}),
+            ignore_devices_in_cells=(),
             layout_conversion_echo={},
             parameter_tolerance=None,
             combine_devices=False,
