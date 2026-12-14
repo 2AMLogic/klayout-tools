@@ -2351,17 +2351,12 @@ def test_full_route_rejects_wired_port_less_macro_pin_before_openroad(
 # private path-naming scheme.
 # --------------------------------------------------------------------------- #
 
-_WRITE_DB_RE = re.compile(r"^write_db (\S+)$")
-_WRITE_DEF_RE = re.compile(r"^write_def (\S+)$")
-#: Issue #996 -- OpenROAD's own `write_verilog` (the `dbSta` command, not
-#: Yosys's identically-named one `klt synthesize` drives), mirroring
-#: `tests/test_synthesize.py`'s `_WRITE_VERILOG_RE` for that other engine.
-#: Deliberately matches only the first (path) argument, not `$` at end of
-#: line: since issue #1091 (and, once `request.power` is omitted, issue
-#: #1442's own row-rail fallback), this line may carry a trailing
-#: `-remove_cells {...}` clause naming the physical-only instances this
-#: stage inserted -- the path is always the first token either way.
-_WRITE_VERILOG_RE = re.compile(r"^write_verilog (\S+)")
+# Paths in generated write commands are backslash-quoted Tcl words.
+_TCL_PATH_WORD = r"((?:\\.|[^\\ \t])+)"
+_WRITE_DB_RE = re.compile(rf"^write_db {_TCL_PATH_WORD}$")
+_WRITE_DEF_RE = re.compile(rf"^write_def {_TCL_PATH_WORD}$")
+# write_verilog can append a -remove_cells list after its path.
+_WRITE_VERILOG_RE = re.compile(rf"^write_verilog {_TCL_PATH_WORD}(?: |$)")
 _OUTPUT_DRC_RE = re.compile(r"^detailed_route -output_drc (\S+) -output_maze")
 
 
@@ -2370,30 +2365,32 @@ def _script_lines(script_path: str) -> list[str]:
         return [re.sub(r" -congestion_report_file \S+|\n", "", ln) for ln in handle]
 
 
-def _script_write_db_path(script_path: str) -> str:
+def _decode_tcl_path(word: str) -> str:
+    """Apply the backslash substitutions used by tcl_literal in one pass."""
+    controls = {"n": "\n", "r": "\r", "t": "\t"}
+    return re.sub(r"\\(.)", lambda m: controls.get(m[1], m[1]), word)
+
+
+def _script_write_path(script_path: str, pattern: re.Pattern[str]) -> str | None:
     for line in _script_lines(script_path):
-        match = _WRITE_DB_RE.match(line)
+        match = pattern.match(line)
         if match:
-            return match.group(1)
-    raise AssertionError(f"no write_db line in {script_path}")
+            return _decode_tcl_path(match[1])
+    return None
+
+
+def _script_write_db_path(script_path: str) -> str:
+    path = _script_write_path(script_path, _WRITE_DB_RE)
+    assert path is not None, f"no write_db line in {script_path}"
+    return path
 
 
 def _script_write_def_path(script_path: str) -> str | None:
-    for line in _script_lines(script_path):
-        match = _WRITE_DEF_RE.match(line)
-        if match:
-            return match.group(1)
-    return None
+    return _script_write_path(script_path, _WRITE_DEF_RE)
 
 
 def _script_write_verilog_path(script_path: str) -> str | None:
-    """The `write_verilog <path>` path a `"route"`-stage script names (issue
-    #996), or `None` for a script that writes no netlist."""
-    for line in _script_lines(script_path):
-        match = _WRITE_VERILOG_RE.match(line)
-        if match:
-            return match.group(1)
-    return None
+    return _script_write_path(script_path, _WRITE_VERILOG_RE)
 
 
 def _script_output_drc_path(script_path: str) -> str | None:
@@ -3695,7 +3692,8 @@ def _stub_openroad_success_with_post_route_spef(
         else:
             assert len(write_sdf_lines) == 1
             if writes_sdf:
-                Path(write_sdf_lines[0].split()[-1]).write_text("(DELAYFILE)\n")
+                sdf_word = re.findall(_TCL_PATH_WORD, write_sdf_lines[0])[-1]
+                Path(_decode_tcl_path(sdf_word)).write_text("(DELAYFILE)\n")
 
         metrics_path = cmd[-2]
         with open(metrics_path, "w", encoding="utf-8") as handle:
