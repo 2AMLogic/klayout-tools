@@ -58,6 +58,64 @@ def test_route_verifies_port_binding_operands(
         assert f"{pin} -> {net}" in error["message"]
 
 
+@pytest.mark.usefixtures("real_build_identity_git")
+@pytest.mark.parametrize(
+    ("body", "connected"),
+    [
+        pytest.param(
+            r"wire \a/*tap*/ ; assign \a/*tap*/ = b; assign w = \a/*tap*/ ;",
+            False,
+            id="block-comment-in-escaped-name",
+        ),
+        pytest.param(
+            "wire \\tap//x ;\nassign \\tap//x = a; assign w = \\tap//x ;",
+            True,
+            id="line-comment-in-escaped-name",
+        ),
+        pytest.param(
+            r"wire \gen.endmodule.tap ; assign w = /* endmodule */ a;",
+            True,
+            id="endmodule-in-escaped-name",
+        ),
+        pytest.param(
+            "assign w = 1'b0; assign w = a;", False, id="tie-off-before-alias"
+        ),
+        pytest.param("assign w = a; assign w = 1'b0;", False, id="tie-off-after-alias"),
+        pytest.param(
+            "wire tap; assign tap = a; assign tap = b; assign tap = a; assign w = tap;",
+            False,
+            id="conflict-in-assignment-chain",
+        ),
+        pytest.param("assign w = a;", True, id="single-driver"),
+    ],
+)
+def test_route_verifies_escaped_names_and_assignment_drivers(
+    tmp_path, monkeypatch, capsys, body, connected
+):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    verilog = (
+        "module gcd(a,b,q); input a,b; output q; wire w;\n"
+        f"{body}\nassign q = w;\nendmodule\n"
+    )
+    _stub_openroad_success(
+        monkeypatch,
+        def_text="PINS 1 ;\n- a + NET w + DIRECTION INPUT ;\nEND PINS\n",
+        verilog_text=verilog,
+    )
+    _stub_merge_def_to_gds(monkeypatch)
+    status = main(["place-and-route", request, "--format", "json"])
+    output = capsys.readouterr()
+    if connected:
+        assert status == 0
+        assert Path(json.loads(output.out)["verilog_path"]).read_text() == verilog
+    else:
+        assert status == 1
+        assert output.out == ""
+        error = json.loads(output.err)["error"]
+        assert error["step"] == "verilog_port_bindings"
+        assert "a -> w" in error["message"]
+
+
 def test_port_bindings_check_direction_bits_and_module_scope(tmp_path):
     deffile, verilog = tmp_path / "top.def", tmp_path / "top.v"
     deffile.write_text(

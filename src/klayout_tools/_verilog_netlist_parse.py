@@ -30,14 +30,8 @@ from ._verilog_netlist_expr import (
     _unescape,
 )
 from ._verilog_text import split_top_level as _split_top_level
-from ._verilog_text import strip_verilog_comments as _strip_comments
+from ._verilog_text import split_verilog_modules
 from .verilog_module_names import apply_module_names
-
-#: Splits the (comment-stripped) source on `endmodule` -- the one keyword in
-#: this grammar with no trailing `;`, so it cannot be handled by the
-#: semicolon-based statement splitter below. Every chunk but the last
-#: (trailing, must be blank) is one `module ... ... endmodule` body.
-_ENDMODULE_RE = re.compile(r"\bendmodule\b")
 
 #: Declaration keywords that introduce a port direction (and therefore also
 #: contribute to a module's per-port bit width via an optional `[msb:lsb]`
@@ -257,6 +251,7 @@ def _module_aliases(
     declared_signals_only: bool,
 ) -> dict[str, str]:
     aliases: dict[str, str] = {}
+    seen_sinks: set[str] = set()
     declared_bits = (
         {bit for bits in net_widths.values() for bit in bits}
         if declared_signals_only
@@ -267,12 +262,21 @@ def _module_aliases(
             statement, net_widths, allow_constant_names=declared_signals_only
         )
         for sink, source in zip(sinks, sources, strict=True):
-            if declared_bits is None or (
-                not literal and sink in declared_bits and source in declared_bits
+            if declared_bits is None:
+                aliases[sink] = source
+                continue
+            # A missing alias for a previously seen sink records a tie-off,
+            # invalid operand or conflict. Later assignments cannot restore it.
+            if (
+                not literal
+                and sink in declared_bits
+                and source in declared_bits
+                and (sink not in seen_sinks or aliases.get(sink) == source)
             ):
                 aliases[sink] = source
             else:
                 aliases.pop(sink, None)
+            seen_sinks.add(sink)
     return aliases
 
 
@@ -332,7 +336,7 @@ def gate_level_assignments(text: str, top: str) -> tuple[set[str], dict[str, str
     and distinguish brackets in an escaped identifier (DEF spelling, e.g.
     ``a\[0\]``) from a bus bit (``a[0]``).
     """
-    for chunk in _ENDMODULE_RE.split(_strip_comments(text))[:-1]:
+    for chunk in split_verilog_modules(text)[:-1]:
         header = re.match(r"\s*module\s+(\\[^\s]+|[\w$]+)", chunk)
         if header and _unescape(header[1]) == top:
             chunk = re.sub(
@@ -378,8 +382,7 @@ def _parse_with_names(text: str) -> tuple[list[ParsedVerilogModule], dict[str, s
     does not model -- see the module docstring's "Deliberately narrow"
     section for the exact supported subset.
     """
-    cleaned = _strip_comments(text)
-    chunks = _ENDMODULE_RE.split(cleaned)
+    chunks = split_verilog_modules(text)
     trailing = chunks.pop()
     if trailing.strip():
         raise VerilogNetlistError(
