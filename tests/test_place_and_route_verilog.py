@@ -1,13 +1,61 @@
 """Check renamed route ports against fixture pairs and a real OpenROAD round trip."""
 
+import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from klayout_tools.cli import main
 from klayout_tools.place_and_route_base import PlaceAndRouteError
 from klayout_tools.place_and_route_verilog import audit_verilog_port_bindings
+from test_place_and_route import (
+    _setup_success_env,
+    _stub_merge_def_to_gds,
+    _stub_openroad_success,
+)
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+@pytest.mark.parametrize("connected", [False, True], ids=["invalid", "connected"])
+@pytest.mark.parametrize("binding", ["bit-select", "constant-name"])
+def test_route_verifies_port_binding_operands(
+    tmp_path, monkeypatch, capsys, binding, connected
+):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    if binding == "bit-select":
+        pin, net, direction = "q", "w[2]", "OUTPUT"
+        packed_range = "2:1" if connected else "1:0"
+        verilog = (
+            f"module gcd(a,q); input [1:0] a; output q; wire [{packed_range}] w;"
+            "assign w = a; assign q = w[2]; endmodule\n"
+        )
+    else:
+        pin, net, direction = "__CONST0__", "w", "INPUT"
+        driver = pin if connected else "1'b0"
+        verilog = (
+            "module gcd(__CONST0__,q); input __CONST0__; output q; wire w;"
+            f"assign w = {driver}; assign q = w; endmodule\n"
+        )
+    _stub_openroad_success(
+        monkeypatch,
+        def_text=f"PINS 1 ;\n- {pin} + NET {net} + DIRECTION {direction} ;\nEND PINS\n",
+        verilog_text=verilog,
+    )
+    _stub_merge_def_to_gds(monkeypatch)
+    status = main(["place-and-route", request, "--format", "json"])
+    output = capsys.readouterr()
+    if connected:
+        assert status == 0
+        assert Path(json.loads(output.out)["verilog_path"]).read_text() == verilog
+    else:
+        assert status == 1
+        assert output.out == ""
+        error = json.loads(output.err)["error"]
+        assert error["step"] == "verilog_port_bindings"
+        assert f"{pin} -> {net}" in error["message"]
 
 
 def test_port_bindings_check_direction_bits_and_module_scope(tmp_path):
@@ -52,6 +100,23 @@ def test_escaped_literal_is_distinct_from_vector_bit(tmp_path):
     with pytest.raises(PlaceAndRouteError) as exc:
         audit_verilog_port_bindings(str(deffile), str(verilog), "top")
     assert "y -> bus[0]" in str(exc.value)
+    assert "z ->" not in str(exc.value)
+
+
+def test_out_of_range_bit_cannot_link_assignments(tmp_path):
+    deffile, verilog = tmp_path / "top.def", tmp_path / "top.v"
+    deffile.write_text(
+        "PINS 2 ;\n- y + NET a + DIRECTION OUTPUT ;\n"
+        "- z + NET a + DIRECTION OUTPUT ;\nEND PINS\n"
+    )
+    verilog.write_text(
+        "module top(a,y,z); input a; output y,z; wire [0:1] w;"
+        "assign w[2] = a; assign y = {w[2]};"
+        "assign w[1] = a; assign z = {w[1]}; endmodule\n"
+    )
+    with pytest.raises(PlaceAndRouteError) as exc:
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+    assert "y -> a" in str(exc.value)
     assert "z ->" not in str(exc.value)
 
 

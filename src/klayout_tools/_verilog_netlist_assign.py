@@ -12,6 +12,7 @@ import re
 
 from ._verilog_netlist_expr import (
     _CONST_NET_NAMES,
+    _CONST_RE,
     _ESCAPED_IDENT_RE,
     _IDENT_RE,
     _IGNORED_DECL_KEYWORDS,
@@ -215,12 +216,10 @@ def _expand_concat_assign(
     statement: str,
     lhs: str,
     rhs: str,
-    aliases: dict[str, str],
     net_widths: dict[str, list[str]],
-) -> None:
-    """Expand ``assign <lhs> = { <op>, <op>, ... };`` into one per-bit
-    alias ``<lhs bit> -> <operand bit>`` (issue #2372) -- Yosys's routine
-    rendering of a bit-for-bit vector alias or tie-off padding.
+) -> tuple[list[str], list[str]]:
+    """Expand both sides of ``assign <lhs> = { <op>, <op>, ... };`` into
+    aligned lists of bits (issue #2372).
 
     Verilog concatenation is MSB-first: the first operand supplies the
     most-significant bits. Both sides are expanded to MSB-first bit lists
@@ -247,31 +246,44 @@ def _expand_concat_assign(
             f"left-hand side is {len(lhs_bits)} bit(s) wide but the "
             f"concatenation is {len(rhs_bits)} bit(s) wide",
         )
-    for lhs_bit, rhs_bit in zip(lhs_bits, rhs_bits, strict=True):
-        aliases[lhs_bit] = rhs_bit
+    return lhs_bits, rhs_bits
 
 
 def _parse_assign_statement(
     statement: str,
-    aliases: dict[str, str],
-    net_widths: dict[str, list[str]] | None = None,
-) -> None:
+    net_widths: dict[str, list[str]],
+    *,
+    allow_constant_names: bool,
+) -> tuple[list[str], list[str], bool]:
+    """Return aligned assignment bits and whether the source is a literal."""
     concat = _CONCAT_ASSIGN_RE.match(statement.strip())
     if concat is not None:
-        _expand_concat_assign(
-            statement,
-            concat.group("lhs"),
-            concat.group("rhs"),
-            aliases,
-            net_widths or {},
+        lhs_bits, rhs_bits = _expand_concat_assign(
+            statement, concat.group("lhs"), concat.group("rhs"), net_widths
         )
-        return
+        return lhs_bits, rhs_bits, False
     match = _ASSIGN_RE.match(statement.strip())
     if match is None:
         raise _unsupported_assign(statement)
-    widths = net_widths or {}
-    lhs_bits = _assign_side_bits(statement, match.group("lhs"), widths, rhs=False)
-    rhs_bits = _assign_side_bits(statement, match.group("rhs"), widths, rhs=True)
+    lhs, rhs = match.group("lhs").strip(), match.group("rhs").strip()
+    if _CONST_RE.fullmatch(lhs) or (
+        not allow_constant_names and _unescape(lhs) in _CONST_NET_NAMES.values()
+    ):
+        raise _unsupported_assign(
+            statement, f"{lhs!r} is a constant and cannot be assigned to"
+        )
+    lhs_bits = _assign_net_bits(statement, lhs, net_widths)
+    try:
+        constant_bits = _sized_constant_bits(rhs)
+    except VerilogNetlistError as exc:
+        raise _unsupported_assign(statement, str(exc)) from exc
+    if constant_bits is None and (literal := _CONST_RE.fullmatch(rhs)):
+        constant_bits = [_CONST_NET_NAMES[literal[1]]]
+    rhs_bits = (
+        constant_bits
+        if constant_bits is not None
+        else _assign_net_bits(statement, rhs, net_widths)
+    )
     # A whole-bus alias (`assign dout = _05_;`, Yosys's routine rendering of
     # a bus output), a part-select alias, or a sized-constant tie-off: alias
     # bit for bit, so a per-bit consumer -- a bit-expanded port, or a
@@ -282,28 +294,17 @@ def _parse_assign_statement(
             f"left-hand side is {len(lhs_bits)} bit(s) wide but the "
             f"right-hand side is {len(rhs_bits)} bit(s) wide",
         )
-    for lhs_bit, rhs_bit in zip(lhs_bits, rhs_bits, strict=True):
-        aliases[lhs_bit] = rhs_bit
+    return lhs_bits, rhs_bits, constant_bits is not None
 
 
-def _assign_side_bits(
+def _assign_net_bits(
     statement: str,
     expr: str,
     net_widths: dict[str, list[str]],
-    *,
-    rhs: bool,
 ) -> list[str]:
-    """Resolve one side of a non-concatenation-RHS ``assign`` to its
-    MSB-first per-bit net list (issue #2941): a plain net or declared bus, a
-    single-index bit-select, a multi-bit part-select (`bus[15:8]`), and --
-    on the right-hand side only -- a sized constant of any base (`8'h00`,
-    `1'h0`). A left-hand-side concatenation of plain nets/bit-selects
-    (`{ w[7], w[4] }`) is expanded operand by operand."""
-    expr = expr.strip()
+    """Resolve nets, selections, or a concatenation on the left side."""
     operands = _split_concatenation(expr)
     if operands is not None:
-        if rhs:
-            raise _unsupported_assign(statement, "unsupported concatenation")
         if not operands:
             raise _unsupported_assign(statement, "the concatenation is empty")
         bits: list[str] = []
@@ -311,20 +312,12 @@ def _assign_side_bits(
             bits.extend(_concat_operand_bits(statement, operand, net_widths))
         return bits
     try:
-        if rhs:
-            constant = _sized_constant_bits(expr)
-            if constant is not None:
-                return constant
         sliced = _range_slice_bits(expr, net_widths)
         if sliced is not None:
             return sliced
         net = _parse_connection_expr(expr)
     except VerilogNetlistError as exc:
         raise _unsupported_assign(statement, str(exc)) from exc
-    if not rhs and net in _CONST_NET_NAMES.values():
-        raise _unsupported_assign(
-            statement, f"{expr!r} is a constant and cannot be assigned to"
-        )
     return list(net_widths.get(net, [net]))
 
 

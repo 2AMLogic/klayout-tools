@@ -250,7 +250,33 @@ def _instance_error(
     )
 
 
-def _parse_module_chunk(chunk: str) -> _Module:
+def _module_aliases(
+    statements: list[str],
+    net_widths: dict[str, list[str]],
+    *,
+    declared_signals_only: bool,
+) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    declared_bits = (
+        {bit for bits in net_widths.values() for bit in bits}
+        if declared_signals_only
+        else None
+    )
+    for statement in statements:
+        sinks, sources, literal = _parse_assign_statement(
+            statement, net_widths, allow_constant_names=declared_signals_only
+        )
+        for sink, source in zip(sinks, sources, strict=True):
+            if declared_bits is None or (
+                not literal and sink in declared_bits and source in declared_bits
+            ):
+                aliases[sink] = source
+            else:
+                aliases.pop(sink, None)
+    return aliases
+
+
+def _parse_module_chunk(chunk: str, *, declared_signals_only: bool = False) -> _Module:
     statements = _split_top_level(chunk, seps=";")
     if not statements:
         raise VerilogNetlistError("empty module body (no 'module' declaration found)")
@@ -259,7 +285,6 @@ def _parse_module_chunk(chunk: str) -> _Module:
     port_widths: dict[str, list[str]] = {}
     wire_widths: dict[str, list[str]] = {}
     instances: list[_Instance] = []
-    aliases: dict[str, str] = {}
     assign_statements: list[str] = []
 
     for statement in statements[1:]:
@@ -284,8 +309,9 @@ def _parse_module_chunk(chunk: str) -> _Module:
     net_widths = {**wire_widths, **port_widths}
     for instance in instances:
         _resolve_instance_connections(instance, net_widths)
-    for stripped in assign_statements:
-        _parse_assign_statement(stripped, aliases, net_widths)
+    aliases = _module_aliases(
+        assign_statements, net_widths, declared_signals_only=declared_signals_only
+    )
 
     ports: list[str] = []
     for port in header_ports:
@@ -300,10 +326,11 @@ def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
 
 
 def gate_level_assignments(text: str, top: str) -> tuple[set[str], dict[str, str]]:
-    r"""Return the top module's port bits and directed per-bit continuous assigns.
+    r"""Return port bits and directed assigns between declared signal bits.
 
-    Keep internal net names and distinguish literal brackets in an escaped
-    identifier (DEF spelling, e.g. ``a\[0\]``) from a bus bit (``a[0]``).
+    Literal tie-offs cannot prove a port binding. Keep internal net names
+    and distinguish brackets in an escaped identifier (DEF spelling, e.g.
+    ``a\[0\]``) from a bus bit (``a[0]``).
     """
     for chunk in _ENDMODULE_RE.split(_strip_comments(text))[:-1]:
         header = re.match(r"\s*module\s+(\\[^\s]+|[\w$]+)", chunk)
@@ -313,7 +340,7 @@ def gate_level_assignments(text: str, top: str) -> tuple[set[str], dict[str, str
                 lambda m: "\\" + re.sub(r"([][\\])", r"\\\1", m[1]),
                 chunk,
             )
-            module = _parse_module_chunk(chunk)
+            module = _parse_module_chunk(chunk, declared_signals_only=True)
             return set(module.ports), module.aliases
     raise VerilogNetlistError(f"no module {top!r} in the emitted Verilog")
 
