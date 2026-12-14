@@ -1,0 +1,22 @@
+- **`klt sim --submit-only` now takes a deck list that `--max-units-per-job` /
+  `batch.max_units_per_job` splits** (#9904). It used to refuse one with
+  `batch_decks_split_unsupported`, so a long split run had to stay blocking
+  for its whole length. It now uploads and launches one job per slice and
+  exits `0` with the sharded form (`sharded: true`, `shards[]` with each
+  shard's `state`, `manifest_path`), writing the `batch-shards.json` map
+  `--attach <map> [--collect-partial]` collects; text mode prints the attach
+  command. A profile too full to launch every shard keeps the map: the run
+  fails naming each unlaunched shard, its job id and the budget it waited
+  out, and re-running the same `--submit-only` command launches only what is
+  missing under the same job ids (a different `--wait-for-capacity` is
+  allowed; a different request is refused). A shard waiting on capacity is
+  now named on stderr in both the blocking and the submit-only run —
+  `klt sim: waiting for capacity: ... (last refusal: <code>; waiting: shard
+  <i> (<job id>); capacity wait budget <n>s)` at the existing heartbeat
+  cadence, then `launch refused [...] -- ...; shard left submitted, not
+  launched` when the wait ends without a launch — where it used to print
+  nothing. `--attach` remains collect-only and now says which shard was
+  never launched; its `--collect-partial` diagnostic names the
+  `--submit-only` re-run instead of a plain `--attach` for such a shard.
+  Corner sharded submits and unsplit deck lists are unchanged (the text form
+  of a sharded corner submit, which raised on `job_id`, now prints).

@@ -1843,18 +1843,16 @@ def _run_decks_offhost(
         files, worker_request = stage_deck_job(request, request_dir=request_dir)
         report = _run_decks_remote(request, files, worker_request, outdir=outdir)
     elif submit_only:
-        from . import sim_decks_split
+        from . import sim_decks_split_submit
 
-        files, worker_request = stage_deck_job(request, request_dir=request_dir)
-        sim_decks_split.refuse_submit_only(request, units)
-        return _submit_decks_batch_only(
-            request, files, worker_request, artifacts_dir=artifacts_dir
+        return sim_decks_split_submit.submit_only(
+            request, units, request_dir=request_dir, artifacts_dir=artifacts_dir
         )
     elif attach_job_id is not None:
-        from . import sim_decks_split
+        from . import sim_decks_split_attach
 
         _, worker_request = stage_deck_job(request, request_dir=request_dir)
-        report = sim_decks_split.attach(
+        report = sim_decks_split_attach.attach(
             request,
             worker_request,
             attach_job_id,
@@ -1909,7 +1907,8 @@ def run_deck_request(
     caller refuses every other combination) split the one deck job at the
     launch/poll seam: submit-only returns the ``status: "submitted"``
     payload of :func:`sim_batch_async.launch_prepared_job`; attach collects
-    an already-submitted job's report.
+    an already-submitted job's report; a list the unit cap splits submits
+    one job per shard (issue #9904).
     """
     from . import sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host

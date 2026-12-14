@@ -1,0 +1,145 @@
+"""Launching the shards of a split deck-list run, and what each phase tells
+the shard map and stderr (issue #9904).
+
+:class:`SplitLaunchWatch` carries the upload and the launch of one shard's
+job beside one :class:`sim_batch._CapacityWatch` for the whole run, fed the
+way a sharded corner run feeds its own: every shard's launch phase, each
+capacity refusal a shard waits out -- naming the shard, its job and the
+capacity-wait budget it draws on -- and every refusal that ends with the
+shard still unlaunched. Stderr only; stdout carries the JSON envelope.
+Shared by the blocking run (:mod:`sim_decks_split`) and ``--submit-only``
+(:mod:`sim_decks_split_submit`).
+
+A shard a refusal leaves unlaunched stays ``submitted`` in the shard map.
+:data:`UNLAUNCHED_REMEDY` names how it is started: ``--attach`` launches
+nothing, so the request is re-run with ``--submit-only``, which reuses the
+map and the job id.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import TYPE_CHECKING, Any
+
+from . import sim_batch, sim_batch_transport
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from .sim_batch import BatchConfig, BatchJobSpec, _ShardManifest
+
+#: How a shard the map records as ``submitted`` (uploaded, never launched) is
+#: started: ``--attach`` launches nothing.
+UNLAUNCHED_REMEDY = (
+    "re-run --submit-only with the same request and -o to launch it under the "
+    "same job id, then --attach again"
+)
+
+
+def note_unlaunched_shard(index: int, job_id: str) -> None:
+    """A plain ``--attach`` on a map holding a never-launched shard says so
+    before it waits: the job publishes no ``status.json`` until a renewed
+    ``--submit-only`` launches it (issue #9904)."""
+    print(
+        f"klt sim: notice: shard {index} ({job_id}) was submitted but never "
+        f"launched; {UNLAUNCHED_REMEDY}",
+        file=sys.stderr,
+    )
+
+
+class SplitLaunchWatch:
+    """One shard's S3 writes and the capacity-wait view of the whole run:
+    what each phase tells the shard map and the launch-progress lines."""
+
+    def __init__(self, total: int) -> None:
+        self.watch = sim_batch._CapacityWatch(total)
+
+    def submit(
+        self,
+        config: BatchConfig,
+        job_id: str,
+        spec: BatchJobSpec,
+        *,
+        manifest: _ShardManifest,
+        index: int,
+    ) -> None:
+        """Upload shard ``index``'s job and record it ``submitted``."""
+        with sim_batch_transport.scope_sharded_metadata_env():
+            sim_batch.submit_job(config, job_id, spec)
+        manifest.mark(index, "submitted")
+
+    def phase(
+        self, manifest: _ShardManifest, index: int, job_id: str
+    ) -> Callable[[str], None]:
+        """``launch_job``'s ``on_phase`` for shard ``index``: the shard map's
+        state and the launch-progress view's."""
+
+        def _on_phase(state: str) -> None:
+            manifest.mark(index, state)
+            self.watch.phase(index, state, job_id)
+            if state == "launched":
+                self.watch.launched(index)
+
+        return _on_phase
+
+    def launch_kwargs(
+        self, index: int, job_id: str, config: BatchConfig
+    ) -> dict[str, Any]:
+        """``launch_job`` keyword arguments: the refusal heartbeat, at the
+        watch's cadence, naming the shard and the budget it waits on."""
+        return {
+            "on_refusal": lambda exc, _attempt: self.watch.refused(
+                index, exc, job_id=job_id, capacity_wait_s=config.capacity_wait_s
+            )
+        }
+
+    def launch(
+        self, config: BatchConfig, job_id: str, *, manifest: _ShardManifest, index: int
+    ) -> None:
+        """Launch shard ``index``'s submitted job and record it ``launched``.
+        A capacity refusal that ends the launch is named before it
+        propagates: the shard stays ``submitted`` in the map, for a re-run of
+        ``--submit-only``."""
+        on_phase = self.phase(manifest, index, job_id)
+        try:
+            with sim_batch_transport.scope_sharded_metadata_env():
+                sim_batch.launch_job(
+                    config,
+                    job_id,
+                    on_phase=on_phase,
+                    **self.launch_kwargs(index, job_id, config),
+                )
+            on_phase("launched")
+        except sim_batch.BatchError as exc:
+            if exc.code in sim_batch_transport._RETRYABLE_LAUNCH_CODES:
+                self.watch.launch_abandoned(index, job_id, exc, config)
+            raise
+
+    def finished(self, index: int, *, collected: bool = True) -> None:
+        """The shard reached the end of what this run does with it. A run
+        that collects nothing (``--submit-only``) passes ``collected=False``
+        so a launched shard keeps reading launched."""
+        self.watch.finished(index, collected=collected)
+
+    def close(self, manifest: _ShardManifest) -> None:
+        """The end-of-run lines: the launch summary with the shards that
+        never launched counted on their own, and how to launch them."""
+        self.watch.summary()
+        warn_unlaunched(manifest)
+
+
+def warn_unlaunched(manifest: _ShardManifest) -> None:
+    """Name the shards the run left submitted but never launched, and the way
+    to launch them under the same job ids: the same request re-run with
+    ``--submit-only`` and the same ``-o``, which reuses this shard map
+    (``--attach`` launches nothing)."""
+    count = manifest.unlaunched()
+    if not count:
+        return
+    print(
+        f"klt sim: {count} deck shard(s) were submitted but never launched; "
+        "re-run the same request with --submit-only and the same -o to launch "
+        "them under the same job ids, then --attach the shard map "
+        f"(shard map: {manifest.path})",
+        file=sys.stderr,
+    )

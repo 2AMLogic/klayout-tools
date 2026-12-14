@@ -1,0 +1,233 @@
+"""``--attach <shard map>`` for a split deck list (issues #5378, #9904).
+
+Split from :mod:`sim_decks_split` when that module reached its file-size
+ceiling. Attaching is collect-only: every shard the map records is
+collected and merged like the blocking run, and nothing is launched -- a
+shard the map records as submitted but never launched needs the request
+re-run with ``--submit-only`` (:mod:`sim_decks_split_submit`), which
+launches it under the same job id. A plain attach says so before it waits
+on such a shard; ``--collect-partial`` reports it unlaunched with the same
+remedy.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+from . import (
+    sim_batch,
+    sim_batch_plan,
+    sim_batch_shards,
+    sim_decks,
+    sim_decks_attach,
+    sim_decks_collect,
+    sim_decks_split,
+)
+from .sim_decks_split_failure import failure_report, held_back_report
+from .sim_decks_split_launch import UNLAUNCHED_REMEDY
+from .sim_errors import SimError
+
+#: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
+SHARD_UNFINISHED_CODE = "batch_shard_unfinished"
+#: Per-unit diagnostic code of a shard whose job is gone / never submitted.
+SHARD_LOST_CODE = "lost_shard"
+
+
+def attach(
+    request: dict[str, Any],
+    worker_request: dict[str, Any],
+    attach_job_id: str,
+    *,
+    request_dir: str,
+    outdir: str,
+    collect_partial: bool,
+) -> dict[str, Any]:
+    """``--attach`` for a deck list: a shard map (``*.json``) collects every
+    shard of a split run; anything else is the one job id of an unsplit run."""
+    if attach_job_id.endswith(".json"):
+        return attach_split(
+            request,
+            attach_job_id,
+            request_dir=request_dir,
+            outdir=outdir,
+            collect_partial=collect_partial,
+        )
+    return sim_decks_attach.attach_single_job(
+        request, worker_request, attach_job_id, outdir=outdir
+    )
+
+
+def attach_split(
+    request: dict[str, Any],
+    manifest_path: str,
+    *,
+    request_dir: str,
+    outdir: str,
+    collect_partial: bool,
+) -> dict[str, Any]:
+    """``--attach <shard map>`` for a split deck list: collect every shard
+    the map records and merge them like the blocking run. The map must belong
+    to this request; with ``collect_partial`` each shard's ``status.json`` is
+    read once and a shard not in a terminal state reports its decks as
+    unfinished instead of being waited for."""
+    slices, entries = _load_shard_map(request, manifest_path)
+    reports: list[dict[str, Any]] = []
+    shards: list[dict[str, Any]] = []
+    unfinished: list[dict[str, Any]] = []
+    for index, ids in enumerate(slices):
+        entry = entries[index]
+        job_id = str(entry["job_id"])
+        if entry.get("state") == "submitted" and not collect_partial:
+            note_unlaunched_shard(index, job_id)
+        sub = sim_decks_split._slice_request(request, ids)
+        _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
+        units = worker[sim_decks.DECKS_FIELD]
+        try:
+            config = sim_batch.resolve_batch_config(
+                sub,
+                corner_count=1,
+                timeout_s=sim_batch_plan.deck_serial_worst_s(units),
+            )
+            report, state = _attach_shard(
+                config, job_id, entry, worker, outdir, collect_partial, request
+            )
+        except sim_batch.BatchError as exc:
+            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        if state not in ("collected", "failed"):
+            unfinished.append(
+                {"index": index, "job_id": job_id, "state": state, "unit_ids": ids}
+            )
+        reports.append(report)
+        summary = sim_decks_split._shard_summary(index, ids, job_id, state)
+        remote = report["environment"]["remote"]
+        if "max_launch_attempts" in remote:
+            summary["max_launch_attempts"] = remote["max_launch_attempts"]
+        shards.append(summary)
+    extra = config.launch_environment(shards=shards)
+    if unfinished:
+        extra.update(unfinished_shards=unfinished, resumable=True)
+    return sim_decks_split.merge_reports(
+        reports, shards, outdir=outdir, shard_map=manifest_path, extra_remote=extra
+    )
+
+
+def _load_shard_map(
+    request: dict[str, Any], manifest_path: str
+) -> tuple[list[list[str]], dict[int, dict[str, Any]]]:
+    """Read and validate a deck-list shard map against ``request``; return its
+    deck-id slices and per-shard entries."""
+    sim_batch_shards.check_shard_map_filename(manifest_path)
+    try:
+        with open(manifest_path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        slices = [list(ids) for ids in document[sim_decks_split.SLICES_KEY]]
+        entries = {int(e["index"]): e for e in document["shards"]}
+        for index, ids in enumerate(slices):
+            if entries[index]["units_sha256"] != sim_decks_split.units_digest(ids):
+                raise ValueError(f"shard {index} digest does not match its decks")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SimError(
+            f"--attach: shard map {manifest_path} is not a deck-list shard map "
+            f"or is unreadable ({exc})",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        ) from exc
+    mismatch = sim_batch_shards.shard_map_mismatch(document, request)
+    if mismatch is not None:
+        raise SimError(
+            f"--attach: shard map {manifest_path} was submitted from a "
+            f"different request ({mismatch}); pass the request the shards "
+            "were submitted from",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    known = {d.get("id") for d in request[sim_decks.DECKS_FIELD]}
+    missing = sorted({i for ids in slices for i in ids} - known)
+    if missing:
+        raise SimError(
+            f"--attach: shard map {manifest_path} names decks {missing} that "
+            "this request does not declare",
+            code="attach_request_mismatch",
+        )
+    return slices, entries
+
+
+def note_unlaunched_shard(index: int, job_id: str) -> None:
+    """A plain ``--attach`` on a map holding a never-launched shard says so
+    before it waits: the job publishes no ``status.json`` until a renewed
+    ``--submit-only`` launches it (issue #9904)."""
+    print(
+        f"klt sim: notice: shard {index} ({job_id}) was submitted but never "
+        f"launched; {UNLAUNCHED_REMEDY}",
+        file=sys.stderr,
+    )
+
+
+def _attach_shard(
+    config: Any,
+    job_id: str,
+    entry: dict[str, Any],
+    worker: dict[str, Any],
+    outdir: str,
+    collect_partial: bool,
+    policy: dict[str, Any] | None,
+) -> tuple[dict[str, Any], str]:
+    """Collect one recorded shard; returns its report and its state
+    (``collected`` / ``failed`` / the non-terminal state that was found).
+    ``policy`` is the submitter's request, whose PDK policy grades a
+    collected shard (issue #9399)."""
+    if entry.get("state") == "failed" and (
+        message := entry.get("runner_version_refusal")
+    ):
+        return held_back_report(worker, message, outdir), "failed"
+    if collect_partial:
+        state = _partial_state(config, job_id, entry)
+        if state not in sim_batch.BATCH_TERMINAL_STATES:
+            return _unfinished_report(worker, job_id, state, outdir), state
+    if not sim_batch.job_exists(config, job_id):
+        message = f"no batch job {job_id!r} for this shard (expired or wrong bucket)"
+        return (
+            failure_report(
+                worker, code=SHARD_LOST_CODE, message=message, outdir=outdir
+            ),
+            "failed",
+        )
+    submitted = sim_batch._submitted_job_config(config, job_id)
+    report = sim_decks_collect.collect(
+        submitted, job_id, worker, outdir=outdir, policy=policy
+    )
+    return report, ("collected" if report.get("status") == "pass" else "failed")
+
+
+def _partial_state(config: Any, job_id: str, entry: dict[str, Any]) -> str:
+    """The state ``--collect-partial`` reads for one shard: ``unlaunched``
+    for one the map records as submitted but never launched, else one
+    ``status.json`` read (``unknown`` when there is none)."""
+    if entry.get("state") == "submitted":
+        return "unlaunched"
+    try:
+        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
+    except Exception:  # - an unreadable status is "unknown"
+        status = None
+    raw = status.get("state") if status else None
+    return str(raw) if raw else "unknown"
+
+
+def _unfinished_report(
+    worker: dict[str, Any], job_id: str, state: str, outdir: str
+) -> dict[str, Any]:
+    """The report of a shard ``--collect-partial`` found unfinished, saying
+    what to do about it: an unlaunched shard needs a renewed
+    ``--submit-only``; any other, an ``--attach`` that waits for it."""
+    remedy = (
+        UNLAUNCHED_REMEDY
+        if state == "unlaunched"
+        else "re-run --attach without --collect-partial to wait for it"
+    )
+    message = (
+        f"shard still unfinished (--collect-partial): remote job {job_id} is "
+        f"{state}; {remedy}"
+    )
+    return failure_report(
+        worker, code=SHARD_UNFINISHED_CODE, message=message, outdir=outdir
+    )

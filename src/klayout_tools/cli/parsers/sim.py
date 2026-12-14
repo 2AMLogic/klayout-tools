@@ -96,13 +96,13 @@ def add_sim_parser(
         action="store_true",
         default=False,
         help=(
-            "with --backend batch, upload and launch the job, print its "
-            "identity (job_id, bucket, region, launched_at, request_sha256) "
-            "and exit 0 immediately -- no polling, no collection (issue "
-            "#3073). Read the job later with --job-status. --hosts N submits "
-            "one job per shard (issue #5281). Refused with --batch-set, "
-            "--resume, --plot, or a non-batch backend. See docs/cli/sim.md "
-            "'Asynchronous submit'."
+            "with --backend batch, upload and launch the job, print its identity "
+            "(job_id, bucket, region, launched_at, request_sha256) and exit 0 "
+            "immediately -- no polling, no collection (issue #3073); read it later "
+            "with --job-status. --hosts N or a deck list --max-units-per-job splits "
+            "submits one job per shard (issues #5281, #9904): re-run it to launch "
+            "the shards a full fleet refused. Refused with --batch-set, --resume, "
+            "--plot, or a non-batch backend. See docs/cli/sim.md."
         ),
     )
     add_wait_for_capacity_arg(
@@ -203,12 +203,12 @@ def add_sim_parser(
         action="store_true",
         default=False,
         help=(
-            "with `--attach <batch-shards.json>`: read each shard's status "
-            "once instead of waiting; finished shards are merged, every "
-            "other shard's units are reported `lost_shard` and listed in "
-            "`environment.remote.unfinished_shards` (exit 4). Nothing is "
-            "re-launched; a later plain --attach finishes the rest. "
-            "Refused without --attach <shard map>. See docs/cli/sim.md."
+            "with `--attach <batch-shards.json>`: read each shard's status once "
+            "instead of waiting; finished shards are merged, every other shard's "
+            "units are reported `lost_shard` and listed in "
+            "`environment.remote.unfinished_shards` (exit 4). Nothing is re-launched: "
+            "a plain --attach finishes the rest, a never-launched shard a re-run with "
+            "--submit-only. Refused without --attach <shard map>. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

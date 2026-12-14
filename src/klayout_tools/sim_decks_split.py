@@ -9,7 +9,11 @@ per slice, at most ``batch.max_concurrent_jobs`` in flight. The slices are
 recorded in the corner path's shard map (``batch-shards.json``, one
 ``units_sha256`` per shard), the per-slice reports are merged back into the
 single deck-report shape in request order, and
-``--attach <shard map> [--collect-partial]`` collects them later.
+``--attach <shard map> [--collect-partial]`` collects them later
+(:mod:`sim_decks_split_attach`), and ``--submit-only`` submits the same
+shards without waiting (:mod:`sim_decks_split_submit`, issue #9904): a
+shard a full profile leaves unlaunched keeps its job id in the map for a
+re-run of that command.
 
 Imports :mod:`sim_decks` and :mod:`sim_decks_collect` at load time;
 :mod:`sim_decks` imports this module lazily, inside the functions that use
@@ -26,7 +30,6 @@ import math
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from typing import Any, cast
 
 from . import (
@@ -34,9 +37,7 @@ from . import (
     sim_batch,
     sim_batch_plan,
     sim_batch_shards,
-    sim_batch_transport,
     sim_decks,
-    sim_decks_attach,
     sim_decks_collect,
     sim_decks_pool,
     sim_remote,
@@ -46,12 +47,9 @@ from .sim_decks_split_failure import (
     failure_report,
     held_back_report,
 )
+from .sim_decks_split_launch import SplitLaunchWatch
 from .sim_errors import SimError
 
-#: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
-SHARD_UNFINISHED_CODE = "batch_shard_unfinished"
-#: Per-unit diagnostic code of a shard whose job is gone / never submitted.
-SHARD_LOST_CODE = "lost_shard"
 #: Shard-map key holding the deck ids of every shard, in shard order.
 SLICES_KEY = "deck_slices"
 
@@ -164,6 +162,58 @@ def merge_reports(
     }
 
 
+def _prepare_slices(
+    slices: list[list[dict[str, Any]]],
+    pending_request: dict[str, Any],
+    *,
+    request_dir: str,
+) -> list[tuple[Any, ...]]:
+    """Stage and validate every slice before the first S3 write: each
+    shard's ``(index, ids, config, spec, worker, job_ceiling)``."""
+    prepared = []
+    for index, chunk in enumerate(slices):
+        ids = [unit["id"] for unit in chunk]
+        sub = _slice_request(pending_request, ids)
+        files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
+        try:
+            config, spec, ceiling = sim_decks._prepare_decks_batch(sub, files, worker)
+        except sim_batch.BatchError as exc:
+            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        prepared.append((index, ids, config, spec, worker, ceiling))
+    return prepared
+
+
+def _open_manifest(
+    request: dict[str, Any],
+    prepared: list[tuple[Any, ...]],
+    *,
+    outdir: str,
+    resume: bool,
+    submit_only: bool = False,
+) -> sim_batch._ShardManifest:
+    """The run's shard map under ``outdir``. The whole (pre-resume) request's
+    digest is its identity, so ``--attach`` takes the original file. With
+    ``resume`` a map the same request already wrote there is reused, never
+    replaced: a re-run of ``--submit-only`` keeps its job ids."""
+    config0 = prepared[0][2]
+    os.makedirs(outdir, exist_ok=True)
+    return sim_batch._ShardManifest.open(
+        outdir,
+        sim_batch_shards.request_sha256(request),
+        len(prepared),
+        resume=resume,
+        submit_only=submit_only,
+        location={
+            "jobs_prefix": getattr(config0, "jobs_prefix", None),
+            "region": getattr(config0, "region", None),
+            "profile": getattr(config0, "profile", None),
+            **sim_batch_shards.shard_map_request_fields(request),
+            "mode": sim_decks.DECK_MODE,
+            SLICES_KEY: [ids for _i, ids, *_rest in prepared],
+        },
+    )
+
+
 def run_split(
     request: dict[str, Any],
     pending_request: dict[str, Any],
@@ -179,33 +229,11 @@ def run_split(
     Every slice is staged and validated before the first S3 write. A shard
     that fails (transport error, failed or timed-out job) is reported on its
     own units and in ``environment.remote.shards[]``; the other shards'
-    units are kept."""
-    prepared = []
-    for index, chunk in enumerate(slices):
-        ids = [unit["id"] for unit in chunk]
-        sub = _slice_request(pending_request, ids)
-        files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
-        try:
-            config, spec, _ceiling = sim_decks._prepare_decks_batch(sub, files, worker)
-        except sim_batch.BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        prepared.append((index, ids, config, spec, worker))
+    units are kept. A shard waiting out a capacity refusal, and one the wait
+    leaves unlaunched, is named on stderr (issue #9904)."""
+    prepared = _prepare_slices(slices, pending_request, request_dir=request_dir)
     config0 = prepared[0][2]
-    os.makedirs(outdir, exist_ok=True)
-    manifest = sim_batch._ShardManifest.open(
-        outdir,
-        sim_batch_shards.request_sha256(request),
-        len(slices),
-        resume=False,
-        location={
-            "jobs_prefix": getattr(config0, "jobs_prefix", None),
-            "region": getattr(config0, "region", None),
-            "profile": getattr(config0, "profile", None),
-            **sim_batch_shards.shard_map_request_fields(request),
-            "mode": sim_decks.DECK_MODE,
-            SLICES_KEY: [ids for _i, ids, *_rest in prepared],
-        },
-    )
+    manifest = _open_manifest(request, prepared, outdir=outdir, resume=False)
     for index, ids, *_rest in prepared:
         manifest.record(index, sim_batch.new_job_id(), units_digest(ids))
     print(
@@ -217,9 +245,10 @@ def run_split(
     )
 
     refusal = RunnerVersionRefusal()
+    watch = SplitLaunchWatch(len(prepared))
 
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
-        index, ids, config, spec, worker = item
+        index, ids, config, spec, worker, _ceiling = item
         job_id = manifest.planned_job_id(index) or sim_batch.new_job_id()
         if (message := refusal.message) is not None:
             manifest.record(
@@ -229,17 +258,13 @@ def run_split(
                 state="failed",
                 runner_version_refusal=message,
             )
+            watch.finished(index)
             return held_back_report(worker, message, outdir), _shard_summary(
                 index, ids, job_id, "failed"
             )
         try:
-            with sim_batch_transport.scope_sharded_metadata_env():
-                sim_batch.submit_job(config, job_id, spec)
-                manifest.mark(index, "submitted")
-                sim_batch.launch_job(
-                    config, job_id, on_phase=partial(manifest.mark, index)
-                )
-            manifest.mark(index, "launched")
+            watch.submit(config, job_id, spec, manifest=manifest, index=index)
+            watch.launch(config, job_id, manifest=manifest, index=index)
             report = sim_decks_collect.collect(
                 config,
                 job_id,
@@ -259,12 +284,15 @@ def run_split(
                 outdir=outdir,
             )
             state = "failed"
+        finally:
+            watch.finished(index)
         return report, _shard_summary(index, ids, job_id, state)
 
     cap = (config0.max_concurrent_jobs or len(prepared)) if prepared else 1
     with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
         results = list(pool.map(run_one, prepared))
     manifest.flush()
+    watch.close(manifest)
     reports = [report for report, _s in results]
     return merge_reports(
         reports,
@@ -273,152 +301,6 @@ def run_split(
         shard_map=_batch_common.repo_relative_str(manifest.path),
         extra_remote=config0.launch_environment(),
     )
-
-
-def _load_shard_map(
-    request: dict[str, Any], manifest_path: str
-) -> tuple[list[list[str]], dict[int, dict[str, Any]]]:
-    """Read and validate a deck-list shard map against ``request``; return its
-    deck-id slices and per-shard entries."""
-    sim_batch_shards.check_shard_map_filename(manifest_path)
-    try:
-        with open(manifest_path, encoding="utf-8") as handle:
-            document = json.load(handle)
-        slices = [list(ids) for ids in document[SLICES_KEY]]
-        entries = {int(e["index"]): e for e in document["shards"]}
-        for index, ids in enumerate(slices):
-            if entries[index]["units_sha256"] != units_digest(ids):
-                raise ValueError(f"shard {index} digest does not match its decks")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise SimError(
-            f"--attach: shard map {manifest_path} is not a deck-list shard map "
-            f"or is unreadable ({exc})",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        ) from exc
-    mismatch = sim_batch_shards.shard_map_mismatch(document, request)
-    if mismatch is not None:
-        raise SimError(
-            f"--attach: shard map {manifest_path} was submitted from a "
-            f"different request ({mismatch}); pass the request the shards "
-            "were submitted from",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
-    known = {d.get("id") for d in request[sim_decks.DECKS_FIELD]}
-    missing = sorted({i for ids in slices for i in ids} - known)
-    if missing:
-        raise SimError(
-            f"--attach: shard map {manifest_path} names decks {missing} that "
-            "this request does not declare",
-            code="attach_request_mismatch",
-        )
-    return slices, entries
-
-
-def attach_split(
-    request: dict[str, Any],
-    manifest_path: str,
-    *,
-    request_dir: str,
-    outdir: str,
-    collect_partial: bool,
-) -> dict[str, Any]:
-    """``--attach <shard map>`` for a split deck list: collect every shard
-    the map records and merge them like the blocking run. The map must belong
-    to this request; with ``collect_partial`` each shard's ``status.json`` is
-    read once and a shard not in a terminal state reports its decks as
-    unfinished instead of being waited for."""
-    slices, entries = _load_shard_map(request, manifest_path)
-    reports: list[dict[str, Any]] = []
-    shards: list[dict[str, Any]] = []
-    unfinished: list[dict[str, Any]] = []
-    for index, ids in enumerate(slices):
-        entry = entries[index]
-        job_id = str(entry["job_id"])
-        sub = _slice_request(request, ids)
-        _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
-        units = worker[sim_decks.DECKS_FIELD]
-        try:
-            config = sim_batch.resolve_batch_config(
-                sub,
-                corner_count=1,
-                timeout_s=sim_batch_plan.deck_serial_worst_s(units),
-            )
-            report, state = _attach_shard(
-                config, job_id, entry, worker, outdir, collect_partial, request
-            )
-        except sim_batch.BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        if state not in ("collected", "failed"):
-            unfinished.append(
-                {"index": index, "job_id": job_id, "state": state, "unit_ids": ids}
-            )
-        reports.append(report)
-        summary = _shard_summary(index, ids, job_id, state)
-        remote = report["environment"]["remote"]
-        if "max_launch_attempts" in remote:
-            summary["max_launch_attempts"] = remote["max_launch_attempts"]
-        shards.append(summary)
-    extra = config.launch_environment(shards=shards)
-    if unfinished:
-        extra.update(unfinished_shards=unfinished, resumable=True)
-    return merge_reports(
-        reports, shards, outdir=outdir, shard_map=manifest_path, extra_remote=extra
-    )
-
-
-def _attach_shard(
-    config: Any,
-    job_id: str,
-    entry: dict[str, Any],
-    worker: dict[str, Any],
-    outdir: str,
-    collect_partial: bool,
-    policy: dict[str, Any] | None,
-) -> tuple[dict[str, Any], str]:
-    """Collect one recorded shard; returns its report and its state
-    (``collected`` / ``failed`` / the non-terminal state that was found).
-    ``policy`` is the submitter's request, whose PDK policy grades a
-    collected shard (issue #9399)."""
-    if entry.get("state") == "failed" and (
-        message := entry.get("runner_version_refusal")
-    ):
-        return held_back_report(worker, message, outdir), "failed"
-    if collect_partial:
-        state = "unlaunched" if entry.get("state") == "submitted" else None
-        if state is None:
-            try:
-                status = sim_batch._read_status(
-                    config, job_id, sim_batch._run_subprocess
-                )
-            except Exception:  # - an unreadable status is "unknown"
-                status = None
-            raw = status.get("state") if status else None
-            state = str(raw) if raw else "unknown"
-        if state not in sim_batch.BATCH_TERMINAL_STATES:
-            message = (
-                f"shard still unfinished (--collect-partial): remote job "
-                f"{job_id} is {state}; re-run --attach without --collect-partial "
-                "to wait for it"
-            )
-            return (
-                failure_report(
-                    worker, code=SHARD_UNFINISHED_CODE, message=message, outdir=outdir
-                ),
-                state,
-            )
-    if not sim_batch.job_exists(config, job_id):
-        message = f"no batch job {job_id!r} for this shard (expired or wrong bucket)"
-        return (
-            failure_report(
-                worker, code=SHARD_LOST_CODE, message=message, outdir=outdir
-            ),
-            "failed",
-        )
-    submitted = sim_batch._submitted_job_config(config, job_id)
-    report = sim_decks_collect.collect(
-        submitted, job_id, worker, outdir=outdir, policy=policy
-    )
-    return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
 def run_if_split(
@@ -436,41 +318,4 @@ def run_if_split(
         return None
     return run_split(
         request, pending_request, slices, request_dir=request_dir, outdir=outdir
-    )
-
-
-def refuse_submit_only(request: dict[str, Any], units: list[dict[str, Any]]) -> None:
-    """``--submit-only`` submits one job; a deck list the split would cut
-    into several is refused by name (issue #5378) -- run it blocking."""
-    if len(plan_slices(request, units)) > 1:
-        raise SimError(
-            "--submit-only cannot submit a deck-list request that "
-            "batch.max_units_per_job / --max-units-per-job splits into several "
-            "jobs; run it without --submit-only (it writes a shard map for "
-            "--attach <map> --collect-partial)",
-            code="batch_decks_split_unsupported",
-        )
-
-
-def attach(
-    request: dict[str, Any],
-    worker_request: dict[str, Any],
-    attach_job_id: str,
-    *,
-    request_dir: str,
-    outdir: str,
-    collect_partial: bool,
-) -> dict[str, Any]:
-    """``--attach`` for a deck list: a shard map (``*.json``) collects every
-    shard of a split run; anything else is the one job id of an unsplit run."""
-    if attach_job_id.endswith(".json"):
-        return attach_split(
-            request,
-            attach_job_id,
-            request_dir=request_dir,
-            outdir=outdir,
-            collect_partial=collect_partial,
-        )
-    return sim_decks_attach.attach_single_job(
-        request, worker_request, attach_job_id, outdir=outdir
     )

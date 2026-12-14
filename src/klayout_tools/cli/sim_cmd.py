@@ -55,6 +55,7 @@ from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
+from .sim_job_text import print_sharded_submitted_text
 from .sim_measurement_text import print_measurement_head, print_monte_carlo
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
@@ -247,6 +248,9 @@ def _exit_code_for(report: dict, deck_mode: bool) -> int:
 
 
 def _print_submitted_text(report: dict) -> None:
+    if report.get("sharded"):
+        print_sharded_submitted_text(report)
+        return
     print(f"submitted: {report['job_id']}  units: {report['unit_count']}")
     print(f"job: {report['job_uri']}  launched_at: {report['launched_at']}")
     print(f"poll with: klt sim <request> --job-status {report['job_id']}")

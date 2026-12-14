@@ -1537,14 +1537,14 @@ def run_sim(
       (``--attach``) apply only to ``batch``. Submit-only returns
       ``status: "submitted"`` without polling or collecting. For one job,
       pass the receipt's ``job_id`` to ``attach_job_id`` to collect it.
-      Sharded corners return per-shard job IDs and a ``manifest_path`` in
-      place of a top-level ``job_id``. Pass that path to ``attach_job_id``
-      to collect the combined report.
-      A deck list that would split raises :class:`SimError` with code
-      ``batch_decks_split_unsupported`` on submit-only. For a single deck
-      job, ``job_ceiling`` assesses the serial worst case of the decks'
-      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound
-      the blocking report carries as ``environment.remote.job_ceiling``.
+      Sharded corners, and a deck list the unit cap splits, return per-shard
+      job IDs and a ``manifest_path`` in place of a top-level ``job_id``.
+      Pass that path to ``attach_job_id`` to collect the combined report. A
+      deck shard a full fleet left unlaunched keeps its job id for a re-run
+      of the same ``--submit-only`` (#9904). For a single deck job,
+      ``job_ceiling`` assesses the serial worst case of the decks'
+      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound the
+      blocking report carries as ``environment.remote.job_ceiling``.
       See the guide's "Asynchronous submit, status and cancel" and
       "Deck-list jobs and the fleet's whole-job ceiling".
     - ``capacity_wait_s`` (``--wait-for-capacity``) /

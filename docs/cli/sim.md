@@ -62,9 +62,9 @@ this document (and the code) win.
   (`shard_map` repo-relative when the map lies inside a git repo, absolute
   otherwise, like every `shard_map` emission).
   A list that already fits submits one job and writes no shard map.
-  `--submit-only` on a deck list that would split is refused with
-  `error.code: "batch_decks_split_unsupported"`; run it blocking, then
-  `--attach <shard map> [--collect-partial]` collects it (repeat the same
+  `--submit-only` submits and launches every shard of a split and returns
+  the sharded form below (issue #9904); `--attach <shard map>
+  [--collect-partial]` then collects it (repeat the same
   `--max-units-per-job`, as for corner requests).
 - `--max-concurrent-jobs` — backend `batch`, sharded runs (`remote.hosts > 1`
   or a split): keep at most this many shard jobs in flight at once and start
@@ -1782,7 +1782,45 @@ For a split `decks` request the same flags apply, with deck ids in place of
 corner points: an unfinished shard's decks are reported `error` with
 diagnostic code `batch_shard_unfinished`, and `environment.remote` carries
 `unfinished_shards[]` (`index`, `job_id`, `state`, `unit_ids`) and
-`resumable: true`. A shard whose job is gone reports `lost_shard`.
+`resumable: true`. A shard whose job is gone reports `lost_shard`. One the
+map records as submitted but never launched reads `unlaunched`, and its
+diagnostic names the remedy: `--attach` launches nothing, so the request is
+re-run with `--submit-only` to launch that shard (below).
+
+**A split `decks` request submits and resumes the same way** ([#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)).
+A deck list that `--max-units-per-job` / `batch.max_units_per_job` splits
+takes the sharded form above: `--submit-only` uploads and launches one job
+per slice, writes the same `batch-shards.json` (with `deck_slices[]`) the
+blocking run writes — under `-o`, else the default `.klt/sim/` beside the
+request — and exits `0` with `sharded: true`, `shards[]` (`index`,
+`job_id`, `job_uri`, `unit_start`, `unit_count`, plus the shard's `state` in
+the map), `manifest_path`, `request_sha256`, `unit_count` and `job_ceiling`
+(the largest slice's assessment), polling and collecting nothing. Text mode
+prints each shard's job and the `--attach` command.
+
+```bash
+klt sim decks.json --backend batch --submit-only --max-units-per-job 4 --wait-for-capacity 600 -o out --format json
+klt sim decks.json --backend batch --attach out/batch-shards.json --max-units-per-job 4 -o out --format json
+```
+
+A profile too full to launch every shard does not cost a second set of
+uploads: the map is kept, the shards it could not launch stay `submitted`
+with their job ids, and the command fails (exit `1`) with the refusal's own
+`error.code` (`batch_no_capacity`, `batch_concurrency_cap`) naming each
+shard, its job and the budget it waited out. **Re-run the same
+`--submit-only` command with the same request and `-o`** once capacity
+returns: it reuses the map and the job ids — a shard still `pending` is
+uploaded, one `submitted` is launched under its recorded id, and a shard
+that is launching, launched, collected or failed is left alone — and exits
+`0` once every shard has launched. `--wait-for-capacity` is not part of the
+map's request identity, so the retry may wait longer than the first run did;
+any other change to the request is `resume_fingerprint_mismatch`, the first
+map left untouched. Meanwhile `--attach <map> --collect-partial` collects
+the launched shards and lists the waiting one as `unlaunched`, and a plain
+`--attach` says on stderr which shard was never launched before it waits.
+The blocking run reports the same way: a shard left unlaunched is a failed
+shard in the report, the map keeps it `submitted`, and stderr names the
+`--submit-only` re-run.
 
 Interrupted-shard retry stays with 2am's `reconcile`; the client never
 re-launches an `interrupted` job. To lose less work per reclaim, use smaller
@@ -1813,6 +1851,10 @@ uploads and launches the single deck job and returns the payload above
 assessment — see "Deck-list jobs and the fleet's whole-job ceiling"), `--job-status` reads its
 state, and `--attach` (below) collects the deck report. A long seeded deck
 campaign can therefore detach from the launching session and be collected later.
+A list that `--max-units-per-job` splits takes the sharded form instead
+(one job per slice, the `batch-shards.json` map for `--attach`, and the
+re-run that launches the shards a full fleet refused — see "A split `decks`
+request submits and resumes the same way", [#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)).
 The submit does not compare a request `engine_version` pin: the receipt
 carries no engine version, so `--submit-only` returns it with the pin
 deferred to the collection, which compares the collected report's
@@ -2161,7 +2203,12 @@ made. Things worth knowing:
   `--resume` to launch. While any shard
   waits, stderr (never stdout) carries `klt sim: waiting for capacity: K of M
   shards pending, W waiting on a launch (last refusal: <code>)` whenever W
-  changes and at least every 5 minutes. **Every refusal that ends a shard's
+  changes and at least every 5 minutes. A split `decks` request's line names
+  the waiting shards and the budget each draws on — `... (last refusal:
+  <code>; waiting: shard 7 (<job id>), shard 8 (<job id>); capacity wait
+  budget 600s)` — and, as every shard of a deck split launches on its own
+  budget, a refused shard waits out the whole `capacity_wait_s` whenever it
+  starts ([#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)). **Every refusal that ends a shard's
   launch is named on stderr**, including one raised with no budget left to
   wait: `klt sim: shard <i> (<job id>): launch refused [<code>] -- <why nothing
   was waited for>; shard left submitted, not launched` -- and a run that ends
@@ -4841,10 +4888,11 @@ supported for a `decks` request on `--backend batch` — see
 [Asynchronous submit, status and cancel](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351)
 for the flow. `--resume` re-issues only the units without a valid record, but
 is refused with `--submit-only` and `--attach`, as `--wait-for-capacity` is
-with `--attach` (see the `--attach` notes in that section). `--submit-only` on
-a deck list that would split is refused with
-`error.code: "batch_decks_split_unsupported"` (see `--max-units-per-job`
-above).
+with `--attach` (see the `--attach` notes in that section). A deck list that
+`--max-units-per-job` splits takes the sharded `--submit-only` form: re-run
+the same command to launch the shards a full fleet refused (see
+`--max-units-per-job` above and "A split `decks` request submits and resumes
+the same way").
 
 **Required PDK revision match.** `--resume` is refused together with
 `--require-pdk-match` / `options.require_pdk_match`, before anything is

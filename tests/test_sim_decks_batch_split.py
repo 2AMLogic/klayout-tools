@@ -13,9 +13,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from klayout_tools import sim, sim_decks, sim_decks_split
+from klayout_tools import sim, sim_decks
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shards as sbs
+from klayout_tools import sim_decks_split_attach as split_attach
 from test_sim_decks import (
     _FakeFleet,
     batch_deck_request,
@@ -379,13 +380,6 @@ def test_attach_refuses_foreign_and_corrupt_map(tmp_path, monkeypatch):
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
 
 
-def test_submit_only_with_split_refused_by_name(tmp_path, monkeypatch):
-    _install_and_fleet(monkeypatch)
-    with pytest.raises(sim.SimError) as err:
-        _run(tmp_path, _request(tmp_path), max_units_per_job=2, submit_only=True)
-    assert err.value.code == "batch_decks_split_unsupported"
-
-
 def test_collect_partial_without_attach_still_refused(tmp_path):
     write_stub_engine(tmp_path)
     with pytest.raises(sim.SimError) as err:
@@ -433,13 +427,13 @@ def test_load_shard_map_basename_refusal_precedes_reading_the_map(tmp_path):
     request = _request(tmp_path)
     missing = tmp_path / "does-not-exist" / "member.batch-shards.json"
     with pytest.raises(sim.SimError) as err:
-        sim_decks_split._load_shard_map(request, str(missing))
+        split_attach._load_shard_map(request, str(missing))
     assert err.value.code == sb.BATCH_SHARD_FILENAME_CODE
 
     named = tmp_path / sb.BATCH_SHARDS_FILENAME
     named.write_text("{}", encoding="utf-8")
     with pytest.raises(sim.SimError) as err:
-        sim_decks_split._load_shard_map(request, str(named))
+        split_attach._load_shard_map(request, str(named))
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
     assert "unreadable" in str(err.value)
 
@@ -455,7 +449,7 @@ def test_load_shard_map_raises_through_the_shared_basename_check(tmp_path, monke
 
     monkeypatch.setattr(sbs, "check_shard_map_filename", _refuse)
     with pytest.raises(sim.SimError) as err:
-        sim_decks_split._load_shard_map(_request(tmp_path), str(tmp_path / "m.json"))
+        split_attach._load_shard_map(_request(tmp_path), str(tmp_path / "m.json"))
     assert err.value is sentinel
 
 
