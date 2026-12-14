@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-14T17:17:31Z (snapshot; compare against live labels)_
+_Generated: 2026-12-14T21:16:59Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#9899**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -49,6 +49,8 @@ Issues currently being built (`loom:building`).
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
+- **#9892**: place-and-route: post-route write_verilog silently drops port-to-net bindings when a feedthrough submodule aliases a top-level port to a differently-named net
+- **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing
 
 ## PRs Awaiting Review
 
@@ -62,13 +64,13 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
 - **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
-- **#9899**: chore(loom): resync installed Loom to v0.20.136
+- **#9901**: fix: reject routed Verilog with unverified DEF port bindings
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#9899**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -100,6 +102,8 @@ Issues carrying `loom:curated`.
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
+- **#9892**: place-and-route: post-route write_verilog silently drops port-to-net bindings when a feedthrough submodule aliases a top-level port to a differently-named net *(curated)*
+- **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -114,15 +118,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
+| In Progress (`loom:building`) | 7 |
 | Held, no other bucket | 27 |
 | PRs awaiting review | 9 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 26 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 28 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
