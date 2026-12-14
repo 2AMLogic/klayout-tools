@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-14T12:17:45Z (snapshot; compare against live labels)_
+_Generated: 2026-12-14T17:17:31Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -38,6 +38,7 @@ _None._
 - **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it — open PR #6739 (held)
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push — open PR #8497 (held)
 - **#9395**: [Epic #8890] Phase 2: carry physical variants through the floorplan hierarchy — open PR #9415 (held)
+- **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError) — open PR #9865 (held)
 
 ## In Progress
 
@@ -47,7 +48,6 @@ Issues currently being built (`loom:building`).
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
-- **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError)
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
 
 ## PRs Awaiting Review
@@ -62,6 +62,7 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
 - **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
+- **#9899**: chore(loom): resync installed Loom to v0.20.136
 
 ## Approved (Awaiting Merge)
 
@@ -117,9 +118,9 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 27 |
-| PRs awaiting review | 8 |
+| PRs awaiting review | 9 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 26 |
 | Architect / Hermit proposals | 1 |
