@@ -9,6 +9,30 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-13
+
+- **PR #9889**: fix(signoff): withhold item 2 credit on layout stream mismatch
+- **PR #9896**: test(sim): put failed-shard set test on an injected clock
+- **PR #9890**: fix: unescape SDF internal-bus endpoints before pin-map lookup
+- **PR #9891**: feat(lvs): verify or waive external pin-order digests in --check
+- **PR #9847**: chore(loom): resync installed Loom to v0.20.125
+- **PR #9887**: test(sim): put the batch-set capacity-retry test on an injected clock
+- **PR #9878**: gf180mcu: extract the 3.3 V junction diodes
+- **PR #9885**: fix(extract): bind sky130 junction diodes under --pdk
+- **PR #9872**: fix(sim): default IMDS env and classify batch credential failures
+- **PR #9877**: fix(lvs): default top_cell_pins for netgen inline extraction
+- **PR #9876**: feat: add layout.ignore_devices_in_cells option for LVS
+- **Issue #9884** (closed): klt signoff --manifest: item 2 grades met when items 3, 4, or 11 cite physical reports for a different layout stream
+- **Issue #9893** (closed): Test flake: failed-shard receipt sometimes reports batch_job_failed on Python 3.14
+- **Issue #9888** (closed): functional-verification: escaped slashes bypass the zero-delay internal bus filter
+- **Issue #9886** (closed): lvs --check: external pin_order_files with portable_paths: true records path: null + sha256, making fresh reports unverifiable (exit 4) with no override flag
+- **Issue #9883** (closed): test flake: test_a_set_member_waiting_out_a_refusal_is_not_stalled_while_a_retry_is_due reports not_launched under CI load
+- **Issue #9873** (closed): gf180mcu LVS misses opens to 3.3 V antenna diodes: the 03v3 diode classes don't extract
+- **Issue #9882** (closed): extract/pex (sky130): extracted junction diodes are left as unbound D cards with unqualified model names and SI m^2/m parameters
+- **Issue #9871** (closed): klt sim --backend batch: concurrent shard launches lose shards to IMDS credential timeouts, reported as lost_shard
+- **Issue #9875** (closed): klt lvs netgen engine: cell pin labels become top-level pins and fail pin matching
+- **Issue #9874** (closed): klt lvs: option to ignore devices inside fill cells (decap fill makes a routed block unmatchable)
+
 ### 2026-12-12
 
 - **PR #9869**: docs: align klt extract ceiling docs and tests with warn-and-submit
@@ -6698,40 +6722,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #3018** (closed): signoff: no machine-checkable way to attest 'testbenches shipped' (T1 item 9)
 - **Issue #2918** (closed): klt sim: transient with trnoise() sources aborts (timestep too small) when any control source is not DC; abort is not surfaced as a diagnostic
 - **Issue #3124** (closed): klt power: MAX_DECOMPOSITION_CELLS (4096) marks whole power islands unsolved on chip-scale layouts; no spec knob to raise it or skip a role per net
-
-### 2026-10-14
-
-- **PR #3277**: Add mypy baseline ratchet, CI step, and py.typed
-- **PR #3274**: fix(functional-verification): drop IOPATHs onto ifnone edge-only cell arcs (#2885)
-- **PR #3267**: fix(sim): family_mismatch scans the .include closure (#2928)
-- **Issue #3221** (closed): ci: add a baseline-ratcheted static type check and ship py.typed for the JSON-contract modules
-- **Issue #2928** (closed): klt sim monte_carlo: family_mismatch report scans only the top-level netlist file, not its .include closure
-- **Issue #2885** (closed): functional-verification options.sdf: write_sdf IOPATH entries cannot match edge-qualified (ifnone posedge/negedge) cell-model arcs on XOR/XNOR/MUX cells -- every such netlist fails annotation
-- **PR #3268**: fix(sim): expand $VAR/~ in .include targets on the executing host
-- **Issue #2926** (closed): klt sim: $VAR .include targets are documented as executing-host-resolved but are never expanded, and fail as 'measurement produced no value'
-- **PR #3272**: gen-compose: snap routed port attach points onto the manufacturing grid
-- **Issue #2932** (closed): gen-compose: via-drop stacks and backbones are centred on off-grid port positions, producing *.ongrid.1 violations
-- **PR #3264**: fix(loom): replace retired label names in pinned Loom files (2am#4345)
-- **PR #3261**: feat(sim): surface missing_include and engine-log tail for batch jobs
-- **PR #2795**: drc: model sg13g2 Cnt.c activ_mask join and square-contact selection
-- **Issue #2882** (closed): Friction: klt sim batch jobs fail with 'Could not find include file <host PDK path>/libs.tech/ngspice/design.ngspice' on the fleet (client 0.6.0 past the version gate)
-- **Issue #2688** (closed): drc: curated sg13g2 Cnt.c drops the activ_mask join, so every HBT contact false-positives
-- **PR #3255**: feat(erc): grade nets/ties on passive-only cells with zero gates
-- **PR #3254**: fix(sim): absolutise artifacts_dir for relative -o (#2892)
-- **PR #3253**: ci: enable high-signal ruff security (S) rules (#3222)
-- **PR #3245**: klt sim batch: publish runner klt identity in the AMI manifest and refuse known mismatches before launch
-- **Issue #3222** (closed): ci: enable the clean high-signal ruff security (S) rules and review the 4 remaining findings
-- **Issue #2907** (closed): klt lvs --check --rerun cannot replay a report whose request used reference.form: subckt-call
-- **Issue #2896** (closed): Friction: klt erc exits 1 on a passive-only cell (no transistor gate), so its supply nets and ties cannot be checked
-- **Issue #2892** (closed): klt sim: relative -o/--outdir makes ngspice never start (cwd=corner dir), reported only as per-measurement 'no value' errors
-- **Issue #2851** (closed): klt sim batch: publish runner klt identity and reject incompatible clients before instance launch
-- **PR #3196**: fix(extract): deterministic FinFET source/drain assignment (#3154)
-- **PR #3152**: feat(sim): dispatch pre-composed ngspice decks to remote/batch backends (#2804)
-- **Issue #3154** (closed): tests/test_asap7_finfet.py::test_fin_count_and_gate_length_recovered_exactly fails on main (S/D net labels swapped)
-- **Issue #3081** (closed): klt sim monte_carlo: per-sample seeds depend on the point's position in the request, so splitting a grid into several requests draws different samples
-- **Issue #2967** (closed): klt sim monte_carlo: per-sample seeds key on positional corner index, so paired (common-random-number) draws across conditions are implicit and fragile
-- **Issue #2929** (closed): klt sim monte_carlo: no option to share the mismatch-seed schedule across corner points (paired draws)
-- **Issue #2804** (closed): klt sim: dispatch already-composed decks to the remote/batch backends (re-filing of #2464)
-- **PR #3233**: docs(signoff): uv-first pinned regeneration recipe for consumer repos
-- **Issue #2874** (closed): regenerate.sh template builds a venv with python3 -m venv/pip; fails where ensurepip is unavailable
 
