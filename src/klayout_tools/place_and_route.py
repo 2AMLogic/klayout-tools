@@ -311,6 +311,7 @@ from .place_and_route_stage_output import (
 from .place_and_route_stage_root import preflight_output_dir
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_unconstrained import unconstrained_warnings
+from .place_and_route_verilog import audit_verilog_port_bindings
 from .place_and_route_warnings import (
     _antenna_repair_warnings as _antenna_repair_warnings,
 )
@@ -1325,6 +1326,7 @@ def _run_single_corner(
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         gds_path = os.path.join(output_dir, f"{hdl_toplevel}.gds")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
+        audit_verilog_port_bindings(def_path, verilog_path, hdl_toplevel)
         merge_info = _merge_def_to_gds(
             def_path=def_path,
             tech_lef=tech_lef,
@@ -1728,13 +1730,7 @@ def _run_single_corner(
         # -- the tech LEF's native dbu unless `request.output_dbu_um` refined
         # it. `null` unless `stage_reached` is `"route"`, mirroring `gds_path`.
         "gds_dbu_um": gds_dbu_um,
-        # Additive field (issue #996): the `write_verilog`-produced, *as-built*
-        # gate-level netlist -- the design as CTS/timing repair/antenna repair
-        # actually left it, i.e. the netlist the routed `def_path`/`gds_path`
-        # above genuinely implement. `null` unless `stage_reached` is `"route"`,
-        # mirroring those two fields. This is the artifact a golden-reference
-        # digital LVS run should build its reference from; `klt synthesize`'s own
-        # netlist is pre-CTS and is *expected* to diverge from the routed layout.
+        # The as-built LVS reference includes CTS and route-stage repairs (#996).
         "verilog_path": verilog_path,
         # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
         # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the

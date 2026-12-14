@@ -1,0 +1,156 @@
+"""Check renamed route ports against fixture pairs and a real OpenROAD round trip."""
+
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from klayout_tools.place_and_route_base import PlaceAndRouteError
+from klayout_tools.place_and_route_verilog import audit_verilog_port_bindings
+
+
+def test_port_bindings_check_direction_bits_and_module_scope(tmp_path):
+    deffile, verilog = tmp_path / "top.def", tmp_path / "top.v"
+    deffile.write_text(
+        "PINS 4 ;\n- a[0] + NET w[1] + DIRECTION INPUT ;\n"
+        "- a[1] + NET w[0]\n  + DIRECTION INPUT ;\n"
+        "- q + NET n + DIRECTION OUTPUT ;\n- clk + NET clk ;\nEND PINS\n"
+    )
+    module = (
+        "module top(a,q,clk); input [1:0] a; input clk; output q;wire [1:0] w; wire n;"
+    )
+    verilog.write_text(
+        module.replace("module top(", "module other(")
+        + "assign w[0] = a[1]; endmodule\n"
+        + module
+        + "// assign w[0] = a[1];\nassign w[1] = a[0]; assign n = q; endmodule\n"
+    )
+    with pytest.raises(PlaceAndRouteError) as exc:
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+    message = str(exc.value)
+    assert "a[1] -> w[0]" in message and "q -> n" in message
+    assert "a[0]" not in message and "clk" not in message
+
+    verilog.write_text(module + "assign w = {a[0], a[1]}; assign q = n; endmodule\n")
+    original = verilog.read_bytes()
+    audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+    assert verilog.read_bytes() == original
+
+
+def test_escaped_literal_is_distinct_from_vector_bit(tmp_path):
+    deffile, verilog = tmp_path / "top.def", tmp_path / "top.v"
+    deffile.write_text(
+        "PINS 2 ;\n- y + NET bus[0] + DIRECTION OUTPUT ;\n"
+        r"- z + NET bus\[0\] + DIRECTION OUTPUT ;"
+        "\nEND PINS\n"
+    )
+    verilog.write_text(
+        r"module top(y,z); output y,z; wire [1:0] bus; wire \bus[0] ;"
+        r"assign y = \bus[0] ; assign z = \bus[0] ; endmodule"
+    )
+    with pytest.raises(PlaceAndRouteError) as exc:
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+    assert "y -> bus[0]" in str(exc.value)
+    assert "z ->" not in str(exc.value)
+
+
+_PORTS = ("in_a[0]", "in_b[0]", "in_a[1]", "in_b[1]")
+_PERMUTATION = "{b[1], a[1], b[0], a[0]}"
+_LIBERTY = """library (tiny) {
+  delay_model : table_lookup;
+  time_unit : "1ns"; capacitive_load_unit (1,pf);
+  input_threshold_pct_rise : 50; output_threshold_pct_rise : 50;
+  input_threshold_pct_fall : 50; output_threshold_pct_fall : 50;
+  slew_lower_threshold_pct_rise : 20; slew_upper_threshold_pct_rise : 80;
+  slew_lower_threshold_pct_fall : 20; slew_upper_threshold_pct_fall : 80;
+  cell (INV) {
+    pin (A) { direction : input; }
+    pin (Y) { direction : output; function : "!A"; }
+  }
+}"""
+_LEF = """VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+UNITS DATABASE MICRONS 1000 ; END UNITS
+LAYER M1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.1 ; END M1
+MACRO INV
+  CLASS CORE ; SIZE 1 BY 1 ;
+  PIN A DIRECTION INPUT ; PORT LAYER M1 ; RECT 0 0 0.1 0.1 ; END END A
+  PIN Y DIRECTION OUTPUT ; PORT LAYER M1 ; RECT 0.5 0.5 0.6 0.6 ; END END Y
+END INV
+END LIBRARY
+"""
+
+
+def _openroad(tmp_path, netlist, commands):
+    script = tmp_path / "run.tcl"
+    script.write_text(
+        f"read_lef cells.lef\nread_liberty cells.lib\nread_verilog {netlist}\n"
+        f"link_design top\n{commands}\n"
+    )
+    run = subprocess.run(
+        ["openroad", "-no_init", "-exit", str(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    return run.stdout
+
+
+@pytest.mark.skipif(
+    not shutil.which("openroad") or os.environ.get("KLT_SKIP_OPENROAD_TESTS") == "1",
+    reason="requires OpenROAD",
+)
+@pytest.mark.parametrize("feedthrough", [True, False], ids=["submodule", "flat"])
+def test_openroad_port_bindings(tmp_path, feedthrough):
+    (tmp_path / "cells.lib").write_text(_LIBERTY)
+    (tmp_path / "cells.lef").write_text(_LEF)
+    module = (
+        "module top(input [1:0] in_a, in_b, output [3:0] out_q);\nwire [3:0] bus_w;\n"
+    )
+    if feedthrough:
+        module = (
+            "module pass_mod(input [1:0] a, b, output [3:0] y);\n"
+            f"assign y = {_PERMUTATION}; endmodule\n"
+            + module
+            + "pass_mod u_pass(.a(in_a), .b(in_b), .y(bus_w));\n"
+        )
+    else:
+        module += "assign bus_w = {in_b[1], in_a[1], in_b[0], in_a[0]};\n"
+    (tmp_path / "top.v").write_text(
+        module
+        + "".join(f"INV u{i} (.A(bus_w[{i}]), .Y(out_q[{i}]));\n" for i in range(4))
+        + "endmodule\n"
+    )
+    _openroad(tmp_path, "top.v", "write_def out.def\nwrite_verilog out.v")
+    deffile, verilog = tmp_path / "out.def", tmp_path / "out.v"
+    original = verilog.read_bytes()
+
+    # Re-link the emitted Verilog in a fresh database. OpenDB independently
+    # tells us which ports still drive their intended inverter on this version.
+    inspect = """
+set block [ord::get_db_block]
+set i 0
+foreach pin {{in_a[0]} {in_b[0]} {in_a[1]} {in_b[1]}} {
+  set port_net [[$block findBTerm $pin] getNet]
+  set cell_net [[[$block findInst u$i] findITerm A] getNet]
+  if {$port_net == "NULL" || $cell_net == "NULL"
+      || [$port_net getName] ne [$cell_net getName]} {
+    puts "MISSING $pin"
+  }
+  incr i
+}
+"""
+    result = _openroad(tmp_path, "out.v", inspect)
+    missing = [pin for pin in _PORTS if f"MISSING {pin}" in result]
+    if missing:
+        assert feedthrough
+        with pytest.raises(PlaceAndRouteError) as exc:
+            audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+        assert all(pin in str(exc.value) for pin in missing)
+    else:
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+    assert verilog.read_bytes() == original

@@ -2518,6 +2518,7 @@ def _stub_openroad_success(
     stage_metrics: dict[str, dict[str, float]] | None = None,
     version: str = "26Q3-771-gdeadbeef",
     def_text: str | None = None,
+    verilog_text: str = "// fake as-built netlist\n",
 ) -> None:
     setup_violations = setup_violations or {}
     hold_violations = hold_violations or {}
@@ -2706,20 +2707,12 @@ def _stub_openroad_success(
 
         def_path = _script_write_def_path(script_path)
         if def_path is not None:
-            # Issue #2086: `def_text` lets a test substitute a structurally
-            # real DEF (see `_fake_def`) so the power-delivery audit has
-            # something to measure. The default placeholder is deliberately
-            # left as-is -- a file with no `COMPONENTS` section is exactly
-            # the "evidence unavailable" case the audit must *not* report
-            # as a measured zero.
+            # Without COMPONENTS the power audit reports unavailable evidence.
             Path(def_path).write_text(def_text or "fake def\n")
 
-        # Issue #996: the `"route"` stage's own `write_verilog` artifact --
-        # parsed out of the generated script exactly like the `write_def`
-        # path above, so this stub never hardcodes the naming scheme.
         verilog_path = _script_write_verilog_path(script_path)
         if verilog_path is not None:
-            Path(verilog_path).write_text("// fake as-built netlist\n")
+            Path(verilog_path).write_text(verilog_text)
 
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
@@ -2790,6 +2783,22 @@ def test_response_netlist_outside_repo_is_external(tmp_path, monkeypatch):
     outside.mkdir()
     report = _netlist_field_report(outside, monkeypatch)
     assert report["netlist"] == {"path": None, "scope": "external"}
+
+
+def test_route_rejects_dropped_port_binding(tmp_path, monkeypatch, capsys):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    _stub_openroad_success(
+        monkeypatch,
+        def_text="PINS 1 ;\n- a[0] + NET bus[2] + DIRECTION INPUT ;\nEND PINS\n",
+        verilog_text="module gcd(a); input [1:0] a; wire [3:0] bus; endmodule\n",
+    )
+    _stub_merge_def_to_gds(monkeypatch)
+    assert main(["place-and-route", request, "--format", "json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    error = json.loads(output.err)["error"]
+    assert error["step"] == "verilog_port_bindings"
+    assert "a[0]" in error["message"] and "bus[2]" in error["message"]
 
 
 def test_stubbed_full_route_success(tmp_path, monkeypatch):
@@ -2894,21 +2903,11 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     assert report["stages"][2]["clock_skew_ns"] == pytest.approx(0.0421)  # cts
     assert report["stages"][3]["clock_skew_ns"] == pytest.approx(0.0389)  # route
 
-    # Issue #2073: `def_path`/`gds_path`/`verilog_path` are plain absolute
-    # path strings, not the `{path, scope}` envelope `klt synthesize`/`klt
-    # pex`/`klt sim`/`klt size` use for their own output paths -- a
-    # deliberate, documented split (see `docs/json-contract.md`'s
-    # "Path fields: envelope vs. plain string"), not an
-    # oversight. These assertions are a regression guard for that shape:
-    # they should keep passing exactly as-is unless a future issue migrates
-    # `place-and-route` onto the envelope (which would also require bumping
-    # `SCHEMA_VERSION` and updating this test accordingly).
+    # The three route artifacts use plain absolute paths (#996, #2073).
     assert report["def_path"] is not None
     assert os.path.isfile(report["def_path"])
     assert report["gds_path"] is not None
     assert os.path.isfile(report["gds_path"])
-    # Issue #996: the as-built netlist `write_verilog` produced, alongside
-    # (never instead of) the DEF/GDS pair above.
     assert report["verilog_path"] is not None
     assert os.path.isfile(report["verilog_path"])
     assert len(merge_calls) == 1

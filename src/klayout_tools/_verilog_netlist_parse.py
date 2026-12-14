@@ -299,6 +299,25 @@ def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
     return _parse_with_names(text)[0]
 
 
+def gate_level_assignments(text: str, top: str) -> tuple[set[str], dict[str, str]]:
+    r"""Return the top module's port bits and directed per-bit continuous assigns.
+
+    Keep internal net names and distinguish literal brackets in an escaped
+    identifier (DEF spelling, e.g. ``a\[0\]``) from a bus bit (``a[0]``).
+    """
+    for chunk in _ENDMODULE_RE.split(_strip_comments(text))[:-1]:
+        header = re.match(r"\s*module\s+(\\[^\s]+|[\w$]+)", chunk)
+        if header and _unescape(header[1]) == top:
+            chunk = re.sub(
+                r"\\(\S+)",
+                lambda m: "\\" + re.sub(r"([][\\])", r"\\\1", m[1]),
+                chunk,
+            )
+            module = _parse_module_chunk(chunk)
+            return set(module.ports), module.aliases
+    raise VerilogNetlistError(f"no module {top!r} in the emitted Verilog")
+
+
 def _parse_with_names(text: str) -> tuple[list[ParsedVerilogModule], dict[str, str]]:
     """Parse gate-level Verilog ``text`` into a list of module descriptions,
     one per ``module``/``endmodule`` block, in file order.
