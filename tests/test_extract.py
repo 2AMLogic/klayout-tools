@@ -35,7 +35,10 @@ from helpers.extract_inverter_fixtures import (
     _make_gf180mcu_inverter_layout,
     _make_sg13g2_inverter_layout,
 )
-from helpers.resistance_graph_fixtures import make_sg13g2_two_level_layout
+from helpers.resistance_graph_fixtures import (
+    drop_sg13g2_cuts,
+    make_sg13g2_two_level_layout,
+)
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import extract_abstract, pdk
 from klayout_tools._layout import region_expr as _region_expr
@@ -25992,35 +25995,24 @@ def test_resistance_graph_two_terminal_strip_matches_analytic(tmp_path):
     assert graph["diagnostics"] == []
 
 
-def test_resistance_graph_unsupported_net_keeps_the_legacy_scalar(tmp_path):
-    """A deck with no value for the landing type (SG13G2 Via1):
+def test_resistance_graph_unsupported_net_keeps_the_legacy_scalar(
+    tmp_path, monkeypatch
+):
+    """A landing with no deck value (SG13G2 Via1, its `cuts` row removed):
     the metal0->metal1 landing reports `unsupported` with an explicit
     `via_resistance_unknown` and the legacy scalar stays as it was."""
     path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
     base = run_extract(
         path, "sg13g2", output=str(tmp_path / "b.spice"), parasitics=True
     )
-    report = run_extract(
-        path,
-        "sg13g2",
-        output=str(tmp_path / "g.spice"),
-        parasitics=True,
-        resistance_graph=True,
-    )
-    unsupported = [
-        e
-        for e in report["parasitics"]["nets"]
-        if e["resistance_graph"]["status"] == "unsupported"
-    ]
-    assert unsupported
-    for entry in unsupported:
-        graph = entry["resistance_graph"]
-        assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
-        assert graph["terminals"] == [] and graph["pair_resistance_ohm"] == []
-        assert graph["legacy_resistance_ohm"] == entry["resistance_ohm"]
-    assert [e["resistance_ohm"] for e in report["parasitics"]["nets"]] == [
-        e["resistance_ohm"] for e in base["parasitics"]["nets"]
-    ]
+    drop_sg13g2_cuts(monkeypatch)
+    entry, graph = _selected(path, tmp_path, None, deck="sg13g2")
+    (base_entry,) = base["parasitics"]["nets"]
+    assert graph["status"] == "unsupported"
+    assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
+    assert graph["terminals"] == [] and graph["pair_resistance_ohm"] == []
+    assert graph["legacy_resistance_ohm"] == entry["resistance_ohm"]
+    assert entry["resistance_ohm"] == base_entry["resistance_ohm"]
 
 
 def test_resistance_graph_single_terminal_net_is_skipped(tmp_path):
@@ -26235,10 +26227,13 @@ def test_selected_resistance_graph_value_for_a_two_terminal_net(tmp_path):
     assert entry["resistance_ohm"] == graph["legacy_resistance_ohm"]
 
 
-def test_selection_without_r_cut_falls_back_to_legacy_never_an_ideal_via(tmp_path):
-    """A deck with no value for the landing type (SG13G2 Via1)
-    and no `--resistance-graph-r-cut`: nothing is assumed; legacy is kept."""
+def test_selection_without_r_cut_falls_back_to_legacy_never_an_ideal_via(
+    tmp_path, monkeypatch
+):
+    """A landing with no deck value (SG13G2 Via1, its `cuts` row removed) and
+    no `--resistance-graph-r-cut`: nothing is assumed; legacy is kept."""
     path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
+    drop_sg13g2_cuts(monkeypatch)
     entry, graph = _selected(path, tmp_path, None, deck="sg13g2")
     assert graph["status"] == "unsupported"
     assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]

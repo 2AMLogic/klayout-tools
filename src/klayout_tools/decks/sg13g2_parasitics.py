@@ -10,7 +10,8 @@ extraction technology file `ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech`
 TopMetal2. Values remain
 order-of-magnitude and uncalibrated-to-silicon, exactly like every other
 deck's table (issue #216 "Non-goals"); the comments on the tables below
-carry each row's own citation.
+carry each row's own citation. The per-cut rows (issue #9895) come from the
+same file's nominal resistance block, ``variants (),(lvs)``.
 
 The `metal_sidewalls` lateral-coupling table and its lookback distances
 (issue #9653) carry their full provenance -- corner-block selection, the
@@ -26,7 +27,7 @@ every `sg13g2.PARASITICS` reader is unaffected.
 
 from __future__ import annotations
 
-from .parasitics import LayerRC, ParasiticsDeck
+from .parasitics import CutRC, LayerRC, ParasiticsDeck
 
 # `klt extract --parasitics` RC coefficients (issue #216's addendum,
 # `ParasiticsDeck`) -- all seven declared metal levels (issue #1281,
@@ -219,5 +220,42 @@ PARASITICS = ParasiticsDeck(
         0.42,  # Metal5 (idx4): 2x `metal5.space.1` (0.21).
         3.28,  # TopMetal1 (idx5): 2x `topmetal1.space.1` (1.64).
         4.0,  # TopMetal2 (idx6): 2x `topmetal2.space.1` (2.00).
+    ),
+    # Per-cut resistance of every landing `klt extract --resistance-graph`
+    # models on this deck (issue #9895), so a routed net with an inter-metal
+    # via no longer reports `via_resistance_unknown` and falls back to the
+    # legacy series sum. Source: the `contact` rows of the same file at the
+    # same pinned commit, nominal `variants (),(lvs)` block (lines 90-97; the
+    # `resist (allmN)/metalN` rows at lines 82-88 of that block give the sheet
+    # resistances above), milliohm per cut / 1000. `sg13g2_typ.itf` publishes
+    # the same values as `RPV` (lines 45-53); the standard-cell technology
+    # LEF publishes others and is not used. Nominal only: this deck models
+    # no resistance corner, so the file's high-R (`variants (hrhc),(hrlc)`,
+    # lines 117-124) and low-R (`variants (lrhc),(lrlc)`, lines 144-151)
+    # cut rows stay unpublished here.
+    #
+    # `Cont` (6/0, `EXTRACTION_DECK.contact`) is one drawn layer with two
+    # landings, told apart by the role it lands on: on `GatPoly` it is `pc`
+    # (`contact pc 15000`, line 91), on a MOS source/drain it is
+    # `alldiffcont` (`contact alldiffcont 17000`, line 90). Neither poly nor
+    # diffusion sheet resistance is curated above, so today only the
+    # source/drain row reaches a graph landing.
+    poly_contact=CutRC("pc", 0, nominal_ohm=15.0),
+    diffusion_contacts=(
+        ("nfet_sd", CutRC("alldiffcont", 0, nominal_ohm=17.0)),
+        ("pfet_sd", CutRC("alldiffcont", 0, nominal_ohm=17.0)),
+    ),
+    # Magic numbers its conductors `metal1`..`metal7`, where `metal6`/
+    # `metal7` (`allm6`/`allm7` above) are this deck's TopMetal1/TopMetal2, so
+    # `via5`/`via6` are `TopVia1`/`TopVia2`. `cuts[i]` is
+    # `EXTRACTION_DECK.vias[i]`, joining `metals[i]` to `metals[i + 1]`:
+    # `lower_metal_index` runs 0..5 over the seven metals.
+    cuts=(
+        CutRC("via1", 0, nominal_ohm=9.0),  # `contact via1 9000` (92): Via1 19/0
+        CutRC("via2", 1, nominal_ohm=9.0),  # `contact via2 9000` (93): Via2 29/0
+        CutRC("via3", 2, nominal_ohm=9.0),  # `contact via3 9000` (94): Via3 49/0
+        CutRC("via4", 3, nominal_ohm=9.0),  # `contact via4 9000` (95): Via4 66/0
+        CutRC("via5", 4, nominal_ohm=2.2),  # `contact via5 2200` (96): TopVia1 125/0
+        CutRC("via6", 5, nominal_ohm=1.1),  # `contact via6 1100` (97): TopVia2 133/0
     ),
 )
