@@ -139,6 +139,34 @@ def test_convert_gate_level_verilog_concatenation_part_select_end_to_end():
     assert "Xu0 a[15] a[0] cellx" in out
 
 
+@pytest.mark.parametrize(
+    ("assignment", "connection"),
+    [
+        ("w[0] = a", "w[0]"),
+        ("w [ 0 ] = a", "w[0]"),
+        ("w [00] = a", "w[0]"),
+        ("w[1'b0] = a", "w[0]"),
+        (r"\w [00] = a", "w[0]"),
+        ("w[0] = a", "w [ 0 ]"),
+        ("w[0] = a", r"\w [2'h0]"),
+        ("{w[1'b0]} = a", "w[0]"),
+        ("w[0] = a", r"{\w [1'b0]}"),
+        ("w[1] = a; assign w[2'd0] = {w[1'b1]}", "w[0]"),
+    ],
+)
+def test_convert_gate_level_verilog_resolves_equivalent_bit_selects(
+    assignment, connection
+):
+    text = (
+        "module gcd(a,q,other); input a; output q,other; wire [1:0] w;\n"
+        r"wire \w[00] ; BUF literal (.A(\w[00] ), .Y(other));"
+        f"\nassign {assignment}; BUF u (.A({connection}), .Y(q));\nendmodule\n"
+    )
+    spice = convert_gate_level_verilog(text, pin_order_lookup={"BUF": ["A", "Y"]}.get)
+    assert "Xu a q BUF" in spice.splitlines()
+    assert "Xliteral w[00] other BUF" in spice.splitlines()
+
+
 def _gate_level_extraction_request(tmp_path, reference_text: str) -> dict:
     """Issue #7822's request shape: a layout that must be *extracted* (a
     real GDS plus a curated deck, not a pre-extracted `layout.netlist`)

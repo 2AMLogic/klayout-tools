@@ -64,6 +64,7 @@ _SIZED_CONST_RE = re.compile(
     r"^(?P<width>\d+)\s*'(?P<signed>[sS])?(?P<base>[bBoOdDhH])\s*"
     r"(?P<digits>[0-9a-fA-FxXzZ?_]+)$"
 )
+_BASED_CONST_PREFIX_RE = re.compile(r"^\d*\s*'")
 _CONST_BASES = {"b": 2, "o": 8, "d": 10, "h": 16}
 
 #: A multi-bit range slice with integer bounds, on a plain base
@@ -187,7 +188,7 @@ def _parse_escaped_connection_expr(expr: str) -> str:
         )
     index_match = _INDEX_SUFFIX_RE.match(rest)
     if index_match:
-        return f"{name}[{index_match.group('index').strip()}]"
+        return f"{name}[{_constant_bit_index(index_match['index'])}]"
     raise VerilogNetlistError(
         f"connection {expr!r} is not a plain net reference, a single-index "
         "bit-select, or a '1'b0'/'1'b1' constant -- concatenation and "
@@ -219,7 +220,7 @@ def _parse_connection_expr(expr: str) -> str:
     if _IDENT_RE.fullmatch(expr):
         return expr
     if index := _BIT_SELECT_RE.match(expr):
-        return f"{index['base']}[{index['index']}]"
+        return f"{index['base']}[{_constant_bit_index(index['index'])}]"
     raise VerilogNetlistError(
         f"connection {expr!r} is not a plain net reference, a single-index "
         "bit-select, or a '1'b0'/'1'b1' constant -- concatenation and "
@@ -229,6 +230,7 @@ def _parse_connection_expr(expr: str) -> str:
 
 def _constant_bit_index(index: str) -> int:
     """Resolve a literal select index without allocating one item per bit."""
+    index = index.strip()
     try:
         if re.fullmatch(r"[+-]?[0-9][0-9_]*", index):
             return int(index.replace("_", ""))
@@ -358,7 +360,7 @@ def _concat_connection_operand_bits(
     constant = _sized_constant_bits(operand)
     if constant is not None:
         return constant
-    if "'" in operand:
+    if _BASED_CONST_PREFIX_RE.match(operand):
         raise VerilogNetlistError(
             f"concatenation operand {operand!r} is an unsized constant -- its "
             "width (and so every later operand's bit position) is ambiguous"

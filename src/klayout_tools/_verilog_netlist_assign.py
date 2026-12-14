@@ -12,6 +12,7 @@ import re
 from collections import Counter
 
 from ._verilog_netlist_expr import (
+    _BASED_CONST_PREFIX_RE,
     _CONST_NET_NAMES,
     _CONST_RE,
     _ESCAPED_IDENT_RE,
@@ -148,7 +149,7 @@ def _concat_operand_bits(
             f"operand {operand!r} is a replication or nested concatenation, "
             "which is not supported",
         )
-    if "'" in operand or re.fullmatch(r"\d+", operand):
+    if _BASED_CONST_PREFIX_RE.match(operand) or re.fullmatch(r"\d+", operand):
         raise _unsupported_assign(
             statement,
             f"operand {operand!r} is a literal constant, which is not "

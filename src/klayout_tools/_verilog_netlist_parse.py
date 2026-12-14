@@ -26,7 +26,6 @@ from ._verilog_netlist_expr import (
     ParsedVerilogInstance,
     ParsedVerilogModule,
     VerilogNetlistError,
-    _constant_bit_index,
     _expand_range,
     _resolve_connection,
     _unescape,
@@ -335,22 +334,17 @@ def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
     return _parse_with_names(text)[0]
 
 
-_BINDING_TOKEN_RE = re.compile(
-    r'(?P<escaped>\\\S+)|"(?:\\.|[^"\\])*"|\[(?P<index>[^\]:]*)\]'
-)
+_BINDING_TOKEN_RE = re.compile(r'(?P<escaped>\\\S+)|"(?:\\.|[^"\\])*"')
 
 
 def _escape_binding_name(name: str) -> str:
     return re.sub(r"([][\\])", r"\\\1", name)
 
 
-def _normalize_binding_token(token: re.Match[str]) -> str:
-    """Canonicalize indices on every operand, leaving ranges for the parser."""
-    if token["escaped"] is not None:
-        return "\\" + _escape_binding_name(token["escaped"][1:])
-    if token["index"] is not None:
-        return f"[{_constant_bit_index(token['index'].strip())}]"
-    return token[0]
+def _escape_binding_token(token: re.Match[str]) -> str:
+    """Protect literal brackets in escaped identifiers when matching DEF names."""
+    escaped = token["escaped"]
+    return "\\" + _escape_binding_name(escaped[1:]) if escaped is not None else token[0]
 
 
 def gate_level_assignments(
@@ -372,7 +366,7 @@ def gate_level_assignments(
         chunks[_unescape(header[1])] = chunk
     if top not in chunks:
         raise VerilogNetlistError(f"no module {top!r} in the emitted Verilog")
-    chunk = _BINDING_TOKEN_RE.sub(_normalize_binding_token, chunks[top])
+    chunk = _BINDING_TOKEN_RE.sub(_escape_binding_token, chunks[top])
     # LEF describes external cells. A definition in the emitted file can
     # drive its pins differently, so leave those connections unclassified.
     external_inputs = {
