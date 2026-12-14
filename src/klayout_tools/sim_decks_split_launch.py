@@ -18,10 +18,14 @@ map and the job id.
 
 from __future__ import annotations
 
+import os
 import sys
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch, sim_batch_transport
+from . import sim_batch, sim_batch_shards, sim_batch_transport
+from ._digest import sha256_file_required
+from .sim_errors import SimError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,6 +38,47 @@ UNLAUNCHED_REMEDY = (
     "re-run --submit-only with the same request and -o to launch it under the "
     "same job id, then --attach again"
 )
+INPUT_CHANGED_CODE = "batch_deck_inputs_changed"
+
+
+@dataclass(frozen=True)
+class _VerifiedInput(sim_batch.BatchJobInput):
+    sha256: str = field(kw_only=True)
+
+    def materialize(self, inputs_root: str) -> None:
+        super().materialize(inputs_root)
+        if sha256_file_required(os.path.join(inputs_root, self.name)) != self.sha256:
+            raise SimError(
+                f"staged input {self.label} changed before upload",
+                code=INPUT_CHANGED_CODE,
+            )
+
+
+def pin_staged_inputs(
+    spec: BatchJobSpec, worker: dict[str, Any], digests: dict[str, str]
+) -> tuple[BatchJobSpec, str]:
+    """Hash the staged file bytes and the worker's mapping of files to decks."""
+    inputs = []
+    files = {}
+    for item in spec.inputs:
+        if item.local_path is not None:
+            path = os.path.realpath(item.local_path)
+            if path not in digests:
+                try:
+                    digests[path] = sha256_file_required(path)
+                except OSError as exc:
+                    raise SimError(
+                        f"could not hash staged input {item.label}: {exc}",
+                        code=INPUT_CHANGED_CODE,
+                    ) from exc
+            files[item.name] = digests[path]
+            item = _VerifiedInput(
+                item.name, item.label, local_path=path, sha256=digests[path]
+            )
+        inputs.append(item)
+    return replace(spec, inputs=tuple(inputs)), sim_batch_shards._canonical_sha256(
+        [worker, files]
+    )
 
 
 def note_unlaunched_shard(index: int, job_id: str, state: str) -> None:

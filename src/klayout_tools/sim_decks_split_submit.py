@@ -8,14 +8,11 @@ per-shard job identities and the ``batch-shards.json`` path a later
 ``--attach <map>`` collects. A list that fits stays the one job it always
 was.
 
-A re-run with the same request and ``-o`` reuses that map (the corner
-path's rule, issue #4686): a shard that already has a job id keeps it. One
-recorded ``pending`` is uploaded, one ``submitted`` but never launched is
-launched, and a shard that is launching, launched, collected or failed is
-left alone. So a profile too full to launch every shard costs a re-run of
-the same command, never a second set of uploads: that re-run exits ``0``
-once every shard has launched, and a run that could not launch them all
-fails, naming each shard that still needs launch.
+A re-run with the same request and ``-o`` uses the map's slices and job IDs.
+A pending shard uploads only when its staged input digest matches the
+recorded digest. A submitted shard can launch under its original ID.
+Shards already launched and shards held after a runner mismatch are left
+alone. A run with a definitive pre-launch failure names the affected shards.
 
 A concurrency cap can defer shards until a later run. A status read may
 free a slot, but this client never waits for a running job to finish.
@@ -23,6 +20,7 @@ free a slot, but this client never waits for a running job to finish.
 
 from __future__ import annotations
 
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -37,8 +35,9 @@ from . import (
     sim_batch_shards,
     sim_decks,
     sim_decks_split,
+    sim_decks_split_manifest,
 )
-from .sim_decks_split_launch import SplitLaunchWatch
+from .sim_decks_split_launch import INPUT_CHANGED_CODE, SplitLaunchWatch
 from .sim_errors import SimError
 
 _AWAITING_LAUNCH = {"new", "pending", "submitted"}
@@ -65,12 +64,19 @@ def submit_only(
         )
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
     with output_lock.hold_output_dir(outdir):
-        return _submit_split(request, slices, request_dir=request_dir, outdir=outdir)
+        recorded = sim_decks_split_manifest.read_plan(
+            os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME), request, units
+        )
+        slices, prior = recorded if recorded is not None else (slices, {})
+        return _submit_split(
+            request, slices, prior, request_dir=request_dir, outdir=outdir
+        )
 
 
 def _submit_split(
     request: dict[str, Any],
     slices: list[list[dict[str, Any]]],
+    prior: dict[str, dict[str, Any]],
     *,
     request_dir: str,
     outdir: str,
@@ -80,14 +86,14 @@ def _submit_split(
     validated before the first S3 write. The shard map goes under the same
     deck outdir as in a blocking run."""
     prepared = sim_decks_split._prepare_slices(slices, request, request_dir=request_dir)
-    manifest = sim_decks_split._open_manifest(
-        request, prepared, outdir=outdir, resume=True, submit_only=True
-    )
-    plan = [_plan_shard(manifest, item) for item in prepared]
+    manifest = sim_decks_split_manifest.publish_plan(request, prepared, outdir, prior)
+    plan = [
+        _plan_shard(item, manifest.prior[str(item.index)], str(item.index) not in prior)
+        for item in prepared
+    ]
     watch = SplitLaunchWatch(len(prepared))
-    cap = min(prepared[0][2].max_concurrent_jobs or len(plan), len(plan))
+    cap = min(prepared[0].config.max_concurrent_jobs or len(plan), len(plan))
     failures = _launch_available(plan, manifest, watch, cap)
-    manifest.flush()
     if failures:
         watch.watch.summary()
         raise _not_launched(failures, len(prepared), manifest.path)
@@ -109,8 +115,11 @@ def _launch_available(
     """
     pending = [shard for shard in plan if shard["state"] in _AWAITING_LAUNCH]
     active = [shard for shard in plan if shard["state"] in _POSSIBLY_ACTIVE]
+    failures = []
     for shard in plan:
         watch.watch.seed(shard["index"], shard["state"])
+        if shard["state"] == "failed" and not shard["entry"].get("launched_at"):
+            failures.append(_held_shard_failure(shard))
         if shard["state"] == "launching":
             print(
                 f"klt sim: notice: shard {shard['index']} (job {shard['job_id']}) "
@@ -119,7 +128,6 @@ def _launch_available(
                 file=sys.stderr,
             )
     watch.watch.start_retry_pass([shard["index"] for shard in pending])
-    failures: list[dict[str, Any]] = []
     advance = partial(_submit_shard, manifest=manifest, watch=watch)
     with ThreadPoolExecutor(max_workers=cap) as pool:
         while pending:
@@ -154,26 +162,41 @@ def _is_active(shard: dict[str, Any]) -> bool:
     return (status or {}).get("state") not in sim_batch.BATCH_TERMINAL_STATES
 
 
-def _plan_shard(manifest: Any, item: tuple[Any, ...]) -> dict[str, Any]:
-    """What this run does with one shard: the map's job id and state where it
-    has an entry for this slice, else a job id minted now (state ``new``)."""
-    index, ids, config, spec, _worker, ceiling = item
-    prior = manifest.prior.get(str(index))
-    digest = sim_decks_split.units_digest(ids)
-    if prior is None or prior["units_sha256"] != digest:
-        job_id, state = sim_batch.new_job_id(), "new"
-        manifest.record(index, job_id, digest)
-    else:
-        job_id, state = str(prior["job_id"]), str(prior.get("state") or "launched")
+def _plan_shard(
+    item: sim_decks_split.PreparedShard, entry: dict[str, Any], new: bool
+) -> dict[str, Any]:
+    """Use the persisted job ID and state, with fresh entries ready to upload."""
     return {
-        "index": index,
-        "config": config,
-        "spec": spec,
-        "job_id": job_id,
-        "state": state,
-        "unit_count": len(ids),
-        "ceiling": ceiling,
+        "index": item.index,
+        "config": item.config,
+        "spec": item.spec,
+        "job_id": str(entry["job_id"]),
+        "state": "new" if new else str(entry.get("state") or "launched"),
+        "entry": entry,
+        "input_digest": item.input_digest,
     }
+
+
+def _held_shard_failure(shard: dict[str, Any]) -> dict[str, Any]:
+    refusal = shard["entry"].get("runner_version_refusal")
+    return _failure(
+        shard,
+        sim_batch.BATCH_RUNNER_MISMATCH_CODE if refusal else "batch_error",
+        refusal or "the shard map records a failure before launch",
+    )
+
+
+def _check_upload_identity(shard: dict[str, Any]) -> None:
+    expected = shard["entry"].get(sim_decks_split_manifest.INPUT_DIGEST_KEY)
+    if expected == shard["input_digest"]:
+        return
+    message = (
+        "staged inputs changed; restore the original inputs before retrying"
+        if expected is not None
+        else "the earlier shard map lacks staged input digests; "
+        "use a distinct -o directory for a new submission"
+    )
+    raise sim_batch.BatchError(message, code=INPUT_CHANGED_CODE)
 
 
 def _submit_shard(
@@ -195,6 +218,7 @@ def _submit_shard(
             if state == "pending" and sim_batch.job_exists(config, job_id):
                 manifest.mark(index, "submitted")
             else:
+                _check_upload_identity(shard)
                 watch.submit(
                     config, job_id, shard["spec"], manifest=manifest, index=index
                 )
@@ -225,41 +249,46 @@ def _not_launched(failures: list[dict[str, Any]], total: int, path: str) -> SimE
     named = "; ".join(
         f"shard {f['index']} ({f['job_id']}): {f['message']}" for f in failures
     )
+    retry = (
+        " re-run the same --submit-only command with the same -o to submit "
+        "or launch what is missing under the same job ids, or"
+        if any(
+            f["code"] not in {sim_batch.BATCH_RUNNER_MISMATCH_CODE, INPUT_CHANGED_CODE}
+            for f in failures
+        )
+        else ""
+    )
     return SimError(
         f"batch backend failed: {named}. {len(failures)} of {total} deck "
-        f"shard(s) not launched (shard map: {path}); re-run the same "
-        "--submit-only command with the same -o to submit or launch what is "
-        "missing under the same job ids, or --attach the shard map with "
-        "--collect-partial to collect the launched shards meanwhile",
+        f"shard(s) not launched (shard map: {path});{retry} --attach the shard map "
+        "with --collect-partial to collect the launched shards",
         code=failures[0]["code"] or "batch_error",
     )
 
 
 def _payload(
     request: dict[str, Any],
-    prepared: list[tuple[Any, ...]],
+    prepared: list[sim_decks_split.PreparedShard],
     plan: list[dict[str, Any]],
     manifest: Any,
 ) -> dict[str, Any]:
-    """The sharded submission payload; ``job_ceiling`` is the assessment of
-    the largest shard, as for a sharded corner submit."""
-    config0 = prepared[0][2]
+    """Report the greatest assessed job time bound across the recorded slices."""
+    config0 = prepared[0].config
     shards: list[dict[str, Any]] = []
     unit_start = 0
     for shard, item in zip(plan, prepared, strict=True):
-        index, ids, config, *_rest = item
         shards.append(
             {
-                "index": index,
+                "index": item.index,
                 "job_id": shard["job_id"],
-                "job_uri": sim_batch.job_uri(config, shard["job_id"]),
+                "job_uri": sim_batch.job_uri(item.config, shard["job_id"]),
                 "unit_start": unit_start,
-                "unit_count": len(ids),
+                "unit_count": len(item.ids),
                 "state": shard["state"],
             }
         )
-        unit_start += len(ids)
-    largest = max(prepared, key=lambda item: len(item[1]))
+        unit_start += len(item.ids)
+    ceiling = max((item.ceiling for item in prepared), key=lambda c: c["job_bound_s"])
     return {
         "schema_version": sim_batch_async.ASYNC_SCHEMA_VERSION,
         "status": "submitted",
@@ -272,5 +301,5 @@ def _payload(
         "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": sim_batch_shards.request_sha256(request),
         "unit_count": unit_start,
-        "job_ceiling": largest[5],
+        "job_ceiling": ceiling,
     } | sim_batch_plan.prelaunch_diagnostics_field(config0)

@@ -26,6 +26,7 @@ from . import (
 )
 from .sim_decks_split_failure import failure_report, held_back_report
 from .sim_decks_split_launch import UNLAUNCHED_REMEDY, note_unlaunched_shard
+from .sim_decks_split_manifest import SLICES_KEY
 from .sim_errors import SimError
 
 #: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
@@ -121,10 +122,10 @@ def _load_shard_map(
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
-        slices = [list(ids) for ids in document[sim_decks_split.SLICES_KEY]]
+        slices = [list(ids) for ids in document[SLICES_KEY]]
         entries = {int(e["index"]): e for e in document["shards"]}
         for index, ids in enumerate(slices):
-            if entries[index]["units_sha256"] != sim_decks_split.units_digest(ids):
+            if entries[index]["units_sha256"] != sim_batch._ids_digest(ids):
                 raise ValueError(f"shard {index} digest does not match its decks")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(

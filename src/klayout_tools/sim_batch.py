@@ -2306,19 +2306,10 @@ def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
     """Atomically (temp + rename) write the submit receipt. A failure to
     write is a stderr warning, never a failed sweep: the receipt is
     provenance, not part of the result."""
-    tmp_path = f"{path}.tmp.{os.getpid()}"
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump(receipt, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-        os.replace(tmp_path, path)
+        sim_batch_receipt.write_atomically(path, receipt)
     except OSError as exc:
         _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2362,11 +2353,14 @@ class _ShardManifest:
         hosts: int,
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
+        *,
+        write: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.path = path
         self._fingerprint = fingerprint
         self.hosts = hosts
         self._location = location or {}
+        self._write = write
         self._lock = threading.Lock()
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
@@ -2535,7 +2529,7 @@ class _ShardManifest:
                 self._merged_entries(), self.hosts, self._retained
             ),
         }
-        _write_batch_receipt(self.path, document)
+        (self._write or _write_batch_receipt)(self.path, document)
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:

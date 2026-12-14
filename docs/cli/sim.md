@@ -1796,7 +1796,7 @@ blocking run writes — under `-o`, else the default `.klt/sim/` beside the
 request — and exits `0` with `sharded: true`, `shards[]` (`index`,
 `job_id`, `job_uri`, `unit_start`, `unit_count`, plus the shard's `state` in
 the map), `manifest_path`, `request_sha256`, `unit_count` and `job_ceiling`
-(the largest slice's assessment), without waiting for job completion or
+(the greatest assessed job time bound), without waiting for job completion or
 collecting results. Text mode prints each shard's job and the `--attach`
 command with the request path and required overrides.
 
@@ -1811,12 +1811,19 @@ with their job ids, and the command fails (exit `1`) with the refusal's own
 `error.code` (`batch_no_capacity`, `batch_concurrency_cap`) naming each
 shard, its job and the budget it waited out. **Re-run the same
 `--submit-only` command with the same request and `-o`** once capacity
-returns: it reuses the map and the job ids — a shard still `pending` is
-uploaded, one `submitted` is launched under its recorded id, and a shard
-that is launching, launched, collected or failed is left alone — and exits
-`0` once every shard has launched. The retry can change `--wait-for-capacity`
+returns. The retry uses the recorded deck slices and job IDs, including when
+a blocking `--resume` skipped completed decks. It uploads a shard still
+`pending` and launches a `submitted` shard under its recorded ID. A shard
+held before launch after a confirmed runner-version refusal stays held and
+the command reports the refusal. The retry can change `--wait-for-capacity`
 and `--max-concurrent-jobs`. Changes to the request identity fail with
 `resume_fingerprint_mismatch` and preserve the original map.
+
+Both split paths write the shard plan before the first upload and report
+any map write failure. Before uploading a deferred shard, the client
+checks the staged files against the saved digest. Restore the original
+inputs if they changed. Older maps can still launch their uploaded shards.
+A shard that needs a new upload requires a recorded input digest.
 
 With a client-side `--max-concurrent-jobs` cap, a job recorded as launching
 or launched occupies a slot until its status confirms it has finished. If
