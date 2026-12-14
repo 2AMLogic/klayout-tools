@@ -11,6 +11,9 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-14
 
+- **PR #9902**: feat(decks): add SG13G2 per-cut via and contact resistances
+- **Issue #9903** (closed): klt sim --cancel marks the job cancelled but cannot terminate its running instance
+- **Issue #9895** (closed): klt extract: add SG13G2 per-cut resistances for resistance graphs
 - **PR #9898**: build(deps-dev): Bump the npm-minor-patch group across 1 directory with 4 updates
 
 ### 2026-12-13
