@@ -228,7 +228,7 @@ def test_the_blocking_run_reports_shards_left_unlaunched(tmp_path, monkeypatch, 
 def test_resubmitting_launches_only_what_the_map_left(tmp_path, monkeypatch, capsys):
     fleet = _install(monkeypatch)[0]
     clock = _FakeClock()
-    _watch_lines(monkeypatch, clock)
+    lines = _watch_lines(monkeypatch, clock)
     _refusing_launches(
         monkeypatch, fleet, clock, _refuse_shard(fleet, ["d4"], attempts=99)
     )
@@ -242,7 +242,15 @@ def test_resubmitting_launches_only_what_the_map_left(tmp_path, monkeypatch, cap
     ids = [e["job_id"] for e in entries]
     assert [e["state"] for e in entries] == ["launched", "launched", "submitted"]
 
-    monkeypatch.setattr(sb, "_read_status", lambda *_a, **_k: dict(fleet.status))
+    lines.clear()
+    with pytest.raises(sim.SimError) as err:
+        _run(tmp_path, request, max_units_per_job=2, submit_only=True)
+    assert err.value.code == sb.BATCH_NO_CAPACITY_CODE
+    assert lines[-1] == (
+        "klt sim: shards 2/3 launched, 0 launching, 0 pending, "
+        "1 never launched, 0 collected"
+    )
+
     partial = _run(
         tmp_path,
         request,
@@ -291,6 +299,94 @@ def test_resubmitting_launches_only_what_the_map_left(tmp_path, monkeypatch, cap
     report = _run(tmp_path, request, max_units_per_job=2, attach_job_id=map_path)
     assert [u["id"] for u in report["units"]] == [f"d{i}" for i in range(5)]
     assert report["status"] == "pass"
+
+
+@pytest.mark.parametrize("uploaded", [False, True])
+def test_retry_recovers_pending_shard_after_upload_error(
+    tmp_path, monkeypatch, uploaded
+):
+    fleet, calls = _install(monkeypatch)
+    submit = sb.submit_job
+
+    def interrupted_upload(config, job_id, spec):
+        if _staged_ids(spec) != ["d4"]:
+            return submit(config, job_id, spec)
+        if uploaded:
+            submit(config, job_id, spec)
+        raise sb.BatchError("upload interrupted")
+
+    monkeypatch.setattr(sb, "submit_job", interrupted_upload)
+    request = _request(tmp_path)
+    with pytest.raises(sim.SimError, match="upload interrupted"):
+        _run(tmp_path, request, max_units_per_job=2, submit_only=True)
+    _, entries = _entries(tmp_path / "out")
+    ids = [entry["job_id"] for entry in entries]
+    assert [entry["state"] for entry in entries] == ["launched", "launched", "pending"]
+    assert (ids[2] in fleet.specs) == uploaded
+
+    calls.clear()
+    monkeypatch.setattr(sb, "submit_job", submit)
+    payload = _run(tmp_path, request, max_units_per_job=2, submit_only=True)
+    assert [shard["job_id"] for shard in payload["shards"]] == ids
+    assert [shard["state"] for shard in payload["shards"]] == ["launched"] * 3
+    assert set(fleet.specs) == set(ids)
+    assert calls == (["launch"] if uploaded else ["submit", "launch"])
+
+
+@pytest.mark.parametrize("active_status", [None, {"state": "running"}])
+def test_submit_only_preserves_active_job_slots_on_retry(
+    tmp_path, monkeypatch, active_status
+):
+    fleet, calls = _install(monkeypatch)
+    fleet.status = active_status
+    request = _request(tmp_path, max_concurrent_jobs=1)
+
+    def submit():
+        return _run(tmp_path, request, max_units_per_job=2, submit_only=True)
+
+    with pytest.raises(sim.SimError, match="max_concurrent_jobs=1") as err:
+        submit()
+    assert err.value.code == sb.BATCH_CONCURRENCY_CAP_CODE
+    _, entries = _entries(tmp_path / "out")
+    ids = [e["job_id"] for e in entries]
+    assert [e["state"] for e in entries] == ["launched", "pending", "pending"]
+    assert list(fleet.specs) == ids[:1]
+    assert all(job_id in str(err.value) for job_id in ids[1:])
+    assert calls == ["submit", "launch"]
+
+    calls.clear()
+    with pytest.raises(sim.SimError, match="max_concurrent_jobs=1"):
+        submit()
+    assert not calls
+
+    done = {"state": "done", "exit_code": "0"}
+    fleet.statuses[ids[0]] = done
+    partial = _run(
+        tmp_path,
+        request,
+        max_units_per_job=2,
+        attach_job_id=str(tmp_path / "out" / _MAP),
+        collect_partial=True,
+    )
+    assert [u["id"] for u in partial["units"] if u["status"] == "pass"] == ["d0", "d1"]
+    unfinished = partial["environment"]["remote"]["unfinished_shards"]
+    assert [(s["job_id"], s["state"]) for s in unfinished] == [
+        (job_id, "unlaunched") for job_id in ids[1:]
+    ]
+    assert calls == ["poll", "collect"]
+
+    calls.clear()
+    with pytest.raises(sim.SimError, match=f"shard 2 \\({ids[2]}\\)"):
+        submit()
+    assert list(fleet.specs) == ids[:2]
+    assert calls == ["submit", "launch"]
+
+    fleet.statuses[ids[1]] = done
+    calls.clear()
+    payload = submit()
+    assert [s["job_id"] for s in payload["shards"]] == ids
+    assert [s["state"] for s in payload["shards"]] == ["launched"] * 3
+    assert calls == ["submit", "launch"]
 
 
 def test_a_different_request_cannot_reuse_the_map(tmp_path, monkeypatch):

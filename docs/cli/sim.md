@@ -69,8 +69,9 @@ this document (and the code) win.
 - `--max-concurrent-jobs` — backend `batch`, sharded runs (`remote.hosts > 1`
   or a split): keep at most this many shard jobs in flight at once and start
   the rest as earlier ones finish; overrides `batch.max_concurrent_jobs`.
-  Unset submits every shard at once. Applies to a split `decks` request too. See the `batch.max_concurrent_jobs` row
-  in the `batch.*` table.
+  Unset submits every shard at once. With `--submit-only` on a split `decks`
+  request, the command returns if the cap is full. Re-run it once an active
+  shard finishes to submit the remaining shards under their recorded IDs.
 - `--hosts` — shard the expanded corner/Monte-Carlo unit list across this
   many hosts and merge the per-shard reports, overriding the request's own
   `remote.hosts` field when given. Defaults to `1` (today's single-host
@@ -1782,8 +1783,8 @@ For a split `decks` request the same flags apply, with deck ids in place of
 corner points: an unfinished shard's decks are reported `error` with
 diagnostic code `batch_shard_unfinished`, and `environment.remote` carries
 `unfinished_shards[]` (`index`, `job_id`, `state`, `unit_ids`) and
-`resumable: true`. A shard whose job is gone reports `lost_shard`. One the
-map records as submitted but never launched reads `unlaunched`, and its
+`resumable: true`. A shard whose job is gone reports `lost_shard`. A shard
+recorded as `pending` or `submitted` reads `unlaunched`, and its
 diagnostic names the remedy: `--attach` launches nothing, so the request is
 re-run with `--submit-only` to launch that shard (below).
 
@@ -1795,8 +1796,9 @@ blocking run writes — under `-o`, else the default `.klt/sim/` beside the
 request — and exits `0` with `sharded: true`, `shards[]` (`index`,
 `job_id`, `job_uri`, `unit_start`, `unit_count`, plus the shard's `state` in
 the map), `manifest_path`, `request_sha256`, `unit_count` and `job_ceiling`
-(the largest slice's assessment), polling and collecting nothing. Text mode
-prints each shard's job and the `--attach` command.
+(the largest slice's assessment), without waiting for job completion or
+collecting results. Text mode prints each shard's job and the `--attach`
+command with the request path and required overrides.
 
 ```bash
 klt sim decks.json --backend batch --submit-only --max-units-per-job 4 --wait-for-capacity 600 -o out --format json
@@ -1812,12 +1814,20 @@ shard, its job and the budget it waited out. **Re-run the same
 returns: it reuses the map and the job ids — a shard still `pending` is
 uploaded, one `submitted` is launched under its recorded id, and a shard
 that is launching, launched, collected or failed is left alone — and exits
-`0` once every shard has launched. `--wait-for-capacity` is not part of the
-map's request identity, so the retry may wait longer than the first run did;
-any other change to the request is `resume_fingerprint_mismatch`, the first
-map left untouched. Meanwhile `--attach <map> --collect-partial` collects
-the launched shards and lists the waiting one as `unlaunched`, and a plain
-`--attach` says on stderr which shard was never launched before it waits.
+`0` once every shard has launched. The retry can change `--wait-for-capacity`
+and `--max-concurrent-jobs`. Changes to the request identity fail with
+`resume_fingerprint_mismatch` and preserve the original map.
+
+With a client-side `--max-concurrent-jobs` cap, a job recorded as launching
+or launched occupies a slot until its status confirms it has finished. If
+every slot is still occupied, the command leaves the deferred shards in the
+map, returns exit `1` with `batch_concurrency_cap`, and names their job IDs.
+Re-run once a slot frees up. The cap check reads job status as needed during
+submission and returns immediately when it cannot admit another shard.
+
+Meanwhile `--attach <map> --collect-partial` collects the finished shards
+and lists those awaiting launch as `unlaunched`. A plain `--attach` names
+the unlaunched shards on stderr.
 The blocking run reports the same way: a shard left unlaunched is a failed
 shard in the report, the map keeps it `submitted`, and stderr names the
 `--submit-only` re-run.
@@ -13828,8 +13838,9 @@ cooperating run on the same directory (any relative or symlink alias of it)
 code `outdir_locked`: exit `1`, empty stdout, the standard error envelope on
 stderr, and nothing under the directory modified. A run that uses only
 temporary directories writes nothing there and takes no lock;
-sharded/parallel workers inside one run share the run's ownership. A killed
-or crashed run releases ownership automatically; a leftover owner record
+sharded/parallel workers inside one run share the run's ownership. Split
+deck `--submit-only` also owns its output directory while updating the shard
+map. A killed or crashed run releases ownership automatically. A leftover owner record
 never blocks the next run. `outdir_lock_unavailable` (same exit/streams)
 means locking itself is not possible here. An `--outdir` that exists but is
 not a directory -- a regular file, or a symlink whose target is missing --

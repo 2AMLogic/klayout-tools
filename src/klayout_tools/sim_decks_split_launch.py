@@ -36,13 +36,15 @@ UNLAUNCHED_REMEDY = (
 )
 
 
-def note_unlaunched_shard(index: int, job_id: str) -> None:
-    """A plain ``--attach`` on a map holding a never-launched shard says so
-    before it waits: the job publishes no ``status.json`` until a renewed
-    ``--submit-only`` launches it (issue #9904)."""
+def note_unlaunched_shard(index: int, job_id: str, state: str) -> None:
+    """Tell a plain attach which shard needs a renewed submission."""
+    phase = (
+        "was submitted but never launched"
+        if state == "submitted"
+        else "is pending launch"
+    )
     print(
-        f"klt sim: notice: shard {index} ({job_id}) was submitted but never "
-        f"launched; {UNLAUNCHED_REMEDY}",
+        f"klt sim: notice: shard {index} ({job_id}) {phase}; {UNLAUNCHED_REMEDY}",
         file=sys.stderr,
     )
 
@@ -69,13 +71,19 @@ class SplitLaunchWatch:
         manifest.mark(index, "submitted")
 
     def phase(
-        self, manifest: _ShardManifest, index: int, job_id: str
+        self,
+        manifest: _ShardManifest,
+        index: int,
+        job_id: str,
+        record_state: Callable[[str], None] | None = None,
     ) -> Callable[[str], None]:
         """``launch_job``'s ``on_phase`` for shard ``index``: the shard map's
         state and the launch-progress view's."""
 
         def _on_phase(state: str) -> None:
             manifest.mark(index, state)
+            if record_state is not None:
+                record_state(state)
             self.watch.phase(index, state, job_id)
             if state == "launched":
                 self.watch.launched(index)
@@ -94,13 +102,19 @@ class SplitLaunchWatch:
         }
 
     def launch(
-        self, config: BatchConfig, job_id: str, *, manifest: _ShardManifest, index: int
+        self,
+        config: BatchConfig,
+        job_id: str,
+        *,
+        manifest: _ShardManifest,
+        index: int,
+        record_state: Callable[[str], None] | None = None,
     ) -> None:
         """Launch shard ``index``'s submitted job and record it ``launched``.
         A capacity refusal that ends the launch is named before it
         propagates: the shard stays ``submitted`` in the map, for a re-run of
         ``--submit-only``."""
-        on_phase = self.phase(manifest, index, job_id)
+        on_phase = self.phase(manifest, index, job_id, record_state)
         try:
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.launch_job(

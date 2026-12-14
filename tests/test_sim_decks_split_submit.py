@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +14,7 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.cli.sim_cmd import _print_submitted_text
+from klayout_tools.output_lock import OutputDirLockedError, hold_output_dir
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _MultiFleet, _request, _run
 
@@ -23,7 +26,14 @@ def _install(monkeypatch):
     module's names, so the one-job path's submit is faked too; returns the
     fleet and the log of transport calls (``submit``, ``launch``, ...)."""
     fleet = _MultiFleet({"state": "done", "exit_code": "0"})
-    return fleet, test_sim_decks.TestBatchAsync.install(monkeypatch, fleet)
+    calls = test_sim_decks.TestBatchAsync.install(monkeypatch, fleet)
+    monkeypatch.setattr(sb, "job_exists", lambda _config, job_id: job_id in fleet.specs)
+    monkeypatch.setattr(
+        sb,
+        "_read_status",
+        lambda _config, job_id, _run: fleet.statuses.get(job_id, fleet.status),
+    )
+    return fleet, calls
 
 
 def _spy(monkeypatch, name, wrapped):
@@ -91,6 +101,20 @@ def test_submit_only_without_outdir_writes_the_map_beside_the_request(
     assert report["status"] == "pass"
 
 
+def test_split_submit_owns_the_shard_map_directory(tmp_path, monkeypatch):
+    _, calls = _install(monkeypatch)
+    request = _request(tmp_path)
+    outdir = tmp_path / "out"
+    with hold_output_dir(outdir), ThreadPoolExecutor(max_workers=1) as pool:
+        submit = pool.submit(
+            _run, tmp_path, request, max_units_per_job=2, submit_only=True
+        )
+        with pytest.raises(OutputDirLockedError):
+            submit.result()
+    assert not calls
+    assert not (outdir / _MAP).exists()
+
+
 def test_a_fresh_client_attaches_the_map_in_request_order(tmp_path, monkeypatch):
     fleet = _install(monkeypatch)[0]
     launch = _spy(monkeypatch, "launch_job", fleet.launch)
@@ -134,8 +158,10 @@ def test_attach_keeps_the_request_identity_check(tmp_path, monkeypatch):
 
 def test_text_output_gives_the_attach_command(tmp_path, monkeypatch, capsys):
     _install(monkeypatch)[0]
-    path = str(write_request(tmp_path, _request(tmp_path)))
-    out = tmp_path / "out"
+    request = _request(tmp_path)
+    request["backend"] = "local"
+    path = str(write_request(tmp_path, request, name="my deck's request.json"))
+    out = tmp_path / "deck results"
 
     code = main(
         [
@@ -146,6 +172,10 @@ def test_text_output_gives_the_attach_command(tmp_path, monkeypatch, capsys):
             "--submit-only",
             "--max-units-per-job",
             "2",
+            "--max-workers",
+            "1",
+            "--wait-for-capacity",
+            "60",
             "-o",
             str(out),
             "--format",
@@ -164,7 +194,12 @@ def test_text_output_gives_the_attach_command(tmp_path, monkeypatch, capsys):
         for line, e, n in zip(lines[1:4], entries, [2, 2, 1], strict=True)
     ] == [True] * 3
     assert lines[4] == f"shard map: {out / _MAP}"
-    assert lines[5] == f"collect with: klt sim <request> --attach {out / _MAP}"
+    assert lines[5].startswith("collect with: klt sim ")
+    executable, *command = shlex.split(lines[5].removeprefix("collect with: "))
+    assert executable == "klt"
+    assert main(command) == 0
+    report = json.loads((out / "report.json").read_text())
+    assert [unit["id"] for unit in report["units"]] == [f"d{i}" for i in range(5)]
 
 
 def test_text_output_of_a_sharded_corner_submit_still_prints(capsys):

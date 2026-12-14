@@ -1580,7 +1580,7 @@ def run_sim(
     ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
     an off-host backend. They also lock ``plot_dir`` when set. Dry runs
     take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except during dry-run or submit-only. A competing run that uses
+    theirs for collection and split submission. A competing run that uses
     :func:`klayout_tools.output_lock.hold_output_dir` raises
     :class:`~klayout_tools.output_lock.OutputDirLockedError`. A nested run
     inherits its ancestor's lock. The internal ``_ownership`` exit stack

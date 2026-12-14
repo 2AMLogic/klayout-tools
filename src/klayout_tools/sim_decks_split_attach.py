@@ -13,7 +13,6 @@ remedy.
 from __future__ import annotations
 
 import json
-import sys
 from typing import Any
 
 from . import (
@@ -26,7 +25,7 @@ from . import (
     sim_decks_split,
 )
 from .sim_decks_split_failure import failure_report, held_back_report
-from .sim_decks_split_launch import UNLAUNCHED_REMEDY
+from .sim_decks_split_launch import UNLAUNCHED_REMEDY, note_unlaunched_shard
 from .sim_errors import SimError
 
 #: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
@@ -79,8 +78,8 @@ def attach_split(
     for index, ids in enumerate(slices):
         entry = entries[index]
         job_id = str(entry["job_id"])
-        if entry.get("state") == "submitted" and not collect_partial:
-            note_unlaunched_shard(index, job_id)
+        if entry.get("state") in ("pending", "submitted") and not collect_partial:
+            note_unlaunched_shard(index, job_id, entry["state"])
         sub = sim_decks_split._slice_request(request, ids)
         _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         units = worker[sim_decks.DECKS_FIELD]
@@ -152,17 +151,6 @@ def _load_shard_map(
     return slices, entries
 
 
-def note_unlaunched_shard(index: int, job_id: str) -> None:
-    """A plain ``--attach`` on a map holding a never-launched shard says so
-    before it waits: the job publishes no ``status.json`` until a renewed
-    ``--submit-only`` launches it (issue #9904)."""
-    print(
-        f"klt sim: notice: shard {index} ({job_id}) was submitted but never "
-        f"launched; {UNLAUNCHED_REMEDY}",
-        file=sys.stderr,
-    )
-
-
 def _attach_shard(
     config: Any,
     job_id: str,
@@ -201,9 +189,9 @@ def _attach_shard(
 
 def _partial_state(config: Any, job_id: str, entry: dict[str, Any]) -> str:
     """The state ``--collect-partial`` reads for one shard: ``unlaunched``
-    for one the map records as submitted but never launched, else one
+    for one the map records as pending or submitted, else one
     ``status.json`` read (``unknown`` when there is none)."""
-    if entry.get("state") == "submitted":
+    if entry.get("state") in ("pending", "submitted"):
         return "unlaunched"
     try:
         status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
