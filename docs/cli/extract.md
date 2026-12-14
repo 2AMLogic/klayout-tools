@@ -6633,8 +6633,10 @@ prices every inter-metal cut at 4.5 ohm nominal (15 ohm high-R, 3.3x).
 The sky130 inter-metal values range from 0.38 ohm (`via4`) to 9.3 ohm (`mcon`). **A published 0 ohm is stored as
 published** (gf180mcu's low-R corner prices every cut at 0): `klt power`
 treats a `resistance_ohm: 0` edge as an ideal short, so the low-R corner
-means ideal-short cuts and nothing is clamped. `sg13g2` and `sg13cmos5l` are
-not yet curated for cuts; `describe_cut_resistance_gaps(deck, n_metals)`
+means ideal-short cuts and nothing is clamped. `sg13g2` curates the nominal
+per-cut value of every landing (issue #9895; see the SG13G2 table in the
+`--resistance-graph` section below) without high/low corners; `sg13cmos5l`
+is not yet curated for cuts; `describe_cut_resistance_gaps(deck, n_metals)`
 reports every uncurated adjacent metal pair rather than leaving it silently
 zero. Both `klt extract --resistance-graph` and `klt power --deck` use these
 inter-metal values.
@@ -9253,8 +9255,8 @@ without the flag — output is byte-identical to a run that never had it):
   adjacent metals. For example, sky130 uses 152 Ω for its nominal poly-to-li1
   contact. `--resistance-graph-r-cut OHM` overrides every landing
   uniformly, including an explicit zero for an ideal cut. An uncharacterized
-  landing, such as SG13G2 Via1, reports `via_resistance_unknown` and falls
-  back to the legacy estimate.
+  landing, such as any via level on `sg13cmos5l`, reports
+  `via_resistance_unknown` and falls back to the legacy estimate.
 - GF180 uses the following GF180D Magic extraction rows, in Ω per cut. The
   source is `gf180mcuD/libs.tech/magic/gf180mcuD.tech` at Ciel
   `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`, lines 3350–3358,
@@ -9275,6 +9277,26 @@ without the flag — output is byte-identical to a run that never had it):
   their own terminal. Each physical cut connects M1 to that diffusion, and the
   MOS model supplies the junction capacitance.
   [GF180 electrical specifications §5.2](https://gf180mcu-pdk.readthedocs.io/en/latest/analog/spice/elec_specs/elec_specs_5_2.html)
+- SG13G2 uses the following IHP-Open-PDK Magic extraction rows, in Ω per cut.
+  The source is `ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech` at
+  IHP-Open-PDK `5cccb161f7492697cfa52eb14dc03beb00bdca9e` (v0.3.0), nominal
+  `variants (),(lvs)` block, lines 90–97. The typical ITF
+  (`sg13g2_typ.itf`) carries the same values as `RPV`. High-R and low-R cut
+  rows are not curated.
+
+  | Landing | Magic row | Nominal |
+  | --- | --- | ---: |
+  | GatPoly–Metal1 (`Cont`) | `pc` | 15 |
+  | MOS source/drain–Metal1 (`Cont`) | `alldiffcont` | 17 |
+  | Metal1–Metal2 through Metal4–Metal5 | `via1`, `via2`, `via3`, `via4` | 9 |
+  | Metal5–TopMetal1 (`TopVia1`) | `via5` | 2.2 |
+  | TopMetal1–TopMetal2 (`TopVia2`) | `via6` | 1.1 |
+
+  Magic's `metal6` and `metal7` are TopMetal1 and TopMetal2. The deck curates
+  no poly or diffusion sheet resistance, so a contact onto poly alone is where
+  current leaves the modelled conductor: a terminal on Metal1, not a landing.
+  Only the source/drain row reaches a graph landing. Each contacted MOS
+  diffusion is equipotential up to its device face, as on GF180.
 - Terminals come from geometry (landings onto an unmodelled role and
   device-body cut edges), not from `terminals[]` device pins, which carry only
   a per-device position.
