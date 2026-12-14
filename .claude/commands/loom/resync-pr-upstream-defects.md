@@ -69,7 +69,7 @@ _resync_list() {
 # goes through this, so a pin the installer honours holds the classifier back
 # too (#17293): asked for "agents-skills/<name>/SKILL.md" it missed
 # ".loom/agents-skills/<name>/SKILL.md" and read PAYLOAD for a removal the
-# installer refuses to make. The retired list is matched verbatim instead.
+# installer refuses to make. The retired list uses its own path mapping.
 _resync_pins() {
   [[ -f "$1" ]] || return 0
   _resync_list "$1" | awk '{ print; n = $0; sub(/^\.loom\//, "", n); if (n != $0 && n ~ /\//) print n }'
@@ -88,6 +88,26 @@ _resync_hit() {
   for e in "$2" "${2#.loom/}" "${2#.claude/}" "${2#.agents/}" "$inst"; do
     while IFS= read -r l; do [[ "$l" == "$e" ]] && return 0; done <<<"$1"
   done
+  return 1
+}
+
+# _resync_retired_hit <retired-entries> <path> -- succeed when a listed retirement
+# installs at <path>. Entries are report-relative ("docs/eta.md"); the installer's
+# retired_target_path() maps them to the installed path (".loom/docs/eta.md"), so
+# a GitHub path is compared to that mapping, never to the raw entry: the repo-root
+# "docs/eta.md" is the consumer's and the installer leaves it in place. An entry
+# that maps nowhere names nothing.
+_resync_retired_hit() {
+  local l t
+  while IFS= read -r l; do
+    case "$l" in
+      hooks/*|scripts/*|roles/*|docs/*|runtimes/*|bin/*) t=".loom/$l" ;;
+      commands/loom/*) t=".claude/$l" ;;
+      .claude/README.md|.github/CONFIGURATION.md|.loom/README.md) t="$l" ;;
+      *) continue ;;
+    esac
+    [[ "$t" == "$2" ]] && return 0
+  done <<<"$1"
   return 1
 }
 
@@ -138,6 +158,123 @@ _resync_settings_wiring() {
   return "$rc"
 }
 
+# _resync_replay_agents_hooks <release-tree> <write-root> <dry-run>
+# Run the extracted installer function against a scratch directory or fixture.
+_resync_replay_agents_hooks() (
+  local fn N_FAILED=0
+  fn="$(awk '/^ensure_agents_hooks_json\(\) \{/{f=1} f{print} f && /^\}/{exit}' "$1/defaults/scripts/resync-installed.sh")" || exit 1
+  [[ -n "$fn" ]] || exit 1
+  eval "$fn" || exit 1
+  declare -F ensure_agents_hooks_json >/dev/null 2>&1 || exit 1
+  is_ignored() { return 1; }
+  symlink_ancestor_under_write_root() { return 1; }
+  note() { printf '%s\n' "$*"; }
+  warn() { printf '%s\n' "$*" >&2; }
+  err() { printf '%s\n' "$*" >&2; }
+  record_failure() { N_FAILED=$((N_FAILED + 1)); }
+  cleanup_staged_tmp() {
+    if [[ -n "$STAGED_TMP" && -e "$STAGED_TMP" ]]; then
+      rm -f "$STAGED_TMP" 2>/dev/null
+    fi
+    STAGED_TMP=""
+  }
+  WRITE_ROOT="$2" DEFAULTS_DIR="$1/defaults" DRY_RUN="$3" GREEN="" NC="" \
+    N_UPDATED=0 N_UNCHANGED=0 STAGED_TMP="" ensure_agents_hooks_json || exit 1
+  # Cleanup can return success after a failed write. Check the count the
+  # installer records before trusting any output left in the directory.
+  (( N_FAILED == 0 ))
+)
+
+# jq accepts some malformed numbers (e.g. 01). Validate the whole document
+# with Perl's core JSON parser before letting jq normalize the original bytes.
+_resync_hooks_json_object() {
+  perl -MJSON::PP -0777 -e 'decode_json(scalar <STDIN>)' <"$1" || return 1
+  jq -cSe 'objects' "$1"
+}
+
+# _resync_agents_hooks_wiring <release-tree> <pr-head-checkout> <diff-base-commit> <status>
+# -- succeed only when .agents/hooks.json in the checkout is exactly what the
+# RELEASE's installer writes into the diff base's copy (#17377). Like
+# .claude/settings.json, the file is a rendered JSON merge rather than a
+# byte-copy of any defaults/ file: the installer's ensure_agents_hooks_json()
+# creates it on first run (status "added", absent and unignored at the base) or
+# merges only the top-level "loom-guards" bundle into an existing JSON object
+# (status "modified", preserving every sibling key from <diff-base-commit>).
+# The head's .loom/hooks/guard-agy-bridge.sh must be a regular, non-symlink
+# file matching the release's defaults/hooks/guard-agy-bridge.sh byte for byte,
+# and .agents/ and .agents/hooks.json must not be symlinks. Nothing from the
+# checkout is executed and every write lands under the scratch directory.
+# Each registration must be one JSON object. The head's JSON and committed
+# executable bit must match the replay.
+# Any read, parse, write or provenance failure makes the diff dirty.
+_resync_agents_hooks_wiring() {
+  local rel root base st rel_bridge head head_bridge scratch rc=1
+  local base_dir base_hooks ignore_path entry ignore_rc=0 git_var git_local_vars
+  local base_mode head_entry head_json replay_json replay_executable replay_mode=100644
+  rel="$(cd "${1:-}" 2>/dev/null && pwd)" && root="$(cd "${2:-}" 2>/dev/null && pwd)" || return 1
+  base="${3:-}"; st="${4:-}"
+  [[ "$base" =~ ^[0-9a-f]{40,64}$ ]] || return 1             # a full commit id, never an option or a ref
+  [[ "$st" == added || "$st" == modified ]] || return 1
+  rel_bridge="$rel/defaults/hooks/guard-agy-bridge.sh"
+  head="$root/.agents/hooks.json"
+  head_bridge="$root/.loom/hooks/guard-agy-bridge.sh"
+  [[ -f "$rel_bridge" ]] || return 1
+  [[ -f "$head" && ! -L "$head" && ! -L "$root/.agents" ]] || return 1
+  [[ -f "$head_bridge" && ! -L "$head_bridge" && ! -L "$root/.loom" && ! -L "$root/.loom/hooks" ]] || return 1
+  cmp -s "$head_bridge" "$rel_bridge" || return 1
+  command -v jq >/dev/null 2>&1 || return 1
+  scratch="$(mktemp -d)" || return 1
+  if (
+    cd "$scratch" && mkdir -p .agents .loom/hooks || exit 1
+    git_local_vars="$(git rev-parse --local-env-vars)" || exit 1
+    while IFS= read -r git_var; do unset "$git_var" || exit 1; done <<<"$git_local_vars"
+    git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || exit 1
+    cp "$rel_bridge" .loom/hooks/guard-agy-bridge.sh || exit 1
+    head_json="$(_resync_hooks_json_object "$head" 2>/dev/null)" || exit 1
+    head_entry="$(git -C "$root" ls-tree HEAD -- .agents/hooks.json)" || exit 1
+    case "$head_entry" in '100644 blob '*|'100755 blob '*) ;; *) exit 1 ;; esac
+    base_dir="$(git -C "$root" ls-tree "$base" -- .agents)" || exit 1
+    case "$base_dir" in ''|'040000 tree '*) ;; *) exit 1 ;; esac
+    base_hooks="$(git -C "$root" ls-tree "$base" -- .agents/hooks.json)" || exit 1
+    if [[ "$st" == added ]]; then
+      [[ -z "$base_hooks" ]] || exit 1
+      # These are the only committed ignore files Git consults for this
+      # path. Git skips symlinked .gitignore files in a real checkout.
+      for ignore_path in .gitignore .agents/.gitignore; do
+        entry="$(git -C "$root" ls-tree "$base" -- "$ignore_path")" || exit 1
+        case "$entry" in
+          '100644 blob '*|'100755 blob '*)
+            git -C "$root" cat-file blob "$base:$ignore_path" >"$ignore_path" || exit 1 ;;
+        esac
+      done
+    else
+      case "$base_hooks" in '100644 blob '*|'100755 blob '*) ;; *) exit 1 ;; esac
+      git -C "$root" cat-file blob "$base:.agents/hooks.json" >.agents/hooks.json || exit 1
+      _resync_hooks_json_object .agents/hooks.json >/dev/null 2>&1 || exit 1
+      base_mode="${base_hooks%% *}"
+      chmod "${base_mode#100}" .agents/hooks.json || exit 1
+    fi
+    export HOME="$scratch" TMPDIR="$scratch" XDG_CONFIG_HOME="$scratch"
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    git init -q --template= || exit 1
+    # A tracked base registration can be updated even if it matches an ignore
+    # rule. For an addition, require Git's explicit "not ignored" result.
+    if [[ "$st" == added ]]; then
+      git check-ignore -q -- .agents/hooks.json || ignore_rc=$?
+      [[ "$ignore_rc" == 1 ]] || exit 1
+    fi
+    _resync_replay_agents_hooks "$rel" "$scratch" 0 >/dev/null 2>&1 || exit 1
+    [[ -f .agents/hooks.json && ! -L .agents/hooks.json ]] || exit 1
+    replay_json="$(_resync_hooks_json_object .agents/hooks.json 2>/dev/null)" || exit 1
+    # Git records the owner's execute bit. Read permissions even on noexec mounts.
+    replay_executable="$(find .agents/hooks.json -perm -0100 -print)" || exit 1
+    [[ -z "$replay_executable" ]] || replay_mode=100755
+    [[ "$replay_json" == "$head_json" && "$replay_mode" == "${head_entry%% *}" ]]
+  ); then rc=0; fi
+  rm -rf "$scratch"
+  return "$rc"
+}
+
 # _resync_retired_skill <release-tree> <pr-head-checkout> <diff-base-commit>
 # <path> -- succeed only when <path> is a removal the RELEASE's installer makes
 # itself: what its retire_agent_skills() (#12507) deletes. That set is derived
@@ -168,6 +305,47 @@ _resync_retired_skill() {
   git -C "$root" grep -qF -e "$marker" "$base" -- "$p" 2>/dev/null
 }
 
+# _resync_upstream_path <installed-path> <mappings...> -- print its defaults/
+# counterpart if mapped. Directory mappings end in /; files match exactly.
+_resync_upstream_path() {
+  local p="$1" m installed
+  shift
+  for m; do
+    installed="${m%%:*}"
+    if [[ "$p" == "$installed" || ( "$installed" == */ && "$p" == "$installed"* ) ]]; then
+      printf '%s\n' "${m#*:}${p#"$installed"}"
+      return
+    fi
+  done
+}
+
+# _resync_copied_payload <release-tree> <upstream-path> <internal-entries>
+# -- membership in the verbatim copy surface. The path map names the broad
+# directories. The hook walks in resync-installed.sh copy top-level .sh files
+# and the hooks/tests tree. The install manifest excludes hook templates,
+# transient files, and defaults-relative entries in .loom-internal.list.
+_resync_copied_payload() {
+  local rel="$1" up="$2" internal="$3"
+  [[ -n "$up" && -f "$rel/$up" ]] || return 1
+  case "$up" in
+    defaults/hooks/*.template) return 1 ;;
+    defaults/hooks/tests/*) ;;
+    defaults/hooks/*/*) return 1 ;;
+    defaults/hooks/*.sh) ;;
+    defaults/hooks/*) return 1 ;;
+  esac
+  case "${up##*/}" in .DS_Store|*.log|*.sock) return 1 ;; esac
+  ! grep -Fxq -- "${up#defaults/}" <<<"$internal"
+}
+
+# _resync_payload_removal <release-tree> <head-checkout> <diff-base> <path>
+# <upstream-path> <retired-entries> -- absent upstream and proven retired.
+_resync_payload_removal() {
+  local rel="$1" root="$2" base="$3" p="$4" up="$5" retired="$6"
+  [[ -z "$up" || ! -f "$rel/$up" ]] || return 1
+  _resync_retired_hit "$retired" "$p" || _resync_retired_skill "$rel" "$root" "$base" "$p"
+}
+
 # resync_pr_title <title> -- succeed when <title> begins either resync PR
 # form: the versionless `chore: resync installed Loom surfaces` or the
 # daemon's `chore(loom): resync installed Loom to v` (#17039), the two
@@ -180,19 +358,23 @@ resync_pr_title() {
 }
 
 # resync_pr_scope <release-tree> [<pr-head-checkout> [<diff-base-commit>]] --
-# stdin: the PR's changed files as "<status>\t<path>" lines. Prints
-# "<class>\t<path>" per file and a final RESYNC_PR_SCOPE=clean|dirty. Fails
-# closed: anything it cannot classify as resync output is dirty.
-#   PAYLOAD      a byte-copy of a defaults/ file at <release-tree>, a
-#                removal its defaults/.loom-retired.list names, or a generated
-#                skill the release's installer retires (_resync_retired_skill)
+# stdin: the PR's changed files as "<status>\t<path>" lines (plus
+# "\t<previous_filename>" for GitHub `renamed` rows). Prints "<class>\t<path>"
+# per file and a final RESYNC_PR_SCOPE=clean|dirty. Fails closed: anything it
+# cannot classify as resync output is dirty.
+#   PAYLOAD      a copy from the release's installed payload, a
+#                removal its defaults/.loom-retired.list names, a generated
+#                skill the release's installer retires (_resync_retired_skill),
+#                or a `renamed` row whose destination matches the installed
+#                payload byte-for-byte and whose source is a PAYLOAD removal
 #   MANAGED      installer-written housekeeping with no single upstream file,
-#                or a modified .claude/settings.json that _resync_settings_wiring
-#                proves is the installer's hook wiring against <diff-base-commit>
+#                a modified .claude/settings.json proven by _resync_settings_wiring,
+#                or an added/modified .agents/hooks.json proven by
+#                _resync_agents_hooks_wiring against <diff-base-commit>
 #   REPO_OWNED   pinned in .loom/resync-ignore, or the repo's Loom config
 #   OFF_SURFACE  anything else: the resync never writes it
 resync_pr_scope() {
-  local rel="${1:?release tree}" root="${2:-.}" base="${3:-}" st p cls up m o pins retired dirty=0 n=0
+  local rel="${1:?release tree}" root="${2:-.}" base="${3:-}" st p prev cls up up_prev o pins retired internal dirty=0 n=0
   local managed='.loom/install-metadata.json .gitignore .gitattributes package.json .github/labels.yml .loom/CLAUDE.md .loom/AGENTS.md'
   local owned='.loom/resync-ignore .loom/resync-pin-base .loom/config.json .loom/credentials.md .loom-local/*'
   # installed path -> defaults/ counterpart. Mirrors land-resync-commit.sh's
@@ -203,31 +385,43 @@ resync_pr_scope() {
   read -r -a managed_a <<<"$managed"; read -r -a owned_a <<<"$owned"; read -r -a map_a <<<"$map"
   pins="$(_resync_pins "$root/.loom/resync-ignore")"
   retired="$(_resync_list "$rel/defaults/.loom-retired.list")"
-  while IFS=$'\t' read -r st p; do
+  internal="$(_resync_list "$rel/defaults/.loom-internal.list")" || dirty=1
+  while IFS=$'\t' read -r st p prev; do
     [[ -n "$p" ]] || continue
     n=$((n + 1)); cls=""
     for o in "${owned_a[@]}"; do [[ "$p" == $o ]] && cls=REPO_OWNED; done
     [[ -z "$cls" ]] && _resync_hit "$pins" "$p" && cls=REPO_OWNED
+    if [[ -z "$cls" && "$st" == renamed && -n "$prev" ]]; then
+      for o in "${owned_a[@]}"; do [[ "$prev" == $o ]] && cls=REPO_OWNED; done
+      [[ -z "$cls" ]] && _resync_hit "$pins" "$prev" && cls=REPO_OWNED
+    fi
     if [[ -z "$cls" ]]; then
-      cls=OFF_SURFACE                                   # a resync only adds, modifies or removes
-      up=""
-      for m in "${map_a[@]}"; do case "$p" in "${m%%:*}"*) up="${m#*:}${p#"${m%%:*}"}" ;; esac; done
+      cls=OFF_SURFACE                                   # only add, modify, remove, or a proven rename
+      up="$(_resync_upstream_path "$p" "${map_a[@]}")"
       case "$st" in
         added|modified)
-          if [[ -n "$up" && -f "$rel/$up" ]]; then cls=PAYLOAD
+          if _resync_copied_payload "$rel" "$up" "$internal"; then cls=PAYLOAD
           else
             for o in "${managed_a[@]}"; do [[ "$p" == "$o" ]] && cls=MANAGED; done
             # Only a MODIFIED settings file can be the installer's wiring of an
             # existing one; an added, removed or renamed one is not (#16491).
             [[ "$st" == modified && "$p" == .claude/settings.json ]] \
               && _resync_settings_wiring "$rel" "$root" "$base" && cls=MANAGED
+            # An ADDED or MODIFIED .agents/hooks.json can be the installer's
+            # loom-guards wiring (#17377); a removed or renamed one is not.
+            [[ "$p" == .agents/hooks.json ]] \
+              && _resync_agents_hooks_wiring "$rel" "$root" "$base" "$st" && cls=MANAGED
           fi ;;
         removed)
-          if [[ -z "$up" || ! -f "$rel/$up" ]]; then
-            if _resync_hit "$retired" "$p"; then cls=PAYLOAD
-            # A retired generated skill is derived, not listed (#16670).
-            elif _resync_retired_skill "$rel" "$root" "$base" "$p"; then cls=PAYLOAD
-            fi
+          _resync_payload_removal "$rel" "$root" "$base" "$p" "$up" "$retired" && cls=PAYLOAD ;;
+        renamed)
+          # GitHub pairs an installer add + retirement into one `renamed` row (#17374).
+          if [[ -n "$prev" && "$prev" != "$p" && "$prev" != /* && "/$prev/" != */../* ]] \
+             && _resync_copied_payload "$rel" "$up" "$internal" \
+             && [[ -f "$root/$p" && ! -L "$root/$p" ]] \
+             && cmp -s "$root/$p" "$rel/$up"; then
+            up_prev="$(_resync_upstream_path "$prev" "${map_a[@]}")"
+            _resync_payload_removal "$rel" "$root" "$base" "$prev" "$up_prev" "$retired" && cls=PAYLOAD
           fi ;;
       esac
     fi
@@ -254,12 +448,13 @@ gh api "repos/2AMLogic/loom/compare/main...$LOOM_COMMIT" --jq .status
 SCRATCH=$(mktemp -d) && gh api "repos/2AMLogic/loom/tarball/$LOOM_COMMIT" | tar -xz -C "$SCRATCH" && REL=$(printf '%s\n' "$SCRATCH"/*/)
 # 1. Scope -- every changed file is resync output, none of it the repo's own.
 #    DIFF_BASE is the merge base the PR's file list is measured from, as a full
-#    commit id present in this checkout: a modified .claude/settings.json and a
-#    removed .agents/skills/loom-<name>/SKILL.md read it, and an empty or
-#    unreadable one leaves that file OFF_SURFACE.
+#    commit id present in this checkout: a modified .claude/settings.json, an
+#    added or modified .agents/hooks.json, and a removed
+#    .agents/skills/loom-<name>/SKILL.md read it, and an empty or unreadable
+#    one leaves that file OFF_SURFACE.
 BASE_REF=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq .base.ref)
 DIFF_BASE=$(gh api "repos/{owner}/{repo}/compare/$BASE_REF...$(git rev-parse HEAD)" --jq .merge_base_commit.sha)
-gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[] | [.status, .filename] | @tsv' | resync_pr_scope "$REL" . "$DIFF_BASE"
+gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[] | [.status, .filename, (.previous_filename // empty)] | @tsv' | resync_pr_scope "$REL" . "$DIFF_BASE"
 # 2. Bytes -- exit 0: every copied file matches the release. Exit 2: read the
 #    final `DRY RUN:` summary line (a counted update/remove/blocked: blocking;
 #    only counted prunes: not). Any other exit: not proven. The rm comes after the
@@ -322,6 +517,32 @@ release's; invalid or unreadable JSON; a missing `DIFF_BASE`; a pin on the file.
 An added, removed or renamed settings file never qualifies. A `dirty` line for
 this file therefore means the PR changed more than the installer's wiring, not
 that the proof is missing a case.
+
+**`.agents/hooks.json` is proven the same way when the PR *adds* or *modifies*
+it** (#17377). The Antigravity hook registration is a rendered JSON merge rather
+than a byte-copy of any `defaults/` file: the release's
+`ensure_agents_hooks_json` creates it on first run (absent and unignored at
+`DIFF_BASE`, head object containing only `loom-guards`) or merges only the
+top-level `loom-guards` bundle into an existing JSON object at `DIFF_BASE` while
+preserving every sibling key and value. `_resync_agents_hooks_wiring` replays
+the release's own `ensure_agents_hooks_json` in a scratch repository. It
+requires the head's `.loom/hooks/guard-agy-bridge.sh` to be a regular,
+non-symlink file matching the release bridge byte for byte, rejects symlinked
+registration paths, and requires each registration to be a single JSON object.
+The proof needs Perl's core `JSON::PP` module to validate the base, head, and
+replay before jq normalizes them. If validation cannot run, the file reads
+`OFF_SURFACE`.
+The replay must match the head's JSON (key order ignored, array order kept)
+and committed Git mode. The installer creates a non-executable registration
+and preserves the existing mode on update. For first-time additions, Git
+evaluates the committed `.gitignore` files from `DIFF_BASE` in the scratch
+repository. An ignored addition reads `OFF_SURFACE`. A matching replay reads
+`MANAGED` and needs no hand-read. An edited command or extra guard entry, a
+changed or removed sibling key, invalid or unreadable JSON, a missing or
+unreadable `DIFF_BASE`, a missing or mismatched bridge, or a removed registration
+reads `OFF_SURFACE` and blocks. A pin on the file in any spelling
+`is_ignored()` honours (including `./.loom/.agents/hooks.json`) keeps it
+`REPO_OWNED` and blocks. Release provenance and the installer dry-run still apply.
 
 **A removed generated skill is the one removal the retired list does not name**
 (#17282). The release's `retire_agent_skills()` deletes an installed

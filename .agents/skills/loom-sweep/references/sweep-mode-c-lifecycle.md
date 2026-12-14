@@ -70,6 +70,13 @@ Apply the following skip rules (each "skip" logs the reason; the PR does NOT con
 | Has `loom:frozen` | skip | Not now; do not act (#11743) |
 | Has `loom:blocked` (no named blocker), a `<!-- loom:capability=<name> -->` marker, **no** `decision` block, no `loom:pr`, and this worker holds **every** declared capability | **do not skip** (the one exception to the `loom:blocked` row) | Capability-aware lane (#6893, #11861). Route through the normal label branch (C1a/C1b) but in **propose mode**. See "Capability-aware lane" |
 
+Before dispatching a conflict repair, check for a replaced original that is
+still open for descendants. Older originals can carry both Doctor labels
+until reconciliation parks them. Run `loom-daemon orphan-replace replaced-by --pr P`
+to read the trusted thread. Exit 0 names the replacement: skip the original.
+Exit 1 permits the usual routing. Defer the PR on a failed read (exit 2).
+Apply this check to capability-lane repairs too.
+
 **`loom:reviewing`/`loom:treating` are claim *overlays*, not one of the three state labels the "two or more" conflict-skip row above counts (Issue #6167).** A PR carrying `loom:review-requested` **and** `loom:reviewing` together (a Judge has claimed it and is mid-review — or died mid-review) still has exactly **one** of `{loom:review-requested, loom:changes-requested, loom:pr}`, so it does not hit the conflict-skip row and routes normally to **C1a**. A *stale* `loom:reviewing` next to an actionable state label is therefore **recoverable, not a human-attention case**:
 
 - judge.md's Step 2 claim (stale check, then a role-keyed PR lease, #9401) reclaims it inline once a Judge is dispatched; a peer's live lease makes it stand down.

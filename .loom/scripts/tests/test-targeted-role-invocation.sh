@@ -28,7 +28,8 @@
 # a gate, so this suite asserts each one is present and ordered, in the
 # defaults/ source and in the generated agent-skill copies.
 #
-# Hermetic: reads files only - no forge, network, or loom-daemon binary.
+# Hermetic: reads files and runs the Curator quota probe with a stubbed gh.
+# No forge, network, or loom-daemon binary.
 
 set -uo pipefail
 
@@ -36,11 +37,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CMDS="$REPO_ROOT/defaults/.claude/commands/loom"
 SKILLS="$REPO_ROOT/defaults/.agents/skills"
+MINIMAL="$REPO_ROOT/defaults/roles/minimal"
 DOC="$REPO_ROOT/defaults/docs/targeted-role-invocation.md"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
-for f in "$CMDS/judge.md" "$CMDS/curator.md" "$CMDS/builder.md" "$CMDS/doctor.md" "$DOC" \
+for f in "$CMDS/judge.md" "$CMDS/curator.md" "$CMDS/builder.md" "$CMDS/doctor.md" "$DOC" "$MINIMAL/curator.md" \
     "$SKILLS/loom-judge/SKILL.md" "$SKILLS/loom-curator/SKILL.md" \
     "$SKILLS/loom-builder/SKILL.md" "$SKILLS/loom-doctor/SKILL.md"; do
     if [[ ! -f "$f" ]]; then
@@ -105,12 +107,46 @@ check_doctor() {
 }
 
 check_curator() {
-    local C="$1" where="$2"
+    local C="$1" where="$2" full="$3"
+    before "$where curator: core quota read precedes the kind probe" "$full" 'gh api rate_limit' "$PROBE"
+    before "$where curator: GraphQL quota read precedes the kind probe" "$full" 'gh api graphql' "$PROBE"
+    expect "$where curator: low or unreadable quota defers" "$full" 'class=refused reason=pool_gate'
     expect "$where curator: pool gate runs first"      "$C" "FIRST, run the pool gate (above) and the kind probe, then claim"
     expect "$where curator: REST kind/state/label probe" "$C" "$PROBE"
     expect "$where curator: closed/frozen/operator/hard-excluded refuse" "$C" "So do \`closed\`, \`loom:frozen\`, any \`loom:operator*\` label (#11861) and a hard-exclusion label"
     expect "$where curator: outcome line"              "$C" "LOOM_STEP_OUTCOME role=curator"
     before "$where curator: probe precedes the claim"  "$C" "$PROBE" "labels[]=loom:curating"
+}
+
+# Extract the Bash block following **Pool gate.** in either prompt format.
+curator_pool_gate() {
+    awk '
+        /\*\*Pool gate\.\*\*/ { gate = 1 }
+        gate && /^[[:space:]]*```/ { if (code) exit; code = 1; indent = index($0, "`") - 1; next }
+        code { print substr($0, indent + 1) }
+    ' "$1"
+}
+
+run_curator_pool_gate() (
+    # This stub is called by the prompt's Bash block in the child shell.
+    # shellcheck disable=SC2317
+    gh() {
+        case "$*" in
+            'api rate_limit') printf '%s\n' "$REST_REPLY"; return "$REST_STATUS" ;;
+            'api graphql -f query=query { rateLimit { remaining } }')
+                printf '%s\n' "$GRAPHQL_REPLY"; return "$GRAPHQL_STATUS" ;;
+            *) return 1 ;;
+        esac
+    }
+    export -f gh
+    REST_REPLY="$2" GRAPHQL_REPLY="$3" REST_STATUS="${4:-0}" GRAPHQL_STATUS="${5:-0}" bash -c "$1"
+)
+
+expect_curator_pool_gate() {
+    local label="$1" expected="$2" actual=defer
+    shift 2
+    if run_curator_pool_gate "$@" >/dev/null 2>&1; then actual=proceed; fi
+    if [[ "$actual" == "$expected" ]]; then pass "$label"; else fail "$label (got $actual, expected $expected)"; fi
 }
 
 check_builder() {
@@ -141,16 +177,45 @@ done
 
 echo "Test group 1: role prompts (defaults/.claude/commands/loom)"
 check_judge   "$(args "$CMDS/judge.md")"   "prompt"
-check_curator "$(args "$CMDS/curator.md")" "prompt"
+check_curator "$(args "$CMDS/curator.md")" "prompt" "$(<"$CMDS/curator.md")"
 check_builder "$(args "$CMDS/builder.md")" "prompt"
 check_doctor  "$(args "$CMDS/doctor.md")"  "prompt"
 
 echo ""
 echo "Test group 2: generated agent-skill copies carry the same gates"
 check_judge   "$(args "$SKILLS/loom-judge/SKILL.md")"   "skill"
-check_curator "$(args "$SKILLS/loom-curator/SKILL.md")" "skill"
+check_curator "$(args "$SKILLS/loom-curator/SKILL.md")" "skill" "$(<"$SKILLS/loom-curator/SKILL.md")"
 check_builder "$(args "$SKILLS/loom-builder/SKILL.md")"  "skill"
 check_doctor  "$(args "$SKILLS/loom-doctor/SKILL.md")"   "skill"
+
+echo ""
+echo "Curator claim quota probe (full prompt, generated skill, and minimal contract)"
+full_gate="$(curator_pool_gate "$CMDS/curator.md")"
+for f in "$SKILLS/loom-curator/SKILL.md" "$MINIMAL/curator.md"; do
+    if [[ -n "$full_gate" && "$(curator_pool_gate "$f")" == "$full_gate" ]]; then
+        pass "${f#"$REPO_ROOT/"} uses the full prompt's quota probe"
+    else
+        fail "${f#"$REPO_ROOT/"} quota probe differs from the full prompt"
+    fi
+done
+minimal="$(<"$MINIMAL/curator.md")"
+before "minimal curator: GraphQL quota read precedes the kind probe" "$minimal" 'gh api graphql' 'gh api repos/{owner}/{repo}/issues/<N>'
+before "minimal curator: kind probe precedes the lease" "$minimal" 'gh api repos/{owner}/{repo}/issues/<N>' 'loom-daemon lease pr claim'
+expect "minimal curator: low or unreadable quota defers" "$minimal" "\`refused\` / \`pool_gate\`"
+rest_available='{"resources":{"core":{"remaining":500},"graphql":{"remaining":4999}}}'
+graphql_available='{"data":{"rateLimit":{"remaining":500}}}'
+expect_curator_pool_gate "quota probe admits 500 in both pools" proceed "$full_gate" "$rest_available" "$graphql_available"
+expect_curator_pool_gate "quota probe rejects low core quota" defer "$full_gate" '{"resources":{"core":{"remaining":499}}}' "$graphql_available"
+expect_curator_pool_gate "quota probe rejects GraphQL quota below 500" defer "$full_gate" "$rest_available" '{"data":{"rateLimit":{"remaining":499}}}'
+expect_curator_pool_gate "quota probe rejects exhausted GraphQL despite large REST estimate" defer "$full_gate" "$rest_available" '{"data":{"rateLimit":{"remaining":0}}}'
+expect_curator_pool_gate "quota probe ignores a low REST estimate of GraphQL" proceed "$full_gate" '{"resources":{"core":{"remaining":500},"graphql":{"remaining":0}}}' "$graphql_available"
+expect_curator_pool_gate "quota probe rejects a malformed core counter" defer "$full_gate" '{"resources":{"core":{"remaining":"650"}}}' "$graphql_available"
+expect_curator_pool_gate "quota probe rejects a malformed GraphQL counter" defer "$full_gate" "$rest_available" '{"data":{"rateLimit":{"remaining":"unavailable"}}}'
+expect_curator_pool_gate "quota probe rejects a missing GraphQL counter" defer "$full_gate" "$rest_available" '{"data":{"rateLimit":{}}}'
+expect_curator_pool_gate "quota probe rejects an empty core response" defer "$full_gate" '' "$graphql_available"
+expect_curator_pool_gate "quota probe rejects a failed REST read" defer "$full_gate" "$rest_available" "$graphql_available" 1
+expect_curator_pool_gate "quota probe rejects a failed GraphQL read" defer "$full_gate" "$rest_available" "$graphql_available" 0 1
+expect_curator_pool_gate "quota probe rejects partial GraphQL results with errors" defer "$full_gate" "$rest_available" '{"data":{"rateLimit":{"remaining":500}},"errors":[{"message":"query failed"}]}'
 
 echo ""
 echo "Test group 3: an attended sweep tells its Task Builders the claim is theirs"

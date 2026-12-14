@@ -3454,24 +3454,6 @@ migrate_repo_owned_to_project
 # process is executing; apply it here, last, via the same atomic staging path.
 apply_deferred_self_sync
 
-# ---------- clear the #5980 crash-detection marker (as soon as it is safe) ----
-#
-# N_FAILED is now fully determined — every sync_one/remove_retired_files call
-# that could ever record a failure has already run above, and nothing below
-# this point writes a payload file. Clear the marker HERE, before
-# refresh_gitignore_block()/audit_untracked_loom_paths() run, rather than
-# waiting for the very end of the script: those two read the CURRENT
-# untracked-and-unignored state of .loom/, and the marker itself is
-# untracked-and-unignored by construction until a consumer's installed
-# .gitignore has caught up to this fix — leaving it in place through the
-# audit would make a routine, fully successful run spuriously warn about its
-# own transient control file. A PARTIAL refresh (N_FAILED > 0, or #7864:
-# N_BLOCKED > 0 — a file withheld by local-divergence protection is just as
-# incomplete a refresh as a copy failure) intentionally skips this — the
-# marker must survive so the crash/partial state stays detectable, exactly as
-# the final summary block does at the bottom of the script.
-[[ "$DRY_RUN" -eq 1 || "$N_FAILED" -gt 0 || "$N_BLOCKED" -gt 0 ]] || clear_resync_marker
-
 # ---------- targeted field edit: loom-workspace package.json version (#4285) ----------
 #
 # defaults/package.json ships without a "version" field — the field was a decoy
@@ -3951,6 +3933,120 @@ create_loom_agents_md_if_missing() {
 }
 
 create_loom_agents_md_if_missing
+
+ensure_agents_hooks_json() {
+    local bridge="$WRITE_ROOT/.loom/hooks/guard-agy-bridge.sh"
+    local src_bridge="$DEFAULTS_DIR/hooks/guard-agy-bridge.sh"
+    local bridge_rel="hooks/guard-agy-bridge.sh"
+    local hooks_dir="$WRITE_ROOT/.agents"
+    local hooks_json="$hooks_dir/hooks.json"
+    if [[ ! -f "$bridge" ]]; then
+        # Preview only what the hooks walk will really install: it needs the
+        # shipped source, an installed hooks dir the walk can reach (an
+        # in-repo directory link is fine; one it skips is not), and an
+        # unpinned bridge. Without the directory the walk installs nothing.
+        if [[ "$DRY_RUN" -eq 1 && -f "$src_bridge" && -d "$WRITE_ROOT/.loom/hooks" \
+            && ! -L "$bridge" ]] \
+            && ! symlink_ancestor_under_write_root "$WRITE_ROOT/.loom/hooks" >/dev/null 2>&1 \
+            && ! is_ignored "$bridge_rel"; then
+            :
+        else
+            return 0
+        fi
+    fi
+    command -v jq >/dev/null 2>&1 || return 0
+    is_ignored ".agents/hooks.json" && return 0
+    if [[ -L "$hooks_dir" || -L "$hooks_json" ]]; then
+        return 0
+    fi
+    if git -C "$WRITE_ROOT" check-ignore -q -- ".agents/hooks.json" 2>/dev/null; then
+        return 0
+    fi
+    if [[ -e "$hooks_dir" && ! -d "$hooks_dir" ]]; then
+        warn ".agents is not a directory — leaving .agents/hooks.json untouched."
+        return 0
+    fi
+
+    local bundle
+    bundle="$(jq -nc '{
+        PreToolUse: [
+            {
+                matcher: "*",
+                hooks: [
+                    {
+                        type: "command",
+                        command: "../.loom/hooks/guard-agy-bridge.sh"
+                    }
+                ]
+            }
+        ],
+        Stop: [
+            {
+                type: "command",
+                command: "../.loom/hooks/guard-agy-bridge.sh"
+            }
+        ]
+    }' 2>/dev/null)" || {
+        err "failed to generate the .agents/hooks.json bundle"
+        record_failure ".agents/hooks.json"
+        return 1
+    }
+
+    local action=create install_cmd="mv"
+    local jq_input=(-n)
+    if [[ -e "$hooks_json" ]]; then
+        if ! jq -e 'type == "object"' "$hooks_json" >/dev/null 2>&1; then
+            warn ".agents/hooks.json is not a valid JSON object — leaving untouched."
+            return 0
+        fi
+        if jq -e --argjson bundle "$bundle" '.["loom-guards"] == $bundle' "$hooks_json" >/dev/null 2>&1; then
+            N_UNCHANGED=$((N_UNCHANGED + 1))
+            return 0
+        fi
+        action=update
+        install_cmd="cp"
+        jq_input=("$hooks_json")
+    fi
+
+    local detail='"loom-guards" -> ../.loom/hooks/guard-agy-bridge.sh'
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        note "  would $action .agents/hooks.json ($detail)"
+        N_UPDATED=$((N_UPDATED + 1))
+        return 0
+    fi
+
+    # A new file is published by rename. Copying into an existing co-owned
+    # file preserves its permissions, including a read-only owner's choice.
+    if mkdir -p "$hooks_dir" && STAGED_TMP="$(mktemp "$hooks_dir/.hooks.json.XXXXXX")" \
+        && jq --indent 2 --argjson bundle "$bundle" '. + {"loom-guards": $bundle}' "${jq_input[@]}" > "$STAGED_TMP" \
+        && { [[ "$action" == update ]] || chmod 0644 "$STAGED_TMP"; } \
+        && "$install_cmd" "$STAGED_TMP" "$hooks_json"; then
+        note "  ${GREEN}${action}d${NC}   .agents/hooks.json ($detail)"
+        N_UPDATED=$((N_UPDATED + 1))
+    else
+        err "failed to $action .agents/hooks.json"
+        record_failure ".agents/hooks.json"
+    fi
+    cleanup_staged_tmp
+}
+ensure_agents_hooks_json
+
+# ---------- clear the #5980 crash-detection marker (as soon as it is safe) ----
+#
+# N_FAILED is now fully determined — every copy, removal and hook registration
+# that can record a failure has run. Clear the marker HERE, before
+# refresh_gitignore_block()/audit_untracked_loom_paths() run, rather than
+# waiting for the very end of the script: those two read the CURRENT
+# untracked-and-unignored state of .loom/, and the marker itself is
+# untracked-and-unignored by construction until a consumer's installed
+# .gitignore has caught up to this fix — leaving it in place through the
+# audit would make a routine, fully successful run spuriously warn about its
+# own transient control file. A PARTIAL refresh (N_FAILED > 0, or #7864:
+# N_BLOCKED > 0 — a file withheld by local-divergence protection is just as
+# incomplete a refresh as a copy failure) intentionally skips this — the
+# marker must survive so the crash/partial state stays detectable, exactly as
+# the final summary block does at the bottom of the script.
+[[ "$DRY_RUN" -eq 1 || "$N_FAILED" -gt 0 || "$N_BLOCKED" -gt 0 ]] || clear_resync_marker
 
 # normalize_source_remote (#11680) and canonicalize_source_remote (#14222) live
 # in lib/source-remote.sh, shared with the install-time stamp in
@@ -4677,90 +4773,6 @@ report_unwired_hooks() {
     printf '%s\n' "$unwired" >&2
 }
 report_unwired_hooks
-
-# ---------- .agents/hooks.json wiring for Antigravity (`agy`, #17277) ----------
-#
-# Like .claude/settings.json, .agents/hooks.json can be co-owned by sibling tools
-# (e.g. "repo-skills-handoff"). When guard-agy-bridge.sh is installed under
-# .loom/hooks/, idempotently merge only the top-level "loom-guards" bundle while
-# preserving every unrelated key. Antigravity runs .agents/hooks.json commands
-# with cwd = .agents/, so the command path is "../.loom/hooks/guard-agy-bridge.sh".
-ensure_agents_hooks_json() {
-    local bridge="$WRITE_ROOT/.loom/hooks/guard-agy-bridge.sh"
-    local hooks_dir="$WRITE_ROOT/.agents"
-    local hooks_json="$hooks_dir/hooks.json"
-    [[ -f "$bridge" ]] || return 0
-    command -v jq >/dev/null 2>&1 || return 0
-    is_ignored ".agents/hooks.json" && return 0
-    if [[ -L "$hooks_dir" || -L "$hooks_json" ]]; then
-        return 0
-    fi
-
-    local bundle
-    bundle="$(jq -nc '{
-        PreToolUse: [
-            {
-                matcher: "*",
-                hooks: [
-                    {
-                        type: "command",
-                        command: "../.loom/hooks/guard-agy-bridge.sh"
-                    }
-                ]
-            }
-        ],
-        Stop: [
-            {
-                type: "command",
-                command: "../.loom/hooks/guard-agy-bridge.sh"
-            }
-        ]
-    }' 2>/dev/null)" || return 0
-
-    if [[ ! -e "$hooks_json" ]]; then
-        if [[ "$DRY_RUN" -eq 1 ]]; then
-            note "  would create .agents/hooks.json (wiring \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
-            return 0
-        fi
-        mkdir -p "$hooks_dir"
-        local tmp
-        tmp="$(mktemp "$hooks_dir/.hooks.json.XXXXXX")" || return 0
-        if jq --indent 2 -n --argjson bundle "$bundle" '{"loom-guards": $bundle}' > "$tmp" 2>/dev/null; then
-            chmod 0644 "$tmp" 2>/dev/null || true
-            mv "$tmp" "$hooks_json"
-            note "  ${GREEN}created${NC}   .agents/hooks.json (wired \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
-        else
-            rm -f "$tmp"
-            warn "Failed to generate .agents/hooks.json."
-        fi
-        return 0
-    fi
-
-    if ! jq -e 'type == "object"' "$hooks_json" >/dev/null 2>&1; then
-        warn ".agents/hooks.json is not a valid JSON object — leaving untouched."
-        return 0
-    fi
-
-    if jq -e --argjson bundle "$bundle" '.["loom-guards"] == $bundle' "$hooks_json" >/dev/null 2>&1; then
-        return 0
-    fi
-
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-        note "  would update .agents/hooks.json (merge \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
-        return 0
-    fi
-
-    local tmp
-    tmp="$(mktemp "$hooks_dir/.hooks.json.XXXXXX")" || return 0
-    if jq --indent 2 --argjson bundle "$bundle" '. + {"loom-guards": $bundle}' "$hooks_json" > "$tmp" 2>/dev/null; then
-        cp "$tmp" "$hooks_json" && rm -f "$tmp"
-        note "  ${GREEN}updated${NC}   .agents/hooks.json (merged \"loom-guards\" -> ../.loom/hooks/guard-agy-bridge.sh)"
-    else
-        rm -f "$tmp"
-        warn "Failed to merge \"loom-guards\" into .agents/hooks.json — leaving untouched."
-    fi
-}
-ensure_agents_hooks_json
 
 # ---------- forge merge-configuration check (#9287) ----------
 #

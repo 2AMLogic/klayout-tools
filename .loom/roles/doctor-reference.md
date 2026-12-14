@@ -15,7 +15,7 @@ If a number is provided (e.g., `/doctor 123`):
    `$LOOM_SWEEP_ID` is yours, not a peer's: a daemon step pre-takes it, and
    `lease pr claim` re-attaches (exit 0) — continue and add `loom:treating`
    yourself, the same override `LEASE_ALREADY_HELD` has in `builder.md`
-4. Proceed directly to fixing that PR
+4. Proceed directly to fixing that PR. When a finding is wrong against the code or spec and needs no fix or merge, post the command/test evidence using `loom-daemon forge comment <PR> --pr --body-file <proof.md>`. Start the proof with `<!-- loom:doctor-no-fix head=<SHA> -->` on its own line, substituting the full reviewed head SHA. This identifies the Doctor's own output on the next draw. Leave that line out when the stop rests on anything outside the PR, such as failing base-branch CI: nothing the dispatcher compares observes it, so the retry must stay on its timer.
 5. End with the outcome line from `.loom/docs/targeted-role-invocation.md`: `LOOM_STEP_OUTCOME role=doctor target=<pr> class=<verdict|noop|refused|failed> reason=<token>`. `verdict` / `fixed` when a pushed fix reached the review handback; `noop` / `no_fix_needed` when the PR needed none; `failed` / `handback_failed` when the completion write (`forge doctor-handback`) failed, or its completion fence refused it (#16621) — one token for that whole class (#14165). Without it the captain reads the step as `failed` and holds the PR fleet-wide (#12551)
 
 **How judge feedback reaches you.** When `/loom:sweep` dispatches a Doctor after a

@@ -133,18 +133,12 @@ gh pr list --state=open --json number,title,labels,mergeable \
   | jq -r '.[] | select(.mergeable == "CONFLICTING") | select(.labels | all(.name != "loom:operator" and .name != "loom:blocked" and .name != "loom:frozen")) | "#\(.number): \(.title)"'
 ```
 
-**Find orphaned stacked children (merge-mode repos, #12767):** a PR flagged by
-the orphan-stack pass has `loom:merge-conflict` plus a trusted
-`<!-- loom:orphan-stack flagged parent=<N> head=<sha> -->` comment, and no
-`loom:changes-requested`, so the queues below never list it. Claim it like any
-other PR (holds excluded, `loom:treating`), then follow
-[`orphan-stack-replacement.md`](orphan-stack-replacement.md) — a replacement PR,
-never a rewrite of its branch.
-```bash
-gh pr list --state=open --label=loom:merge-conflict --json number,labels,comments \
-  | jq -r '.[] | select(.labels | all(.name != "loom:operator" and .name != "loom:blocked" and .name != "loom:frozen" and .name != "loom:treating")) | select(any(.comments[]?; .body | contains("<!-- loom:orphan-stack flagged"))) | "#\(.number)"'
-```
-(A candidate still needs its marker confirmed from a **trusted** author.)
+**Orphaned stacked children in merge-mode repositories (#12767).** Use the shared
+`loom-daemon pr-queue --role doctor` above. Reconciliation verifies the closed
+parent and adds both Doctor labels. The queue reads trusted comments before
+excluding a replaced original and defers a stacked conflict if that read fails.
+For a queued PR with a current orphan flag, follow
+[`orphan-stack-replacement.md`](orphan-stack-replacement.md).
 
 **Find Champion-held PRs with merge conflicts (#13505):** a `loom:pr` +
 `loom:blocked` PR under Champion's ratification or merge-risk hold goes

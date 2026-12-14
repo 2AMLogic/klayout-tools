@@ -35,6 +35,7 @@
 #
 # `stage` summarizes the PR's own state for the listing section, in this
 # precedence: held (`loom:operator`/`loom:blocked`) > approved (`loom:pr`)
+# > fix in progress (`loom:treating`) > changes requested (`loom:changes-requested`)
 # > in review (`loom:review-requested`) > draft (`isDraft`) > unlabeled.
 open_pr_linkage_rows() {
   jq -c '
@@ -54,6 +55,8 @@ open_pr_linkage_rows() {
       | {issue: ., pr: $pr.number,
          stage: (if any($pr.labels[]?.name; . == "loom:operator" or . == "loom:blocked") then "held"
                  elif any($pr.labels[]?.name; . == "loom:pr") then "approved"
+                 elif any($pr.labels[]?.name; . == "loom:treating") then "fix in progress"
+                 elif any($pr.labels[]?.name; . == "loom:changes-requested") then "changes requested"
                  elif any($pr.labels[]?.name; . == "loom:review-requested") then "in review"
                  elif ($pr.isDraft // false) then "draft"
                  else "unlabeled" end)} ]
