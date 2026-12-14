@@ -2,6 +2,42 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-14
+
+- **PR #3277**: Add mypy baseline ratchet, CI step, and py.typed
+- **PR #3274**: fix(functional-verification): drop IOPATHs onto ifnone edge-only cell arcs (#2885)
+- **PR #3267**: fix(sim): family_mismatch scans the .include closure (#2928)
+- **Issue #3221** (closed): ci: add a baseline-ratcheted static type check and ship py.typed for the JSON-contract modules
+- **Issue #2928** (closed): klt sim monte_carlo: family_mismatch report scans only the top-level netlist file, not its .include closure
+- **Issue #2885** (closed): functional-verification options.sdf: write_sdf IOPATH entries cannot match edge-qualified (ifnone posedge/negedge) cell-model arcs on XOR/XNOR/MUX cells -- every such netlist fails annotation
+- **PR #3268**: fix(sim): expand $VAR/~ in .include targets on the executing host
+- **Issue #2926** (closed): klt sim: $VAR .include targets are documented as executing-host-resolved but are never expanded, and fail as 'measurement produced no value'
+- **PR #3272**: gen-compose: snap routed port attach points onto the manufacturing grid
+- **Issue #2932** (closed): gen-compose: via-drop stacks and backbones are centred on off-grid port positions, producing *.ongrid.1 violations
+- **PR #3264**: fix(loom): replace retired label names in pinned Loom files (2am#4345)
+- **PR #3261**: feat(sim): surface missing_include and engine-log tail for batch jobs
+- **PR #2795**: drc: model sg13g2 Cnt.c activ_mask join and square-contact selection
+- **Issue #2882** (closed): Friction: klt sim batch jobs fail with 'Could not find include file <host PDK path>/libs.tech/ngspice/design.ngspice' on the fleet (client 0.6.0 past the version gate)
+- **Issue #2688** (closed): drc: curated sg13g2 Cnt.c drops the activ_mask join, so every HBT contact false-positives
+- **PR #3255**: feat(erc): grade nets/ties on passive-only cells with zero gates
+- **PR #3254**: fix(sim): absolutise artifacts_dir for relative -o (#2892)
+- **PR #3253**: ci: enable high-signal ruff security (S) rules (#3222)
+- **PR #3245**: klt sim batch: publish runner klt identity in the AMI manifest and refuse known mismatches before launch
+- **Issue #3222** (closed): ci: enable the clean high-signal ruff security (S) rules and review the 4 remaining findings
+- **Issue #2907** (closed): klt lvs --check --rerun cannot replay a report whose request used reference.form: subckt-call
+- **Issue #2896** (closed): Friction: klt erc exits 1 on a passive-only cell (no transistor gate), so its supply nets and ties cannot be checked
+- **Issue #2892** (closed): klt sim: relative -o/--outdir makes ngspice never start (cwd=corner dir), reported only as per-measurement 'no value' errors
+- **Issue #2851** (closed): klt sim batch: publish runner klt identity and reject incompatible clients before instance launch
+- **PR #3196**: fix(extract): deterministic FinFET source/drain assignment (#3154)
+- **PR #3152**: feat(sim): dispatch pre-composed ngspice decks to remote/batch backends (#2804)
+- **Issue #3154** (closed): tests/test_asap7_finfet.py::test_fin_count_and_gate_length_recovered_exactly fails on main (S/D net labels swapped)
+- **Issue #3081** (closed): klt sim monte_carlo: per-sample seeds depend on the point's position in the request, so splitting a grid into several requests draws different samples
+- **Issue #2967** (closed): klt sim monte_carlo: per-sample seeds key on positional corner index, so paired (common-random-number) draws across conditions are implicit and fragile
+- **Issue #2929** (closed): klt sim monte_carlo: no option to share the mismatch-seed schedule across corner points (paired draws)
+- **Issue #2804** (closed): klt sim: dispatch already-composed decks to the remote/batch backends (re-filing of #2464)
+- **PR #3233**: docs(signoff): uv-first pinned regeneration recipe for consumer repos
+- **Issue #2874** (closed): regenerate.sh template builds a venv with python3 -m venv/pip; fails where ensurepip is unavailable
+
 ### 2026-10-13
 
 - **PR #3244**: chore(deps): bump mcp from 1.30.0 to 2.2.0

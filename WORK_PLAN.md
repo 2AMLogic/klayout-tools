@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-13T09:46:38Z (snapshot; compare against live labels)_
+_Generated: 2026-12-14T12:17:45Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -49,10 +49,6 @@ Issues currently being built (`loom:building`).
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError)
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
-- **#9884**: klt signoff --manifest: item 2 grades met when items 3, 4, or 11 cite physical reports for a different layout stream
-- **#9886**: lvs --check: external pin_order_files with portable_paths: true records path: null + sha256, making fresh reports unverifiable (exit 4) with no override flag
-- **#9888**: functional-verification: escaped slashes bypass the zero-delay internal bus filter
-- **#9893**: Test flake: failed-shard receipt sometimes reports batch_job_failed on Python 3.14
 
 ## PRs Awaiting Review
 
@@ -66,14 +62,12 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
 - **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
-- **#9889**: fix(signoff): withhold item 2 credit on layout stream mismatch
-- **#9890**: fix: unescape SDF internal-bus endpoints before pin-map lookup
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9891**: feat(lvs): verify or waive external pin-order digests in --check — closes #9886
+_None._
 
 ## Proposed
 
@@ -105,10 +99,6 @@ Issues carrying `loom:curated`.
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
-- **#9884**: klt signoff --manifest: item 2 grades met when items 3, 4, or 11 cite physical reports for a different layout stream *(curated)*
-- **#9886**: lvs --check: external pin_order_files with portable_paths: true records path: null + sha256, making fresh reports unverifiable (exit 4) with no override flag *(curated)*
-- **#9888**: functional-verification: escaped slashes bypass the zero-delay internal bus filter *(curated)*
-- **#9893**: Test flake: failed-shard receipt sometimes reports batch_job_failed on Python 3.14 *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -127,11 +117,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 10 |
+| In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 27 |
-| PRs awaiting review | 10 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 30 |
+| PRs awaiting review | 8 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 26 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
