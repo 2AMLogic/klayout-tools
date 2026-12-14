@@ -9,6 +9,10 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-14
+
+- **PR #9898**: build(deps-dev): Bump the npm-minor-patch group across 1 directory with 4 updates
+
 ### 2026-12-13
 
 - **PR #9889**: fix(signoff): withhold item 2 credit on layout stream mismatch
