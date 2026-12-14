@@ -10,10 +10,11 @@ re-exports its entry points. See that module's docstring for the grammar.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 from ._verilog_netlist_assign import (
-    _parse_assign_statement,
+    _module_aliases,
     _port_aliases,
     _record_net_declaration_widths,
     _resolve_alias,
@@ -40,7 +41,7 @@ _DIRECTION_KEYWORDS = ("input", "output", "inout")
 
 
 _DIRECTION_STMT_RE = re.compile(
-    r"^(?:" + "|".join(_DIRECTION_KEYWORDS) + r")\b\s*"
+    r"^(?P<direction>" + "|".join(_DIRECTION_KEYWORDS) + r")\b\s*"
     r"(?:reg\b\s*)?"
     r"(?:\[\s*(?P<msb>-?\d+)\s*:\s*(?P<lsb>-?\d+)\s*\]\s*)?"
     r"(?P<names>.*)$",
@@ -79,6 +80,7 @@ class _Module:
     #: Fully bit-expanded boundary pin names, in declared order (e.g. a
     #: `[15:0] a_in` port becomes `a_in[15]`, `a_in[14]`, ..., `a_in[0]`).
     ports: list[str]
+    port_directions: dict[str, str]
     instances: list[_Instance]
     #: `{<alias>: <target net>}` from a simple `assign <alias> = <target>;`
     #: statement -- resolved (transitively) before nets are written.
@@ -139,7 +141,7 @@ def _port_name(raw: str, context: str, *, escape_terminated: bool = True) -> str
 
 
 def _parse_direction_statement(
-    statement: str, port_widths: dict[str, list[str]]
+    statement: str, port_widths: dict[str, list[str]], directions: dict[str, str]
 ) -> None:
     match = _DIRECTION_STMT_RE.match(statement.strip())
     if match is None:
@@ -153,6 +155,7 @@ def _parse_direction_statement(
         )
     for raw in names:
         name = _port_name(raw, "port direction declaration entry")
+        directions[name] = match["direction"]
         if match.group("msb") is not None:
             msb = int(match.group("msb"))
             lsb = int(match.group("lsb"))
@@ -244,50 +247,40 @@ def _instance_error(
     )
 
 
-def _module_aliases(
-    statements: list[str],
+def _binding_drivers(
+    instances: list[_Instance],
+    cell_inputs: dict[str, set[str]],
+    directions: dict[str, str],
+    declaration_drivers: list[str],
     net_widths: dict[str, list[str]],
-    *,
-    declared_signals_only: bool,
-) -> dict[str, str]:
-    aliases: dict[str, str] = {}
-    seen_sinks: set[str] = set()
-    declared_bits = (
-        {bit for bits in net_widths.values() for bit in bits}
-        if declared_signals_only
-        else None
+) -> Counter[str]:
+    """Count possible drivers other than continuous assignments, bit by bit."""
+    drivers = Counter(bit for net in declaration_drivers for bit in net_widths[net])
+    drivers.update(
+        bit for bit, direction in directions.items() if direction != "output"
     )
-    for statement in statements:
-        sinks, sources, literal = _parse_assign_statement(
-            statement, net_widths, allow_constant_names=declared_signals_only
-        )
-        for sink, source in zip(sinks, sources, strict=True):
-            if declared_bits is None:
-                aliases[sink] = source
-                continue
-            # A missing alias for a previously seen sink records a tie-off,
-            # invalid operand or conflict. Later assignments cannot restore it.
-            if (
-                not literal
-                and sink in declared_bits
-                and source in declared_bits
-                and (sink not in seen_sinks or aliases.get(sink) == source)
-            ):
-                aliases[sink] = source
-            else:
-                aliases.pop(sink, None)
-            seen_sinks.add(sink)
-    return aliases
+    for instance in instances:
+        inputs = cell_inputs.get(instance.cell, set())
+        for pin, connection in instance.connections.items():
+            if pin not in inputs:
+                drivers.update(
+                    [connection] if isinstance(connection, str) else connection
+                )
+    return drivers
 
 
-def _parse_module_chunk(chunk: str, *, declared_signals_only: bool = False) -> _Module:
+def _parse_module_chunk(
+    chunk: str, *, cell_inputs: dict[str, set[str]] | None = None
+) -> _Module:
     statements = _split_top_level(chunk, seps=";")
     if not statements:
         raise VerilogNetlistError("empty module body (no 'module' declaration found)")
     name, header_ports = _parse_header(statements[0])
 
     port_widths: dict[str, list[str]] = {}
+    directions: dict[str, str] = {}
     wire_widths: dict[str, list[str]] = {}
+    declaration_drivers: list[str] = []
     instances: list[_Instance] = []
     assign_statements: list[str] = []
 
@@ -298,9 +291,13 @@ def _parse_module_chunk(chunk: str, *, declared_signals_only: bool = False) -> _
         first_word = re.match(r"^\S+", stripped)
         keyword = first_word.group(0) if first_word else ""
         if keyword in _DIRECTION_KEYWORDS:
-            _parse_direction_statement(stripped, port_widths)
+            _parse_direction_statement(stripped, port_widths, directions)
         elif keyword in _IGNORED_DECL_KEYWORDS:
-            _record_net_declaration_widths(stripped, wire_widths)
+            _record_net_declaration_widths(
+                stripped,
+                wire_widths,
+                declaration_drivers if cell_inputs is not None else None,
+            )
         elif keyword == "assign":
             # Deferred until every declaration in the module is seen, so a
             # concatenation right-hand side (issue #2372) can be expanded
@@ -313,15 +310,23 @@ def _parse_module_chunk(chunk: str, *, declared_signals_only: bool = False) -> _
     net_widths = {**wire_widths, **port_widths}
     for instance in instances:
         _resolve_instance_connections(instance, net_widths)
-    aliases = _module_aliases(
-        assign_statements, net_widths, declared_signals_only=declared_signals_only
-    )
-
     ports: list[str] = []
+    port_directions: dict[str, str] = {}
     for port in header_ports:
-        ports.extend(port_widths.get(port, [port]))
+        bits = port_widths.get(port, [port])
+        ports.extend(bits)
+        if port in directions:
+            port_directions.update(dict.fromkeys(bits, directions[port]))
 
-    return _Module(name=name, ports=ports, instances=instances, aliases=aliases)
+    drivers = (
+        _binding_drivers(
+            instances, cell_inputs, port_directions, declaration_drivers, net_widths
+        )
+        if cell_inputs is not None
+        else None
+    )
+    aliases = _module_aliases(assign_statements, net_widths, drivers)
+    return _Module(name, ports, port_directions, instances, aliases)
 
 
 def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
@@ -329,24 +334,37 @@ def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
     return _parse_with_names(text)[0]
 
 
-def gate_level_assignments(text: str, top: str) -> tuple[set[str], dict[str, str]]:
-    r"""Return port bits and directed assigns between declared signal bits.
+def gate_level_assignments(
+    text: str, top: str, cell_inputs: dict[str, set[str]]
+) -> tuple[dict[str, str], dict[str, str]]:
+    r"""Return port-bit directions and uncontested assignments between declared bits.
 
     Literal tie-offs cannot prove a port binding. Keep internal net names
     and distinguish brackets in an escaped identifier (DEF spelling, e.g.
     ``a\[0\]``) from a bus bit (``a[0]``).
     """
+    chunks = {}
     for chunk in split_verilog_modules(text)[:-1]:
-        header = re.match(r"\s*module\s+(\\[^\s]+|[\w$]+)", chunk)
-        if header and _unescape(header[1]) == top:
-            chunk = re.sub(
-                r"\\(\S+)",
-                lambda m: "\\" + re.sub(r"([][\\])", r"\\\1", m[1]),
-                chunk,
-            )
-            module = _parse_module_chunk(chunk, declared_signals_only=True)
-            return set(module.ports), module.aliases
-    raise VerilogNetlistError(f"no module {top!r} in the emitted Verilog")
+        header = re.match(r"\s*module\s+(\\\S+|[\w$]+)\s*(?=[(#;])", chunk)
+        if header is None:
+            # An unidentified definition could shadow any external cell.
+            cell_inputs = {}
+            continue
+        chunks[_unescape(header[1])] = chunk
+    if top not in chunks:
+        raise VerilogNetlistError(f"no module {top!r} in the emitted Verilog")
+    chunk = re.sub(
+        r"\\(\S+)",
+        lambda m: "\\" + re.sub(r"([][\\])", r"\\\1", m[1]),
+        chunks[top],
+    )
+    # LEF describes external cells. A definition in the emitted file can
+    # drive its pins differently, so leave those connections unclassified.
+    external_inputs = {
+        cell: pins for cell, pins in cell_inputs.items() if cell not in chunks
+    }
+    module = _parse_module_chunk(chunk, cell_inputs=external_inputs)
+    return module.port_directions, module.aliases
 
 
 def _parse_with_names(text: str) -> tuple[list[ParsedVerilogModule], dict[str, str]]:

@@ -97,6 +97,46 @@ def test_route_verifies_escaped_names_and_assignment_drivers(
         "module gcd(a,b,q); input a,b; output q; wire w;\n"
         f"{body}\nassign q = w;\nendmodule\n"
     )
+    _check_input_binding(request, monkeypatch, capsys, verilog, connected)
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+@pytest.mark.parametrize(
+    ("body", "connected"),
+    [
+        pytest.param("output a; input b; wire w; assign a = b;", False, id="output"),
+        pytest.param("inout a; input b; wire w;", False, id="inout"),
+        pytest.param("input b; wire a,w;", False, id="missing-direction"),
+        pytest.param("input a,b; supply0 w;", False, id="supply0"),
+        pytest.param("input a,b; supply1 w;", False, id="supply1"),
+        pytest.param("input a,b; wire w = b;", False, id="initialized-net"),
+        pytest.param("input a,b; wire w, spare = b;", True, id="unrelated-initializer"),
+        pytest.param("input a,b; wire w; TIE u(.Y(w));", False, id="cell-output"),
+        pytest.param("input a,b; wire w; TIE u(.IO(w));", False, id="cell-inout"),
+        pytest.param("input a,b; wire w; UNKNOWN u(.A(w));", False, id="unknown-pin"),
+        pytest.param("input a,b; wire w; TIE u(.Y(a));", False, id="driven-input"),
+        pytest.param("input a,b; wire w; assign a = b;", False, id="assigned-input"),
+        pytest.param("input a,b; wire w; TIE u(.A(w));", True, id="cell-load"),
+        pytest.param("input a,b; wire w;", True, id="single-driver-input"),
+    ],
+)
+def test_route_verifies_pin_direction_and_drivers(
+    tmp_path, monkeypatch, capsys, body, connected
+):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    cell_lef = next((tmp_path / "install").rglob("sky130_fd_sc_hd.lef"))
+    cell_lef.write_text(
+        "MACRO TIE\n PIN A\n  DIRECTION INPUT ;\n END A\n"
+        " PIN Y\n  DIRECTION OUTPUT ;\n END Y\n"
+        " PIN IO\n  DIRECTION INOUT ;\n END IO\nEND TIE\n"
+    )
+    verilog = (
+        f"module gcd(a,b,q); output q; {body} assign w = a; assign q = w; endmodule\n"
+    )
+    _check_input_binding(request, monkeypatch, capsys, verilog, connected)
+
+
+def _check_input_binding(request, monkeypatch, capsys, verilog, connected):
     _stub_openroad_success(
         monkeypatch,
         def_text="PINS 1 ;\n- a + NET w + DIRECTION INPUT ;\nEND PINS\n",
@@ -178,6 +218,26 @@ def test_out_of_range_bit_cannot_link_assignments(tmp_path):
     assert "z ->" not in str(exc.value)
 
 
+def test_competing_cell_drivers_only_invalidate_affected_bits(tmp_path):
+    deffile, verilog = tmp_path / "top.def", tmp_path / "top.v"
+    deffile.write_text(
+        "PINS 4 ;\n- a[0] + NET w[0] + DIRECTION INPUT ;\n"
+        "- a[1] + NET w[1] + DIRECTION INPUT ;\n"
+        "- q[0] + NET n[0] + DIRECTION OUTPUT ;\n"
+        "- q[1] + NET n[1] + DIRECTION OUTPUT ;\nEND PINS\n"
+    )
+    verilog.write_text(
+        "module top(a,q); input [1:0] a; output [1:0] q; wire [1:0] w,tap,n;"
+        "assign tap = a; assign w = tap; assign q = n;"
+        "CELL u0(.Y(n)); CELL u1(.Y({tap[1],n[1]})); endmodule\n"
+    )
+    with pytest.raises(PlaceAndRouteError) as exc:
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+    message = str(exc.value)
+    assert "a[1] -> w[1]" in message and "q[1] -> n[1]" in message
+    assert "a[0]" not in message and "q[0]" not in message
+
+
 _PORTS = ("in_a[0]", "in_b[0]", "in_a[1]", "in_b[1]")
 _PERMUTATION = "{b[1], a[1], b[0], a[0]}"
 _LIBERTY = """library (tiny) {
@@ -199,8 +259,12 @@ UNITS DATABASE MICRONS 1000 ; END UNITS
 LAYER M1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.1 ; END M1
 MACRO INV
   CLASS CORE ; SIZE 1 BY 1 ;
-  PIN A DIRECTION INPUT ; PORT LAYER M1 ; RECT 0 0 0.1 0.1 ; END END A
-  PIN Y DIRECTION OUTPUT ; PORT LAYER M1 ; RECT 0.5 0.5 0.6 0.6 ; END END Y
+  PIN A
+    DIRECTION INPUT ; PORT LAYER M1 ; RECT 0 0 0.1 0.1 ; END
+  END A
+  PIN Y
+    DIRECTION OUTPUT ; PORT LAYER M1 ; RECT 0.5 0.5 0.6 0.6 ; END
+  END Y
 END INV
 END LIBRARY
 """
@@ -221,6 +285,25 @@ def _openroad(tmp_path, netlist, commands):
     )
     assert run.returncode == 0, run.stdout + run.stderr
     return run.stdout
+
+
+@pytest.mark.parametrize("prefix", ["", "(* keep = 1 *) "])
+def test_local_cell_definition_can_drive_a_lef_input(tmp_path, prefix):
+    deffile, verilog, lef = (
+        tmp_path / "top.def",
+        tmp_path / "top.v",
+        tmp_path / "cells.lef",
+    )
+    deffile.write_text("PINS 1 ;\n- a + NET w + DIRECTION INPUT ;\nEND PINS\n")
+    lef.write_text(_LEF)
+    top = "module top(a); input a; wire w; INV u0(.A(w)); assign w=a; endmodule\n"
+    verilog.write_text(top)
+    audit_verilog_port_bindings(str(deffile), str(verilog), "top", [str(lef)])
+    verilog.write_text(
+        top + prefix + "module INV(A); output A; assign A=1'b0; endmodule\n"
+    )
+    with pytest.raises(PlaceAndRouteError, match="a -> w"):
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top", [str(lef)])
 
 
 @pytest.mark.skipif(
@@ -269,11 +352,12 @@ foreach pin {{in_a[0]} {in_b[0]} {in_a[1]} {in_b[1]}} {
 """
     result = _openroad(tmp_path, "out.v", inspect)
     missing = [pin for pin in _PORTS if f"MISSING {pin}" in result]
+    cell_lefs = [str(tmp_path / "cells.lef")]
     if missing:
         assert feedthrough
         with pytest.raises(PlaceAndRouteError) as exc:
-            audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+            audit_verilog_port_bindings(str(deffile), str(verilog), "top", cell_lefs)
         assert all(pin in str(exc.value) for pin in missing)
     else:
-        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top", cell_lefs)
     assert verilog.read_bytes() == original

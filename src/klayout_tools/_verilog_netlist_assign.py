@@ -9,6 +9,7 @@ gate-level Verilog -- the middle leaf of the parser split out of
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from ._verilog_netlist_expr import (
     _CONST_NET_NAMES,
@@ -80,7 +81,7 @@ _CONCAT_ASSIGN_RE = re.compile(
 #: optional ``signed`` qualifier and ``[msb:lsb]`` range -- read only to
 #: learn each net's bit list for concatenation expansion (issue #2372).
 _NET_DECL_RE = re.compile(
-    r"^(?:" + "|".join(_IGNORED_DECL_KEYWORDS) + r")\b\s*"
+    r"^(?P<kind>" + "|".join(_IGNORED_DECL_KEYWORDS) + r")\b\s*"
     r"(?:signed\b\s*)?"
     r"(?:\[\s*(?P<msb>-?\d+)\s*:\s*(?P<lsb>-?\d+)\s*\]\s*)?"
     r"(?P<names>.*)$",
@@ -88,21 +89,32 @@ _NET_DECL_RE = re.compile(
 )
 
 
+_NET_INITIALIZER_RE = re.compile(r"(\\\S+|[A-Za-z_$][\w$]*)\s*=\s*.+", re.S)
+
+
 def _record_net_declaration_widths(
-    statement: str, net_widths: dict[str, list[str]]
+    statement: str,
+    net_widths: dict[str, list[str]],
+    declaration_drivers: list[str] | None,
 ) -> None:
-    """Record the bit list of every net a ``wire``/``reg``/... declaration
-    names (issue #2372). Deliberately permissive -- these declarations were
-    ignored outright before, and still carry no SPICE-level meaning -- so an
-    entry this does not understand is simply skipped rather than raised on;
-    a concatenation that later needs an unrecorded net's width fails loudly
-    in :func:`_expand_concat_assign` instead."""
+    """Record net widths and, for the binding audit, nets driven by their declaration.
+
+    The LVS parser historically ignores unrecognised declarators. The binding
+    audit must account for every potential driver, including initializers.
+    """
     match = _NET_DECL_RE.match(statement.strip())
     if match is None:
         return
     for raw in _split_top_level(match.group("names")):
+        driven = match["kind"] in {"supply0", "supply1"}
         if not _IDENT_RE.fullmatch(raw) and not _ESCAPED_IDENT_RE.fullmatch(raw):
-            continue
+            if declaration_drivers is None:
+                continue
+            initializer = _NET_INITIALIZER_RE.fullmatch(raw)
+            if initializer is None:
+                raise VerilogNetlistError(f"cannot verify net declaration {raw!r}")
+            raw = initializer[1]
+            driven = True
         name = _unescape(raw)
         if match.group("msb") is not None:
             net_widths[name] = _expand_range(
@@ -110,6 +122,8 @@ def _record_net_declaration_widths(
             )
         else:
             net_widths.setdefault(name, [name])
+        if driven and declaration_drivers is not None:
+            declaration_drivers.append(name)
 
 
 def _unsupported_assign(statement: str, reason: str = "") -> VerilogNetlistError:
@@ -319,6 +333,41 @@ def _assign_net_bits(
     except VerilogNetlistError as exc:
         raise _unsupported_assign(statement, str(exc)) from exc
     return list(net_widths.get(net, [net]))
+
+
+def _module_aliases(
+    statements: list[str],
+    net_widths: dict[str, list[str]],
+    drivers: Counter[str] | None,
+) -> dict[str, str]:
+    """With driver counts, retain only edges usable to prove a routed binding."""
+    aliases: dict[str, str] = {}
+    declared = (
+        {bit for bits in net_widths.values() for bit in bits}
+        if drivers is not None
+        else set()
+    )
+    for statement in statements:
+        sinks, sources, literal = _parse_assign_statement(
+            statement, net_widths, allow_constant_names=drivers is not None
+        )
+        pairs = zip(sinks, sources, strict=True)
+        if drivers is None:
+            aliases.update(pairs)
+            continue
+        for sink, source in pairs:
+            if literal or sink not in declared or source not in declared:
+                drivers[sink] += 1
+            elif aliases.get(sink) != source:
+                drivers[sink] += 1
+                aliases[sink] = source
+    if drivers is None:
+        return aliases
+    return {
+        sink: source
+        for sink, source in aliases.items()
+        if drivers[sink] == 1 and drivers[source] <= 1
+    }
 
 
 def _resolve_alias(net: str, aliases: dict[str, str]) -> str:

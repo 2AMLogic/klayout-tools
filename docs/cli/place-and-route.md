@@ -3745,8 +3745,12 @@ Before returning `verilog_path`, the command checks routed DEF pins whose
 input `in_a[0]` to `bus_w[2]`, the Verilog must show that `in_a[0]` drives
 `bus_w[2]`. For an output, the internal net must drive the port. This catches
 connections OpenROAD can drop when flattening a feedthrough submodule.
-The audit follows continuous assignments bit by bit. A renamed bidirectional
-pin, for example, cannot be verified by a one-way assignment.
+The audit checks each port bit's declared direction and follows continuous
+assignments through to the DEF net. A competing driver anywhere on that path
+invalidates the binding. The audit counts supply nets and treats instance
+pins as possible drivers unless the loaded cell or macro LEF identifies them
+as inputs of an external cell. A one-way assignment cannot establish a
+bidirectional binding.
 If the command cannot verify a renamed binding, it exits 1 with
 `error.step` set to `verilog_port_bindings` and lists the affected pins and
 their DEF nets in `error.message`. The audit also runs on resumed routes.

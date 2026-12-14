@@ -1030,11 +1030,12 @@ def _run_single_corner(
         )
 
         # Size the floorplan using the same masters that OpenROAD will load.
+        cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
             tech_lef=tech_lef,
-            cell_lefs=[cell_lef, *(macro["lef"] for macro in macros)],
+            cell_lefs=cell_lefs,
             netlist_path=netlist_path,
             hdl_toplevel=hdl_toplevel,
         )
@@ -1326,7 +1327,7 @@ def _run_single_corner(
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         gds_path = os.path.join(output_dir, f"{hdl_toplevel}.gds")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
-        audit_verilog_port_bindings(def_path, verilog_path, hdl_toplevel)
+        audit_verilog_port_bindings(def_path, verilog_path, hdl_toplevel, cell_lefs)
         merge_info = _merge_def_to_gds(
             def_path=def_path,
             tech_lef=tech_lef,

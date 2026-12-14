@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from ._verilog_netlist_expr import VerilogNetlistError
 from ._verilog_netlist_parse import gate_level_assignments
 from .extract_spef_def import def_statements, def_tokens
+from .lef_header import read_lef_header
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_post_route import post_route_step
 
@@ -58,10 +59,10 @@ def _def_name(name: str) -> str:
 
 
 def _is_bound(
-    pin: str, net: str, direction: str, ports: set[str], assigns: dict[str, str]
+    pin: str, net: str, direction: str, ports: dict[str, str], assigns: dict[str, str]
 ) -> bool:
     pin, net = _def_name(pin), _def_name(net)
-    if pin not in ports or direction not in {"INPUT", "OUTPUT"}:
+    if direction not in {"INPUT", "OUTPUT"} or ports.get(pin) != direction.lower():
         return False
     sink, source = (net, pin) if direction == "INPUT" else (pin, net)
     seen: set[str] = set()
@@ -73,8 +74,23 @@ def _is_bound(
     return False
 
 
+def _cell_inputs(lef_paths: Iterable[str]) -> dict[str, set[str]]:
+    """Pins known to be loads in every loaded LEF definition of their cell."""
+    inputs: dict[str, set[str]] = {}
+    for path in lef_paths:
+        for macro in read_lef_header(path)["macros"]:
+            pins = {pin["name"] for pin in macro["pins"] if pin["direction"] == "INPUT"}
+            name = macro["name"]
+            if name in inputs:
+                pins.intersection_update(inputs[name])
+            inputs[name] = pins
+    return inputs
+
+
 @post_route_step("verilog_port_bindings")
-def audit_verilog_port_bindings(def_path: str, verilog_path: str, top: str) -> None:
+def audit_verilog_port_bindings(
+    def_path: str, verilog_path: str, top: str, cell_lefs: Iterable[str] = ()
+) -> None:
     """Reject a routed artifact pair when a directional binding cannot be proved."""
     renamed = list(_renamed_pins(def_path))
     if not renamed:
@@ -82,7 +98,7 @@ def audit_verilog_port_bindings(def_path: str, verilog_path: str, top: str) -> N
     reason = ""
     try:
         ports, assigns = gate_level_assignments(
-            Path(verilog_path).read_text(encoding="utf-8"), top
+            Path(verilog_path).read_text(encoding="utf-8"), top, _cell_inputs(cell_lefs)
         )
     except (OSError, UnicodeError, VerilogNetlistError) as exc:
         reason = f" ({exc})"
