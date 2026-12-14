@@ -40,7 +40,7 @@ _ESCAPED_IDENT_RE = re.compile(r"\\\S+")
 #: handles them first, using the select suffixes below for the one shape
 #: that *is* a select on an escaped base (`\bus [3]`, whitespace-separated).
 _BIT_SELECT_RE = re.compile(
-    r"^(?P<base>[A-Za-z_$][A-Za-z0-9_$]*)\[(?P<index>[^\]:]+)\]$"
+    r"^(?P<base>[A-Za-z_$][A-Za-z0-9_$]*)\s*\[(?P<index>[^\]:]+)\]$"
 )
 _RANGE_SELECT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*\[[^\]]*:[^\]]*\]$")
 _INDEX_SUFFIX_RE = re.compile(r"^\[(?P<index>[^\]:]+)\]$")
@@ -216,13 +216,34 @@ def _parse_connection_expr(expr: str) -> str:
             "net name or a single-index bit-select ('bus[3]') is supported "
             "for this operand"
         )
-    if _IDENT_RE.fullmatch(expr) or _BIT_SELECT_RE.match(expr):
-        return _unescape(expr)
+    if _IDENT_RE.fullmatch(expr):
+        return expr
+    if index := _BIT_SELECT_RE.match(expr):
+        return f"{index['base']}[{index['index']}]"
     raise VerilogNetlistError(
         f"connection {expr!r} is not a plain net reference, a single-index "
         "bit-select, or a '1'b0'/'1'b1' constant -- concatenation and "
         "general expressions are not supported"
     )
+
+
+def _constant_bit_index(index: str) -> int:
+    """Resolve a literal select index without allocating one item per bit."""
+    try:
+        if re.fullmatch(r"[+-]?[0-9][0-9_]*", index):
+            return int(index.replace("_", ""))
+        if match := _SIZED_CONST_RE.fullmatch(index):
+            width = int(match["width"])
+            value = int(
+                match["digits"].replace("_", ""), _CONST_BASES[match["base"].lower()]
+            )
+            if width > 0 and value.bit_length() <= width:
+                if match["signed"] and value.bit_length() == width:
+                    return value - (1 << width)
+                return value
+    except ValueError as exc:
+        raise VerilogNetlistError(f"cannot resolve bit-select index {index!r}") from exc
+    raise VerilogNetlistError(f"cannot resolve bit-select index {index!r}")
 
 
 def _sized_constant_bits(expr: str) -> list[str] | None:

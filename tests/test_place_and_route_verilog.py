@@ -136,10 +136,66 @@ def test_route_verifies_pin_direction_and_drivers(
     _check_input_binding(request, monkeypatch, capsys, verilog, connected)
 
 
-def _check_input_binding(request, monkeypatch, capsys, verilog, connected):
+@pytest.mark.usefixtures("real_build_identity_git")
+@pytest.mark.parametrize(
+    ("alias", "extra_driver", "connected"),
+    [
+        pytest.param("w[0]", "", True, id="single-driver"),
+        pytest.param("w[1'b0]", "", True, id="alternate-alias"),
+        pytest.param(
+            "tap[-1]", r"assign w[0] = {\tap [1'sb1]};", True, id="escaped-rhs-select"
+        ),
+        pytest.param("w[0]", "assign w[1'b0] = 1'b0;", False, id="based-index"),
+        pytest.param("w[0]", "assign w[00] = 1'b0;", False, id="leading-zero"),
+        pytest.param("w[0]", "assign {w [ +00 ]} = 1'b0;", False, id="concat-sink"),
+        pytest.param("w[0]", "assign w[1-1] = 1'b0;", False, id="unknown-index"),
+        pytest.param("w[0]", "TIE u(.Y({w[2'h0]}));", False, id="cell-output"),
+        pytest.param("w[0]", "assign w[2'd1] = 1'b0;", True, id="other-bit"),
+    ],
+)
+def test_route_resolves_equivalent_bit_selects(
+    tmp_path, monkeypatch, capsys, alias, extra_driver, connected
+):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    verilog = (
+        "module gcd(a,q); input a; output q; wire [1:0] w; wire [0:-1] tap;\n"
+        f"assign {alias} = a; {extra_driver} assign q = w[0]; endmodule\n"
+    )
+    _check_input_binding(request, monkeypatch, capsys, verilog, connected, net="w[0]")
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+@pytest.mark.parametrize(
+    ("second_pin", "direction", "connected"),
+    [
+        pytest.param("D[1]", "INPUT", True, id="input-bus"),
+        pytest.param("D[1]", "OUTPUT", False, id="mixed-directions"),
+        pytest.param("D[2]", "INPUT", False, id="gap"),
+        pytest.param("D", "INPUT", False, id="scalar-collision"),
+        pytest.param("D[00]", "INPUT", False, id="duplicate-index"),
+    ],
+)
+def test_route_verifies_vector_cell_loads(
+    tmp_path, monkeypatch, capsys, second_pin, direction, connected
+):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    cell_lef = next((tmp_path / "install").rglob("sky130_fd_sc_hd.lef"))
+    cell_lef.write_text(
+        "MACRO LOAD\n PIN D[0]\n  DIRECTION INPUT ;\n END D[0]\n"
+        f" PIN {second_pin}\n  DIRECTION {direction} ;\n END {second_pin}\n"
+        " PIN Y\n  DIRECTION OUTPUT ;\n END Y\nEND LOAD\n"
+    )
+    verilog = (
+        "module gcd(a,q); input a; output q; wire [1:0] w;\n"
+        "assign w[0] = a; assign w[1] = 1'b0; LOAD u(.D(w), .Y(q)); endmodule\n"
+    )
+    _check_input_binding(request, monkeypatch, capsys, verilog, connected, net="w[0]")
+
+
+def _check_input_binding(request, monkeypatch, capsys, verilog, connected, *, net="w"):
     _stub_openroad_success(
         monkeypatch,
-        def_text="PINS 1 ;\n- a + NET w + DIRECTION INPUT ;\nEND PINS\n",
+        def_text=f"PINS 1 ;\n- a + NET {net} + DIRECTION INPUT ;\nEND PINS\n",
         verilog_text=verilog,
     )
     _stub_merge_def_to_gds(monkeypatch)
@@ -153,7 +209,7 @@ def _check_input_binding(request, monkeypatch, capsys, verilog, connected):
         assert output.out == ""
         error = json.loads(output.err)["error"]
         assert error["step"] == "verilog_port_bindings"
-        assert "a -> w" in error["message"]
+        assert f"a -> {net}" in error["message"]
 
 
 def test_port_bindings_check_direction_bits_and_module_scope(tmp_path):

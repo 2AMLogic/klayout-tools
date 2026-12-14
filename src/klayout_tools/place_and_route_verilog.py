@@ -5,11 +5,12 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
 from ._verilog_netlist_expr import VerilogNetlistError
 from ._verilog_netlist_parse import gate_level_assignments
 from .extract_spef_def import def_statements, def_tokens
-from .lef_header import read_lef_header
+from .lef_header import lef_bus_bounds, lef_bus_pin, read_lef_header
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_post_route import post_route_step
 
@@ -74,12 +75,37 @@ def _is_bound(
     return False
 
 
+def _lef_input_pins(pins: Iterable[dict[str, Any]]) -> set[str]:
+    """Identify input pins and unambiguous all-input vectors."""
+    directions: dict[str, str | None] = {}
+    buses: dict[str, list[tuple[int, str]]] = {}
+    for pin in pins:
+        name = pin["name"]
+        directions[name] = pin["direction"] if name not in directions else None
+        if bit := lef_bus_pin(name):
+            base, index = bit
+            buses.setdefault(base, []).append((index, name))
+
+    inputs = {name for name, direction in directions.items() if direction == "INPUT"}
+    for base, bits in buses.items():
+        indices = {index for index, _ in bits}
+        if base in directions:
+            inputs.discard(base)
+        elif (
+            len(indices) == len(bits)
+            and lef_bus_bounds(indices) is not None
+            and all(name in inputs for _, name in bits)
+        ):
+            inputs.add(base)
+    return inputs
+
+
 def _cell_inputs(lef_paths: Iterable[str]) -> dict[str, set[str]]:
     """Pins known to be loads in every loaded LEF definition of their cell."""
     inputs: dict[str, set[str]] = {}
     for path in lef_paths:
         for macro in read_lef_header(path)["macros"]:
-            pins = {pin["name"] for pin in macro["pins"] if pin["direction"] == "INPUT"}
+            pins = _lef_input_pins(macro["pins"])
             name = macro["name"]
             if name in inputs:
                 pins.intersection_update(inputs[name])
