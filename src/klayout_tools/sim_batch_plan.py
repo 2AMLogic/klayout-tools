@@ -22,7 +22,9 @@ from .sim_batch import (
     dry_run_runner_check,
     refuse_hosts_over_units,
     resolve_batch_config,
+    resolve_capacity_wait_s,
 )
+from .sim_batch_capacity import CapacityWait
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 
 
@@ -386,6 +388,10 @@ def preflight_batch_request(
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command
         # list is one batch job, never sharded, so there is no ceiling to assess.
+        # A launch still selects its capacity-wait budget as `_run_batch` does,
+        # so a bad value is refused here, before any other member submits (#9930).
+        if for_launch:
+            _resolve_commands_capacity_wait(request)
         return {}
     # Anything else is a corner request: `load_request` already guarantees
     # `netlist` (and `analysis`) are present, so no further shape check is needed.
@@ -425,6 +431,20 @@ def preflight_batch_request(
         hosts=resolved.hosts,
     )
     return job_ceiling
+
+
+def _resolve_commands_capacity_wait(request: dict[str, Any]) -> CapacityWait:
+    """The capacity-wait budget a command-list launch selects (issue #9930).
+
+    ``sim_commands._run_batch`` resolves it inside :func:`resolve_batch_config`
+    with no flag, since ``--wait-for-capacity`` does not apply to command
+    lists: ``batch.capacity_wait_s``, else ``$KLT_BATCH_CAPACITY_WAIT_S``, else
+    ``0``. This makes the same two calls, so the preflight and the launch
+    refuse the same values, and only the value that gets selected."""
+    batch_spec = request.get("batch") or {}
+    return CapacityWait.resolve(
+        batch_spec, resolve_capacity_wait_s(batch_spec), None, env=True
+    )
 
 
 def _preflight_decks_request(

@@ -12,6 +12,7 @@ and what the report says about it, per launched shard under sharding.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,7 @@ from klayout_tools.cli import main
 from klayout_tools.place_and_route_batch_job import PAR_IMAGE_PROFILES
 from klayout_tools.sim_batch_capacity import CapacityWait
 from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
+from klayout_tools.sim_batch_plan import preflight_batch_request
 from test_sim_batch import (
     _SET_MEASUREMENT,
     FAKE_BUCKET,
@@ -44,6 +46,8 @@ from test_sim_batch_capacity_provenance import (
 )
 from test_sim_batch_capacity_retry import _lost
 from test_sim_batch_fleet_status import inventory
+from test_sim_commands import _approvals as commands_approvals
+from test_sim_commands import _request as commands_request
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _install_and_fleet
 from test_sim_decks_batch_split import _request as _deck_request
@@ -318,6 +322,110 @@ def test_batch_set_collection_validates_only_members_that_will_launch(
     collected = json.loads(capsys.readouterr().out)["requests"][0]
     assert collected["job_ids"] == original["job_ids"]
     assert set(fleet.specs) == original_jobs
+
+
+_COMMAND_UNIT = {"id": "u1", "argv": ["sh", "-c", "true"]}
+
+
+def test_batch_set_refuses_a_command_list_that_selects_a_bad_default_up_front(
+    tmp_path, monkeypatch, capsys
+):
+    fleet = _install_and_fleet(monkeypatch)
+    # The deck states its own budget, so only the command list reads the variable.
+    deck = write_request(
+        tmp_path, _deck_request(tmp_path, count=1, capacity_wait_s=0), "deck.json"
+    )
+    commands = write_request(tmp_path, {"commands": [_COMMAND_UNIT]}, "commands.json")
+    outdir = tmp_path / "out"
+    monkeypatch.setenv(_ENV, "bad")
+
+    args = ["sim", "--format", "json", "-o", str(outdir), "--batch-set"]
+    assert main([*args, str(deck), str(commands)]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "batch_set_preflight_failed"
+    assert str(commands) in error["message"] and _ENV in error["message"]
+    assert str(deck) not in error["message"]
+    assert not fleet.specs
+    assert not outdir.exists()  # no member output and no set-manifest.json
+
+
+def test_command_list_preflight_validates_only_the_budget_a_launch_selects(
+    tmp_path, monkeypatch
+):
+    own = write_request(
+        tmp_path,
+        {"commands": [_COMMAND_UNIT], "batch": {"capacity_wait_s": 0}},
+        "own.json",
+    )
+    bare = write_request(tmp_path, {"commands": [_COMMAND_UNIT]}, "bare.json")
+    monkeypatch.setenv(_ENV, "bad")
+
+    assert preflight_batch_request(str(own)) == {}
+    assert preflight_batch_request(str(bare), dry_run=True) == {}
+    with pytest.raises(sim.SimError, match=_ENV):
+        preflight_batch_request(str(bare))
+    monkeypatch.setenv(_ENV, "600")
+    assert preflight_batch_request(str(bare)) == {}
+
+
+def _command_list_cli(tmp_path, monkeypatch, env, *extra, wait_s=None):
+    """``klt sim`` on a one-unit command list whose launches are all refused
+    for capacity, with ``$KLT_BATCH_CAPACITY_WAIT_S`` set to ``env``, and the
+    fake clock it waited on. The request states no budget unless ``wait_s``
+    does, so otherwise only the environment (or the flag) can give one."""
+    clock = _FakeClock()
+    monkeypatch.setattr(sb, "_run_subprocess", _refused(10))
+    _on_clock(monkeypatch, clock)  # clears the variable: set it after
+    monkeypatch.setenv(_ENV, env)
+    request = json.loads(Path(commands_request(tmp_path)).read_text())
+    request["batch"] = _batch_request(tmp_path)["batch"]
+    if wait_s is not None:
+        request["batch"]["capacity_wait_s"] = wait_s
+    path = write_request(tmp_path, request, "commands-batch.json")
+    argv = ["sim", str(path), "--backend", "batch", "--format", "json"]
+    argv += ["--command-approvals", commands_approvals(tmp_path), *extra]
+    return main(argv), clock
+
+
+def test_a_command_list_that_outwaits_the_default_is_an_exit_four_report(
+    tmp_path, monkeypatch, capsys
+):
+    code, clock = _command_list_cli(tmp_path, monkeypatch, "1")
+
+    # The refusal is a failed unit in the report on stdout, never the exit-1
+    # error envelope a corner sweep or deck list raises.
+    assert code == 4
+    assert clock.sleeps == [1.0]
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "error"
+    assert report["units"][0]["diagnostics"][0]["code"] == "batch_no_capacity"
+
+
+def test_a_command_lists_own_budget_overrides_the_default(
+    tmp_path, monkeypatch, capsys
+):
+    # The request field is the command list's only override: even `0` forces
+    # one attempt under a 600 s environment default, and a bad one is unread.
+    for value in ("600", "bad"):
+        code, clock = _command_list_cli(tmp_path, monkeypatch, value, wait_s=0)
+
+        assert code == 4
+        assert clock.sleeps == []
+        report = json.loads(capsys.readouterr().out)
+        assert report["units"][0]["diagnostics"][0]["code"] == "batch_no_capacity"
+
+
+@pytest.mark.parametrize("value", ["600", "bad"])
+def test_a_command_list_has_no_capacity_flag_to_override_the_default(
+    tmp_path, monkeypatch, capsys, value
+):
+    flag = ("--wait-for-capacity", "0")
+    code, clock = _command_list_cli(tmp_path, monkeypatch, value, *flag)
+
+    assert code == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "--wait-for-capacity does not apply to command-list" in error["message"]
+    assert clock.sleeps == []
 
 
 # --------------------------------------------------------------------------- #

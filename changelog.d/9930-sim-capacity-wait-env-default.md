@@ -5,7 +5,12 @@
   `$KLT_BATCH_CAPACITY_WAIT_S` > `0`, so an explicit `0` from the flag or the
   request still forces one attempt, and a harness that drives `klt sim` from
   many repositories sets the wait once per environment instead of passing
-  `--wait-for-capacity 600` on every call. A selected value must be a finite
+  `--wait-for-capacity 600` on every call. A command-list request refuses the
+  flag (exit `1`), so `batch.capacity_wait_s` is its only override, and a
+  budget that runs out is an exit-`4` report with a `batch_no_capacity` unit
+  diagnostic on stdout, not the exit-`1` envelope. A `--batch-set` validates
+  every launching member's selected budget, command lists included, before
+  any member submits. A selected value must be a finite
   number `>= 0` of seconds (blank counts as unset; it is read, and validated,
   only when neither the flag nor the request gave a budget), else the submit
   is refused before any S3 write naming the variable. Like the other
