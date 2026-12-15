@@ -3,7 +3,8 @@
 Restore MOS channels to trace continuous poly, then follow contacts and
 metal to find the poly connected to a gate. Mesh those shapes to find paths
 between non-gate ports: exposed pins, device faces and plates, and contacts
-that reach or bridge those endpoints. Floating landings supply no ports.
+that reach or bridge those endpoints. Floating landings supply no ports. All
+the cuts from one poly island to one metal group are a single port.
 
 Apply the path mask to the original, channel-excluded fragments so only
 measured poly squares enter the star. An unresolved endpoint keeps the entire
@@ -15,7 +16,7 @@ Use ``--resistance-graph`` for a geometry-derived network in those cases.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ._touching_region_index import index_for
 from .extract_fragment_resistance import _region_n_squares
@@ -157,12 +158,14 @@ def _contact_paths(
     sites: Iterable[PinSite],
     terminals: Iterable[kdb.NetTerminalRef],
     drawn: kdb.Region | None = None,
-) -> tuple[kdb.Region | None, kdb.Region, kdb.Region] | None:
-    """Return through cuts, gate-connected poly and direct capacitor plates.
+) -> tuple[list[kdb.Region], kdb.Region, kdb.Region] | None:
+    """Return through attachments, gate-connected poly and capacitor plates.
 
-    Without a registered first metal level, keep all cuts as possible ports
-    and classify only the continuous poly that touches a channel. Missing
-    endpoints or connections make the through path unresolved.
+    An attachment holds the cuts between one poly island and one metal group:
+    a single electrical port however many cuts it has. Without a registered
+    first metal level, keep every cut as its own possible port and classify
+    only the continuous poly that touches a channel. Missing endpoints or
+    connections make the through path unresolved.
     """
     import klayout.db as kdb
 
@@ -197,22 +200,19 @@ def _contact_paths(
     if not required.issubset(reached) or not metal_ports.issubset(adjacency):
         return None  # The extracted net has a connection missing from our graph.
     if "metal0" not in metals:
-        return contacts, gate_poly, poly_plates
+        return [kdb.Region(cut) for cut in cuts.each()], gate_poly, poly_plates
     conducting = current_carrying_nodes(adjacency, metal_ports | poly_ports)
-    through_cuts = kdb.Region(
-        [
-            cut
-            for contact, cut_shapes in landings.items()
-            if contact[2] in metal_ports or contact in conducting
-            for cut in cut_shapes
-        ]
-    )
+    attachments = [
+        kdb.Region(cut_shapes)
+        for contact, cut_shapes in landings.items()
+        if contact[2] in metal_ports or contact in conducting
+    ]
     gate_poly = (
         kdb.Region([node[1] for node in reached if node[0] == "poly"])
         if gates
         else gate_poly
     )
-    return through_cuts, gate_poly, poly_plates
+    return attachments, gate_poly, poly_plates
 
 
 def _non_gate_ports(
@@ -289,33 +289,45 @@ def _trimmed(
 
 
 def _through_cells(
-    polygon: kdb.Polygon, ports: Sequence[kdb.Box]
+    polygon: kdb.Polygon, ports: Sequence[Sequence[kdb.Box]]
 ) -> list[kdb.Box] | None:
     """The part of ``polygon`` that lies on a path between two of ``ports``,
     as boxes, or ``None`` when the polygon cannot be meshed or no port lands
     on it. Two mesh cells are neighbours when they share a side -- the mesh
-    is a grid, so a shared boundary is always the whole side. A port reaches
-    every cell it overlaps. Cut faces and pin anchors have zero extent
-    along one or both axes, so widen them by one dbu to reach the mesh."""
+    is a grid, so a shared boundary is always the whole side. A port is a
+    group of boxes: it reaches every cell any of them overlaps, and a node of
+    its own joins those cells, so poly that only links two of its landings is
+    a loop off one port, not a path. Cut faces and pin anchors have zero
+    extent along one or both axes, so widen them by one dbu to reach the
+    mesh."""
     cells, _reason = decompose_manhattan_polygon(polygon, _MAX_CELLS)
     if cells is None:
         return None
     boxes = {(column, row): box for column, row, box in cells}
-    adjacency = {
+    adjacency: dict[Any, list[Any]] = {
         key: [other for other in _cell_neighbours(key) if other in boxes]
         for key in boxes
     }
-    windows = [
-        port.enlarged(int(port.width() == 0), int(port.height() == 0)) for port in ports
+    groups = [
+        [
+            port.enlarged(int(port.width() == 0), int(port.height() == 0))
+            for port in group
+        ]
+        for group in ports
     ]
-    landed = {
-        key
-        for key, box in boxes.items()
-        if any(box.overlaps(window) for window in windows)
-    }
-    if not landed:
+    nodes = [("port", index) for index in range(len(groups))]
+    for node, group in zip(nodes, groups, strict=True):
+        adjacency[node] = [
+            key
+            for key, box in boxes.items()
+            if any(box.overlaps(window) for window in group)
+        ]
+        for key in adjacency[node]:
+            adjacency[key].append(node)
+    if not any(adjacency[node] for node in nodes):
         return None
-    through = current_carrying_nodes(adjacency, landed)
+    windows = [window for group in groups for window in group]
+    through = current_carrying_nodes(adjacency, nodes).intersection(boxes)
     return [
         _trimmed(boxes[key], windows, *_links(key, boxes[key], through))
         for key in through
@@ -345,24 +357,27 @@ def _links(
 
 def _through_poly(
     gate_poly: kdb.Region,
-    contacts: kdb.Region | None,
+    attachments: Sequence[kdb.Region],
     drawn: kdb.Region | None,
     pin_points: Sequence[kdb.Point],
     poly_plates: kdb.Region,
 ) -> kdb.Region:
-    """Find through paths in the poly connected to a gate channel."""
+    """Find through paths in the poly connected to a gate channel. Each
+    attachment's landings on a component are one port, so a branch that
+    reaches the same metal twice is not a path between two ports."""
     import klayout.db as kdb
 
     through = kdb.Region()
     for polygon in gate_poly.each():
         component = kdb.Region(polygon)
-        landings, device_ports = _non_gate_ports(
-            component, contacts, drawn, poly_plates
-        )
-        pin_ports = [
-            kdb.Box(point, point) for point in pin_points if polygon.inside(point)
+        ports = [
+            landings
+            for cuts in attachments
+            if (landings := _non_gate_ports(component, cuts, None)[0])
         ]
-        ports = [*landings, *device_ports, *pin_ports]
+        device_ports = _non_gate_ports(component, None, drawn, poly_plates)[1]
+        ports += [[box] for box in device_ports]
+        ports += [[kdb.Box(p, p)] for p in pin_points if polygon.inside(p)]
         if len(ports) < 2:
             continue
         cells = _through_cells(polygon, ports)
@@ -457,8 +472,8 @@ def poly_dead_end_ohm(
     )
     if paths is None:
         return None
-    ports, gate_poly, poly_plates = paths
-    path = _through_poly(gate_poly, ports, drawn, pin_points, poly_plates)
+    attachments, gate_poly, poly_plates = paths
+    path = _through_poly(gate_poly, attachments, drawn, pin_points, poly_plates)
     gate_index = index_for(gate_poly)
     dead_squares = 0.0
     for polygon, squares in zip(fragments, fragment_squares, strict=True):

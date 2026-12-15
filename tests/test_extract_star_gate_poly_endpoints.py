@@ -13,6 +13,7 @@ from test_extract_star_gate_poly_report import (
     LI,
     LI_LABEL,
     LICON,
+    POLY,
     _extract,
     _make_gate_lead_mos_layout,
     _net,
@@ -170,6 +171,68 @@ def test_free_gate_finger_stays_off_the_head_with_disjoint_diffusion_pads(tmp_pa
     )
     assert growth > 1000.0
     assert _dead_end_ohm(long) - _dead_end_ohm(short) == pytest.approx(growth)
+
+
+def _cut(layout, layer, box):
+    shapes = layout.top_cell().shapes(layout.layer(*layer))
+    kept = kdb.Region(shapes) - kdb.Region(box)
+    shapes.clear()
+    shapes.insert(kept)
+
+
+def _gate_branch_loop_layout(height, *, second_contact=True, split_pads=False):
+    """The comb is cut away from the resistor head and re-joined by an li1 bar
+    that also takes a licon on the comb lead. A U of poly, ``height`` dbu
+    tall, hangs off that lead; its far end takes the optional second licon
+    onto the same bar. With ``split_pads`` the bar is cut between the two
+    licons and the GATE pin moves to the comb's pad, so the U is the only
+    conductor from the pin to the head."""
+    layout = _make_gate_lead_mos_layout()
+    top = layout.top_cell()
+    _cut(layout, POLY, kdb.Box(4000, 1550, 5100, 2050))
+    for box in (
+        kdb.Box(3700, 1600, 4100, height),
+        kdb.Box(3700, height - 400, 4900, height),
+        kdb.Box(4500, 1600, 4900, height),
+    ):
+        top.shapes(layout.layer(*POLY)).insert(box)
+    top.shapes(layout.layer(*LI)).insert(kdb.Box(3650, 1640, 5500, 1960))
+    for x in (3900, 4700) if second_contact else (3900,):
+        top.shapes(layout.layer(*LICON)).insert(kdb.Box(x - 85, 1715, x + 85, 1885))
+    if split_pads:
+        _cut(layout, LI, kdb.Box(4230, 1520, 4430, 2080))
+        labels = top.shapes(layout.layer(*LI_LABEL))
+        for shape in list(labels.each()):
+            if shape.is_text() and shape.text.string == "GATE":
+                shape.delete()
+        labels.insert(kdb.Text("GATE", kdb.Trans(3900, 1800)))
+    return layout
+
+
+def _loop_head_ohms(tmp_path, name, **options):
+    reports = [
+        _extract(tmp_path, _gate_branch_loop_layout(h, **options), f"{name}_{h}")
+        for h in (U_SHALLOW, U_DEEP)
+    ]
+    return [_emitted_head_ohm(report, 1) for report in reports], reports
+
+
+def test_gate_branch_contacting_the_head_pad_twice_stays_off_the_head(tmp_path):
+    (shallow, deep), (short, long) = _loop_head_ohms(tmp_path, "twice")
+    assert deep == pytest.approx(shallow)
+    # The common attachment is one port: a second licon onto it changes nothing.
+    (once, _), _ = _loop_head_ohms(tmp_path, "once", second_contact=False)
+    assert shallow == pytest.approx(once)
+    growth = _role_ohm(_net(long, "GATE"), "poly") - _role_ohm(
+        _net(short, "GATE"), "poly"
+    )
+    assert growth > 1000.0
+    assert _dead_end_ohm(long) - _dead_end_ohm(short) == pytest.approx(growth)
+
+
+def test_gate_branch_between_separate_pads_stays_in_series(tmp_path):
+    (shallow, deep), _ = _loop_head_ohms(tmp_path, "split", split_pads=True)
+    assert deep - shallow > 1000.0
 
 
 @pytest.mark.parametrize("bridge", ["diffusion", "well"])

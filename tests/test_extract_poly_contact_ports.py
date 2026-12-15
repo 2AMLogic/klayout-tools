@@ -81,23 +81,39 @@ def test_a_contact_is_a_port_only_if_its_metal_leads_on(
     if kept is None:
         assert paths is None  # Known pin with no trace to poly.
     else:
-        assert sorted(p.bbox().left for p in paths[0].each()) == [b.left for b in kept]
+        cuts = [cut for attachment in paths[0] for cut in attachment.each()]
+        assert sorted(cut.bbox().left for cut in cuts) == [b.left for b in kept]
+
+
+def test_cuts_from_one_poly_island_to_one_pad_are_a_single_attachment():
+    poly = kdb.Region(WIDE_PAD)
+    paths = _contact_paths(
+        _metal_l2n(WIDE_PAD),
+        None,
+        kdb.Region([CUT_A, CUT_B]),
+        poly,
+        kdb.Region(),
+        (PIN_ON_A,),
+        (),
+    )
+    (attachment,) = paths[0]
+    assert sorted(cut.bbox().left for cut in attachment.each()) == [0, 500]
 
 
 def test_every_contact_stays_a_port_when_the_metal_cannot_be_followed():
-    contacts = kdb.Region(CUT_A)
+    contacts = kdb.Region([CUT_A, CUT_B])
     no_metal = SimpleNamespace(layer_names=lambda: ())
-    poly = kdb.Region(PAD_A)
+    poly = kdb.Region(WIDE_PAD)
     kept, connected, plates = _contact_paths(
         no_metal, None, contacts, poly, poly, (), ()
     )
-    assert kept is contacts
+    assert [cut.bbox() for port in kept for cut in port.each()] == [CUT_A, CUT_B]
     assert connected is poly
     assert plates.is_empty()
     kept, connected, plates = _contact_paths(
-        _metal_l2n(PAD_A), None, None, poly, poly, (), ()
+        _metal_l2n(WIDE_PAD), None, None, poly, poly, (), ()
     )
-    assert kept.is_empty()
+    assert kept == []
     assert (connected ^ poly).is_empty()
     assert plates.is_empty()
 

@@ -6629,11 +6629,14 @@ per-net lumped model would produce.
   the original poly fragments, which exclude the channels. It measures the
   retained squares in each fragment. The rest of the fragment's resistance
   is dead-end poly. A connected shape with fewer than two ports has no
-  through path. Poly components with no traced connection to a gate channel
-  keep their full measured resistance. The extractor also keeps the full
-  measured poly resistance in the shared star budget when it cannot locate
-  a pin or device terminal, or connect those endpoints and the gates in
-  its poly/metal graph. Examples include an abstracted cell's pin
+  through path. All the cuts from one poly island to one metal group are
+  a single port, so a gate branch that reaches the same pad at two places
+  has no through path between them. Poly components with no traced
+  connection to a gate channel keep their full measured resistance. The
+  extractor also keeps the full measured poly resistance in the shared
+  star budget when it cannot locate a pin or device terminal, or connect
+  those endpoints and the gates in its poly/metal graph. Examples include
+  an abstracted cell's pin
   (`--abstract-cells`) and a MiM capacitor plate on a derived device layer.
   Separate metal groups with contacts to disjoint source/drain islands can
   still be analyzed. The extractor retains the full poly budget on the
