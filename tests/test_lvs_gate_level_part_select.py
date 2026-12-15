@@ -151,6 +151,7 @@ def test_convert_gate_level_verilog_concatenation_part_select_end_to_end():
         (r"\w [00] = a", "w[0]"),
         ("w[0] = a", "w [ 0 ]"),
         ("w[0] = a", r"\w [2'h0]"),
+        ("w[1] = a", "w[12'h001]"),
         ("{w[1'b0]} = a", "w[0]"),
         ("w[0] = a", r"{\w [1'b0]}"),
         ("w[1] = a; assign w[2'd0] = {w[1'b1]}", "w[0]"),
@@ -168,6 +169,19 @@ def test_convert_gate_level_verilog_resolves_equivalent_bit_selects(
     spice = convert_gate_level_verilog(text, pin_order_lookup={"BUF": ["A", "Y"]}.get)
     assert "Xu a q BUF" in spice.splitlines()
     assert "Xliteral b other BUF" in spice.splitlines()
+
+
+@pytest.mark.parametrize("base", ["w", "\\w "], ids=["plain", "escaped"])
+@pytest.mark.parametrize(
+    "index", ["12'h0x1", "12'sH0_X1", "12'h0z1", "12'h0?1", "3'b0b1"]
+)
+def test_converter_rejects_invalid_bit_select_index(base, index):
+    text = (
+        "module gcd(a,q); input a; output q; wire [3:0] w;\n"
+        f"assign w[1] = a; BUF u (.A({base}[{index}]), .Y(q)); endmodule\n"
+    )
+    with pytest.raises(VerilogNetlistError, match=re.escape(index)):
+        convert_gate_level_verilog(text, pin_order_lookup={"BUF": ["A", "Y"]}.get)
 
 
 def test_slice_of_escaped_bus_and_literal_output_have_distinct_aliases():

@@ -166,6 +166,21 @@ def test_route_resolves_equivalent_bit_selects(
 
 @pytest.mark.usefixtures("real_build_identity_git")
 @pytest.mark.parametrize(
+    ("index", "connected"), [("12'h0x1", False), ("12'h001", True)]
+)
+def test_route_checks_hex_bit_select_binding(
+    tmp_path, monkeypatch, capsys, index, connected
+):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    verilog = (
+        "module gcd(a,q); input a; output q; wire [3:0] w;\n"
+        f"assign w[{index}] = a; assign q = w[1]; endmodule\n"
+    )
+    _check_input_binding(request, monkeypatch, capsys, verilog, connected, net="w[1]")
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+@pytest.mark.parametrize(
     ("second_pin", "direction", "connected"),
     [
         pytest.param("D[1]", "INPUT", True, id="input-bus"),

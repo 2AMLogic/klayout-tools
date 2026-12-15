@@ -243,14 +243,10 @@ def _constant_bit_index(index: str) -> int:
         if re.fullmatch(r"[+-]?[0-9][0-9_]*", index):
             return int(index.replace("_", ""))
         if match := _SIZED_CONST_RE.fullmatch(index):
-            width = int(match["width"])
-            value = int(
-                match["digits"].replace("_", ""), _CONST_BASES[match["base"].lower()]
-            )
-            if width > 0 and value.bit_length() <= width:
-                if match["signed"] and value.bit_length() == width:
-                    return value - (1 << width)
-                return value
+            width, value = _sized_constant_value(match)
+            if match["signed"] and value.bit_length() == width:
+                return value - (1 << width)
+            return value
     except ValueError as exc:
         raise VerilogNetlistError(f"cannot resolve bit-select index {index!r}") from exc
     raise VerilogNetlistError(f"cannot resolve bit-select index {index!r}")
@@ -265,6 +261,13 @@ def _sized_constant_bits(expr: str) -> list[str] | None:
     match = _SIZED_CONST_RE.match(expr)
     if match is None:
         return None
+    width, value = _sized_constant_value(match)
+    return [_CONST_NET_NAMES[bit] for bit in format(value, f"0{width}b")]
+
+
+def _sized_constant_value(match: re.Match[str]) -> tuple[int, int]:
+    """Return the declared width and unsigned value of a known Verilog literal."""
+    expr = match[0]
     width = int(match.group("width"))
     digits = match.group("digits").replace("_", "")
     if width == 0 or not digits:
@@ -274,17 +277,22 @@ def _sized_constant_bits(expr: str) -> list[str] | None:
             f"constant {expr!r} has an 'x'/'z' (unknown/high-impedance) bit, "
             "which has no net to tie to"
         )
-    try:
-        value = int(digits, _CONST_BASES[match.group("base").lower()])
-    except ValueError as exc:
+    base = _CONST_BASES[match.group("base").lower()]
+    # int() also accepts Python base prefixes such as 0b in binary literals.
+    valid_digits = "0123456789abcdef"[:base]
+    if any(digit not in valid_digits for digit in digits.lower()):
         raise VerilogNetlistError(
             f"constant {expr!r} has a digit that is not valid in its base"
-        ) from exc
-    if value >= 1 << width:
+        )
+    try:
+        value = int(digits, base)
+    except ValueError as exc:
+        raise VerilogNetlistError(f"cannot resolve Verilog constant {expr!r}") from exc
+    if value.bit_length() > width:
         raise VerilogNetlistError(
             f"constant {expr!r} does not fit in its declared {width} bit(s)"
         )
-    return [_CONST_NET_NAMES[bit] for bit in format(value, f"0{width}b")]
+    return width, value
 
 
 def _range_slice_bits(expr: str, net_widths: dict[str, list[str]]) -> list[str] | None:
