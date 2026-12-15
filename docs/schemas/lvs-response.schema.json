@@ -455,7 +455,8 @@
         "ignore_mos_bulk": {"type": "boolean"},
         "supply_nets": {"type": "array", "items": {"type": "string"}},
         "finfet_bulk": {"type": ["object", "null"]},
-        "normalize_stacks": {"type": "boolean", "description": "Issue #8191: the effective options.normalize_stacks (false when omitted). The applied normalisations are disclosed as topology.stack_normalised warnings."}
+        "normalize_stacks": {"type": "boolean", "description": "Issue #8191: the effective options.normalize_stacks (false when omitted). The applied normalisations are disclosed as topology.stack_normalised warnings."},
+        "apply_resistor_fixed_offset": {"type": "boolean", "const": false, "description": "Issue #9923: options.apply_resistor_fixed_offset, present only when the caller switched the layout deck's resistor fixed_offset_ohm correction off; omitted when it ran (the default), so those reports are byte-identical to before. --rerun replays it."}
       },
       "additionalProperties": true
     },

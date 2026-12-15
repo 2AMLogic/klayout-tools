@@ -24090,7 +24090,7 @@ def test_bare_layout_netlist_resistor_x_card_with_layout_deck_still_matches(tmp_
 
 def test_bare_layout_netlist_resistor_x_card_without_reference_deck_unchanged(tmp_path):
     report = run_lvs(_bare_res_request(tmp_path, _BARE_RES_LAYOUT, ref_deck=None))
-    assert report["status"] == "mismatch"
+    assert report["status"] == "mismatch"  # issue #9923: plus device.deck_missing
 
 
 def test_bare_layout_netlist_two_terminal_r_card_unaffected(tmp_path):

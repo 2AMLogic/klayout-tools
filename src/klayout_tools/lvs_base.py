@@ -121,9 +121,12 @@ CATEGORY_DEVICE_COMBINE_PARAMETER_CORRECTED = "device.combine_parameter_correcte
 #: Issue #3017: `options.combine_devices` folded a pure series chain of N>1
 #: resistor primitives of a class whose deck row has a nonzero
 #: `fixed_offset_ohm`, and the deferred correction (#559) charged that offset
-#: once for the folded device -- so `(N-1) * fixed_offset_ohm` the drawn
-#: chain physically carries was absorbed by the fold. Always `severity:
-#: "warning"`. See `_series_fold_offset_absorbed_warnings`.
+#: once for the folded device -- which, on a netlist extracted with the
+#: correction deferred, leaves the `(N-1) * fixed_offset_ohm` the drawn chain
+#: physically carries uncharged (issue #9923 names the default-extracted
+#: reading too; not emitted with `options.apply_resistor_fixed_offset: false`).
+#: Always `severity: "warning"`. See
+#: `lvs_resistor_offset._series_fold_offset_absorbed_warnings`.
 CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED = "device.series_fold_offset_absorbed"
 CATEGORY_PIN_UNMATCHED = "pin.unmatched"
 #: Issue #9194: a top-level pin name both sides declare sits, on the layout

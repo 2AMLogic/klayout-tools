@@ -40,6 +40,7 @@ from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
+from .lvs_resistor_offset import parse_apply_resistor_fixed_offset
 from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
 from .lvs_runset import RUNSET_ENGINE, RUNSET_ONLY_OPTIONS
 from .lvs_source_cards import parse_source_cards
@@ -95,6 +96,7 @@ _REQUEST_SECTION_FIELDS = {
     ),
     "options": (
         "anchor_top_level_pins",
+        "apply_resistor_fixed_offset",
         "combine_devices",
         "combine_devices_max_attempts",
         "combine_devices_per_circuit",
@@ -165,6 +167,7 @@ class _LvsRunOptions:
     combine_devices_enabled: Any
     combine_devices_max_attempts: Any
     combine_devices_per_circuit: Any
+    apply_resistor_fixed_offset: bool
     parameter_tolerance: Any
     compare_parameters: Any
     device_class_pairs: Any
@@ -346,6 +349,12 @@ def _parse_lvs_run_options(
             'catch-all `"*": true` glob included, if that is the intent) '
             "instead of also setting the whole-request combine_devices"
         )
+    # Issue #9923: `apply_resistor_fixed_offset` (default `true`) switches
+    # off the layout deck's post-combine resistor `fixed_offset_ohm`
+    # correction without giving up the deck's device-class recovery. Parsed
+    # unconditionally so a malformed value is a clean request error for every
+    # shape; see `lvs_resistor_offset` for what the two call sites do with it.
+    apply_resistor_fixed_offset = parse_apply_resistor_fixed_offset(options)
     parameter_tolerance = _parse_parameter_tolerance(options)
     # Issue #1928: the resolved `{<device-class>: [<parameter>, ...]}`
     # mapping, or `None` when the option was omitted -- see
@@ -439,6 +448,7 @@ def _parse_lvs_run_options(
         combine_devices_enabled=combine_devices_enabled,
         combine_devices_max_attempts=combine_devices_max_attempts,
         combine_devices_per_circuit=combine_devices_per_circuit,
+        apply_resistor_fixed_offset=apply_resistor_fixed_offset,
         parameter_tolerance=parameter_tolerance,
         compare_parameters=compare_parameters,
         device_class_pairs=device_class_pairs,
