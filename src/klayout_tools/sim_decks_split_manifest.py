@@ -15,6 +15,7 @@ from . import (
     sim_batch_shard_map,
     sim_batch_shards,
 )
+from .sim_batch_contract import CANCELLED_STATE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
@@ -207,17 +208,15 @@ def publish_plan(
 
 
 def takes_evidence(current: Any, state: str) -> bool:
-    """Whether a shard the map lists in state ``current`` can take ``state``
-    from an ``--attach``: ``launched`` or ``cancelled`` while the map does not
-    yet show a worker or the fleet acting on it, ``collected`` also once it
-    reads ``launched`` -- a collected job no longer holds a launch slot."""
+    """Accept evidence while launch is unsettled, and a cancellation or
+    collection after launch. Both outcomes free the job's launch slot."""
     return current in UNSETTLED_STATES or (
-        state == "collected" and current == "launched"
+        current == "launched" and state in (CANCELLED_STATE, "collected")
     )
 
 
-def record_evidence(path: str, index: int, *states: str) -> None:
-    """Save into the map what an ``--attach`` read of shard ``index`` showed,
+def record_evidence(path: str, index: int, job_id: str, *states: str) -> None:
+    """Save into the map what an ``--attach`` read of the job at shard ``index`` showed,
     in the order given: ``launched`` (a worker picked the job up or finished
     it), ``cancelled`` (the fleet cancelled it) or ``collected`` (its results
     were collected). The map is the only memory a later ``--submit-only`` has:
@@ -226,7 +225,8 @@ def record_evidence(path: str, index: int, *states: str) -> None:
     launch it a second time, while one that lists a collected job ``launched``
     would hold its launch slot for good. Only the changes :func:`takes_evidence`
     allows are written, in the order ``mark`` enforces. The map's directory is
-    owned for the read-modify-write.
+    owned for the read-modify-write. A replacement map can reuse an index
+    for a different job, so check the recorded job ID under that lock.
     """
     with output_lock.hold_output_dir(os.path.dirname(os.path.abspath(path))):
         with open(path, encoding="utf-8") as handle:
@@ -236,6 +236,9 @@ def record_evidence(path: str, index: int, *states: str) -> None:
             str(entry["index"]): entry
             for entry in sim_batch_shard_map.active_entries(document, hosts)
         }
+        entry = prior.get(str(index))
+        if entry is None or entry.get("job_id") != job_id:
+            return
         manifest = sim_batch._ShardManifest(
             path,
             document["fingerprint"],
@@ -244,7 +247,7 @@ def record_evidence(path: str, index: int, *states: str) -> None:
             location={k: v for k, v in document.items() if k not in _ENTRY_KEYS},
             write=_required_writer(),
         )
-        recorded = prior[str(index)].get("state")
+        recorded = entry.get("state")
         for state in states:
             if takes_evidence(recorded, state):
                 manifest.mark(index, state)

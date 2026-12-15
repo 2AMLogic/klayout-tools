@@ -15,11 +15,13 @@ request order; one with no usable record is reported as an error unit.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import (
+    output_lock,
     sim_batch,
     sim_batch_plan,
     sim_batch_shards,
@@ -47,6 +49,7 @@ from .sim_errors import SimError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import ExitStack
 
 #: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
 SHARD_UNFINISHED_CODE = "batch_shard_unfinished"
@@ -55,6 +58,22 @@ SHARD_LOST_CODE = "lost_shard"
 #: Per-unit diagnostic code of a deck that no shard of the map carries and no
 #: verified completion record covers.
 DECK_NOT_SUBMITTED_CODE = "batch_deck_not_submitted"
+
+
+def own_deck_output(
+    ownership: ExitStack, outdir: str, attach_job_id: str | None
+) -> None:
+    """Use the map directory lock when it covers the output directory.
+
+    Taking the ancestor lock covers both directories. Separate roots only need
+    the map lock while writing evidence.
+    """
+    root = output_lock.canonical_dir(outdir)
+    if attach_job_id is not None and attach_job_id.endswith(".json"):
+        map_dir = output_lock.canonical_dir(os.path.dirname(attach_job_id))
+        if os.path.commonpath((map_dir, root)) == map_dir:
+            root = map_dir
+    ownership.enter_context(output_lock.hold_output_dir(root))
 
 
 def attach(
@@ -308,7 +327,7 @@ def _record_evidence(
     if not states:
         return
     try:
-        record_evidence(manifest_path, index, *states)
+        record_evidence(manifest_path, index, str(entry["job_id"]), *states)
     except (OutputLockError, SimError, OSError, ValueError) as exc:
         print(
             f"klt sim: notice: could not record the fleet state of shard {index} "

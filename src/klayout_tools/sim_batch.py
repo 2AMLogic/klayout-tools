@@ -2441,16 +2441,14 @@ class _ShardManifest:
     _STATE_FIELDS = {
         "submitted": "submitted_at",
         "launching": "launch_started_at",
-        "cancelled": "cancelled_at",  # Can precede evidence of a launch.
+        "cancelled": "cancelled_at",
         "launched": "launched_at",
         "collected": "collected_at",
     }
 
     def mark(self, index: int, state: str) -> None:
-        """Advance shard ``index`` to ``state`` and stamp its timestamp. A
-        field already stamped is preserved. A capacity refusal, or a launch
-        command that could not be spawned, returns an attempted launch to
-        submitted so it can safely be retried."""
+        """Stamp each phase once. A refused launch or a command that could
+        not spawn returns the shard to submitted for retry."""
         key = str(index)
         with self._lock:
             entry = self._entries.get(key)
@@ -2466,7 +2464,8 @@ class _ShardManifest:
                     entry["state"] = "submitted"
                     self._flush_locked()
                 return
-            if current in order and order.index(current) >= order.index(state):
+            advances = current not in order or order.index(current) < order.index(state)
+            if not advances and (current, state) != ("launched", "cancelled"):
                 return
             entry["state"] = state
             field = self._STATE_FIELDS[state]

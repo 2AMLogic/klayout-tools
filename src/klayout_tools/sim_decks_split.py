@@ -41,6 +41,7 @@ from . import (
     sim_decks_split_manifest,
     sim_remote,
 )
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_decks_split_failure import (
     RunnerVersionRefusal,
     failure_report,
@@ -296,11 +297,14 @@ def run_split(
                 keep_slot = True
             state = "collected" if report.get("status") == "pass" else "failed"
         except sim_batch.BatchError as exc:
-            # The fleet may be running a job whose status or launch outcome is
-            # unknown, or whose accepted launch it has not shown ending.
-            keep_slot = exc.code == STATUS_UNKNOWN_CODE or job_may_still_run(
-                phases, polled
-            )
+            if exc.code == BATCH_JOB_CANCELLED_CODE:
+                manifest.mark(index, CANCELLED_STATE)
+            else:
+                # The fleet may still be running a job with an unknown
+                # launch outcome or without a confirmed terminal state.
+                keep_slot = exc.code == STATUS_UNKNOWN_CODE or job_may_still_run(
+                    phases, polled
+                )
             report = failure_report(
                 worker,
                 code=exc.code or "batch_error",

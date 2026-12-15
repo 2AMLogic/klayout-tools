@@ -109,6 +109,7 @@ from . import (
     sim_cycle_mean,
     sim_decks,
     sim_decks_resume,
+    sim_decks_split_attach,
     sim_derive,
     sim_energy,
     sim_eye,
@@ -1826,13 +1827,10 @@ def _dispatch_deck_request(
             "ngspice",
             _resolve_ngspice_binary(request.get("options") or {}, request_dir),
         )
-    # Issue #3168: a deck run always writes (and a remote/batch pull replaces)
-    # unit trees under its outdir, so it owns that root unconditionally --
-    # after the flag checks above, which must fail without locking anything.
-    # A submit-only run collects nothing, so it owns no unit trees.
+    # Runs writing or replacing unit trees lock after validating flags (#3168).
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
     if _ownership is not None and not submit_only and not dry_run:
-        _own_persistent_roots(_ownership, outdir, None, persistent=True)
+        sim_decks_split_attach.own_deck_output(_ownership, outdir, attach_job_id)
     report = run_deck_request(
         request,
         request_dir=request_dir,

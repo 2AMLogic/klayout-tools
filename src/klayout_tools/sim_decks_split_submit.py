@@ -58,8 +58,6 @@ _POSSIBLY_ACTIVE = {"launching", "launched", UNKNOWN_STATE}
 #: Shards an earlier read left without an answer, and the failures it raised.
 _UNSETTLED = {"launching", UNKNOWN_STATE}
 _UNSETTLED_CODES = {STATUS_UNKNOWN_CODE, LAUNCH_UNKNOWN_CODE}
-#: Fleet states that prove a worker picked a job up, or that it was cancelled.
-_SETTLES = WORKER_STATES | {CANCELLED_STATE}
 #: Failures that a re-run of the same command does not resolve.
 _NOT_RETRYABLE = {
     BATCH_JOB_CANCELLED_CODE,
@@ -191,11 +189,9 @@ def _refresh_active(
     """Read the status of every shard that may hold a slot; return the ones
     whose job has not finished.
 
-    A read that settles a shard an earlier read left open -- ``unknown`` or
-    ``launching`` -- is recorded in the shard map like the first read of a
-    run, and replaces the failure that earlier read raised: the job is known
-    to have started or been cancelled, so no later retry may launch it again
-    if its status object has gone.
+    Record cancellations and evidence that an unsettled job started in the
+    shard map. This supersedes any earlier inconclusive read, even if the
+    status object is gone by the next retry.
     """
     unread = [shard for shard in active if not shard.get("observed_terminal")]
     states = {
@@ -205,7 +201,9 @@ def _refresh_active(
     busy = []
     for shard in unread:
         state = states[shard["index"]]
-        if shard["state"] in _UNSETTLED and state in _SETTLES:
+        if state == CANCELLED_STATE or (
+            shard["state"] in _UNSETTLED and state in WORKER_STATES
+        ):
             failures[:] = [
                 failure
                 for failure in failures
@@ -249,9 +247,15 @@ def _observe_job(
         manifest.mark(shard["index"], "launched")
         shard["state"] = "launched"
     elif state == CANCELLED_STATE or shard["state"] == CANCELLED_STATE:
+        failure = _failure(
+            shard, BATCH_JOB_CANCELLED_CODE, "the fleet cancelled this job"
+        )
+        failure["after_launch"] = shard["state"] == "launched" or bool(
+            shard["entry"].get("launched_at")
+        )
         manifest.mark(shard["index"], CANCELLED_STATE)
         shard["state"] = CANCELLED_STATE
-        return _failure(shard, BATCH_JOB_CANCELLED_CODE, "the fleet cancelled this job")
+        return failure
     elif shard["state"] == "launching":
         return _unknown_launch_failure(shard)
     elif state == UNKNOWN_STATE:
@@ -376,11 +380,11 @@ def _not_launched(failures: list[dict[str, Any]], total: int, path: str) -> SimE
         if any(f["code"] not in _NOT_RETRYABLE for f in failures)
         else ""
     )
-    outcome = (
-        "without a confirmed launch"
-        if any(f["code"] == STATUS_UNKNOWN_CODE for f in failures)
-        else "not launched"
-    )
+    outcome = "not launched"
+    if any(f.get("after_launch") for f in failures):
+        outcome = "incomplete"
+    elif any(f["code"] == STATUS_UNKNOWN_CODE for f in failures):
+        outcome = "without a confirmed launch"
     return SimError(
         f"batch backend failed: {named}. {len(failures)} of {total} deck "
         f"shard(s) {outcome} (shard map: {path});{retry} --attach the shard map "

@@ -19,8 +19,9 @@ from klayout_tools.sim_batch_receipt import write_atomically
 from klayout_tools.sim_decks_split_launch import job_may_still_run
 from klayout_tools.sim_decks_split_manifest import takes_evidence
 from test_sim_batch import _FakeClock
+from test_sim_decks import write_request
 from test_sim_decks_batch_split import _run
-from test_sim_decks_split_capacity import _decks_of
+from test_sim_decks_split_capacity import _decks_of, _refusing_launches
 from test_sim_decks_split_evidence import (
     _REAL_POLL,
     _poll_after_pickup,
@@ -105,6 +106,127 @@ def test_attach_from_inside_the_output_directory_records_what_it_saw(
     attempts.clear()
     _run(tmp_path, request, submit_only=True)
     assert attempts == {ids[2]: 1}
+
+
+def test_attach_does_not_record_evidence_in_a_replacement_map(tmp_path, monkeypatch):
+    request, fleet, _, _, old_ids = _leave_queued(tmp_path, monkeypatch, "submitted")
+    fleet.statuses[old_ids[0]] = _DONE
+    refuse = True
+    attempts = _refusing_launches(monkeypatch, fleet, _FakeClock(), lambda *_: refuse)
+    download = sb.collect_outputs
+    replacement = []
+
+    def replace_map(config, job_id, local_dir, **kwargs):
+        if not replacement:
+            _run(tmp_path, request)
+            replacement.extend(_entries(tmp_path / "out")[1])
+        return download(config, job_id, local_dir, **kwargs)
+
+    monkeypatch.setattr(sb, "collect_outputs", replace_map)
+    report = sim.run_sim(
+        str(write_request(tmp_path, request)),
+        backend="batch",
+        attach_job_id=str(tmp_path / "out" / _MAP),
+        artifacts_dir=str(tmp_path / "partial"),
+        collect_partial=True,
+    )
+
+    assert [unit["status"] for unit in report["units"]] == ["pass", "pass", "error"]
+    assert [entry["state"] for entry in replacement] == ["submitted"] * 3
+    new_ids = [entry["job_id"] for entry in replacement]
+    assert set(new_ids).isdisjoint(old_ids)
+    assert _entries(tmp_path / "out")[1] == replacement
+
+    refuse = False
+    attempts.clear()
+    receipt = _run(tmp_path, request, submit_only=True, max_concurrent_jobs=3)
+    assert [shard["job_id"] for shard in receipt["shards"]] == new_ids
+    assert attempts == dict.fromkeys(new_ids, 1)
+
+
+@pytest.mark.parametrize("use_alias", [False, True])
+def test_attach_into_a_child_directory_records_what_it_saw(
+    tmp_path, monkeypatch, use_alias
+):
+    request, fleet, _, attempts, ids = _leave_queued(tmp_path, monkeypatch, "submitted")
+    fleet.statuses[ids[0]] = _DONE
+    outdir = tmp_path / "out"
+    if use_alias:
+        outdir = tmp_path / "alias"
+        outdir.symlink_to(tmp_path / "out", target_is_directory=True)
+
+    report = sim.run_sim(
+        str(write_request(tmp_path, request)),
+        backend="batch",
+        attach_job_id=str(tmp_path / "out" / _MAP),
+        artifacts_dir=str(outdir / "partial"),
+        collect_partial=True,
+    )
+
+    assert report["units"][0]["status"] == "pass"
+    assert _states(tmp_path) == ["collected", "collected", "pending"]
+    fleet.statuses.pop(ids[0])
+    _run(tmp_path, request, submit_only=True)
+    assert attempts == {ids[2]: 1}
+
+
+@pytest.mark.parametrize("observe_on_attach", [False, True])
+def test_cancelling_a_launched_job_frees_its_slot_and_is_remembered(
+    tmp_path, monkeypatch, observe_on_attach
+):
+    request, fleet, _, attempts = _two_shards(tmp_path, monkeypatch)
+    fleet.status = {"state": "running"}
+    with pytest.raises(sim.SimError) as full:
+        _run(tmp_path, request, submit_only=True)
+    assert full.value.code == sb.BATCH_CONCURRENCY_CAP_CODE
+    assert _states(tmp_path) == ["launched", "pending"]
+    ids = [entry["job_id"] for entry in _entries(tmp_path / "out")[1]]
+    fleet.statuses[ids[0]] = {"state": "cancelled"}
+
+    if observe_on_attach:
+        report = _run(
+            tmp_path,
+            request,
+            attach_job_id=str(tmp_path / "out" / _MAP),
+            collect_partial=True,
+        )
+        assert report["units"][0]["diagnostics"][0]["code"] == _CANCELLED
+        assert _states(tmp_path) == ["cancelled", "pending"]
+        fleet.statuses.pop(ids[0])
+        fleet.launched.discard(ids[0])
+
+    with pytest.raises(sim.SimError, match=ids[0]) as cancelled:
+        _run(tmp_path, request, submit_only=True)
+    assert cancelled.value.code == _CANCELLED
+    assert "1 of 2 deck shard(s) incomplete" in str(cancelled.value)
+    _, entries = _entries(tmp_path / "out")
+    assert [entry["state"] for entry in entries] == ["cancelled", "launched"]
+    assert entries[0]["launched_at"] and entries[0]["cancelled_at"]
+    assert [entry["job_id"] for entry in entries] == ids
+    fleet.statuses.pop(ids[0], None)
+    fleet.launched.discard(ids[0])
+    with pytest.raises(sim.SimError) as again:
+        _run(tmp_path, request, submit_only=True)
+    assert again.value.code == _CANCELLED
+    assert attempts == dict.fromkeys(ids, 1)
+
+
+def test_a_cancellation_seen_in_the_blocking_poll_is_remembered(tmp_path, monkeypatch):
+    request, fleet, _, attempts = _two_shards(tmp_path, monkeypatch)
+    _poll_job_of(monkeypatch, fleet, "d0", {"state": "cancelled"})
+
+    report = _run(tmp_path, request)
+
+    assert report["units"][0]["diagnostics"][0]["code"] == _CANCELLED
+    assert report["units"][1]["status"] == "pass"
+    assert _states(tmp_path) == ["cancelled", "collected"]
+    ids = [entry["job_id"] for entry in _entries(tmp_path / "out")[1]]
+    fleet.statuses.pop(ids[0])
+    fleet.launched.discard(ids[0])
+    with pytest.raises(sim.SimError) as again:
+        _run(tmp_path, request, submit_only=True)
+    assert again.value.code == _CANCELLED
+    assert attempts == dict.fromkeys(ids, 1)
 
 
 def test_a_failed_download_does_not_lose_what_the_poll_saw(tmp_path, monkeypatch):
@@ -260,7 +382,7 @@ def test_job_may_still_run_until_the_fleet_shows_it_ending(phases, polled, expec
         ("launching", "collected", True),
         ("launched", "collected", True),
         ("launched", "launched", False),
-        ("launched", "cancelled", False),
+        ("launched", "cancelled", True),
         ("cancelled", "collected", False),
         ("collected", "collected", False),
         ("failed", "collected", False),
