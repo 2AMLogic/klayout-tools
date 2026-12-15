@@ -2,6 +2,104 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-15
+
+- **PR #3411**: fix: preserve DEF hierarchy divider in SPEF names
+- **PR #3347**: fix(lvs): apply parameter_tolerance to degraded pairs with device-less pins
+- **PR #3368**: feat: report routability and congestion on the place-and-route route stage
+- **PR #3344**: feat(gen): draw npc on sky130 high/xhigh res_array so Magic recognises the resistor
+- **PR #3491**: feat(extract): add numbering-independent netlist_normalized_sha256
+- **PR #3351**: fix: pin MCP bridge to local backend and reject option injection
+- **PR #3287**: chore: remove leftover .beads/ directory
+- **PR #3451**: feat(pex): add model_mismatch.kind to separate count-only from model-set divergence
+- **PR #3399**: feat(signoff): grade T1 item 5 from several sim citations with declared spec rows
+- **PR #3393**: feat(sim): report noise_representation for noise corners
+- **PR #3396**: fix(sim): refuse .meas cards under scalar op analysis
+- **PR #3415**: feat: add JSON response schemas for layers, cells and stats
+- **PR #3369**: fix(gen): stop sibling-imported PDK PCell packages destroying library handles
+- **PR #3330**: fix(drc): measure only square Cont in sg13g2 cont.width.1/cont.space.1
+- **PR #3405**: feat(sim-batch): wait out fleet concurrency-cap refusals under capacity_wait_s
+- **PR #3403**: fix(tests): resolve real liberty via pdk_cells so real-toolchain tests run again
+- **PR #3320**: feat(extract): add --parasitic-variant to drop R/C at injection time
+- **PR #3458**: feat(drc): check ASAP7 ACTIVE.W.2 and SDT.W.3 integer-multiple vertical widths
+- **PR #3318**: fix(sim): hold output-dir ownership for deck-list runs
+- **PR #3315**: feat(sim): disclose unseeded trnoise/trrandom sources under monte_carlo
+- **PR #3350**: fix(extract): width-normalize sky130 res_high_po head term to track the PDK model
+- **PR #3443**: fix: drop SDF diagnostics carrying an embedded cocotb log header
+- **PR #3331**: fix(gen-compose): snap backbone jog coordinate onto the manufacturing grid
+- **PR #3441**: fix(lvs): stop combine_devices folding one device class into another
+- **PR #3410**: feat: add klt reset-coverage verb for unreset state elements
+- **PR #3352**: docs: document dc sweep end-point FIND AT= limitation and pin it
+- **PR #3366**: fix(functional-verification): drop per-bit SDF IOPATHs onto whole-vector macro bus outputs
+- **PR #3373**: docs(asap7): document why V0.LISD.EN.2/EN.3 stay unimplemented
+- **PR #2711**: feat(loom): frozen-timeline guard in claim-staleness.sh + pin (#1966, PR 1 of 2)
+- **PR #3271**: feat(sim): surface ngspice 'Timestep too small' abort as timestep_too_small diagnostic
+- **PR #3328**: feat(power): add max_decomposition_cells spec field
+- **PR #3294**: feat(sim): recognise gf180mcu resistor/MIM-cap subcircuits in family_mismatch
+- **PR #3286**: test(sim): pin relative .include resolution on local backend (#2891)
+- **PR #3285**: feat(sim): bare noise spectrum names in expr measurements
+- **PR #3281**: Bump Repo Skills 0.19.5 -> 0.24.1
+- **PR #3280**: test(synthesize): make memory-mapping evidence check immune to random run dirs
+- **PR #3278**: chore(loom): unpin upstreamed Loom files and re-port the rest (2am#4345)
+- **PR #3275**: feat(pex): --flatten-schematic to pair a hierarchical schematic DUT with the flat extraction
+- **PR #3266**: feat(sim): reject unknown supply_v keys, add timeout-budget hint
+- **PR #3205**: feat(extract): bipolar terminal relations to another terminal of the same device (#2863)
+- **PR #3194**: feat(decks): BipolarDevice.marker accepts a derived LayerExpr (AND/NOT tree)
+- **Issue #3279** (closed): main red after resync bb8c905e: test_memory_mapping_production_script_has_no_evidence_passes (Python 3.14)
+- **Issue #3186** (closed): main CI red: test_exact_pin_selects_only_the_tagged_release git_commit mismatch
+- **Issue #3185** (closed): Flaky test: no_evidence_passes matches 'abc' in random run-id
+- **Issue #3183** (closed): Flaky test: test_memory_mapping_production_script_has_no_evidence_passes matches 'abc' inside random temp paths
+- **Issue #3099** (closed): Friction: no stimulus-variant axis in klt sim; paired Monte Carlo across variants is caller bookkeeping
+- **Issue #3097** (closed): klt sim batch: no route for per-coordinate time-varying-source transient sweeps (PULSE parameters, custom .control)
+- **Issue #3059** (closed): klt sim: relative -o/--outdir makes every local unit error instantly with no diagnostic
+- **Issue #3043** (closed): klt sim --backend batch: no way to wait/queue on batch_no_capacity; partial grids need manual resume
+- **Issue #3034** (closed): klt sim: no way to repeat a grid at a different transient time resolution within one request (convergence checks need a duplicate request/job)
+- **Issue #2966** (closed): klt sim --backend local: relative -o outdir yields all-error envelope with no engine log
+- **Issue #2956** (closed): Friction: klt sim reports an OSDI library the local ngspice cannot load (ABI v0.3 vs v0.4) as 'measurement produced no value'
+- **Issue #2951** (closed): klt synthesize: output netlist location moved under a per-run-id directory with no documented stable path (breaks scripts that locate .klt/synthesize/<top>_synth.v)
+- **Issue #2948** (closed): klt sim batch backend: runner/client version mismatch (runner 0.5.0 vs client 0.7.0) and capacity_wait_s not honoured
+- **Issue #2942** (closed): klt sim: relative -o path makes every measurement fail with 'produced no value', no diagnostic
+- **Issue #2939** (closed): klt sim: a relative --outdir with keep_artifacts runs ngspice against a wrong deck path and reports every corner as a measurement error
+- **Issue #2898** (closed): klt sim monte_carlo: family_mismatch reports gf180mcu poly-resistor/MIM-cap subcircuits as family 'other' (active: null), hiding that they have no per-instance mismatch
+- **Issue #2894** (closed): klt sim: silent no-op supply_v key, no parameter corner axis, opaque runner capability skew (batch)
+- **Issue #2893** (closed): klt sim: measurements[].expr after a noise analysis cannot see inoise_spectrum (current plot is noise2; needs hard-coded noise1. prefix)
+- **Issue #2891** (closed): klt pex/sim local backend: a testbench's relative .include of its DUT does not resolve (ngspice runs from the corner directory); only the extracted leg is rewritten to an absolute path
+- **Issue #2889** (closed): klt pex: no way to pair a hierarchical schematic DUT with the flat extracted netlist (no flatten option, unlike klt lvs flatten_reference)
+- **Issue #2863** (closed): BipolarDevice: a terminal cannot be defined by geometric interaction with another terminal of the same instance (bipolar gap 4 of 4 from #1232)
+- **Issue #2860** (closed): extraction decks: a device marker cannot be a derived boolean of several layers (bipolar gap 1 of 4 from #1232)
+- **Issue #2348** (closed): README: embed the fleet burndown chart (one line)
+- **Issue #2969** (closed): klt sta SPEF flow: DEF instance names with plain hierarchy (/) do not match the SPEF's escaped spelling
+- **Issue #2946** (closed): lvs: parameter_tolerance does not recover a device on an isolated net when the layout has unrelated device-less pins
+- **Issue #2994** (closed): klt place-and-route: response has no routing-congestion or net-completeness figures, so floorplan/density sweeps must scrape OpenROAD logs
+- **Issue #3077** (closed): res_array high flavor: output not recognised by PDK Magic (missing RPM/PSDM/NPC over heads, licon.1c head length)
+- **Issue #3407** (closed): klt extract: offer a numbering-independent netlist hash for evidence pins
+- **Issue #3450** (closed): functional-verification: SDF annotation-completeness gate fails closed when a simulator warning line is interleaved with test-framework output
+- **Issue #2954** (closed): Fix MCP fleet opt-in bypass through backend defaults and argument injection
+- **Issue #3238** (closed): Remove leftover .beads/ directory
+- **Issue #3054** (closed): Friction: klt pex model_mismatch fires on a finger/instance-count difference with identical model sets, and its detail text claims a model divergence
+- **Issue #2959** (closed): klt signoff: T1 item 5 grades a single sim envelope, so a spec needing several testbenches is graded met on a subset or left uncited
+- **Issue #3006** (closed): klt sim: noise results carry no simulator-derived unit; sqrnoise (amplitude vs power) is invisible in the report and measurement units are unchecked caller labels
+- **Issue #3109** (closed): klt sim: analysis kind `op` is accepted but no .meas can resolve under it; operating-point figures need a dummy one-point dc sweep
+- **Issue #3002** (closed): Contracts phase 1: response schemas for layers, cells, and stats
+- **Issue #2944** (closed): gen --pdk-pcell: library handle destroyed when a sibling vendor package already registered the library (uncaught RuntimeError)
+- **Issue #3139** (closed): sg13g2 curated DRC deck: cont.width.1 fixed-size check flags contact rows inside the PDK's own primitive cells (merged-region size check)
+- **Issue #2943** (closed): drc: curated sg13g2 cont.width.1 (Cnt.a) checks contact bars, so PDK-native PCell contact bars always fail
+- **Issue #2917** (closed): klt sim batch: capacity_wait_s does not wait out BATCH_MAX_CONCURRENT_INSTANCES refusals; runner ignores ngspice_init/expr measures
+- **Issue #3106** (closed): tests: real-toolchain liberty lookup calls removed pdk.list_cell_libraries, silently skipping integration tests
+- **Issue #3056** (closed): Friction: no parasitic attribution mode - cannot drop one net's R or C (or all coupling C) on an existing extraction and re-measure
+- **Issue #3085** (closed): ASAP7 integer-width predicates: ACTIVE.W.2 and SDT.W.3
+- **Issue #3168** (closed): sim: deck-list runs bypass #2770 output-dir ownership lock
+- **Issue #2963** (closed): klt sim monte_carlo: seed contract does not cover ngspice transient-noise sources (trnoise/trrandom); samples in separate jobs can silently share noise streams
+- **Issue #3049** (closed): extract: document or align poly-resistor r_ohm convention with the PDK ngspice model value
+- **Issue #2996** (closed): functional-verification options.sdf: a transcript splice inside the message of a benign TIMINGCHECK warning still fails the run (remaining case of #1136)
+- **Issue #3079** (closed): gen-compose: route backbone centre line lands off the manufacturing grid when pin midpoints are odd multiples of half-grid
+- **Issue #3019** (closed): lvs: layout.file and layout.netlist disagree after combine_devices when two MiM capacitor classes are stacked in parallel
+- **Issue #2964** (closed): Friction: supply corner axis cannot scale a ramped supply; .meas AT= fails at sweep end points
+- **Issue #2958** (closed): functional-verification options.sdf: no way to annotate hard-macro (vector-path) timing, and FUNCTIONAL cannot be scoped to macro models
+- **Issue #3018** (closed): signoff: no machine-checkable way to attest 'testbenches shipped' (T1 item 9)
+- **Issue #2918** (closed): klt sim: transient with trnoise() sources aborts (timestep too small) when any control source is not DC; abort is not surfaced as a diagnostic
+- **Issue #3124** (closed): klt power: MAX_DECOMPOSITION_CELLS (4096) marks whole power islands unsolved on chip-scale layouts; no spec knob to raise it or skip a role per net
+
 ### 2026-10-14
 
 - **PR #3277**: Add mypy baseline ratchet, CI step, and py.typed
