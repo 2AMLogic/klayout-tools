@@ -37,6 +37,22 @@ DIFF, POLY, LICON, LI, LI_LABEL, POLY_RES = (
 )
 
 
+def _draw_left_resistor_head(draw, label, gap: int | None) -> None:
+    if gap is None:
+        return
+
+    x1 = 400 - gap
+    draw(POLY, kdb.Box(x1, 1600, 400, 2000))  # the strip into the comb
+    draw(POLY, kdb.Box(x1 - 5000, 1600, x1, 2000))
+    draw(POLY_RES, kdb.Box(x1 - 4580, 1600, x1 - 420, 2000))
+    draw(LICON, kdb.Box(x1 - 295, 1700, x1 - 125, 1900))
+    draw(LI, kdb.Box(x1 - 420, 1550, x1, 2050))
+    label("GATE", x1 - 210, 1800)
+    draw(LICON, kdb.Box(x1 - 4875, 1700, x1 - 4705, 1900))
+    draw(LI, kdb.Box(x1 - 5040, 1550, x1 - 4580, 2050))
+    label("RBODY2", x1 - 4810, 1800)
+
+
 def _make_gate_lead_mos_layout(
     *,
     resistor_head: bool = True,
@@ -106,17 +122,7 @@ def _make_gate_lead_mos_layout(
     label("SRC", (x_right + 400) // 2, -250)
     draw(LI, kdb.Box(pitch, 1100, x_right, 1300))
     label("DRN", x_right // 2, 1200)
-    if left_head_gap is not None:
-        x1 = 400 - left_head_gap
-        draw(POLY, kdb.Box(x1, 1600, 400, 2000))  # the strip into the comb
-        draw(POLY, kdb.Box(x1 - 5000, 1600, x1, 2000))
-        draw(POLY_RES, kdb.Box(x1 - 4580, 1600, x1 - 420, 2000))
-        draw(LICON, kdb.Box(x1 - 295, 1700, x1 - 125, 1900))
-        draw(LI, kdb.Box(x1 - 420, 1550, x1, 2050))
-        label("GATE", x1 - 210, 1800)
-        draw(LICON, kdb.Box(x1 - 4875, 1700, x1 - 4705, 1900))
-        draw(LI, kdb.Box(x1 - 5040, 1550, x1 - 4580, 2050))
-        label("RBODY2", x1 - 4810, 1800)
+    _draw_left_resistor_head(draw, label, left_head_gap)
     if stub_extension:
         x0 = 400 + (fingers - 1) * pitch
         draw(POLY, kdb.Box(x0, 2000, x0 + width, 2000 + stub_extension))
