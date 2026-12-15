@@ -6608,10 +6608,11 @@ per-net lumped model would produce.
   For each connected poly shape that touches a gate channel, the extractor
   finds the contact landings, exposed poly pin anchors, and device cut faces
   such as resistor heads. These are its *non-gate ports*. A contact is a
-  landing only when the metal over it leads on, to another contact, a via or
-  a pin label. A pad that ends on a gate stub, or a cut with no metal, takes
-  no current in or out, so it is not a port however long the stub grows. The
-  extractor uses
+  landing when its metal reaches an exposed pin or a non-gate device
+  terminal, or bridges poly components along a path between those
+  endpoints. The extractor follows connected metal through vias. A floating
+  pad on a gate stub contributes no port, even with several contact cuts
+  or a via stack. The extractor uses
   the same rectangular mesh as `klt power` and `--resistance-graph` to find
   cells on a simple path between two ports. This includes a U-shaped detour
   from an exposed poly pin to a resistor head.

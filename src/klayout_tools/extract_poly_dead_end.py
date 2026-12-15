@@ -13,18 +13,15 @@ Current can flow along a gate stripe between non-gate ports on either side
 of the channel. Each component touching a channel is meshed to find paths
 between its contact landings, exposed poly pins and device cut faces (such
 as a resistor head).
-A contact is a landing only when the metal over it leads on, to another
-contact, a via or a pin label: a pad that ends there, or a cut with no metal,
-takes no current in or out and is no port. A net wired to an abstracted
-cell's pin is not classified at all, since that pin's access point is not kept
-and could be on any of its poly or metal.
+A contact is a landing when its connected metal reaches a pin or a non-gate
+device terminal, or when it bridges poly components on a path between such
+endpoints. Floating pads take no current in or out, including those with
+a contact array or a via stack. A net wired to an abstracted cell's pin is
+not classified, since that pin's access point is not kept and could be on
+any of its poly or metal.
 A component with fewer than two ports has no through path. The resulting
 path mask is applied to the original, channel-excluded fragments, so only
 measured poly squares can contribute to the star.
-
-A route is judged by what it connects, not where it sits: a U-shaped strip
-between two heads is all through path however far it goes from the ports'
-bounding box, and a gate stub is dead-end however close to the path it grows.
 
 The test is deliberately one-sided. A branch is dead-end only when every route
 from it to a port goes through one mesh cell of the path; a branch attached
@@ -38,9 +35,11 @@ This is a **private implementation module, not part of the public API**.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from ._touching_region_index import index_for
+from ._unionfind import UnionFind
 from .extract_fragment_resistance import _region_n_squares
 from .extract_graph_ports import pin_label_layers, pin_label_sites
 from .extract_poly_current_path import current_carrying_nodes
@@ -53,6 +52,10 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .extract_graph_ports import PinSite
+
+    _Island = tuple[str, kdb.Polygon]
+    _Contact = tuple[str, kdb.Polygon, _Island]
+    _Conductor = _Island | _Contact
 
 #: The most mesh cells one fragment is cut into, the cap ``klt power`` and
 #: ``--resistance-graph`` use for a polygon. A gate comb is a few hundred.
@@ -98,45 +101,165 @@ def _poly_pin_points(
     return points
 
 
+def _metal_components(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    layers: set[str],
+) -> tuple[dict[str, kdb.Region], UnionFind]:
+    """Group same-level metal islands joined by the net's vias."""
+    import klayout.db as kdb
+
+    metals = {
+        name: l2n.polygons_of_net(net, l2n.layer_index(name)).merged()
+        for name in layers
+        if name.startswith("metal") and name[5:].isdigit()
+    }
+    groups = UnionFind()
+    for level in range(len(metals) - 1):
+        via_role = f"via{level}"
+        if via_role not in layers:
+            continue
+        vias = l2n.polygons_of_net(net, l2n.layer_index(via_role)).merged()
+        for via in vias.each():
+            window = kdb.Region(via)
+            pads = [
+                (role, pad)
+                for role in (f"metal{level}", f"metal{level + 1}")
+                for pad in index_for(metals[role])
+                .touching(via.bbox())
+                .interacting(window)
+                .each()
+            ]
+            for pad in pads[1:]:
+                groups.union(pads[0], pad)
+    return metals, groups
+
+
+def _metal_endpoints(
+    l2n: kdb.LayoutToNetlist,
+    metals: dict[str, kdb.Region],
+    sites: Iterable[PinSite],
+    terminals: Iterable[kdb.NetTerminalRef],
+    other_contacts: kdb.Region,
+) -> dict[str, kdb.Region]:
+    """Locate metal access to non-gate terminals, including through a
+    contact to a device's diffusion. Poly device faces are handled by the
+    poly mesh. A poly contact underneath a device marker alone is no port.
+    """
+    import klayout.db as kdb
+
+    endpoints: dict[str, kdb.Region] = defaultdict(kdb.Region)
+    for site in sites:
+        if site.role in metals:
+            endpoints[site.role].insert(
+                kdb.Box(site.x - 1, site.y - 1, site.x + 1, site.y + 1)
+            )
+    for terminal in terminals:
+        for index, region in l2n.shapes_of_terminal(terminal).items():
+            role = l2n.layer_name(index)
+            if role in metals:
+                endpoints[role] += region
+            elif role != "poly" and not other_contacts.is_empty():
+                endpoints["metal0"] += other_contacts.interacting(region)
+    return endpoints
+
+
+def _poly_contacts(
+    poly: kdb.Region,
+    cuts: kdb.Region,
+    metal: kdb.Region,
+    groups: UnionFind,
+) -> dict[_Contact, list[kdb.Polygon]]:
+    """Group the physical cuts between each pair of poly and metal islands."""
+    import klayout.db as kdb
+
+    landings: dict[_Contact, list[kdb.Polygon]] = defaultdict(list)
+    for component in poly.each():
+        for cut in (
+            index_for(cuts)
+            .touching(component.bbox())
+            .interacting(kdb.Region(component))
+            .each()
+        ):
+            cut_groups = {
+                groups.find(("metal0", pad))
+                for pad in index_for(metal)
+                .touching(cut.bbox())
+                .interacting(kdb.Region(cut))
+                .each()
+            }
+            for group in cut_groups:
+                landings["contact", component, group].append(cut)
+    return landings
+
+
+def _conducting_contacts(
+    landings: Iterable[_Contact],
+    metal_ports: set[_Island],
+    poly_ports: set[_Island],
+) -> set[_Conductor]:
+    """Find bridges on paths between endpoints in the conductor graph.
+
+    One node represents all parallel cuts between the same two islands.
+    Subdividing the connection with that node lets the path check discard
+    dangling branches even when they contain several poly or metal islands.
+    """
+    adjacency: dict[_Conductor, list[_Conductor]] = defaultdict(list)
+    for contact in landings:
+        _, polygon, metal = contact
+        poly = ("poly", polygon)
+        adjacency[contact] = [poly, metal]
+        adjacency[poly].append(contact)
+        adjacency[metal].append(contact)
+    return current_carrying_nodes(adjacency, {*metal_ports, *poly_ports})
+
+
 def _leading_contacts(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     contacts: kdb.Region | None,
+    continuous_poly: kdb.Region,
     sites: Iterable[PinSite],
+    terminals: Iterable[kdb.NetTerminalRef],
+    drawn: kdb.Region | None = None,
 ) -> kdb.Region | None:
-    """The contacts of ``contacts`` whose metal leads on: the first-level
-    metal over it also meets another contact, a via, or a pin label. Current
-    enters or leaves the poly only through such a contact. A landing whose
-    metal ends locally -- a pad on a gate stub that nothing else touches, or
-    a contact with no metal over it -- carries no current in or out, so it is
-    not a port, however long the stub it sits on grows.
+    """Keep cuts to a pin, a device, or a metal bridge carrying current.
 
-    A deck without registered first-level metal gives nothing to follow, so
-    every contact stays a port, as it does when the metal cannot be read."""
+    Without a registered first metal level, keep all cuts as possible ports.
+    """
     import klayout.db as kdb
 
     layers = set(l2n.layer_names())
-    if contacts is None or "metal0" not in layers:
+    if contacts is None or contacts.is_empty() or "metal0" not in layers:
         return contacts
-    metal = l2n.polygons_of_net(net, l2n.layer_index("metal0")).merged()
-    onward = _region_of(
-        kdb.Box(site.x - 1, site.y - 1, site.x + 1, site.y + 1)
-        for site in sites
-        if site.role == "metal0"
-    )
-    if "via0" in layers:
-        onward += l2n.polygons_of_net(net, l2n.layer_index("via0"))
+    metals, groups = _metal_components(l2n, net, layers)
     cuts = contacts.merged()
-    leading = kdb.Region()
-    for cut in cuts.each():
-        pad = index_for(metal).touching(cut.bbox()).interacting(kdb.Region(cut))
-        if pad.is_empty():
-            continue
-        others = index_for(cuts).touching(pad.bbox()).interacting(pad)
-        beyond = index_for(onward).touching(pad.bbox()).interacting(pad)
-        if others.count() > 1 or not beyond.is_empty():
-            leading.insert(cut)
-    return leading
+    sites = tuple(sites)
+    endpoints = _metal_endpoints(
+        l2n, metals, sites, terminals, cuts.not_interacting(continuous_poly)
+    )
+    metal_ports = {
+        groups.find((role, pad))
+        for role, region in endpoints.items()
+        for pad in metals[role].interacting(region).each()
+    }
+    landings = _poly_contacts(continuous_poly, cuts, metals["metal0"], groups)
+    poly_pins = [kdb.Point(site.x, site.y) for site in sites if site.role == "poly"]
+    poly_ports = {
+        ("poly", poly)
+        for _, poly, _metal in landings
+        if any(poly.inside(point) for point in poly_pins)
+        or _non_gate_ports(kdb.Region(poly), None, drawn)[1]
+    }
+    conducting = _conducting_contacts(landings, metal_ports, poly_ports)
+    return kdb.Region(
+        [
+            cut
+            for contact, cut_shapes in landings.items()
+            if contact[2] in metal_ports or contact in conducting
+            for cut in cut_shapes
+        ]
+    )
 
 
 def _non_gate_ports(
@@ -263,7 +386,7 @@ def _links(
 
 
 def _through_poly(
-    measured: kdb.Region,
+    continuous_poly: kdb.Region,
     channel: kdb.Region,
     contacts: kdb.Region | None,
     drawn: kdb.Region | None,
@@ -273,7 +396,7 @@ def _through_poly(
     import klayout.db as kdb
 
     through = kdb.Region()
-    for polygon in (measured + channel).merged().interacting(channel).each():
+    for polygon in continuous_poly.interacting(channel).each():
         component = kdb.Region(polygon)
         landings, faces = _non_gate_ports(component, contacts, drawn)
         pin_ports = [
@@ -347,7 +470,8 @@ def poly_dead_end_ohm(
     """
     import klayout.db as kdb
 
-    flags = gate_terminal_flags(list(net.each_terminal()))
+    terminals = list(net.each_terminal())
+    flags = gate_terminal_flags(terminals)
     if not any(flags) or all(flags):
         return None
     channel = kdb.Region()
@@ -360,8 +484,12 @@ def poly_dead_end_ohm(
     pin_points = None if sites is None else _poly_pin_points(sites, role_region)
     if sites is None or pin_points is None:
         return 0.0  # An unresolved external pin could drive any part of this net.
-    ports = _leading_contacts(l2n, net, contacts, sites)
-    path = _through_poly(role_region, channel, ports, drawn, pin_points)
+    continuous_poly = (role_region + channel).merged()
+    non_gate = (ref for ref, gate in zip(terminals, flags, strict=True) if not gate)
+    ports = _leading_contacts(
+        l2n, net, contacts, continuous_poly, sites, non_gate, drawn
+    )
+    path = _through_poly(continuous_poly, channel, ports, drawn, pin_points)
     dead_squares = 0.0
     for polygon, squares in zip(fragments, fragment_squares, strict=True):
         fragment = kdb.Region(polygon)

@@ -23,9 +23,7 @@ import pytest
 
 from klayout_tools import extract_poly_dead_end
 from klayout_tools.extract_fragment_resistance import _region_n_squares
-from klayout_tools.extract_graph_ports import PinSite
 from klayout_tools.extract_poly_dead_end import (
-    _leading_contacts,
     _non_gate_ports,
     poly_dead_end_ohm,
 )
@@ -205,7 +203,7 @@ def test_a_branch_is_dead_end_until_a_port_is_moved_to_its_far_end():
     assert moved == pytest.approx((9.0 + 5.0) / 0.4, rel=0.1)
 
 
-def _l2n(channel, pin_labels=(), layers=None):
+def _l2n(channel, pin_labels=(), layers=None, terminal_regions=None):
     """A stand-in ``LayoutToNetlist``: ``channel`` on layer 0, the poly label
     layer, and any ``layers`` ({name: net region}) the net also has."""
     texts = kdb.Texts()
@@ -219,6 +217,10 @@ def _l2n(channel, pin_labels=(), layers=None):
         polygons_of_net=lambda net, i: regions.get(i, channel),
         layer_names=lambda: names,
         layer_index=index.__getitem__,
+        layer_name=lambda i: names[i - 1],
+        shapes_of_terminal=lambda terminal: {
+            index[role]: region for role, region in (terminal_regions or {}).items()
+        },
         texts_of_net=lambda net, i, recursive: texts,
     )
 
@@ -232,12 +234,13 @@ def _dead_end(
     squares=None,
     pin_labels=(),
     layers=None,
+    terminal_regions=None,
 ):
     fragment, channel, contacts, drawn = geometry
     measured: list[float] = []
     total = _region_n_squares(fragment, DBU, contacts, drawn, measured)
     return poly_dead_end_ohm(
-        _l2n(channel, pin_labels, layers),
+        _l2n(channel, pin_labels, layers, terminal_regions),
         built.net,
         DBU,
         sheet,
@@ -392,66 +395,10 @@ def test_the_answer_never_exceeds_the_measured_poly_term():
     assert ohm == pytest.approx(0.5 * SHEET_OHM * total)
 
 
-CUT_A, CUT_B = kdb.Box(0, 0, 200, 200), kdb.Box(500, 0, 700, 200)
-PAD_A, PAD_B = kdb.Box(-100, -100, 300, 300), kdb.Box(400, -100, 800, 300)
-WIDE_PAD = kdb.Box(-100, -100, 800, 300)
-VIA_ON_A = kdb.Box(220, 20, 280, 80)
-PIN_ON_A = PinSite("N", "metal0", 100, 250)
-
-
-def _metal_l2n(metal, via=None):
-    layers = {"metal0": kdb.Region(metal)}
-    if via is not None:
-        layers["via0"] = kdb.Region(via)
-    return _l2n(kdb.Region(), layers=layers)
-
-
-@pytest.mark.parametrize(
-    ("metal", "cuts", "via", "sites", "kept"),
-    [
-        ([PAD_A], [CUT_A], [], (), []),
-        ([], [CUT_A], [], (), []),
-        ([WIDE_PAD], [CUT_A, CUT_B], [], (), [CUT_A, CUT_B]),
-        ([PAD_A], [CUT_A], [VIA_ON_A], (), [CUT_A]),
-        ([PAD_A], [CUT_A], [], (PIN_ON_A,), [CUT_A]),
-        ([PAD_A], [CUT_A], [], (PinSite("N", "metal0", 900, 900),), []),
-        ([PAD_A], [CUT_A], [], (PinSite("N", "metal1", 100, 250),), []),
-        (
-            [PAD_A, PAD_B],
-            [CUT_A, CUT_B],
-            [],
-            (PinSite("N", "metal0", 600, 250),),
-            [CUT_B],
-        ),
-    ],
-    ids=[
-        "pad that ends there",
-        "cut with no metal",
-        "two cuts on one pad",
-        "via on the pad",
-        "pin label on the pad",
-        "pin label off the pad",
-        "pin on the level above, no via",
-        "only the pinned pad of two",
-    ],
-)
-def test_a_contact_is_a_port_only_if_its_metal_leads_on(metal, cuts, via, sites, kept):
-    l2n = _metal_l2n(metal, via or None)
-    leading = _leading_contacts(l2n, None, kdb.Region(cuts), sites)
-    assert sorted(p.bbox().left for p in leading.each()) == [b.left for b in kept]
-
-
-def test_every_contact_stays_a_port_when_the_metal_cannot_be_followed():
-    contacts = kdb.Region(CUT_A)
-    no_metal = _l2n(kdb.Region())  # a deck whose first metal level is not registered
-    assert _leading_contacts(no_metal, None, contacts, ()) is contacts
-    assert _leading_contacts(_metal_l2n(PAD_A), None, None, ()) is None
-
-
 def _stub_geometry(*, far_via):
     """The strap with an 8 um stub off its second finger, a contact at the
-    stub's free end, and pads: the strap's contact leads on through a via; the
-    stub's pad carries a via only if ``far_via``."""
+    stub's free end. Both are under pads and terminal shapes on upper metal,
+    but only the strap's contact always has a via to its terminal."""
     stub = kdb.Box(6000, 1400, 6500, 9400)
     far = kdb.Box(6150, 9100, 6350, 9300)
     geometry = _geometry(extra_poly=[stub])
@@ -459,21 +406,22 @@ def _stub_geometry(*, far_via):
     metal = kdb.Region([kdb.Box(50, 50, 350, 350), kdb.Box(6100, 9050, 6400, 9350)])
     vias = [kdb.Box(100, 100, 300, 300)]
     vias += [kdb.Box(6150, 9100, 6350, 9300)] if far_via else []
-    layers = {"metal0": metal, "via0": kdb.Region(vias)}
+    layers = {"metal0": metal, "metal1": metal, "via0": kdb.Region(vias)}
     return (geometry[0], geometry[1], contacts, geometry[3]), layers
 
 
 def test_a_pad_that_ends_on_a_stub_does_not_make_the_stub_a_path():
     """The stub's contact is a port only if its metal goes on: with an
     isolated pad the stub is dead-end, exactly as with no contact at all; with
-    a via on the pad it is the way to the far contact, and its 8 um at 0.5 um
+    a via to an upper metal terminal, its 8 um at 0.5 um
     wide (16 squares) leave the dead-end term."""
     built = _mixed_circuit([("M", "G"), ("R", "A")])
     bare = _dead_end(built, _geometry(extra_poly=[kdb.Box(6000, 1400, 6500, 9400)]))[0]
     geometry, layers = _stub_geometry(far_via=False)
-    isolated = _dead_end(built, geometry, layers=layers)[0]
+    terminals = {"metal1": layers["metal1"]}
+    isolated = _dead_end(built, geometry, layers=layers, terminal_regions=terminals)[0]
     geometry, layers = _stub_geometry(far_via=True)
-    connected = _dead_end(built, geometry, layers=layers)[0]
+    connected = _dead_end(built, geometry, layers=layers, terminal_regions=terminals)[0]
     assert isolated == pytest.approx(bare, rel=1e-9)
     assert isolated - connected > 16 * SHEET_OHM
 

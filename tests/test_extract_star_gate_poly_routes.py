@@ -21,6 +21,8 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.extract import run_extract
+from test_extract import _draw_gf180mcu_nmos, _write_gds
 from test_extract_star_gate_poly_report import (
     LI,
     LI_LABEL,
@@ -264,27 +266,92 @@ def test_abstract_cell_poly_pin_to_resistor_head_stays_in_series(tmp_path):
     assert _dead_end_ohm(deep, far["net"]) == 0.0
 
 
-def _stub_landing_layout(extension, *, label=None):
-    """The default fixture with its rightmost finger's free end grown by
-    ``extension`` and a LICON under a 360 nm li1 pad on that end. The pad
-    touches only that contact; ``label`` names it as a pin."""
-    layout = _make_gate_lead_mos_layout(stub_extension=extension)
-    top = layout.top_cell()
-    x, y = 3350, 2000 + extension - 250
-    top.shapes(layout.layer(*LICON)).insert(kdb.Box(x - 85, y - 85, x + 85, y + 85))
-    top.shapes(layout.layer(*LI)).insert(kdb.Box(x - 180, y - 180, x + 180, y + 180))
-    if label:
-        top.shapes(layout.layer(*LI_LABEL)).insert(kdb.Text(label, kdb.Trans(x, y)))
+def _metal_resistor_layout(height):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    _draw_gf180mcu_nmos(top, layout, 0, "SRC", "DRN")
+    shapes = {
+        (30, 0): [
+            kdb.Box(1300, 1100, 1700, height),
+            kdb.Box(1300, height - 400, 8100, height),
+            kdb.Box(7700, 1200, 8100, height),
+        ],
+        (33, 0): [kdb.Box(7790, 1300, 8010, 1520)],
+        (34, 0): [kdb.Box(7600, 1000, 19600, 2000)],
+        (110, 11): [kdb.Box(10600, 1000, 16600, 2000)],
+        (30, 10): [kdb.Text("DRIVE", kdb.Trans(1500, 1200))],
+        (34, 10): [kdb.Text("RB", kdb.Trans(18200, 1500))],
+    }
+    for layer, items in shapes.items():
+        for item in items:
+            top.shapes(layout.layer(*layer)).insert(item)
     return layout
 
 
-def test_isolated_metal_landing_on_a_gate_stub_is_not_a_port(tmp_path):
+def test_poly_contact_feeding_a_metal_resistor_stays_in_series(tmp_path):
+    reports = []
+    for height in (U_SHALLOW, U_DEEP):
+        path = _write_gds(_metal_resistor_layout(height), tmp_path / f"{height}.gds")
+        reports.append(
+            run_extract(
+                path,
+                "gf180mcu",
+                output=str(tmp_path / f"{height}.spice"),
+                parasitics=True,
+            )
+        )
+    shallow, deep = reports
+    assert shallow["device_counts"]["rm1"] == deep["device_counts"]["rm1"] == 1
+    near = _emitted_head_ohm(shallow, 1, "DRIVE")
+    far = _emitted_head_ohm(deep, 1, "DRIVE")
+    growth = _role_ohm(_net(deep, "DRIVE"), "poly") - _role_ohm(
+        _net(shallow, "DRIVE"), "poly"
+    )
+    assert near > 100.0
+    assert growth > 700.0
+    assert far - near > 0.45 * growth
+
+
+def _stub_landing_layout(extension, *, landing, label=None):
+    """The default fixture with its rightmost finger's free end grown by
+    ``extension`` and a li1 pad over its contact. The landing can add a
+    second cut or a via to Metal1. ``label`` names the highest pad as a pin."""
+    layout = _make_gate_lead_mos_layout(stub_extension=extension)
+    top = layout.top_cell()
+    x, y = 3350, 2000 + extension - 250
+    cuts = top.shapes(layout.layer(*LICON))
+    cuts.insert(kdb.Box(x - 85, y - 85, x + 85, y + 85))
+    second_cut_offset = 340 if landing == "array" else 0
+    if second_cut_offset:
+        cuts.insert(kdb.Box(x - 85, y - 425, x + 85, y - 255))
+    top.shapes(layout.layer(*LI)).insert(
+        kdb.Box(x - 180, y - 180 - second_cut_offset, x + 180, y + 180)
+    )
+    label_layer = LI_LABEL
+    if landing == "via":
+        top.shapes(layout.layer(67, 44)).insert(kdb.Box(x - 85, y - 85, x + 85, y + 85))
+        top.shapes(layout.layer(68, 20)).insert(
+            kdb.Box(x - 180, y - 180, x + 180, y + 180)
+        )
+        label_layer = (68, 5)
+    if label:
+        top.shapes(layout.layer(*label_layer)).insert(kdb.Text(label, kdb.Trans(x, y)))
+    return layout
+
+
+@pytest.mark.parametrize("landing", ["single", "array", "via"])
+def test_isolated_metal_landing_on_a_gate_stub_is_not_a_port(tmp_path, landing):
     """A contact and a pad that touch nothing else take no current, so the
     stub they sit on is gate-only however long it grows: the emitted resistor
     from the hub to the head must not move, and all of the stub's growth is
     dead-end -- the same dead-end term as the stub without the landing."""
-    short = _extract(tmp_path, _stub_landing_layout(STUB_SHORT), "landing_short")
-    long = _extract(tmp_path, _stub_landing_layout(STUB_LONG), "landing_long")
+    short = _extract(
+        tmp_path, _stub_landing_layout(STUB_SHORT, landing=landing), "landing_short"
+    )
+    long = _extract(
+        tmp_path, _stub_landing_layout(STUB_LONG, landing=landing), "landing_long"
+    )
     bare = _extract(
         tmp_path, _make_gate_lead_mos_layout(stub_extension=STUB_LONG), "landing_bare"
     )
@@ -299,15 +366,20 @@ def test_isolated_metal_landing_on_a_gate_stub_is_not_a_port(tmp_path):
     assert _dead_end_ohm(long) == pytest.approx(_dead_end_ohm(bare), rel=1e-9)
 
 
-def test_pinned_metal_landing_on_a_gate_stub_stays_in_series(tmp_path):
+@pytest.mark.parametrize("landing", ["single", "array", "via"])
+def test_pinned_metal_landing_on_a_gate_stub_stays_in_series(tmp_path, landing):
     """The same landing named as a pin is a drive: the stub now carries
     current between it and the head, so its growth must show in the head's
     emitted resistor rather than in the gate legs."""
     short = _extract(
-        tmp_path, _stub_landing_layout(STUB_SHORT, label="GATE"), "pinned_short"
+        tmp_path,
+        _stub_landing_layout(STUB_SHORT, landing=landing, label="GATE"),
+        "pinned_short",
     )
     long = _extract(
-        tmp_path, _stub_landing_layout(STUB_LONG, label="GATE"), "pinned_long"
+        tmp_path,
+        _stub_landing_layout(STUB_LONG, landing=landing, label="GATE"),
+        "pinned_long",
     )
     growth = _role_ohm(_net(long, "GATE"), "poly") - _role_ohm(
         _net(short, "GATE"), "poly"
