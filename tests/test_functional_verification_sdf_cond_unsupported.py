@@ -24,6 +24,7 @@ import pytest
 from helpers.cocotb_fakes import FakeCocotbRunner
 from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
+from klayout_tools import functional_verification_sdf_steps as steps
 from klayout_tools import functional_verification_verilog_top as fvt
 from klayout_tools.cli import main
 from klayout_tools.functional_verification import (
@@ -35,6 +36,7 @@ from klayout_tools.functional_verification_sdf_cond_twin import (
     SDF_COND_UNSUPPORTED_REASONS,
     SDF_WARN_VVP_ARG,
     _reject_twinless_cond_arcs,
+    _sdf_cond_entries,
     _sdf_cond_twinless,
 )
 from klayout_tools.functional_verification_sdf_pipeline import verify_sdf_diagnostics
@@ -48,6 +50,11 @@ _BARE = f"(IOPATH A Y {_D})"
 _EXPR_CLASS, _CLASS = "iopath_cond_expression", "iopath_cond_unsupported"
 _ARC = {"celltype": "cellx", "from": "A", "to": "Y"}
 _REASON = SDF_COND_UNSUPPORTED_REASONS[_CLASS]
+#: Issue #9926: whitespace an SDF writer may put after a conditional entry's
+#: two opening parentheses -- the wrapper's (``outer``) and the ``IOPATH``'s
+#: (``inner``) -- alongside the tight spelling.
+_PADDINGS = [("", ""), (" ", ""), ("", " "), (" ", " ")]
+_PADDING_IDS = ["tight", "outer", "inner", "both"]
 _WARN = "SDF WARNING: route.sdf:8: COND not supported.\n"
 _ELSE_WARN = "SDF WARNING: route.sdf:9: CONDELSE not supported.\n"
 _TIMING_WARN = "SDF WARNING: route.sdf:10: TIMINGCHECK not supported.\n"
@@ -146,6 +153,12 @@ def _write(path: Path, text: str) -> str:
     return str(path)
 
 
+def _spelled(entry: str, outer: str = "", inner: str = "") -> str:
+    """``entry`` with ``outer`` whitespace after its wrapper's opening
+    parenthesis and ``inner`` after the wrapped ``IOPATH``'s (issue #9926)."""
+    return entry.replace("(", f"({outer}", 1).replace("(IOPATH", f"({inner}IOPATH", 1)
+
+
 def _request(
     tmp_path: Path, sdf_text: str, *, verilog_tb: bool = False, cell: str = _CELL
 ) -> str:
@@ -180,19 +193,33 @@ def _stub(monkeypatch, runner: FakeCocotbRunner) -> FakeCocotbRunner:
 # -- the per-class walk --------------------------------------------------------
 
 
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 @pytest.mark.parametrize("entry", [_SIMPLE, _EQUAL, _ELSE])
-def test_a_simple_cond_or_condelse_alone_is_twinless_in_its_own_class(entry):
-    assert _sdf_cond_twinless(_sdf(_cell(entry))) == {_CLASS: (1, [_ARC])}
+def test_a_simple_cond_or_condelse_alone_is_twinless_in_its_own_class(entry, padding):
+    assert _sdf_cond_twinless(_sdf(_cell(_spelled(entry, *padding)))) == {
+        _CLASS: (1, [_ARC])
+    }
 
 
-def test_a_mixed_conditional_arc_without_a_twin_counts_in_both_classes():
-    twinless = _sdf_cond_twinless(_sdf(_cell(_SIMPLE, _ELSE, _EXPR)))
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
+def test_a_mixed_conditional_arc_without_a_twin_counts_in_both_classes(padding):
+    """Both conditional paths see the same entry whatever its spelling."""
+    entries = [_spelled(e, *padding) for e in (_SIMPLE, _ELSE, _EXPR)]
+    twinless = _sdf_cond_twinless(_sdf(_cell(*entries)))
     assert twinless == {_CLASS: (2, [_ARC]), _EXPR_CLASS: (1, [_ARC])}
 
 
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 @pytest.mark.parametrize("entry", [_SIMPLE, _EQUAL, _ELSE])
-def test_a_bare_twin_in_the_same_cell_covers_the_conditional_entry(entry):
-    assert _sdf_cond_twinless(_sdf(_cell(entry, _BARE))) == {}
+def test_a_bare_twin_in_the_same_cell_covers_the_conditional_entry(entry, padding):
+    assert _sdf_cond_twinless(_sdf(_cell(_spelled(entry, *padding), _BARE))) == {}
+
+
+@pytest.mark.parametrize("inner", [" ", "\n "])
+@pytest.mark.parametrize("entry", [_SIMPLE, _EQUAL, _ELSE, _EXPR])
+def test_a_bare_twin_spelled_with_whitespace_covers_the_conditional_entry(entry, inner):
+    """Icarus annotates `( IOPATH ...)` exactly like `(IOPATH ...)`."""
+    assert _sdf_cond_twinless(_sdf(_cell(entry, _spelled(_BARE, inner=inner)))) == {}
 
 
 def test_a_bare_twin_in_another_instance_does_not_cover_it():
@@ -206,11 +233,32 @@ def test_an_empty_bare_entry_is_no_twin_for_a_simple_cond_either():
     }
 
 
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 @pytest.mark.parametrize("entry", [_SIMPLE, _ELSE, _EXPR])
-def test_a_conditional_entry_with_no_delay_operands_is_not_refused_for(entry):
+def test_a_conditional_entry_with_no_delay_operands_is_not_refused_for(entry, padding):
     """No operands, no delay to lose: the empty-delay / expression passes drop
     it, exactly as they drop a bare `IOPATH` with none (issue #9644)."""
+    entry = _spelled(entry, *padding)
     assert _sdf_cond_twinless(_sdf(_cell(entry.replace(_D, "")))) == {}
+
+
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
+@pytest.mark.parametrize("entry", [_SIMPLE, _EQUAL, _ELSE])
+@pytest.mark.parametrize("with_delay", [True, False])
+def test_the_empty_delay_pass_and_the_twin_check_agree_on_what_is_empty(
+    tmp_path, entry, padding, with_delay
+):
+    """An entry the empty-delay pass removes is one the twin check counts no
+    delay on, and one it keeps is delay-bearing -- whatever the spelling."""
+    text = _spelled(entry, *padding)
+    if not with_delay:
+        text = text.replace(_D, "")
+    sdf = _sdf(_cell(text))
+
+    drop = steps._drop_sdf_empty_delay_iopaths(_write(tmp_path / "t.sdf", sdf))
+
+    assert (drop is None) is with_delay
+    assert (len(_sdf_cond_entries(sdf)) == 1) is with_delay
 
 
 # -- the refusal ----------------------------------------------------------------
@@ -263,22 +311,28 @@ def test_a_twin_removed_by_an_earlier_filter_cannot_supply_the_arc(
 # -- through `run_functional_verification` (stubbed runner) ---------------------
 
 
-def test_a_twinless_simple_cond_run_refuses_before_building(tmp_path, monkeypatch):
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
+def test_a_twinless_simple_cond_run_refuses_before_building(
+    tmp_path, monkeypatch, padding
+):
     runner = _stub(monkeypatch, FakeCocotbRunner(_RESULTS_XML))
 
     with pytest.raises(FunctionalVerificationError, match="before the build"):
-        run_functional_verification(_request(tmp_path, _sdf(_cell(_SIMPLE))))
+        run_functional_verification(
+            _request(tmp_path, _sdf(_cell(_spelled(_SIMPLE, *padding))))
+        )
 
     assert runner.build_kwargs is None
 
 
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 def test_a_twinned_run_keeps_the_entry_and_passes_sdf_warn_after_the_file(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, padding
 ):
     runner = _stub(
         monkeypatch, FakeCocotbRunner(_RESULTS_XML, extra_test_log=_WARN + _TIMING_WARN)
     )
-    sdf_text = _sdf(_cell(_SIMPLE, _BARE))
+    sdf_text = _sdf(_cell(_spelled(_SIMPLE, *padding), _BARE))
 
     report = run_functional_verification(_request(tmp_path, sdf_text))
 
@@ -300,11 +354,12 @@ def test_a_run_without_a_conditional_entry_passes_no_sdf_warn(tmp_path, monkeypa
     assert report["environment"]["sdf"]["dropped"] == {}
 
 
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 def test_cli_refusal_envelope_counts_the_unsupported_class(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, padding
 ):
     _stub(monkeypatch, FakeCocotbRunner(_RESULTS_XML))
-    request = _request(tmp_path, _sdf(_cell(_SIMPLE)))
+    request = _request(tmp_path, _sdf(_cell(_spelled(_SIMPLE, *padding))))
 
     assert main(["functional-verification", request, "--format", "json"]) == 1
 
@@ -412,13 +467,16 @@ _BARE_5, _BARE_7 = "(IOPATH A Y (5:5:5) (5:5:5))", f"(IOPATH A Y {_7})"
     ("entry", "warning"),
     [(_COND_B_7, "COND not supported."), (_ELSE_7, "CONDELSE not supported.")],
 )
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 def test_integration_icarus_applies_the_twin_not_the_conditional_entry(
-    tmp_path, entry, warning
+    tmp_path, entry, warning, padding
 ):
     """The bench's own verdict flips on the twin's 5 ns (`y` at 25/45/60/85 ns):
     at the conditional entry's 7 ns it would read 27/47/60/87, at none
     20/40/60/80. Icarus's own warning is in the transcript, counted once."""
-    request = _request(tmp_path, _sdf(_cell(entry, _BARE_5)), verilog_tb=True)
+    request = _request(
+        tmp_path, _sdf(_cell(_spelled(entry, *padding), _BARE_5)), verilog_tb=True
+    )
 
     report = run_functional_verification(request)
 
@@ -433,10 +491,13 @@ def test_integration_icarus_applies_the_twin_not_the_conditional_entry(
 
 
 @SKIP_NO_ICARUS
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 def test_integration_icarus_twinless_conditional_entry_refuses_before_the_build(
-    tmp_path,
+    tmp_path, padding
 ):
-    request = _request(tmp_path, _sdf(_cell(_COND_B_7)), verilog_tb=True)
+    request = _request(
+        tmp_path, _sdf(_cell(_spelled(_COND_B_7, *padding))), verilog_tb=True
+    )
 
     with pytest.raises(FunctionalVerificationError, match="before the build"):
         run_functional_verification(request)
@@ -446,12 +507,15 @@ def test_integration_icarus_twinless_conditional_entry_refuses_before_the_build(
 
 @SKIP_NO_ICARUS
 @pytest.mark.parametrize("entry", [_COND_B_7, _ELSE_7])
+@pytest.mark.parametrize("padding", _PADDINGS, ids=_PADDING_IDS)
 def test_integration_raw_icarus_discards_the_conditional_entry_unannotated(
-    tmp_path, entry
+    tmp_path, entry, padding
 ):
     """Alone on the arc, the entry moves nothing (`y` at 20/40/60/80) and `vvp`
     says so only under `-sdf-warn`; the bare 7 ns entry moves the `a`-driven
-    edges to 27 and 87."""
+    edges to 27 and 87. Whitespace after either opening paren changes none of
+    it (issue #9926)."""
+    entry = _spelled(entry, *padding)
     (tmp_path / "tb.v").write_text(_TS + _CELL + _RAW_TB)
     subprocess.run(
         ["iverilog", "-g2012", "-gspecify", "-o", "sim.vvp", "tb.v"],

@@ -124,7 +124,7 @@ def _sdf_cond_wrapped_iopath(entry: str) -> str | None:
     head = _SDF_COND_IOPATH_RE.match(text)
     if head is None:
         return None
-    inner = text[head.end() - len("(IOPATH") :]
+    inner = text[head.start(2) :]
     return inner[: _sdf_matching_paren(inner, 0) + 1]
 
 

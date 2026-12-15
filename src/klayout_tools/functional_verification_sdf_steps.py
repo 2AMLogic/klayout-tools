@@ -125,19 +125,20 @@ def _apply_sdf_header_normalization(sdf_path: str, output_dir: str) -> str:
 #: Characters that make an SDF ``COND`` condition an expression Icarus rejects.
 _SDF_COND_EXPRESSION_CHARS_RE = re.compile(r"[~!&|^()]")
 
-#: ``(COND <condition> (IOPATH ...))``: the condition text is group 1.
-_SDF_COND_IOPATH_RE = re.compile(r"\(\s*COND\b(.*?)\(\s*IOPATH\b", re.DOTALL)
+#: ``(COND <condition> (IOPATH ...))``: the condition text is group 1 and the
+#: wrapped entry, from its opening parenthesis, is group 2.
+_SDF_COND_IOPATH_RE = re.compile(r"\(\s*COND\b(.*?)(\(\s*IOPATH\b)", re.DOTALL)
 
 
 def _sdf_cond_iopath_arc(entry_text: str) -> tuple[str, str] | None:
     """``(input port, output port)`` of a ``COND``-wrapped ``IOPATH`` entry
     whose condition is an operator expression Icarus rejects (issue #5296),
     or ``None`` for any other entry (bare, simple-condition, non-IOPATH)."""
-    head = _SDF_COND_IOPATH_RE.match(entry_text.lstrip())
+    text = entry_text.lstrip()
+    head = _SDF_COND_IOPATH_RE.match(text)
     if head is None or not _SDF_COND_EXPRESSION_CHARS_RE.search(head.group(1)):
         return None
-    inner = entry_text.lstrip()[head.end() - len("(IOPATH") :]
-    return _sdf_iopath_arc(inner)
+    return _sdf_iopath_arc(text[head.start(2) :])
 
 
 def _drop_sdf_cond_expression_iopaths(
@@ -161,8 +162,8 @@ def _drop_sdf_cond_expression_iopaths(
 
 _EMPTY_IOPATH_RE = re.compile(_SDF_IOPATH_HEAD_RE.pattern + r"\s*\)")
 _SIMPLE_CONDITIONAL_PATH_RE = re.compile(
-    r"\((?:CONDELSE|COND\s+[A-Za-z_$][\w$]*(?:\s*={2,3}\s*(?:1'[bB][01]|[01]))?)"
-    r"\s+(\(IOPATH\b.*\))\s*\)",
+    r"\(\s*(?:CONDELSE|COND\s+[A-Za-z_$][\w$]*(?:\s*={2,3}\s*(?:1'[bB][01]|[01]))?)"
+    r"\s+(\(\s*IOPATH\b.*\))\s*\)",
     re.DOTALL,
 )
 
