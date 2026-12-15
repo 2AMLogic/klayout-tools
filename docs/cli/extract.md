@@ -6605,17 +6605,17 @@ per-net lumped model would produce.
   on opposite sides of the channel. Removing the channel before tracing those
   paths would make each side look like a dead end.
 
-  For each connected poly shape that touches a gate channel, the extractor
-  finds the contact landings, exposed poly pin anchors, and device cut faces
-  such as resistor heads. These are its *non-gate ports*. A contact is a
-  landing when its metal reaches an exposed pin or a non-gate device
-  terminal, or bridges poly components along a path between those
-  endpoints. The extractor follows connected metal through vias. A floating
-  pad on a gate stub contributes no port, even with several contact cuts
-  or a via stack. The extractor uses
-  the same rectangular mesh as `klt power` and `--resistance-graph` to find
-  cells on a simple path between two ports. This includes a U-shaped detour
-  from an exposed poly pin to a resistor head.
+  The extractor follows contacts and metal through vias to find poly shapes
+  connected to a gate channel. This includes a gate lead joined to its comb
+  by a metal jumper. For each shape, it locates contact landings, exposed
+  poly pin anchors, and device cut faces such as resistor heads. These are
+  its *non-gate ports*. A contact is a landing when its metal reaches an
+  exposed pin or a non-gate device terminal, or bridges poly components
+  along a path between those endpoints. A floating pad on a gate stub
+  contributes no port, even with several contact cuts or a via stack.
+  The extractor uses the same rectangular mesh as `klt power` and
+  `--resistance-graph` to find cells on a simple path between two ports.
+  This includes a U-shaped detour from an exposed poly pin to a resistor head.
   A finger hanging off that route is a dead end. At a path endpoint, the
   extractor trims the cell along its long axis to the port or connection,
   so a lead extending beyond the last contact stays off the through path.
@@ -6624,12 +6624,11 @@ per-net lumped model would produce.
   the original poly fragments, which exclude the channels. It measures the
   retained squares in each fragment. The rest of the fragment's resistance
   is dead-end poly. A connected shape with fewer than two ports has no
-  through path. Poly components away from gate channels keep their full
-  measured resistance. The extractor also keeps the full measured poly
-  resistance when it cannot locate an exposed pin on the net. That includes
-  every net wired to an abstracted cell's pin (`--abstract-cells`): the pin's
-  access point is not recorded and could be on the net's poly or on the metal
-  over any of its contacts, so the net keeps the plain split.
+  through path. Poly components with no traced connection to a gate channel
+  keep their full measured resistance. The extractor also keeps the full
+  measured poly resistance when it cannot locate an exposed pin on the net.
+  This includes nets wired to an abstracted cell's pin (`--abstract-cells`),
+  whose access point could be on the net's poly or the metal over its contacts.
 
   On a net whose legs mix MOS gates with non-gate terminals the star then
   keeps the position weights over every leg for everything but the dead-end

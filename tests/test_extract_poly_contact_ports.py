@@ -6,7 +6,7 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.extract_graph_ports import PinSite
-from klayout_tools.extract_poly_dead_end import _leading_contacts
+from klayout_tools.extract_poly_dead_end import _contact_paths
 
 CUT_A, CUT_B = kdb.Box(0, 0, 200, 200), kdb.Box(500, 0, 700, 200)
 PAD_A, PAD_B = kdb.Box(-100, -100, 300, 300), kdb.Box(400, -100, 800, 300)
@@ -74,8 +74,9 @@ def test_a_contact_is_a_port_only_if_its_metal_leads_on(
     metal, poly, cuts, via, sites, kept
 ):
     l2n = _metal_l2n(metal, via or None)
-    leading = _leading_contacts(
-        l2n, None, kdb.Region(cuts), kdb.Region(poly), sites, ()
+    continuous_poly = kdb.Region(poly)
+    leading, _ = _contact_paths(
+        l2n, None, kdb.Region(cuts), continuous_poly, kdb.Region(), sites, ()
     )
     assert sorted(p.bbox().left for p in leading.each()) == [b.left for b in kept]
 
@@ -84,5 +85,11 @@ def test_every_contact_stays_a_port_when_the_metal_cannot_be_followed():
     contacts = kdb.Region(CUT_A)
     no_metal = SimpleNamespace(layer_names=lambda: ())
     poly = kdb.Region(PAD_A)
-    assert _leading_contacts(no_metal, None, contacts, poly, (), ()) is contacts
-    assert _leading_contacts(_metal_l2n(PAD_A), None, None, poly, (), ()) is None
+    assert _contact_paths(no_metal, None, contacts, poly, poly, (), ()) == (
+        contacts,
+        poly,
+    )
+    assert _contact_paths(_metal_l2n(PAD_A), None, None, poly, poly, (), ()) == (
+        None,
+        poly,
+    )

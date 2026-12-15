@@ -1,36 +1,15 @@
-"""How much of a net's poly series R is a dead-end gate branch (issue #9918).
+"""Measure the dead-end poly resistance of a mixed gate net (issue #9918).
 
-``klt extract --parasitics`` measures a net's poly role per connected
-fragment (:func:`~klayout_tools.extract_fragment_resistance.
-_region_n_squares`) and the lumped star spreads the total over the net's
-terminals. On a mixed gate and resistor net, the net's ``by_layer[]`` poly
-term includes both gate-only branches and poly carrying current between
-resistor heads. The star needs the resistance of the gate-only branches
-to apportion that term.
+Restore MOS channels to trace continuous poly, then follow contacts and
+metal to find the poly connected to a gate. Mesh those shapes to find paths
+between non-gate ports: exposed pins, device cut faces and contacts that
+reach or bridge those endpoints. Floating landings supply no ports.
 
-Pass 1 restores the net's gate channels to find continuous poly components.
-Current can flow along a gate stripe between non-gate ports on either side
-of the channel. Each component touching a channel is meshed to find paths
-between its contact landings, exposed poly pins and device cut faces (such
-as a resistor head).
-A contact is a landing when its connected metal reaches a pin or a non-gate
-device terminal, or when it bridges poly components on a path between such
-endpoints. Floating pads take no current in or out, including those with
-a contact array or a via stack. A net wired to an abstracted cell's pin is
-not classified, since that pin's access point is not kept and could be on
-any of its poly or metal.
-A component with fewer than two ports has no through path. The resulting
-path mask is applied to the original, channel-excluded fragments, so only
-measured poly squares can contribute to the star.
-
-The test is deliberately one-sided. A branch is dead-end only when every route
-from it to a port goes through one mesh cell of the path; a branch attached
-through a wider neck, and a fragment that cannot be meshed (not Manhattan, or
-over the cell cap), stay in the through path, so nothing here removes real
-path resistance. The resistance graph (``--resistance-graph``) is the
-geometric answer for such a net.
-
-This is a **private implementation module, not part of the public API**.
+Apply the path mask to the original, channel-excluded fragments so only
+measured poly squares enter the star. An unresolved pin keeps the entire
+net's poly on the backbone. Branches attached across multiple mesh cells
+and shapes the mesh cannot handle also keep their measured resistance.
+Use ``--resistance-graph`` for a geometry-derived network in those cases.
 """
 
 from __future__ import annotations
@@ -193,45 +172,62 @@ def _poly_contacts(
     return landings
 
 
-def _conducting_contacts(
+def _conductor_graph(
     landings: Iterable[_Contact],
-    metal_ports: set[_Island],
-    poly_ports: set[_Island],
-) -> set[_Conductor]:
-    """Find bridges on paths between endpoints in the conductor graph.
+) -> dict[_Conductor, set[_Conductor]]:
+    """Connect continuous pieces of poly and metal through their cuts.
 
     One node represents all parallel cuts between the same two islands.
     Subdividing the connection with that node lets the path check discard
     dangling branches even when they contain several poly or metal islands.
     """
-    adjacency: dict[_Conductor, list[_Conductor]] = defaultdict(list)
+    adjacency: dict[_Conductor, set[_Conductor]] = defaultdict(set)
     for contact in landings:
         _, polygon, metal = contact
         poly = ("poly", polygon)
-        adjacency[contact] = [poly, metal]
-        adjacency[poly].append(contact)
-        adjacency[metal].append(contact)
-    return current_carrying_nodes(adjacency, {*metal_ports, *poly_ports})
+        adjacency[contact] = {poly, metal}
+        adjacency[poly].add(contact)
+        adjacency[metal].add(contact)
+    return adjacency
 
 
-def _leading_contacts(
+def _gate_connected_poly(
+    gate_poly: kdb.Region, adjacency: dict[_Conductor, set[_Conductor]]
+) -> kdb.Region:
+    """Follow all contacts to the gates, including contacts off the DC path."""
+    import klayout.db as kdb
+
+    reached: set[_Conductor] = {("poly", polygon) for polygon in gate_poly.each()}
+    pending = list(reached)
+    while pending:
+        node = pending.pop()
+        if node in adjacency:
+            unseen = adjacency[node] - reached
+            reached.update(unseen)
+            pending.extend(unseen)
+    return kdb.Region([node[1] for node in reached if node[0] == "poly"])
+
+
+def _contact_paths(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     contacts: kdb.Region | None,
     continuous_poly: kdb.Region,
+    gate_poly: kdb.Region,
     sites: Iterable[PinSite],
     terminals: Iterable[kdb.NetTerminalRef],
     drawn: kdb.Region | None = None,
-) -> kdb.Region | None:
-    """Keep cuts to a pin, a device, or a metal bridge carrying current.
+) -> tuple[kdb.Region | None, kdb.Region]:
+    """Return the through cuts and the poly that can reach a gate.
 
-    Without a registered first metal level, keep all cuts as possible ports.
+    Without a registered first metal level, keep all cuts as possible ports
+    and classify only the continuous poly that touches a channel.
     """
     import klayout.db as kdb
 
     layers = set(l2n.layer_names())
     if contacts is None or contacts.is_empty() or "metal0" not in layers:
-        return contacts
+        return contacts, gate_poly
     metals, groups = _metal_components(l2n, net, layers)
     cuts = contacts.merged()
     sites = tuple(sites)
@@ -251,8 +247,9 @@ def _leading_contacts(
         if any(poly.inside(point) for point in poly_pins)
         or _non_gate_ports(kdb.Region(poly), None, drawn)[1]
     }
-    conducting = _conducting_contacts(landings, metal_ports, poly_ports)
-    return kdb.Region(
+    adjacency = _conductor_graph(landings)
+    conducting = current_carrying_nodes(adjacency, metal_ports | poly_ports)
+    through_cuts = kdb.Region(
         [
             cut
             for contact, cut_shapes in landings.items()
@@ -260,6 +257,7 @@ def _leading_contacts(
             for cut in cut_shapes
         ]
     )
+    return through_cuts, _gate_connected_poly(gate_poly, adjacency)
 
 
 def _non_gate_ports(
@@ -386,17 +384,16 @@ def _links(
 
 
 def _through_poly(
-    continuous_poly: kdb.Region,
-    channel: kdb.Region,
+    gate_poly: kdb.Region,
     contacts: kdb.Region | None,
     drawn: kdb.Region | None,
     pin_points: Sequence[kdb.Point],
 ) -> kdb.Region:
-    """Find through paths in the components that touch a gate channel."""
+    """Find through paths in the poly connected to a gate channel."""
     import klayout.db as kdb
 
     through = kdb.Region()
-    for polygon in continuous_poly.interacting(channel).each():
+    for polygon in gate_poly.each():
         component = kdb.Region(polygon)
         landings, faces = _non_gate_ports(component, contacts, drawn)
         pin_ports = [
@@ -459,7 +456,7 @@ def poly_dead_end_ohm(
     no gate channel in this layout, or ``fragment_squares`` (each fragment's
     own square count, in ``role_region.merged()`` order) does not line up
     with its fragments. ``0.0`` leaves the plain split in place. That includes
-    nets whose gate-touching fragments are all through paths and nets whose
+    nets whose gate-connected fragments are all through paths and nets whose
     exposed pins cannot be located, among them every net wired to an
     abstracted cell's pin.
 
@@ -485,15 +482,17 @@ def poly_dead_end_ohm(
     if sites is None or pin_points is None:
         return 0.0  # An unresolved external pin could drive any part of this net.
     continuous_poly = (role_region + channel).merged()
+    channel_poly = continuous_poly.interacting(channel)
     non_gate = (ref for ref, gate in zip(terminals, flags, strict=True) if not gate)
-    ports = _leading_contacts(
-        l2n, net, contacts, continuous_poly, sites, non_gate, drawn
+    ports, gate_poly = _contact_paths(
+        l2n, net, contacts, continuous_poly, channel_poly, sites, non_gate, drawn
     )
-    path = _through_poly(continuous_poly, channel, ports, drawn, pin_points)
+    path = _through_poly(gate_poly, ports, drawn, pin_points)
+    gate_index = index_for(gate_poly)
     dead_squares = 0.0
     for polygon, squares in zip(fragments, fragment_squares, strict=True):
         fragment = kdb.Region(polygon)
-        if fragment.interacting(channel).is_empty():
+        if gate_index.touching(polygon.bbox()).overlapping(fragment).is_empty():
             continue
         through = _through_squares(fragment, dbu, path, squares, contacts, drawn)
         dead_squares += max(0.0, squares - through)

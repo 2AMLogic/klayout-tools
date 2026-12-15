@@ -1,6 +1,6 @@
 """Which poly ohms of a net are a dead-end gate branch (issue #9918).
 
-`klayout_tools.extract_poly_dead_end` decides, per poly fragment that touches
+`klayout_tools.extract_poly_dead_end` decides, per poly fragment connected to
 a gate channel, how much of the fragment's own square count is poly that lies
 on no path between two non-gate ports. These tests draw that geometry by
 hand -- a 10 um strap with gate fingers across it, a contact at one end and a
@@ -344,7 +344,7 @@ def test_a_non_manhattan_fragment_stays_on_the_backbone():
     assert _dead_end(built, (chamfered, channel, contacts, drawn))[0] == 0.0
 
 
-def test_a_fragment_that_touches_no_gate_is_never_dead_end():
+def test_a_fragment_disconnected_from_the_gates_stays_on_the_backbone():
     built = _mixed_circuit([("M", "G"), ("R", "A")])
     fragment, channel, contacts, drawn = _geometry()
     elsewhere = kdb.Box(40000, 0, 60000, 400)  # a long poly lead, no gate near

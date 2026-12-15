@@ -138,6 +138,66 @@ def test_gate_lead_from_the_comb_to_the_head_is_dead_end(tmp_path):
     assert _emitted_head_ohm(long, 1) < 0.05 * growth
 
 
+def _jumpered_gate_lead_layout(height, *, heads=1, pin_on_comb=False):
+    layout = _make_gate_lead_mos_layout(left_head_gap=GAP if heads == 2 else None)
+    top = layout.top_cell()
+    poly = top.shapes(layout.layer(*POLY))
+    remaining = kdb.Region(poly) - kdb.Region(kdb.Box(4000, 1550, 5000, 2050))
+    left_head = 400 - GAP
+    if heads == 2:
+        remaining -= kdb.Region(kdb.Box(left_head, 1550, 400, 2050))
+    poly.clear()
+    poly.insert(remaining)
+
+    def box(layer, *coordinates):
+        top.shapes(layout.layer(*layer)).insert(kdb.Box(*coordinates))
+
+    box(POLY, 4200, 1600, 4600, height)
+    box(POLY, 4200, height - 400, 5400, height)
+    box(POLY, 5000, 1600, 5400, height)
+    box(LICON, 3730, 1715, 3900, 1885)
+    box(LICON, 4315, 1715, 4485, 1885)
+    box(LI, 3680, 1650, 4535, 1950)
+    if heads == 2:
+        # A fixed li1 path links the heads above the gate lead's jumper.
+        box(LI, left_head - 310, 1800, left_head - 110, 2600)
+        box(LI, left_head - 310, 2400, 5510, 2600)
+        box(LI, 5310, 1800, 5510, 2600)
+    if pin_on_comb:
+        for shape in list(top.shapes(layout.layer(*LI_LABEL)).each()):
+            if shape.text.string == "GATE":
+                shape.delete()
+        top.shapes(layout.layer(*POLY_PIN)).insert(
+            kdb.Text("GATE", kdb.Trans(1500, 1800))
+        )
+    return layout
+
+
+@pytest.mark.parametrize(("heads", "pin_on_comb"), [(1, False), (2, False), (1, True)])
+def test_gate_lead_crossing_a_metal_jumper(tmp_path, heads, pin_on_comb):
+    """The shared lead carries current only when the pin is on the comb."""
+    shallow, deep = [
+        _extract(
+            tmp_path,
+            _jumpered_gate_lead_layout(height, heads=heads, pin_on_comb=pin_on_comb),
+            f"jumper_{height}",
+        )
+        for height in (U_SHALLOW, U_DEEP)
+    ]
+    growth = _role_ohm(_net(deep, "GATE"), "poly") - _role_ohm(
+        _net(shallow, "GATE"), "poly"
+    )
+    assert growth > 4000.0
+    near = _emitted_head_ohm(shallow, heads)
+    far = _emitted_head_ohm(deep, heads)
+    if pin_on_comb:
+        assert far - near > 0.4 * growth
+        assert _dead_end_ohm(deep) == pytest.approx(_dead_end_ohm(shallow), rel=0.01)
+    else:
+        assert far == pytest.approx(near, rel=1e-9)
+        assert _dead_end_ohm(deep) - _dead_end_ohm(shallow) == pytest.approx(growth)
+
+
 def _across_gate_layout(depth):
     """Join a second resistor head to the first gate finger below the active.
 
