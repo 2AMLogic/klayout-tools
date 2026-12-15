@@ -50,6 +50,68 @@ def metal_components(
     return metals, groups
 
 
+def _ordinary_diffusion(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    layers: set[str],
+    metals: dict[str, kdb.Region],
+) -> kdb.Region | None:
+    """Collect S/D islands when the net has no other untraced conductors."""
+    import klayout.db as kdb
+
+    diffusion = kdb.Region()
+    modeled = {"contact", "poly", *metals, *(f"via{i}" for i in range(len(metals) - 1))}
+    for role in layers - modeled:
+        if role.endswith("_label") or role.startswith(("nfet_gate", "pfet_gate")):
+            continue
+        region = l2n.polygons_of_net(net, l2n.layer_index(role))
+        if role in {"nfet_sd", "pfet_sd"} or role.startswith(("nfet_sd_", "pfet_sd_")):
+            diffusion += region
+        elif not region.is_empty():
+            # A well, tap, derived terminal or drain marker can connect cuts
+            # beyond these islands. Leave its path in the shared budget.
+            return None
+    return diffusion.merged()
+
+
+def unmodeled_contact_bridge(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    layers: set[str],
+    metals: dict[str, kdb.Region],
+    groups: UnionFind,
+    cuts: kdb.Region,
+    poly: kdb.Region,
+) -> bool:
+    """Could pads in different metal groups connect below the modeled stack?"""
+    import klayout.db as kdb
+
+    first_metal = metals.get("metal0")
+    if first_metal is None:
+        return False
+
+    def metal_groups(contacts: kdb.Region) -> set[tuple[str, kdb.Polygon]]:
+        return {
+            groups.find(("metal0", pad))
+            for pad in first_metal.interacting(contacts).each()
+        }
+
+    other_cuts = cuts.interacting(first_metal).not_interacting(poly)
+    if len(metal_groups(other_cuts)) < 2:
+        return False
+    diffusion = _ordinary_diffusion(l2n, net, layers, metals)
+    if diffusion is None or not other_cuts.not_interacting(diffusion).is_empty():
+        return True
+    # An island may reach a cut that also touches poly. Count that cut as
+    # well when checking for a connection to a second metal group.
+    contact_index = index_for(cuts)
+    for island in diffusion.interacting(other_cuts).each():
+        nearby = contact_index.touching(island.bbox())
+        if len(metal_groups(nearby.interacting(kdb.Region(island)))) > 1:
+            return True
+    return False
+
+
 def well_pin_contacts(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,

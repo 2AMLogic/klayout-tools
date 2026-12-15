@@ -6635,11 +6635,13 @@ per-net lumped model would produce.
   a pin or device terminal, or connect those endpoints and the gates in
   its poly/metal graph. Examples include an abstracted cell's pin
   (`--abstract-cells`) and a MiM capacitor plate on a derived device layer.
-  Contacts from separate metal islands into diffusion or wells can also form
-  a path outside that graph. The extractor retains the shared budget when
-  more than one via-connected metal group has such contacts. In these cases
-  `poly_dead_end_ohm` is zero and the non-gate legs retain their weighted
-  share of the full measured poly resistance.
+  Separate metal groups with contacts to disjoint source/drain islands can
+  still be analyzed. The extractor retains the full poly budget on the
+  shared legs if the contacts reach a common diffusion island or another
+  connection below metal remains unresolved, such as taps into a shared
+  well. In those cases the integrity report gives `poly_dead_end_ohm` as
+  `null` and explains the uncertainty. A measured zero means the analysis
+  found no removable dead-end poly.
 
   On a net whose legs mix MOS gates with non-gate terminals the star then
   keeps the position weights over every leg for everything but the dead-end

@@ -1,5 +1,8 @@
 """Non-gate endpoints reached through continuous poly in the lumped star."""
 
+from collections import Counter
+from pathlib import Path
+
 import klayout.db as kdb
 import pytest
 
@@ -11,6 +14,7 @@ from test_extract_star_gate_poly_report import (
     LI_LABEL,
     LICON,
     _extract,
+    _make_gate_lead_mos_layout,
     _net,
     _role_ohm,
 )
@@ -126,6 +130,48 @@ def _bridged_pin_layout(depth, bridge):
     return layout
 
 
+def _diode_connected_layout(stub_extension):
+    layout = _make_gate_lead_mos_layout(stub_extension=stub_extension)
+    top = layout.top_cell()
+    for shape in list(top.shapes(layout.layer(*LI_LABEL)).each()):
+        if shape.is_text() and shape.text.string == "DRN":
+            shape.delete()
+    li = top.shapes(layout.layer(*LI))
+    pads = kdb.Region(li) - kdb.Region(kdb.Box(1700, 1000, 2300, 1400))
+    li.clear()
+    li.insert(pads)
+    for x in (1100, 2900):
+        li.insert(kdb.Box(x - 160, 1100, x + 160, 1950))
+        top.shapes(layout.layer(*LICON)).insert(kdb.Box(x - 85, 1715, x + 85, 1885))
+    return layout
+
+
+def _emitted_diode_load_head(report):
+    terminals = _net(report, "GATE")["terminals"]
+    assert Counter(t["terminal"] for t in terminals) == {"A": 1, "D": 2, "G": 4, "S": 2}
+    (leg,) = [t["leg_net"] for t in terminals if t["terminal"] == "A"]
+    (card,) = [
+        line.split()
+        for line in Path(report["netlist_path"]).read_text().splitlines()
+        if line.startswith("RGATE_t") and line.split()[1] == leg
+    ]
+    return float(card[3])
+
+
+def test_free_gate_finger_stays_off_the_head_with_disjoint_diffusion_pads(tmp_path):
+    short = _extract(tmp_path, _diode_connected_layout(0), "diode_short")
+    long = _extract(tmp_path, _diode_connected_layout(STUB), "diode_long")
+
+    assert _emitted_diode_load_head(long) == pytest.approx(
+        _emitted_diode_load_head(short)
+    )
+    growth = _role_ohm(_net(long, "GATE"), "poly") - _role_ohm(
+        _net(short, "GATE"), "poly"
+    )
+    assert growth > 1000.0
+    assert _dead_end_ohm(long) - _dead_end_ohm(short) == pytest.approx(growth)
+
+
 @pytest.mark.parametrize("bridge", ["diffusion", "well"])
 def test_poly_route_from_a_pin_across_two_contacted_pads(tmp_path, bridge):
     shallow, deep = [
@@ -133,7 +179,11 @@ def test_poly_route_from_a_pin_across_two_contacted_pads(tmp_path, bridge):
         for depth in (U_SHALLOW, U_DEEP)
     ]
     for report in (shallow, deep):
-        assert _dead_end_ohm(report) == 0.0
+        dominance = _net(report, "GATE")["integrity"]["poly_dominance"]
+        assert dominance["poly_dead_end_ohm"] is None
+        assert (
+            "connectivity for the split could not be established" in dominance["reason"]
+        )
     growth = _role_ohm(_net(deep, "GATE"), "poly") - _role_ohm(
         _net(shallow, "GATE"), "poly"
     )
@@ -167,7 +217,7 @@ def test_poly_route_to_a_mim_bottom_plate_through_upper_metal(tmp_path):
             output=str(tmp_path / f"mim_{depth}.spice"),
             parasitics=True,
         )
-        assert _dead_end_ohm(report, "DRIVE") == 0.0
+        assert _dead_end_ohm(report, "DRIVE") is None
         assert report["device_counts"]["cap_mim_2f0_m4m5_noshield"] == 1
         assert {t["terminal"] for t in _net(report, "DRIVE")["terminals"]} == {"A", "G"}
         values.append(

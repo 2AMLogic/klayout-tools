@@ -136,12 +136,18 @@ def test_integrity_reason_names_the_distributed_ladder_not_the_star():
     assert result["poly_dominant_nets"] == 1
 
 
-def test_integrity_reason_without_a_dead_end_measurement_does_not_claim_a_move():
-    for dead_end in (None, 0.0):
-        _, block = _dominance(_mixed_net_builder(poly_dead_end_ohm=dead_end))
-        assert block["status"] == "flagged"
-        assert "no dead-end gate poly was measured" in block["reason"]
-        assert "kept the measured" not in block["reason"]
+def test_integrity_reason_without_a_dead_end_measurement_names_the_fallback():
+    _, block = _dominance(_mixed_net_builder(poly_dead_end_ohm=None))
+    assert block["status"] == "flagged"
+    assert "retained the full poly budget" in block["reason"]
+    assert "connectivity for the split could not be established" in block["reason"]
+
+
+def test_integrity_reason_with_a_zero_measurement_names_the_shared_budget():
+    _, block = _dominance(_mixed_net_builder(poly_dead_end_ohm=0.0))
+    assert block["status"] == "flagged"
+    assert "found no removable dead-end gate poly" in block["reason"]
+    assert "kept the full poly budget" in block["reason"]
 
 
 def test_integrity_passes_poly_at_or_below_metal():

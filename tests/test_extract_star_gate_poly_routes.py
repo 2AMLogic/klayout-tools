@@ -322,8 +322,8 @@ def test_abstract_cell_poly_pin_to_resistor_head_stays_in_series(tmp_path):
         shallow, 1, near["net"]
     )
     assert rise > 0.4 * growth
-    assert _dead_end_ohm(shallow, near["net"]) == 0.0
-    assert _dead_end_ohm(deep, far["net"]) == 0.0
+    assert _dead_end_ohm(shallow, near["net"]) is None
+    assert _dead_end_ohm(deep, far["net"]) is None
 
 
 def _metal_resistor_layout(height):

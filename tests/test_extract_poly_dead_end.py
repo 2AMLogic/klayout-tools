@@ -281,7 +281,7 @@ def test_unresolved_exposed_pin_keeps_the_measured_poly(pin_labels):
 
     pin = built.circuit.create_pin("N")
     built.circuit.connect_pin(pin, built.net)
-    assert _dead_end(built, geometry, pin_labels=pin_labels)[0] == 0.0
+    assert _dead_end(built, geometry, pin_labels=pin_labels)[0] is None
 
 
 def test_dead_end_ohm_of_a_through_only_fragment_is_zero():
@@ -304,10 +304,10 @@ def test_dead_end_ohm_of_a_through_only_fragment_is_zero():
 @pytest.mark.parametrize("channel_length", [1000, 4000])
 def test_crossed_channel_adds_no_squares(channel_length):
     """Two end contacts span a channel in a 10 x 0.4 um strip."""
-    drawn = kdb.Region(STRAP)
+    poly = kdb.Region(STRAP)
     channel = kdb.Region(kdb.Box(3000, 0, 3000 + channel_length, 400))
-    measured = drawn - channel
-    drawn += kdb.Region(kdb.Box(10000, 0, 10400, 400))  # resistor beyond the cut face
+    measured = poly - channel
+    drawn = (poly + kdb.Region(BODY)).merged()
     contacts = kdb.Region([kdb.Box(0, 0, 200, 400), kdb.Box(9800, 0, 10000, 400)])
     built = _mixed_circuit([("M", "G"), ("R", "A")])
     dead, (_, total, _) = _dead_end(built, (measured, channel, contacts, drawn))
@@ -387,7 +387,7 @@ def test_unlocated_device_terminal_keeps_the_shared_poly(terminal_regions):
     ohm, _ = _dead_end(
         built, _geometry(contact=False), terminal_regions=terminal_regions
     )
-    assert ohm == 0.0
+    assert ohm is None
 
 
 def test_the_answer_never_exceeds_the_measured_poly_term():
@@ -463,4 +463,4 @@ def test_a_net_wired_to_an_abstracted_cells_pin_keeps_the_measured_poly():
     built.circuit.create_subcircuit(driver, "X0").connect_pin(pin.id(), built.net)
     built.driver = driver  # KLayout owns the C++ circuit: keep the wrapper alive
     assert built.net.subcircuit_pin_count() == 1
-    assert _dead_end(built, geometry)[0] == 0.0
+    assert _dead_end(built, geometry)[0] is None

@@ -500,7 +500,9 @@ propagation, to `extraction.parasitic_integrity` and its summed multi-top
 form. No field was removed, renamed or retyped, so **no `schema_version`
 bump**; a consumer must treat the counter as optional on reports written
 before the change (`klt pex`'s multi-top sum emits it only when a leg's
-report carries it). The same change moves the dead-end part of a lumped
+report carries it). For a mixed net, a `null` `poly_dead_end_ohm` means no
+measurement was available. Zero means the analysis found no removable
+dead-end poly. The same change moves the dead-end part of a lumped
 star's poly term onto its MOS gate legs, which alters the leg values in
 `parasitics.nets[].terminals[]` (`resistance_ohm`) — not a net's
 `resistance_ohm`, `by_layer[]` or any capacitance — on a net that mixes gate

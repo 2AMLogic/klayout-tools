@@ -24,6 +24,7 @@ from .extract_poly_current_path import current_carrying_nodes
 from .extract_poly_endpoint_geometry import (
     endpoint_ports,
     metal_components,
+    unmodeled_contact_bridge,
 )
 from .extract_star_gate_poly import gate_terminal_flags
 from .resistor_mesh import decompose_manhattan_polygon
@@ -177,15 +178,9 @@ def _contact_paths(
     metal_ports, poly_plates = endpoints
     first_metal = metals.get("metal0", kdb.Region())
 
-    # Diffusion, wells and other conductors below metal can bridge separate
-    # pads. If cuts leave more than one metal group, the poly/metal graph
-    # alone cannot establish which branches are dead.
-    other_cuts = cuts.not_interacting(continuous_poly)
-    access = {
-        groups.find(("metal0", pad))
-        for pad in first_metal.interacting(other_cuts).each()
-    }
-    if len(access) > 1:
+    if unmodeled_contact_bridge(
+        l2n, net, layers, metals, groups, cuts, continuous_poly
+    ):
         return None
     landings = _poly_contacts(continuous_poly, cuts, first_metal, groups)
     poly_pins = [kdb.Point(site.x, site.y) for site in sites if site.role == "poly"]
@@ -419,14 +414,12 @@ def poly_dead_end_ohm(
     drawn: kdb.Region | None,
 ) -> float | None:
     """The part of ``net``'s poly series R (``role_r_ohm``) that is dead-end
-    gate branch, in ohms -- or ``None`` when the question does not arise: the
-    net's terminals are not a mix of MOS gates and non-gate terminals, it has
-    no gate channel in this layout, or ``fragment_squares`` (each fragment's
-    own square count, in ``role_region.merged()`` order) does not line up
-    with its fragments. ``0.0`` leaves the plain split in place. That includes
-    nets whose gate-connected fragments are all through paths and nets with
-    an unresolved endpoint or an unmodeled conductor connection. An abstracted cell's
+    gate branch, in ohms. ``None`` means the analysis does not apply or could
+    not make a measurement. That includes nets without mixed terminals or a
+    gate channel, a mismatch between the fragments and ``fragment_squares``,
+    and unresolved endpoints or conductor connections. An abstracted cell's
     pin is unresolved because its access geometry is unavailable here.
+    A measured ``0.0`` also leaves the plain split in place.
 
     ``channel_indices`` are the layers the poly role subtracts (the gate
     channels); ``contacts`` and ``drawn`` are the net's contact landings and
@@ -448,7 +441,7 @@ def poly_dead_end_ohm(
     sites = _pin_sites(l2n, net)
     pin_points = None if sites is None else _poly_pin_points(sites, role_region)
     if sites is None or pin_points is None:
-        return 0.0  # An unresolved external pin could drive any part of this net.
+        return None  # An unresolved external pin could drive any part of this net.
     continuous_poly = (role_region + channel).merged()
     channel_poly = continuous_poly.interacting(channel)
     non_gate = [ref for ref, gate in zip(terminals, flags, strict=True) if not gate]
@@ -463,7 +456,7 @@ def poly_dead_end_ohm(
         drawn,
     )
     if paths is None:
-        return 0.0
+        return None
     ports, gate_poly, poly_plates = paths
     path = _through_poly(gate_poly, ports, drawn, pin_points, poly_plates)
     gate_index = index_for(gate_poly)

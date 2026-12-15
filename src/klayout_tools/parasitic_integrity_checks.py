@@ -267,7 +267,13 @@ def _poly_dominance_reason(
             "included, along its segments -- no gate-poly correction is "
             "applied, so the poly is in series with every terminal"
         )
-    if dead_end is not None and dead_end > 0.0:
+    if dead_end is None:
+        return "gate_poly", head + (
+            "no dead-end gate poly was measured. The star retained the full "
+            "poly budget because connectivity for the split could not be "
+            "established -- cross-check with --resistance-graph"
+        )
+    if dead_end > 0.0:
         return "gate_poly", head + (
             "the star kept the measured dead-end gate poly "
             "(poly_dead_end_ohm) off the non-gate legs; poly that joins "
@@ -275,9 +281,9 @@ def _poly_dominance_reason(
             "--resistance-graph"
         )
     return "gate_poly", head + (
-        "no dead-end gate poly was measured (poly that touches a gate also "
-        "joins non-gate ports), so the star kept the poly on every leg -- "
-        "cross-check with --resistance-graph"
+        "the analysis found no removable dead-end gate poly, so the star "
+        "kept the full poly budget on the shared legs -- cross-check with "
+        "--resistance-graph"
     )
 
 
