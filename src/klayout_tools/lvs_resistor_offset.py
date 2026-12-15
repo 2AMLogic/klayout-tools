@@ -92,21 +92,22 @@ def post_combine_resistor_offset(
     netlist: kdb.Netlist,
     deck: ExtractionDeck,
     opts: _LvsRunOptions,
+    *,
+    combine_incomplete: bool,
 ) -> list[dict[str, Any]]:
-    """Apply the deferred correction once per post-combine device (issue
-    #559/#585), then disclose what the fold absorbed (issue #3017).
+    """Apply the deferred correction once per surviving device (issues #559/#585).
 
-    Called only after a clean combine (``lvs.py`` reaches it inside its
-    ``not combine_incomplete`` block). Returns ``[]`` without applying
-    anything when ``options.apply_resistor_fixed_offset`` is ``false``
-    (issue #9923): no head term was charged, so a
-    ``device.series_fold_offset_absorbed`` entry would describe a run that
-    did not happen.
+    After a symmetric rollback the correction applies to each restored
+    primitive, and ``combine_incomplete`` suppresses the fold disclosure
+    (issue #3017). Turning off ``options.apply_resistor_fixed_offset`` skips
+    both the correction and the disclosure (issue #9923).
     """
     if not opts.apply_resistor_fixed_offset:
         return []
     apply_resistor_fixed_offset_corrections(netlist, deck)
-    return _series_fold_offset_absorbed_warnings(pre_combine_netlist, netlist, deck)
+    return _series_fold_offset_absorbed_warnings(
+        pre_combine_netlist, netlist, deck, combine_incomplete=combine_incomplete
+    )
 
 
 def _series_chain_lengths(pre_circuit: Any, class_name: str, interior: set[str]):

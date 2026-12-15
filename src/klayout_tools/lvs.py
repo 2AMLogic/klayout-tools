@@ -3520,7 +3520,11 @@ def _select_resolve_and_combine(
             # `options.apply_resistor_fixed_offset` is false (issue #9923).
             combine_warnings.extend(
                 post_combine_resistor_offset(
-                    layout_snapshot, layout_netlist, layout_deck, opts
+                    layout_snapshot,
+                    layout_netlist,
+                    layout_deck,
+                    opts,
+                    combine_incomplete=combine_incomplete,
                 )
             )
 
