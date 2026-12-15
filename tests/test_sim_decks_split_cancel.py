@@ -166,13 +166,47 @@ def test_collect_partial_sees_a_cancellation_the_map_records_as_submitted(
     document = json.loads(_map(tmp_path).read_text())
     document["shards"][1]["state"] = "submitted"
     _map(tmp_path).write_text(json.dumps(document))
+    cancelled_job = document["shards"][1]["job_id"]
+
+    def job_exists(config, job_id):
+        if job_id == cancelled_job:
+            raise sb.BatchError("throttled reading job.json")
+        return True
+
+    status_reads = Mock(wraps=sb._read_status)
+    monkeypatch.setattr(sb, "job_exists", job_exists)
+    monkeypatch.setattr(sb, "_read_status", status_reads)
     code, report, _ = _attach(tmp_path, request, capsys, "--collect-partial")
 
     assert code == EXIT_CORNER_ERRORED
     assert _states(report) == ["collected", "failed", "collected"]
     assert _codes(report)[2:4] == ["batch_job_cancelled"] * 2
+    assert [call.args[1] for call in status_reads.call_args_list].count(
+        cancelled_job
+    ) == 1
     remote = report["environment"]["remote"]
     assert "unfinished_shards" not in remote and "resumable" not in remote
+
+
+@pytest.mark.parametrize("attach_flags", [(), ("--collect-partial",)])
+def test_attach_clears_old_artifacts_for_cancelled_decks(
+    tmp_path, monkeypatch, capsys, attach_flags
+):
+    _fleet, request = _run_then_say(tmp_path, monkeypatch, {1: _CANCELLED})
+    outdir = tmp_path / "out"
+    for index in range(6):
+        (outdir / f"d{index}" / "stdout.bin").write_bytes(b"previous run\n")
+
+    code, report, _ = _attach(tmp_path, request, capsys, *attach_flags)
+
+    assert code == EXIT_CORNER_ERRORED
+    assert _states(report) == ["collected", "failed", "collected"]
+    assert not (outdir / "d2").exists()
+    assert not (outdir / "d3").exists()
+    for index in (0, 1, 4, 5):
+        assert (outdir / f"d{index}" / "stdout.bin").read_bytes() == (
+            b"ngspice-46 stub banner\n"
+        )
 
 
 def test_collect_partial_keeps_an_unlaunched_shard_unfinished(
