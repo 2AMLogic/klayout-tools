@@ -31,8 +31,16 @@
   acknowledgement was lost. An outcome that remains unknown produces
   `batch_launch_outcome_unknown`. An inconclusive fleet status check before
   dispatch produces `batch_shard_status_unknown`, including in the blocking
-  report's deck diagnostics. The original request can keep
-  `options.resume: true` for split-map submission and attach recovery.
+  report's deck diagnostics. A later status read that shows the job
+  running, finished or cancelled settles that shard: the retry (and
+  `--attach` on a deck shard map, which now records it) writes `launched` or
+  `cancelled` into the map and drops the earlier status error, so a status
+  object that later disappears cannot make the job launch twice. The
+  blocking run keeps a slot reserved for such a shard, and for one whose
+  launch command ended without a recorded outcome, and does not start
+  shards it cannot fit: each is a failed shard with `batch_concurrency_cap`,
+  left `pending` in the map under its job ID for `--submit-only`. The
+  original request can keep `options.resume: true` for split-map submission and attach recovery.
   `--attach` on the map of a blocking `--resume` returns the skipped decks
   from their verified completion records, or reports them as
   `batch_deck_not_submitted` errors.

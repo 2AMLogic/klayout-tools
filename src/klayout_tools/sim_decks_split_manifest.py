@@ -8,7 +8,13 @@ import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch, sim_batch_receipt, sim_batch_shard_map, sim_batch_shards
+from . import (
+    output_lock,
+    sim_batch,
+    sim_batch_receipt,
+    sim_batch_shard_map,
+    sim_batch_shards,
+)
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
@@ -21,6 +27,10 @@ LOCATION_CHANGED_CODE = "batch_location_changed"
 _LOCATION_KEYS = ("jobs_prefix", "region", "profile", "bucket_sha256")
 #: States of a shard whose job was uploaded to the campaign bucket.
 _UPLOADED = ("submitted", "launching", "launched", "collected", "cancelled")
+#: States of a shard the map does not yet show a worker or the fleet acting on.
+UNSETTLED_STATES = ("pending", "submitted", "launching")
+#: The document keys that are not job location or request identity.
+_ENTRY_KEYS = ("schema_version", "fingerprint", "hosts", "shards")
 
 
 def read_plan(
@@ -194,6 +204,38 @@ def publish_plan(
     )
     manifest.flush()
     return manifest
+
+
+def record_evidence(path: str, evidence: dict[int, str]) -> None:
+    """Save into the map what an ``--attach`` read of the fleet showed.
+
+    ``evidence`` maps a shard index to ``launched`` (a worker picked the job up
+    or finished it) or ``cancelled`` (the fleet cancelled it). The map is the
+    only memory a later ``--submit-only`` has: a job that left its status object
+    unreadable, or removed it, reads as pending again, and a map that still
+    lists the shard ``submitted`` would launch it a second time. Only a shard
+    the map lists as awaiting launch changes, in the order ``mark`` enforces.
+    The map's directory is owned for the read-modify-write.
+    """
+    with output_lock.hold_output_dir(os.path.dirname(os.path.abspath(path))):
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        hosts = int(document["hosts"])
+        prior = {
+            str(entry["index"]): entry
+            for entry in sim_batch_shard_map.active_entries(document, hosts)
+        }
+        manifest = sim_batch._ShardManifest(
+            path,
+            document["fingerprint"],
+            hosts,
+            prior=prior,
+            location={k: v for k, v in document.items() if k not in _ENTRY_KEYS},
+            write=_required_writer(),
+        )
+        for index, state in sorted(evidence.items()):
+            if prior[str(index)].get("state") in UNSETTLED_STATES:
+                manifest.mark(index, state)
 
 
 def _required_writer() -> Callable[[str, dict[str, Any]], None]:

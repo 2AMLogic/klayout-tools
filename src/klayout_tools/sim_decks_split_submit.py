@@ -55,6 +55,11 @@ from .sim_errors import SimError
 
 _AWAITING_LAUNCH = {"new", "pending", "submitted"}
 _POSSIBLY_ACTIVE = {"launching", "launched", UNKNOWN_STATE}
+#: Shards an earlier read left without an answer, and the failures it raised.
+_UNSETTLED = {"launching", UNKNOWN_STATE}
+_UNSETTLED_CODES = {STATUS_UNKNOWN_CODE, LAUNCH_UNKNOWN_CODE}
+#: Fleet states that prove a worker picked a job up, or that it was cancelled.
+_SETTLES = WORKER_STATES | {CANCELLED_STATE}
 #: Failures that a re-run of the same command does not resolve.
 _NOT_RETRYABLE = {
     BATCH_JOB_CANCELLED_CODE,
@@ -159,12 +164,7 @@ def _launch_available(
         watch.watch.start_retry_pass([shard["index"] for shard in pending])
         while pending:
             if len(active) + len(pending) > cap:
-                still_active = pool.map(_is_active, active)
-                active = [
-                    shard
-                    for shard, busy in zip(active, still_active, strict=True)
-                    if busy
-                ]
+                active = _refresh_active(active, manifest, pool, failures)
             slots = cap - len(active)
             if slots <= 0:
                 failures.extend(
@@ -182,10 +182,41 @@ def _launch_available(
     return failures
 
 
-def _is_active(shard: dict[str, Any]) -> bool:
-    if shard.get("observed_terminal"):
-        return False
-    return _remote_state(shard) not in sim_batch.BATCH_TERMINAL_STATES
+def _refresh_active(
+    active: list[dict[str, Any]],
+    manifest: sim_batch._ShardManifest,
+    pool: ThreadPoolExecutor,
+    failures: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Read the status of every shard that may hold a slot; return the ones
+    whose job has not finished.
+
+    A read that settles a shard an earlier read left open -- ``unknown`` or
+    ``launching`` -- is recorded in the shard map like the first read of a
+    run, and replaces the failure that earlier read raised: the job is known
+    to have started or been cancelled, so no later retry may launch it again
+    if its status object has gone.
+    """
+    unread = [shard for shard in active if not shard.get("observed_terminal")]
+    states = {
+        shard["index"]: state
+        for shard, state in zip(unread, pool.map(_remote_state, unread), strict=True)
+    }
+    busy = []
+    for shard in unread:
+        state = states[shard["index"]]
+        if shard["state"] in _UNSETTLED and state in _SETTLES:
+            failures[:] = [
+                failure
+                for failure in failures
+                if failure["index"] != shard["index"]
+                or failure["code"] not in _UNSETTLED_CODES
+            ]
+            if failure := _observe_job(shard, state, manifest):
+                failures.append(failure)
+        if state not in sim_batch.BATCH_TERMINAL_STATES:
+            busy.append(shard)
+    return busy
 
 
 def _remote_state(shard: dict[str, Any]) -> str:

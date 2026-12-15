@@ -46,7 +46,13 @@ from .sim_decks_split_failure import (
     failure_report,
     held_back_report,
 )
-from .sim_decks_split_launch import SplitLaunchWatch, pin_staged_inputs
+from .sim_decks_split_launch import (
+    STATUS_UNKNOWN_CODE,
+    UNLAUNCHED_REMEDY,
+    LaunchSlots,
+    SplitLaunchWatch,
+    pin_staged_inputs,
+)
 from .sim_errors import SimError
 
 
@@ -188,6 +194,14 @@ def _prepare_slices(
     return prepared
 
 
+def _deferred_message(index: int, job_id: str, cap: int) -> str:
+    return (
+        f"shard {index} ({job_id}) was not started: an earlier shard's fleet status "
+        f"could not be read, so its slot under max_concurrent_jobs={cap} may still "
+        f"be in use; {UNLAUNCHED_REMEDY}"
+    )
+
+
 def run_split(
     request: dict[str, Any],
     pending_request: dict[str, Any],
@@ -218,6 +232,8 @@ def run_split(
 
     refusal = RunnerVersionRefusal()
     watch = SplitLaunchWatch(len(prepared))
+    cap = max(1, min((config0.max_concurrent_jobs or len(prepared)), len(prepared)))
+    slots = LaunchSlots(cap)
 
     def run_one(shard: PreparedShard) -> tuple[dict[str, Any], dict[str, Any]]:
         index, ids = shard.index, shard.ids
@@ -236,9 +252,28 @@ def run_split(
             return held_back_report(worker, message, outdir), _shard_summary(
                 index, ids, job_id, "failed"
             )
+        if not slots.enter():
+            watch.finished(index)
+            message = _deferred_message(index, job_id, cap)
+            print(f"klt sim: notice: {message}", file=sys.stderr)
+            report = failure_report(
+                worker,
+                code=sim_batch.BATCH_CONCURRENCY_CAP_CODE,
+                message=message,
+                outdir=outdir,
+            )
+            return report, _shard_summary(index, ids, job_id, "failed")
+        phases: list[str] = []
+        keep_slot = False
         try:
             watch.submit(config, job_id, spec, manifest=manifest, index=index)
-            watch.launch(config, job_id, manifest=manifest, index=index)
+            watch.launch(
+                config,
+                job_id,
+                manifest=manifest,
+                index=index,
+                record_state=phases.append,
+            )
             report = sim_decks_collect.collect(
                 config,
                 job_id,
@@ -251,6 +286,8 @@ def run_split(
             manifest.mark(index, "collected")
             state = "collected" if report.get("status") == "pass" else "failed"
         except sim_batch.BatchError as exc:
+            # The fleet may be running a job whose status or launch outcome is unknown.
+            keep_slot = exc.code == STATUS_UNKNOWN_CODE or phases[-1:] == ["launching"]
             report = failure_report(
                 worker,
                 code=exc.code or "batch_error",
@@ -259,11 +296,11 @@ def run_split(
             )
             state = "failed"
         finally:
+            slots.leave(keep=keep_slot)
             watch.finished(index)
         return report, _shard_summary(index, ids, job_id, state)
 
-    cap = (config0.max_concurrent_jobs or len(prepared)) if prepared else 1
-    with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
+    with ThreadPoolExecutor(max_workers=cap) as pool:
         results = list(pool.map(run_one, prepared))
     manifest.flush()
     watch.close(manifest)

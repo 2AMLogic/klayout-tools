@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -109,6 +110,40 @@ def pin_staged_inputs(
     return replace(spec, inputs=tuple(inputs)), sim_batch_shards._canonical_sha256(
         [worker, files]
     )
+
+
+class LaunchSlots:
+    """The ``max_concurrent_jobs`` launch slots of one blocking split run.
+
+    A shard holds a slot from its upload until its job is collected or its
+    failure is certain. A shard whose status could not be read, or whose
+    launch command ended without saying whether a worker started, keeps its
+    slot (``leave(keep=True)``): the fleet may count that job against the cap.
+    ``enter`` waits for a slot a running shard can still free, and returns
+    ``False`` once none can be freed -- the shards left over are deferred,
+    each under the job id its map entry already holds.
+    """
+
+    def __init__(self, cap: int) -> None:
+        self._free = cap
+        self._running = 0
+        self._changed = threading.Condition()
+
+    def enter(self) -> bool:
+        with self._changed:
+            while self._free == 0 and self._running:
+                self._changed.wait()
+            if self._free == 0:
+                return False
+            self._free -= 1
+            self._running += 1
+            return True
+
+    def leave(self, *, keep: bool) -> None:
+        with self._changed:
+            self._running -= 1
+            self._free += 0 if keep else 1
+            self._changed.notify_all()
 
 
 def note_unlaunched_shard(index: int, job_id: str, state: str) -> None:

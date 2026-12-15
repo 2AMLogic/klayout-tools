@@ -15,7 +15,9 @@ request order; one with no usable record is reported as an error unit.
 from __future__ import annotations
 
 import json
-from typing import Any
+import sys
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from . import (
     sim_batch,
@@ -27,6 +29,7 @@ from . import (
     sim_decks_resume,
     sim_decks_split,
 )
+from .output_lock import OutputLockError
 from .sim_batch_cancel import terminal_or_cancelled
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_batch_transport import PENDING_STATE
@@ -37,8 +40,11 @@ from .sim_decks_split_launch import (
     note_unlaunched_shard,
     read_shard_state,
 )
-from .sim_decks_split_manifest import SLICES_KEY
+from .sim_decks_split_manifest import SLICES_KEY, UNSETTLED_STATES, record_evidence
 from .sim_errors import SimError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 #: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
 SHARD_UNFINISHED_CODE = "batch_shard_unfinished"
@@ -155,7 +161,14 @@ def attach_split(
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
             )
             report, state = _attach_shard(
-                config, job_id, entry, worker, outdir, collect_partial, request
+                config,
+                job_id,
+                entry,
+                worker,
+                outdir,
+                collect_partial,
+                request,
+                partial(_record_evidence, manifest_path, index, entry),
             )
         except sim_batch.BatchError as exc:
             if exc.code != BATCH_JOB_CANCELLED_CODE:
@@ -230,11 +243,13 @@ def _attach_shard(
     outdir: str,
     collect_partial: bool,
     policy: dict[str, Any] | None,
+    record: Callable[[str], None],
 ) -> tuple[dict[str, Any], str]:
     """Collect one recorded shard; returns its report and its state
     (``collected`` / ``failed`` / the non-terminal state that was found).
     ``policy`` is the submitter's request, whose PDK policy grades a
-    collected shard (issue #9399)."""
+    collected shard (issue #9399). ``record`` saves what the fleet showed for
+    a shard the map lists as awaiting launch."""
     if entry.get("state") == "failed" and (
         message := entry.get("runner_version_refusal")
     ):
@@ -244,7 +259,7 @@ def _attach_shard(
         "submitted",
         CANCELLED_STATE,
     ):
-        state = _attach_state(config, job_id, entry)
+        state = _attach_state(config, job_id, entry, record)
         if collect_partial and state not in sim_batch.BATCH_TERMINAL_STATES:
             return _unfinished_report(worker, job_id, state, outdir), state
         if state == "unlaunched":
@@ -264,13 +279,35 @@ def _attach_shard(
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
-def _attach_state(config: Any, job_id: str, entry: dict[str, Any]) -> str:
+def _record_evidence(
+    manifest_path: str, index: int, entry: dict[str, Any], state: str
+) -> None:
+    """Keep what this attach saw of a shard the map lists as awaiting launch,
+    so a later ``--submit-only`` cannot launch it again once its status object
+    is unreadable or gone. Collecting never fails for want of the write."""
+    if entry.get("state") not in UNSETTLED_STATES:
+        return
+    try:
+        record_evidence(manifest_path, {index: state})
+    except (OutputLockError, SimError, OSError, ValueError) as exc:
+        print(
+            f"klt sim: notice: could not record the fleet state of shard {index} "
+            f"in {manifest_path}: {exc}",
+            file=sys.stderr,
+        )
+
+
+def _attach_state(
+    config: Any, job_id: str, entry: dict[str, Any], record: Callable[[str], None]
+) -> str:
     """Prefer worker evidence over an older client-side launch phase."""
     awaiting_launch = entry.get("state") in ("pending", "submitted")
     state = read_shard_state(config, job_id, missing_as_pending=awaiting_launch)
     if state in WORKER_STATES:
+        record("launched")
         return state
     if state == CANCELLED_STATE or entry.get("state") == CANCELLED_STATE:
+        record(CANCELLED_STATE)
         terminal_or_cancelled(job_id, {"state": CANCELLED_STATE})
     if state == PENDING_STATE and awaiting_launch:
         return "unlaunched"

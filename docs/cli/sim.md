@@ -1777,7 +1777,11 @@ shards above. The exit code is `4`
 (incomplete). With every shard `done` the report equals a plain `--attach`;
 with none done every unit is lost. The map is changed only by collected state,
 so a later plain `--attach` (or `--resume`) still finishes the remaining
-shards. Without `--attach <shard map>` the flag is refused
+shards. (A split deck list's map also records a fleet fact the read confirmed
+for a shard it lists as `pending`, `submitted` or `launching`: `launched` when a
+worker picked the job up or finished it, `cancelled` when the fleet cancelled
+it. It never advances a shard otherwise, and a failed write only prints a
+notice.) Without `--attach <shard map>` the flag is refused
 (`error.code: "collect_partial_requires_attach"`).
 
 For a split `decks` request the same flags apply, with deck ids in place of
@@ -1879,6 +1883,12 @@ every slot is still occupied, the command leaves the deferred shards in the
 map, returns exit `1` with `batch_concurrency_cap`, and names their job IDs.
 Re-run once a slot frees up. The cap check reads job status as needed during
 submission and returns immediately when it cannot admit another shard.
+A later read can settle a shard whose first read was unreadable. When it
+shows a worker running or finished the job, the map records the shard as
+`launched`; when it shows a cancellation, the map records `cancelled` and the
+command reports `batch_job_cancelled`. In both cases the command no longer
+reports `batch_shard_status_unknown` for that shard, and a retry whose status
+object has since gone sends no launch command for it.
 
 Meanwhile `--attach <map> --collect-partial` collects the finished shards
 and lists those awaiting launch as `unlaunched`. An inconclusive status
@@ -1886,7 +1896,13 @@ read appears as `unknown`. A plain `--attach` names
 the unlaunched shards on stderr.
 The blocking run reports the same way: a shard left unlaunched is a failed
 shard in the report, the map keeps it `submitted`, and stderr names the
-`--submit-only` re-run.
+`--submit-only` re-run. The blocking run's cap holds a slot for a shard whose
+status could not be read (`batch_shard_status_unknown`) and for one whose launch
+command ended without saying whether a worker started (`launching` in the map),
+because the fleet may be running that job. Shards the run has not reached when
+no slot can still free up are not uploaded: each is a failed shard with
+`batch_concurrency_cap`, the map keeps it `pending` under its recorded job ID,
+and `--submit-only` with the same request and `-o` starts it.
 
 Interrupted-shard retry stays with 2am's `reconcile`; the client never
 re-launches an `interrupted` job. To lose less work per reclaim, use smaller
