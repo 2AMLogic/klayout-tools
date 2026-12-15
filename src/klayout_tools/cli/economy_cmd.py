@@ -3,6 +3,7 @@
 import argparse
 
 from ..economy import EconomyError
+from ..economy_content import parse_content_layers
 from ..economy_device_classes import check_device_class_args
 from ..economy_footprint import economy_report_with_footprint
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_table
@@ -65,6 +66,9 @@ def run(args: argparse.Namespace) -> int:
         )
     try:
         check_device_class_args(args.deck, args.device_class_map, args.device_classes)
+        content_layers = parse_content_layers(
+            args.content_layers, "--content-layers", EconomyError
+        )
     except EconomyError as exc:
         return emit_error(
             "economy",
@@ -79,6 +83,7 @@ def run(args: argparse.Namespace) -> int:
             grid_cols=args.grid_cols,
             grid_rows=args.grid_rows,
             max_empty_regions=args.max_empty_regions,
+            content_layers=content_layers,
             budget_um2=args.budget_um2,
             reference_area_um2=args.reference_area_um2,
             area_eff_max_dead_margin_um=args.area_eff_max_dead_margin_um,
@@ -276,6 +281,8 @@ def _print_text(report: dict) -> None:
         f"  ({report['bbox_area_um2']:.3f} um2 / {report['bbox_area_mm2']:.6f} mm2)"
     )
     print(f"aspect_ratio: {report['aspect_ratio']}")
+    content = report["content_layers"]
+    print(f"content_layers: {content['source']} {', '.join(content['layers'])}")
     print(f"utilization: {report['utilization']:.4f}")
     print(f"bbox_tightness: {report['bbox_tightness']:.4f}")
     m = report["dead_margins_um"]

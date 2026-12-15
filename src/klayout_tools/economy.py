@@ -59,12 +59,17 @@ The whitespace grid uses ``klayout.db`` region math directly on GDS/OASIS geomet
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
-from ._annotation import is_reserved_annotation_layer
 from ._layout import bbox_um_dict, cells_in_hierarchy, load_layout, resolve_top_cell
 from ._provenance import build_provenance
 from .economy_bands import leaf_bands
+from .economy_content import (
+    content_selection,
+    merged_region,
+    reserved_annotation_pairs,
+)
 from .economy_device_classes import (
     attach_device_classes,
     check_device_class_args,
@@ -106,40 +111,6 @@ class EconomyError(Exception):
     """
 
 
-def _annotation_pairs(layout: Any) -> set[tuple[int, int]]:
-    pairs = set()
-    for li in layout.layer_indexes():
-        info = layout.get_info(li)
-        if is_reserved_annotation_layer(info.layer, info.datatype):
-            pairs.add((info.layer, info.datatype))
-    return pairs
-
-
-def _merged_region(
-    kdb: Any,
-    layout: Any,
-    shapes_source: Any,
-    annotation_pairs: set[tuple[int, int]],
-    *,
-    recursive: bool,
-) -> Any:
-    """Merged ``Region`` of every non-annotation-layer shape under
-    ``shapes_source`` (a ``Cell``), flattened (``recursive=True``, via
-    ``begin_shapes_rec``) or local-only (``recursive=False``, via
-    ``cell.shapes(layer)``).
-    """
-    region = kdb.Region()
-    for li in layout.layer_indexes():
-        info = layout.get_info(li)
-        if (info.layer, info.datatype) in annotation_pairs:
-            continue
-        if recursive:
-            region += kdb.Region(shapes_source.begin_shapes_rec(li))
-        else:
-            region += kdb.Region(shapes_source.shapes(li))
-    return region.merged()
-
-
 def _per_cell_utilization(
     kdb: Any,
     layout: Any,
@@ -163,7 +134,7 @@ def _per_cell_utilization(
     """
     entries: list[dict[str, Any]] = []
     for cell in cells_in_hierarchy(layout, top_cell):
-        local_drawn = _merged_region(
+        local_drawn = merged_region(
             kdb, layout, cell, annotation_pairs, recursive=False
         )
         if local_drawn.is_empty():
@@ -217,7 +188,7 @@ def _attribution_block(
 
     def drawn_area(child: Any) -> float:
         if child.cell_index() not in drawn_cache:
-            drawn_cache[child.cell_index()] = _merged_region(
+            drawn_cache[child.cell_index()] = merged_region(
                 kdb, layout, child, annotation_pairs, recursive=True
             ).area()
         return drawn_cache[child.cell_index()]
@@ -247,7 +218,7 @@ def _attribution_block(
     sum_children = sum(ibox.area() for _, ibox in placed)
     overlap = sum_children - union.area()
 
-    top_local = _merged_region(kdb, layout, top_cell, annotation_pairs, recursive=False)
+    top_local = merged_region(kdb, layout, top_cell, annotation_pairs, recursive=False)
     remainder = (kdb.Region(bbox) - union).merged()
     gap_total, gaps = gap_rows(
         kdb,
@@ -279,6 +250,7 @@ def economy_report(
     grid_cols: int = DEFAULT_GRID_COLS,
     grid_rows: int = DEFAULT_GRID_ROWS,
     max_empty_regions: int = DEFAULT_MAX_EMPTY_REGIONS,
+    content_layers: Sequence[Sequence[int]] | None = None,
     budget_um2: float | None = None,
     reference_area_um2: float | None = None,
     area_eff_max_dead_margin_um: float | None = None,
@@ -308,6 +280,16 @@ def economy_report(
     top cell has no geometry at all (an empty bounding box -- there is no
     meaningful density/whitespace report for a cell with nothing drawn).
     ``grid_cols``/``grid_rows``/``max_empty_regions`` must be positive.
+
+    ``content_layers`` (issue #9940) restricts the top-level drawn-area,
+    utilization, tightness, dead-margin, whitespace-grid and empty-region
+    figures -- and the ``area_eff`` checks built on them -- to the union of
+    the named ``(layer, datatype)`` pairs, so a full-bbox boundary or a
+    blanket well layer no longer saturates them. The measurement frame stays
+    the full top-cell bbox. ``None`` selects every non-annotation layer of
+    the stream; the ``cells`` block keeps that default either way. The
+    normalized selection and its digest are echoed in ``content_layers``
+    (see :mod:`klayout_tools.economy_content`).
 
     ``area_eff_*`` parameters check a block's **AREA-EFF** spec row (issue
     #1086) -- the layout-efficiency counterpart to an absolute area
@@ -373,8 +355,16 @@ def economy_report(
     if bbox.empty():
         raise EconomyError(f"top cell '{top_cell.name}' has no geometry")
 
-    annotation_pairs = _annotation_pairs(layout)
-    drawn = _merged_region(kdb, layout, top_cell, annotation_pairs, recursive=True)
+    annotation_pairs = reserved_annotation_pairs(layout)
+    selection = content_selection(layout, content_layers, EconomyError)
+    drawn = merged_region(
+        kdb,
+        layout,
+        top_cell,
+        annotation_pairs,
+        recursive=True,
+        layer_indexes=selection.layer_indexes,
+    )
 
     bbox_area_um2 = bbox.area() * dbu * dbu
     drawn_area_um2 = drawn.area() * dbu * dbu
@@ -434,6 +424,7 @@ def economy_report(
         "annotation_layers_excluded": sorted(
             f"{layer}/{datatype}" for layer, datatype in annotation_pairs
         ),
+        "content_layers": selection.block,
     }
 
     if budget_um2 is not None:
