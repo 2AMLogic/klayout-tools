@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T18:01:46Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T20:39:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -51,9 +51,8 @@ Issues currently being built (`loom:building`).
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing
 - **#9918**: extract --parasitics: gate poly (50-200 kohm per net) enters the lumped net R on 0.10.0-generated MOS blocks, and the star puts it in series with current-carrying terminals
-- **#9923**: lvs: on a pre-extracted layout.netlist, resistor X-card recovery and the fixed_offset_ohm correction are both keyed to layout.deck -- a chained-value reference can recover its resistors or compare R, not both
-- **#9928**: LVS: with anchor_top_level_pins on, an open top-level pin is reported only as a refused pin anchor that blames a permuted bus and advises disabling anchoring
 - **#9930**: klt sim: environment-level capacity-wait default and a documented harness submit contract
+- **#9935**: klt lvs: options.flatten_reference flattens the library-cell stubs of a gate-level-verilog reference, so a hierarchical reference can never match
 
 ## PRs Awaiting Review
 
@@ -67,8 +66,8 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
 - **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
-- **#9925**: feat(lvs): add apply_resistor_fixed_offset and deck_missing warning
-- **#9931**: fix(lvs): report pin.open under top-level pin anchoring
+- **#9933**: feat: add an environment default for klt sim's batch capacity wait
+- **#9936**: fix(lvs): keep library-cell stubs when flatten_reference is true
 
 ## Approved (Awaiting Merge)
 
@@ -108,9 +107,8 @@ Issues carrying `loom:curated`.
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
 - **#9918**: extract --parasitics: gate poly (50-200 kohm per net) enters the lumped net R on 0.10.0-generated MOS blocks, and the star puts it in series with current-carrying terminals *(curated)*
-- **#9923**: lvs: on a pre-extracted layout.netlist, resistor X-card recovery and the fixed_offset_ohm correction are both keyed to layout.deck -- a chained-value reference can recover its resistors or compare R, not both *(curated)*
-- **#9928**: LVS: with anchor_top_level_pins on, an open top-level pin is reported only as a refused pin anchor that blames a permuted bus and advises disabling anchoring *(curated)*
 - **#9930**: klt sim: environment-level capacity-wait default and a documented harness submit contract *(curated)*
+- **#9935**: klt lvs: options.flatten_reference flattens the library-cell stubs of a gate-level-verilog reference, so a hierarchical reference can never match *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -129,11 +127,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 9 |
-| Held, no other bucket | 27 |
+| In Progress (`loom:building`) | 8 |
+| Held, no other bucket | 28 |
 | PRs awaiting review | 10 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 31 |
+| Curated | 30 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
