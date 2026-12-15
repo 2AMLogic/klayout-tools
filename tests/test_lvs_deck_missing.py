@@ -9,7 +9,9 @@ Fixtures: ``tests/lvs_resistor_offset_support.py``. Kept apart from
 
 from __future__ import annotations
 
+import gzip
 import json
+import shutil
 from pathlib import Path
 
 import jsonschema
@@ -17,7 +19,7 @@ import pytest
 
 import lvs_resistor_offset_support as fx
 import lvs_tmp_repo
-from klayout_tools.lvs import LvsError
+from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 
 tmp_path = lvs_tmp_repo.tmp_path
 
@@ -80,14 +82,15 @@ def test_deck_missing_diagnostic_absent_when_a_deck_recovers_the_cards(tmp_path)
     assert fx.entries(report, _CATEGORY) == []
 
 
-def test_deck_missing_diagnostic_ignores_a_defined_subcircuit(tmp_path):
+@pytest.mark.parametrize("model", ["res_high_po", '"res_high_po"', "'res_high_po'"])
+def test_deck_missing_diagnostic_ignores_a_defined_subcircuit(tmp_path, model):
     """An ``X`` card whose model the netlist itself defines is a real
     subcircuit instance, not a lost device."""
     layout = (
         ".SUBCKT TOP A B vsubs\n"
         "X1 A B vsubs res_high_po r=1\n"
         ".ENDS TOP\n"
-        ".SUBCKT res_high_po a b w\n"
+        f".SUBCKT {model} a b w PARAMS: r=1\n"
         "R1 a b 1\n"
         ".ENDS res_high_po\n"
     )
@@ -133,6 +136,92 @@ def test_deck_missing_diagnostic_names_every_deck_that_declares_the_class(tmp_pa
     }
     assert "1 capacitor X card(s) naming cap_cmomi" in entry["description"]
     assert "apply_resistor_fixed_offset" not in entry["description"]
+
+
+@pytest.mark.parametrize(
+    ("resistor", "suggested_deck"),
+    [("rsil", "sg13g2"), ("res_high_po", None)],
+)
+def test_deck_missing_recommendation_accounts_for_all_cards(
+    tmp_path, resistor, suggested_deck
+):
+    layout = (
+        ".SUBCKT TOP A B vsubs\n"
+        f"X$1 A B vsubs {resistor} r=10\n"
+        "X$2 A B vsubs inductor\n"
+        ".ENDS TOP\n"
+    )
+    report = fx.run_fixture(tmp_path, "mixed", layout, layout, {}, **_DECKLESS)
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert entry["details"]["cards"] == ["X$1", "X$2"]
+    assert entry["details"]["decks"] == (
+        ["sg13cmos5l", "sg13g2"] if suggested_deck else ["sg13g2", "sky130"]
+    )
+    if suggested_deck is None:
+        assert "No single curated deck recovers all" in entry["description"]
+        assert "different subsets" in entry["description"]
+        assert '"deck":' not in entry["description"]
+    else:
+        assert f'"deck": "{suggested_deck}"' in entry["description"]
+        recovered = fx.run_fixture(
+            tmp_path, "mixed_recovered", layout, layout, {}, layout_deck=suggested_deck
+        )
+        assert recovered["counts"]["devices"]["layout"] == 2
+
+
+@pytest.mark.parametrize("params", ["PARAMS: r=10", "r = 10", "params: R = 10"])
+def test_deck_missing_recognizes_spice_parameter_syntax(tmp_path, params):
+    layout = f".SUBCKT TOP A B vsubs\nX1 A B vsubs res_high_po {params}\n.ENDS\n"
+    ref = fx.reference_card(10.0, 1)
+    report = fx.run_fixture(tmp_path, "parameters", layout, ref, {}, **_DECKLESS)
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert entry["details"]["cards"] == ["X1"]
+    recovered = fx.run_fixture(tmp_path, "parameters_recovered", layout, ref, {})
+    assert recovered["status"] == "match"
+    assert recovered["counts"]["devices"]["layout"] == 1
+
+
+def test_deck_missing_reads_a_gzip_compressed_root_netlist(tmp_path):
+    (tmp_path / "layout.spice.gz").write_bytes(gzip.compress(_TWO_CARDS.encode()))
+    (tmp_path / "reference.spice").write_text(_TWO_CARDS)
+    request = {
+        "layout": {"netlist": "layout.spice.gz"},
+        "reference": {"netlist": "reference.spice"},
+    }
+    request_path = tmp_path / "request.json"
+    request_path.write_text(json.dumps(request))
+
+    report = run_lvs(str(request_path))
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert entry["details"]["cards"] == ["X$1", "X$2"]
+    assert report["counts"]["devices"]["layout"] == 0
+
+    request["layout"]["deck"] = "sky130"
+    request_path.write_text(json.dumps(request))
+    recovered = run_lvs(str(request_path))
+    assert recovered["counts"]["devices"]["layout"] == 2
+
+
+def test_deck_missing_warning_survives_copy_to_a_new_checkout(tmp_path):
+    original = tmp_path / "original"
+    original.mkdir()
+    (original / ".git").mkdir()
+    (original / "layout.spice").write_text(_TWO_CARDS)
+    (original / "reference.spice").write_text(fx.reference_card(fx.CHAINED_OHM, 2))
+    request = {
+        "layout": {"netlist": "layout.spice"},
+        "reference": {"netlist": "reference.spice"},
+    }
+    request_path = original / "request.json"
+    request_path.write_text(json.dumps(request))
+    report = run_lvs(str(request_path))
+    assert len(fx.entries(report, _CATEGORY)) == 1
+    (original / "report.json").write_text(json.dumps(report))
+
+    relocated = tmp_path / "relocated"
+    shutil.copytree(original, relocated)
+    result = rerun_lvs_report(str(relocated / "report.json"))
+    assert result["status"] == "match", result["drift"]
 
 
 def test_deck_missing_diagnostic_lists_cards_in_numeric_order(tmp_path):

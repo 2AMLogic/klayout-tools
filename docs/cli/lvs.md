@@ -6899,11 +6899,11 @@ The warning preserves the comparison's status and exit code. The existing
 request error for a reference-only deck still takes precedence when it applies
 (issue #3078).
 
-The scan follows active SPICE includes and selected `.lib` sections. It
-recognizes a resistor with three nets and an `r=` parameter, an inductor with
-three nets and no parameters, or a MoM capacitor with two nets. Each card must
-name a class declared by a curated deck. Calls to subcircuits defined in the
-active input are excluded.
+The scan reads plain or gzip-compressed SPICE and follows active includes
+and selected `.lib` sections. It recognizes a resistor with three nets and an
+`r=` parameter, an inductor with three nets and no parameters, or a MoM
+capacitor with two nets. Each card must name a class declared by a curated
+deck. Calls to subcircuits defined in the active input are excluded.
 
 | `details` key | Meaning |
 |---|---|
@@ -6912,8 +6912,10 @@ active input are excluded.
 | `classes` | The deck device classes they name, sorted. |
 | `decks` | Every curated deck that declares one of those classes, sorted. |
 
-The description names the first of `decks` as the `layout.deck` to add. For a
-resistor card it also points at `options.apply_resistor_fixed_offset: false`,
+The description gives a `layout.deck` example that can recover every reported
+card when such a deck exists. If the candidate decks cover different subsets
+of the cards, the warning explains that no single deck recovers all of them.
+For a resistor card it also points at `options.apply_resistor_fixed_offset: false`,
 which preserves the written resistances through the series fold.
 Not emitted for `layout.file` (a deck is required there), for a
 `layout.netlist` with a `layout.deck`, or for a card KLayout would not have

@@ -392,7 +392,11 @@ from .netlist_capacitor_recovery import (
     resistor_classes_for_deck,
 )
 from .netlist_inductor_recovery import inductor_classes_for_deck
-from .netlist_normalize_scan import read_subckt_headers, recovery_subckt_names
+from .netlist_normalize_scan import (
+    read_spice_text,
+    read_subckt_headers,
+    recovery_subckt_names,
+)
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
 from .verilog_netlist import (
     VerilogNetlistError as VerilogNetlistError,
@@ -2602,8 +2606,7 @@ def _resolve_layout(
     # KLayout's own generic capacitor class exactly as before whenever the
     # recovery comment is missing or malformed.
     try:
-        with open(layout_netlist_path, encoding="utf-8", errors="replace") as handle:
-            layout_netlist_text = handle.read()
+        layout_netlist_text = read_spice_text(layout_netlist_path)
     except OSError as exc:
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"

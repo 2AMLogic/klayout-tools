@@ -8,6 +8,7 @@ inside the function that needs it, so the import graph stays acyclic.
 from __future__ import annotations
 
 import gzip
+import io
 import os
 import re
 import zlib
@@ -136,15 +137,25 @@ def _active_spice_items(
             yield line
 
 
-def _read_spice_text(path: str) -> str | None:
-    # Like KLayout, recognize a gzip stream by its magic bytes.
+def read_spice_text(path: str) -> str:
+    """Read plain or gzip-compressed SPICE, detecting gzip like KLayout."""
     try:
-        with open(path, "rb") as stream:
-            if stream.peek(2).startswith(b"\x1f\x8b"):
-                with gzip.GzipFile(fileobj=stream) as compressed:
-                    return compressed.read().decode("utf-8", errors="replace")
-            return stream.read().decode("utf-8", errors="replace")
-    except (OSError, EOFError, zlib.error):
+        with open(path, "rb") as raw:
+            stream = (
+                gzip.GzipFile(fileobj=raw)
+                if raw.peek(2).startswith(b"\x1f\x8b")
+                else raw
+            )
+            with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as text:
+                return text.read()
+    except (EOFError, zlib.error) as exc:
+        raise OSError(f"invalid gzip stream: {exc}") from exc
+
+
+def _read_spice_text(path: str) -> str | None:
+    try:
+        return read_spice_text(path)
+    except OSError:
         return None
 
 
@@ -214,7 +225,7 @@ def recovery_subckt_names(
     defined: set[str] = set()
     if candidates:
         for token, _ in iter_subckt_headers(text, source_path):
-            name = token.upper()
+            name = _unquote(token).upper()
             if name in candidates:
                 defined.add(name)
                 if defined == candidates:

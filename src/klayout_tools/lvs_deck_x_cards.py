@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
+from ._spice_tokens import split_spice_tokens
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
@@ -43,6 +44,7 @@ from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .netlist_capacitor_recovery import custom_device_classes_for_deck
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
+from .netlist_normalize import split_params
 from .netlist_normalize_scan import iter_scoped_x_cards, recovery_subckt_names
 from .netlist_resistor_recovery import resistor_classes_for_deck
 
@@ -124,36 +126,19 @@ def _reject_bare_deck_x_cards(
         )
 
 
-def _x_card_tokens(line: str) -> list[str]:
-    """``line``'s tokens with its inline comment and a trailing ``PARAMS:``
-    separator removed, as the recovery readers see them."""
-    tokens = strip_spice_inline_comment(line).split()
-    if tokens and tokens[-1].upper() == "PARAMS:":
-        tokens.pop()
-    return tokens
-
-
-def _x_card(tokens: list[str]) -> tuple[str, list[str], str, list[str]] | None:
-    """``(name, nets, MODEL, params)`` for an ``X`` card in the writer's shape
-    ``X<name> <net>... <model> [<k=v>...]``, else ``None`` -- a card needs at
-    least a name, one net and a model token before its first ``k=v``.
-    """
-    if not tokens or tokens[0][0] not in "xX":
+def _x_card(line: str) -> tuple[str, int, str, dict[str, str]] | None:
+    """Return an X card's name, net count, model and normalized parameters."""
+    tokens = split_spice_tokens(strip_spice_inline_comment(line))
+    positional, params = split_params(tokens[1:])
+    if len(positional) < 2:
         return None
-    first_param = next((i for i, tok in enumerate(tokens) if "=" in tok), len(tokens))
-    if first_param < 3:
-        return None
-    return (
-        tokens[0],
-        tokens[1 : first_param - 1],
-        tokens[first_param - 1].upper(),
-        tokens[first_param:],
-    )
+    return tokens[0], len(positional) - 1, positional[-1].upper(), params
 
 
 def _deck_recovered_card(
-    tokens: list[str],
-    parsed: tuple[str, list[str], str, list[str]],
+    net_count: int,
+    model: str,
+    params: Mapping[str, str],
     resistors: Mapping[str, str],
     inductors: Mapping[str, str],
     custom: Mapping[str, str],
@@ -163,13 +148,11 @@ def _deck_recovered_card(
     (#1157), an inductor three nets and no parameters (#6726), a MoM
     capacitor two nets (#1942) -- or ``None`` when no table names the model
     or the shape does not fit."""
-    _, nets, model, params = parsed
-    resistor = _bare_resistor_x_card(tokens, resistors)
-    if resistor is not None:
-        return "resistor", resistor[1]
-    if model in inductors and len(nets) == 3 and not params:
+    if model in resistors and net_count == 3 and "r" in params:
+        return "resistor", resistors[model]
+    if model in inductors and net_count == 3 and not params:
         return "inductor", inductors[model]
-    if model in custom and len(nets) == 2:
+    if model in custom and net_count == 2:
         return "capacitor", custom[model]
     return None
 
@@ -202,24 +185,26 @@ def deck_missing_x_card_findings(
     tables = _curated_class_tables()
     hits: list[_Card] = []
     for circuit, line in iter_scoped_x_cards(netlist_text, netlist_path):
-        tokens = _x_card_tokens(line)
-        parsed = _x_card(tokens)
+        parsed = _x_card(line)
         if parsed is None:
             continue
+        name, net_count, model, params = parsed
         matches: dict[tuple[str, str], list[str]] = {}
         for deck_name, resistors, inductors, custom in tables:
-            kind = _deck_recovered_card(tokens, parsed, resistors, inductors, custom)
+            kind = _deck_recovered_card(
+                net_count, model, params, resistors, inductors, custom
+            )
             if kind is not None:
                 matches.setdefault(kind, []).append(deck_name)
         for (kind_name, class_name), decks in matches.items():
-            hits.append(_Card(parsed[0], circuit, kind_name, class_name, decks))
+            hits.append(_Card(name, circuit, kind_name, class_name, decks))
     defined = recovery_subckt_names(
         netlist_text, netlist_path, {card.class_name.upper() for card in hits}
     )
     hits = [card for card in hits if card.class_name.upper() not in defined]
     if not hits:
         return []
-    return [_deck_missing_mismatch(netlist_path, hits)]
+    return [_deck_missing_mismatch(hits)]
 
 
 def _curated_class_tables() -> list[_ClassTables]:
@@ -239,7 +224,7 @@ def _curated_class_tables() -> list[_ClassTables]:
     return tables
 
 
-def _deck_missing_mismatch(netlist_path: str, hits: list[_Card]) -> dict[str, Any]:
+def _deck_missing_mismatch(hits: list[_Card]) -> dict[str, Any]:
     hits = sorted(hits, key=lambda card: (_card_order(card.name), card.circuit or ""))
     kinds = sorted({card.kind for card in hits})
     classes = sorted({card.class_name for card in hits})
@@ -249,21 +234,31 @@ def _deck_missing_mismatch(netlist_path: str, hits: list[_Card]) -> dict[str, An
         + "/".join(sorted({card.class_name for card in hits if card.kind == kind}))
         for kind in kinds
     )
-    remedy = f'Add `layout.deck` (e.g. "deck": "{decks[0]}") to recover them as devices'
+    common_decks = set(hits[0].decks).intersection(*(card.decks for card in hits[1:]))
+    if common_decks:
+        remedy = (
+            f'Add `layout.deck` (e.g. "deck": "{min(common_decks)}") '
+            "to recover them as devices."
+        )
+    else:
+        remedy = (
+            "No single curated deck recovers all of these cards. "
+            f"The candidate decks ({', '.join(decks)}) recover different subsets."
+        )
     if "resistor" in kinds:
         remedy += (
-            "; pair it with `options.apply_resistor_fixed_offset: false` to "
-            "compare a default-extracted chain's written `r` values as they stand"
+            " For recovered resistor chains, set "
+            "`options.apply_resistor_fixed_offset: false` to compare a "
+            "default-extracted chain's written `r` values as they stand."
         )
     return _mismatch(
         CATEGORY_DEVICE_DECK_MISSING,
         "warning",
-        f"layout netlist '{netlist_path}' contains {len(hits)} X card(s) a "
-        f"curated deck would recover as devices -- {by_kind} -- but no "
+        f"The layout netlist contains {len(hits)} X card(s) matching "
+        f"curated deck device classes -- {by_kind} -- but no "
         "`layout.deck` was given: they are read as undefined subcircuits "
         "(abstract circuits). Their device parameters are omitted from the "
-        f"comparison. {remedy} (see docs/cli/lvs.md, "
-        "'device.deck_missing')",
+        f"comparison. {remedy} See `device.deck_missing` in docs/cli/lvs.md.",
         "layout",
         details={
             "cards": [card.name for card in hits],
