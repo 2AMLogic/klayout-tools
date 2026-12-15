@@ -42,6 +42,7 @@ from . import (
 )
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_decks_split_launch import (
+    ENDED_STATES,
     INPUT_CHANGED_CODE,
     LAUNCH_UNKNOWN_CODE,
     STATUS_UNKNOWN_CODE,
@@ -189,9 +190,7 @@ def _refresh_active(
     """Read the status of every shard that may hold a slot; return the ones
     whose job has not finished.
 
-    Record cancellations and evidence that an unsettled job started in the
-    shard map. This supersedes any earlier inconclusive read, even if the
-    status object is gone by the next retry.
+    Record terminal observations and worker evidence for unsettled jobs.
     """
     unread = [shard for shard in active if not shard.get("observed_terminal")]
     states = {
@@ -201,7 +200,7 @@ def _refresh_active(
     busy = []
     for shard in unread:
         state = states[shard["index"]]
-        if state == CANCELLED_STATE or (
+        if state in sim_batch.BATCH_TERMINAL_STATES or (
             shard["state"] in _UNSETTLED and state in WORKER_STATES
         ):
             failures[:] = [
@@ -243,8 +242,9 @@ def _observe_job(
     shard: dict[str, Any], state: str, manifest: sim_batch._ShardManifest
 ) -> dict[str, Any] | None:
     if state in WORKER_STATES:
-        shard["observed_terminal"] = state in sim_batch.BATCH_TERMINAL_STATES
-        manifest.mark(shard["index"], "launched")
+        finished = state in ENDED_STATES
+        manifest.mark(shard["index"], "launched", finished=finished)
+        shard["observed_terminal"] = finished
         shard["state"] = "launched"
     elif state == CANCELLED_STATE or shard["state"] == CANCELLED_STATE:
         failure = _failure(
@@ -275,6 +275,7 @@ def _plan_shard(
         "spec": item.spec,
         "job_id": str(entry["job_id"]),
         "state": "new" if new else str(entry.get("state") or "launched"),
+        "observed_terminal": bool(entry.get("finished_at")),
         "entry": entry,
         "input_digest": item.input_digest,
     }
@@ -348,7 +349,7 @@ def _submit_shard(
             record_state=record_state,
             known_state=seen,
         )
-        shard["observed_terminal"] = observed in sim_batch.BATCH_TERMINAL_STATES
+        shard["observed_terminal"] = observed in ENDED_STATES
         return None
     except sim_batch.BatchError as exc:
         if exc.code == STATUS_UNKNOWN_CODE:

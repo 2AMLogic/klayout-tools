@@ -253,26 +253,6 @@ class SplitLaunchWatch:
         )
         return state
 
-    def phase(
-        self,
-        manifest: _ShardManifest,
-        index: int,
-        job_id: str,
-        record_state: Callable[[str], None] | None = None,
-    ) -> Callable[[str], None]:
-        """``launch_job``'s ``on_phase`` for shard ``index``: the shard map's
-        state and the launch-progress view's."""
-
-        def _on_phase(state: str) -> None:
-            manifest.mark(index, state)
-            if record_state is not None:
-                record_state(state)
-            self.watch.phase(index, state, job_id)
-            if state == "launched":
-                self.watch.launched(index)
-
-        return _on_phase
-
     def launch_kwargs(
         self, index: int, job_id: str, config: BatchConfig
     ) -> dict[str, Any]:
@@ -302,8 +282,17 @@ class SplitLaunchWatch:
         already saw on the job. It stands for the status read: that object
         can be gone by the time it would be read again, which reads as
         pending and would launch a job the fleet has run or cancelled."""
-        on_phase = self.phase(manifest, index, job_id, record_state)
         observed = PENDING_STATE
+
+        def on_phase(state: str) -> None:
+            manifest.mark(
+                index, state, finished=state == "launched" and observed in ENDED_STATES
+            )
+            if record_state is not None:
+                record_state(state)
+            self.watch.phase(index, state, job_id)
+            if state == "launched":
+                self.watch.launched(index)
 
         def should_launch() -> bool:
             nonlocal observed

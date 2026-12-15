@@ -44,7 +44,7 @@ from .sim_decks_split_launch import (
     read_shard_state,
     reported_fleet_state,
 )
-from .sim_decks_split_manifest import SLICES_KEY, record_evidence, takes_evidence
+from .sim_decks_split_manifest import SLICES_KEY, record_evidence
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
@@ -70,7 +70,7 @@ def own_deck_output(
     """
     root = output_lock.canonical_dir(outdir)
     if attach_job_id is not None and attach_job_id.endswith(".json"):
-        map_dir = output_lock.canonical_dir(os.path.dirname(attach_job_id))
+        map_dir = os.path.dirname(os.path.realpath(attach_job_id))
         if os.path.commonpath((map_dir, root)) == map_dir:
             root = map_dir
     ownership.enter_context(output_lock.hold_output_dir(root))
@@ -165,7 +165,7 @@ def attach_split(
     to this request; with ``collect_partial`` each shard's ``status.json`` is
     read once and a shard not in a terminal state reports its decks as
     unfinished instead of being waited for."""
-    slices, entries = _load_shard_map(request, manifest_path)
+    slices, entries, target_path = _load_shard_map(request, manifest_path)
     reports: list[dict[str, Any]] = []
     shards: list[dict[str, Any]] = []
     unfinished: list[dict[str, Any]] = []
@@ -175,7 +175,7 @@ def attach_split(
         sub = sim_decks_split._slice_request(request, ids)
         _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         units = worker[sim_decks.DECKS_FIELD]
-        record = partial(_record_evidence, manifest_path, index, entry)
+        record = partial(_record_evidence, target_path, index, job_id)
         try:
             config = sim_batch.resolve_batch_config(
                 sub,
@@ -215,12 +215,13 @@ def attach_split(
 
 def _load_shard_map(
     request: dict[str, Any], manifest_path: str
-) -> tuple[list[list[str]], dict[int, dict[str, Any]]]:
+) -> tuple[list[list[str]], dict[int, dict[str, Any]], str]:
     """Read and validate a deck-list shard map against ``request``; return its
-    deck-id slices and per-shard entries."""
+    deck-id slices, per-shard entries and resolved file path for writes."""
     sim_batch_shards.check_shard_map_filename(manifest_path)
+    target_path = os.path.realpath(manifest_path)
     try:
-        with open(manifest_path, encoding="utf-8") as handle:
+        with open(target_path, encoding="utf-8") as handle:
             document = json.load(handle)
         slices = [list(ids) for ids in document[SLICES_KEY]]
         entries = {int(e["index"]): e for e in document["shards"]}
@@ -249,7 +250,7 @@ def _load_shard_map(
             "this request does not declare",
             code="attach_request_mismatch",
         )
-    return slices, entries
+    return slices, entries, target_path
 
 
 def _attach_shard(
@@ -260,7 +261,7 @@ def _attach_shard(
     outdir: str,
     collect_partial: bool,
     policy: dict[str, Any] | None,
-    record: Callable[..., None],
+    record: Callable[[str], None],
 ) -> tuple[dict[str, Any], str]:
     """Collect one recorded shard; returns its report and its state
     (``collected`` / ``failed`` / the non-terminal state that was found).
@@ -307,7 +308,7 @@ def _attach_shard(
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
-def _note_polled_state(record: Callable[..., None], state: str) -> None:
+def _note_polled_state(record: Callable[[str], None], state: str) -> None:
     """``on_state`` of the collection poll: keep the first sight of a worker
     on the job, or of its cancellation."""
     if state == CANCELLED_STATE:
@@ -316,18 +317,13 @@ def _note_polled_state(record: Callable[..., None], state: str) -> None:
         record("launched")
 
 
-def _record_evidence(
-    manifest_path: str, index: int, entry: dict[str, Any], *states: str
-) -> None:
+def _record_evidence(manifest_path: str, index: int, job_id: str, state: str) -> None:
     """Keep what this attach saw of a shard, so a later ``--submit-only``
     cannot launch it again once its status object is unreadable or gone, and
     does not count a job it has collected against ``max_concurrent_jobs``.
     Collecting never fails for want of the write."""
-    states = tuple(s for s in states if takes_evidence(entry.get("state"), s))
-    if not states:
-        return
     try:
-        record_evidence(manifest_path, index, str(entry["job_id"]), *states)
+        record_evidence(manifest_path, index, job_id, state)
     except (OutputLockError, SimError, OSError, ValueError) as exc:
         print(
             f"klt sim: notice: could not record the fleet state of shard {index} "
@@ -337,7 +333,7 @@ def _record_evidence(
 
 
 def _attach_state(
-    config: Any, job_id: str, entry: dict[str, Any], record: Callable[..., None]
+    config: Any, job_id: str, entry: dict[str, Any], record: Callable[[str], None]
 ) -> str:
     """Prefer worker evidence over an older client-side launch phase."""
     awaiting_launch = entry.get("state") in ("pending", "submitted")

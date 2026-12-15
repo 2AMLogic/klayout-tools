@@ -20,7 +20,7 @@ from klayout_tools.sim_decks_split_launch import job_may_still_run
 from klayout_tools.sim_decks_split_manifest import takes_evidence
 from test_sim_batch import _FakeClock
 from test_sim_decks import write_request
-from test_sim_decks_batch_split import _run
+from test_sim_decks_batch_split import _request, _run
 from test_sim_decks_split_capacity import _decks_of, _refusing_launches
 from test_sim_decks_split_evidence import (
     _REAL_POLL,
@@ -29,7 +29,7 @@ from test_sim_decks_split_evidence import (
     _upload_d0,
 )
 from test_sim_decks_split_remote_state import _leave_queued
-from test_sim_decks_split_submit import _MAP, _entries
+from test_sim_decks_split_submit import _MAP, _entries, _install
 
 _CANCELLED = "batch_job_cancelled"
 _DONE = {"state": "done", "exit_code": "0"}
@@ -144,26 +144,34 @@ def test_attach_does_not_record_evidence_in_a_replacement_map(tmp_path, monkeypa
     assert attempts == dict.fromkeys(new_ids, 1)
 
 
-@pytest.mark.parametrize("use_alias", [False, True])
+@pytest.mark.parametrize("alias", [None, "directory", "file"])
 def test_attach_into_a_child_directory_records_what_it_saw(
-    tmp_path, monkeypatch, use_alias
+    tmp_path, monkeypatch, alias
 ):
     request, fleet, _, attempts, ids = _leave_queued(tmp_path, monkeypatch, "submitted")
     fleet.statuses[ids[0]] = _DONE
     outdir = tmp_path / "out"
-    if use_alias:
+    map_path = outdir / _MAP
+    if alias == "directory":
         outdir = tmp_path / "alias"
         outdir.symlink_to(tmp_path / "out", target_is_directory=True)
+    elif alias == "file":
+        shortcut = tmp_path / "shortcut"
+        shortcut.mkdir()
+        (shortcut / _MAP).symlink_to(map_path)
+        map_path = shortcut / _MAP
 
     report = sim.run_sim(
         str(write_request(tmp_path, request)),
         backend="batch",
-        attach_job_id=str(tmp_path / "out" / _MAP),
+        attach_job_id=str(map_path),
         artifacts_dir=str(outdir / "partial"),
         collect_partial=True,
     )
 
     assert report["units"][0]["status"] == "pass"
+    if alias == "file":
+        assert map_path.is_symlink()
     assert _states(tmp_path) == ["collected", "collected", "pending"]
     fleet.statuses.pop(ids[0])
     _run(tmp_path, request, submit_only=True)
@@ -283,6 +291,8 @@ def test_an_empty_read_cannot_undo_what_an_upload_error_recovery_saw(
         first if mode == "blocking" or state == "cancelled" else "launched",
         "collected" if mode == "blocking" else "launched",
     ]
+    if state == "done":
+        assert _entries(tmp_path / "out")[1][0]["finished_at"]
 
 
 def test_a_poll_that_cannot_classify_an_accepted_job_keeps_its_slot(
@@ -354,6 +364,37 @@ def test_a_collected_job_stops_holding_a_launch_slot(tmp_path, monkeypatch):
     assert attempts == {ids[0]: 1, ids[1]: 1}
 
 
+def test_a_finished_job_keeps_its_slot_free_after_status_disappears(
+    tmp_path, monkeypatch
+):
+    fleet, _ = _install(monkeypatch)
+    fleet.status = {"state": "running"}
+    attempts = _refusing_launches(monkeypatch, fleet, _FakeClock(), lambda *_: False)
+    request = _request(tmp_path, count=3, max_units_per_job=1, max_concurrent_jobs=1)
+    with pytest.raises(sim.SimError) as full:
+        _run(tmp_path, request, submit_only=True)
+    assert full.value.code == sb.BATCH_CONCURRENCY_CAP_CODE
+    ids = [entry["job_id"] for entry in _entries(tmp_path / "out")[1]]
+    assert _states(tmp_path) == ["launched", "pending", "pending"]
+
+    fleet.statuses[ids[0]] = _DONE
+    with pytest.raises(sim.SimError) as full:
+        _run(tmp_path, request, submit_only=True)
+    assert full.value.code == sb.BATCH_CONCURRENCY_CAP_CODE
+    assert _states(tmp_path) == ["launched", "launched", "pending"]
+    fleet.statuses.pop(ids[0])
+    fleet.launched.discard(ids[0])
+    fleet.statuses[ids[1]] = {"state": "failed", "exit_code": "1"}
+
+    receipt = _run(tmp_path, request, submit_only=True)
+
+    assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert attempts == dict.fromkeys(ids, 1)
+    entries = _entries(tmp_path / "out")[1]
+    assert all(entry["finished_at"] for entry in entries[:2])
+    assert not entries[2].get("finished_at")
+
+
 @pytest.mark.parametrize(
     ("phases", "polled", "expected"),
     [
@@ -383,7 +424,8 @@ def test_job_may_still_run_until_the_fleet_shows_it_ending(phases, polled, expec
         ("launched", "collected", True),
         ("launched", "launched", False),
         ("launched", "cancelled", True),
-        ("cancelled", "collected", False),
+        ("cancelled", "launched", True),
+        ("cancelled", "collected", True),
         ("collected", "collected", False),
         ("failed", "collected", False),
     ],

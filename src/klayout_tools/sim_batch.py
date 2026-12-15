@@ -2335,17 +2335,12 @@ class _ShardManifest:
     ``<artifacts_dir>/batch-shards.json`` records the resume fingerprint from
     :func:`sim_checkpoint._checkpoint_fingerprint`, shard count, and job location
     (``jobs_prefix``, ``region``, ``profile``; the bucket is omitted, issue #4079).
-    Each shard entry records its index, submitted job ID, a digest of the corner IDs it
-    carries, and its client-side lifecycle -- ``state`` is ``pending`` (id
-    minted, not yet submitted), ``submitted``, ``launching`` (``launch_job``
-    started, outcome unknown), ``launched`` or ``collected``, with the
-    matching ``submitted_at`` / ``launch_started_at`` / ``launched_at`` /
-    ``collected_at`` (``null`` until reached). ``interrupted_at`` (issue
-    #8518) is stamped the first time the poller observes the job
-    ``interrupted`` and never advances ``state``: a Spot-stalled shard reads
-    ``launched`` with ``interrupted_at`` set, keeping its ``job_id`` for
-    ``--resume`` to harvest. A replacement job ID is recorded after admission
-    and before ``submit_job``, so a held-back shard keeps its last observed job.
+    Each shard entry records its index, job ID, unit digest and timestamped
+    lifecycle state. ``launching`` means a launch started with an unknown
+    outcome. A launched job can have ``interrupted_at`` (a Spot interruption,
+    #8518) or ``finished_at`` (a confirmed end before collection). A replacement
+    job ID is recorded after admission and before upload, so a held-back shard
+    keeps its last observed job for ``--resume``.
     Shard threads serialize writes and publish each map by atomic rename.
     """
 
@@ -2446,9 +2441,8 @@ class _ShardManifest:
         "collected": "collected_at",
     }
 
-    def mark(self, index: int, state: str) -> None:
-        """Stamp each phase once. A refused launch or a command that could
-        not spawn returns the shard to submitted for retry."""
+    def mark(self, index: int, state: str, *, finished: bool = False) -> None:
+        """Stamp a phase and, if observed, the end of the worker's job."""
         key = str(index)
         with self._lock:
             entry = self._entries.get(key)
@@ -2465,12 +2459,16 @@ class _ShardManifest:
                     self._flush_locked()
                 return
             advances = current not in order or order.index(current) < order.index(state)
-            if not advances and (current, state) != ("launched", "cancelled"):
+            cancels = (current, state) == ("launched", "cancelled")
+            finishes = finished and current == state and not entry.get("finished_at")
+            if not (advances or cancels or finishes):
                 return
             entry["state"] = state
             field = self._STATE_FIELDS[state]
-            if entry.get(field) is None:
-                entry[field] = datetime.now(timezone.utc).isoformat()
+            now = datetime.now(timezone.utc).isoformat()
+            entry[field] = entry.get(field) or now
+            if finished:
+                entry["finished_at"] = entry.get("finished_at") or now
             self._flush_locked()
 
     def mark_interrupted(self, index: int) -> None:

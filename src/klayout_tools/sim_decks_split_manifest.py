@@ -208,25 +208,18 @@ def publish_plan(
 
 
 def takes_evidence(current: Any, state: str) -> bool:
-    """Accept evidence while launch is unsettled, and a cancellation or
-    collection after launch. Both outcomes free the job's launch slot."""
-    return current in UNSETTLED_STATES or (
-        current == "launched" and state in (CANCELLED_STATE, "collected")
+    """Accept worker or collection evidence that supersedes cancellation."""
+    return (
+        current in UNSETTLED_STATES
+        or (current == "launched" and state in (CANCELLED_STATE, "collected"))
+        or (current == CANCELLED_STATE and state in ("launched", "collected"))
     )
 
 
-def record_evidence(path: str, index: int, job_id: str, *states: str) -> None:
-    """Save into the map what an ``--attach`` read of the job at shard ``index`` showed,
-    in the order given: ``launched`` (a worker picked the job up or finished
-    it), ``cancelled`` (the fleet cancelled it) or ``collected`` (its results
-    were collected). The map is the only memory a later ``--submit-only`` has:
-    a job that left its status object unreadable, or removed it, reads as
-    pending again, and a map that still lists the shard ``submitted`` would
-    launch it a second time, while one that lists a collected job ``launched``
-    would hold its launch slot for good. Only the changes :func:`takes_evidence`
-    allows are written, in the order ``mark`` enforces. The map's directory is
-    owned for the read-modify-write. A replacement map can reuse an index
-    for a different job, so check the recorded job ID under that lock.
+def record_evidence(path: str, index: int, job_id: str, state: str) -> None:
+    """Persist an attach observation so a later submit can skip work already
+    launched, cancelled or collected even when the fleet status is gone.
+    Check the job ID and current state under the map's directory lock.
     """
     with output_lock.hold_output_dir(os.path.dirname(os.path.abspath(path))):
         with open(path, encoding="utf-8") as handle:
@@ -237,7 +230,11 @@ def record_evidence(path: str, index: int, job_id: str, *states: str) -> None:
             for entry in sim_batch_shard_map.active_entries(document, hosts)
         }
         entry = prior.get(str(index))
-        if entry is None or entry.get("job_id") != job_id:
+        if (
+            entry is None
+            or entry.get("job_id") != job_id
+            or not takes_evidence(entry.get("state"), state)
+        ):
             return
         manifest = sim_batch._ShardManifest(
             path,
@@ -247,10 +244,7 @@ def record_evidence(path: str, index: int, job_id: str, *states: str) -> None:
             location={k: v for k, v in document.items() if k not in _ENTRY_KEYS},
             write=_required_writer(),
         )
-        recorded = entry.get("state")
-        for state in states:
-            if takes_evidence(recorded, state):
-                manifest.mark(index, state)
+        manifest.mark(index, state)
 
 
 def _required_writer() -> Callable[[str, dict[str, Any]], None]:

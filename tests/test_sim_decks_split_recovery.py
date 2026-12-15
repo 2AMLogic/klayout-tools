@@ -258,7 +258,9 @@ def test_retry_refuses_changed_inputs_before_uploading_a_deferred_shard(
     assert err.value.code == "batch_deck_inputs_changed"
     assert ids[1] in str(err.value)
     assert calls == []
-    assert _entries(tmp_path / "out")[0] == doc
+    updated, updated_entries = _entries(tmp_path / "out")
+    assert updated_entries[0].pop("finished_at")
+    assert updated == doc
 
     deck.write_bytes(original)
     receipt = _run(tmp_path, request, submit_only=True)
@@ -470,14 +472,24 @@ def test_retry_recognizes_workers_after_launch_acknowledgement_times_out(
         collect_partial=True,
     )
     assert attached["status"] == "pass"
+    entries = _entries(tmp_path / "out")[1]
+    assert [e["state"] for e in entries] == ["collected", "collected"]
+    fleet.statuses.pop(ids[1])
     calls.clear()
 
     receipt = _run(tmp_path, request, submit_only=True)
     assert [s["job_id"] for s in receipt["shards"]] == ids
-    # Shard 0 was collected by the attach; shard 1's cancellation was stale.
-    assert [s["state"] for s in receipt["shards"]] == ["collected", "launched"]
-    _, entries = _entries(tmp_path / "out")
-    assert [e["state"] for e in entries] == ["collected", "launched"]
+    assert [s["state"] for s in receipt["shards"]] == ["collected", "collected"]
     assert all(entry["launched_at"] for entry in entries)
     assert sorted(attempts) == sorted(ids)
     assert calls == []
+
+    attached_again = _run(
+        tmp_path,
+        request,
+        attach_job_id=str(tmp_path / "out" / _MAP),
+        collect_partial=True,
+    )
+    assert attached_again["units"][1]["diagnostics"][0]["code"] == (
+        "batch_shard_unfinished"
+    )

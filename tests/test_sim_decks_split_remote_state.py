@@ -152,6 +152,7 @@ def test_confirmed_completion_frees_a_slot_when_later_reads_are_missing(
     receipt = _run(tmp_path, request, submit_only=True)
     assert [shard["job_id"] for shard in receipt["shards"]] == ids
     assert calls == ["submit"] and attempts == {ids[2]: 1}
+    assert _entries(tmp_path / "out")[1][0]["finished_at"]
 
 
 @pytest.mark.parametrize("submit_only", [False, True])
