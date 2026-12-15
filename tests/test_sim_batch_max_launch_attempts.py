@@ -484,17 +484,3 @@ def test_attach_launches_submitted_shards_only_after_probe(tmp_path, monkeypatch
         "collected",
     ]
     assert observed == {job: ["submitted", "launching"] for job in jobs}
-
-
-def test_split_decks_leave_unconfirmed_jobs_submitted(tmp_path, monkeypatch):
-    runner = _FakeRunner()
-    monkeypatch.setattr(sb, "_run_subprocess", runner)
-    request = _request(tmp_path, count=2, max_units_per_job=1, max_launch_attempts=2)
-    report = _run(tmp_path, request)
-    for unit in report["units"]:
-        assert unit["diagnostics"][0]["code"] == "batch_launch_attempts_unsupported"
-    assert not runner.argvs_matching("--apply")
-    manifest = json.loads((tmp_path / "out/batch-shards.json").read_text())
-    for shard in manifest["shards"]:
-        assert shard["state"] == "submitted"
-        assert shard["launch_started_at"] is None

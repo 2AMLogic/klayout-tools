@@ -13,9 +13,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from klayout_tools import sim, sim_decks, sim_decks_split
+from klayout_tools import sim, sim_decks
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shards as sbs
+from klayout_tools import sim_decks_split_attach as split_attach
 from test_sim_decks import (
     _FakeFleet,
     batch_deck_request,
@@ -32,12 +33,20 @@ class _MultiFleet(_FakeFleet):
     def __init__(self, status=None):
         super().__init__(status or {"state": "done", "exit_code": "0"})
         self.statuses: dict[str, dict] = {}
+        self.launched: set[str] = set()
 
     def submit(self, config, job_id, spec, **kwargs):
         self.specs[job_id] = spec
 
+    def launch(self, config, job_id, **kwargs):
+        self.launched.add(job_id)
+
     def poll(self, config, job_id, **kwargs):
-        return dict(self.statuses.get(job_id, self.status))
+        status = dict(self.statuses.get(job_id, self.status))
+        # Like the real poller, tell the caller what it observed.
+        if (on_state := kwargs.get("on_state")) is not None:
+            on_state(str(status.get("state") or ""))
+        return status
 
     def collect(self, config, job_id, local_dir, **kwargs):
         worker = _FakeFleet(self.status, fail_collect=self.fail_collect)
@@ -220,7 +229,7 @@ def test_only_confirmed_runner_mismatch_holds_back_queued_shards(
     if expected_jobs < len(shards):
         # A held shard has no remote job. Reattaching should recover the same
         # explanation from the map, even when only collecting finished work.
-        def read_status(config, job_id, runner):
+        def read_status(config, job_id, runner, **kwargs):
             assert job_id in submitted
             return fleet.status
 
@@ -330,7 +339,9 @@ def test_attach_collect_partial_lists_unfinished(tmp_path, monkeypatch):
     jobs = list(fleet.specs)
     fleet.statuses[jobs[1]] = {"state": "running"}
     monkeypatch.setattr(
-        sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
+        sb,
+        "_read_status",
+        lambda config, job_id, runner, **kwargs: fleet.poll(config, job_id),
     )
     map_path = str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME)
     path = write_request(tmp_path, request)
@@ -377,13 +388,6 @@ def test_attach_refuses_foreign_and_corrupt_map(tmp_path, monkeypatch):
             artifacts_dir=str(tmp_path / "out"),
         )
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
-
-
-def test_submit_only_with_split_refused_by_name(tmp_path, monkeypatch):
-    _install_and_fleet(monkeypatch)
-    with pytest.raises(sim.SimError) as err:
-        _run(tmp_path, _request(tmp_path), max_units_per_job=2, submit_only=True)
-    assert err.value.code == "batch_decks_split_unsupported"
 
 
 def test_collect_partial_without_attach_still_refused(tmp_path):
@@ -433,13 +437,13 @@ def test_load_shard_map_basename_refusal_precedes_reading_the_map(tmp_path):
     request = _request(tmp_path)
     missing = tmp_path / "does-not-exist" / "member.batch-shards.json"
     with pytest.raises(sim.SimError) as err:
-        sim_decks_split._load_shard_map(request, str(missing))
+        split_attach._load_shard_map(request, str(missing))
     assert err.value.code == sb.BATCH_SHARD_FILENAME_CODE
 
     named = tmp_path / sb.BATCH_SHARDS_FILENAME
     named.write_text("{}", encoding="utf-8")
     with pytest.raises(sim.SimError) as err:
-        sim_decks_split._load_shard_map(request, str(named))
+        split_attach._load_shard_map(request, str(named))
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
     assert "unreadable" in str(err.value)
 
@@ -455,7 +459,7 @@ def test_load_shard_map_raises_through_the_shared_basename_check(tmp_path, monke
 
     monkeypatch.setattr(sbs, "check_shard_map_filename", _refuse)
     with pytest.raises(sim.SimError) as err:
-        sim_decks_split._load_shard_map(_request(tmp_path), str(tmp_path / "m.json"))
+        split_attach._load_shard_map(_request(tmp_path), str(tmp_path / "m.json"))
     assert err.value is sentinel
 
 

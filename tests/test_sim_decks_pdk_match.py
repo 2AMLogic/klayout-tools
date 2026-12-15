@@ -339,12 +339,18 @@ class TestDeckPdkMatchSplit:
         _install(monkeypatch, fleet)
         request = _gated_split_request(tmp_path)
         _run(tmp_path, request, max_units_per_job=2)
-        jobs = list(fleet.specs)
-        fleet.statuses[jobs[1]] = {"state": "running"}
+        unfinished = next(
+            job_id
+            for job_id, spec in fleet.specs.items()
+            if _staged_ids(spec)[0] == "d2"
+        )
+        fleet.statuses[unfinished] = {"state": "running"}
         monkeypatch.setattr(
             sb,
             "_read_status",
-            lambda config, job_id, runner: fleet.poll(config, job_id),
+            lambda config, job_id, runner, *, missing_as_pending=False: fleet.poll(
+                config, job_id
+            ),
         )
         path = write_request(tmp_path, request)
 

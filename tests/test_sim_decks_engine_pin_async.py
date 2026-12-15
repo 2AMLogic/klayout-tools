@@ -438,16 +438,15 @@ def _sim_parser() -> argparse.ArgumentParser:
 
 
 def test_submit_only_help_names_the_batch_set_refusal():
-    """The rendered entry is pinned by ``tests/data/cli_help/sim.txt``
-    (``test_cli_help_snapshot.py``); this reads the flag's own text."""
+    """The flag help explains incompatible options and when resume is allowed."""
     flag = next(
         action
         for action in _sim_parser()._actions
         if "--submit-only" in action.option_strings
     )
-    assert (
-        "Refused with --batch-set, --resume, --plot, or a non-batch backend"
-        in flag.help
+    assert "Incompatible with --batch-set and --plot." in flag.help
+    assert "--resume requires a matching split deck map in the output directory." in (
+        flag.help
     )
 
 

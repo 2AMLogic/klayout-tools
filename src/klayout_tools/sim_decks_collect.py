@@ -253,11 +253,15 @@ def collect(
     prelaunch: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
+    on_state: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Poll and collect a deck job. Transport errors raise ``BatchError``.
     Failed or timed-out jobs return a recovered or synthesized report.
     Submits pass a pre-launch feature diagnostic. Single-job attaches
     supply a reader that checks deck IDs before installing artifacts.
+    ``on_state`` receives each fleet state the poll observes -- before any
+    output is downloaded, and also when the poll then raises -- so a caller
+    keeps what the poll saw of the job even if collecting it fails.
 
     ``policy`` is the submitter's request: its ``options.require_pdk_match``
     (with ``models.pdk_expect``) grades every collected report (issue #9399)
@@ -267,7 +271,7 @@ def collect(
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
     try:
-        status = sim_batch.poll_status(config, job_id)
+        status = sim_batch.poll_status(config, job_id, on_state=on_state)
     except sim_batch.BatchPollTimeout as exc:
         sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
         report = sim_decks._synthesized_deck_report(

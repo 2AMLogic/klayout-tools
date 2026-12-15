@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import os
 import re
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import remote_transport
 from .sim_batch_contract import (
+    _BATCH_AWS_TIMEOUT_S,
     _BATCH_LAUNCH_TIMEOUT_S,
     BATCH_CONCURRENCY_CAP_CODE,
     BATCH_NO_CAPACITY_CODE,
@@ -20,6 +22,46 @@ from .sim_batch_contract import (
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
+
+
+#: State of a queued job whose worker has yet to write status.
+PENDING_STATE = "pending"
+S3_MISSING_CODES = {"404", "404 Not Found", "Not Found", "NotFound", "NoSuchKey"}
+_S3_READ_ERROR = re.compile(
+    r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
+    r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
+)
+
+
+def status_object_missing(stderr: str, uri: str) -> bool:
+    """Recognize a missing key from the AWS CLI error code for this download."""
+    detail = stderr.strip().removeprefix(f"download failed: {uri} to - ")
+    detail = detail.removeprefix("fatal error: ")
+    error = _S3_READ_ERROR.match(detail)
+    return (error[1] if error else detail) in S3_MISSING_CODES
+
+
+def read_status(
+    run: remote_transport.CommandRunner,
+    aws: list[str],
+    uri: str,
+    *,
+    missing_as_pending: bool,
+) -> dict[str, Any] | None:
+    """Read status once. Only a confirmed missing key can imply pending."""
+    try:
+        result = run([*aws, "s3", "cp", uri, "-"], _BATCH_AWS_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode != 0:
+        if missing_as_pending and status_object_missing(result.stderr or "", uri):
+            return {"state": PENDING_STATE}
+        return None
+    try:
+        status = json.loads(result.stdout or "")
+    except (TypeError, ValueError):
+        return None
+    return status if isinstance(status, dict) else None
 
 
 LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
@@ -224,6 +266,16 @@ def _format_credential_error(label: str, returncode: int, stderr: str) -> str:
     )
 
 
+class BatchSpawnError(BatchError):
+    """The command's process could not be started, so it did nothing.
+
+    Same message and ``code`` (``None``) as the plain :class:`BatchError` it
+    replaces. The type is the only difference: a launch that ends this way
+    is confirmed not started and safe to retry under the same job id, unlike
+    a timeout or a non-zero exit, whose effect on the fleet is unknown.
+    """
+
+
 def _run_checked(
     runner: remote_transport.CommandRunner,
     argv: list[str],
@@ -240,13 +292,14 @@ def _run_checked(
     message -- after classification, so ``classify`` sees the raw stderr --
     because the message can reach committed reports (issue #3890).
     Credential failures never copy raw stderr into the error message.
+    A command that cannot be spawned raises :class:`BatchSpawnError`.
     """
     try:
         result = runner(argv, timeout_s)
     except subprocess.TimeoutExpired as exc:
         raise BatchError(f"{label} timed out after {timeout_s}s") from exc
     except OSError as exc:
-        raise BatchError(f"{label} could not be spawned: {exc}") from exc
+        raise BatchSpawnError(f"{label} could not be spawned: {exc}") from exc
     if result.returncode != 0:
         detail = (result.stderr or "").strip()
         code = classify(detail, result.returncode) if classify is not None else None

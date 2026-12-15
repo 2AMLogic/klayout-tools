@@ -109,6 +109,7 @@ from . import (
     sim_cycle_mean,
     sim_decks,
     sim_decks_resume,
+    sim_decks_split_attach,
     sim_derive,
     sim_energy,
     sim_eye,
@@ -1537,14 +1538,14 @@ def run_sim(
       (``--attach``) apply only to ``batch``. Submit-only returns
       ``status: "submitted"`` without polling or collecting. For one job,
       pass the receipt's ``job_id`` to ``attach_job_id`` to collect it.
-      Sharded corners return per-shard job IDs and a ``manifest_path`` in
-      place of a top-level ``job_id``. Pass that path to ``attach_job_id``
-      to collect the combined report.
-      A deck list that would split raises :class:`SimError` with code
-      ``batch_decks_split_unsupported`` on submit-only. For a single deck
-      job, ``job_ceiling`` assesses the serial worst case of the decks'
-      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound
-      the blocking report carries as ``environment.remote.job_ceiling``.
+      Sharded corners, and a deck list the unit cap splits, return per-shard
+      job IDs and a ``manifest_path`` in place of a top-level ``job_id``.
+      Pass that path to ``attach_job_id`` to collect the combined report. A
+      deck shard a full fleet left unlaunched keeps its job id for a re-run
+      of the same ``--submit-only`` (#9904). For a single deck job,
+      ``job_ceiling`` assesses the serial worst case of the decks'
+      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound the
+      blocking report carries as ``environment.remote.job_ceiling``.
       See the guide's "Asynchronous submit, status and cancel" and
       "Deck-list jobs and the fleet's whole-job ceiling".
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
@@ -1580,7 +1581,7 @@ def run_sim(
     ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
     an off-host backend. They also lock ``plot_dir`` when set. Dry runs
     take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except during dry-run or submit-only. A competing run that uses
+    theirs for collection and split submission. A competing run that uses
     :func:`klayout_tools.output_lock.hold_output_dir` raises
     :class:`~klayout_tools.output_lock.OutputDirLockedError`. A nested run
     inherits its ancestor's lock. The internal ``_ownership`` exit stack
@@ -1779,13 +1780,12 @@ def _dispatch_deck_request(
         ),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
-    # Issue #3958: a deck list is one batch job with one job id, so
-    # --submit-only / --attach apply -- under the corner path's own
-    # refusals, all before the first S3 write.
+    # Deck submission validates resume against its split map (issue #9904).
     if submit_only:
-        _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
-        if not resume and plot_dir is None:
-            refuse_sharded_deck_submit(hosts)
+        _refuse_unsupported_submit_only(
+            resolved_backend, resume=None, plot_dir=plot_dir
+        )
+        refuse_sharded_deck_submit(hosts)
     _apply_attach(
         {},
         attach_job_id,
@@ -1827,13 +1827,10 @@ def _dispatch_deck_request(
             "ngspice",
             _resolve_ngspice_binary(request.get("options") or {}, request_dir),
         )
-    # Issue #3168: a deck run always writes (and a remote/batch pull replaces)
-    # unit trees under its outdir, so it owns that root unconditionally --
-    # after the flag checks above, which must fail without locking anything.
-    # A submit-only run collects nothing, so it owns no unit trees.
+    # Runs writing or replacing unit trees lock after validating flags (#3168).
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
     if _ownership is not None and not submit_only and not dry_run:
-        _own_persistent_roots(_ownership, outdir, None, persistent=True)
+        sim_decks_split_attach.own_deck_output(_ownership, outdir, attach_job_id)
     report = run_deck_request(
         request,
         request_dir=request_dir,

@@ -119,7 +119,12 @@ from .remote_launcher import (
     _signal_handlers_install,
     _signal_handlers_restore,
 )
-from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
+from .sim_batch_capacity import (
+    CapacityWait,
+    CapacityWaitLedger,
+    capacity_wait_field,
+    remaining_capacity_wait,
+)
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
 from .sim_batch_failure import (
@@ -175,6 +180,7 @@ from .sim_batch_transport import (
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
+    BatchSpawnError,
     _classify_launch_failure,
     _classify_upload_failure,
     _run_checked,
@@ -1219,6 +1225,10 @@ def _ignore_phase(state: str) -> None:
     """The ``on_phase`` default: no shard map to tell."""
 
 
+def _allow_launch() -> bool:
+    return True
+
+
 def launch_job(
     config: BatchConfig,
     job_id: str,
@@ -1230,6 +1240,7 @@ def launch_job(
     on_refusal: Callable[[BatchError, int], None] | None = None,
     on_phase: Callable[[str], None] = _ignore_phase,
     history: CapacityWaitLedger | None = None,
+    should_launch: Callable[[], bool] = _allow_launch,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
@@ -1240,8 +1251,10 @@ def launch_job(
     ``history`` (#9729). All other failures (including
     :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Under sharded sim
     dispatch, applies the scoped AWS metadata timeout/attempt defaults.
-    ``on_phase`` records ``launching`` before each paid command and
-    ``launch_refused`` on a confirmed capacity refusal.
+    ``on_phase`` records ``launching`` before each paid command,
+    ``launch_refused`` on a confirmed capacity refusal and
+    ``launch_not_started`` when the command could not be spawned.
+    ``should_launch`` can stop dispatch before a report or any apply attempt.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1261,8 +1274,12 @@ def launch_job(
         try:
             with sim_batch_transport.apply_sharded_metadata_env():
                 if needs_report:
+                    if not should_launch():
+                        return tally.observed()
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
+                if not should_launch():
+                    return tally.observed()
                 on_phase("launching")
                 _run_checked(
                     run,
@@ -1274,18 +1291,14 @@ def launch_job(
                 )
             return tally.observed()
         except BatchError as exc:
+            if isinstance(exc, BatchSpawnError):
+                on_phase("launch_not_started")
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
                 raise
             on_phase("launch_refused")
-            if config.capacity_wait_s <= 0:
-                raise
-            remaining = config.capacity_wait_s - (monotonic() - started)
-            if remaining <= 0:
-                raise BatchError(
-                    f"{exc} (capacity wait budget of {config.capacity_wait_s:g}s "
-                    f"exhausted after {attempts} launch attempt(s))",
-                    code=exc.code,
-                ) from exc
+            remaining = remaining_capacity_wait(
+                exc, config.capacity_wait_s, monotonic() - started, attempts
+            )
             if on_refusal is not None:
                 on_refusal(exc, attempts)
             before = monotonic()
@@ -1297,26 +1310,16 @@ def _read_status(
     config: BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
+    *,
+    missing_as_pending: bool = False,
 ) -> dict[str, Any] | None:
-    """One ``aws s3 cp <prefix>/status.json -`` read.
-
-    Returns ``None`` -- meaning "keep waiting", never an error -- when the
-    object does not exist yet (the instance has not booted) or holds a
-    partially-uploaded document: ``status.json`` is written repeatedly by
-    the harness, so a transient unreadable read is expected, not a failure.
-    """
-    argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")
-    try:
-        result = run(argv, _BATCH_AWS_TIMEOUT_S)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if result.returncode != 0:
-        return None
-    try:
-        status = json.loads(result.stdout or "")
-    except (TypeError, ValueError):
-        return None
-    return status if isinstance(status, dict) else None
+    """Read status once. Polling treats missing or unreadable status as absent."""
+    return sim_batch_transport.read_status(
+        run,
+        _aws_argv(config),
+        f"{job_uri(config, job_id)}/status.json",
+        missing_as_pending=missing_as_pending,
+    )
 
 
 def _remote_state_note(config: BatchConfig, job_id: str) -> str:
@@ -2306,19 +2309,10 @@ def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
     """Atomically (temp + rename) write the submit receipt. A failure to
     write is a stderr warning, never a failed sweep: the receipt is
     provenance, not part of the result."""
-    tmp_path = f"{path}.tmp.{os.getpid()}"
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump(receipt, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-        os.replace(tmp_path, path)
+        sim_batch_receipt.write_atomically(path, receipt)
     except OSError as exc:
         _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2341,17 +2335,12 @@ class _ShardManifest:
     ``<artifacts_dir>/batch-shards.json`` records the resume fingerprint from
     :func:`sim_checkpoint._checkpoint_fingerprint`, shard count, and job location
     (``jobs_prefix``, ``region``, ``profile``; the bucket is omitted, issue #4079).
-    Each shard entry records its index, submitted job ID, a digest of the corner IDs it
-    carries, and its client-side lifecycle -- ``state`` is ``pending`` (id
-    minted, not yet submitted), ``submitted``, ``launching`` (``launch_job``
-    started, outcome unknown), ``launched`` or ``collected``, with the
-    matching ``submitted_at`` / ``launch_started_at`` / ``launched_at`` /
-    ``collected_at`` (``null`` until reached). ``interrupted_at`` (issue
-    #8518) is stamped the first time the poller observes the job
-    ``interrupted`` and never advances ``state``: a Spot-stalled shard reads
-    ``launched`` with ``interrupted_at`` set, keeping its ``job_id`` for
-    ``--resume`` to harvest. A replacement job ID is recorded after admission
-    and before ``submit_job``, so a held-back shard keeps its last observed job.
+    Each shard entry records its index, job ID, unit digest and timestamped
+    lifecycle state. ``launching`` means a launch started with an unknown
+    outcome. A launched job can have ``interrupted_at`` (a Spot interruption,
+    #8518) or ``finished_at`` (a confirmed end before collection). A replacement
+    job ID is recorded after admission and before upload, so a held-back shard
+    keeps its last observed job for ``--resume``.
     Shard threads serialize writes and publish each map by atomic rename.
     """
 
@@ -2362,11 +2351,14 @@ class _ShardManifest:
         hosts: int,
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
+        *,
+        write: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.path = path
         self._fingerprint = fingerprint
         self.hosts = hosts
         self._location = location or {}
+        self._write = write
         self._lock = threading.Lock()
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
@@ -2444,14 +2436,13 @@ class _ShardManifest:
     _STATE_FIELDS = {
         "submitted": "submitted_at",
         "launching": "launch_started_at",
+        "cancelled": "cancelled_at",
         "launched": "launched_at",
         "collected": "collected_at",
     }
 
-    def mark(self, index: int, state: str) -> None:
-        """Advance shard ``index`` to ``state`` and stamp its timestamp. A
-        field already stamped is preserved. A capacity refusal returns an
-        attempted launch to submitted so it can safely be retried."""
+    def mark(self, index: int, state: str, *, finished: bool = False) -> None:
+        """Stamp a phase and, if observed, the end of the worker's job."""
         key = str(index)
         with self._lock:
             entry = self._entries.get(key)
@@ -2462,17 +2453,22 @@ class _ShardManifest:
                 entry = self._entries[key] = dict(prior)
             order = list(self._STATE_FIELDS)
             current = entry.get("state")
-            if state == "launch_refused":
+            if state in ("launch_refused", "launch_not_started"):
                 if current == "launching":
                     entry["state"] = "submitted"
                     self._flush_locked()
                 return
-            if current in order and order.index(current) >= order.index(state):
+            advances = current not in order or order.index(current) < order.index(state)
+            cancels = (current, state) == ("launched", "cancelled")
+            finishes = finished and current == state and not entry.get("finished_at")
+            if not (advances or cancels or finishes):
                 return
             entry["state"] = state
             field = self._STATE_FIELDS[state]
-            if entry.get(field) is None:
-                entry[field] = datetime.now(timezone.utc).isoformat()
+            now = datetime.now(timezone.utc).isoformat()
+            entry[field] = entry.get(field) or now
+            if finished:
+                entry["finished_at"] = entry.get("finished_at") or now
             self._flush_locked()
 
     def mark_interrupted(self, index: int) -> None:
@@ -2535,7 +2531,7 @@ class _ShardManifest:
                 self._merged_entries(), self.hosts, self._retained
             ),
         }
-        _write_batch_receipt(self.path, document)
+        (self._write or _write_batch_receipt)(self.path, document)
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:

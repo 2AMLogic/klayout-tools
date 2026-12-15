@@ -62,15 +62,16 @@ this document (and the code) win.
   (`shard_map` repo-relative when the map lies inside a git repo, absolute
   otherwise, like every `shard_map` emission).
   A list that already fits submits one job and writes no shard map.
-  `--submit-only` on a deck list that would split is refused with
-  `error.code: "batch_decks_split_unsupported"`; run it blocking, then
-  `--attach <shard map> [--collect-partial]` collects it (repeat the same
+  `--submit-only` submits and launches every shard of a split and returns
+  the sharded form below (issue #9904); `--attach <shard map>
+  [--collect-partial]` then collects it (repeat the same
   `--max-units-per-job`, as for corner requests).
 - `--max-concurrent-jobs` — backend `batch`, sharded runs (`remote.hosts > 1`
   or a split): keep at most this many shard jobs in flight at once and start
   the rest as earlier ones finish; overrides `batch.max_concurrent_jobs`.
-  Unset submits every shard at once. Applies to a split `decks` request too. See the `batch.max_concurrent_jobs` row
-  in the `batch.*` table.
+  Unset submits every shard at once. With `--submit-only` on a split `decks`
+  request, the command returns if the cap is full. Re-run it once an active
+  shard finishes to submit the remaining shards under their recorded IDs.
 - `--hosts` — shard the expanded corner/Monte-Carlo unit list across this
   many hosts and merge the per-shard reports, overriding the request's own
   `remote.hosts` field when given. Defaults to `1` (today's single-host
@@ -1680,10 +1681,11 @@ collects:
 | `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — `unit_count: 1`, bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
 | `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
 
-Anything it cannot represent fails **before any S3 write** with
-`error.code: "submit_only_unsupported"`: a non-`batch` backend, `--resume`,
-or `--plot`. Combining it with `--batch-set` is a usage error instead (exit
-`2`, `--batch-set cannot be combined with --submit-only`).
+`--submit-only` requires the `batch` backend and rejects `--plot`.
+It accepts `--resume` only for a deck list with an existing split map in the
+output directory. Unsupported combinations fail **before any S3 write** with
+`error.code: "submit_only_unsupported"`. Combining it with `--batch-set` is a
+usage error (exit `2`, `--batch-set cannot be combined with --submit-only`).
 `--hosts`/`remote.hosts` greater than the unit count is refused by name
 before any S3 write.
 
@@ -1775,7 +1777,21 @@ shards above. The exit code is `4`
 (incomplete). With every shard `done` the report equals a plain `--attach`;
 with none done every unit is lost. The map is changed only by collected state,
 so a later plain `--attach` (or `--resume`) still finishes the remaining
-shards. Without `--attach <shard map>` the flag is refused
+shards. (A split deck list's map also records a fleet fact the read confirmed
+for a shard it lists as `pending`, `submitted` or `launching`: `launched` when a
+worker picked the job up or finished it, `cancelled` when the fleet cancelled
+it. A plain `--attach` records the same fact from its collection poll, as soon
+as the poll sees it and before any output is downloaded: a job that was still
+queued at its first read but ended, was cancelled or was still running when the
+poll ran out is `launched` or `cancelled` in the map even if the download then
+fails, and a poll that never saw a worker leaves the map as it was. Any
+`--attach` that collects a job after the fleet showed it ending (`done`,
+`failed` or `timeout`) records it `collected`, so a `--submit-only` retry no
+longer counts it against `max_concurrent_jobs` once its status object is gone.
+It never advances a shard otherwise, and a failed write only prints a
+notice. The map path may be a bare file name, relative to the working
+directory.) Without
+`--attach <shard map>` the flag is refused
 (`error.code: "collect_partial_requires_attach"`).
 
 For a split `decks` request the same flags apply, with deck ids in place of
@@ -1783,15 +1799,137 @@ corner points: an unfinished shard's decks are reported `error` with
 diagnostic code `batch_shard_unfinished`, and `environment.remote` carries
 `unfinished_shards[]` (`index`, `job_id`, `state`, `unit_ids`) and
 `resumable: true`. A shard whose job is gone reports `lost_shard`. A shard
-whose job the fleet cancelled is one failed shard, in a plain `--attach` and
-under `--collect-partial` alike
-([#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)): its decks
-are reported `error` with diagnostic code `batch_job_cancelled`, the shards
-before and after it are collected and merged in request order, the report
-(`status: "error"`, exit code `4`) is written as for any other run, and
-nothing is re-launched or retried. Under `--collect-partial` a cancelled
-shard is terminal, so it is not listed in `unfinished_shards[]`, even when
-the map still records it as `submitted` (cancelled before it launched).
+whose job the fleet cancelled contributes failed decks in both plain and
+partial attach ([#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)).
+Its decks receive the diagnostic `batch_job_cancelled`. Attach clears their
+stale artifacts, collects the other shards in request order, and writes the
+combined report with `status: "error"` and exit code `4`.
+
+The fleet may have picked up a job whose map entry still says `pending`
+or `submitted`. Partial attach reports its observed worker state, collects
+terminal jobs, and handles a confirmed cancellation as described above.
+Only unfinished shards appear in `unfinished_shards[]`. A shard still
+awaiting launch reads `unlaunched`. Re-run the same
+`--submit-only` request to launch it under its recorded job ID.
+
+**A split `decks` request submits and resumes the same way** ([#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)).
+A deck list that `--max-units-per-job` / `batch.max_units_per_job` splits
+takes the sharded form above: `--submit-only` uploads and launches one job
+per slice, writes the same `batch-shards.json` (with `deck_slices[]`) the
+blocking run writes — under `-o`, else the default `.klt/sim/` beside the
+request — and exits `0` with `sharded: true`, `shards[]` (`index`,
+`job_id`, `job_uri`, `unit_start`, `unit_count`, plus the shard's `state` in
+the map), `manifest_path`, `request_sha256`, `unit_count` and `job_ceiling`
+(the greatest assessed job time bound), without waiting for job completion or
+collecting results. Text mode prints each shard's job and the `--attach`
+command with the request path and required overrides.
+
+```bash
+klt sim decks.json --backend batch --submit-only --max-units-per-job 4 --wait-for-capacity 600 -o out --format json
+klt sim decks.json --backend batch --attach out/batch-shards.json --max-units-per-job 4 -o out --format json
+```
+
+A profile too full to launch every shard does not cost a second set of
+uploads: the map is kept, the shards it could not launch stay `submitted`
+with their job ids, and the command fails (exit `1`) with the refusal's own
+`error.code` (`batch_no_capacity`, `batch_concurrency_cap`) naming each
+shard, its job and the budget it waited out. **Re-run the same
+`--submit-only` command with the same request and `-o`** once capacity
+returns. The retry uses the recorded deck slices and job IDs, including when
+a blocking `--resume` skipped completed decks. Keep `options.resume: true`
+in the original request file when retrying or attaching. With resume
+enabled, `--submit-only` requires the existing split map in the output
+directory. The retry checks each recorded job that could need a launch.
+A running or interrupted worker occupies a concurrency slot. A finished job
+can be collected immediately. A cancelled job releases its slot and the
+retry reports `batch_job_cancelled`. For a shard still awaiting launch, the
+retry reuses its upload if present and launches it under its recorded ID.
+A shard held before launch after a confirmed runner-version refusal stays
+held and the command reports the refusal.
+The retry can change `--wait-for-capacity`
+and `--max-concurrent-jobs`. Changes to the request identity fail with
+`resume_fingerprint_mismatch` and preserve the original map.
+
+Both split paths write the shard plan before the first upload and report
+any map write failure. Before uploading a deferred shard, the client
+checks the staged files against the saved digest. Restore the original
+inputs if they changed. Older maps can still launch their uploaded shards.
+A shard that needs a new upload requires a recorded input digest.
+
+The initial plan records a SHA-256 digest of the resolved bucket alongside
+`jobs_prefix`, `region` and `profile`. A retry compares these before rewriting
+the map or uploading anything, even when every upload acknowledgement was
+lost. If the map records a confirmed upload, the retry also checks that job
+in the resolved location. For older maps without a bucket digest, the
+original request must name the bucket or a recorded job ID must exist
+there to verify the destination. A mismatch
+fails with `batch_location_changed` and leaves the map untouched. A launch
+command that could not be spawned returns its shard to `submitted`, so the
+retry launches it under the same job ID. A shard recorded as `launching`
+— a launch that started and never recorded its
+end, such as a timeout — is never launched a second time. The retry checks
+its remote status for evidence that the worker ran and records the
+shard as `launched` if it finds that evidence. If the outcome is still
+unknown, the retry fails with `batch_launch_outcome_unknown` and names the
+shard. Both split launch paths check for worker pickup or cancellation
+before sending a launch command and again after each capacity wait.
+If that check cannot determine the job's status, the blocking report records
+`batch_shard_status_unknown` for the affected decks and retains the job ID.
+An upload call that raised may still have reached the fleet, so the shard's
+recorded job ID is read before the shard gives up its slot. A job the fleet
+already shows running, finished or cancelled is not uploaded again, and stderr
+notes it. The state that read showed is what the launch step acts on -- the map
+records `launched` or `cancelled` and no command is sent -- so a status object
+that is gone by the next read cannot launch a job the fleet has run or
+cancelled. An unreadable status reports `batch_shard_status_unknown` and keeps the
+slot, with the shard `pending` in the map. A job the fleet shows nothing of is
+an ordinary upload failure and frees its slot.
+A fleet launch report that fails to confirm the configured
+`max_launch_attempts` still produces `batch_launch_attempts_unsupported`.
+`--attach <map>` on the map a blocking `--resume` left also
+returns the decks that run skipped, read back from their verified completion
+records in request order (`resumed: true`); a deck with no usable record is an
+`error` unit with `batch_deck_not_submitted`, so the report never passes with
+a requested deck missing.
+
+With a client-side `--max-concurrent-jobs` cap, a job recorded as launching
+or launched occupies a slot until its status confirms it has finished.
+An unreadable fleet status also holds a slot. Submission reports
+`batch_shard_status_unknown` for a queued shard whose status it cannot
+verify and retains its ID for retry. An explicit pending state or a
+confirmed missing status object allows the existing launch recovery. If
+every slot is still occupied, the command leaves the deferred shards in the
+map, returns exit `1` with `batch_concurrency_cap`, and names their job IDs.
+Re-run once a slot frees up. The cap check reads job status as needed during
+submission and returns immediately when it cannot admit another shard.
+A later read can settle a shard whose first read was unreadable. When it
+shows a worker running or finished the job, the map records the shard as
+`launched`; when it shows a cancellation, the map records `cancelled` and the
+command reports `batch_job_cancelled`. In both cases the command no longer
+reports `batch_shard_status_unknown` for that shard, and a retry whose status
+object has since gone sends no launch command for it.
+
+Meanwhile `--attach <map> --collect-partial` collects the finished shards
+and lists those awaiting launch as `unlaunched`. An inconclusive status
+read appears as `unknown`. A plain `--attach` names
+the unlaunched shards on stderr.
+The blocking run reports the same way: a shard left unlaunched is a failed
+shard in the report, the map keeps it `submitted`, and stderr names the
+`--submit-only` re-run. The blocking run's cap holds a slot for a shard whose
+status could not be read (`batch_shard_status_unknown`) and for one whose launch
+command ended without saying whether a worker started (`launching` in the map),
+because the fleet may be running that job. It holds one too for a job whose
+collection poll ran out without the job ending (`batch_poll_timeout` or
+`batch_job_interrupted`): that shard stays `launched` in the map, not
+`collected`, and a `--submit-only` retry counts it against the cap until its
+status shows it finished. The same holds when the poll raised on a status it
+cannot classify, such as an explicit `pending`, after the launch was accepted:
+the slot stays reserved until the fleet shows the job in a terminal state. A
+job the poll saw end (`done`, `failed`, `timeout` or `cancelled`) frees its
+slot even if collecting it then failed. Shards the run has not reached when
+no slot can still free up are not uploaded: each is a failed shard with
+`batch_concurrency_cap`, the map keeps it `pending` under its recorded job ID,
+and `--submit-only` with the same request and `-o` starts it.
 
 Interrupted-shard retry stays with 2am's `reconcile`; the client never
 re-launches an `interrupted` job. To lose less work per reclaim, use smaller
@@ -1822,6 +1960,10 @@ uploads and launches the single deck job and returns the payload above
 assessment — see "Deck-list jobs and the fleet's whole-job ceiling"), `--job-status` reads its
 state, and `--attach` (below) collects the deck report. A long seeded deck
 campaign can therefore detach from the launching session and be collected later.
+A list that `--max-units-per-job` splits takes the sharded form instead
+(one job per slice, the `batch-shards.json` map for `--attach`, and the
+re-run that launches the shards a full fleet refused — see "A split `decks`
+request submits and resumes the same way", [#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)).
 The submit does not compare a request `engine_version` pin: the receipt
 carries no engine version, so `--submit-only` returns it with the pin
 deferred to the collection, which compares the collected report's
@@ -2091,7 +2233,8 @@ leaves the other shards' unit directories as they are; collect a split run
 through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
-is touched. `--resume` is refused with `--submit-only` and `--attach`.
+is touched. Single-job deck submission and attach require resume to be
+disabled. Split deck recovery uses the recorded shard map.
 `--wait-for-capacity` is refused with `--attach` (attach launches nothing, so
 there is no capacity to wait for) but combines with `--submit-only`.
 
@@ -2172,8 +2315,14 @@ made. Things worth knowing:
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
   `--resume` to launch. While any shard
   waits, stderr (never stdout) carries `klt sim: waiting for capacity: K of M
-  shards pending, W waiting on a launch (last refusal: <code>)` whenever W
-  changes and at least every 5 minutes. **Every refusal that ends a shard's
+  shards pending, W waiting on a launch (last refusal: <code>)` when a refusal
+  changes which shards are waiting. Repeat refusals for the same set print at
+  most once every 5 minutes. A split `decks` request's line names
+  the waiting shards and the budget each draws on — `... (last refusal:
+  <code>; waiting: shard 7 (<job id>), shard 8 (<job id>); capacity wait
+  budget 600s)` — and, as every shard of a deck split launches on its own
+  budget, a refused shard waits out the whole `capacity_wait_s` whenever it
+  starts ([#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)). **Every refusal that ends a shard's
   launch is named on stderr**, including one raised with no budget left to
   wait: `klt sim: shard <i> (<job id>): launch refused [<code>] -- <why nothing
   was waited for>; shard left submitted, not launched` -- and a run that ends
@@ -4853,10 +5002,11 @@ supported for a `decks` request on `--backend batch` — see
 [Asynchronous submit, status and cancel](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351)
 for the flow. `--resume` re-issues only the units without a valid record, but
 is refused with `--submit-only` and `--attach`, as `--wait-for-capacity` is
-with `--attach` (see the `--attach` notes in that section). `--submit-only` on
-a deck list that would split is refused with
-`error.code: "batch_decks_split_unsupported"` (see `--max-units-per-job`
-above).
+with `--attach` (see the `--attach` notes in that section). A deck list that
+`--max-units-per-job` splits takes the sharded `--submit-only` form: re-run
+the same command to launch the shards a full fleet refused (see
+`--max-units-per-job` above and "A split `decks` request submits and resumes
+the same way").
 
 **Required PDK revision match.** `--resume` is refused together with
 `--require-pdk-match` / `options.require_pdk_match`, before anything is
@@ -13792,8 +13942,9 @@ cooperating run on the same directory (any relative or symlink alias of it)
 code `outdir_locked`: exit `1`, empty stdout, the standard error envelope on
 stderr, and nothing under the directory modified. A run that uses only
 temporary directories writes nothing there and takes no lock;
-sharded/parallel workers inside one run share the run's ownership. A killed
-or crashed run releases ownership automatically; a leftover owner record
+sharded/parallel workers inside one run share the run's ownership. Split
+deck `--submit-only` also owns its output directory while updating the shard
+map. A killed or crashed run releases ownership automatically. A leftover owner record
 never blocks the next run. `outdir_lock_unavailable` (same exit/streams)
 means locking itself is not possible here. An `--outdir` that exists but is
 not a directory -- a regular file, or a symlink whose target is missing --

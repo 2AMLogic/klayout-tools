@@ -50,7 +50,7 @@ class _CapacityWatch:
 
     Each shard's :func:`launch_job` retries on its own thread; this folds
     their refusals into one stderr line -- ``K of M shards pending`` and the
-    last refusal's code -- printed when the number of waiting shards changes
+    last refusal's code -- printed when the set of waiting shards changes
     and otherwise at most once per :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S`.
     """
 
@@ -66,9 +66,13 @@ class _CapacityWatch:
         self._emit = emit if emit is not None else _progress
         self._lock = threading.Lock()
         self._waiting: set[int] = set()
+        #: The job id and wait budget of each waiting shard a caller named
+        #: (issue #9904). A run that names none keeps its line as before.
+        self._waiting_jobs: dict[int, str] = {}
+        self._waiting_budgets: dict[int, float] = {}
         self._finished = 0
         self._last_emit: float | None = None
-        self._last_waiting = 0
+        self._last_waiting: set[int] = set()
         self._states: dict[int, str] = {}
         self._launch_events = 0
         self._first_launch_at: float | None = None
@@ -95,7 +99,7 @@ class _CapacityWatch:
         if job_id is not None and state in ("launch_refused", "launched"):
             report_awaiting_retry(job_id, state == "launch_refused")
         with self._lock:
-            if state == "launch_refused":
+            if state in ("launch_refused", "launch_not_started"):
                 state = "submitted"
             if state == "launched":
                 self._launch_events += 1
@@ -155,25 +159,59 @@ class _CapacityWatch:
         hours, mins = divmod(max(1, round(remaining / rate)), 60)
         return f"{hours}h {mins}m" if hours else f"{mins}m"
 
-    def refused(self, index: int, exc: BatchError) -> None:
+    def refused(
+        self,
+        index: int,
+        exc: BatchError,
+        *,
+        job_id: str | None = None,
+        capacity_wait_s: float | None = None,
+    ) -> None:
+        """Report a refusal the shard is about to wait out. A caller that
+        knows the shard's job and the budget it draws on (the split deck
+        list, issue #9904) passes ``job_id`` and ``capacity_wait_s``, and the
+        line names every waiting shard so and that budget; the corner fleet
+        run passes neither and its line is unchanged."""
         with self._lock:
             self._waiting.add(index)
+            if job_id is not None:
+                self._waiting_jobs[index] = job_id
+            if capacity_wait_s is not None:
+                self._waiting_budgets[index] = capacity_wait_s
             now = self._monotonic()
             if (
                 self._last_emit is not None
-                and len(self._waiting) == self._last_waiting
+                and self._waiting == self._last_waiting
                 and now - self._last_emit < _heartbeat_interval_s()
             ):
                 return
             self._last_emit = now
-            self._last_waiting = len(self._waiting)
+            self._last_waiting = self._waiting.copy()
             reason = exc.code or str(exc).splitlines()[0]
             self._emit(
                 "klt sim: waiting for capacity: "
                 f"{self._total - self._finished} of {self._total} shards "
                 f"pending, {len(self._waiting)} waiting on a launch "
-                f"(last refusal: {reason})"
+                f"(last refusal: {reason}{self._waiting_detail_locked()})"
             )
+
+    def _waiting_detail_locked(self) -> str:
+        """The tail of the waiting line for a run that named its waiting
+        shards: each with its job id, then the capacity-wait budget they
+        are drawing on. Empty for a run that did not."""
+        waiting = [i for i in sorted(self._waiting) if i in self._waiting_jobs]
+        if not waiting:
+            return ""
+        shards = ", ".join(f"shard {i} ({self._waiting_jobs[i]})" for i in waiting)
+        budgets = sorted(
+            {self._waiting_budgets[i] for i in waiting if i in self._waiting_budgets}
+        )
+        budget = (
+            f"; capacity wait budget {'/'.join(f'{b:g}' for b in budgets)}s"
+            if budgets
+            else ""
+        )
+        return f"; waiting: {shards}{budget}"
 
     def launch_abandoned(
         self, index: int, job_id: str, exc: BatchError, config: BatchConfig
@@ -234,7 +272,7 @@ class _CapacityWatch:
 
     def launched(self, index: int) -> None:
         with self._lock:
-            self._waiting.discard(index)
+            self._forget_waiting(index)
 
     def start_retry_pass(self, refused: Collection[int]) -> None:
         """Re-base the pending count for a ``--capacity-retries`` pass (#6535).
@@ -251,11 +289,21 @@ class _CapacityWatch:
         with self._lock:
             self._finished = self._total - len(set(refused))
             self._waiting.clear()
+            self._waiting_jobs.clear()
+            self._waiting_budgets.clear()
 
-    def finished(self, index: int) -> None:
+    def _forget_waiting(self, index: int) -> None:
+        self._waiting.discard(index)
+        self._waiting_jobs.pop(index, None)
+        self._waiting_budgets.pop(index, None)
+
+    def finished(self, index: int, *, collected: bool = True) -> None:
+        """The shard reached the end of what this run does with it. Unless
+        ``collected`` is ``False`` (a ``--submit-only`` that collects
+        nothing, issue #9904), a launched shard then reads collected."""
         with self._lock:
-            self._waiting.discard(index)
+            self._forget_waiting(index)
             self._finished += 1
-            if self._states.get(index) == "launched":
+            if collected and self._states.get(index) == "launched":
                 self._states[index] = "collected"
                 self._progress_locked()

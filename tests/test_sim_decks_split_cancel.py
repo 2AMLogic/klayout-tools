@@ -37,7 +37,9 @@ def _run_then_say(tmp_path, monkeypatch, statuses, count=6):
             fleet.statuses[document["shards"][index]["job_id"]] = status
     monkeypatch.setattr(sb, "poll_status", real_poll)
     monkeypatch.setattr(
-        sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
+        sb,
+        "_read_status",
+        lambda config, job_id, runner, **kwargs: fleet.poll(config, job_id),
     )
     monkeypatch.setattr(sb, "submit_job", Mock())
     monkeypatch.setattr(sb, "launch_job", Mock())
@@ -156,8 +158,9 @@ def test_collect_partial_reports_the_cancellation_as_terminal(
     assert sb.submit_job.call_count == sb.launch_job.call_count == 0
 
 
-def test_collect_partial_sees_a_cancellation_the_map_records_as_submitted(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("attach_flags", [(), ("--collect-partial",)])
+def test_attach_sees_a_cancellation_the_map_records_as_submitted(
+    tmp_path, monkeypatch, capsys, attach_flags
 ):
     """A shard cancelled before it launched, while the local map still says
     ``submitted``, is a confirmed cancellation, not an unlaunched shard to
@@ -176,7 +179,7 @@ def test_collect_partial_sees_a_cancellation_the_map_records_as_submitted(
     status_reads = Mock(wraps=sb._read_status)
     monkeypatch.setattr(sb, "job_exists", job_exists)
     monkeypatch.setattr(sb, "_read_status", status_reads)
-    code, report, _ = _attach(tmp_path, request, capsys, "--collect-partial")
+    code, report, _ = _attach(tmp_path, request, capsys, *attach_flags)
 
     assert code == EXIT_CORNER_ERRORED
     assert _states(report) == ["collected", "failed", "collected"]
@@ -222,7 +225,9 @@ def test_collect_partial_keeps_an_unlaunched_shard_unfinished(
     monkeypatch.setattr(
         sb,
         "_read_status",
-        lambda config, job, runner: None if job == job_id else fleet.poll(config, job),
+        lambda config, job, runner, **kwargs: (
+            {"state": "pending"} if job == job_id else fleet.poll(config, job)
+        ),
     )
     code, report, _ = _attach(tmp_path, request, capsys, "--collect-partial")
 

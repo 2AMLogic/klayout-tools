@@ -77,7 +77,16 @@ def test_split_decks_use_sharded_metadata_env(
 
     def run(argv, **kwargs):
         if argv[0] in ("aws", request["batch"]["provision_script_path"]):
-            return record(argv, **kwargs)
+            result = record(argv, **kwargs)
+            if argv[-1] == "-" and argv[-2].endswith("/status.json"):
+                return fake_completed(
+                    returncode=1,
+                    stderr=(
+                        "An error occurred (NoSuchKey) when calling the "
+                        "GetObject operation"
+                    ),
+                )
+            return result
         return real_run(argv, **kwargs)
 
     def collect(_config, _job_id, worker, **_kwargs):
@@ -91,10 +100,17 @@ def test_split_decks_use_sharded_metadata_env(
     report = _run_decks(tmp_path, request)
 
     assert report["passed"] == 2
-    uploads = [call for call in record.call_args_list if "cp" in call.args[0]]
+    uploads = [
+        call for call in record.call_args_list if "--only-show-errors" in call.args[0]
+    ]
+    status_reads = [
+        call
+        for call in record.call_args_list
+        if call.args[0][-1] == "-" and call.args[0][-2].endswith("/status.json")
+    ]
     launches = [call for call in record.call_args_list if "--apply" in call.args[0]]
-    assert len(uploads) == 4 and len(launches) == 2
-    for call in [*uploads, *launches]:
+    assert len(uploads) == 4 and len(status_reads) == len(launches) == 2
+    for call in [*uploads, *status_reads, *launches]:
         argv, env = call.args[0], call.kwargs["env"]
         assert env is not None
         assert tuple(env[key] for key in keys.values()) == expected

@@ -61,6 +61,8 @@ from .sim_batch_shards import (  # noqa: F401
     shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
+from .sim_batch_transport import PENDING_STATE as PENDING_STATE
+from .sim_batch_transport import S3_MISSING_CODES
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
 
@@ -74,10 +76,6 @@ SUBMIT_ONLY_UNSUPPORTED_CODE = "submit_only_unsupported"
 BATCH_JOB_NOT_FOUND_CODE = "batch_job_not_found"
 #: ``error.code`` for a job id that is not a legal S3-prefix / EC2-tag token.
 BATCH_JOB_ID_INVALID_CODE = "batch_job_id_invalid"
-
-#: The state a job reports before the instance has written any
-#: ``status.json`` (not booted yet) -- a normal condition, not an error.
-PENDING_STATE = "pending"
 
 #: ``status.json`` fields passed through to the status payload verbatim
 #: (absent ones are dropped, not nulled). ``progress`` (issue #4291) is an
@@ -105,7 +103,6 @@ _STATUS_INSTANCE_FIELDS = (
 #: ``new_job_id``'s alphabet -- what ``batch-fleet-provision.sh launch``
 #: accepts, and therefore the only ids that can name a job.
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_MISSING_HEAD_CODES = {"404", "404 Not Found", "Not Found", "NotFound", "NoSuchKey"}
 _MISSING_HEAD_ERROR = re.compile(
     r"^(?:aws: \[ERROR\]: )?An error occurred \((?:404|NotFound|NoSuchKey)\)"
     r"(?= when calling the HeadObject operation\b|:|$)",
@@ -357,7 +354,7 @@ def _job_head(
             return {}
         return head if isinstance(head, dict) else {}
     detail = (result.stderr or "").strip()
-    if detail in _MISSING_HEAD_CODES or _MISSING_HEAD_ERROR.search(detail):
+    if detail in S3_MISSING_CODES or _MISSING_HEAD_ERROR.search(detail):
         return None
     raise BatchError(
         f"aws s3api head-object (job.json) failed (exit {result.returncode}): {detail}"

@@ -26,6 +26,24 @@ COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
 _INCLUDE_LABEL_PREFIX = "include "
 
 
+def write_atomically(path: str, receipt: dict[str, Any]) -> None:
+    """Publish a JSON receipt or shard map by rename, propagating write errors.
+    A bare file name lives in the working directory, which already exists."""
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(receipt, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp_path, path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def staged_include_sources(staged: sim_staging.StagedNetlist | None) -> dict[str, str]:
     """Map upload names to original files, including sources rewritten for upload."""
     if staged is None:

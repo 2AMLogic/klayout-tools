@@ -33,7 +33,11 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .sim_batch_contract import _CAPACITY_BACKOFF_BASE_S, _CAPACITY_BACKOFF_CAP_S
+from .sim_batch_contract import (
+    _CAPACITY_BACKOFF_BASE_S,
+    _CAPACITY_BACKOFF_CAP_S,
+    BatchError,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable
@@ -156,3 +160,19 @@ def _capacity_backoff_s(retry_index: int, jitter: Callable[[], float]) -> float:
         _CAPACITY_BACKOFF_CAP_S, _CAPACITY_BACKOFF_BASE_S * (2.0**retry_index)
     )
     return nominal * (0.5 + 0.5 * jitter())
+
+
+def remaining_capacity_wait(
+    exc: BatchError, budget_s: float, elapsed_s: float, attempts: int
+) -> float:
+    """Return the time left after a capacity refusal, or raise that refusal."""
+    if budget_s <= 0:
+        raise exc
+    remaining = budget_s - elapsed_s
+    if remaining <= 0:
+        raise BatchError(
+            f"{exc} (capacity wait budget of {budget_s:g}s "
+            f"exhausted after {attempts} launch attempt(s))",
+            code=exc.code,
+        ) from exc
+    return remaining
