@@ -7,6 +7,7 @@ inside the function that needs it, so the import graph stays acyclic.
 
 from __future__ import annotations
 
+import base64
 import gzip
 import io
 import os
@@ -38,6 +39,11 @@ _URI_SCHEME_RE = re.compile(r"[\w.]{2,}:", re.ASCII)
 # scheme is lower case only; ``FILE:///p``, a relative ``file:p`` and a raw
 # space in the URI are read errors, so they are not resolved here.
 _LOCAL_FILE_URI_RE = re.compile(r"file:(?://(?:localhost)?)?(/.*)", re.DOTALL)
+# ``data:<base64>`` is an inline source (KLayout 0.30.14): lower-case scheme
+# only, nothing but base64 after it (no ``;base64,`` marker -- that is a read
+# error) and no gzip detection. Its relative includes resolve against the
+# working directory, not against the file that holds the ``.include`` line.
+_DATA_URI_PREFIX = "data:"
 _LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
 _LIB_LINE_RE = re.compile(
     rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
@@ -90,6 +96,26 @@ def _reader_path(base_dir: str, target: str) -> str:
     return _include_path(base_dir, target)
 
 
+def _source_key(base_dir: str, target: str) -> str:
+    """Identify an include or library ``target`` the reader opens: the inline
+    ``data:`` URI itself, otherwise the real path of the file."""
+    if target.startswith(_DATA_URI_PREFIX):
+        return target
+    return os.path.realpath(_reader_path(base_dir, target))
+
+
+def _decode_data_uri(uri: str) -> str | None:
+    """The text of an inline ``data:<base64>`` source, or ``None`` when the
+    payload is not base64 (a read error for the reader as well). Whitespace
+    and missing ``=`` padding are tolerated, as the reader does."""
+    payload = "".join(uri[len(_DATA_URI_PREFIX) :].split())
+    try:
+        raw = base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
+    except ValueError:  # binascii.Error
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
 def _unquote(target: str) -> str:
     if len(target) >= 2 and target[0] == target[-1] and target[0] in "\"'":
         # A relocated SPICE include escapes literal backslashes and quotes.
@@ -132,7 +158,9 @@ def _active_spice_items(
     A library reference reads only its selected section. A plain include
     inherits the current library selection and also reads unsectioned cards.
     """
-    base_dir = os.path.dirname(source_path)
+    base_dir = (
+        "" if source_path.startswith(_DATA_URI_PREFIX) else os.path.dirname(source_path)
+    )
     enclosing: list[bool] = []
     active = read_unsectioned
     for line in fold_spice_continuations(text.splitlines()):
@@ -148,11 +176,11 @@ def _active_spice_items(
             target = match.group(2)
             quoted = _QUOTED_TARGET_RE.match(target)
             path = _unquote(quoted[1]) if quoted else target
-            yield os.path.realpath(_reader_path(base_dir, path)), section, True
+            yield _source_key(base_dir, path), section, True
         elif arguments is not None and len(arguments) == 2:
             # The two-argument form selects a section of another file.
             yield (
-                os.path.realpath(_reader_path(base_dir, arguments[0])),
+                _source_key(base_dir, arguments[0]),
                 spice_name_key(arguments[1]),
                 False,
             )
@@ -180,6 +208,14 @@ def _read_spice_text(path: str) -> str | None:
         return read_spice_text(path)
     except OSError:
         return None
+
+
+def _read_include(source: str) -> str | None:
+    """The text of an include target from :func:`_source_key`: an inline
+    ``data:`` payload, or a regular file (never a FIFO, which would block)."""
+    if source.startswith(_DATA_URI_PREFIX):
+        return _decode_data_uri(source)
+    return _read_spice_text(source) if os.path.isfile(source) else None
 
 
 def read_subckt_headers(path: str) -> Iterator[tuple[str, str]]:
@@ -220,8 +256,8 @@ def _iter_active_spice_lines(
                 seen.remove(source)
         elif isinstance(item, str):
             yield item
-        elif item not in seen and os.path.isfile(item[0]):
-            included = _read_spice_text(item[0])
+        elif item not in seen:
+            included = _read_include(item[0])
             if included is not None:
                 seen.add(item)
                 stack.append((item, _active_spice_items(included, *item)))

@@ -21,7 +21,9 @@
   The warning includes cards in active SPICE includes and library sections and
   identifies each card's enclosing circuit in `details.occurrences`. Includes
   are followed as the reader opens them (relative, `~/` and local `file:`
-  URIs), an inductor card is reported whatever its parameters, and a card is
-  reported only when the deck would recover it: the reader ends a card at `;`
-  but not at `$`. The #3078 refusal for a `reference.deck`-only request still
-  comes first.
+  URIs, and inline `data:` sources), an inductor card is reported whatever its
+  parameters, and a card is reported only when the deck would recover it: the
+  reader ends a card at `;` but not at `$`. When a card states a parameter
+  value the deck's reader cannot use (`r={value}`), the warning says to write a
+  number before adding the deck, which would otherwise fail the read. The #3078
+  refusal for a `reference.deck`-only request still comes first.

@@ -41,7 +41,10 @@ from .decks import (
 )
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
-from .netlist_capacitor_recovery import custom_device_classes_for_deck
+from .netlist_capacitor_recovery import (
+    custom_device_classes_for_deck,
+    x_card_recovery_raises,
+)
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
 from .netlist_normalize_scan import iter_scoped_x_cards, recovery_subckt_names
 from .netlist_resistor_recovery import resistor_classes_for_deck
@@ -52,6 +55,13 @@ CATEGORY_DEVICE_DECK_MISSING = "device.deck_missing"
 #: consults them: drawn resistors (#1157), inductors (#6726), custom devices
 #: (MoM capacitors, #1942).
 _ClassTables = tuple[str, dict[str, str], dict[str, str], dict[str, str]]
+
+#: The recovery lookup a :func:`_deck_recovered_card` kind is passed to.
+_LOOKUP_KEYWORD = {
+    "resistor": "resistor_classes",
+    "inductor": "inductor_classes",
+    "capacitor": "custom_device_classes",
+}
 
 
 def _bare_resistor_x_card(
@@ -153,6 +163,26 @@ class _Card:
     kind: str
     class_name: str
     decks: list[str]
+    #: The deck's reader raises on this card's parameter values (see
+    #: :func:`_deck_reader_rejects`), so adding the deck alone does not help.
+    rejected: bool = False
+
+
+def _deck_reader_rejects(
+    kind: str, class_name: str, model: str, net_count: int, params: dict[str, Any]
+) -> bool:
+    """Whether reading this card as a ``kind`` device of ``class_name`` raises,
+    so that adding the deck alone does not help (see
+    :func:`~klayout_tools.netlist_capacitor_recovery.x_card_recovery_raises`).
+    A card whose parameters are all numbers cannot."""
+    if all(isinstance(value, (int, float)) for value in params.values()):
+        return False
+    return x_card_recovery_raises(
+        model,
+        net_count,
+        params,
+        **{_LOOKUP_KEYWORD[kind]: {model: class_name}},
+    )
 
 
 def deck_missing_x_card_findings(
@@ -193,7 +223,10 @@ def deck_missing_x_card_findings(
             if kind is not None:
                 matches.setdefault(kind, []).append(deck_name)
         for (kind_name, class_name), decks in matches.items():
-            hits.append(_Card(name, circuit, kind_name, class_name, decks))
+            rejected = _deck_reader_rejects(
+                kind_name, class_name, model, net_count, card.parameters
+            )
+            hits.append(_Card(name, circuit, kind_name, class_name, decks, rejected))
     defined = recovery_subckt_names(
         netlist_text, netlist_path, {card.class_name.upper() for card in hits}
     )
@@ -241,6 +274,12 @@ def _deck_missing_mismatch(hits: list[_Card]) -> dict[str, Any]:
             "No single curated deck recovers all of these cards. "
             f"The candidate decks ({', '.join(decks)}) recover different subsets."
         )
+    if rejected := [card.name for card in hits if card.rejected]:
+        remedy = (
+            "The deck's reader cannot evaluate a parameter value (an expression "
+            f"or `.param` reference) on {', '.join(rejected)}: with `layout.deck` "
+            "it fails to read the netlist, so write a number for each first. "
+        ) + remedy
     if "resistor" in kinds:
         remedy += (
             " For recovered resistor chains, set "
@@ -269,6 +308,7 @@ def _deck_missing_mismatch(hits: list[_Card]) -> dict[str, Any]:
 
 def _card_order(name: str) -> tuple[int, int, str]:
     """Sort key putting ``X$2`` before ``X$12``: the writer's ``X$<n>``
-    names sort numerically, anything else lexically after them."""
+    names sort numerically, anything else lexically after them. Only a
+    decimal suffix ``int`` accepts counts (``X²`` is a digit but not one)."""
     suffix = name[1:].lstrip("$")
-    return (0, int(suffix), "") if suffix.isdigit() else (1, 0, name)
+    return (0, int(suffix), "") if suffix.isdecimal() else (1, 0, name)

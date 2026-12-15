@@ -6901,8 +6901,11 @@ request error for a reference-only deck still takes precedence when it applies
 
 The scan reads plain or gzip-compressed SPICE and follows active includes
 and selected `.lib` sections, spelled as the reader opens them: a relative
-path, a `~/` path, or a local `file:` URI (`file:///p`, `file:/p` or
-`file://localhost/p`). It recognizes a resistor with three nets and an `r=`
+path, a `~/` path, a local `file:` URI (`file:///p`, `file:/p` or
+`file://localhost/p`), or an inline `data:<base64>` source, which may itself
+include further files (relative to the working directory, as the reader reads
+them) or `data:` sources. A subcircuit an inline source defines counts as
+defined. It recognizes a resistor with three nets and an `r=`
 parameter, an inductor with three nets (the reader ignores its parameters), or
 a MoM capacitor with two nets. Each card must name a class declared by a
 curated deck. Calls to subcircuits defined in the active input are excluded.
@@ -6922,6 +6925,14 @@ card when such a deck exists. If the candidate decks cover different subsets
 of the cards, the warning explains that no single deck recovers all of them.
 For a resistor card it also points at `options.apply_resistor_fixed_offset: false`,
 which preserves the written resistances through the series fold.
+The deck's reader takes a stated parameter as written, so an expression or
+`.param` reference (`r={value}`) reaches it as a name rather than a number, and
+reading the card with `layout.deck` fails for the parameters it must use as
+numbers: `r`, `L` and `W` of a resistor, `W`, `L`, `MMIN` and `MMAX` of a MoM
+capacitor. An inductor, and parameters such as `FEED` or `B`, are not affected.
+Where the deck would fail on a card, the description names that card and asks
+for a number before it advises adding the deck; the card is still reported,
+since it is read as an abstract circuit without the deck either way.
 Not emitted for `layout.file` (a deck is required there), for a
 `layout.netlist` with a `layout.deck`, or for a card KLayout would not have
 recovered even with one.

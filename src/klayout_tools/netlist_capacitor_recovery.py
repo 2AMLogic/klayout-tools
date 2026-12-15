@@ -361,6 +361,42 @@ def _recover_x_card(
     )
 
 
+def x_card_recovery_raises(
+    model: str,
+    net_count: int,
+    params: Mapping[str, Any],
+    *,
+    custom_device_classes: Mapping[str, str] | None = None,
+    resistor_classes: Mapping[str, str] | None = None,
+    inductor_classes: Mapping[str, str] | None = None,
+) -> bool:
+    """Whether the delegate :func:`make_capacitor_class_recovery_reader`
+    builds raises on this ``X`` card (issue #9923): a stated parameter reaches
+    it as written, so an expression or ``.param`` reference (``r={value}``)
+    arrives as a name or ``None``, and the first one it must turn into a
+    number fails. Which ones those are differs per class, so run its recovery
+    on a scratch circuit rather than restate the rules. The lookups are the
+    factory's keywords; a card none claims is declined (``False``)."""
+    import klayout.db as kdb
+
+    netlist = kdb.Netlist()  # owns the circuit: keep it alive until done
+    circuit = kdb.Circuit()
+    circuit.name = "SCRATCH"
+    netlist.add(circuit)
+    nets = [circuit.create_net() for _ in range(net_count)]
+    lookups = (
+        dict(custom_device_classes or {}),
+        dict(resistor_classes or {}),
+        dict(inductor_classes or {}),
+    )
+    try:
+        if _recover_x_card(circuit, "X", model, nets, dict(params), lookups, {}):
+            _attach_bend_parameters(circuit, "X", params)
+    except (TypeError, ValueError, RuntimeError):
+        return True
+    return False
+
+
 def make_capacitor_class_recovery_reader(
     recovered: Mapping[tuple[str, str], str],
     *,
