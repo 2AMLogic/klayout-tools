@@ -18,11 +18,27 @@ import pytest
 
 from klayout_tools import pdk as pdk_module
 from klayout_tools.lef_header import (
+    lef_bus_bounds,
     parse_lef_header,
     parse_lef_macro_pin_ports,
     read_lef_header,
     read_lef_macro_pin_ports,
 )
+
+
+@pytest.mark.parametrize(
+    ("indices", "expected"),
+    [
+        (set(), None),
+        ({4}, (4, 4)),
+        ({2, 3, 4}, (4, 2)),
+        ({2, 4}, None),
+    ],
+    ids=["empty", "single-bit", "contiguous", "sparse"],
+)
+def test_lef_bus_bounds(indices, expected):
+    assert lef_bus_bounds(indices) == expected
+
 
 # --------------------------------------------------------------------------- #
 # SITE
