@@ -9,6 +9,11 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-15
+
+- **PR #9909**: fix: keep other shards when a split deck-map attach hits a cancelled job
+- **Issue #9906** (closed): Attaching a shard map fails the whole request when one shard was cancelled
+
 ### 2026-12-14
 
 - **PR #9902**: feat(decks): add SG13G2 per-cut via and contact resistances
