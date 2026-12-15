@@ -54,8 +54,8 @@ SDF_IOPATH_SYNTAX_REASONS: dict[str, str] = {
         "in this run. A dropped arc with no unconditional IOPATH on the same "
         "from/to in the same cell would run with no delay, so the run is "
         "refused before the build (issue #9513) and a refusal's 'count' and "
-        "'arcs' cover only those arcs. Simple 'COND D' / 'COND D==1'b1' "
-        "entries are left in place"
+        "'arcs' cover only those arcs. Simple 'COND D' / 'COND D==1'b1' and "
+        "CONDELSE entries stay in the SDF, counted as 'iopath_cond_unsupported'"
     ),
 }
 
@@ -117,8 +117,9 @@ def _apply_sdf_header_normalization(sdf_path: str, output_dir: str) -> str:
 # type` and `Invalid DELAYFILE format`, failing the entire annotation
 # (reproduced live against Icarus 13.0). The conditional arc is dropped and
 # counted; the cell's unconditional arcs are kept. Rewriting the condition is
-# rejected: Icarus binds a conditional arc by textual match with the Verilog
-# `specify` `if`, so a rewrite risks silently binding the wrong arc.
+# rejected too: Icarus applies no `COND` entry at all -- its grammar frees the
+# ones it parses (`COND not supported.` under `-sdf-warn`; issue #9917) -- so
+# only the cell's bare `IOPATH` can supply the arc (the #9513 twin).
 # --------------------------------------------------------------------------- #
 
 #: Characters that make an SDF ``COND`` condition an expression Icarus rejects.
@@ -149,7 +150,7 @@ def _drop_sdf_cond_expression_iopaths(
 
     Decided from the SDF text alone (the failure is a parse error, not a
     model mismatch). Simple ``COND D`` / ``COND D==1'b1`` entries, which
-    annotate today, and all unconditional arcs are left in place.
+    Icarus discards unannotated (issue #9917), and the unconditional arcs stay.
     """
     text = _read_sdf_text(sdf_path)
     if text is None or "COND" not in text:

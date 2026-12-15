@@ -140,10 +140,11 @@ _ZERO_DELAY_CLASSES = (
     "zero_delay_bus_port_source_interconnect",
     "zero_delay_internal_bus_net_interconnect",
 )
-#: The four classes that omit SDF module-path delay, the requested net-delay-only
+#: The five classes that omit SDF module-path delay, the requested net-delay-only
 #: mode, and a class this build has never heard of (fails closed).
 _REFUSED_CLASSES = (
     "iopath_cond_expression",
+    "iopath_cond_unsupported",
     "iopath_ifnone_edge_modpath",
     "iopath_bus_bit_modpath",
     "iopath_empty_delay",

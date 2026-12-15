@@ -53,7 +53,7 @@ from .functional_verification_base import (
     DEFAULT_SDF_CORNER,
     DEFAULT_SDF_ENTRIES,
     SDF_ANNOTATE_MODULE,
-    SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS,
+    SDF_BENIGN_DIAGNOSTIC_CLASSES,
     SDF_CORNERS,
     SDF_DIAGNOSTIC_LINE_RE,
     SDF_DIAGNOSTIC_MARKERS,
@@ -2315,14 +2315,15 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     `vvp` exits ``0`` in every SDF failure mode (spike §3.3).
 
     The second element counts diagnostics that matched
-    :data:`SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS` and were therefore excluded from
-    ``actionable`` -- a real ``write_sdf`` emits ``TIMINGCHECK`` sections
-    Icarus does not implement, and a gate that rejected them would reject
-    every real post-route SDF. Counting them, rather than silently discarding
-    them the way this function did before issue #1102, is what lets a caller
-    distinguish a scan with no observed benign diagnostic from one that
-    observed dropped TIMINGCHECKs -- both otherwise report ``annotated: true``
-    identically. These counts do not establish complete annotation coverage.
+    :data:`SDF_BENIGN_DIAGNOSTIC_CLASSES` and were therefore excluded from
+    ``actionable``, under the class each maps to: a real ``write_sdf`` emits
+    ``TIMINGCHECK`` sections Icarus does not implement, and under ``-sdf-warn``
+    it prints ``COND not supported.`` for each ``iopath_cond_unsupported``
+    entry (issue #9917); rejecting the former would reject every real
+    post-route SDF. Counting them rather than silently discarding them (as
+    this function did before issue #1102) lets a caller tell a scan that
+    observed dropped TIMINGCHECKs from one that did not, though both report
+    ``annotated: true``; the counts establish no coverage themselves.
 
     A marker-bearing line is classified at all only once it matches
     :data:`SDF_DIAGNOSTIC_LINE_RE` -- the ``SDF WARNING:``/``SDF ERROR:``
@@ -2392,15 +2393,14 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
                 continue
             benign_class = next(
                 (
-                    benign
-                    for benign in SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS
-                    if benign in stripped
+                    klass
+                    for marker, klass in SDF_BENIGN_DIAGNOSTIC_CLASSES.items()
+                    if marker in stripped
                 ),
                 None,
             )
             if benign_class is not None:
-                key = benign_class.lower()
-                dropped[key] = dropped.get(key, 0) + 1
+                dropped[benign_class] = dropped.get(benign_class, 0) + 1
                 continue
             actionable.append(stripped)
     return actionable, dropped
