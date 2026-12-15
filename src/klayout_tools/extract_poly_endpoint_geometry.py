@@ -50,32 +50,6 @@ def metal_components(
     return metals, groups
 
 
-def metal_endpoints(
-    l2n: kdb.LayoutToNetlist,
-    metals: dict[str, kdb.Region],
-    sites: Iterable[PinSite],
-    terminals: Iterable[kdb.NetTerminalRef],
-    other_contacts: kdb.Region,
-) -> dict[str, kdb.Region]:
-    """Locate metal access through pin labels and device contacts."""
-    import klayout.db as kdb
-
-    endpoints: dict[str, kdb.Region] = defaultdict(kdb.Region)
-    for site in sites:
-        if site.role in metals:
-            endpoints[site.role].insert(
-                kdb.Box(site.x - 1, site.y - 1, site.x + 1, site.y + 1)
-            )
-    for terminal in terminals:
-        for index, region in l2n.shapes_of_terminal(terminal).items():
-            role = l2n.layer_name(index)
-            if role in metals:
-                endpoints[role] += region
-            elif role != "poly" and not other_contacts.is_empty():
-                endpoints["metal0"] += other_contacts.interacting(region)
-    return endpoints
-
-
 def well_pin_contacts(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
@@ -106,31 +80,128 @@ def well_pin_contacts(
     return landings
 
 
-def mos_capacitor_poly_ports(
+def _poly_resistor_face(
+    footprint: kdb.Region, poly: kdb.Region, drawn: kdb.Region | None
+) -> bool:
+    """Does this terminal share a cut face that the poly mesh will use?"""
+    if drawn is None:
+        return False
+    # Query whole nearby polygons so the box edges cannot create cut faces.
+    area = footprint.bbox()
+    component = index_for(poly).touching(area)
+    faces = component.edges().inside_part(index_for(drawn).touching(area))
+    return not (faces & footprint.edges()).is_empty()
+
+
+def _terminal_pads(
     l2n: kdb.LayoutToNetlist,
-    terminals: Sequence[kdb.NetTerminalRef],
-    continuous_poly: kdb.Region,
-) -> kdb.Region | None:
-    """Locate the poly footprint of each MOS capacitor's direct plate A."""
+    terminal: kdb.NetTerminalRef,
+    role: str,
+    region: kdb.Region,
+    metals: dict[str, kdb.Region],
+    cuts: kdb.Region,
+) -> tuple[str, kdb.Region] | None:
+    """Follow a metal terminal or a contacted source/drain diffusion island."""
+    if role in metals:
+        return role, index_for(metals[role]).touching(region.bbox()).interacting(region)
+    if (
+        role in {"nfet_sd", "pfet_sd"} or role.startswith(("nfet_sd_", "pfet_sd_"))
+    ) and "metal0" in metals:
+        diffusion = l2n.polygons_of_net(terminal.net(), l2n.layer_index(role)).merged()
+        islands = diffusion.interacting(region)
+        return "metal0", metals["metal0"].interacting(cuts.interacting(islands))
+    return None
+
+
+def _locate_terminal(
+    l2n: kdb.LayoutToNetlist,
+    terminal: kdb.NetTerminalRef,
+    metals: dict[str, kdb.Region],
+    poly: kdb.Region,
+    drawn: kdb.Region | None,
+    cuts: kdb.Region,
+    endpoints: dict[str, kdb.Region],
+    plates: kdb.Region,
+) -> bool:
+    """Only accept footprints with a known connection to a modeled conductor."""
     import klayout.db as kdb
 
-    layers = set(l2n.layer_names())
-    ports = kdb.Region()
-    for terminal in terminals:
-        device_class = terminal.device().device_class()
-        if terminal.terminal_def().name != "A" or not isinstance(
-            device_class, kdb.DeviceClassCapacitor
+    shapes = l2n.shapes_of_terminal(terminal)
+    for index, region in shapes.items():
+        role = l2n.layer_name(index)
+        access = _terminal_pads(l2n, terminal, role, region, metals, cuts)
+        if access is not None:
+            metal, pads = access
+            if pads.is_empty():
+                return False
+            endpoints[metal] += pads
+        elif role == "poly" and isinstance(
+            terminal.device_class(), kdb.DeviceClassResistor
         ):
+            if not _poly_resistor_face(region, poly, drawn):
+                return False
+        elif (
+            isinstance(terminal.device_class(), kdb.DeviceClassCapacitor)
+            and terminal.terminal_def().name == "A"
+            and role == f"{terminal.device_class().name}_gate"
+        ):
+            plate = region & index_for(poly).touching(region.bbox())
+            if plate.is_empty():
+                return False
+            plates.insert(plate)
+        else:
+            # Derived device layers can connect to any level, including an
+            # upper metal on a MiM plate. XY overlap with a cut proves nothing.
+            return False
+    return bool(shapes)
+
+
+def endpoint_ports(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    sites: Sequence[PinSite],
+    terminals: Iterable[kdb.NetTerminalRef],
+    metals: dict[str, kdb.Region],
+    groups: UnionFind,
+    cuts: kdb.Region,
+    poly: kdb.Region,
+    drawn: kdb.Region | None,
+) -> tuple[set[tuple[str, kdb.Polygon]], kdb.Region] | None:
+    """Map every non-gate endpoint, or leave the net's poly in the shared budget."""
+    import klayout.db as kdb
+
+    endpoints: dict[str, kdb.Region] = defaultdict(kdb.Region)
+    for site in sites:
+        if site.role in ("poly", "well"):
             continue
-        # _register_mos_capacitors registers the dedicated poly-side layer.
-        layer = f"{device_class.name}_gate"
-        if layer not in layers:
-            continue
-        plate = l2n.shapes_of_terminal(terminal).get(l2n.layer_index(layer))
-        if plate is None:
+        point = kdb.Point(site.x, site.y)
+        if site.role not in metals:
             return None
-        landing = plate & index_for(continuous_poly).touching(plate.bbox())
-        if landing.is_empty():
+        nearby = index_for(metals[site.role]).touching(kdb.Box(point, point))
+        pads = [pad for pad in nearby.each() if pad.inside(point)]
+        if not pads:
             return None
-        ports += landing
-    return ports
+        endpoints[site.role] += kdb.Region(pads)
+
+    well_sites = [site for site in sites if site.role == "well"]
+    first_metal = metals.get("metal0", kdb.Region())
+    well_cuts = well_pin_contacts(
+        l2n, net, well_sites, set(l2n.layer_names()), cuts, first_metal
+    )
+    if well_cuts is None:
+        return None
+    if not well_cuts.is_empty():
+        endpoints["metal0"] += first_metal.interacting(well_cuts)
+
+    plates = kdb.Region()
+    for terminal in terminals:
+        if not _locate_terminal(
+            l2n, terminal, metals, poly, drawn, cuts, endpoints, plates
+        ):
+            return None
+    ports = {
+        groups.find((role, pad))
+        for role, region in endpoints.items()
+        for pad in region.each()
+    }
+    return ports, plates

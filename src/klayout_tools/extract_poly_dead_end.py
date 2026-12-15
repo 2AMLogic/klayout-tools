@@ -22,10 +22,8 @@ from .extract_fragment_resistance import _region_n_squares
 from .extract_graph_ports import pin_label_layers, pin_label_sites
 from .extract_poly_current_path import current_carrying_nodes
 from .extract_poly_endpoint_geometry import (
+    endpoint_ports,
     metal_components,
-    metal_endpoints,
-    mos_capacitor_poly_ports,
-    well_pin_contacts,
 )
 from .extract_star_gate_poly import gate_terminal_flags
 from .resistor_mesh import decompose_manhattan_polygon
@@ -134,21 +132,19 @@ def _conductor_graph(
     return adjacency
 
 
-def _gate_connected_poly(
-    gate_poly: kdb.Region, adjacency: dict[_Conductor, set[_Conductor]]
-) -> kdb.Region:
-    """Follow all contacts to the gates, including contacts off the DC path."""
-    import klayout.db as kdb
-
-    reached: set[_Conductor] = {("poly", polygon) for polygon in gate_poly.each()}
-    pending = list(reached)
+def _connected_nodes(
+    first: _Conductor, adjacency: dict[_Conductor, set[_Conductor]]
+) -> set[_Conductor]:
+    """Walk one component of the modeled conductor graph."""
+    reached = {first}
+    pending = [first]
     while pending:
         node = pending.pop()
         if node in adjacency:
             unseen = adjacency[node] - reached
             reached.update(unseen)
             pending.extend(unseen)
-    return kdb.Region([node[1] for node in reached if node[0] == "poly"])
+    return reached
 
 
 def _contact_paths(
@@ -160,44 +156,53 @@ def _contact_paths(
     sites: Iterable[PinSite],
     terminals: Iterable[kdb.NetTerminalRef],
     drawn: kdb.Region | None = None,
-    poly_plates: kdb.Region | None = None,
-) -> tuple[kdb.Region | None, kdb.Region] | None:
-    """Return the through cuts and the poly that can reach a gate.
+) -> tuple[kdb.Region | None, kdb.Region, kdb.Region] | None:
+    """Return through cuts, gate-connected poly and direct capacitor plates.
 
     Without a registered first metal level, keep all cuts as possible ports
-    and classify only the continuous poly that touches a channel. An
-    untraceable well pin makes the through path unresolved.
+    and classify only the continuous poly that touches a channel. Missing
+    endpoints or connections make the through path unresolved.
     """
     import klayout.db as kdb
 
     layers = set(l2n.layer_names())
     sites = tuple(sites)
-    well_sites = [site for site in sites if site.role == "well"]
-    if contacts is None or contacts.is_empty() or "metal0" not in layers:
-        return None if well_sites else (contacts, gate_poly)
     metals, groups = metal_components(l2n, net, layers)
-    cuts = contacts.merged()
-    well_cuts = well_pin_contacts(l2n, net, well_sites, layers, cuts, metals["metal0"])
-    if well_cuts is None:
-        return None
-    endpoints = metal_endpoints(
-        l2n, metals, sites, terminals, cuts.not_interacting(continuous_poly)
+    cuts = contacts.merged() if contacts is not None else kdb.Region()
+    endpoints = endpoint_ports(
+        l2n, net, sites, terminals, metals, groups, cuts, continuous_poly, drawn
     )
-    endpoints["metal0"] += well_cuts
-    metal_ports = {
-        groups.find((role, pad))
-        for role, region in endpoints.items()
-        for pad in metals[role].interacting(region).each()
+    if endpoints is None:
+        return None
+    metal_ports, poly_plates = endpoints
+    first_metal = metals.get("metal0", kdb.Region())
+
+    # Diffusion, wells and other conductors below metal can bridge separate
+    # pads. If cuts leave more than one metal group, the poly/metal graph
+    # alone cannot establish which branches are dead.
+    other_cuts = cuts.not_interacting(continuous_poly)
+    access = {
+        groups.find(("metal0", pad))
+        for pad in first_metal.interacting(other_cuts).each()
     }
-    landings = _poly_contacts(continuous_poly, cuts, metals["metal0"], groups)
+    if len(access) > 1:
+        return None
+    landings = _poly_contacts(continuous_poly, cuts, first_metal, groups)
     poly_pins = [kdb.Point(site.x, site.y) for site in sites if site.role == "poly"]
     poly_ports = {
         ("poly", poly)
-        for _, poly, _metal in landings
+        for poly in continuous_poly.each()
         if any(poly.inside(point) for point in poly_pins)
         or _non_gate_ports(kdb.Region(poly), None, drawn, poly_plates)[1]
     }
     adjacency = _conductor_graph(landings)
+    gates = {("poly", poly) for poly in gate_poly.each()}
+    required = gates | poly_ports | metal_ports
+    reached = _connected_nodes(next(iter(required)), adjacency) if required else set()
+    if not required.issubset(reached) or not metal_ports.issubset(adjacency):
+        return None  # The extracted net has a connection missing from our graph.
+    if "metal0" not in metals:
+        return contacts, gate_poly, poly_plates
     conducting = current_carrying_nodes(adjacency, metal_ports | poly_ports)
     through_cuts = kdb.Region(
         [
@@ -207,7 +212,12 @@ def _contact_paths(
             for cut in cut_shapes
         ]
     )
-    return through_cuts, _gate_connected_poly(gate_poly, adjacency)
+    gate_poly = (
+        kdb.Region([node[1] for node in reached if node[0] == "poly"])
+        if gates
+        else gate_poly
+    )
+    return through_cuts, gate_poly, poly_plates
 
 
 def _non_gate_ports(
@@ -415,7 +425,7 @@ def poly_dead_end_ohm(
     own square count, in ``role_region.merged()`` order) does not line up
     with its fragments. ``0.0`` leaves the plain split in place. That includes
     nets whose gate-connected fragments are all through paths and nets with
-    an unresolved exposed pin or MOS capacitor plate. An abstracted cell's
+    an unresolved endpoint or an unmodeled conductor connection. An abstracted cell's
     pin is unresolved because its access geometry is unavailable here.
 
     ``channel_indices`` are the layers the poly role subtracts (the gate
@@ -442,9 +452,6 @@ def poly_dead_end_ohm(
     continuous_poly = (role_region + channel).merged()
     channel_poly = continuous_poly.interacting(channel)
     non_gate = [ref for ref, gate in zip(terminals, flags, strict=True) if not gate]
-    poly_plates = mos_capacitor_poly_ports(l2n, non_gate, continuous_poly)
-    if poly_plates is None:
-        return 0.0
     paths = _contact_paths(
         l2n,
         net,
@@ -454,11 +461,10 @@ def poly_dead_end_ohm(
         sites,
         non_gate,
         drawn,
-        poly_plates,
     )
     if paths is None:
         return 0.0
-    ports, gate_poly = paths
+    ports, gate_poly, poly_plates = paths
     path = _through_poly(gate_poly, ports, drawn, pin_points, poly_plates)
     gate_index = index_for(gate_poly)
     dead_squares = 0.0

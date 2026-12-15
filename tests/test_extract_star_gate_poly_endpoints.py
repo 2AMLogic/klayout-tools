@@ -6,6 +6,7 @@ import pytest
 from klayout_tools.extract import run_extract
 from test_extract import _draw_gf180mcu_mos_cap, _draw_gf180mcu_nmos, _write_gds
 from test_extract_star_gate_poly_report import (
+    DIFF,
     LI,
     LI_LABEL,
     LICON,
@@ -20,6 +21,7 @@ from test_extract_star_gate_poly_routes import (
     U_SHALLOW,
     _dead_end_ohm,
     _emitted_head_ohm,
+    _metal_resistor_layout,
     _poly_pin_layout,
 )
 
@@ -99,3 +101,81 @@ def test_poly_route_to_a_mos_capacitor_plate_stays_in_series(tmp_path):
     assert _emitted_head_ohm(stub, 1, "DRIVE") == pytest.approx(
         _emitted_head_ohm(deep, 1, "DRIVE")
     )
+
+
+def _bridged_pin_layout(depth, bridge):
+    layout = _poly_pin_layout(depth)
+    top = layout.top_cell()
+    top.shapes(layout.layer(*POLY_PIN)).clear()
+    for x in (-7800, -9700, -12100):
+        top.shapes(layout.layer(*LICON)).insert(kdb.Box(x - 85, 1715, x + 85, 1885))
+    top.shapes(layout.layer(*LI)).insert(kdb.Box(-9900, 1550, -7590, 2050))
+    top.shapes(layout.layer(*LI)).insert(kdb.Box(-12300, 1550, -11900, 2050))
+    span = kdb.Box(-12400, 1400, -9400, 2200)
+    if bridge == "diffusion":
+        top.shapes(layout.layer(*DIFF)).insert(span)
+    else:
+        top.shapes(layout.layer(64, 20)).insert(span)
+        for x in (-12100, -9700):
+            top.shapes(layout.layer(65, 44)).insert(
+                kdb.Box(x - 250, 1500, x + 250, 2100)
+            )
+    top.shapes(layout.layer(*LI_LABEL)).insert(
+        kdb.Text("GATE", kdb.Trans(-12100, 1800))
+    )
+    return layout
+
+
+@pytest.mark.parametrize("bridge", ["diffusion", "well"])
+def test_poly_route_from_a_pin_across_two_contacted_pads(tmp_path, bridge):
+    shallow, deep = [
+        _extract(tmp_path, _bridged_pin_layout(depth, bridge), f"{bridge}_{depth}")
+        for depth in (U_SHALLOW, U_DEEP)
+    ]
+    for report in (shallow, deep):
+        assert _dead_end_ohm(report) == 0.0
+    growth = _role_ohm(_net(deep, "GATE"), "poly") - _role_ohm(
+        _net(shallow, "GATE"), "poly"
+    )
+    assert growth > 4000
+    assert _emitted_head_ohm(deep, 1) - _emitted_head_ohm(shallow, 1) > 0.4 * growth
+
+
+def _mim_cap_layout(depth):
+    layout = _metal_resistor_layout(depth)
+    top = layout.top_cell()
+    top.shapes(layout.layer(110, 11)).clear()  # remove Metal1 resistor
+    for shape in list(top.shapes(layout.layer(34, 10)).each()):
+        if shape.is_text() and shape.text.string == "RB":
+            shape.delete()
+    stack = kdb.Box(17500, 1100, 18000, 1700)
+    for layer in (35, 36, 38, 42, 40):  # Via1 through Via3
+        top.shapes(layout.layer(layer, 0)).insert(stack)
+    top.shapes(layout.layer(46, 0)).insert(kdb.Box(16500, 500, 31000, 12500))
+    for layer in ((75, 0), (117, 5), (117, 10)):  # FuseTop, CAP_MK, MIM_L_MK
+        top.shapes(layout.layer(*layer)).insert(kdb.Box(19500, 1500, 29500, 11500))
+    return layout
+
+
+def test_poly_route_to_a_mim_bottom_plate_through_upper_metal(tmp_path):
+    values = []
+    for depth in (U_SHALLOW, U_DEEP):
+        path = _write_gds(_mim_cap_layout(depth), tmp_path / f"mim_{depth}.gds")
+        report = run_extract(
+            path,
+            "gf180mcu",
+            output=str(tmp_path / f"mim_{depth}.spice"),
+            parasitics=True,
+        )
+        assert _dead_end_ohm(report, "DRIVE") == 0.0
+        assert report["device_counts"]["cap_mim_2f0_m4m5_noshield"] == 1
+        assert {t["terminal"] for t in _net(report, "DRIVE")["terminals"]} == {"A", "G"}
+        values.append(
+            (
+                _emitted_head_ohm(report, 1, "DRIVE"),
+                _role_ohm(_net(report, "DRIVE"), "poly"),
+            )
+        )
+    (near, short_poly), (far, long_poly) = values
+    assert long_poly - short_poly > 700
+    assert far - near > 0.45 * (long_poly - short_poly)

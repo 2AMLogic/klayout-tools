@@ -6628,10 +6628,15 @@ per-net lumped model would produce.
   is dead-end poly. A connected shape with fewer than two ports has no
   through path. Poly components with no traced connection to a gate channel
   keep their full measured resistance. The extractor also keeps the full
-  measured poly resistance when it cannot locate an exposed pin, trace a
-  well pin to metal, or locate a recognized MOS capacitor's poly plate.
-  This includes nets wired to an abstracted cell's pin (`--abstract-cells`),
-  whose access point could be on the net's poly or the metal over its contacts.
+  measured poly resistance in the shared star budget when it cannot locate
+  a pin or device terminal, or connect those endpoints and the gates in
+  its poly/metal graph. Examples include an abstracted cell's pin
+  (`--abstract-cells`) and a MiM capacitor plate on a derived device layer.
+  Contacts from separate metal islands into diffusion or wells can also form
+  a path outside that graph. The extractor retains the shared budget when
+  more than one via-connected metal group has such contacts. In these cases
+  `poly_dead_end_ohm` is zero and the non-gate legs retain their weighted
+  share of the full measured poly resistance.
 
   On a net whose legs mix MOS gates with non-gate terminals the star then
   keeps the position weights over every leg for everything but the dead-end

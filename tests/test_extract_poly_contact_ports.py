@@ -45,8 +45,8 @@ def _metal_l2n(metal, via=None):
         ([PAD_A], [PAD_A], [CUT_A], [VIA_ON_A], (), []),
         ([PAD_A], [PAD_A], [CUT_A], [VIA_ON_A], (UPPER_PIN_ON_A,), [CUT_A]),
         ([PAD_A], [PAD_A], [CUT_A], [], (PIN_ON_A,), [CUT_A]),
-        ([PAD_A], [PAD_A], [CUT_A], [], (PinSite("N", "metal0", 900, 900),), []),
-        ([PAD_A], [PAD_A], [CUT_A], [], (UPPER_PIN_ON_A,), []),
+        ([PAD_A], [PAD_A], [CUT_A], [], (PinSite("N", "metal0", 900, 900),), None),
+        ([PAD_A], [PAD_A], [CUT_A], [], (UPPER_PIN_ON_A,), None),
         (
             [PAD_A, PAD_B],
             [WIDE_PAD],
@@ -75,24 +75,31 @@ def test_a_contact_is_a_port_only_if_its_metal_leads_on(
 ):
     l2n = _metal_l2n(metal, via or None)
     continuous_poly = kdb.Region(poly)
-    leading, _ = _contact_paths(
+    paths = _contact_paths(
         l2n, None, kdb.Region(cuts), continuous_poly, kdb.Region(), sites, ()
     )
-    assert sorted(p.bbox().left for p in leading.each()) == [b.left for b in kept]
+    if kept is None:
+        assert paths is None  # Known pin with no trace to poly.
+    else:
+        assert sorted(p.bbox().left for p in paths[0].each()) == [b.left for b in kept]
 
 
 def test_every_contact_stays_a_port_when_the_metal_cannot_be_followed():
     contacts = kdb.Region(CUT_A)
     no_metal = SimpleNamespace(layer_names=lambda: ())
     poly = kdb.Region(PAD_A)
-    assert _contact_paths(no_metal, None, contacts, poly, poly, (), ()) == (
-        contacts,
-        poly,
+    kept, connected, plates = _contact_paths(
+        no_metal, None, contacts, poly, poly, (), ()
     )
-    assert _contact_paths(_metal_l2n(PAD_A), None, None, poly, poly, (), ()) == (
-        None,
-        poly,
+    assert kept is contacts
+    assert connected is poly
+    assert plates.is_empty()
+    kept, connected, plates = _contact_paths(
+        _metal_l2n(PAD_A), None, None, poly, poly, (), ()
     )
+    assert kept.is_empty()
+    assert (connected ^ poly).is_empty()
+    assert plates.is_empty()
 
 
 def test_well_label_without_a_traceable_tap_leaves_the_path_unresolved():

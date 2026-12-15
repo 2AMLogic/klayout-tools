@@ -210,7 +210,7 @@ def _l2n(channel, pin_labels=(), layers=None, terminal_regions=None):
     for label in pin_labels:
         texts.insert(label)
     named = layers or {}
-    names = ["poly_label", *named]
+    names = ["poly_label", "poly", *named]
     index = {name: i + 1 for i, name in enumerate(names)}
     regions = {index[name]: region for name, region in named.items()}
     return SimpleNamespace(
@@ -237,6 +237,8 @@ def _dead_end(
     terminal_regions=None,
 ):
     fragment, channel, contacts, drawn = geometry
+    if terminal_regions is None:
+        terminal_regions = {"poly": (fragment + channel).merged()}
     measured: list[float] = []
     total = _region_n_squares(fragment, DBU, contacts, drawn, measured)
     return poly_dead_end_ohm(
@@ -305,6 +307,7 @@ def test_crossed_channel_adds_no_squares(channel_length):
     drawn = kdb.Region(STRAP)
     channel = kdb.Region(kdb.Box(3000, 0, 3000 + channel_length, 400))
     measured = drawn - channel
+    drawn += kdb.Region(kdb.Box(10000, 0, 10400, 400))  # resistor beyond the cut face
     contacts = kdb.Region([kdb.Box(0, 0, 200, 400), kdb.Box(9800, 0, 10000, 400)])
     built = _mixed_circuit([("M", "G"), ("R", "A")])
     dead, (_, total, _) = _dead_end(built, (measured, channel, contacts, drawn))
@@ -374,6 +377,19 @@ def test_no_answer_without_a_channel_or_with_misaligned_fragments():
     assert _dead_end(built, _geometry(), squares=[1.0, 2.0])[0] is None
 
 
+@pytest.mark.parametrize(
+    "terminal_regions", [{}, {"poly": kdb.Region(kdb.Box(0, 0, 400, 400))}]
+)
+def test_unlocated_device_terminal_keeps_the_shared_poly(terminal_regions):
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    # A cut face exists at the far end of the strap. The terminal has to
+    # land on that face for it to account for this device.
+    ohm, _ = _dead_end(
+        built, _geometry(contact=False), terminal_regions=terminal_regions
+    )
+    assert ohm == 0.0
+
+
 def test_the_answer_never_exceeds_the_measured_poly_term():
     built = _mixed_circuit([("M", "G"), ("R", "A")])
     fragment, channel, contacts, drawn = _geometry(contact=False)
@@ -381,7 +397,7 @@ def test_the_answer_never_exceeds_the_measured_poly_term():
     total = _region_n_squares(fragment, DBU, contacts, drawn, measured)
     # A role term smaller than the squares say (a replaced total): capped.
     ohm = poly_dead_end_ohm(
-        _l2n(channel),
+        _l2n(channel, terminal_regions={"poly": (fragment + channel).merged()}),
         built.net,
         DBU,
         SHEET_OHM,
@@ -406,7 +422,11 @@ def _stub_geometry(*, far_via):
     metal = kdb.Region([kdb.Box(50, 50, 350, 350), kdb.Box(6100, 9050, 6400, 9350)])
     vias = [kdb.Box(100, 100, 300, 300)]
     vias += [kdb.Box(6150, 9100, 6350, 9300)] if far_via else []
-    layers = {"metal0": metal, "metal1": metal, "via0": kdb.Region(vias)}
+    layers = {
+        "metal0": metal,
+        "metal1": metal.interacting(kdb.Region(vias)),
+        "via0": kdb.Region(vias),
+    }
     return (geometry[0], geometry[1], contacts, geometry[3]), layers
 
 
@@ -421,7 +441,9 @@ def test_a_pad_that_ends_on_a_stub_does_not_make_the_stub_a_path():
     terminals = {"metal1": layers["metal1"]}
     isolated = _dead_end(built, geometry, layers=layers, terminal_regions=terminals)[0]
     geometry, layers = _stub_geometry(far_via=True)
-    connected = _dead_end(built, geometry, layers=layers, terminal_regions=terminals)[0]
+    connected = _dead_end(
+        built, geometry, layers=layers, terminal_regions={"metal1": layers["metal1"]}
+    )[0]
     assert isolated == pytest.approx(bare, rel=1e-9)
     assert isolated - connected > 16 * SHEET_OHM
 
