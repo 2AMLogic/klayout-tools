@@ -21,6 +21,7 @@ from ._verilog_netlist_expr import (
     _RANGE_SELECT_RE,
     VerilogNetlistError,
     _expand_range,
+    _net_base,
     _parse_connection_expr,
     _range_slice_bits,
     _sized_constant_bits,
@@ -116,7 +117,7 @@ def _record_net_declaration_widths(
                 raise VerilogNetlistError(f"cannot verify net declaration {raw!r}")
             raw = initializer[1]
             driven = True
-        name = _unescape(raw)
+        name = _net_base(_unescape(raw))
         if match.group("msb") is not None:
             net_widths[name] = _expand_range(
                 name, int(match.group("msb")), int(match.group("lsb"))

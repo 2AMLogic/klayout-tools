@@ -139,6 +139,14 @@ def _unescape(identifier: str) -> str:
     return identifier[1:] if identifier.startswith("\\") else identifier
 
 
+def _net_base(name: str) -> str:
+    """Encode literal brackets and backslashes before appending any bit index.
+
+    This is also the DEF spelling used by the port-binding audit.
+    """
+    return name.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
 def _expand_range(base: str, msb: int, lsb: int) -> list[str]:
     step = -1 if msb >= lsb else 1
     return [f"{base}[{bit}]" for bit in range(msb, lsb + step, step)]
@@ -176,7 +184,7 @@ def _parse_escaped_connection_expr(expr: str) -> str:
             "names nothing -- an escaped name must have at least one "
             "character between its backslash and the terminating whitespace"
         )
-    name = _unescape(match.group(0))
+    name = _net_base(_unescape(match.group(0)))
     rest = expr[match.end() :].strip()
     if not rest:
         return name
@@ -291,7 +299,7 @@ def _range_slice_bits(expr: str, net_widths: dict[str, list[str]]) -> list[str] 
     match = _RANGE_SLICE_RE.match(expr) or _ESCAPED_RANGE_RE.match(expr)
     if match is None:
         return None
-    base = _unescape(match.group("base"))
+    base = _net_base(_unescape(match.group("base")))
     bits = _expand_range(base, int(match.group("msb")), int(match.group("lsb")))
     declared = net_widths.get(base)
     if declared is None or declared == [base]:

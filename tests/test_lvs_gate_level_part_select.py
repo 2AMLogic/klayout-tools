@@ -4,12 +4,14 @@ import hashlib
 import json
 import re
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools.lvs import LvsError, run_lvs
 from klayout_tools.verilog_netlist import (
     VerilogNetlistError,
     convert_gate_level_verilog,
+    convert_gate_level_verilog_expanded,
     parse_gate_level_verilog,
 )
 from test_lvs import (
@@ -158,13 +160,80 @@ def test_convert_gate_level_verilog_resolves_equivalent_bit_selects(
     assignment, connection
 ):
     text = (
-        "module gcd(a,q,other); input a; output q,other; wire [1:0] w;\n"
-        r"wire \w[00] ; BUF literal (.A(\w[00] ), .Y(other));"
-        f"\nassign {assignment}; BUF u (.A({connection}), .Y(q));\nendmodule\n"
+        "module gcd(a,b,q,other); input a,b; output q,other; wire [1:0] w;\n"
+        f"assign {assignment}; BUF u (.A({connection}), .Y(q));\n"
+        r"wire \w[0] ; assign \w[0] = b; BUF literal (.A(\w[0] ), .Y(other));"
+        "\nendmodule\n"
     )
     spice = convert_gate_level_verilog(text, pin_order_lookup={"BUF": ["A", "Y"]}.get)
     assert "Xu a q BUF" in spice.splitlines()
-    assert "Xliteral w[00] other BUF" in spice.splitlines()
+    assert "Xliteral b other BUF" in spice.splitlines()
+
+
+def test_slice_of_escaped_bus_and_literal_output_have_distinct_aliases():
+    text = r"""
+    module m(a,b,q,\w[3][0] );
+      input a,b;
+      output q,\w[3][0] ;
+      wire [1:0] \w[3] , inputs;
+      assign inputs = {b,a};
+      assign \w[3] [1:0] = inputs;
+      assign \w[3][0] = b;
+      assign q = \w[3] [00];
+    endmodule
+    """
+    module = parse_gate_level_verilog(text)[0]
+    assert module["ports"] == ["a", "b", "q", "w[3][0]"]
+    assert module["port_aliases"] == {"q": "a", "w[3][0]": "b"}
+
+
+_UNALIASED_NODES = r"""
+    module m(q,other);
+      output q,other;
+      wire [1:0] w;
+      wire \LITERAL ;
+      BUF u (.A(w[00]), .Y(q));
+      BUF literal (.A(\LITERAL ), .Y(other));
+    endmodule
+"""
+
+
+@pytest.mark.parametrize("literal", ["w[0]", "W[0]"])
+def test_unaliased_spice_node_collision_is_rejected(literal):
+    text = _UNALIASED_NODES.replace("LITERAL", literal)
+    with pytest.raises(VerilogNetlistError, match=r"same SPICE node name '[wW]\[0\]'"):
+        convert_gate_level_verilog(text, pin_order_lookup={"BUF": ["A", "Y"]}.get)
+
+
+def test_verilog_parser_retains_case_distinct_node_names():
+    text = _UNALIASED_NODES.replace("LITERAL", "W[0]")
+    module = parse_gate_level_verilog(text)[0]
+    assert [inst["connections"]["A"] for inst in module["instances"]] == [
+        "w[0]",
+        "W[0]",
+    ]
+
+
+@pytest.mark.parametrize("literal", ["w[00]", r"w\[0\]"])
+@pytest.mark.parametrize("expanded", [False, True])
+def test_distinct_spice_nodes_survive_readback(tmp_path, literal, expanded):
+    text = _UNALIASED_NODES.replace("LITERAL", literal)
+    orders = {"BUF": ["A", "Y"]}
+    if expanded:
+        spice = convert_gate_level_verilog_expanded(
+            text,
+            pin_order_lookup=orders.get,
+            cell_body_lookup={"BUF": ".SUBCKT BUF A Y\n.ENDS BUF"}.get,
+        )
+    else:
+        spice = convert_gate_level_verilog(text, pin_order_lookup=orders.get)
+    path = tmp_path / "nodes.sp"
+    path.write_text(spice)
+    netlist = kdb.Netlist()
+    netlist.read(str(path), kdb.NetlistSpiceReader())
+    module = netlist.circuit_by_name("M")
+    inputs = {cell.name: cell.net_for_pin(0).name for cell in module.each_subcircuit()}
+    assert inputs == {"U": "W[0]", "LITERAL": literal.upper()}
 
 
 def _gate_level_extraction_request(tmp_path, reference_text: str) -> dict:

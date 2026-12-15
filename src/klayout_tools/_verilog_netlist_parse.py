@@ -27,6 +27,7 @@ from ._verilog_netlist_expr import (
     ParsedVerilogModule,
     VerilogNetlistError,
     _expand_range,
+    _net_base,
     _resolve_connection,
     _unescape,
 )
@@ -154,7 +155,7 @@ def _parse_direction_statement(
             f"port direction declaration names no signal: {statement.strip()[:80]!r}"
         )
     for raw in names:
-        name = _port_name(raw, "port direction declaration entry")
+        name = _net_base(_port_name(raw, "port direction declaration entry"))
         directions[name] = match["direction"]
         if match.group("msb") is not None:
             msb = int(match.group("msb"))
@@ -312,7 +313,7 @@ def _parse_module_chunk(
         _resolve_instance_connections(instance, net_widths)
     ports: list[str] = []
     port_directions: dict[str, str] = {}
-    for port in header_ports:
+    for port in map(_net_base, header_ports):
         bits = port_widths.get(port, [port])
         ports.extend(bits)
         if port in directions:
@@ -334,19 +335,6 @@ def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
     return _parse_with_names(text)[0]
 
 
-_BINDING_TOKEN_RE = re.compile(r'(?P<escaped>\\\S+)|"(?:\\.|[^"\\])*"')
-
-
-def _escape_binding_name(name: str) -> str:
-    return re.sub(r"([][\\])", r"\\\1", name)
-
-
-def _escape_binding_token(token: re.Match[str]) -> str:
-    """Protect literal brackets in escaped identifiers when matching DEF names."""
-    escaped = token["escaped"]
-    return "\\" + _escape_binding_name(escaped[1:]) if escaped is not None else token[0]
-
-
 def gate_level_assignments(
     text: str, top: str, cell_inputs: dict[str, set[str]]
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -366,19 +354,18 @@ def gate_level_assignments(
         chunks[_unescape(header[1])] = chunk
     if top not in chunks:
         raise VerilogNetlistError(f"no module {top!r} in the emitted Verilog")
-    chunk = _BINDING_TOKEN_RE.sub(_escape_binding_token, chunks[top])
     # LEF describes external cells. A definition in the emitted file can
     # drive its pins differently, so leave those connections unclassified.
     external_inputs = {
-        _escape_binding_name(cell): {_escape_binding_name(pin) for pin in pins}
-        for cell, pins in cell_inputs.items()
-        if cell not in chunks
+        cell: pins for cell, pins in cell_inputs.items() if cell not in chunks
     }
-    module = _parse_module_chunk(chunk, cell_inputs=external_inputs)
+    module = _parse_module_chunk(chunks[top], cell_inputs=external_inputs)
     return module.port_directions, module.aliases
 
 
-def _parse_with_names(text: str) -> tuple[list[ParsedVerilogModule], dict[str, str]]:
+def _parse_with_names(
+    text: str, *, for_spice: bool = False
+) -> tuple[list[ParsedVerilogModule], dict[str, str]]:
     """Parse gate-level Verilog ``text`` into a list of module descriptions,
     one per ``module``/``endmodule`` block, in file order.
 
@@ -420,34 +407,54 @@ def _parse_with_names(text: str) -> tuple[list[ParsedVerilogModule], dict[str, s
     if not chunks:
         raise VerilogNetlistError("no 'module' ... 'endmodule' block found")
 
-    modules: list[ParsedVerilogModule] = []
-    for chunk in chunks:
-        module = _parse_module_chunk(chunk)
-        instances: list[ParsedVerilogInstance] = [
-            {
-                "cell": inst.cell,
-                "name": inst.name,
-                "connectionless": inst.connectionless,
-                "connections": {
-                    port: (
-                        [_resolve_alias(bit, module.aliases) for bit in net]
-                        if isinstance(net, list)
-                        else _resolve_alias(net, module.aliases)
-                    )
-                    for port, net in inst.connections.items()
-                },
-            }
-            for inst in module.instances
-        ]
-        modules.append(
-            {
-                "name": module.name,
-                "ports": list(module.ports),
-                "instances": instances,
-                "port_aliases": _port_aliases(module.ports, module.aliases),
-            }
-        )
+    modules = [
+        _resolved_module(_parse_module_chunk(chunk), for_spice=for_spice)
+        for chunk in chunks
+    ]
     return modules, apply_module_names(modules)
+
+
+def _resolved_module(module: _Module, *, for_spice: bool) -> ParsedVerilogModule:
+    """Resolve aliases before flattening literal names and selects for SPICE."""
+    nodes: dict[str, str] = {}
+
+    def node_name(net: str) -> str:
+        name = re.sub(r"\\(.)", r"\1", net) if "\\" in net else net
+        # NetlistSpiceReader folds case. Verilog-only consumers retain it.
+        key = name.upper() if for_spice else name
+        if nodes.setdefault(key, net) != net:
+            raise VerilogNetlistError(
+                f"module '{module.name}' has distinct Verilog nets with the "
+                f"same SPICE node name '{name}'"
+            )
+        return name
+
+    def resolved(net: str) -> str:
+        return node_name(_resolve_alias(net, module.aliases))
+
+    instances: list[ParsedVerilogInstance] = [
+        {
+            "cell": inst.cell,
+            "name": inst.name,
+            "connectionless": inst.connectionless,
+            "connections": {
+                port: [resolved(bit) for bit in net]
+                if isinstance(net, list)
+                else resolved(net)
+                for port, net in inst.connections.items()
+            },
+        }
+        for inst in module.instances
+    ]
+    return {
+        "name": module.name,
+        "ports": [node_name(port) for port in module.ports],
+        "instances": instances,
+        "port_aliases": {
+            node_name(port): node_name(target)
+            for port, target in _port_aliases(module.ports, module.aliases).items()
+        },
+    }
 
 
 def collect_gate_level_port_aliases(text: str) -> dict[str, dict[str, str]]:
