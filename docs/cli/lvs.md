@@ -6900,10 +6900,15 @@ request error for a reference-only deck still takes precedence when it applies
 (issue #3078).
 
 The scan reads plain or gzip-compressed SPICE and follows active includes
-and selected `.lib` sections. It recognizes a resistor with three nets and an
-`r=` parameter, an inductor with three nets and no parameters, or a MoM
-capacitor with two nets. Each card must name a class declared by a curated
-deck. Calls to subcircuits defined in the active input are excluded.
+and selected `.lib` sections, spelled as the reader opens them: a relative
+path, a `~/` path, or a local `file:` URI (`file:///p`, `file:/p` or
+`file://localhost/p`). It recognizes a resistor with three nets and an `r=`
+parameter, an inductor with three nets (the reader ignores its parameters), or
+a MoM capacitor with two nets. Each card must name a class declared by a
+curated deck. Calls to subcircuits defined in the active input are excluded.
+A `;` ends a card as it does for the reader, but a `$` does not: it stays on
+the card, so a card that carries one is not reported, because no deck would
+recover it.
 
 | `details` key | Meaning |
 |---|---|

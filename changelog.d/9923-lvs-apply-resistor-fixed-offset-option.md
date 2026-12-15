@@ -19,5 +19,9 @@
   whose `X` cards name a curated deck's resistor, inductor or MoM-capacitor class
   now carries one `device.deck_missing` warning naming the missing `layout.deck`.
   The warning includes cards in active SPICE includes and library sections and
-  identifies each card's enclosing circuit in `details.occurrences`. The
-  #3078 refusal for a `reference.deck`-only request still comes first.
+  identifies each card's enclosing circuit in `details.occurrences`. Includes
+  are followed as the reader opens them (relative, `~/` and local `file:`
+  URIs), an inductor card is reported whatever its parameters, and a card is
+  reported only when the deck would recover it: the reader ends a card at `;`
+  but not at `$`. The #3078 refusal for a `reference.deck`-only request still
+  comes first.

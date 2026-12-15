@@ -13,6 +13,7 @@ import os
 import re
 import zlib
 from collections.abc import Iterator
+from urllib.parse import unquote_to_bytes
 
 from ._spice_text import fold_spice_continuations
 
@@ -30,6 +31,11 @@ _QUOTED_TARGET_RE = re.compile(rf"^({_QUOTED})(.*)$")
 # a URI (``file:``, ``data:``, ``http:``, ``pipe:``), never a filename. A lone
 # letter is a drive and ``-``/``+`` do not start a scheme: those read as paths.
 _URI_SCHEME_RE = re.compile(r"[\w.]{2,}:", re.ASCII)
+# The ``file:`` spellings the reader opens as a local path (KLayout 0.30.14):
+# ``file:///p``, ``file:/p`` and ``file://localhost/p``, percent-decoded. The
+# scheme is lower case only; ``FILE:///p``, a relative ``file:p`` and a raw
+# space in the URI are read errors, so they are not resolved here.
+_LOCAL_FILE_URI_RE = re.compile(r"file:(?://(?:localhost)?)?(/.*)", re.DOTALL)
 _LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
 _LIB_LINE_RE = re.compile(
     rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
@@ -65,6 +71,21 @@ def defined_subckt_names(text: str) -> set[str]:
 
 def _include_path(base_dir: str, target: str) -> str:
     return os.path.normpath(os.path.join(base_dir, target))
+
+
+def _reader_path(base_dir: str, target: str) -> str:
+    """The file the SPICE reader opens for an include or library ``target``.
+
+    The reader resolves a local ``file:`` URI and a leading ``~`` itself, and
+    joins any other relative path to the including file's directory. Unlike
+    :func:`_include_path`, which the include-quoting rewrite shares and which
+    leaves those two spellings to the reader, this follows them.
+    """
+    if match := _LOCAL_FILE_URI_RE.fullmatch(target):
+        target = os.fsdecode(unquote_to_bytes(match[1]))
+    elif target == "~" or target.startswith("~/"):
+        target = os.path.expanduser(target)
+    return _include_path(base_dir, target)
 
 
 def _unquote(target: str) -> str:
@@ -125,11 +146,11 @@ def _active_spice_items(
             target = match.group(2)
             quoted = _QUOTED_TARGET_RE.match(target)
             path = _unquote(quoted[1]) if quoted else target
-            yield os.path.realpath(_include_path(base_dir, path)), section, True
+            yield os.path.realpath(_reader_path(base_dir, path)), section, True
         elif arguments is not None and len(arguments) == 2:
             # The two-argument form selects a section of another file.
             yield (
-                os.path.realpath(_include_path(base_dir, arguments[0])),
+                os.path.realpath(_reader_path(base_dir, arguments[0])),
                 spice_name_key(arguments[1]),
                 False,
             )

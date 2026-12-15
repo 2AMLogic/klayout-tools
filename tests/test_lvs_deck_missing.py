@@ -13,6 +13,7 @@ import gzip
 import json
 import shutil
 from pathlib import Path
+from urllib.parse import quote
 
 import jsonschema
 import pytest
@@ -299,3 +300,93 @@ def test_deckless_match_discloses_loss_of_device_comparison(tmp_path):
     (entry,) = fx.entries(report, _CATEGORY)
     assert "device parameters" in entry["description"]
     assert "mismatch" not in entry["description"]
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        "X1 A B vsubs inductor",
+        "X1 A B vsubs inductor L=2n",
+        "X1 A B vsubs inductor PARAMS: L=2n",
+    ],
+)
+def test_deck_missing_reports_an_inductor_card_whatever_its_parameters(tmp_path, card):
+    """The reader recovers an inductor from its three nets alone and ignores
+    any parameters, so a parameterized card must be reported too."""
+    layout = f".SUBCKT TOP A B vsubs\n{card}\n.ENDS TOP\n"
+    report = fx.run_fixture(tmp_path, "inductor", layout, layout, {}, **_DECKLESS)
+    assert report["status"] == "match"
+    assert report["counts"]["devices"]["layout"] == 0
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert entry["details"]["cards"] == ["X1"]
+    assert entry["details"]["classes"] == ["inductor"]
+    recovered = fx.run_fixture(
+        tmp_path, "inductor_deck", layout, layout, {}, layout_deck="sg13g2"
+    )
+    assert recovered["counts"]["devices"]["layout"] == 1
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "{rel}",
+        "file://{pct}",
+        "file:{pct}",
+        "file://localhost{pct}",
+        "~/{rel}",
+    ],
+)
+def test_deck_missing_follows_every_include_spelling_the_reader_opens(
+    tmp_path, monkeypatch, spelling
+):
+    """One fixture, each spelling of the same include: the plain relative
+    path, local ``file:`` URIs and a home-relative path. The directory name
+    holds a space, which a ``file:`` URI must percent-encode (a raw space is
+    a read error)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    device = tmp_path / "with space" / "dev.spice"
+    device.parent.mkdir()
+    device.write_text("X1 A B vsubs res_high_po r=10\n")
+    target = spelling.format(rel="with space/dev.spice", pct=quote(device.as_posix()))
+    layout = f".SUBCKT TOP A B vsubs\n.include '{target}'\n.ENDS TOP\n"
+    ref = fx.reference_card(10.0, 1)
+    report = fx.run_fixture(tmp_path, "include", layout, ref, {}, **_DECKLESS)
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert entry["details"]["cards"] == ["X1"]
+    recovered = fx.run_fixture(tmp_path, "include_deck", layout, ref, {})
+    assert recovered["counts"]["devices"]["layout"] == 1
+
+
+def test_deck_missing_follows_a_file_uri_library_reference(tmp_path):
+    cards = tmp_path / "cards.lib"
+    cards.write_text(".lib tt\nX1 A B vsubs res_high_po r=10\n.endl\n")
+    layout = f".SUBCKT TOP A B vsubs\n.lib 'file://{cards.as_posix()}' tt\n.ENDS TOP\n"
+    ref = fx.reference_card(10.0, 1)
+    report = fx.run_fixture(tmp_path, "library", layout, ref, {}, **_DECKLESS)
+    assert fx.entries(report, _CATEGORY)[0]["details"]["cards"] == ["X1"]
+    recovered = fx.run_fixture(tmp_path, "library_deck", layout, ref, {})
+    assert recovered["counts"]["devices"]["layout"] == 1
+
+
+@pytest.mark.parametrize(
+    ("tail", "recoverable"),
+    [
+        ("", True),
+        (" ; note", True),
+        (" ;note", True),
+        (" $ note", False),
+        (" $note", False),
+        (" $", False),
+    ],
+)
+def test_deck_missing_reads_inline_comments_the_way_the_reader_does(
+    tmp_path, tail, recoverable
+):
+    """KLayout ends a card at ``;`` but reads a ``$`` as part of it, so the
+    warning appears exactly when giving the deck recovers the device."""
+    layout = f".SUBCKT TOP A B vsubs\nX1 A B vsubs res_high_po r=10{tail}\n.ENDS TOP\n"
+    ref = fx.reference_card(10.0, 1)
+    report = fx.run_fixture(tmp_path, "comment", layout, ref, {}, **_DECKLESS)
+    assert bool(fx.entries(report, _CATEGORY)) is recoverable
+    recovered = fx.run_fixture(tmp_path, "comment_deck", layout, ref, {})
+    assert (recovered["counts"]["devices"]["layout"] == 1) is recoverable

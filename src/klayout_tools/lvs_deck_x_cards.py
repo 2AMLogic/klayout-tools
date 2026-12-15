@@ -32,7 +32,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
+from ._spice_text import fold_spice_continuations
 from ._spice_tokens import split_spice_tokens
 from .decks import (
     InvalidDeckOptionError,
@@ -127,8 +127,13 @@ def _reject_bare_deck_x_cards(
 
 
 def _x_card(line: str) -> tuple[str, int, str, dict[str, str]] | None:
-    """Return an X card's name, net count, model and normalized parameters."""
-    tokens = split_spice_tokens(strip_spice_inline_comment(line))
+    """Return an X card's name, net count, model and normalized parameters.
+
+    Only ``;`` ends the card, as in KLayout's reader. A token-delimited ``$``
+    (which the package's shared rule treats as a comment) stays on the card
+    and is read as a net or the model, so the deck never recovers it and
+    the card is not reported."""
+    tokens = split_spice_tokens(line.split(";", 1)[0])
     positional, params = split_params(tokens[1:])
     if len(positional) < 2:
         return None
@@ -145,12 +150,12 @@ def _deck_recovered_card(
 ) -> tuple[str, str] | None:
     """``(kind, class)`` the deck would recover this card as -- the readers'
     own shape rules: a resistor needs three nets and a declared ``r=``
-    (#1157), an inductor three nets and no parameters (#6726), a MoM
-    capacitor two nets (#1942) -- or ``None`` when no table names the model
-    or the shape does not fit."""
+    (#1157), an inductor three nets and nothing else -- its parameters are
+    ignored (#6726) -- a MoM capacitor two nets (#1942) -- or ``None`` when no
+    table names the model or the shape does not fit."""
     if model in resistors and net_count == 3 and "r" in params:
         return "resistor", resistors[model]
-    if model in inductors and net_count == 3 and not params:
+    if model in inductors and net_count == 3:
         return "inductor", inductors[model]
     if model in custom and net_count == 2:
         return "capacitor", custom[model]
