@@ -11,6 +11,12 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-15
 
+- **PR #9921**: refactor(cli): extract layout-authoring parsers into cli/parsers
+- **PR #9924**: fix: refuse twinless COND/CONDELSE SDF arcs and count discarded ones
+- **PR #9920**: refactor(cli): extract size/report/trajectory/design-centering parsers into cli/parsers
+- **Issue #9915** (closed): Move gen, gen-compose, layout-plan, and draw parser registrations into cli/parsers/layout_authoring.py
+- **Issue #9917** (closed): functional-verification: Icarus 13.0 applies no SDF COND entry, so retained simple-COND siblings annotate nothing and #9513's binding assumption does not hold
+- **Issue #9916** (closed): Move size, report, trajectory, and design-centering parser registrations into cli/parsers/sizing_opt.py
 - **PR #9914**: refactor(cli): extract digital-flow parsers into cli/parsers
 - **Issue #9911** (closed): Move sta, power, synthesize, and place-and-route parser registrations into cli/parsers/digital_flow.py
 - **PR #9913**: refactor(cli): extract evidence and kb parsers into cli/parsers
