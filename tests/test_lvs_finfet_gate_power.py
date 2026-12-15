@@ -239,6 +239,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             combine_devices=False,
             combine_devices_per_circuit=None,
             combine_devices_max_attempts=5,
+            apply_resistor_fixed_offset=True,
             flatten_layout=False,
             flatten_reference=True,
             compare_timeout_s=None,
