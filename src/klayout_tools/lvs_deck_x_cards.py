@@ -1,0 +1,266 @@
+"""What an ``X`` card naming a deck's device class means on a pre-extracted
+``layout.netlist`` (issues #3078 and #9923).
+
+Since issue #1157 ``klt extract`` writes a bulk-bearing drawn resistor as an
+``X`` subcircuit call (an inductor since #6726, a MoM capacitor since
+#1942/#2355), and ``klt lvs`` reads such a card back as a device only through
+a deck's own class tables -- i.e. only when ``layout.deck`` is given, which is
+also the switch that turns the resistor ``fixed_offset_ohm`` correction on
+(issue #585). Without the deck the card degrades to KLayout's abstract
+circuit and the compare reports a spurious topology mismatch that names
+nothing a caller can act on.
+
+Two guards on that shape, in the order ``_resolve_layout`` applies them:
+
+* :func:`_reject_bare_deck_x_cards` (issue #3078): ``reference.deck`` names
+  the deck but ``layout.deck`` is missing -- a request error, since the
+  caller evidently has the deck and merely did not attach it to the layout.
+* :func:`deck_missing_x_card_findings` (issue #9923): no deck anywhere --
+  one ``severity: "warning"`` :data:`CATEGORY_DEVICE_DECK_MISSING` entry per
+  netlist naming the cards, the classes, the curated decks that declare them
+  and the missing ``layout.deck``. A warning, never an error: the compare
+  itself runs exactly as before. An ``X`` card whose model the netlist (or
+  its includes) defines as a subcircuit is a real instance, not a lost
+  device, and is skipped.
+
+Split out of ``lvs.py`` so the per-file size ratchet holds; ``lvs.py`` imports
+this module at module level (nothing here imports ``lvs`` back).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
+from .decks import (
+    InvalidDeckOptionError,
+    UnknownExtractionDeckError,
+    get_extraction_deck,
+    known_extraction_deck_names,
+)
+from .lvs_base import LvsError
+from .lvs_mismatch import _mismatch
+from .netlist_capacitor_recovery import custom_device_classes_for_deck
+from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
+from .netlist_normalize_scan import recovery_subckt_names
+from .netlist_resistor_recovery import resistor_classes_for_deck
+
+CATEGORY_DEVICE_DECK_MISSING = "device.deck_missing"
+
+#: One curated deck's three recovery tables, in the order the layout reader
+#: consults them: drawn resistors (#1157), inductors (#6726), custom devices
+#: (MoM capacitors, #1942).
+_ClassTables = tuple[str, dict[str, str], dict[str, str], dict[str, str]]
+
+
+def _bare_resistor_x_card(
+    tokens: list[str], classes: Mapping[str, str]
+) -> tuple[str, str] | None:
+    """``(card name, class)`` when ``tokens`` is a ``klt extract`` resistor
+    ``X`` card (``X<name> <net> <net> <net> <model> r=...``) naming one of
+    ``classes``; otherwise ``None``."""
+    if not tokens or tokens[0][0] not in "xX":
+        return None
+    # The model is the last token before the first `k=v` parameter.
+    first_param = next((i for i, tok in enumerate(tokens) if "=" in tok), len(tokens))
+    if first_param != 5:
+        return None
+    model = tokens[first_param - 1].upper()
+    if model not in classes:
+        return None
+    if not any(tok.lower().startswith("r=") for tok in tokens[first_param:]):
+        return None
+    return tokens[0], classes[model]
+
+
+def _bare_resistor_x_card_name(
+    tokens: list[str], classes: Mapping[str, str]
+) -> str | None:
+    """``"<name> (<class>)"`` for a resistor ``X`` card naming one of
+    ``classes`` (see :func:`_bare_resistor_x_card`); otherwise ``None``."""
+    hit = _bare_resistor_x_card(tokens, classes)
+    return None if hit is None else f"{hit[0]} ({hit[1]})"
+
+
+def _reject_bare_deck_x_cards(
+    netlist_text: str,
+    netlist_path: str,
+    reference_deck_name: str | None,
+    layout_deck_name: str | None,
+) -> None:
+    """Reject writer-shaped device calls that need the reference deck to recover.
+    Leave an unresolvable reference deck to reference-side validation.
+    """
+    if layout_deck_name or not reference_deck_name:
+        return
+    try:
+        deck = get_extraction_deck(reference_deck_name)
+    except (UnknownExtractionDeckError, InvalidDeckOptionError):
+        return
+    cards = fold_spice_continuations(netlist_text.splitlines())
+    resistors = resistor_classes_for_deck(deck)
+    resistor_hits = [
+        name
+        for line in cards
+        if (name := _bare_resistor_x_card_name(line.split(), resistors))
+    ]
+    inductor_hits = bare_inductor_x_cards(
+        cards, netlist_text, netlist_path, inductor_classes_for_deck(deck)
+    )
+    offending = resistor_hits + inductor_hits
+    if offending:
+        kinds = " and ".join(
+            k
+            for k, hits in (("resistor", resistor_hits), ("inductor", inductor_hits))
+            if hits
+        )
+        raise LvsError(
+            f"layout netlist '{netlist_path}' contains {kinds} X card(s) "
+            f"{', '.join(offending)} that need `layout.deck` to be read as "
+            f"{kinds} devices; without it they are read as undefined "
+            "subcircuits and the compare reports a spurious mismatch. Add "
+            f'`layout.deck` (e.g. "deck": "{reference_deck_name}").'
+        )
+
+
+def _x_card_tokens(line: str) -> list[str]:
+    """``line``'s tokens with its inline comment and a trailing ``PARAMS:``
+    separator removed, as the recovery readers see them."""
+    tokens = strip_spice_inline_comment(line).split()
+    if tokens and tokens[-1].upper() == "PARAMS:":
+        tokens.pop()
+    return tokens
+
+
+def _x_card(tokens: list[str]) -> tuple[str, list[str], str, list[str]] | None:
+    """``(name, nets, MODEL, params)`` for an ``X`` card in the writer's shape
+    ``X<name> <net>... <model> [<k=v>...]``, else ``None`` -- a card needs at
+    least a name, one net and a model token before its first ``k=v``.
+    """
+    if not tokens or tokens[0][0] not in "xX":
+        return None
+    first_param = next((i for i, tok in enumerate(tokens) if "=" in tok), len(tokens))
+    if first_param < 3:
+        return None
+    return (
+        tokens[0],
+        tokens[1 : first_param - 1],
+        tokens[first_param - 1].upper(),
+        tokens[first_param:],
+    )
+
+
+def _deck_recovered_card(
+    tokens: list[str],
+    parsed: tuple[str, list[str], str, list[str]],
+    resistors: Mapping[str, str],
+    inductors: Mapping[str, str],
+    custom: Mapping[str, str],
+) -> tuple[str, str] | None:
+    """``(kind, class)`` the deck would recover this card as -- the readers'
+    own shape rules: a resistor needs three nets and a declared ``r=``
+    (#1157), an inductor three nets and no parameters (#6726), a MoM
+    capacitor two nets (#1942) -- or ``None`` when no table names the model
+    or the shape does not fit."""
+    _, nets, model, params = parsed
+    resistor = _bare_resistor_x_card(tokens, resistors)
+    if resistor is not None:
+        return "resistor", resistor[1]
+    if model in inductors and len(nets) == 3 and not params:
+        return "inductor", inductors[model]
+    if model in custom and len(nets) == 2:
+        return "capacitor", custom[model]
+    return None
+
+
+def deck_missing_x_card_findings(
+    netlist_text: str, netlist_path: str, layout_deck_name: str | None
+) -> list[dict[str, Any]]:
+    """One ``device.deck_missing`` warning for a pre-extracted layout
+    netlist read without a deck whose ``X`` cards a curated deck would have
+    recovered as devices (issue #9923).
+
+    ``[]`` when ``layout_deck_name`` is given (the cards are recovered), when
+    no ``X`` card names a curated deck's class in the writer's shape, or when
+    every one that does names a subcircuit the netlist itself defines.
+    ``details`` lists the offending ``cards`` as written, the ``classes``
+    they name and the ``decks`` that declare them, each sorted.
+    """
+    if layout_deck_name:
+        return []
+    tables = _curated_class_tables()
+    declared: set[str] = set()
+    for _, resistors, inductors, custom in tables:
+        declared |= resistors.keys() | inductors.keys() | custom.keys()
+    defined = recovery_subckt_names(netlist_text, netlist_path, declared)
+    # `(card name, kind, class)` -> the decks that would recover it.
+    hits: dict[tuple[str, str, str], set[str]] = {}
+    for line in fold_spice_continuations(netlist_text.splitlines()):
+        tokens = _x_card_tokens(line)
+        parsed = _x_card(tokens)
+        if parsed is None or parsed[2] in defined:
+            continue
+        for deck_name, resistors, inductors, custom in tables:
+            kind = _deck_recovered_card(tokens, parsed, resistors, inductors, custom)
+            if kind is not None:
+                hits.setdefault((parsed[0], *kind), set()).add(deck_name)
+    if not hits:
+        return []
+    return [_deck_missing_mismatch(netlist_path, hits)]
+
+
+def _curated_class_tables() -> list[_ClassTables]:
+    """``(deck name, {CLASS: class}, {CLASS: class}, {CLASS: class})`` per
+    curated extraction deck, in registry order."""
+    tables: list[_ClassTables] = []
+    for deck_name in known_extraction_deck_names():
+        deck = get_extraction_deck(deck_name)
+        tables.append(
+            (
+                deck_name,
+                resistor_classes_for_deck(deck),
+                inductor_classes_for_deck(deck),
+                custom_device_classes_for_deck(deck),
+            )
+        )
+    return tables
+
+
+def _deck_missing_mismatch(
+    netlist_path: str, hits: dict[tuple[str, str, str], set[str]]
+) -> dict[str, Any]:
+    kinds = sorted({kind for _, kind, _ in hits})
+    classes = sorted({class_name for _, _, class_name in hits})
+    decks = sorted({deck for deck_names in hits.values() for deck in deck_names})
+    cards = sorted({name for name, _, _ in hits}, key=_card_order)
+    by_kind = ", ".join(
+        f"{sum(1 for _, k, _ in hits if k == kind)} {kind} X card(s) naming "
+        + "/".join(sorted({c for _, k, c in hits if k == kind}))
+        for kind in kinds
+    )
+    remedy = f'Add `layout.deck` (e.g. "deck": "{decks[0]}") to recover them as devices'
+    if "resistor" in kinds:
+        remedy += (
+            "; pair it with `options.apply_resistor_fixed_offset: false` to "
+            "compare a default-extracted chain's written `r` values as they stand"
+        )
+    return _mismatch(
+        CATEGORY_DEVICE_DECK_MISSING,
+        "warning",
+        f"layout netlist '{netlist_path}' contains {len(cards)} X card(s) a "
+        f"curated deck would recover as devices -- {by_kind} -- but no "
+        "`layout.deck` was given: they are read as undefined subcircuits "
+        "(abstract circuits) instead of devices, and the compare reports a "
+        f"spurious mismatch. {remedy} (see docs/cli/lvs.md, "
+        "'device.deck_missing')",
+        "layout",
+        details={"cards": cards, "classes": classes, "decks": decks},
+    )
+
+
+def _card_order(name: str) -> tuple[int, int, str]:
+    """Sort key putting ``X$2`` before ``X$12``: the writer's ``X$<n>``
+    names sort numerically, anything else lexically after them."""
+    suffix = name[1:].lstrip("$")
+    return (0, int(suffix), "") if suffix.isdigit() else (1, 0, name)

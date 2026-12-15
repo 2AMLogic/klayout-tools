@@ -9,6 +9,7 @@ from .lvs_device_class_pairs import device_class_pairs_option
 from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_replay import _same_nets_echo
+from .lvs_resistor_offset import apply_resistor_fixed_offset_option
 
 if TYPE_CHECKING:
     from .lvs_gate_level_preparation import _GateLevelPreparation
@@ -344,6 +345,7 @@ def assemble_lvs_report(
             # Issue #8191: the effective boolean (`false` when omitted). The
             # applied normalisations are disclosed in `mismatches[]`.
             "normalize_stacks": opts.normalize_stacks,
+            **apply_resistor_fixed_offset_option(opts.apply_resistor_fixed_offset),
             **({"derive_net_anchors": True} if opts.derive_net_anchors else {}),
         },
         # Issue #1998: every `hints.equivalent_pins` grouping actually passed

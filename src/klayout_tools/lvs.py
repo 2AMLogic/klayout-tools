@@ -138,7 +138,6 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
-from ._spice_text import fold_spice_continuations
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
@@ -146,11 +145,7 @@ from .decks import (
     get_extraction_deck,
 )
 from .evidence_canonicalize import rerun_result_for
-from .extract import (
-    ExtractError,
-    apply_resistor_fixed_offset_corrections,
-    extract_netlist_from_layout,
-)
+from .extract import ExtractError, extract_netlist_from_layout
 from .extract_net_locations import LayoutNetLocations
 from .extract_netlist_write import write_spice_netlist
 from .extract_progress import StageTimer, active_timer, stage
@@ -237,7 +232,6 @@ from .lvs_combine import (
     _parse_combine_devices_max_attempts,  # noqa: F401
     _purge_emptied_nets,
     _resolve_combine_devices_per_circuit_targets,  # noqa: F401
-    _series_fold_offset_absorbed_warnings,
     _unmatched_combine_devices_per_circuit_warnings,  # noqa: F401
     _validate_combine_device_classes,
 )
@@ -245,6 +239,7 @@ from .lvs_combine_lineage import FoldLineage
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
+from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
 from .lvs_device_class_pairs import device_class_pairs_option
 from .lvs_finfet import (
@@ -370,6 +365,11 @@ from .lvs_replay import (
     rerun_with_conversion_paths,
 )
 from .lvs_report import assemble_lvs_report
+from .lvs_resistor_offset import (
+    apply_layout_resistor_offset,
+    apply_resistor_fixed_offset_option,
+    post_combine_resistor_offset,
+)
 from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
@@ -391,7 +391,7 @@ from .netlist_capacitor_recovery import (
     parse_capacitor_class_comments,
     resistor_classes_for_deck,
 )
-from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
+from .netlist_inductor_recovery import inductor_classes_for_deck
 from .netlist_normalize_scan import read_subckt_headers, recovery_subckt_names
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
 from .verilog_netlist import (
@@ -1232,6 +1232,11 @@ def run_lvs(
     See :func:`~klayout_tools.lvs_combine._parse_combine_devices_per_circuit` and
     :func:`_combine_circuit_devices_safely`.
 
+    ``options.apply_resistor_fixed_offset`` (issue #9923, default ``True``)
+    switches that resistor ``fixed_offset_ohm`` correction off while keeping
+    everything else ``layout.deck`` drives, so written ``R`` values compare as
+    they stand; see :mod:`klayout_tools.lvs_resistor_offset`.
+
     ``options.compare_parameters`` (issue #1928) scopes which device-class
     parameters take part in the compare at all: ``{<device-class name>:
     [<parameter name>, ...]}``. Every other parameter that class declares is
@@ -1378,6 +1383,7 @@ def run_lvs(
         layout_net_locations,
         layout_ignored_device_cells,
         layout_ignore_devices_warnings,
+        layout_deck_missing_warnings,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1530,6 +1536,7 @@ def run_lvs(
             + layout_dimensions
             + ref_stage.dimensions
             + layout_ignore_devices_warnings
+            + layout_deck_missing_warnings  # issue #9923
         ),
         gate_level_port_alias_warnings=gate_level_port_alias_warnings,
         reference_gate_level_case_folds=ref_stage.reference_gate_level_case_folds,
@@ -1939,6 +1946,9 @@ def _reconstruct_lvs_request(
     # boolean flag loop); a malformed recorded value stays malformed so the
     # parser rejects it rather than it becoming an unrelated valid budget.
     options.update(_combine_devices_max_attempts_replay_options(echoed))
+    options.update(
+        apply_resistor_fixed_offset_option(echoed.get("apply_resistor_fixed_offset"))
+    )
     # Issue #9361: re-assert the declared device-class pairs verbatim; a
     # report without the key replays without them.
     options.update(device_class_pairs_option(echoed.get("device_class_pairs")))
@@ -2303,67 +2313,6 @@ def _label_layers_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"label_layers": dict(echoed)}
 
 
-def _bare_resistor_x_card_name(
-    tokens: list[str], classes: Mapping[str, str]
-) -> str | None:
-    """``"<name> (<class>)"`` when ``tokens`` is a ``klt extract`` resistor
-    ``X`` card (``X<name> <net> <net> <net> <model> r=...``) naming one of
-    ``classes``; otherwise ``None``."""
-    if not tokens or tokens[0][0] not in "xX":
-        return None
-    # The model is the last token before the first `k=v` parameter.
-    first_param = next((i for i, tok in enumerate(tokens) if "=" in tok), len(tokens))
-    if first_param != 5:
-        return None
-    model = tokens[first_param - 1].upper()
-    if model not in classes:
-        return None
-    if not any(tok.lower().startswith("r=") for tok in tokens[first_param:]):
-        return None
-    return f"{tokens[0]} ({classes[model]})"
-
-
-def _reject_bare_deck_x_cards(
-    netlist_text: str,
-    netlist_path: str,
-    reference_deck_name: str | None,
-    layout_deck_name: str | None,
-) -> None:
-    """Reject writer-shaped device calls that need the reference deck to recover.
-    Leave an unresolvable reference deck to reference-side validation.
-    """
-    if layout_deck_name or not reference_deck_name:
-        return
-    try:
-        deck = get_extraction_deck(reference_deck_name)
-    except (UnknownExtractionDeckError, InvalidDeckOptionError):
-        return
-    cards = fold_spice_continuations(netlist_text.splitlines())
-    resistors = resistor_classes_for_deck(deck)
-    resistor_hits = [
-        name
-        for line in cards
-        if (name := _bare_resistor_x_card_name(line.split(), resistors))
-    ]
-    inductor_hits = bare_inductor_x_cards(
-        cards, netlist_text, netlist_path, inductor_classes_for_deck(deck)
-    )
-    offending = resistor_hits + inductor_hits
-    if offending:
-        kinds = " and ".join(
-            k
-            for k, hits in (("resistor", resistor_hits), ("inductor", inductor_hits))
-            if hits
-        )
-        raise LvsError(
-            f"layout netlist '{netlist_path}' contains {kinds} X card(s) "
-            f"{', '.join(offending)} that need `layout.deck` to be read as "
-            f"{kinds} devices; without it they are read as undefined "
-            "subcircuits and the compare reports a spurious mismatch. Add "
-            f'`layout.deck` (e.g. "deck": "{reference_deck_name}").'
-        )
-
-
 def _resolve_layout(
     layout_spec: dict[str, Any],
     request_dir: str,
@@ -2383,6 +2332,8 @@ def _resolve_layout(
     engine: str = "klayout",
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    apply_resistor_fixed_offset: bool = True,
+    deck_missing_findings_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2486,6 +2437,13 @@ def _resolve_layout(
     default way
     already carries a per-primitive offset that cannot be selectively un-summed
     after the series fold.
+
+    ``apply_resistor_fixed_offset`` (issue #9923, default ``True``): ``False``
+    defers the head term here like ``combine_devices`` does, and
+    :mod:`klayout_tools.lvs_resistor_offset` then skips the post-combine
+    half. ``deck_missing_findings_out`` (same issue), like
+    ``ignored_device_cells_out``, is an optional output collector for the
+    ``device.deck_missing`` warnings (:mod:`klayout_tools.lvs_deck_x_cards`).
     """
     import klayout.db as kdb
 
@@ -2559,8 +2517,11 @@ def _resolve_layout(
                 # over-counting the fixed offset once per primitive instead
                 # of once per logical device. `run_lvs` applies it itself,
                 # once, right after combining (see the `combine_devices`
-                # block below).
-                apply_resistor_fixed_offset=not combine_devices,
+                # block below). Issue #9923: `apply_resistor_fixed_offset: false`
+                # leaves the head term out here, and nothing adds it back later.
+                apply_resistor_fixed_offset=(
+                    not combine_devices and apply_resistor_fixed_offset
+                ),
                 # Issue #600: `request.layout.deck_options` -- selects a
                 # caller-visible flavour of a shared-geometry device family
                 # (e.g. gf180mcu's `poly_res`), mirroring `klt extract
@@ -2661,6 +2622,13 @@ def _resolve_layout(
             reference_deck_name,
             layout_spec.get("deck"),
         )
+        # Issue #9923: with no deck on either side, say why the X cards degrade.
+        if deck_missing_findings_out is not None:
+            deck_missing_findings_out.extend(
+                deck_missing_x_card_findings(
+                    layout_netlist_text, layout_netlist_path, layout_spec.get("deck")
+                )
+            )
         # run_lvs validates layout.deck and its options after X-card recovery.
         custom_device_classes: dict[str, str] = {}
         resistor_classes: dict[str, str] = {}
@@ -3413,7 +3381,7 @@ def _select_resolve_and_combine(
         # netlist-wide, not just to `layout_combined_circuits`: the deferral
         # it reverses (#585) was applied once to the whole pre-extracted
         # netlist, so uncombined circuits still need the offset added once.
-        apply_resistor_fixed_offset_corrections(layout_netlist, layout_deck)
+        apply_layout_resistor_offset(layout_netlist, layout_deck, opts)
 
     combine_warnings: list[dict[str, Any]] = []
     combine_incomplete = False
@@ -3548,16 +3516,11 @@ def _select_resolve_and_combine(
             # reference never receives this layout-deck-specific correction.
             # Unlike the net purge above, still applied after a symmetric degrade
             # (issue #1370): deferred extraction wrote raw body `R`, which is wrong
-            # until the offset is added.
-            apply_resistor_fixed_offset_corrections(layout_netlist, layout_deck)
-            # Issue #3017: disclose the (N-1) head/end terms the fold above
-            # absorbed (a no-op after a symmetric degrade).
+            # until the offset is added. Skipped, fold disclosure included, when
+            # `options.apply_resistor_fixed_offset` is false (issue #9923).
             combine_warnings.extend(
-                _series_fold_offset_absorbed_warnings(
-                    layout_snapshot,
-                    layout_netlist,
-                    layout_deck,
-                    combine_incomplete=combine_incomplete,
+                post_combine_resistor_offset(
+                    layout_snapshot, layout_netlist, layout_deck, opts
                 )
             )
 
