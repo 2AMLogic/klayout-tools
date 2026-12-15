@@ -206,16 +206,27 @@ def publish_plan(
     return manifest
 
 
-def record_evidence(path: str, evidence: dict[int, str]) -> None:
-    """Save into the map what an ``--attach`` read of the fleet showed.
+def takes_evidence(current: Any, state: str) -> bool:
+    """Whether a shard the map lists in state ``current`` can take ``state``
+    from an ``--attach``: ``launched`` or ``cancelled`` while the map does not
+    yet show a worker or the fleet acting on it, ``collected`` also once it
+    reads ``launched`` -- a collected job no longer holds a launch slot."""
+    return current in UNSETTLED_STATES or (
+        state == "collected" and current == "launched"
+    )
 
-    ``evidence`` maps a shard index to ``launched`` (a worker picked the job up
-    or finished it) or ``cancelled`` (the fleet cancelled it). The map is the
-    only memory a later ``--submit-only`` has: a job that left its status object
-    unreadable, or removed it, reads as pending again, and a map that still
-    lists the shard ``submitted`` would launch it a second time. Only a shard
-    the map lists as awaiting launch changes, in the order ``mark`` enforces.
-    The map's directory is owned for the read-modify-write.
+
+def record_evidence(path: str, index: int, *states: str) -> None:
+    """Save into the map what an ``--attach`` read of shard ``index`` showed,
+    in the order given: ``launched`` (a worker picked the job up or finished
+    it), ``cancelled`` (the fleet cancelled it) or ``collected`` (its results
+    were collected). The map is the only memory a later ``--submit-only`` has:
+    a job that left its status object unreadable, or removed it, reads as
+    pending again, and a map that still lists the shard ``submitted`` would
+    launch it a second time, while one that lists a collected job ``launched``
+    would hold its launch slot for good. Only the changes :func:`takes_evidence`
+    allows are written, in the order ``mark`` enforces. The map's directory is
+    owned for the read-modify-write.
     """
     with output_lock.hold_output_dir(os.path.dirname(os.path.abspath(path))):
         with open(path, encoding="utf-8") as handle:
@@ -233,8 +244,9 @@ def record_evidence(path: str, evidence: dict[int, str]) -> None:
             location={k: v for k, v in document.items() if k not in _ENTRY_KEYS},
             write=_required_writer(),
         )
-        for index, state in sorted(evidence.items()):
-            if prior[str(index)].get("state") in UNSETTLED_STATES:
+        recorded = prior[str(index)].get("state")
+        for state in states:
+            if takes_evidence(recorded, state):
                 manifest.mark(index, state)
 
 

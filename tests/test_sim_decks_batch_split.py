@@ -42,7 +42,11 @@ class _MultiFleet(_FakeFleet):
         self.launched.add(job_id)
 
     def poll(self, config, job_id, **kwargs):
-        return dict(self.statuses.get(job_id, self.status))
+        status = dict(self.statuses.get(job_id, self.status))
+        # Like the real poller, tell the caller what it observed.
+        if (on_state := kwargs.get("on_state")) is not None:
+            on_state(str(status.get("state") or ""))
+        return status
 
     def collect(self, config, job_id, local_dir, **kwargs):
         worker = _FakeFleet(self.status, fail_collect=self.fail_collect)

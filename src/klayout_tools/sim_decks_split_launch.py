@@ -32,7 +32,7 @@ from .sim_batch_transport import PENDING_STATE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from .sim_batch import BatchConfig, BatchJobSpec, _ShardManifest
 
@@ -52,6 +52,8 @@ WORKER_STATES = frozenset(
     sim_batch.BATCH_WAITING_STATES + sim_batch.BATCH_TERMINAL_STATES
 ) - {CANCELLED_STATE}
 _KNOWN_STATES = WORKER_STATES | {PENDING_STATE, CANCELLED_STATE}
+#: These fleet states prove a worker ran the job to its end.
+ENDED_STATES = WORKER_STATES.intersection(sim_batch.BATCH_TERMINAL_STATES)
 
 
 def read_shard_state(
@@ -125,13 +127,31 @@ def pin_staged_inputs(
     )
 
 
+def job_may_still_run(phases: Sequence[str], polled: Sequence[str]) -> bool:
+    """Whether a shard whose run ended in an error can still have a worker.
+
+    ``phases`` are the launch phases the shard map was told, ``polled`` the
+    fleet states the collection poll read. A launch command that ended without
+    saying whether a worker started may have started one. A launch the fleet
+    accepted, or a worker already on the job, keeps its worker until the fleet
+    shows the job in a terminal state: a poll that raised on a status it could
+    not classify, such as an explicit ``pending``, proves nothing about it.
+    """
+    if phases[-1:] == ["launching"]:
+        return True
+    return phases[-1:] == ["launched"] and not any(
+        state in sim_batch.BATCH_TERMINAL_STATES for state in polled
+    )
+
+
 class LaunchSlots:
     """The ``max_concurrent_jobs`` launch slots of one blocking split run.
 
     A shard holds a slot from its upload until its job is collected or its
-    failure is certain. A shard whose status could not be read, or whose
-    launch command ended without saying whether a worker started, keeps its
-    slot (``leave(keep=True)``): the fleet may count that job against the cap.
+    failure is certain. A shard whose status could not be read, whose
+    launch command ended without saying whether a worker started, or whose
+    accepted launch the fleet has not shown ending, keeps its slot
+    (``leave(keep=True)``): the fleet may count that job against the cap.
     ``enter`` waits for a slot a running shard can still free, and returns
     ``False`` once none can be freed -- the shards left over are deferred,
     each under the job id its map entry already holds.
@@ -187,44 +207,51 @@ class SplitLaunchWatch:
         *,
         manifest: _ShardManifest,
         index: int,
-    ) -> None:
+    ) -> str | None:
         """Upload shard ``index``'s job and record it ``submitted``. An
         upload that raised can still have taken effect; see
-        :meth:`_upload_took_effect`."""
+        :meth:`_upload_took_effect`. Returns the fleet state that showed it
+        had (``None`` after an upload that did not raise), for the shard's
+        :meth:`launch` to act on instead of a later read."""
+        seen = None
         try:
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.submit_job(config, job_id, spec)
         except sim_batch.BatchError as exc:
-            if not self._upload_took_effect(config, job_id, index, exc):
+            seen = self._upload_took_effect(config, job_id, index, exc)
+            if seen is None:
                 raise
         manifest.mark(index, "submitted")
+        return seen
 
     def _upload_took_effect(
         self, config: BatchConfig, job_id: str, index: int, error: sim_batch.BatchError
-    ) -> bool:
-        """Whether the fleet already has a job whose upload raised.
+    ) -> str | None:
+        """The fleet state that shows a job whose upload raised is there.
 
         The acknowledgement may be all that was lost, so the shard's recorded
         job id is read before the shard gives up its ``max_concurrent_jobs``
         slot. A worker on the job, or a cancellation, means the upload took
-        effect: the shard goes on to the launch step, which sends no command
-        for a job that is not pending. A status that cannot be read raises
+        effect: the state is returned, and the shard's launch step acts on
+        it -- records it and sends no command -- instead of reading a status
+        object that may be gone by then. A status that cannot be read raises
         ``batch_shard_status_unknown`` -- the job may be running, so the slot
         stays reserved and nothing is launched. A job the fleet shows nothing
-        of failed for certain, and the caller raises the upload's own error.
+        of failed for certain: ``None``, and the caller raises the upload's
+        own error.
         """
         state = read_shard_state(config, job_id)
         if state == UNKNOWN_STATE:
             raise status_unknown_error(job_id, after_upload=error) from error
         if state not in WORKER_STATES and state != CANCELLED_STATE:
-            return False
+            return None
         print(
             f"klt sim: notice: shard {index} ({job_id}): the upload reported an "
             f"error ({error}) but the fleet already shows the job {state}; "
             "not uploading it again",
             file=sys.stderr,
         )
-        return True
+        return state
 
     def phase(
         self,
@@ -265,16 +292,22 @@ class SplitLaunchWatch:
         manifest: _ShardManifest,
         index: int,
         record_state: Callable[[str], None] | None = None,
+        known_state: str | None = None,
     ) -> str:
         """Launch shard ``index``'s submitted job and record it ``launched``.
         Return the observed state, which is pending when a launch was sent. Refusals
-        leave the shard submitted for a re-run of ``--submit-only``."""
+        leave the shard submitted for a re-run of ``--submit-only``.
+
+        ``known_state`` is a worker state or a cancellation :meth:`submit`
+        already saw on the job. It stands for the status read: that object
+        can be gone by the time it would be read again, which reads as
+        pending and would launch a job the fleet has run or cancelled."""
         on_phase = self.phase(manifest, index, job_id, record_state)
         observed = PENDING_STATE
 
         def should_launch() -> bool:
             nonlocal observed
-            observed = read_shard_state(config, job_id)
+            observed = known_state or read_shard_state(config, job_id)
             if observed == CANCELLED_STATE:
                 on_phase(CANCELLED_STATE)
                 terminal_or_cancelled(job_id, {"state": observed})

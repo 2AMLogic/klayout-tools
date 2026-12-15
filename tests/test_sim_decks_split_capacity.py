@@ -306,13 +306,14 @@ def test_resubmitting_launches_only_what_the_map_left(tmp_path, monkeypatch, cap
         capacity_wait_s=900,
     )
     assert [s["job_id"] for s in resubmitted["shards"]] == ids
-    assert [s["state"] for s in resubmitted["shards"]] == ["launched"] * 3
+    shards = [s["state"] for s in resubmitted["shards"]]
+    assert shards == ["collected", "collected", "launched"]  # the attach collected 0, 1
     [call] = launch.call_args_list
     assert call.args[1] == ids[2]
     assert len(fleet.specs) == 3  # no second upload
     _document, entries = _entries(tmp_path / "out")
     assert [e["job_id"] for e in entries] == ids
-    assert [e["state"] for e in entries] == ["launched"] * 3
+    assert [e["state"] for e in entries] == ["collected", "collected", "launched"]
 
     launch.reset_mock()
     again = _run(tmp_path, request, max_units_per_job=2, submit_only=True)
@@ -408,7 +409,8 @@ def test_submit_only_preserves_active_job_slots_on_retry(
     calls.clear()
     payload = submit()
     assert [s["job_id"] for s in payload["shards"]] == ids
-    assert [s["state"] for s in payload["shards"]] == ["launched"] * 3
+    shards = [s["state"] for s in payload["shards"]]
+    assert shards == ["collected", "launched", "launched"]  # the attach collected 0
     assert calls == ["submit", "launch"]
 
 

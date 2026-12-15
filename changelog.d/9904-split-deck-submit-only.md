@@ -42,14 +42,24 @@
   left `pending` in the map under its job ID for `--submit-only`. The slot
   also stays reserved for a job whose collection poll ran out without the
   job ending (`batch_poll_timeout`, `batch_job_interrupted`); that shard
-  stays `launched` in the map rather than `collected`. A plain `--attach`
-  records what its own collection poll saw (`launched`, or `cancelled`) for
-  a shard the map still listed as awaiting launch. An upload call that
+  stays `launched` in the map rather than `collected`. So does one whose
+  launch was accepted and whose poll raised on a status it could not
+  classify (an explicit `pending`): the slot is kept until the fleet shows
+  the job in a terminal state, and a job the poll saw end frees it even if
+  its download then failed. A plain `--attach` records what its own
+  collection poll saw (`launched`, or `cancelled`) as the poll sees it,
+  before any output is downloaded, so a failed download cannot lose it, and
+  any `--attach` that collects a job after it ended records it `collected`,
+  which releases its `max_concurrent_jobs` slot on later submissions. The
+  map path may be a bare file name (`--attach batch-shards.json` from inside
+  the output directory). An upload call that
   raised is checked against the fleet by its recorded job ID before the
   shard gives up its slot: a job already running, finished or cancelled is
-  not uploaded again, an unreadable status is `batch_shard_status_unknown`
-  with the slot kept, and a job the fleet shows nothing of is an ordinary
-  upload failure. The
+  not uploaded again and the state that check saw decides the launch step
+  -- the map records `launched` or `cancelled`, no command is sent -- so a
+  status object that has gone by the next read cannot launch it; an
+  unreadable status is `batch_shard_status_unknown` with the slot kept, and
+  a job the fleet shows nothing of is an ordinary upload failure. The
   original request can keep `options.resume: true` for split-map submission and attach recovery.
   `--attach` on the map of a blocking `--resume` returns the skipped decks
   from their verified completion records, or reports them as

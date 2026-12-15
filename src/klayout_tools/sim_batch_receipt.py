@@ -27,10 +27,11 @@ _INCLUDE_LABEL_PREFIX = "include "
 
 
 def write_atomically(path: str, receipt: dict[str, Any]) -> None:
-    """Publish a JSON receipt or shard map by rename, propagating write errors."""
+    """Publish a JSON receipt or shard map by rename, propagating write errors.
+    A bare file name lives in the working directory, which already exists."""
     tmp_path = f"{path}.tmp.{os.getpid()}"
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(receipt, handle, indent=2, sort_keys=True)
             handle.write("\n")

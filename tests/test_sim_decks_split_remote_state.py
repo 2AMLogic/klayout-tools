@@ -263,7 +263,7 @@ def test_unreadable_status_is_unknown_and_reserves_a_slot(
     assert ids[0] in str(denied.value)
     assert [e["state"] for e in _entries(tmp_path / "out")[1]] == [
         "submitted",
-        "launched",
+        "collected",
         "pending",
     ]
     assert calls.count("submit") == 0 and not attempts

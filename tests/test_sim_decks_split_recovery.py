@@ -474,10 +474,10 @@ def test_retry_recognizes_workers_after_launch_acknowledgement_times_out(
 
     receipt = _run(tmp_path, request, submit_only=True)
     assert [s["job_id"] for s in receipt["shards"]] == ids
-    assert [s["state"] for s in receipt["shards"]] == ["launched"] * 2
+    # Shard 0 was collected by the attach; shard 1's cancellation was stale.
+    assert [s["state"] for s in receipt["shards"]] == ["collected", "launched"]
     _, entries = _entries(tmp_path / "out")
-    assert all(
-        entry["state"] == "launched" and entry["launched_at"] for entry in entries
-    )
+    assert [e["state"] for e in entries] == ["collected", "launched"]
+    assert all(entry["launched_at"] for entry in entries)
     assert sorted(attempts) == sorted(ids)
     assert calls == []

@@ -326,17 +326,23 @@ def _submit_shard(
 
     try:
         state = shard["state"]
+        seen = None
         if state != "submitted":
             if state == "pending" and sim_batch.job_exists(config, job_id):
                 manifest.mark(index, "submitted")
             else:
                 _check_upload_identity(shard)
-                watch.submit(
+                seen = watch.submit(
                     config, job_id, shard["spec"], manifest=manifest, index=index
                 )
             record_state("submitted")
         observed = watch.launch(
-            config, job_id, manifest=manifest, index=index, record_state=record_state
+            config,
+            job_id,
+            manifest=manifest,
+            index=index,
+            record_state=record_state,
+            known_state=seen,
         )
         shard["observed_terminal"] = observed in sim_batch.BATCH_TERMINAL_STATES
         return None

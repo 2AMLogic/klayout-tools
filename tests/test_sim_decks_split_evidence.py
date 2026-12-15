@@ -26,6 +26,8 @@ from test_sim_decks_split_remote_state import _leave_queued
 from test_sim_decks_split_submit import _MAP, _entries, _install
 
 _CANCELLED = "batch_job_cancelled"
+#: The map state an attach leaves a shard in, by the fleet state its poll read.
+_RECORDED = {"done": "collected", "cancelled": "cancelled", "running": "launched"}
 #: The real poller, captured before any test patches ``sb.poll_status``.
 _REAL_POLL = sb.poll_status
 
@@ -105,9 +107,9 @@ def test_attach_records_the_workers_pickup_or_cancellation(
         == {"done": "collected", "cancelled": "failed", "running": "running"}[state]
     )
     _, entries = _entries(tmp_path / "out")
-    assert entries[0]["state"] == ("cancelled" if state == "cancelled" else "launched")
-    # Shards the fleet never showed anything for stay as they were.
-    assert [entry["state"] for entry in entries[1:]] == ["launched", "pending"]
+    assert entries[0]["state"] == _RECORDED[state]
+    # Shard 1 was collected by the same attach; shard 2 was never shown.
+    assert [entry["state"] for entry in entries[1:]] == ["collected", "pending"]
 
     fleet.statuses.pop(ids[0], None)
     try:
@@ -119,7 +121,7 @@ def test_attach_records_the_workers_pickup_or_cancellation(
 
 def test_attach_leaves_an_unobserved_shard_alone(tmp_path, monkeypatch):
     request, fleet, _, _, ids = _leave_queued(tmp_path, monkeypatch, "submitted")
-    before = (tmp_path / "out" / _MAP).read_text()
+    before = _entries(tmp_path / "out")[1]
     fleet.statuses.pop(ids[0], None)
     _run(
         tmp_path,
@@ -127,7 +129,9 @@ def test_attach_leaves_an_unobserved_shard_alone(tmp_path, monkeypatch):
         attach_job_id=str(tmp_path / "out" / _MAP),
         collect_partial=True,
     )
-    assert (tmp_path / "out" / _MAP).read_text() == before
+    after = _entries(tmp_path / "out")[1]
+    assert [after[0], after[2]] == [before[0], before[2]]  # never shown a worker
+    assert after[1]["state"] == "collected" and before[1]["state"] == "launched"
 
 
 def _pick_up_d0_and_hide_its_status(monkeypatch, fleet):
@@ -293,7 +297,7 @@ def test_plain_attach_records_what_its_collection_poll_saw(
             _CANCELLED if state == "cancelled" else "batch_poll_timeout"
         )
     _, entries = _entries(tmp_path / "out")
-    assert entries[0]["state"] == ("cancelled" if state == "cancelled" else "launched")
+    assert entries[0]["state"] == _RECORDED[state]
 
     # The map has the evidence, so a status object that has since gone cannot
     # make the job eligible for another launch.
@@ -309,7 +313,7 @@ def test_plain_attach_records_what_its_collection_poll_saw(
 
 def test_an_attach_whose_poll_saw_no_worker_leaves_the_map_alone(tmp_path, monkeypatch):
     request, fleet, _, _, _ = _leave_queued(tmp_path, monkeypatch, "submitted")
-    before = (tmp_path / "out" / _MAP).read_text()
+    before = _entries(tmp_path / "out")[1]
     # Shard 0 stays queued for the whole poll: it ends on the provisioning
     # slack with no status ever read.
     _poll_after_pickup(monkeypatch, fleet, {})
@@ -317,7 +321,9 @@ def test_an_attach_whose_poll_saw_no_worker_leaves_the_map_alone(tmp_path, monke
     report = _run(tmp_path, request, attach_job_id=str(tmp_path / "out" / _MAP))
 
     assert report["units"][0]["diagnostics"][0]["code"] == "batch_poll_timeout"
-    assert (tmp_path / "out" / _MAP).read_text() == before
+    after = _entries(tmp_path / "out")[1]
+    assert [after[0], after[2]] == [before[0], before[2]]  # never shown a worker
+    assert after[1]["state"] == "collected"
 
 
 def _upload_d0(monkeypatch, fleet, *, reaches_fleet, state=None, hide=False):

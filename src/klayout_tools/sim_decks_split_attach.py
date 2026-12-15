@@ -35,13 +35,14 @@ from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_batch_transport import PENDING_STATE
 from .sim_decks_split_failure import failure_report, held_back_report
 from .sim_decks_split_launch import (
+    ENDED_STATES,
     UNLAUNCHED_REMEDY,
     WORKER_STATES,
     note_unlaunched_shard,
     read_shard_state,
     reported_fleet_state,
 )
-from .sim_decks_split_manifest import SLICES_KEY, UNSETTLED_STATES, record_evidence
+from .sim_decks_split_manifest import SLICES_KEY, record_evidence, takes_evidence
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
@@ -168,7 +169,7 @@ def attach_split(
         except sim_batch.BatchError as exc:
             if exc.code != BATCH_JOB_CANCELLED_CODE:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-            # The collection poll can be where the cancellation was first seen.
+            # The poll hook has recorded it; a poll stand-in without one has not.
             record(CANCELLED_STATE)
             sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
             report = failure_report(
@@ -240,13 +241,13 @@ def _attach_shard(
     outdir: str,
     collect_partial: bool,
     policy: dict[str, Any] | None,
-    record: Callable[[str], None],
+    record: Callable[..., None],
 ) -> tuple[dict[str, Any], str]:
     """Collect one recorded shard; returns its report and its state
     (``collected`` / ``failed`` / the non-terminal state that was found).
     ``policy`` is the submitter's request, whose PDK policy grades a
-    collected shard (issue #9399). ``record`` saves what the fleet showed for
-    a shard the map lists as awaiting launch."""
+    collected shard (issue #9399). ``record`` saves into the shard map what
+    the fleet showed for the shard, as soon as it is seen."""
     if entry.get("state") == "failed" and (
         message := entry.get("runner_version_refusal")
     ):
@@ -270,26 +271,44 @@ def _attach_shard(
             "failed",
         )
     submitted = sim_batch._submitted_job_config(config, job_id)
+    # The poll is where a worker, or a cancellation, can first be seen; it is
+    # recorded then, so a download that fails afterwards cannot lose it.
     report = sim_decks_collect.collect(
-        submitted, job_id, worker, outdir=outdir, policy=policy
+        submitted,
+        job_id,
+        worker,
+        outdir=outdir,
+        policy=policy,
+        on_state=partial(_note_polled_state, record),
     )
-    # The poll can be where a worker was first seen on a shard the map lists
-    # as awaiting launch, whether the job ended or the poll ran out on it.
-    if reported_fleet_state(report) in WORKER_STATES:
-        record("launched")
+    # A job collected after it ended no longer holds a launch slot; one the
+    # poll only ran out on does.
+    if reported_fleet_state(report) in ENDED_STATES:
+        record("collected")
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
+def _note_polled_state(record: Callable[..., None], state: str) -> None:
+    """``on_state`` of the collection poll: keep the first sight of a worker
+    on the job, or of its cancellation."""
+    if state == CANCELLED_STATE:
+        record(CANCELLED_STATE)
+    elif state in WORKER_STATES:
+        record("launched")
+
+
 def _record_evidence(
-    manifest_path: str, index: int, entry: dict[str, Any], state: str
+    manifest_path: str, index: int, entry: dict[str, Any], *states: str
 ) -> None:
-    """Keep what this attach saw of a shard the map lists as awaiting launch,
-    so a later ``--submit-only`` cannot launch it again once its status object
-    is unreadable or gone. Collecting never fails for want of the write."""
-    if entry.get("state") not in UNSETTLED_STATES:
+    """Keep what this attach saw of a shard, so a later ``--submit-only``
+    cannot launch it again once its status object is unreadable or gone, and
+    does not count a job it has collected against ``max_concurrent_jobs``.
+    Collecting never fails for want of the write."""
+    states = tuple(s for s in states if takes_evidence(entry.get("state"), s))
+    if not states:
         return
     try:
-        record_evidence(manifest_path, {index: state})
+        record_evidence(manifest_path, index, *states)
     except (OutputLockError, SimError, OSError, ValueError) as exc:
         print(
             f"klt sim: notice: could not record the fleet state of shard {index} "
@@ -299,7 +318,7 @@ def _record_evidence(
 
 
 def _attach_state(
-    config: Any, job_id: str, entry: dict[str, Any], record: Callable[[str], None]
+    config: Any, job_id: str, entry: dict[str, Any], record: Callable[..., None]
 ) -> str:
     """Prefer worker evidence over an older client-side launch phase."""
     awaiting_launch = entry.get("state") in ("pending", "submitted")

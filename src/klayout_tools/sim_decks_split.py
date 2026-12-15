@@ -51,6 +51,7 @@ from .sim_decks_split_launch import (
     UNLAUNCHED_REMEDY,
     LaunchSlots,
     SplitLaunchWatch,
+    job_may_still_run,
     pin_staged_inputs,
     reported_fleet_state,
 )
@@ -265,15 +266,17 @@ def run_split(
             )
             return report, _shard_summary(index, ids, job_id, "failed")
         phases: list[str] = []
+        polled: list[str] = []
         keep_slot = False
         try:
-            watch.submit(config, job_id, spec, manifest=manifest, index=index)
+            seen = watch.submit(config, job_id, spec, manifest=manifest, index=index)
             watch.launch(
                 config,
                 job_id,
                 manifest=manifest,
                 index=index,
                 record_state=phases.append,
+                known_state=seen,
             )
             report = sim_decks_collect.collect(
                 config,
@@ -282,6 +285,7 @@ def run_split(
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
                 policy=request,
+                on_state=polled.append,
             )
             refusal.observe(index, report)
             if reported_fleet_state(report) in sim_batch.BATCH_TERMINAL_STATES:
@@ -292,8 +296,11 @@ def run_split(
                 keep_slot = True
             state = "collected" if report.get("status") == "pass" else "failed"
         except sim_batch.BatchError as exc:
-            # The fleet may be running a job whose status or launch outcome is unknown.
-            keep_slot = exc.code == STATUS_UNKNOWN_CODE or phases[-1:] == ["launching"]
+            # The fleet may be running a job whose status or launch outcome is
+            # unknown, or whose accepted launch it has not shown ending.
+            keep_slot = exc.code == STATUS_UNKNOWN_CODE or job_may_still_run(
+                phases, polled
+            )
             report = failure_report(
                 worker,
                 code=exc.code or "batch_error",
