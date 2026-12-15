@@ -3740,6 +3740,22 @@ The `"route"` stage writes an OpenROAD `write_verilog` netlist to
 `<output_dir>/<hdl_toplevel>.v`, immediately after its `write_def`, from the
 same linked design. `verilog_path` names it.
 
+Before returning `verilog_path`, the command checks routed DEF pins whose
+`+ NET` name differs from the pin name. For example, if the DEF connects
+input `in_a[0]` to `bus_w[2]`, the Verilog must show that `in_a[0]` drives
+`bus_w[2]`. For an output, the internal net must drive the port. This catches
+connections OpenROAD can drop when flattening a feedthrough submodule.
+The audit checks each port bit's declared direction and follows continuous
+assignments through to the DEF net. A competing driver anywhere on that path
+invalidates the binding. The audit counts supply nets and treats instance
+pins as possible drivers unless the loaded cell or macro LEF identifies them
+as inputs of an external cell. A one-way assignment cannot establish a
+bidirectional binding.
+If the command cannot verify a renamed binding, it exits 1 with
+`error.step` set to `verilog_port_bindings` and lists the affected pins and
+their DEF nets in `error.message`. The audit also runs on resumed routes.
+The exported Verilog is left as written by OpenROAD.
+
 **Why it exists.** This command inserts and modifies cells: TritonCTS builds
 a clock tree (`clock_tree_synthesis`), `repair_design`/`repair_timing` insert
 buffers and swap gates for higher-drive-strength variants, and
@@ -5321,6 +5337,7 @@ report:
 
 | `error.step` | What stopped |
 | --- | --- |
+| `verilog_port_bindings` | The as-built Verilog audit could not verify the routed DEF's renamed port bindings. |
 | `def_to_gds_merge` | The DEF→GDS merge outside the passes below: reading the DEF/LEF/GDS views, the cell and `DIEAREA` checks, writing the stream. |
 | `min_area_repair`, `power_stack_repair`, `m4_grid_repair`, `via_pad_trim` | That merge-time repair pass (the pass, not "the merge"). |
 | `route_artifacts` | The merge reported success but the merged GDS is missing or empty. Checked before the pin connectivity audit, which would otherwise record the unreadable stream as `unchecked` and let the run succeed with a `gds_path` naming nothing. |

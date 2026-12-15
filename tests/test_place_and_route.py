@@ -2351,17 +2351,12 @@ def test_full_route_rejects_wired_port_less_macro_pin_before_openroad(
 # private path-naming scheme.
 # --------------------------------------------------------------------------- #
 
-_WRITE_DB_RE = re.compile(r"^write_db (\S+)$")
-_WRITE_DEF_RE = re.compile(r"^write_def (\S+)$")
-#: Issue #996 -- OpenROAD's own `write_verilog` (the `dbSta` command, not
-#: Yosys's identically-named one `klt synthesize` drives), mirroring
-#: `tests/test_synthesize.py`'s `_WRITE_VERILOG_RE` for that other engine.
-#: Deliberately matches only the first (path) argument, not `$` at end of
-#: line: since issue #1091 (and, once `request.power` is omitted, issue
-#: #1442's own row-rail fallback), this line may carry a trailing
-#: `-remove_cells {...}` clause naming the physical-only instances this
-#: stage inserted -- the path is always the first token either way.
-_WRITE_VERILOG_RE = re.compile(r"^write_verilog (\S+)")
+# Paths in generated write commands are backslash-quoted Tcl words.
+_TCL_PATH_WORD = r"((?:\\.|[^\\ \t])+)"
+_WRITE_DB_RE = re.compile(rf"^write_db {_TCL_PATH_WORD}$")
+_WRITE_DEF_RE = re.compile(rf"^write_def {_TCL_PATH_WORD}$")
+# write_verilog can append a -remove_cells list after its path.
+_WRITE_VERILOG_RE = re.compile(rf"^write_verilog {_TCL_PATH_WORD}(?: |$)")
 _OUTPUT_DRC_RE = re.compile(r"^detailed_route -output_drc (\S+) -output_maze")
 
 
@@ -2370,30 +2365,32 @@ def _script_lines(script_path: str) -> list[str]:
         return [re.sub(r" -congestion_report_file \S+|\n", "", ln) for ln in handle]
 
 
-def _script_write_db_path(script_path: str) -> str:
+def _decode_tcl_path(word: str) -> str:
+    """Apply the backslash substitutions used by tcl_literal in one pass."""
+    controls = {"n": "\n", "r": "\r", "t": "\t"}
+    return re.sub(r"\\(.)", lambda m: controls.get(m[1], m[1]), word)
+
+
+def _script_write_path(script_path: str, pattern: re.Pattern[str]) -> str | None:
     for line in _script_lines(script_path):
-        match = _WRITE_DB_RE.match(line)
+        match = pattern.match(line)
         if match:
-            return match.group(1)
-    raise AssertionError(f"no write_db line in {script_path}")
+            return _decode_tcl_path(match[1])
+    return None
+
+
+def _script_write_db_path(script_path: str) -> str:
+    path = _script_write_path(script_path, _WRITE_DB_RE)
+    assert path is not None, f"no write_db line in {script_path}"
+    return path
 
 
 def _script_write_def_path(script_path: str) -> str | None:
-    for line in _script_lines(script_path):
-        match = _WRITE_DEF_RE.match(line)
-        if match:
-            return match.group(1)
-    return None
+    return _script_write_path(script_path, _WRITE_DEF_RE)
 
 
 def _script_write_verilog_path(script_path: str) -> str | None:
-    """The `write_verilog <path>` path a `"route"`-stage script names (issue
-    #996), or `None` for a script that writes no netlist."""
-    for line in _script_lines(script_path):
-        match = _WRITE_VERILOG_RE.match(line)
-        if match:
-            return match.group(1)
-    return None
+    return _script_write_path(script_path, _WRITE_VERILOG_RE)
 
 
 def _script_output_drc_path(script_path: str) -> str | None:
@@ -2518,6 +2515,7 @@ def _stub_openroad_success(
     stage_metrics: dict[str, dict[str, float]] | None = None,
     version: str = "26Q3-771-gdeadbeef",
     def_text: str | None = None,
+    verilog_text: str = "// fake as-built netlist\n",
 ) -> None:
     setup_violations = setup_violations or {}
     hold_violations = hold_violations or {}
@@ -2706,20 +2704,12 @@ def _stub_openroad_success(
 
         def_path = _script_write_def_path(script_path)
         if def_path is not None:
-            # Issue #2086: `def_text` lets a test substitute a structurally
-            # real DEF (see `_fake_def`) so the power-delivery audit has
-            # something to measure. The default placeholder is deliberately
-            # left as-is -- a file with no `COMPONENTS` section is exactly
-            # the "evidence unavailable" case the audit must *not* report
-            # as a measured zero.
+            # Without COMPONENTS the power audit reports unavailable evidence.
             Path(def_path).write_text(def_text or "fake def\n")
 
-        # Issue #996: the `"route"` stage's own `write_verilog` artifact --
-        # parsed out of the generated script exactly like the `write_def`
-        # path above, so this stub never hardcodes the naming scheme.
         verilog_path = _script_write_verilog_path(script_path)
         if verilog_path is not None:
-            Path(verilog_path).write_text("// fake as-built netlist\n")
+            Path(verilog_path).write_text(verilog_text)
 
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
@@ -2790,6 +2780,22 @@ def test_response_netlist_outside_repo_is_external(tmp_path, monkeypatch):
     outside.mkdir()
     report = _netlist_field_report(outside, monkeypatch)
     assert report["netlist"] == {"path": None, "scope": "external"}
+
+
+def test_route_rejects_dropped_port_binding(tmp_path, monkeypatch, capsys):
+    request = _setup_success_env(tmp_path, monkeypatch)
+    _stub_openroad_success(
+        monkeypatch,
+        def_text="PINS 1 ;\n- a[0] + NET bus[2] + DIRECTION INPUT ;\nEND PINS\n",
+        verilog_text="module gcd(a); input [1:0] a; wire [3:0] bus; endmodule\n",
+    )
+    _stub_merge_def_to_gds(monkeypatch)
+    assert main(["place-and-route", request, "--format", "json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    error = json.loads(output.err)["error"]
+    assert error["step"] == "verilog_port_bindings"
+    assert "a[0]" in error["message"] and "bus[2]" in error["message"]
 
 
 def test_stubbed_full_route_success(tmp_path, monkeypatch):
@@ -2894,21 +2900,11 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     assert report["stages"][2]["clock_skew_ns"] == pytest.approx(0.0421)  # cts
     assert report["stages"][3]["clock_skew_ns"] == pytest.approx(0.0389)  # route
 
-    # Issue #2073: `def_path`/`gds_path`/`verilog_path` are plain absolute
-    # path strings, not the `{path, scope}` envelope `klt synthesize`/`klt
-    # pex`/`klt sim`/`klt size` use for their own output paths -- a
-    # deliberate, documented split (see `docs/json-contract.md`'s
-    # "Path fields: envelope vs. plain string"), not an
-    # oversight. These assertions are a regression guard for that shape:
-    # they should keep passing exactly as-is unless a future issue migrates
-    # `place-and-route` onto the envelope (which would also require bumping
-    # `SCHEMA_VERSION` and updating this test accordingly).
+    # The three route artifacts use plain absolute paths (#996, #2073).
     assert report["def_path"] is not None
     assert os.path.isfile(report["def_path"])
     assert report["gds_path"] is not None
     assert os.path.isfile(report["gds_path"])
-    # Issue #996: the as-built netlist `write_verilog` produced, alongside
-    # (never instead of) the DEF/GDS pair above.
     assert report["verilog_path"] is not None
     assert os.path.isfile(report["verilog_path"])
     assert len(merge_calls) == 1
@@ -3696,7 +3692,8 @@ def _stub_openroad_success_with_post_route_spef(
         else:
             assert len(write_sdf_lines) == 1
             if writes_sdf:
-                Path(write_sdf_lines[0].split()[-1]).write_text("(DELAYFILE)\n")
+                sdf_word = re.findall(_TCL_PATH_WORD, write_sdf_lines[0])[-1]
+                Path(_decode_tcl_path(sdf_word)).write_text("(DELAYFILE)\n")
 
         metrics_path = cmd[-2]
         with open(metrics_path, "w", encoding="utf-8") as handle:
