@@ -16,6 +16,7 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools import lvs
+from klayout_tools.extract_abstract_pin_source import resolution_source
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from test_lvs import (
     _LVS_SCHEMA,
@@ -76,22 +77,31 @@ def tmp_path(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _stripped_request(tmp_path: Path, **layout_fields: object) -> dict:
+def _stripped_request(
+    tmp_path: Path, *, keep: tuple[str, ...] = (), **layout_fields: object
+) -> dict:
     """The mixed-level request with `SC_STUB`'s own pin texts stripped from the
-    GDS, as a macro published without its leaf labels carries the cell."""
+    GDS, as a macro published without its leaf labels carries the cell;
+    ``keep`` leaves the named labels drawn."""
     gds = tmp_path / "stripped.gds"
     _write_mixed_level_gds(gds)
     layout = kdb.Layout()
     layout.read(str(gds))
-    layout.cell("SC_STUB").shapes(layout.find_layer(67, 5)).clear()
+    shapes = layout.cell("SC_STUB").shapes(layout.find_layer(67, 5))
+    drawn = [(text.string, text.x, text.y) for text in kdb.Texts(shapes).each()]
+    shapes.clear()
+    for string, x, y in drawn:
+        if string in keep:
+            shapes.insert(kdb.Text(string, x, y))
     layout.write(str(gds))
     return _mixed_level_request(tmp_path, file=str(gds), **layout_fields)
 
 
 def test_abstract_cell_pins_restore_a_stripped_cell(tmp_path):
     """With `SC_STUB`'s own pin texts gone, the declaration gives the same
-    verdict, counts and `abstracted_cells` as the labelled fixture, and is
-    echoed in request shape."""
+    verdict and counts as the labelled fixture and is echoed in request
+    shape; its `abstracted_cells` names the request, not the cell, as the
+    pin source (issue #9929)."""
     baseline = run_lvs(
         json.dumps(_mixed_level_request(tmp_path, abstract_cells=["SC_STUB"]))
     )
@@ -103,9 +113,57 @@ def test_abstract_cell_pins_restore_a_stripped_cell(tmp_path):
     assert report["status"] == "match", report["mismatches"]
     assert report["counts"] == baseline["counts"]
     assert report["mismatches"] == baseline["mismatches"]
-    assert report["abstracted_cells"] == baseline["abstracted_cells"]
+    (labelled,) = baseline["abstracted_cells"]
+    assert labelled["resolution_source"] == "in_cell_labels"
+    assert report["abstracted_cells"] == [{**labelled, "resolution_source": "request"}]
     assert report["abstract_cell_pins"] == _DECLARED_STUB_PINS
     assert "abstract_cell_pins" not in baseline
+
+
+def test_abstract_cell_pins_next_to_drawn_labels_name_both_sources(tmp_path):
+    """A cell the file labels in part -- `VGND` drawn, only `A` declared --
+    resolves both pins, matches, and names the two sources (issue #9929)."""
+    report = run_lvs(
+        json.dumps(
+            _stripped_request(
+                tmp_path,
+                keep=("VGND",),
+                abstract_cells=["SC_STUB"],
+                abstract_cell_pins={"SC_STUB": {"A": [[67, 5, 1800, 500]]}},
+            )
+        )
+    )
+
+    assert report["status"] == "match", report["mismatches"]
+    (entry,) = report["abstracted_cells"]
+    assert (entry["pin_count"], entry["resolution_source"]) == (
+        2,
+        "in_cell_labels+request",
+    )
+
+
+def test_abstract_cell_pins_adding_a_label_to_a_drawn_pin_names_both_sources(
+    tmp_path,
+):
+    """A declared point the cell does not already draw is the request's label,
+    also for a pin the file labels elsewhere: no pin is added and both
+    sources are named (issue #9929)."""
+    report = run_lvs(
+        json.dumps(
+            _mixed_level_request(
+                tmp_path,
+                abstract_cells=["SC_STUB"],
+                abstract_cell_pins={"SC_STUB": {"A": [[67, 5, 1700, 500]]}},
+            )
+        )
+    )
+
+    assert report["status"] == "match", report["mismatches"]
+    (entry,) = report["abstracted_cells"]
+    assert (entry["pin_count"], entry["resolution_source"]) == (
+        2,
+        "in_cell_labels+request",
+    )
 
 
 def test_abstract_cell_pins_echo_sorted_and_replayed(tmp_path):
@@ -153,8 +211,9 @@ def test_abstract_cell_pins_null_or_empty_is_a_noop(tmp_path, value):
 
 
 def test_abstract_cell_pins_repeating_a_drawn_label_changes_nothing(tmp_path):
-    """A declared point that repeats a label the cell already draws merges
-    with it: the verdict, the pins and the pin source are the labelled run's."""
+    """A declared point that repeats a label the cell already draws is not
+    drawn again: the verdict, the pins and the pin source are the labelled
+    run's (issue #9929)."""
     baseline = run_lvs(
         json.dumps(_mixed_level_request(tmp_path, abstract_cells=["SC_STUB"]))
     )
@@ -166,6 +225,8 @@ def test_abstract_cell_pins_repeating_a_drawn_label_changes_nothing(tmp_path):
     report = run_lvs(json.dumps(request))
 
     assert report["status"] == "match", report["mismatches"]
+    (entry,) = report["abstracted_cells"]
+    assert entry["resolution_source"] == "in_cell_labels"
     assert report["abstracted_cells"] == baseline["abstracted_cells"]
     assert report["mismatches"] == baseline["mismatches"]
 
@@ -174,7 +235,8 @@ def test_abstract_cell_pins_repeating_a_drawn_label_changes_nothing(tmp_path):
 def test_abstract_cell_pins_keep_the_lef_merge_rules(tmp_path, declared):
     """To the LEF merge a declared label is an in-cell label: it wins per pin
     name over the LEF's own `A` port (drawn where no conductor is), and the
-    LEF-only pin `B` still merges in."""
+    LEF-only pin `B` still merges in. The LEF merge is beside the pin source:
+    a declared cell reads `"request"` and keeps its `lef_path` (issue #9929)."""
     (tmp_path / "cells.lef").write_text(_STUB_LEF)
     layout_fields: dict = {
         "abstract_cells": ["SC_STUB"],
@@ -193,7 +255,7 @@ def test_abstract_cell_pins_keep_the_lef_merge_rules(tmp_path, declared):
 
     assert report["status"] == "match", report["mismatches"]
     (entry,) = report["abstracted_cells"]
-    assert entry["resolution_source"] == "in_cell_labels"
+    assert entry["resolution_source"] == ("request" if declared else "in_cell_labels")
     assert entry["pin_count"] == 3
     assert entry["lef_path"] == str(tmp_path / "cells.lef")
 
@@ -350,3 +412,79 @@ def test_abstract_cell_pins_are_refused_by_the_runset_engine(tmp_path):
         LvsError, match="layout.abstract_cell_pins is not supported by engine"
     ):
         run_lvs(json.dumps(request))
+
+
+def _labels(spec: dict[str, list[tuple[int, int, str]]] | None) -> dict | None:
+    """``{pin: [(x, y, role), ...]}`` as :func:`in_cell_pin_labels` returns it."""
+    if spec is None:
+        return None
+    return {
+        name: [(kdb.Point(x, y), role) for x, y, role in points]
+        for name, points in spec.items()
+    }
+
+
+@pytest.mark.parametrize(
+    ("labelled", "file_labels", "expected"),
+    [
+        ({"A": [(0, 0, "metal1")]}, None, "in_cell_labels"),
+        ({"A": [(0, 0, "metal1")]}, {}, "request"),
+        ({}, {}, "in_cell_labels"),
+        (
+            {"A": [(0, 0, "metal1")], "B": [(1, 1, "poly")]},
+            {"A": [(0, 0, "metal1")]},
+            "in_cell_labels+request",
+        ),
+        (
+            {"A": [(0, 0, "metal1"), (0, 0, "poly")]},
+            {"A": [(0, 0, "poly")]},
+            "in_cell_labels+request",
+        ),
+        (
+            {"A": [(0, 0, "poly")]},
+            {"A": [(0, 0, "poly"), (1, 1, "poly")]},
+            "in_cell_labels",
+        ),
+    ],
+    ids=[
+        "no-declaration",
+        "stripped",
+        "unresolved",
+        "distinct-pins",
+        "same-point-two-layers",
+        "file-label-withdrawn",
+    ],
+)
+def test_resolution_source_is_read_per_label(labelled, file_labels, expected):
+    """A label is the request's unless the file carried it under the same
+    name, point and probe role; one carried label beside a request label
+    names both sources, and a label the file no longer draws is not counted
+    (issue #9929)."""
+    assert resolution_source(_labels(labelled), _labels(file_labels)) == expected
+
+
+def test_rerun_of_a_report_committed_before_the_pin_source_drifts_on_it(tmp_path):
+    """A report an earlier klt wrote for a declared cell names
+    `in_cell_labels`; `--check --rerun` reports the corrected pin source as
+    its only drift (issue #9929)."""
+    report = run_lvs(
+        json.dumps(
+            _stripped_request(
+                tmp_path,
+                abstract_cells=["SC_STUB"],
+                abstract_cell_pins=_DECLARED_STUB_PINS,
+            )
+        )
+    )
+    report["abstracted_cells"][0]["resolution_source"] = "in_cell_labels"
+
+    result = rerun_lvs_report(_write_report(tmp_path / "lvs.json", report))
+
+    assert result["status"] == "drifted"
+    assert result["drift"] == [
+        {
+            "field": "abstracted_cells.0.resolution_source",
+            "committed": "in_cell_labels",
+            "fresh": "request",
+        }
+    ]
