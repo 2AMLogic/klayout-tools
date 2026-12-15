@@ -1,16 +1,9 @@
 """Per-net adapter for the opt-in ``--resistance-graph`` report (issue #2982).
 
-The port-geometry primitives -- :func:`_device_ports`,
-:func:`_boundary_sides`, :class:`PinSite`, :func:`promoted_pin_site`,
-:func:`_pin_spans`, :func:`_pin_contact` and :func:`add_promoted_pin_port` --
-locate where a net's resistance graph attaches: its contacts, vias, device-body
-cut edges and promoted pin. The adapter helpers that follow are their only
-callers: :class:`ResistanceGraphCollector` keeps each net's modelled geometry
-during Pass 1 of ``_compute_parasitics``, :func:`resistance_graph_report`
-builds the graph and renders its terminal-pair matrix,
-:func:`_with_selected_resistance` adds the scalar-selection provenance (issue
-#2983), and :func:`copy_resistance_graph` carries the opt-in key onto a report
-net (issue #8123).
+The graph attaches at contacts, vias, device-body cut edges and promoted pins.
+The lumped star also uses the pin-label lookup to trace poly routes.
+:class:`ResistanceGraphCollector` gathers per-net geometry for the graph,
+which reports its terminal-pair matrix and scalar-selection provenance.
 """
 
 from __future__ import annotations
@@ -96,6 +89,30 @@ class PinSite(NamedTuple):
     y: int
 
 
+def pin_label_layers(l2n: kdb.LayoutToNetlist) -> dict[int, str]:
+    """Map registered label layer indices to their conductor roles."""
+    return {
+        l2n.layer_index(name): name.removesuffix("_label")
+        for name in l2n.layer_names()
+        if name.endswith("_label")
+    }
+
+
+def pin_label_sites(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    label_layers: Mapping[int, str],
+    pin_names: set[str],
+) -> set[PinSite]:
+    """Read matching labels on this net's own geometry in integer dbu."""
+    return {
+        PinSite(text.string, role, text.x, text.y)
+        for index, role in label_layers.items()
+        for text in l2n.texts_of_net(net, index, False).each()
+        if text.string in pin_names
+    }
+
+
 def promoted_pin_site(
     l2n: kdb.LayoutToNetlist, net: kdb.Net, label_layers: dict[int, str]
 ) -> PinSite | None:
@@ -108,12 +125,7 @@ def promoted_pin_site(
     ):
         return None
     name = next(net.each_pin()).pin().name()
-    sites = {
-        PinSite(name, role, text.x, text.y)
-        for index, role in label_layers.items()
-        for text in l2n.texts_of_net(net, index, False).each()
-        if text.string == name
-    }
+    sites = pin_label_sites(l2n, net, label_layers, {name})
     return sites.pop() if len(sites) == 1 else None
 
 
@@ -291,15 +303,7 @@ class ResistanceGraphCollector:
         caps: Mapping[str, int] | None = None,
     ) -> None:
         self._l2n = l2n
-        self._label_layers = (
-            {
-                l2n.layer_index(name): name.removesuffix("_label")
-                for name in l2n.layer_names()
-                if name.endswith("_label")
-            }
-            if enabled
-            else {}
-        )
+        self._label_layers = pin_label_layers(l2n) if enabled else {}
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
         self._deck = deck

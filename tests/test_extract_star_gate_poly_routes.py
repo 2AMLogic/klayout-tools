@@ -27,6 +27,7 @@ from test_extract_star_gate_poly_report import (
     LICON,
     POLY,
     POLY_RES,
+    _draw_left_route,
     _extract,
     _make_gate_lead_mos_layout,
     _net,
@@ -52,7 +53,7 @@ def _emitted_head_ohm(report, heads: int = 2) -> float:
         for line in Path(report["netlist_path"]).read_text().splitlines()
         if line.startswith("RGATE_t")
     ]
-    found = [float(card[3]) for card in cards if card[1] in legs]
+    found = [float(card[3]) for card in cards if card[1] in legs and card[2] == "GATE"]
     assert len(found) == heads
     return sum(found)
 
@@ -169,3 +170,43 @@ def test_route_crossing_a_gate_channel_stays_in_series(tmp_path):
     assert growth > 4000.0
     assert _emitted_head_ohm(deep) - _emitted_head_ohm(shallow) > 0.5 * growth
     assert _dead_end_ohm(deep) == pytest.approx(_dead_end_ohm(shallow), rel=0.01)
+
+
+def _poly_pin_layout(depth, *, stub_extension=0):
+    layout = _make_gate_lead_mos_layout(stub_extension=stub_extension)
+    top = layout.top_cell()
+    for layer in (LICON, LI, LI_LABEL):
+        shapes = top.shapes(layout.layer(*layer))
+        for shape in list(shapes.each()):
+            if 5200 < shape.bbox().center().x < 5620:
+                shape.delete()
+
+    def draw(layer, shape):
+        top.shapes(layout.layer(*layer)).insert(shape)
+
+    _draw_left_route(draw, -8000, 0, depth)
+    draw((66, 5), kdb.Text("GATE", kdb.Trans(-7800, 1800)))  # sky130 poly.pin
+    return layout
+
+
+def test_poly_pin_to_resistor_head_stays_in_series(tmp_path):
+    shallow = _extract(tmp_path, _poly_pin_layout(U_SHALLOW), "pin_shallow")
+    deep = _extract(tmp_path, _poly_pin_layout(U_DEEP), "pin_deep")
+    for report in (shallow, deep):
+        subckt = next(
+            line.split()
+            for line in Path(report["netlist_path"]).read_text().splitlines()
+            if line.startswith(".SUBCKT TOP ")
+        )
+        assert "GATE" in subckt[2:]
+
+    growth = _role_ohm(_net(deep, "GATE"), "poly") - _role_ohm(
+        _net(shallow, "GATE"), "poly"
+    )
+    assert growth > 4000.0
+    assert _emitted_head_ohm(deep, 1) - _emitted_head_ohm(shallow, 1) > 0.4 * growth
+    assert _dead_end_ohm(deep) == pytest.approx(_dead_end_ohm(shallow), rel=0.01)
+
+    stub = _extract(tmp_path, _poly_pin_layout(U_DEEP, stub_extension=STUB), "pin_stub")
+    assert _dead_end_ohm(stub) - _dead_end_ohm(deep) > 1000.0
+    assert _emitted_head_ohm(stub, 1) == pytest.approx(_emitted_head_ohm(deep, 1))

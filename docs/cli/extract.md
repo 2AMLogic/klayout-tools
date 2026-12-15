@@ -6606,10 +6606,11 @@ per-net lumped model would produce.
   paths would make each side look like a dead end.
 
   For each connected poly shape that touches a gate channel, the extractor
-  finds the contact landings and device cut faces, such as resistor heads.
-  These are its *non-gate ports*. The extractor uses the same rectangular
-  mesh as `klt power` and `--resistance-graph` to find cells on a simple
-  path between two ports. This includes a U-shaped detour between heads.
+  finds the contact landings, exposed poly pin anchors, and device cut faces
+  such as resistor heads. These are its *non-gate ports*. The extractor uses
+  the same rectangular mesh as `klt power` and `--resistance-graph` to find
+  cells on a simple path between two ports. This includes a U-shaped detour
+  from an exposed poly pin to a resistor head.
   A finger hanging off that route is a dead end. At a path endpoint, the
   extractor trims the cell along its long axis to the port or connection,
   so a lead extending beyond the last contact stays off the through path.
@@ -6619,7 +6620,8 @@ per-net lumped model would produce.
   retained squares in each fragment. The rest of the fragment's resistance
   is dead-end poly. A connected shape with fewer than two ports has no
   through path. Poly components away from gate channels keep their full
-  measured resistance.
+  measured resistance. The extractor also keeps the full measured poly
+  resistance when it cannot locate an exposed pin on the net.
 
   On a net whose legs mix MOS gates with non-gate terminals the star then
   keeps the position weights over every leg for everything but the dead-end

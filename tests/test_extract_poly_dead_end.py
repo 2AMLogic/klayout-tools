@@ -203,17 +203,26 @@ def test_a_branch_is_dead_end_until_a_port_is_moved_to_its_far_end():
     assert moved == pytest.approx((9.0 + 5.0) / 0.4, rel=0.1)
 
 
-def _l2n(channel):
-    """The one `LayoutToNetlist` call `poly_dead_end_ohm` makes."""
-    return SimpleNamespace(polygons_of_net=lambda net, index: channel)
+def _l2n(channel, pin_labels=()):
+    texts = kdb.Texts()
+    for label in pin_labels:
+        texts.insert(label)
+    return SimpleNamespace(
+        polygons_of_net=lambda net, index: channel,
+        layer_names=lambda: ["poly_label"],
+        layer_index=lambda name: 1,
+        texts_of_net=lambda net, index, recursive: texts,
+    )
 
 
-def _dead_end(built, geometry, *, sheet=SHEET_OHM, indices=(0,), squares=None):
+def _dead_end(
+    built, geometry, *, sheet=SHEET_OHM, indices=(0,), squares=None, pin_labels=()
+):
     fragment, channel, contacts, drawn = geometry
     measured: list[float] = []
     total = _region_n_squares(fragment, DBU, contacts, drawn, measured)
     return poly_dead_end_ohm(
-        _l2n(channel),
+        _l2n(channel, pin_labels),
         built.net,
         DBU,
         sheet,
@@ -237,6 +246,22 @@ def test_dead_end_ohm_is_the_fragment_outside_the_through_path():
     # strap's own ends. The poly that joins the contact to the body is kept.
     assert ohm == pytest.approx(sheet * (total - through))
     assert through > 0.0 and sheet * through < sheet * total - ohm + 1e-6
+
+
+@pytest.mark.parametrize(
+    "pin_labels",
+    [(), (kdb.Text("N", kdb.Trans(-1000, 200)),)],
+    ids=["no matching label", "label off poly"],
+)
+def test_unresolved_exposed_pin_keeps_the_measured_poly(pin_labels):
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    built.net.cluster_id = 1
+    geometry = _geometry(contact=False)
+    assert _dead_end(built, geometry)[0] > 0.0
+
+    pin = built.circuit.create_pin("N")
+    built.circuit.connect_pin(pin, built.net)
+    assert _dead_end(built, geometry, pin_labels=pin_labels)[0] == 0.0
 
 
 def test_dead_end_ohm_of_a_through_only_fragment_is_zero():
