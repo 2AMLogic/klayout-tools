@@ -3,7 +3,7 @@
 Split from :mod:`sim_decks_split` when that module reached its file-size
 ceiling. Attaching is collect-only: every shard the map records is
 collected and merged like the blocking run, and nothing is launched -- a
-shard the map records as submitted but never launched needs the request
+shard still awaiting launch after checking the fleet needs the request
 re-run with ``--submit-only`` (:mod:`sim_decks_split_submit`), which
 launches it under the same job id. A plain attach says so before it waits
 on such a shard; ``--collect-partial`` reports it unlaunched with the same
@@ -28,9 +28,13 @@ from . import (
     sim_decks_split,
 )
 from .sim_batch_cancel import terminal_or_cancelled
-from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_decks_split_failure import failure_report, held_back_report
-from .sim_decks_split_launch import UNLAUNCHED_REMEDY, note_unlaunched_shard
+from .sim_decks_split_launch import (
+    UNLAUNCHED_REMEDY,
+    WORKER_STATES,
+    note_unlaunched_shard,
+)
 from .sim_decks_split_manifest import SLICES_KEY
 from .sim_errors import SimError
 
@@ -233,7 +237,11 @@ def _attach_shard(
         message := entry.get("runner_version_refusal")
     ):
         return held_back_report(worker, message, outdir), "failed"
-    if collect_partial or entry.get("state") in ("pending", "submitted"):
+    if collect_partial or entry.get("state") in (
+        "pending",
+        "submitted",
+        CANCELLED_STATE,
+    ):
         state = _attach_state(config, job_id, entry)
         if collect_partial and state not in sim_batch.BATCH_TERMINAL_STATES:
             return _unfinished_report(worker, job_id, state, outdir), state
@@ -255,15 +263,19 @@ def _attach_shard(
 
 
 def _attach_state(config: Any, job_id: str, entry: dict[str, Any]) -> str:
-    """Check for remote cancellation before treating a shard as unlaunched."""
+    """Prefer worker evidence over an older client-side launch phase."""
     try:
         status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
     except Exception:  # - an unreadable status is "unknown"
         status = None
-    status = terminal_or_cancelled(job_id, status or {})
+    state = str((status or {}).get("state") or "unknown")
+    if state in WORKER_STATES:
+        return state
+    if state == CANCELLED_STATE or entry.get("state") == CANCELLED_STATE:
+        terminal_or_cancelled(job_id, {"state": CANCELLED_STATE})
     if entry.get("state") in ("pending", "submitted"):
         return "unlaunched"
-    return str(status.get("state") or "unknown")
+    return state
 
 
 def _unfinished_report(

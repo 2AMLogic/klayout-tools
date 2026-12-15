@@ -31,7 +31,9 @@ def _install(monkeypatch):
     monkeypatch.setattr(
         sb,
         "_read_status",
-        lambda _config, job_id, _run: fleet.statuses.get(job_id, fleet.status),
+        lambda _config, job_id, _run: fleet.statuses.get(
+            job_id, fleet.status if job_id in fleet.launched else None
+        ),
     )
     return fleet, calls
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 import pytest
 
 from klayout_tools import sim
@@ -121,3 +124,84 @@ def test_retry_checks_the_bucket_of_a_collected_shard(tmp_path, monkeypatch):
     attached = _run(tmp_path, request, attach_job_id=str(tmp_path / "out" / _MAP))
     assert attached["status"] == "pass"
     assert [unit["id"] for unit in attached["units"]] == ["d0", "d1"]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["initial-digest", "older-map"])
+@pytest.mark.parametrize("accepted", [False, True], ids=["no-uploads", "acks-lost"])
+def test_all_pending_plan_verifies_the_original_bucket(
+    tmp_path, monkeypatch, legacy, accepted
+):
+    fleet, calls = _install(monkeypatch)
+    uploaded = _locate_uploads(monkeypatch, fleet)
+    submit = sb.submit_job
+    request = _request(tmp_path, count=2, max_units_per_job=1)
+    request["batch"].pop("bucket")
+    _resolve_to(tmp_path, monkeypatch, **_HOME)
+
+    path = tmp_path / "out" / _MAP
+    digest = hashlib.sha256(_HOME["bucket"].encode()).hexdigest()
+
+    def lose_ack(config, job_id, spec):
+        assert json.loads(path.read_bytes())["bucket_sha256"] == digest
+        if accepted:
+            submit(config, job_id, spec)
+        raise sb.BatchError("upload acknowledgement lost")
+
+    monkeypatch.setattr(sb, "submit_job", lose_ack)
+    with pytest.raises(sim.SimError, match="upload acknowledgement lost"):
+        _run(tmp_path, request, submit_only=True)
+    doc, entries = _entries(tmp_path / "out")
+    if legacy:
+        del doc["bucket_sha256"]
+        path.write_text(json.dumps(doc))
+    saved = path.read_bytes()
+    ids = [e["job_id"] for e in entries]
+    assert all(e["state"] == "pending" for e in entries)
+    assert set(uploaded) == (set(ids) if accepted else set())
+    assert b"bucket-a" not in saved
+
+    monkeypatch.setattr(sb, "submit_job", submit)
+    calls.clear()
+    _resolve_to(tmp_path, monkeypatch, **{**_HOME, "bucket": "bucket-b"})
+    with pytest.raises(sim.SimError) as refused:
+        _run(tmp_path, request, submit_only=True)
+    assert refused.value.code == "batch_location_changed"
+    assert "bucket-a" not in str(refused.value) and "bucket-b" not in str(refused.value)
+    assert path.read_bytes() == saved
+    assert calls == []
+
+    _resolve_to(tmp_path, monkeypatch, **_HOME)
+    if legacy and not accepted:
+        with pytest.raises(sim.SimError, match="none of its job IDs were found"):
+            _run(tmp_path, request, submit_only=True)
+        assert calls == [] and path.read_bytes() == saved
+        return
+    receipt = _run(tmp_path, request, submit_only=True)
+    assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert calls.count("launch") == 2
+    assert calls.count("submit") == (0 if accepted else 2)
+    assert set(uploaded) == set(ids)
+
+
+def test_legacy_plan_can_verify_an_explicit_request_bucket_before_any_upload(
+    tmp_path, monkeypatch
+):
+    _fleet, calls = _install(monkeypatch)
+    submit = sb.submit_job
+    request = _request(tmp_path, count=2, max_units_per_job=1)
+
+    def refuse_upload(*args):
+        raise sb.BatchError("upload failed")
+
+    monkeypatch.setattr(sb, "submit_job", refuse_upload)
+    with pytest.raises(sim.SimError, match="upload failed"):
+        _run(tmp_path, request, submit_only=True)
+    doc, entries = _entries(tmp_path / "out")
+    del doc["bucket_sha256"]
+    (tmp_path / "out" / _MAP).write_text(json.dumps(doc))
+    monkeypatch.setenv(sb.BUCKET_ENV, "another-bucket")
+    monkeypatch.setattr(sb, "submit_job", submit)
+    receipt = _run(tmp_path, request, submit_only=True)
+    assert receipt["bucket"] == request["batch"]["bucket"]
+    assert [s["job_id"] for s in receipt["shards"]] == [e["job_id"] for e in entries]
+    assert calls.count("submit") == calls.count("launch") == 2

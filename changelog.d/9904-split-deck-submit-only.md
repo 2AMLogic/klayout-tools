@@ -20,9 +20,13 @@
   `--submit-only` re-run instead of a plain `--attach` for such a shard.
   Corner sharded submits and unsplit deck lists are unchanged (the text form
   of a sharded corner submit, which raised on `job_id`, now prints).
-  A retry checks the job location even after a shard has been collected
-  (`batch_location_changed` when the bucket, `jobs_prefix`, `region` or
-  `profile` moved). It returns a shard whose launch command could not be
+  Retry and attach recognize workers the fleet started while a map still
+  recorded their jobs as pending or submitted. A retry counts active workers
+  against the concurrency cap and reports a confirmed cancellation.
+  The initial plan records a digest of the bucket. A retry checks the job
+  location even when every upload acknowledgement was lost or a shard has
+  been collected (`batch_location_changed` when the bucket, `jobs_prefix`,
+  `region` or `profile` moved). It returns a shard whose launch command could not be
   spawned to `submitted` and uses worker status to reconcile a launch whose
   acknowledgement was lost. An outcome that remains unknown produces
   `batch_launch_outcome_unknown`. The original request can keep

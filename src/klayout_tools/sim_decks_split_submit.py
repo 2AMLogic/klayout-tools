@@ -13,7 +13,8 @@ A pending shard uploads only when its staged input digest matches the
 recorded digest. A submitted shard can launch under its original ID, as can
 one whose launch command could not be spawned. Shards already launched and
 shards held after a runner mismatch are left alone. A retry checks worker
-status to reconcile a launch that ended without an acknowledgement. A run
+status before dispatching an existing job, including jobs the fleet picked
+up while their map entries still awaited launch. A run
 with a definitive pre-launch failure or a still-unknown launch outcome names
 the affected shards and reports an incomplete submission.
 
@@ -39,22 +40,20 @@ from . import (
     sim_decks_split,
     sim_decks_split_manifest,
 )
-from .sim_batch_contract import CANCELLED_STATE
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_decks_split_launch import (
     INPUT_CHANGED_CODE,
     LAUNCH_UNKNOWN_CODE,
+    WORKER_STATES,
     SplitLaunchWatch,
 )
 from .sim_errors import SimError
 
 _AWAITING_LAUNCH = {"new", "pending", "submitted"}
 _POSSIBLY_ACTIVE = {"launching", "launched"}
-# A cancellation record can be written before a worker ever starts.
-_WORKER_STATES = frozenset(
-    sim_batch.BATCH_WAITING_STATES + sim_batch.BATCH_TERMINAL_STATES
-) - {CANCELLED_STATE}
 #: Failures that a re-run of the same command does not resolve.
 _NOT_RETRYABLE = {
+    BATCH_JOB_CANCELLED_CODE,
     sim_batch.BATCH_RUNNER_MISMATCH_CODE,
     INPUT_CHANGED_CODE,
     LAUNCH_UNKNOWN_CODE,
@@ -180,6 +179,8 @@ def _launch_available(
 
 
 def _is_active(shard: dict[str, Any]) -> bool:
+    if shard.get("observed_terminal"):
+        return False
     return _remote_state(shard) not in sim_batch.BATCH_TERMINAL_STATES
 
 
@@ -196,16 +197,33 @@ def _reconcile_launches(
     manifest: sim_batch._ShardManifest,
     pool: ThreadPoolExecutor,
 ) -> list[dict[str, Any]]:
-    """Use one status read per ambiguous launch to confirm that a worker ran."""
-    unknown = [shard for shard in plan if shard["state"] == "launching"]
+    """Check all recorded jobs that might otherwise launch or consume a slot."""
+    recorded = [
+        shard
+        for shard in plan
+        if shard["state"] in ("pending", "submitted", "launching", CANCELLED_STATE)
+    ]
     failures = []
-    for shard, state in zip(unknown, pool.map(_remote_state, unknown), strict=True):
-        if state in _WORKER_STATES:
-            manifest.mark(shard["index"], "launched")
-            shard["state"] = "launched"
-        else:
-            failures.append(_unknown_launch_failure(shard))
+    for shard, state in zip(recorded, pool.map(_remote_state, recorded), strict=True):
+        if failure := _observe_job(shard, state, manifest):
+            failures.append(failure)
     return failures
+
+
+def _observe_job(
+    shard: dict[str, Any], state: str | None, manifest: sim_batch._ShardManifest
+) -> dict[str, Any] | None:
+    if state in WORKER_STATES:
+        shard["observed_terminal"] = state in sim_batch.BATCH_TERMINAL_STATES
+        manifest.mark(shard["index"], "launched")
+        shard["state"] = "launched"
+    elif state == CANCELLED_STATE or shard["state"] == CANCELLED_STATE:
+        manifest.mark(shard["index"], CANCELLED_STATE)
+        shard["state"] = CANCELLED_STATE
+        return _failure(shard, BATCH_JOB_CANCELLED_CODE, "the fleet cancelled this job")
+    elif shard["state"] == "launching":
+        return _unknown_launch_failure(shard)
+    return None
 
 
 def _plan_shard(
@@ -282,6 +300,12 @@ def _submit_shard(
                     config, job_id, shard["spec"], manifest=manifest, index=index
                 )
             record_state("submitted")
+        if state != "new":
+            # Another wave may have waited for capacity since the admission check.
+            failure = _observe_job(shard, _remote_state(shard), manifest)
+            if failure or shard["state"] == "launched":
+                watch.watch.seed(index, shard["state"])
+                return failure
         watch.launch(
             config, job_id, manifest=manifest, index=index, record_state=record_state
         )

@@ -1791,9 +1791,11 @@ Its decks receive the diagnostic `batch_job_cancelled`. Attach clears their
 stale artifacts, collects the other shards in request order, and writes the
 combined report with `status: "error"` and exit code `4`.
 
-A confirmed cancellation is terminal even if the map still says
-`submitted`. Only unfinished shards appear in `unfinished_shards[]`. A
-shard still awaiting launch reads `unlaunched`. Re-run the same
+The fleet may have picked up a job whose map entry still says `pending`
+or `submitted`. Partial attach reports its observed worker state, collects
+terminal jobs, and handles a confirmed cancellation as described above.
+Only unfinished shards appear in `unfinished_shards[]`. A shard still
+awaiting launch reads `unlaunched`. Re-run the same
 `--submit-only` request to launch it under its recorded job ID.
 
 **A split `decks` request submits and resumes the same way** ([#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)).
@@ -1823,9 +1825,13 @@ returns. The retry uses the recorded deck slices and job IDs, including when
 a blocking `--resume` skipped completed decks. Keep `options.resume: true`
 in the original request file when retrying or attaching. With resume
 enabled, `--submit-only` requires the existing split map in the output
-directory. It uploads a shard still `pending` and launches a `submitted`
-shard under its recorded ID. A shard held before launch after a confirmed
-runner-version refusal stays held and the command reports the refusal.
+directory. The retry checks each recorded job that could need a launch.
+A running or interrupted worker occupies a concurrency slot. A finished job
+can be collected immediately. A cancelled job releases its slot and the
+retry reports `batch_job_cancelled`. For a shard still awaiting launch, the
+retry reuses its upload if present and launches it under its recorded ID.
+A shard held before launch after a confirmed runner-version refusal stays
+held and the command reports the refusal.
 The retry can change `--wait-for-capacity`
 and `--max-concurrent-jobs`. Changes to the request identity fail with
 `resume_fingerprint_mismatch` and preserve the original map.
@@ -1836,10 +1842,13 @@ checks the staged files against the saved digest. Restore the original
 inputs if they changed. Older maps can still launch their uploaded shards.
 A shard that needs a new upload requires a recorded input digest.
 
-A retry keeps the whole campaign in one place. Before it rewrites the map or
-uploads anything it checks that this run resolves the `jobs_prefix`, `region`
-and `profile` the map recorded, and that an already-uploaded job is found in
-the current bucket, even if that job has already been collected. A mismatch
+The initial plan records a SHA-256 digest of the resolved bucket alongside
+`jobs_prefix`, `region` and `profile`. A retry compares these before rewriting
+the map or uploading anything, even when every upload acknowledgement was
+lost. If the map records a confirmed upload, the retry also checks that job
+in the resolved location. For older maps without a bucket digest, the
+original request must name the bucket or a recorded job ID must exist
+there to verify the destination. A mismatch
 fails with `batch_location_changed` and leaves the map untouched. A launch
 command that could not be spawned returns its shard to `submitted`, so the
 retry launches it under the same job ID. A shard recorded as `launching`

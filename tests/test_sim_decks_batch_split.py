@@ -33,9 +33,13 @@ class _MultiFleet(_FakeFleet):
     def __init__(self, status=None):
         super().__init__(status or {"state": "done", "exit_code": "0"})
         self.statuses: dict[str, dict] = {}
+        self.launched: set[str] = set()
 
     def submit(self, config, job_id, spec, **kwargs):
         self.specs[job_id] = spec
+
+    def launch(self, config, job_id, **kwargs):
+        self.launched.add(job_id)
 
     def poll(self, config, job_id, **kwargs):
         return dict(self.statuses.get(job_id, self.status))

@@ -2442,6 +2442,7 @@ class _ShardManifest:
     _STATE_FIELDS = {
         "submitted": "submitted_at",
         "launching": "launch_started_at",
+        "cancelled": "cancelled_at",  # Can precede evidence of a launch.
         "launched": "launched_at",
         "collected": "collected_at",
     }

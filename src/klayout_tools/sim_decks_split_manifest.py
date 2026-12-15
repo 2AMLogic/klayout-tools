@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Callable
@@ -17,9 +18,9 @@ SLICES_KEY = "deck_slices"
 INPUT_DIGEST_KEY = "staged_inputs_sha256"
 LOCATION_CHANGED_CODE = "batch_location_changed"
 #: The job location a map records; the bucket is left out (issue #4079).
-_LOCATION_KEYS = ("jobs_prefix", "region", "profile")
+_LOCATION_KEYS = ("jobs_prefix", "region", "profile", "bucket_sha256")
 #: States of a shard whose job was uploaded to the campaign bucket.
-_UPLOADED = ("submitted", "launching", "launched", "collected")
+_UPLOADED = ("submitted", "launching", "launched", "collected", "cancelled")
 
 
 def read_plan(
@@ -44,6 +45,10 @@ def read_plan(
         slices, prior = _recorded_plan(document)
         by_id = {unit["id"]: unit for unit in units}
         location = {key: document[key] for key in _LOCATION_KEYS if key in document}
+        # An explicit bucket in the fingerprinted request also identifies a legacy plan.
+        request_bucket = (request.get("batch") or {}).get("bucket")
+        if request_bucket and "bucket_sha256" not in location:
+            location["bucket_sha256"] = _bucket_sha256(request_bucket)
         return [[by_id[unit_id] for unit_id in ids] for ids in slices], prior, location
     except (ValueError, KeyError, TypeError) as exc:
         raise _map_error(path, exc) from exc
@@ -58,17 +63,18 @@ def check_location(
     """Refuse a retry that would put one campaign in two job locations.
 
     Before the map is rewritten or anything is uploaded, the fleet location
-    this run resolves must be the one the map recorded. The map leaves out the
-    bucket, so one job the map says is already uploaded must also be found
-    under the current bucket and prefix. Every retry makes this check, so the
-    jobs of a map share one location and a single probe is enough.
+    this run resolves must match the original plan, even if all upload
+    acknowledgements were lost. Older maps can establish the bucket by a
+    recorded job ID that exists there.
     """
+    if not prior:
+        return
+    current = _job_location(config)
     for key, recorded in location.items():
-        current = getattr(config, key)
-        if current != recorded:
+        if recorded != current[key]:
+            label = "bucket" if key == "bucket_sha256" else key
             raise _location_error(
-                path,
-                f"the map records {key} {recorded!r}, this run resolves {current!r}",
+                path, f"the resolved {label} differs from the original plan"
             )
     # Prefer an uncollected job, which is less likely to have expired.
     uploaded = min(
@@ -76,18 +82,36 @@ def check_location(
         key=lambda entry: (entry["state"] == "collected", int(entry["index"])),
         default=None,
     )
-    if uploaded is None:
-        return
     try:
-        found = sim_batch.job_exists(config, str(uploaded["job_id"]))
+        if uploaded is not None:
+            if not sim_batch.job_exists(config, str(uploaded["job_id"])):
+                raise _location_error(
+                    path,
+                    f"job {uploaded['job_id']} ({uploaded['state']}) is not in the "
+                    "bucket and jobs_prefix this run resolves",
+                )
+        elif "bucket_sha256" not in location and not any(
+            sim_batch.job_exists(config, entry["job_id"]) for entry in prior.values()
+        ):
+            raise _location_error(
+                path,
+                "the older map has no bucket digest and none of its job IDs were found",
+            )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if not found:
-        raise _location_error(
-            path,
-            f"job {uploaded['job_id']} ({uploaded['state']}) is not in the bucket "
-            "and jobs_prefix this run resolves",
-        )
+
+
+def _bucket_sha256(bucket: str) -> str:
+    return hashlib.sha256(bucket.encode("utf-8")).hexdigest()
+
+
+def _job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
+    return {
+        "bucket_sha256": _bucket_sha256(config.bucket),
+        "jobs_prefix": config.jobs_prefix,
+        "region": config.region,
+        "profile": config.profile,
+    }
 
 
 def _location_error(path: str, reason: str) -> SimError:
@@ -161,9 +185,7 @@ def publish_plan(
         len(prepared),
         prior=entries,
         location={
-            "jobs_prefix": config.jobs_prefix,
-            "region": config.region,
-            "profile": config.profile,
+            **_job_location(config),
             **sim_batch_shards.shard_map_request_fields(request),
             "mode": "decks",
             SLICES_KEY: [shard.ids for shard in prepared],

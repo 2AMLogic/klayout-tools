@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch, sim_batch_shards, sim_batch_transport
 from ._digest import sha256_file_required
+from .sim_batch_contract import CANCELLED_STATE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
@@ -41,6 +42,10 @@ UNLAUNCHED_REMEDY = (
 INPUT_CHANGED_CODE = "batch_deck_inputs_changed"
 #: A launch command ran and the map never recorded how it ended.
 LAUNCH_UNKNOWN_CODE = "batch_launch_outcome_unknown"
+#: These fleet states prove a worker ran. A queue entry can be cancelled before launch.
+WORKER_STATES = frozenset(
+    sim_batch.BATCH_WAITING_STATES + sim_batch.BATCH_TERMINAL_STATES
+) - {CANCELLED_STATE}
 
 
 @dataclass(frozen=True)

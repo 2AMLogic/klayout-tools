@@ -44,6 +44,7 @@ def _refusing_launches(monkeypatch, fleet, clock, refused):
             attempts[job_id] = attempts.get(job_id, 0) + 1
             if refused(job_id, attempts[job_id]):
                 return fake_completed(returncode=1, stderr=_NO_CAPACITY)
+            fleet.launched.add(job_id)
             return fake_completed()
         return deck_fleet_read(argv, fleet.specs)
 

@@ -35,7 +35,9 @@ def _failing_launches(monkeypatch, fleet, fail):
     def run(argv, _timeout_s):
         if "launch" in argv and "--apply" in argv:
             fail(argv)
-            launched.append(argv[argv.index("--job") + 1])
+            job_id = argv[argv.index("--job") + 1]
+            launched.append(job_id)
+            fleet.launched.add(job_id)
             return fake_completed()
         return deck_fleet_read(argv, fleet.specs)
 
@@ -455,7 +457,7 @@ def test_retry_recognizes_workers_after_launch_acknowledgement_times_out(
         _run(tmp_path, request, submit_only=True)
     assert [e["state"] for e in _entries(tmp_path / "out")[1]] == [
         "launched",
-        "launching",
+        "cancelled",
     ]
 
     fleet.statuses.update(
