@@ -23,6 +23,7 @@ import pytest
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
+from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
 from klayout_tools.sim_batch_plan import preflight_batch_request
 
 FAKE_BUCKET = "fake-batch-jobs-000000000000"
@@ -37,6 +38,7 @@ def _batch_env(monkeypatch):
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     monkeypatch.delenv(sb.PROVISION_SCRIPT_ENV, raising=False)
     monkeypatch.delenv(sb.BUCKET_ENV, raising=False)
+    monkeypatch.delenv(CAPACITY_WAIT_ENV, raising=False)
     monkeypatch.delenv(sim.BACKEND_ENV, raising=False)
 
 
@@ -175,6 +177,21 @@ def test_cli_knob_refusal_exits_1_with_the_code(tmp_path, capsys):
     assert code == 1
     payload = json.loads(capsys.readouterr().err)
     assert payload["error"]["code"] == sb.BATCH_MAX_CONCURRENT_CODE
+
+
+def test_the_capacity_wait_environment_default_is_host_config_not_a_request_knob(
+    tmp_path, monkeypatch
+):
+    # Issue #9930: $KLT_BATCH_CAPACITY_WAIT_S is host config, like the other
+    # KLT_BATCH_* fallbacks -- a dry run on a host where it is malformed
+    # stays a plan of the request, never a verdict on the host; the submit
+    # refuses the malformed value.
+    monkeypatch.setenv(CAPACITY_WAIT_ENV, "not-a-number")
+    path = _write_request(tmp_path)
+
+    assert sim.run_sim(path, backend="batch", dry_run=True)["status"] == "valid"
+    with pytest.raises(sim.SimError, match=r"\$KLT_BATCH_CAPACITY_WAIT_S must be"):
+        preflight_batch_request(path)
 
 
 # --- Resolver-parity drift guard (issue #6646) -------------------------------

@@ -153,14 +153,13 @@ def _run_one(
     manifest: _Manifest | None = None,
     capacity_retries: int = 0,
     sleep: Callable[[float], None] = time.sleep,
-    collect_partial: bool = False,
+    attach: dict[str, Any] | None = None,
     tracker: _ShardTracker | None = None,
     portable_base: str | None = None,
     retry_interrupted: int = 0,
     launch_budget_s: float | None = None,
 ) -> dict[str, Any]:
     tracker = tracker if tracker is not None else _ShardTracker()
-    attach_kwargs = collect_partial_attach(directory, collect_partial)
     entry: dict[str, Any] = {
         "index": index,
         "request": path,
@@ -200,7 +199,7 @@ def _run_one(
                     path,
                     artifacts_dir=directory,
                     backend="batch",
-                    **attempt_kwargs(attach_kwargs, run_kwargs, resuming),
+                    **attempt_kwargs(attach or {}, run_kwargs, resuming),
                 )
             if not resume_due(report, interrupted_retries, retry_interrupted):
                 break
@@ -251,13 +250,21 @@ SET_PREFLIGHT_CODE = "batch_set_preflight_failed"
 
 
 def _preflight_set(
-    paths: list[str], preflight: Callable[..., Any], run_kwargs: dict[str, Any]
+    paths: list[str],
+    preflight: Callable[..., Any],
+    run_kwargs: dict[str, Any],
+    attaches: list[dict[str, Any]],
+    *,
+    dry_run: bool,
 ) -> None:
     """Run ``preflight`` over every member; raise one error naming all failures."""
     failures: list[str] = []
-    for path in paths:
+    for path, attach in zip(paths, attaches, strict=True):
+        options = run_kwargs
+        if preflight is preflight_batch_request:
+            options = {**attempt_kwargs(attach, run_kwargs, False), "dry_run": dry_run}
         try:
-            preflight(path, **run_kwargs)
+            preflight(path, **options)
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
             failures.append(f"{path}: {code + ': ' if code else ''}{exc}")
@@ -373,28 +380,18 @@ def run_sim_set(
     Only that diagnostic triggers it, never another code or a client
     interrupt (see :mod:`klayout_tools.sim_set_member`).
 
-    ``collect_partial`` (issue #5014): a member whose directory holds a
-    ``batch-shards.json`` is collected through the single-request
-    ``--attach <map> --collect-partial`` path (each shard read once, never
-    relaunched); unfinished units are reported missing, not fabricated.
-    Members without a shard map run as usual.
+    ``collect_partial`` (issue #5014) attaches to members with a
+    ``batch-shards.json`` and collects available results without relaunching.
+    Other members run as usual. ``resume=True`` lets each member resume from
+    its own directory (issue #4005).
 
-    ``resume=True`` in ``run_kwargs`` reaches every request's ``run`` call; each
-    request resumes from its own directory, so a sharded request re-attaches to
-    the shard jobs recorded there (issue #4005).
+    Preflight (issue #4972) applies the submit path's ceiling / split check to
+    every member with its overrides. One :class:`SimError` names all failures
+    before any submission or write. ``preflight`` replaces the default check,
+    which runs with the real ``run_sim``.
 
-    **All-or-nothing preflight (issue #4972).** Before anything is submitted,
-    every member is resolved (with ``run_kwargs`` overrides applied) and put
-    through the submit path's own ceiling / split check
-    (:func:`~klayout_tools.sim_batch_plan.preflight_batch_request`). If any
-    member fails, a single :class:`SimError` names every failing member and nothing is
-    submitted or written. ``preflight`` replaces the check; by default it runs
-    only with the real ``run_sim`` (an injected ``run`` is a test double).
-
-    ``dry_run`` (issue #5012) stops after that preflight: nothing is submitted,
-    no manifest or output directory is written, and the fleet is never
-    contacted. The envelope carries ``dry_run: true`` and one ``dry_run``
-    entry per member."""
+    ``dry_run`` stops after preflight and returns a ``dry_run`` entry for each
+    member without contacting the fleet or writing any artifacts."""
     if not request_paths:
         raise SimError("--batch-set needs at least one request file")
     if isinstance(max_in_flight, bool) or max_in_flight < 1:
@@ -410,10 +407,14 @@ def run_sim_set(
     protected_aggregate = aggregate_path if portable_paths else None
     _check_aggregate_destination(protected_aggregate, dirs)
 
+    # Use the same shard-map decision in preflight and execution.
+    attaches = [
+        collect_partial_attach(d, collect_partial and not dry_run) for d in dirs
+    ]
     if preflight is None and run is run_sim:
         preflight = preflight_batch_request
     if preflight is not None:
-        _preflight_set(request_paths, preflight, run_kwargs)
+        _preflight_set(request_paths, preflight, run_kwargs, attaches, dry_run=dry_run)
 
     if dry_run:
         return {
@@ -465,7 +466,7 @@ def run_sim_set(
             manifest,
             capacity_retries,
             sleep,
-            collect_partial,
+            attaches[i],
             tracker,
             reference_dir if portable_paths else None,
             retry_interrupted,
