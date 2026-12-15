@@ -96,6 +96,7 @@
         "klayout_tools.cli.parsers.layout_authoring",
         "klayout_tools.cli.parsers.layout_inspect",
         "klayout_tools.cli.parsers.physical_checks",
+        "klayout_tools.cli.parsers.sizing_opt",
         "klayout_tools.cli.parsers.verification",
         "klayout_tools.cli.parsers.yield_parsers"
       ],
