@@ -17,9 +17,10 @@ rather than inside each function.
 Every resolver here reads only ``request.batch`` (plus, for
 :func:`_resolve_max_job_seconds`, the ``$KLT_BATCH_MAX_JOB_SECONDS``
 environment variable and the ``batch-fleet.env`` beside the provision
-script, which are host config) and raises
-:class:`~klayout_tools.sim.SimError` before any S3 write, never warns,
-never touches the network -- which is what makes
+script, and for :func:`_resolve_capacity_wait_env`, the
+``$KLT_BATCH_CAPACITY_WAIT_S`` environment variable, which are host config)
+and raises :class:`~klayout_tools.sim.SimError` before any S3 write, never
+warns, never touches the network -- which is what makes
 :func:`_validate_batch_request_knobs` safe to call twice: once on the dry
 run, before the host-dependent resolution, and again inside
 :mod:`klayout_tools.sim_batch.resolve_batch_config`.
@@ -224,6 +225,10 @@ def resolve_capacity_wait_s(batch_spec: dict[str, Any]) -> float:
     A ``bool`` is refused even though it is an ``int`` subclass: ``true``
     reading as "wait one second" is never what a request author meant.
 
+    Request only: the environment default below is layered on by
+    :meth:`klayout_tools.sim_batch_capacity.CapacityWait.resolve`, and other
+    verbs' launches resolve their flag through this function unchanged.
+
     Moved from :mod:`klayout_tools.sim_batch` (issue #6437) so its size
     ratchet stays green; re-imported there under the same name. Unchanged
     by the move apart from the module-level ``SimError`` import and the
@@ -235,6 +240,44 @@ def resolve_capacity_wait_s(batch_spec: dict[str, Any]) -> float:
         raise SimError(
             "request.batch.capacity_wait_s must be a non-negative number of "
             f"seconds (got {value!r})"
+        )
+    return float(value)
+
+
+#: Default for ``batch.capacity_wait_s``, for ``klt sim`` launches only
+#: (issue #9930): a harness that drives ``klt sim`` from many repositories
+#: sets the wait once per environment instead of passing
+#: ``--wait-for-capacity`` everywhere. Host config like ``MAX_JOB_SECONDS_ENV``,
+#: with no fleet-config counterpart: after it comes the ``0`` default.
+CAPACITY_WAIT_ENV = "KLT_BATCH_CAPACITY_WAIT_S"
+
+
+def _resolve_capacity_wait_env() -> float | None:
+    """``$KLT_BATCH_CAPACITY_WAIT_S``: the environment's default capacity-wait
+    budget for ``klt sim`` batch launches (issue #9930).
+
+    ``None`` when the variable is unset or blank. A set value must be a
+    finite, non-negative number of seconds, else
+    :class:`~klayout_tools.sim.SimError` naming the variable, raised before
+    any S3 write and never a silent fall-through to ``0``. Only the value
+    that gets *selected* is validated: :meth:`CapacityWait.resolve
+    <klayout_tools.sim_batch_capacity.CapacityWait.resolve>` reads the
+    variable only when neither the flag nor the request field gave a budget,
+    as :func:`_resolve_max_job_seconds` skips a lower-priority source. The dry
+    run reads it through the same path and, as for any host config, plans on
+    past a malformed value."""
+    raw = os.environ.get(CAPACITY_WAIT_ENV)
+    if raw is None or not raw.strip():
+        return None
+    value: Any = raw
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        pass
+    if not is_finite_number(value) or value < 0:
+        raise SimError(
+            f"${CAPACITY_WAIT_ENV} must be a non-negative number of seconds "
+            f"(got {raw!r})"
         )
     return float(value)
 

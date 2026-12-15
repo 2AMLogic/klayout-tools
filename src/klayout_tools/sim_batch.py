@@ -695,8 +695,8 @@ def resolve_batch_config(
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
     (#5851). Read-only callers skip both with ``check_runner=False``.
-    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it
-    (``None`` when not passed): once folded, the request cannot say (#9729).
+    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it (#9729);
+    with neither it nor the field, ``$KLT_BATCH_CAPACITY_WAIT_S`` applies (#9930).
     """
     _validate_batch_pdk(request)
     _validate_batch_models_lib(request)
@@ -720,8 +720,8 @@ def resolve_batch_config(
             f"the ${BUCKET_ENV} environment variable, or BATCH_JOB_BUCKET in the "
             f"{FLEET_CONFIG_FILENAME} beside the provision script"
         )
-    capacity_wait_s = resolve_capacity_wait_s(batch_spec)
-    wait = CapacityWait.resolve(batch_spec, capacity_wait_s, capacity_wait_flag)
+    budget_s = resolve_capacity_wait_s(batch_spec)
+    wait = CapacityWait.resolve(batch_spec, budget_s, capacity_wait_flag, env=sim_set)
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
@@ -758,7 +758,7 @@ def resolve_batch_config(
         ),
         poll_interval_s=resolve_poll_interval_s(batch_spec),
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
-        capacity_wait_s=capacity_wait_s,
+        capacity_wait_s=wait.requested_s,
         capacity_wait=wait,
         max_launch_attempts=max_launch_attempts,
         capacity_retries=resolve_capacity_retries(batch_spec),

@@ -141,6 +141,11 @@ def _no_host_sim_backend_default(monkeypatch):
     # keeps xschem off itself sets KLT_NETLIST_BACKEND=batch, and a local
     # netlist test must never submit a real batch job.
     monkeypatch.delenv("KLT_NETLIST_BACKEND", raising=False)
+    # And for `klt sim`'s capacity-wait default (issue #9930): a fleet host
+    # may set KLT_BATCH_CAPACITY_WAIT_S so its harnesses wait out refusals,
+    # and a test that counts a refused launch's attempts must not inherit a
+    # retry budget. The tests about the variable set it themselves.
+    monkeypatch.delenv("KLT_BATCH_CAPACITY_WAIT_S", raising=False)
     # A worker that has its own `openroad` on PATH must not leak its build
     # string into the error text of a failed run (issue #9763): the formatter
     # probes `openroad -version`, so the tests that pin that text would

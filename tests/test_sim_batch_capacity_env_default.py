@@ -1,0 +1,214 @@
+"""``$KLT_BATCH_CAPACITY_WAIT_S``: an environment-wide default for the
+capacity-wait budget of ``klt sim`` batch launches (issue #9930), for the
+block harnesses that until now each passed ``--wait-for-capacity``.
+
+Split from ``test_sim_batch_capacity_provenance`` (file-size ceiling), whose
+single-job helper and fakes this reuses; the four-source precedence matrix,
+the environment column included, lives there. Here: what the default *does*
+-- waits, exhausts, is validated before any upload, and only when selected --
+and what the report says about it, per launched shard under sharding.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from klayout_tools import sim
+from klayout_tools import sim_batch as sb
+from klayout_tools.place_and_route_batch_job import PAR_IMAGE_PROFILES
+from klayout_tools.sim_batch_capacity import CapacityWait
+from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
+from test_sim_batch import (
+    _SET_MEASUREMENT,
+    _batch_request,
+    _FakeClock,
+    _FakeRunner,
+    _grade_shard_reports,
+    _split_runner,
+    _write_body,
+    _write_request,
+)
+from test_sim_batch_capacity_provenance import (
+    _done,
+    _fleet_with_refusals,
+    _run_single,
+    _wait,
+)
+from test_sim_batch_capacity_retry import _lost
+
+_ENV = CAPACITY_WAIT_ENV
+
+
+def _refused(refusals: int) -> _FakeRunner:
+    """A runner answering a successful job, its first ``refusals`` launches
+    refused for capacity."""
+    return _done(_FakeRunner(), refusals=refusals)
+
+
+# --------------------------------------------------------------------------- #
+# Only the environment default set
+# --------------------------------------------------------------------------- #
+
+
+def test_the_environment_default_alone_waits_out_a_refusal(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    runner = _refused(1)
+
+    report = _run_single(tmp_path, monkeypatch, runner, clock, env="600")
+
+    assert len(runner.argvs_matching("launch")) == 2
+    assert clock.sleeps == [30.0]
+    assert report["environment"]["remote"]["capacity_wait"] == _wait(
+        requested_s=600.0, source="env", waited_s=30.0, attempts=1
+    )
+
+
+def test_the_environment_default_is_a_budget_not_an_order_to_keep_waiting(
+    tmp_path, monkeypatch
+):
+    clock = _FakeClock()
+    runner = _refused(10)
+
+    with pytest.raises(sim.SimError) as excinfo:
+        _run_single(tmp_path, monkeypatch, runner, clock, env="100")
+
+    assert excinfo.value.code == "batch_no_capacity"
+    assert clock.sleeps == [30.0, 60.0, 10.0]
+
+
+def test_a_blank_environment_default_is_no_setting(tmp_path, monkeypatch):
+    report = _run_single(tmp_path, monkeypatch, _refused(0), _FakeClock(), env="   ")
+
+    assert report["environment"]["remote"]["capacity_wait"] == _wait()
+
+
+# --------------------------------------------------------------------------- #
+# An explicit zero elsewhere wins; an overridden default is never read
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "run_kwargs", [{"wait_s": 0}, {"flag": 0}], ids=["zero-request", "zero-flag"]
+)
+def test_an_explicit_zero_wins_over_the_environment_default(
+    tmp_path, monkeypatch, run_kwargs
+):
+    # A refused launch is not retried: the environment's 600 s never applies.
+    runner = _refused(1)
+
+    with pytest.raises(sim.SimError) as excinfo:
+        _run_single(
+            tmp_path, monkeypatch, runner, _FakeClock(), env="600", **run_kwargs
+        )
+
+    assert excinfo.value.code == "batch_no_capacity"
+    assert len(runner.argvs_matching("launch")) == 1
+
+
+@pytest.mark.parametrize(
+    ("run_kwargs", "expected_source"),
+    [({"wait_s": 600}, "request"), ({"flag": 600}, "flag")],
+    ids=["request-wins", "flag-wins"],
+)
+def test_an_overridden_environment_default_is_never_read(
+    tmp_path, monkeypatch, run_kwargs, expected_source
+):
+    # Junk in the variable is beside the point once a budget was given: only
+    # the value that gets selected is validated.
+    report = _run_single(
+        tmp_path,
+        monkeypatch,
+        _refused(0),
+        _FakeClock(),
+        env="not-a-number",
+        **run_kwargs,
+    )
+
+    assert report["environment"]["remote"]["capacity_wait"]["source"] == expected_source
+
+
+# --------------------------------------------------------------------------- #
+# A selected default is validated before any upload
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "bad", ["six hundred", "-5", "nan", "inf", "1e400"], ids=lambda value: repr(value)
+)
+def test_a_malformed_environment_default_is_refused_before_any_upload(
+    tmp_path, monkeypatch, bad
+):
+    runner = _refused(0)
+
+    with pytest.raises(sim.SimError) as excinfo:
+        _run_single(tmp_path, monkeypatch, runner, _FakeClock(), env=bad)
+
+    assert str(excinfo.value) == (
+        f"${_ENV} must be a non-negative number of seconds (got {bad!r})"
+    )
+    assert not runner.calls
+
+
+def test_only_klt_sim_reads_the_environment_default(tmp_path, monkeypatch):
+    monkeypatch.setenv(_ENV, "600")
+    request = _batch_request(tmp_path)
+
+    def resolved(**kwargs):
+        return sb.resolve_batch_config(
+            request, corner_count=1, timeout_s=30.0, check_runner=False, **kwargs
+        )
+
+    sim_config = resolved()
+    assert sim_config.capacity_wait_s == 600.0
+    assert sim_config.capacity_wait == CapacityWait(600.0, "env")
+    # Another verb's launch shares the resolver but not the vocabulary.
+    for profiles in (None, PAR_IMAGE_PROFILES):
+        other = resolved(image_profiles=profiles)
+        assert other.capacity_wait_s == 0.0
+        assert other.capacity_wait == CapacityWait()
+
+
+# --------------------------------------------------------------------------- #
+# Sharded: one object per launched shard
+# --------------------------------------------------------------------------- #
+
+
+def test_each_launched_shard_reports_the_environment_default(tmp_path, monkeypatch):
+    runner, _ = _split_runner(monkeypatch)
+    _grade_shard_reports(runner, monkeypatch)
+    monkeypatch.setenv(_ENV, "600")
+    request = _batch_request(
+        tmp_path,
+        corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [0, 1]},
+        measurements=[_SET_MEASUREMENT],
+    )
+    request["batch"].update(max_concurrent_jobs=1)
+    _write_body(tmp_path)
+    path = _write_request(tmp_path, request)
+
+    report = sim.run_sim(str(path), hosts=2)
+
+    assert len(runner.argvs_matching("launch", "--apply")) == 2
+    fleet = report["environment"]["remote"]["fleet"]
+    assert [entry["capacity_wait"] for entry in fleet] == [
+        _wait(requested_s=600.0, source="env"),
+        _wait(requested_s=600.0, source="env"),
+    ]
+
+
+def test_each_launched_shard_waits_on_its_own_share_of_the_environment_default(
+    tmp_path, monkeypatch
+):
+    # One worker, the environment's 600 s: shard 0 is refused twice, shard 1
+    # once. Each reports the same budget and its own wait.
+    clock = _FakeClock()
+    monkeypatch.setenv(_ENV, "600")
+    _, _, (corners, _, environment) = _fleet_with_refusals(
+        tmp_path, monkeypatch, clock, {0: 2, 1: 1}, hosts=2
+    )
+
+    assert _lost(corners) == [False, False]
+    assert [entry["capacity_wait"] for entry in environment["fleet"]] == [
+        _wait(requested_s=600.0, source="env", waited_s=90.0, attempts=2),
+        _wait(requested_s=600.0, source="env", waited_s=30.0, attempts=1),
+    ]
