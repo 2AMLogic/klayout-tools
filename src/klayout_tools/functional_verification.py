@@ -221,9 +221,10 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     DEFAULT_SDF_ENTRIES,
     SDF_ALIAS_PORT_DROPPED_CLASS,
     SDF_ANNOTATE_MODULE,
-    SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS,
+    SDF_BENIGN_DIAGNOSTIC_CLASSES,
     SDF_BUILD_ARGS,
     SDF_BUS_BIT_MODPATH_DROPPED_CLASS,
+    SDF_COND_UNSUPPORTED_DROPPED_CLASS,
     SDF_CORNERS,
     SDF_DIAGNOSTIC_LINE_RE,
     SDF_DIAGNOSTIC_MARKERS,
@@ -1800,29 +1801,26 @@ def run_functional_verification(
 
     # Add feature-specific flags first so the caller's build args compose last.
     build_args: list[str] = []
-    # The Verilog toplevel actually passed to `-s`/cocotb's `hdl_toplevel`
-    # for this build+test -- the real DUT unless `options.sdf` swaps in the
-    # generated wrapper (issue #1056).
+    # The Verilog toplevel passed to `-s`/cocotb's `hdl_toplevel`: the real DUT
+    # unless `options.sdf` swaps in the generated wrapper (issue #1056).
     build_hdl_toplevel = hdl_toplevel
     # `environment.sdf.dropped` classes decided *before* the run, by
-    # `prepare_sdf_annotation`'s SDF-text normalization passes, rather than by
-    # the post-run transcript scan (issue #2285). Merged with the scan's own
-    # counts once the run is over.
+    # `prepare_sdf_annotation`'s SDF-text normalization passes rather than the
+    # post-run transcript scan (issue #2285); merged with the scan's own counts.
     sdf_pre_dropped_counts: dict[str, int] = {}
     # Per-class dropped cell arcs, for a class that names them (issue #2885).
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]] = {}
-    # Instances renamed by issue #2897's escaped-divider rewrite, reported
-    # as `environment.sdf.renamed` (absent when empty).
+    # Escaped-divider instance renames (issue #2897), reported as `sdf.renamed`.
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
     # What `$sdf_annotate` actually reads (normalized/split copies).
     sdf_paths: list[str] = []
+    sdf_vvp_args: list[str] = []  # after the compiled design: #9917's -sdf-warn
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
-        # The engine version is probed here, on the SDF branch only, so a
-        # monkeypatch of this module's `_engine_version` still takes effect;
-        # `prepare_sdf_annotation` receives the resolved value.
+        # Probed on the SDF branch only, so a monkeypatch of `_engine_version`
+        # still takes effect; `prepare_sdf_annotation` receives the value.
         prepared = prepare_sdf_annotation(
             sdf,
             engine_version=_engine_version(engine),
@@ -1838,6 +1836,7 @@ def run_functional_verification(
         build_hdl_toplevel = prepared.build_hdl_toplevel
         build_args += prepared.build_args
         sdf_paths = prepared.sdf_paths
+        sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
@@ -1888,6 +1887,7 @@ def run_functional_verification(
                 build_log=build_log,
                 test_log=test_log,
                 sdf=sdf,
+                sdf_vvp_args=sdf_vvp_args,
                 sdf_pre_dropped_counts=sdf_pre_dropped_counts,
                 sdf_pre_dropped_arcs=sdf_pre_dropped_arcs,
                 sdf_renamed=sdf_renamed,
@@ -1921,7 +1921,7 @@ def run_functional_verification(
     )
     run_specs = _initial_state_run_specs(
         initial_state,
-        plusargs,
+        [*sdf_vvp_args, *plusargs],
         engine=engine,
         output_dir=output_dir,
         results_xml=results_xml,

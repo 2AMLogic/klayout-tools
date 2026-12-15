@@ -5915,8 +5915,9 @@ functional-verification` envelope reports what it dropped in
 ([`functional-verification.md`](functional-verification.md#sdf-back-annotation-optionssdf)):
 `timingcheck` and the four `zero_delay_*_interconnect` classes cannot change
 a simulated delay, while `iopath_cond_expression`,
-`iopath_ifnone_edge_modpath`, `iopath_bus_bit_modpath` and
-`iopath_empty_delay` mean the run omitted SDF module-path delay detail
+`iopath_cond_unsupported`, `iopath_ifnone_edge_modpath`,
+`iopath_bus_bit_modpath` and `iopath_empty_delay` mean the run omitted SDF
+module-path delay detail
 (`iopath_interconnect_only` is the requested net-delay-only mode, which sets
 aside every `IOPATH`). By default none of that is graded: a run that dropped
 `iopath_cond_expression` renders item 7 `met` exactly like one whose
