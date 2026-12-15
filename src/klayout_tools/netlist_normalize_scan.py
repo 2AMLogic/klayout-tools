@@ -25,6 +25,8 @@ _SUBCKT_RE = re.compile(
     rf"^\s*\.subckt\s+({_QUOTED}|[a-zA-Z0-9_.:,!+$/&\\#\[\]|<>]+)\s*(.*)$",
     re.IGNORECASE | re.ASCII,
 )
+# Preserve the card name as written, including quoted whitespace.
+_X_CARD_RE = re.compile(rf"""^\s*([xX](?:{_QUOTED}|[^\s'"])*)\s+(.*)$""")
 _INCLUDE_LINE_RE = re.compile(r"^(\s*\.(?:include|inc)\s+)(\S.*?)\s*$", re.IGNORECASE)
 _QUOTED_TARGET_RE = re.compile(rf"^({_QUOTED})(.*)$")
 # KLayout's reader takes ``scheme:`` -- two or more of ``[A-Za-z0-9_.]`` -- as
@@ -227,14 +229,14 @@ def _iter_active_spice_lines(
 
 def iter_scoped_x_cards(
     text: str, source_path: str
-) -> Iterator[tuple[str | None, str]]:
-    """Yield each active X card with its enclosing subcircuit, or None at file scope."""
+) -> Iterator[tuple[str | None, str, str]]:
+    """Yield the enclosing circuit, source name and arguments of each active X card."""
     circuits: list[str] = []
     for line in _iter_active_spice_lines(text, source_path, unique_sources=False):
         if match := _SUBCKT_RE.match(line):
             circuits.append(_unquote(match[1]))
-        elif line.lstrip()[:1].upper() == "X":
-            yield circuits[-1] if circuits else None, line
+        elif match := _X_CARD_RE.match(line):
+            yield circuits[-1] if circuits else None, match[1], match[2]
         elif circuits and _ENDS_RE.match(line):
             circuits.pop()
 

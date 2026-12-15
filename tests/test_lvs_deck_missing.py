@@ -182,6 +182,39 @@ def test_deck_missing_recognizes_spice_parameter_syntax(tmp_path, params):
     assert recovered["counts"]["devices"]["layout"] == 1
 
 
+@pytest.mark.parametrize("node", ['"A;1"', '"A=1"', "'A;1'", "'A=1'", "A;1"])
+@pytest.mark.parametrize(
+    ("other_nodes", "model", "params", "deck"),
+    [
+        ("B BULK", "res_high_po", "r = 10", "sky130"),
+        ("B BULK", "inductor", "", "sg13g2"),
+        ("B", "cap_cmomi", "W=4U L=10U", "sg13g2"),
+    ],
+)
+def test_deck_missing_preserves_node_punctuation(
+    tmp_path, node, other_nodes, model, params, deck
+):
+    spice = (
+        f".SUBCKT TOP {node} {other_nodes}\n"
+        f'X"Dev 1" {node} {other_nodes} {model} {params} ; trailing comment\n'
+        ".ENDS TOP\n"
+    )
+    bare = fx.run_fixture(tmp_path, "bare", spice, spice, {}, **_DECKLESS)
+    assert bare["status"] == "match"
+    assert bare["counts"]["devices"]["matched"] == 0
+    (warning,) = fx.entries(bare, _CATEGORY)
+    assert warning["details"]["cards"] == ['X"Dev 1"']
+    assert warning["details"]["classes"] == [model]
+    assert deck in warning["details"]["decks"]
+
+    recovered = fx.run_fixture(
+        tmp_path, "recovered", spice, spice, {}, layout_deck=deck, reference_deck=deck
+    )
+    assert recovered["status"] == "match"
+    assert recovered["counts"]["devices"]["matched"] == 1
+    assert not fx.entries(recovered, _CATEGORY)
+
+
 def test_deck_missing_reads_a_gzip_compressed_root_netlist(tmp_path):
     (tmp_path / "layout.spice.gz").write_bytes(gzip.compress(_TWO_CARDS.encode()))
     (tmp_path / "reference.spice").write_text(_TWO_CARDS)

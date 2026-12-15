@@ -33,7 +33,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._spice_text import fold_spice_continuations
-from ._spice_tokens import split_spice_tokens
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
@@ -44,7 +43,6 @@ from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .netlist_capacitor_recovery import custom_device_classes_for_deck
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
-from .netlist_normalize import split_params
 from .netlist_normalize_scan import iter_scoped_x_cards, recovery_subckt_names
 from .netlist_resistor_recovery import resistor_classes_for_deck
 
@@ -126,24 +124,10 @@ def _reject_bare_deck_x_cards(
         )
 
 
-def _x_card(line: str) -> tuple[str, int, str, dict[str, str]] | None:
-    """Return an X card's name, net count, model and normalized parameters.
-
-    Only ``;`` ends the card, as in KLayout's reader. A token-delimited ``$``
-    (which the package's shared rule treats as a comment) stays on the card
-    and is read as a net or the model, so the deck never recovers it and
-    the card is not reported."""
-    tokens = split_spice_tokens(line.split(";", 1)[0])
-    positional, params = split_params(tokens[1:])
-    if len(positional) < 2:
-        return None
-    return tokens[0], len(positional) - 1, positional[-1].upper(), params
-
-
 def _deck_recovered_card(
     net_count: int,
     model: str,
-    params: Mapping[str, str],
+    has_resistance: bool,
     resistors: Mapping[str, str],
     inductors: Mapping[str, str],
     custom: Mapping[str, str],
@@ -153,7 +137,7 @@ def _deck_recovered_card(
     (#1157), an inductor three nets and nothing else -- its parameters are
     ignored (#6726) -- a MoM capacitor two nets (#1942) -- or ``None`` when no
     table names the model or the shape does not fit."""
-    if model in resistors and net_count == 3 and "r" in params:
+    if model in resistors and net_count == 3 and has_resistance:
         return "resistor", resistors[model]
     if model in inductors and net_count == 3:
         return "inductor", inductors[model]
@@ -187,17 +171,24 @@ def deck_missing_x_card_findings(
     """
     if layout_deck_name:
         return []
+    import klayout.db as kdb
+
+    reader = kdb.NetlistSpiceReaderDelegate()
     tables = _curated_class_tables()
     hits: list[_Card] = []
-    for circuit, line in iter_scoped_x_cards(netlist_text, netlist_path):
-        parsed = _x_card(line)
-        if parsed is None:
+    for circuit, name, fields in iter_scoped_x_cards(netlist_text, netlist_path):
+        try:
+            card = reader.parse_element(fields, "X")
+        except RuntimeError:
+            # The normal netlist read owns syntax errors and their source locations.
             continue
-        name, net_count, model, params = parsed
+        net_count = len(card.net_names)
+        model = card.model_name
+        has_resistance = "R" in card.parameters
         matches: dict[tuple[str, str], list[str]] = {}
         for deck_name, resistors, inductors, custom in tables:
             kind = _deck_recovered_card(
-                net_count, model, params, resistors, inductors, custom
+                net_count, model, has_resistance, resistors, inductors, custom
             )
             if kind is not None:
                 matches.setdefault(kind, []).append(deck_name)
