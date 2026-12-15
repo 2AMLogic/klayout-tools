@@ -29,7 +29,9 @@
   `region` or `profile` moved). It returns a shard whose launch command could not be
   spawned to `submitted` and uses worker status to reconcile a launch whose
   acknowledgement was lost. An outcome that remains unknown produces
-  `batch_launch_outcome_unknown`. The original request can keep
+  `batch_launch_outcome_unknown`. An inconclusive fleet status check before
+  dispatch produces `batch_shard_status_unknown`, including in the blocking
+  report's deck diagnostics. The original request can keep
   `options.resume: true` for split-map submission and attach recovery.
   `--attach` on the map of a blocking `--resume` returns the skipped decks
   from their verified completion records, or reports them as

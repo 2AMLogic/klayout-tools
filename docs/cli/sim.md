@@ -1859,6 +1859,10 @@ shard as `launched` if it finds that evidence. If the outcome is still
 unknown, the retry fails with `batch_launch_outcome_unknown` and names the
 shard. Both split launch paths check for worker pickup or cancellation
 before sending a launch command and again after each capacity wait.
+If that check cannot determine the job's status, the blocking report records
+`batch_shard_status_unknown` for the affected decks and retains the job ID.
+A fleet launch report that fails to confirm the configured
+`max_launch_attempts` still produces `batch_launch_attempts_unsupported`.
 `--attach <map>` on the map a blocking `--resume` left also
 returns the decks that run skipped, read back from their verified completion
 records in request order (`resumed: true`); a deck with no usable record is an

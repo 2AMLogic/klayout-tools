@@ -7,7 +7,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from test_sim_batch import _FakeClock
+from test_sim_batch import _FakeClock, _FakeRunner
 from test_sim_decks_batch_split import _request, _run, _staged_ids
 from test_sim_decks_split_capacity import _refuse_shard, _refusing_launches
 from test_sim_decks_split_submit import _MAP, _entries, _install
@@ -273,3 +273,40 @@ def test_unreadable_status_is_unknown_and_reserves_a_slot(
     receipt = _run(tmp_path, request, submit_only=True)
     assert [shard["job_id"] for shard in receipt["shards"]] == ids
     assert calls.count("submit") == 1 and attempts == {ids[2]: 1}
+
+
+@pytest.mark.parametrize(
+    ("s3_code", "diagnostic", "reports"),
+    [
+        ("NoSuchKey", "batch_launch_attempts_unsupported", 2),
+        ("AccessDenied", "batch_shard_status_unknown", 0),
+    ],
+)
+def test_split_decks_leave_unconfirmed_jobs_submitted(
+    tmp_path, monkeypatch, s3_code, diagnostic, reports
+):
+    runner = _FakeRunner()
+    for _ in range(2):
+        runner.queue(
+            "/status.json -",
+            fake_completed(
+                returncode=1,
+                stderr=(
+                    f"An error occurred ({s3_code}) when calling the "
+                    "GetObject operation"
+                ),
+            ),
+        )
+    monkeypatch.setattr(sb, "_run_subprocess", runner)
+    request = _request(tmp_path, count=2, max_units_per_job=1, max_launch_attempts=2)
+    report = _run(tmp_path, request)
+    assert [unit["diagnostics"][0]["code"] for unit in report["units"]] == [
+        diagnostic,
+        diagnostic,
+    ]
+    assert len(runner.argvs_matching(" launch --job ")) == reports
+    assert not runner.argvs_matching("--apply")
+    _, shards = _entries(tmp_path / "out")
+    for shard in shards:
+        assert shard["state"] == "submitted"
+        assert shard["launch_started_at"] is None
