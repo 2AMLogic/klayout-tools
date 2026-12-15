@@ -851,6 +851,23 @@ Every other request's report is byte-identical to before;
 `docs/schemas/lvs-response.schema.json` describes both fields. See
 `docs/cli/lvs.md`'s "Reference net ties: `hints.short_nets.nets`".
 
+`klt lvs`'s `abstracted_cells[].resolution_source` value set grows by two
+(issue #9929), an additive widening with no `schema_version` bump. A cell
+whose pins `layout.abstract_cell_pins` declared (issue #9145) used to
+report `in_cell_labels`, the value of a cell that draws those labels in the
+file: inline extraction draws the declared texts into the loaded layout
+before they are read, which lost their provenance. It now reports `request`
+when the request drew every label the cell resolves and
+`in_cell_labels+request` when the file draws some too. `in_cell_labels` and
+`lef_abstract` keep their meaning, a declared point that only repeats a
+label the cell draws changes nothing, and the LEF merge stays disclosed by
+`lef_path`. `klt extract` declares no pins and never emits the new values.
+`--check --rerun` of a report committed before this change for a declared
+cell is `drifted` on `abstracted_cells[].resolution_source` alone: the
+corrected value, with the verdict unchanged.
+`docs/schemas/lvs-response.schema.json` does not enumerate the field. See
+`docs/cli/lvs.md`, "Mixed-level LVS".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,

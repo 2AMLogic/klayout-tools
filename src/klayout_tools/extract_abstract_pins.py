@@ -13,7 +13,9 @@ a declaration against the instances ``--abstract-cells`` selected and against
 the effective deck, then draws each label once into the matched cell's own
 definition in the loaded layout. From there the texts are ordinary in-cell
 labels: ``in_cell_pin_labels`` resolves them through every instance's own
-transform, and ``terminal_poly`` reads the same shapes.
+transform, and ``terminal_poly`` reads the same shapes. It returns each
+selected cell's labels as the file carried them, read before anything is
+drawn, so the report can name the request as a pin's source (issue #9929).
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 import klayout.db as kdb
 
 from ._jsonnum import is_int
+from .extract_abstract import in_cell_pin_labels
+from .extract_abstract_pin_source import FileLabels
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:
@@ -245,12 +249,25 @@ def apply_declared_pin_labels(
     deck: ExtractionDeck,
     instances: Sequence[tuple[int, kdb.ICplxTrans]],
     declared: DeclaredPins | None,
-) -> None:
+) -> FileLabels | None:
     """Validate a declaration against the selected ``instances`` and draw it.
 
     The one call :func:`klayout_tools.extract.extract_netlist_from_layout`
     makes, ahead of its pre-erasure pin reads. A no-op without a declaration;
     with one, every cell it names must be in ``instances`` -- an empty
     selection raises rather than letting the pins look applied.
+
+    Returns each selected cell's labels as the file carried them, read
+    before anything is drawn -- ``None`` without a declaration. Beside the
+    labels the cell then resolves, they are what
+    :func:`~klayout_tools.extract_abstract_pin_source.resolution_source`
+    reads (issue #9929).
     """
+    if not declared:
+        return None
+    file_labels = {
+        cell_index: in_cell_pin_labels(layout, layout.cell(cell_index), deck)
+        for cell_index in dict.fromkeys(cell_index for cell_index, _trans in instances)
+    }
     insert_pin_labels(layout, declared_pin_labels(layout, deck, instances, declared))
+    return file_labels

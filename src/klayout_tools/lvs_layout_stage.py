@@ -88,6 +88,10 @@ class _LayoutStage(NamedTuple):
     layout_net_locations: LayoutNetLocations | None
     layout_ignored_device_cells: list[dict[str, Any]]
     ignore_devices_warnings: list[dict[str, Any]]
+    #: Issue #9923: the `device.deck_missing` warnings for a pre-extracted
+    #: netlist read without a `layout.deck` whose `X` cards a curated deck
+    #: would recover (`[]` for every other request).
+    deck_missing_warnings: list[dict[str, Any]]
 
 
 def _resolve_layout_stage(
@@ -110,6 +114,7 @@ def _resolve_layout_stage(
     # shape, so it never gets one.
     net_locations = None if "netlist" in layout_spec else LayoutNetLocations()
     ignored_device_cells: list[dict[str, Any]] = []
+    deck_missing_warnings: list[dict[str, Any]] = []
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -144,6 +149,8 @@ def _resolve_layout_stage(
         engine=opts.engine,
         ignore_devices_in_cells=opts.ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells,
+        apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
+        deck_missing_findings_out=deck_missing_warnings,
     )
     ignored_warnings = ignore_devices_warnings(
         opts.ignore_devices_in_cells, ignored_device_cells
@@ -349,6 +356,7 @@ def _resolve_layout_stage(
         net_locations,
         ignored_device_cells,
         ignored_warnings,
+        deck_missing_warnings,
     )
 
 
