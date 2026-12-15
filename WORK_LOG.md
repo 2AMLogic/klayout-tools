@@ -11,6 +11,12 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-15
 
+- **PR #9914**: refactor(cli): extract digital-flow parsers into cli/parsers
+- **Issue #9911** (closed): Move sta, power, synthesize, and place-and-route parser registrations into cli/parsers/digital_flow.py
+- **PR #9913**: refactor(cli): extract evidence and kb parsers into cli/parsers
+- **Issue #9912** (closed): Move evidence and kb parser registrations into cli/parsers/evidence_kb.py
+- **PR #9901**: fix: reject routed Verilog with unverified DEF port bindings
+- **Issue #9892** (closed): place-and-route: post-route write_verilog silently drops port-to-net bindings when a feedthrough submodule aliases a top-level port to a differently-named net
 - **PR #9909**: fix: keep other shards when a split deck-map attach hits a cancelled job
 - **Issue #9906** (closed): Attaching a shard map fails the whole request when one shard was cancelled
 
