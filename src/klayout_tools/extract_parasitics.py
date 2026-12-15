@@ -102,6 +102,7 @@ from .extract_parasitics_emit import (
     emit_star_topology,
 )
 from .extract_resistance_network import reduced_network_plan
+from .extract_star_gate_poly import poly_dominance_fields
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -145,8 +146,8 @@ if TYPE_CHECKING:
 #: per merged net); ``2`` is 0.7.0's (squares counted per conductor fragment,
 #: #2392); ``3`` keys coupling by net id, so overlap between two nets that
 #: share a label is a coupling capacitor rather than ground capacitance
-#: (#9516).
-PARASITICS_MODEL_REVISION = 3
+#: (#9516); ``4`` gives a mixed net's poly term to its MOS gate legs only (#9918).
+PARASITICS_MODEL_REVISION = 4
 
 
 def _drawn_region(
@@ -1516,10 +1517,10 @@ def _inject_parasitics(
     distributed across its terminals by
     :func:`~klayout_tools.extract_terminal_topology._terminal_star_weights` -- a
     terminal farther from the net's other connections gets more of the total, and the
-    weights always sum to ``1.0`` so a net's leg resistances sum back to its total. A
-    net with no device terminal at all (real geometry with nothing electrically
-    attached) falls back to exactly the pre-#592 Gamma-shunt: one resistor from the net
-    to a fresh internal node, with the capacitor on that node.
+    weights always sum to ``1.0`` so a net's legs sum back to its total; on a net that
+    mixes MOS gates with non-gate terminals the poly term sits on the gate legs only
+    (issue #9918). A net with no device terminal falls back to the pre-#592 Gamma-shunt:
+    one resistor from the net to a fresh internal node, the capacitor on that node.
 
     **Distributed (multi-segment) RC ladder (``--distributed-rc``, issue
     #977, Epic #709 Phase 2b):** for a ``parasitic_nets`` entry named in
@@ -1802,15 +1803,12 @@ def _emit_single_net_parasitics(
     net: kdb.Net,
     instance_name: str,
     options: _NetOptions,
-) -> tuple[NetEmission, bool, bool]:
-    """Emit one ``parasitic_nets`` entry's network and return
-    ``(emission, drop_r, drop_c)``.
-
-    The model is chosen in this order: the distributed ladder, then the
-    ``--resistance-network`` reduced network, then the star, then the
-    Gamma-shunt fallback. A lumped net then gets its ground capacitor.
-    ``_distributed_rc_segments`` is looked up here so the corrupted-ladder
-    canary can patch it on this module.
+) -> tuple[NetEmission, bool, bool, dict[str, Any]]:
+    """Emit one ``parasitic_nets`` entry's network as ``(emission, drop_r,
+    drop_c, dominance)``: the distributed ladder, the ``--resistance-network``
+    reduced network, the star or the Gamma-shunt fallback, in that order; a
+    lumped net then gets its ground capacitor. ``_distributed_rc_segments`` is
+    looked up here for the ladder canary; ``dominance`` is #9918's keywords.
     """
     # The original net this entry's whole chain descends from (issue #2245).
     origin_id = int(entry["net_id"])
@@ -1845,6 +1843,8 @@ def _emit_single_net_parasitics(
         variant_dropped_c=drop_c,
         emit_selected_resistance=options.emit_selected_resistance,
     )
+    dominance = poly_dominance_fields(entry.get("by_layer"), site.terminal_refs)
+    tail = (drop_r, drop_c, dominance)
     if (
         options.distributed_rc_nets is not None
         and net_escaped in options.distributed_rc_nets
@@ -1860,11 +1860,10 @@ def _emit_single_net_parasitics(
                     entry["capacitance_ff"],
                 ),
             ),
-            drop_r,
-            drop_c,
+            *tail,
         )
     if network is not None:
-        return emit_reduced_branch(ctx, site, network, mapping), drop_r, drop_c
+        return emit_reduced_branch(ctx, site, network, mapping), *tail
     if site.terminal_refs:
         emission = emit_star_topology(ctx, site, hub_only)
     else:
@@ -1876,7 +1875,7 @@ def _emit_single_net_parasitics(
         drop_c=drop_c,
         mom_rlc_inductor=options.mom_rlc_inductor,
     )
-    return emission, drop_r, drop_c
+    return emission, *tail
 
 
 def _record_injected_net(
@@ -1886,10 +1885,10 @@ def _record_injected_net(
     emission: NetEmission,
     drop_r: bool,
     drop_c: bool,
+    dominance: dict[str, Any],
 ) -> None:
-    """Fold one emitted net into ``acc``. This tags and maps its hub, adds
-    to the totals, declares its topology to the integrity record (issue
-    #2764), and appends its ``parasitics.nets[]`` report entry."""
+    """Fold one emitted net into ``acc``: hub tag and map, the totals, the
+    integrity declaration (issues #2764 and #9918) and the report entry."""
     origin_id = int(entry["net_id"])
     # The hub is the net's coupling/ground-capacitor attachment point, and
     # the node a sliced sub-circuit promotes to a pin (issue #2245).
@@ -1918,6 +1917,7 @@ def _record_injected_net(
         tuple(emission.leg_uids),
         emitted_c_ff,
         network_dropped=r_dropped and c_dropped,
+        **dominance,
     )
     acc.report_nets.append(
         {

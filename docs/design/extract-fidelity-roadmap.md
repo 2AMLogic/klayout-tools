@@ -543,6 +543,17 @@ claims an improvement it cannot grade.
 feature, not a stepping stone, and `--parasitics` must stay opt-in and
 additive per #216's accepted interface decision **[REPO]**.
 
+**Stage 0 refinement — status: landed (#9918).** On a lumped net whose legs
+mix MOS gates with non-gate terminals, the star keeps the poly term off the
+non-gate legs: the metal backbone keeps the position weights over every leg
+and the poly is re-weighted over the gate legs alone. The legs still sum to
+`resistance_ohm`, which is still the series sum; the ladder still conserves
+it; every other net's legs are byte-identical. The per-net
+`parasitics.nets[].integrity.poly_dominance` block flags the gate-bearing
+nets whose poly term exceeds their metal term. The geometry-derived answer
+to the same over-count remains the resistance graph (§3.D) and
+`klt pex --resistance-network`.
+
 ### Stage 1 — the measurement scaffolding (prerequisite, not this document's to build)
 
 **Shipped as `klt pex` (Epic #709 Phase 1a; Epic #709 closed, 2026-11-13

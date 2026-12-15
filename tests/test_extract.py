@@ -12988,11 +12988,10 @@ def test_parasitics_summary_block_shape(tmp_path):
         # stability, exactly like the blocks above.
         "integrity",
     }
-    # `integrity` (issue #2764): a healthy extraction trips nothing. The
-    # summary carries the knob values the per-net checks ran with (echoed
-    # verbatim from `parasitic_integrity`'s documented defaults) and
-    # aggregate counts only -- no net names, so rerun canonicalization has
-    # nothing to reorder.
+    # `integrity` (issue #2764): a healthy extraction trips nothing. The summary
+    # carries the knob values the per-net checks ran with (echoed verbatim from
+    # `parasitic_integrity`'s documented defaults) and aggregate counts only --
+    # no net names, so rerun canonicalization has nothing to reorder.
     assert para["integrity"] == {
         "short_threshold_ohm": 1.0,
         "cap_tolerance": {"absolute_ff": 1e-06, "relative": 1e-09},
@@ -13005,6 +13004,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         "suspicious_resistors": 0,
         "short_candidates": 0,
         "capacitance_mismatches": 0,
+        "poly_dominant_nets": 0,
     }
     # `substrate_spreading` (issue #2561): `None` unless
     # `--substrate-spreading <net>` was given -- present in every
@@ -13039,7 +13039,7 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["model"] == PARASITIC_MODEL_SCOPE
     # `model_revision` (issue #2957): bump PARASITICS_MODEL_REVISION (and the
     # CHANGELOG) whenever R/C extraction semantics change.
-    assert para["model_revision"] == 3
+    assert para["model_revision"] == 4
     assert set(para["model"]) == {"capacitance", "coupling", "resistance", "frequency"}
     # sky130's PARASITICS.metals/metal_overlaps are fully populated (issue
     # #547's regression target was gf180mcu, not sky130) -- no gap for this
@@ -13102,11 +13102,9 @@ def test_parasitics_summary_block_shape(tmp_path):
         assert entry["coupled"] == []
         assert entry["capacitance_ff"] > 0.0
         assert entry["resistance_ohm"] >= 0.0
-        # `integrity` (issue #2764): every check runs on every net; a
-        # healthy lumped net reports a vacuous-open `not_applicable` (the
-        # star model carries no measurable terminal-connectivity evidence),
-        # zero findings everywhere else, and a capacitance reconciliation
-        # that passes against the net's own declared total.
+        # `integrity` (issue #2764): every check runs on every net; a healthy
+        # lumped net reports a vacuous-open `not_applicable` and zero findings
+        # elsewhere; neither inverter net mixes gate and non-gate legs (#9918).
         integrity = entry["integrity"]
         assert set(integrity) == {
             "open",
@@ -13115,6 +13113,7 @@ def test_parasitics_summary_block_shape(tmp_path):
             "suspicious_resistors",
             "short_candidates",
             "capacitance",
+            "poly_dominance",
         }
         assert integrity["open"]["status"] == "not_applicable"
         assert integrity["open"]["reason"]
@@ -13122,6 +13121,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         assert integrity["orphan_nodes"]["count"] == 0
         assert integrity["suspicious_resistors"]["count"] == 0
         assert integrity["short_candidates"]["count"] == 0
+        assert integrity["poly_dominance"]["status"] == "not_applicable"
         assert integrity["capacitance"]["status"] == "pass"
         assert integrity["capacitance"]["declared_ff"] == pytest.approx(
             entry["capacitance_ff"], abs=1e-6

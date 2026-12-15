@@ -485,6 +485,27 @@ documented field changes, so **no `schema_version` bump**. A consumer must
 treat the key as optional. See `docs/cli/extract.md`'s "Leg-resistance
 spread across matched devices".
 
+**A new per-net integrity finding and its summary counter are additive; the
+leg-value change they accompany is disclosed by the revision field.** Issue
+#9918 added `poly_dominance` to every `klt extract --parasitics`
+`parasitics.nets[].integrity` block (a status object in the `open` /
+`capacitance` manner: `status`, `poly_resistance_ohm`,
+`metal_resistance_ohm`, `non_gate_terminal_count`, `non_gate_terminals`,
+`details_truncated`, `reason`) and `poly_dominant_nets` to the
+`parasitics.integrity` summary — and, through `klt pex`'s verbatim
+propagation, to `extraction.parasitic_integrity` and its summed multi-top
+form. No field was removed, renamed or retyped, so **no `schema_version`
+bump**; a consumer must treat the counter as optional on reports written
+before the change (`klt pex`'s multi-top sum emits it only when a leg's
+report carries it). The same change moves a lumped star's poly term onto
+its MOS gate legs, which alters the leg values in
+`parasitics.nets[].terminals[]` (`resistance_ohm`) — not a net's
+`resistance_ohm`, `by_layer[]` or any capacitance — on a net that mixes gate
+and non-gate terminals, and that is what `parasitics.model_revision` `4`
+discloses, per "a change to extracted *values* is disclosed by a revision
+field" below. See `docs/cli/extract.md`'s "The model: a star topology" and
+"Parasitic network integrity" sections.
+
 **An identity key added to an already-shipped per-entry list is additive;
 the value change it exists to disambiguate is disclosed by the revision
 field.** Issue #9516 added `net_id` to every `klt extract --parasitics`
@@ -495,7 +516,7 @@ where `net` alone names both. No field was removed, renamed or retyped, so
 before the change. The same change moved the
 overlap between two same-labelled nets from ground capacitance to a real
 coupling capacitor, which alters extracted values on such layouts, and that
-is what `parasitics.model_revision` (now `3`) discloses, per "a change to
+is what `parasitics.model_revision` (now `4`) discloses, per "a change to
 extracted *values* is disclosed by a revision field" below; a layout without
 a repeated label reports the same values as before. See
 `docs/cli/extract.md`'s "Vertical-overlap coupling capacitance" section.

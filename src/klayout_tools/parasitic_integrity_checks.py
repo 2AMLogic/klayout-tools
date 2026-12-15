@@ -243,6 +243,77 @@ def _check_suspicious_resistors(
     }
 
 
+def _check_poly_dominance(
+    record: ParasiticNetworkRecord, net: IntegrityNet
+) -> dict[str, Any]:
+    """Gate poly dominating a net that also has non-gate terminals (issue
+    #9918): the net's poly series-R term exceeds its summed metal terms
+    while at least one of its legs is a MOS gate and another is not.
+
+    ``flagged`` means the lumped star kept the poly term off the non-gate
+    legs -- gate poly carries no DC current, so it went to the gate legs
+    only -- and a non-gate terminal whose own path really runs through poly
+    is therefore under-counted: the net is worth the resistance-graph
+    cross-check. ``pass`` is such a mixed net whose poly term does not
+    exceed its metal term. ``not_applicable`` covers the nets the question
+    does not concern, each with its reason: a ``reduced`` net (its legs come
+    from the solved graph, not the lumped role sum), a net that emitted no
+    leg resistor (``drop-r``, or no device terminal), a net with no gate
+    leg, and a net with no non-gate leg (every leg is a gate, so the poly
+    term is each leg's own lead resistance). A poly-resistor chain's
+    internal node -- poly-dominated by construction, no gate anywhere -- is
+    the common no-gate case and is deliberately not a finding: its poly is
+    the current path itself. A non-finite role term is also
+    ``not_applicable`` here; ``suspicious_resistors`` owns malformed
+    values. ``non_gate_terminals`` is capped at ``max_detail_items`` while
+    ``non_gate_terminal_count`` stays complete.
+    """
+    terminals = list(net.non_gate_terminals)
+    capped, truncated = _cap_details(terminals, record.max_detail_items)
+    poly = _finite_or_none(net.poly_resistance_ohm, 4)
+    metal = _finite_or_none(net.metal_resistance_ohm, 4)
+    block: dict[str, Any] = {
+        "status": "not_applicable",
+        "poly_resistance_ohm": poly,
+        "metal_resistance_ohm": metal,
+        "non_gate_terminal_count": len(terminals),
+        "non_gate_terminals": capped,
+        "details_truncated": truncated,
+        "reason": None,
+    }
+    if net.rc_model == "reduced":
+        block["reason"] = (
+            "reduced network: the legs come from the solved resistance "
+            "graph, not the lumped role sum"
+        )
+    elif not net.required_terminal_uids:
+        block["reason"] = "no leg resistors emitted for this net"
+    elif net.gate_terminal_count <= 0:
+        block["reason"] = (
+            "no MOS gate leg: the poly term is this net's own routing, in "
+            "every terminal's path"
+        )
+    elif not terminals:
+        block["reason"] = (
+            "no non-gate leg: every leg is a MOS gate, so the poly term is "
+            "each leg's own lead resistance"
+        )
+    elif poly is None or metal is None:
+        block["reason"] = "poly or metal series term is not finite"
+    elif poly > metal:
+        block["status"] = "flagged"
+        block["reason"] = (
+            "poly series R exceeds metal series R on a net with both MOS "
+            "gate and non-gate legs; the star keeps the poly term off the "
+            "non-gate legs, so a non-gate terminal whose own path runs "
+            "through poly is under-counted -- cross-check with "
+            "--resistance-graph"
+        )
+    else:
+        block["status"] = "pass"
+    return block
+
+
 def _check_short_candidates(
     record: ParasiticNetworkRecord, own_resistors: list[IntegrityResistor]
 ) -> dict[str, Any]:

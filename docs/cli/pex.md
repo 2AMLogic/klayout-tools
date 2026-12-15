@@ -2107,8 +2107,8 @@ same order: one `{"net", "net_id", "rc_model", "integrity"}` entry per net,
 each `integrity` payload byte-identical to what `klt extract` inlines on
 the corresponding `parasitics.nets[]` entry. The same `open` /
 `islands` / `orphan_nodes` / `suspicious_resistors` / `short_candidates` /
-`capacitance` statuses, the same threshold and tolerances — extract and
-pex show the same diagnostics.
+`capacitance` / `poly_dominance` statuses, the same threshold and
+tolerances — extract and pex show the same diagnostics.
 
 **These checks validate the generated RC model and cannot certify geometric
 opens or shorts.** A `pass` says the emitted network is well-formed, not
@@ -2639,6 +2639,7 @@ full `repo`/`external`/`absent` scope meanings.
       "suspicious_resistors": 0,
       "short_candidates": 0,
       "capacitance_mismatches": 0,
+      "poly_dominant_nets": 0,
       "nets": [
         {
           "net": "RB",
@@ -2663,6 +2664,15 @@ full `repo`/`external`/`absent` scope meanings.
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": { "absolute_ff": 1e-06, "relative": 1e-09 }
+            },
+            "poly_dominance": {
+              "status": "not_applicable",
+              "poly_resistance_ohm": 0.0,
+              "metal_resistance_ohm": 125.7,
+              "non_gate_terminal_count": 2,
+              "non_gate_terminals": ["$1.D", "$2.A"],
+              "details_truncated": false,
+              "reason": "no MOS gate leg: the poly term is this net's own routing, in every terminal's path"
             }
           }
         }
