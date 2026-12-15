@@ -93,3 +93,12 @@ def test_every_contact_stays_a_port_when_the_metal_cannot_be_followed():
         None,
         poly,
     )
+
+
+def test_well_label_without_a_traceable_tap_leaves_the_path_unresolved():
+    poly = kdb.Region(PAD_A)
+    well_pin = PinSite("N", "well", 100, 100)
+    paths = _contact_paths(
+        _metal_l2n(PAD_A), None, kdb.Region(CUT_A), poly, poly, (well_pin,), ()
+    )
+    assert paths is None

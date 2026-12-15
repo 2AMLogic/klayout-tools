@@ -6608,10 +6608,12 @@ per-net lumped model would produce.
   The extractor follows contacts and metal through vias to find poly shapes
   connected to a gate channel. This includes a gate lead joined to its comb
   by a metal jumper. For each shape, it locates contact landings, exposed
-  poly pin anchors, and device cut faces such as resistor heads. These are
-  its *non-gate ports*. A contact is a landing when its metal reaches an
-  exposed pin or a non-gate device terminal, or bridges poly components
-  along a path between those endpoints. A floating pad on a gate stub
+  poly pin anchors, device cut faces such as resistor heads, and MOS
+  capacitor plates connected directly to poly. These are its *non-gate
+  ports*. A contact is a landing when its metal reaches an exposed pin or a
+  non-gate device terminal, or bridges poly components along a path between
+  those endpoints. For a well pin, the extractor traces the labeled well
+  through its taps to the metal landings. A floating pad on a gate stub
   contributes no port, even with several contact cuts or a via stack.
   The extractor uses the same rectangular mesh as `klt power` and
   `--resistance-graph` to find cells on a simple path between two ports.
@@ -6626,7 +6628,8 @@ per-net lumped model would produce.
   is dead-end poly. A connected shape with fewer than two ports has no
   through path. Poly components with no traced connection to a gate channel
   keep their full measured resistance. The extractor also keeps the full
-  measured poly resistance when it cannot locate an exposed pin on the net.
+  measured poly resistance when it cannot locate an exposed pin, trace a
+  well pin to metal, or locate a recognized MOS capacitor's poly plate.
   This includes nets wired to an abstracted cell's pin (`--abstract-cells`),
   whose access point could be on the net's poly or the metal over its contacts.
 
