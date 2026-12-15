@@ -362,6 +362,7 @@
         "klayout_tools.extract",
         "klayout_tools.extract_abstract",
         "klayout_tools.extract_abstract_pin_join",
+        "klayout_tools.extract_abstract_pin_source",
         "klayout_tools.extract_abstract_pins",
         "klayout_tools.extract_abstract_poly",
         "klayout_tools.extract_assemble",
