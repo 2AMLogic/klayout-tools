@@ -13,6 +13,11 @@ Current can flow along a gate stripe between non-gate ports on either side
 of the channel. Each component touching a channel is meshed to find paths
 between its contact landings, exposed poly pins and device cut faces (such
 as a resistor head).
+A contact is a landing only when the metal over it leads on, to another
+contact, a via or a pin label: a pad that ends there, or a cut with no metal,
+takes no current in or out and is no port. A net wired to an abstracted
+cell's pin is not classified at all, since that pin's access point is not kept
+and could be on any of its poly or metal.
 A component with fewer than two ports has no through path. The resulting
 path mask is applied to the original, channel-excluded fragments, so only
 measured poly squares can contribute to the star.
@@ -47,35 +52,91 @@ if TYPE_CHECKING:
 
     import klayout.db as kdb
 
+    from .extract_graph_ports import PinSite
+
 #: The most mesh cells one fragment is cut into, the cap ``klt power`` and
 #: ``--resistance-graph`` use for a polygon. A gate comb is a few hundred.
 _MAX_CELLS = 4096
 
 
-def _poly_pin_points(
-    l2n: kdb.LayoutToNetlist, net: kdb.Net, measured: kdb.Region
-) -> list[kdb.Point] | None:
-    """Locate exposed poly pins, or return ``None`` for unresolved pins.
+def _pin_sites(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> set[PinSite] | None:
+    """Locate the label sites of ``net``'s exposed pins, or return ``None``
+    when any pin cannot be located.
 
-    Pins on other layers reach poly through the contact landings. Match by
-    pin name so internal net labels do not introduce extra ports.
+    Match by pin name so internal net labels do not introduce extra ports. A
+    net that an abstracted cell's pin (a subcircuit pin) is wired to is
+    unresolved: that pin was probed where the cell's label or LEF port sits,
+    the access point was not kept, and it can be on this net's poly or on the
+    metal over any of its contacts.
     """
-    import klayout.db as kdb
-
+    if net.subcircuit_pin_count():
+        return None
     names = {ref.pin().name() for ref in net.each_pin()}
     if not names:
-        return []
+        return set()
     if not net.cluster_id:
         return None
     sites = pin_label_sites(l2n, net, pin_label_layers(l2n), names)
-    if names - {site.name for site in sites}:
-        return None
-    points = [kdb.Point(site.x, site.y) for site in sites if site.role == "poly"]
+    return None if names - {site.name for site in sites} else sites
+
+
+def _poly_pin_points(
+    sites: Iterable[PinSite], measured: kdb.Region
+) -> list[kdb.Point] | None:
+    """The exposed poly pins among ``sites`` as points, or ``None`` when one
+    does not lie on the measured poly. Pins on other layers reach poly through
+    the contact landings."""
+    import klayout.db as kdb
+
+    points = [
+        kdb.Point(site.x, site.y) for site in sorted(sites) if site.role == "poly"
+    ]
     for point in points:
         nearby = index_for(measured).touching(kdb.Box(point, point))
         if not any(polygon.inside(point) for polygon in nearby.each()):
             return None
     return points
+
+
+def _leading_contacts(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    contacts: kdb.Region | None,
+    sites: Iterable[PinSite],
+) -> kdb.Region | None:
+    """The contacts of ``contacts`` whose metal leads on: the first-level
+    metal over it also meets another contact, a via, or a pin label. Current
+    enters or leaves the poly only through such a contact. A landing whose
+    metal ends locally -- a pad on a gate stub that nothing else touches, or
+    a contact with no metal over it -- carries no current in or out, so it is
+    not a port, however long the stub it sits on grows.
+
+    A deck without registered first-level metal gives nothing to follow, so
+    every contact stays a port, as it does when the metal cannot be read."""
+    import klayout.db as kdb
+
+    layers = set(l2n.layer_names())
+    if contacts is None or "metal0" not in layers:
+        return contacts
+    metal = l2n.polygons_of_net(net, l2n.layer_index("metal0")).merged()
+    onward = _region_of(
+        kdb.Box(site.x - 1, site.y - 1, site.x + 1, site.y + 1)
+        for site in sites
+        if site.role == "metal0"
+    )
+    if "via0" in layers:
+        onward += l2n.polygons_of_net(net, l2n.layer_index("via0"))
+    cuts = contacts.merged()
+    leading = kdb.Region()
+    for cut in cuts.each():
+        pad = index_for(metal).touching(cut.bbox()).interacting(kdb.Region(cut))
+        if pad.is_empty():
+            continue
+        others = index_for(cuts).touching(pad.bbox()).interacting(pad)
+        beyond = index_for(onward).touching(pad.bbox()).interacting(pad)
+        if others.count() > 1 or not beyond.is_empty():
+            leading.insert(cut)
+    return leading
 
 
 def _non_gate_ports(
@@ -276,7 +337,8 @@ def poly_dead_end_ohm(
     own square count, in ``role_region.merged()`` order) does not line up
     with its fragments. ``0.0`` leaves the plain split in place. That includes
     nets whose gate-touching fragments are all through paths and nets whose
-    exposed pins cannot be located.
+    exposed pins cannot be located, among them every net wired to an
+    abstracted cell's pin.
 
     ``channel_indices`` are the layers the poly role subtracts (the gate
     channels); ``contacts`` and ``drawn`` are the net's contact landings and
@@ -294,10 +356,12 @@ def poly_dead_end_ohm(
     fragments = list(role_region.merged().each())
     if channel.is_empty() or len(fragments) != len(fragment_squares):
         return None
-    pin_points = _poly_pin_points(l2n, net, role_region)
-    if pin_points is None:
+    sites = _pin_sites(l2n, net)
+    pin_points = None if sites is None else _poly_pin_points(sites, role_region)
+    if sites is None or pin_points is None:
         return 0.0  # An unresolved external pin could drive any part of this net.
-    path = _through_poly(role_region, channel, contacts, drawn, pin_points)
+    ports = _leading_contacts(l2n, net, contacts, sites)
+    path = _through_poly(role_region, channel, ports, drawn, pin_points)
     dead_squares = 0.0
     for polygon, squares in zip(fragments, fragment_squares, strict=True):
         fragment = kdb.Region(polygon)

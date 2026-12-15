@@ -23,7 +23,9 @@ import pytest
 
 from klayout_tools import extract_poly_dead_end
 from klayout_tools.extract_fragment_resistance import _region_n_squares
+from klayout_tools.extract_graph_ports import PinSite
 from klayout_tools.extract_poly_dead_end import (
+    _leading_contacts,
     _non_gate_ports,
     poly_dead_end_ohm,
 )
@@ -203,26 +205,39 @@ def test_a_branch_is_dead_end_until_a_port_is_moved_to_its_far_end():
     assert moved == pytest.approx((9.0 + 5.0) / 0.4, rel=0.1)
 
 
-def _l2n(channel, pin_labels=()):
+def _l2n(channel, pin_labels=(), layers=None):
+    """A stand-in ``LayoutToNetlist``: ``channel`` on layer 0, the poly label
+    layer, and any ``layers`` ({name: net region}) the net also has."""
     texts = kdb.Texts()
     for label in pin_labels:
         texts.insert(label)
+    named = layers or {}
+    names = ["poly_label", *named]
+    index = {name: i + 1 for i, name in enumerate(names)}
+    regions = {index[name]: region for name, region in named.items()}
     return SimpleNamespace(
-        polygons_of_net=lambda net, index: channel,
-        layer_names=lambda: ["poly_label"],
-        layer_index=lambda name: 1,
-        texts_of_net=lambda net, index, recursive: texts,
+        polygons_of_net=lambda net, i: regions.get(i, channel),
+        layer_names=lambda: names,
+        layer_index=index.__getitem__,
+        texts_of_net=lambda net, i, recursive: texts,
     )
 
 
 def _dead_end(
-    built, geometry, *, sheet=SHEET_OHM, indices=(0,), squares=None, pin_labels=()
+    built,
+    geometry,
+    *,
+    sheet=SHEET_OHM,
+    indices=(0,),
+    squares=None,
+    pin_labels=(),
+    layers=None,
 ):
     fragment, channel, contacts, drawn = geometry
     measured: list[float] = []
     total = _region_n_squares(fragment, DBU, contacts, drawn, measured)
     return poly_dead_end_ohm(
-        _l2n(channel, pin_labels),
+        _l2n(channel, pin_labels, layers),
         built.net,
         DBU,
         sheet,
@@ -375,3 +390,107 @@ def test_the_answer_never_exceeds_the_measured_poly_term():
         drawn,
     )
     assert ohm == pytest.approx(0.5 * SHEET_OHM * total)
+
+
+CUT_A, CUT_B = kdb.Box(0, 0, 200, 200), kdb.Box(500, 0, 700, 200)
+PAD_A, PAD_B = kdb.Box(-100, -100, 300, 300), kdb.Box(400, -100, 800, 300)
+WIDE_PAD = kdb.Box(-100, -100, 800, 300)
+VIA_ON_A = kdb.Box(220, 20, 280, 80)
+PIN_ON_A = PinSite("N", "metal0", 100, 250)
+
+
+def _metal_l2n(metal, via=None):
+    layers = {"metal0": kdb.Region(metal)}
+    if via is not None:
+        layers["via0"] = kdb.Region(via)
+    return _l2n(kdb.Region(), layers=layers)
+
+
+@pytest.mark.parametrize(
+    ("metal", "cuts", "via", "sites", "kept"),
+    [
+        ([PAD_A], [CUT_A], [], (), []),
+        ([], [CUT_A], [], (), []),
+        ([WIDE_PAD], [CUT_A, CUT_B], [], (), [CUT_A, CUT_B]),
+        ([PAD_A], [CUT_A], [VIA_ON_A], (), [CUT_A]),
+        ([PAD_A], [CUT_A], [], (PIN_ON_A,), [CUT_A]),
+        ([PAD_A], [CUT_A], [], (PinSite("N", "metal0", 900, 900),), []),
+        ([PAD_A], [CUT_A], [], (PinSite("N", "metal1", 100, 250),), []),
+        (
+            [PAD_A, PAD_B],
+            [CUT_A, CUT_B],
+            [],
+            (PinSite("N", "metal0", 600, 250),),
+            [CUT_B],
+        ),
+    ],
+    ids=[
+        "pad that ends there",
+        "cut with no metal",
+        "two cuts on one pad",
+        "via on the pad",
+        "pin label on the pad",
+        "pin label off the pad",
+        "pin on the level above, no via",
+        "only the pinned pad of two",
+    ],
+)
+def test_a_contact_is_a_port_only_if_its_metal_leads_on(metal, cuts, via, sites, kept):
+    l2n = _metal_l2n(metal, via or None)
+    leading = _leading_contacts(l2n, None, kdb.Region(cuts), sites)
+    assert sorted(p.bbox().left for p in leading.each()) == [b.left for b in kept]
+
+
+def test_every_contact_stays_a_port_when_the_metal_cannot_be_followed():
+    contacts = kdb.Region(CUT_A)
+    no_metal = _l2n(kdb.Region())  # a deck whose first metal level is not registered
+    assert _leading_contacts(no_metal, None, contacts, ()) is contacts
+    assert _leading_contacts(_metal_l2n(PAD_A), None, None, ()) is None
+
+
+def _stub_geometry(*, far_via):
+    """The strap with an 8 um stub off its second finger, a contact at the
+    stub's free end, and pads: the strap's contact leads on through a via; the
+    stub's pad carries a via only if ``far_via``."""
+    stub = kdb.Box(6000, 1400, 6500, 9400)
+    far = kdb.Box(6150, 9100, 6350, 9300)
+    geometry = _geometry(extra_poly=[stub])
+    contacts = geometry[2] + kdb.Region(far)
+    metal = kdb.Region([kdb.Box(50, 50, 350, 350), kdb.Box(6100, 9050, 6400, 9350)])
+    vias = [kdb.Box(100, 100, 300, 300)]
+    vias += [kdb.Box(6150, 9100, 6350, 9300)] if far_via else []
+    layers = {"metal0": metal, "via0": kdb.Region(vias)}
+    return (geometry[0], geometry[1], contacts, geometry[3]), layers
+
+
+def test_a_pad_that_ends_on_a_stub_does_not_make_the_stub_a_path():
+    """The stub's contact is a port only if its metal goes on: with an
+    isolated pad the stub is dead-end, exactly as with no contact at all; with
+    a via on the pad it is the way to the far contact, and its 8 um at 0.5 um
+    wide (16 squares) leave the dead-end term."""
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    bare = _dead_end(built, _geometry(extra_poly=[kdb.Box(6000, 1400, 6500, 9400)]))[0]
+    geometry, layers = _stub_geometry(far_via=False)
+    isolated = _dead_end(built, geometry, layers=layers)[0]
+    geometry, layers = _stub_geometry(far_via=True)
+    connected = _dead_end(built, geometry, layers=layers)[0]
+    assert isolated == pytest.approx(bare, rel=1e-9)
+    assert isolated - connected > 16 * SHEET_OHM
+
+
+def test_a_net_wired_to_an_abstracted_cells_pin_keeps_the_measured_poly():
+    """A subcircuit pin is not in ``net.each_pin()`` and its access point is
+    not recorded, so the classifier cannot tell which poly it drives."""
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    geometry = _geometry()
+    assert _dead_end(built, geometry)[0] > 0.0
+
+    driver = kdb.Circuit()
+    driver.name = "DRIVER"
+    pin = driver.create_pin("OUT")
+    driver.connect_pin(pin, driver.create_net("OUT"))
+    built.netlist.add(driver)
+    built.circuit.create_subcircuit(driver, "X0").connect_pin(pin.id(), built.net)
+    built.driver = driver  # KLayout owns the C++ circuit: keep the wrapper alive
+    assert built.net.subcircuit_pin_count() == 1
+    assert _dead_end(built, geometry)[0] == 0.0

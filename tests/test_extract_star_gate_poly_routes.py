@@ -39,27 +39,29 @@ GAP = 8000  # dbu: the left head's distance from the comb, as reviewed
 U_SHALLOW, U_DEEP = 4000, 24000  # dbu: how far the U goes up before it returns
 RISE, STUB = 24000, 20000  # dbu: the raised head's lift and the stub's growth
 LEAD = 20000  # dbu: how much longer the comb-to-head lead is made
+STUB_SHORT, STUB_LONG = 4000, 24000  # dbu: the landing stub's two lengths
+POLY_PIN = (66, 5)  # sky130 poly.pin
 
 
-def _emitted_head_ohm(report, heads: int = 2) -> float:
-    """The sum of the ``RGATE_t*`` cards written for the GATE net's non-gate
-    legs: the resistance the SPICE netlist puts between the two heads (or, with
+def _emitted_head_ohm(report, heads: int = 2, net: str = "GATE") -> float:
+    """The sum of the cards written for ``net``'s non-gate legs: the
+    resistance the SPICE netlist puts between the two heads (or, with
     ``heads=1``, between the lone head and the star's hub)."""
     legs = {
-        t["leg_net"] for t in _net(report, "GATE")["terminals"] if t["terminal"] != "G"
+        t["leg_net"] for t in _net(report, net)["terminals"] if t["terminal"] != "G"
     }
     cards = [
         line.split()
         for line in Path(report["netlist_path"]).read_text().splitlines()
-        if line.startswith("RGATE_t")
+        if line.startswith("R")
     ]
-    found = [float(card[3]) for card in cards if card[1] in legs and card[2] == "GATE"]
+    found = [float(card[3]) for card in cards if card[1] in legs and card[2] == net]
     assert len(found) == heads
     return sum(found)
 
 
-def _dead_end_ohm(report) -> float:
-    return _net(report, "GATE")["integrity"]["poly_dominance"]["poly_dead_end_ohm"]
+def _dead_end_ohm(report, net: str = "GATE") -> float:
+    return _net(report, net)["integrity"]["poly_dominance"]["poly_dead_end_ohm"]
 
 
 def test_u_shaped_route_between_the_heads_stays_in_series(tmp_path):
@@ -185,7 +187,7 @@ def _poly_pin_layout(depth, *, stub_extension=0):
         top.shapes(layout.layer(*layer)).insert(shape)
 
     _draw_left_route(draw, -8000, 0, depth)
-    draw((66, 5), kdb.Text("GATE", kdb.Trans(-7800, 1800)))  # sky130 poly.pin
+    draw(POLY_PIN, kdb.Text("GATE", kdb.Trans(-7800, 1800)))
     return layout
 
 
@@ -210,3 +212,106 @@ def test_poly_pin_to_resistor_head_stays_in_series(tmp_path):
     stub = _extract(tmp_path, _poly_pin_layout(U_DEEP, stub_extension=STUB), "pin_stub")
     assert _dead_end_ohm(stub) - _dead_end_ohm(deep) > 1000.0
     assert _emitted_head_ohm(stub, 1) == pytest.approx(_emitted_head_ohm(deep, 1))
+
+
+def _driver_cell_layout(depth):
+    """``_poly_pin_layout`` with its poly pin moved into a one-pin child cell,
+    placed on the same poly. Extracted with ``--abstract-cells DRIVER`` the
+    child's ``OUT`` is a subcircuit pin on the star's hub, not a top-level
+    pin: the net's drive is a pin ``net.each_pin()`` does not list."""
+    layout = _poly_pin_layout(depth)
+    top = layout.top_cell()
+    top.shapes(layout.layer(*POLY_PIN)).clear()
+    child = layout.create_cell("DRIVER")
+    child.shapes(layout.layer(*POLY)).insert(kdb.Box(-100, -100, 100, 100))
+    child.shapes(layout.layer(*POLY_PIN)).insert(kdb.Text("OUT", kdb.Trans(0, 0)))
+    top.insert(kdb.CellInstArray(child.cell_index(), kdb.Trans(-7800, 1800)))
+    return layout
+
+
+def _star(report):
+    """The net that mixes gates with the resistor head (auto-named here)."""
+    return next(
+        n
+        for n in report["parasitics"]["nets"]
+        if any(t["terminal"] == "A" for t in n["terminals"])
+    )
+
+
+def test_abstract_cell_poly_pin_to_resistor_head_stays_in_series(tmp_path):
+    """The path from an abstracted cell's poly pin to the resistor head is
+    the only route the drive has. The cell's pin is a subcircuit pin, which
+    ``net.each_pin()`` does not list and whose access point is not kept, so
+    the classifier cannot say where the net is driven and keeps the measured
+    poly in the star's shared budget: deepening the U must still raise the
+    emitted resistor between the hub and the head."""
+    options = {"abstract_cell_patterns": ("DRIVER",)}
+    shallow = _extract(
+        tmp_path, _driver_cell_layout(U_SHALLOW), "cell_shallow", **options
+    )
+    deep = _extract(tmp_path, _driver_cell_layout(U_DEEP), "cell_deep", **options)
+    for report in (shallow, deep):
+        netlist = Path(report["netlist_path"]).read_text().splitlines()
+        assert any(line.startswith("XDRIVER_0 ") for line in netlist)
+    near, far = _star(shallow), _star(deep)
+    growth = _role_ohm(far, "poly") - _role_ohm(near, "poly")
+    assert growth > 4000.0
+    rise = _emitted_head_ohm(deep, 1, far["net"]) - _emitted_head_ohm(
+        shallow, 1, near["net"]
+    )
+    assert rise > 0.4 * growth
+    assert _dead_end_ohm(shallow, near["net"]) == 0.0
+    assert _dead_end_ohm(deep, far["net"]) == 0.0
+
+
+def _stub_landing_layout(extension, *, label=None):
+    """The default fixture with its rightmost finger's free end grown by
+    ``extension`` and a LICON under a 360 nm li1 pad on that end. The pad
+    touches only that contact; ``label`` names it as a pin."""
+    layout = _make_gate_lead_mos_layout(stub_extension=extension)
+    top = layout.top_cell()
+    x, y = 3350, 2000 + extension - 250
+    top.shapes(layout.layer(*LICON)).insert(kdb.Box(x - 85, y - 85, x + 85, y + 85))
+    top.shapes(layout.layer(*LI)).insert(kdb.Box(x - 180, y - 180, x + 180, y + 180))
+    if label:
+        top.shapes(layout.layer(*LI_LABEL)).insert(kdb.Text(label, kdb.Trans(x, y)))
+    return layout
+
+
+def test_isolated_metal_landing_on_a_gate_stub_is_not_a_port(tmp_path):
+    """A contact and a pad that touch nothing else take no current, so the
+    stub they sit on is gate-only however long it grows: the emitted resistor
+    from the hub to the head must not move, and all of the stub's growth is
+    dead-end -- the same dead-end term as the stub without the landing."""
+    short = _extract(tmp_path, _stub_landing_layout(STUB_SHORT), "landing_short")
+    long = _extract(tmp_path, _stub_landing_layout(STUB_LONG), "landing_long")
+    bare = _extract(
+        tmp_path, _make_gate_lead_mos_layout(stub_extension=STUB_LONG), "landing_bare"
+    )
+    growth = _role_ohm(_net(long, "GATE"), "poly") - _role_ohm(
+        _net(short, "GATE"), "poly"
+    )
+    assert growth > 1000.0
+    assert _emitted_head_ohm(long, 1) == pytest.approx(
+        _emitted_head_ohm(short, 1), rel=1e-9
+    )
+    assert _dead_end_ohm(long) - _dead_end_ohm(short) == pytest.approx(growth, rel=1e-6)
+    assert _dead_end_ohm(long) == pytest.approx(_dead_end_ohm(bare), rel=1e-9)
+
+
+def test_pinned_metal_landing_on_a_gate_stub_stays_in_series(tmp_path):
+    """The same landing named as a pin is a drive: the stub now carries
+    current between it and the head, so its growth must show in the head's
+    emitted resistor rather than in the gate legs."""
+    short = _extract(
+        tmp_path, _stub_landing_layout(STUB_SHORT, label="GATE"), "pinned_short"
+    )
+    long = _extract(
+        tmp_path, _stub_landing_layout(STUB_LONG, label="GATE"), "pinned_long"
+    )
+    growth = _role_ohm(_net(long, "GATE"), "poly") - _role_ohm(
+        _net(short, "GATE"), "poly"
+    )
+    assert growth > 1000.0
+    assert _emitted_head_ohm(long, 1) - _emitted_head_ohm(short, 1) > 0.4 * growth
+    assert _dead_end_ohm(long) == pytest.approx(_dead_end_ohm(short), rel=0.01)
