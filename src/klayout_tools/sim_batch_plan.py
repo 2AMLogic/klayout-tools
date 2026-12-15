@@ -341,7 +341,13 @@ def print_dry_run_plan_line(report: dict[str, Any]) -> None:
     )
 
 
-def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, Any]:
+def preflight_batch_request(
+    request_path: str,
+    *,
+    dry_run: bool = False,
+    attach_job_id: str | None = None,
+    **overrides: Any,
+) -> dict[str, Any]:
     """Side-effect-free ceiling / split check for one ``backend: batch`` request
     (issue #4972): resolve it exactly as a real run would (CLI overrides
     included), then run the same :func:`plan_batch_job` the submit path runs,
@@ -349,7 +355,8 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
     code; returns the job-ceiling assessment otherwise. ``overrides`` are the
     :func:`~klayout_tools.sim.run_sim` keyword options. The member's resolved
     ``remote.hosts`` (its own, or ``--hosts``) sizes the assessed job: its
-    largest shard, not the whole request as one job (issue #8011)."""
+    largest shard, not the whole request as one job (issue #8011). Dry runs
+    and attaches skip the environment default for launch capacity waits."""
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
@@ -357,22 +364,25 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
         with_forwarded_max_workers,
         with_pdk_root_override,
     )
+    from .sim_request_overrides import _with_capacity_wait_override
 
     request = load_request(request_path)
+    for_launch = not dry_run and attach_job_id is None
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into
         # `options.max_workers` before `plan_deck_job` reads it (issue #8457).
         # Without this the preflight assessed the JSON pool, so an override
         # in either direction passed or refused a member the submit would not.
-        return _preflight_decks_request(
-            with_forwarded_max_workers(
-                with_pdk_root_override(request, overrides.get("pdk_root")),
-                "batch",
-                overrides.get("max_workers"),
-            ),
-            request_path,
+        request = with_forwarded_max_workers(
+            with_pdk_root_override(request, overrides.get("pdk_root")),
+            "batch",
+            overrides.get("max_workers"),
         )
+        request = _with_capacity_wait_override(
+            request, overrides.get("capacity_wait_s")
+        )
+        return _preflight_decks_request(request, request_path, for_launch=for_launch)
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command
         # list is one batch job, never sharded, so there is no ceiling to assess.
@@ -404,7 +414,7 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
         corner_count=len(points),
         timeout_s=resolved.timeout_s,
         check_runner=False,
-        for_launch=True,
+        for_launch=for_launch,
     )
     job_ceiling, _hosts = plan_batch_job(
         config,
@@ -418,7 +428,7 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
 
 
 def _preflight_decks_request(
-    request: dict[str, Any], request_path: str
+    request: dict[str, Any], request_path: str, *, for_launch: bool
 ) -> dict[str, Any]:
     """Ceiling check for a ``decks[]`` member (issue #5337): a deck list is one
     batch job whose bound is the serial worst case of its units, sized exactly
@@ -440,7 +450,7 @@ def _preflight_decks_request(
         corner_count=1,
         timeout_s=serial_worst_s,
         check_runner=False,
-        for_launch=True,
+        for_launch=for_launch,
     )
     _assess_deck_support(request, config)
     return plan_deck_job(config, units, quiet=True, request=request)

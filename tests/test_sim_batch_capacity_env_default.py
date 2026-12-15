@@ -44,6 +44,7 @@ from test_sim_batch_capacity_provenance import (
 )
 from test_sim_batch_capacity_retry import _lost
 from test_sim_batch_fleet_status import inventory
+from test_sim_decks import write_request
 from test_sim_decks_batch_split import _install_and_fleet
 from test_sim_decks_batch_split import _request as _deck_request
 from test_sim_decks_batch_split import _run as _run_decks
@@ -256,6 +257,67 @@ def test_attaching_to_existing_deck_jobs_ignores_a_bad_default(
 
     assert _run_decks(tmp_path, request, attach_job_id=target)["status"] == "pass"
     assert original["status"] == "pass"
+
+
+def test_deck_batch_set_explicit_zero_overrides_a_bad_default(
+    tmp_path, monkeypatch, capsys
+):
+    fleet = _install_and_fleet(monkeypatch)
+    request = _deck_request(tmp_path, count=1)
+    path = write_request(tmp_path, request)
+    monkeypatch.setenv(_ENV, "bad")
+
+    assert main(["sim", "--batch-set", str(path), "--wait-for-capacity", "0"]) == 0
+    assert len(fleet.specs) == 1
+    assert _ENV not in capsys.readouterr().err
+
+
+def test_batch_set_dry_run_ignores_a_bad_default(tmp_path, monkeypatch, capsys):
+    _write_body(tmp_path)
+    corner = write_request(tmp_path, _batch_request(tmp_path), name="corner.json")
+    deck = write_request(tmp_path, _deck_request(tmp_path), name="deck.json")
+    outdir = tmp_path / "out"
+    monkeypatch.setenv(_ENV, "bad")
+
+    args = ["sim", "--batch-set", str(corner), str(deck), "--dry-run"]
+    assert main([*args, "--format", "json", "-o", str(outdir)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [entry["status"] for entry in report["requests"]] == ["dry_run"] * 2
+    assert not outdir.exists()
+
+
+def test_batch_set_collection_validates_only_members_that_will_launch(
+    tmp_path, monkeypatch, capsys
+):
+    fleet = _install_and_fleet(monkeypatch)
+    monkeypatch.setattr(
+        sb, "_read_status", lambda config, job, _: fleet.poll(config, job)
+    )
+    outdir = tmp_path / "out"
+    existing = write_request(
+        tmp_path, _deck_request(tmp_path, count=2, max_units_per_job=1), "deck.json"
+    )
+    fresh = write_request(tmp_path, _deck_request(tmp_path, count=1), "fresh.json")
+    args = ["sim", "--format", "json", "-o", str(outdir), "--batch-set", str(existing)]
+    assert main(args) == 0
+    original = json.loads(capsys.readouterr().out)["requests"][0]
+    assert (outdir / "deck" / sb.BATCH_SHARDS_FILENAME).is_file()
+    original_jobs = set(fleet.specs)
+    assert len(original_jobs) == 2
+
+    monkeypatch.setenv(_ENV, "bad")
+    assert main([*args, str(fresh), "--collect-partial"]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "batch_set_preflight_failed"
+    assert str(fresh) in error["message"] and _ENV in error["message"]
+    assert str(existing) not in error["message"]
+    assert set(fleet.specs) == original_jobs
+    assert not (outdir / "fresh").exists()
+
+    assert main([*args, "--collect-partial"]) == 0
+    collected = json.loads(capsys.readouterr().out)["requests"][0]
+    assert collected["job_ids"] == original["job_ids"]
+    assert set(fleet.specs) == original_jobs
 
 
 # --------------------------------------------------------------------------- #
