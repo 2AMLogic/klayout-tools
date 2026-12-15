@@ -93,6 +93,7 @@
         "klayout_tools.cli.parsers",
         "klayout_tools.cli.parsers.digital_flow",
         "klayout_tools.cli.parsers.evidence_kb",
+        "klayout_tools.cli.parsers.layout_authoring",
         "klayout_tools.cli.parsers.layout_inspect",
         "klayout_tools.cli.parsers.physical_checks",
         "klayout_tools.cli.parsers.sizing_opt",
