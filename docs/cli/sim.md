@@ -1782,7 +1782,16 @@ For a split `decks` request the same flags apply, with deck ids in place of
 corner points: an unfinished shard's decks are reported `error` with
 diagnostic code `batch_shard_unfinished`, and `environment.remote` carries
 `unfinished_shards[]` (`index`, `job_id`, `state`, `unit_ids`) and
-`resumable: true`. A shard whose job is gone reports `lost_shard`.
+`resumable: true`. A shard whose job is gone reports `lost_shard`. A shard
+whose job the fleet cancelled is one failed shard, in a plain `--attach` and
+under `--collect-partial` alike
+([#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)): its decks
+are reported `error` with diagnostic code `batch_job_cancelled`, the shards
+before and after it are collected and merged in request order, the report
+(`status: "error"`, exit code `4`) is written as for any other run, and
+nothing is re-launched or retried. Under `--collect-partial` a cancelled
+shard is terminal, so it is not listed in `unfinished_shards[]`, even when
+the map still records it as `submitted` (cancelled before it launched).
 
 Interrupted-shard retry stays with 2am's `reconcile`; the client never
 re-launches an `interrupted` job. To lose less work per reclaim, use smaller
@@ -1979,9 +1988,12 @@ If it cannot confirm the match, it exits before invoking the provisioner.
 non-`batch` `--backend`, and `--batch-set`. Cancelling a sharded
 `--submit-only` run takes one `--cancel` per shard job id (a shard-map form
 is future work). A cancelled job read with `--job-status` reports
-`terminal: true, known_state: true`; `--attach` or a blocking run on one
-fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
-or collecting a job whose results will never come.
+`terminal: true, known_state: true`; `--attach <job id>` or a blocking run on
+one fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
+or collecting a job whose results will never come. `--attach <shard map>` on
+a split `decks` request reports a cancelled shard on its own decks and keeps
+the other shards' results ("Collecting a partial result",
+[#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
 which jobs have pending or running instances and how much capacity is available.
