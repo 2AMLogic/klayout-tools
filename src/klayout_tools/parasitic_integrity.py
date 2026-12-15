@@ -255,7 +255,7 @@ def check_parasitic_network(record: ParasiticNetworkRecord) -> dict[str, Any]:
         short_candidates += shorts_block["count"]
         if capacitance_block["status"] == "mismatch":
             capacitance_mismatches += 1
-        if poly_block["status"] == "flagged":
+        if poly_block["status"] in ("flagged", "expected"):
             poly_dominant_nets += 1
         nets_report.append(
             {

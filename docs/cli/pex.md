@@ -2666,13 +2666,16 @@ full `repo`/`external`/`absent` scope meanings.
               "tolerance": { "absolute_ff": 1e-06, "relative": 1e-09 }
             },
             "poly_dominance": {
-              "status": "not_applicable",
+              "status": "pass",
+              "cause": null,
               "poly_resistance_ohm": 0.0,
               "metal_resistance_ohm": 125.7,
+              "poly_dead_end_ohm": null,
+              "gate_terminal_count": 0,
               "non_gate_terminal_count": 2,
               "non_gate_terminals": ["$1.D", "$2.A"],
               "details_truncated": false,
-              "reason": "no MOS gate leg: the poly term is this net's own routing, in every terminal's path"
+              "reason": null
             }
           }
         }

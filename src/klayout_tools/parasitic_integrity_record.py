@@ -135,8 +135,10 @@ class IntegrityNet:
     ``metal_resistance_ohm``, summed over the metal levels) and its terminal
     census -- ``gate_terminal_count`` MOS gate legs, and every non-gate
     terminal as ``"<device>.<terminal>"`` in ``non_gate_terminals``, in
-    emission order. All four stay at their defaults for a record built
-    without them, which makes the finding ``not_applicable``.
+    emission order. ``poly_dead_end_ohm`` is the part of the poly term that
+    Pass 1 measured as a dead-end gate branch (``None``: not measured). All
+    stay at their defaults for a record built without them, which makes the
+    finding ``not_applicable``.
     """
 
     net_id: int
@@ -151,6 +153,7 @@ class IntegrityNet:
     metal_resistance_ohm: float = 0.0
     gate_terminal_count: int = 0
     non_gate_terminals: tuple[str, ...] = ()
+    poly_dead_end_ohm: float | None = None
 
 
 @dataclass
@@ -279,6 +282,7 @@ class IntegrityRecordBuilder:
         metal_resistance_ohm: float = 0.0,
         gate_terminal_count: int = 0,
         non_gate_terminals: tuple[str, ...] = (),
+        poly_dead_end_ohm: float | None = None,
     ) -> None:
         self._nets.append(
             IntegrityNet(
@@ -294,6 +298,7 @@ class IntegrityRecordBuilder:
                 metal_resistance_ohm=metal_resistance_ohm,
                 gate_terminal_count=gate_terminal_count,
                 non_gate_terminals=tuple(non_gate_terminals),
+                poly_dead_end_ohm=poly_dead_end_ohm,
             )
         )
 

@@ -544,15 +544,20 @@ feature, not a stepping stone, and `--parasitics` must stay opt-in and
 additive per #216's accepted interface decision **[REPO]**.
 
 **Stage 0 refinement — status: landed (#9918).** On a lumped net whose legs
-mix MOS gates with non-gate terminals, the star keeps the poly term off the
-non-gate legs: the metal backbone keeps the position weights over every leg
-and the poly is re-weighted over the gate legs alone. The legs still sum to
-`resistance_ohm`, which is still the series sum; the ladder still conserves
-it; every other net's legs are byte-identical. The per-net
-`parasitics.nets[].integrity.poly_dominance` block flags the gate-bearing
-nets whose poly term exceeds their metal term. The geometry-derived answer
-to the same over-count remains the resistance graph (§3.D) and
-`klt pex --resistance-network`.
+mix MOS gates with non-gate terminals, Pass 1 measures the dead-end part of
+the poly term from the geometry (the poly outside the box of each
+gate-touching fragment's non-gate ports) and the star keeps that part off the
+non-gate legs: the rest of the total keeps the position weights over every leg
+and the dead-end part is re-weighted over the gate legs alone. Poly that
+carries current between two non-gate ports stays on the backbone. The legs
+still sum to `resistance_ohm`, which is still the series sum; the ladder still
+conserves it; every other net's legs are byte-identical. The per-net
+`parasitics.nets[].integrity.poly_dominance` block reports every net with a
+non-gate terminal whose poly term exceeds its metal term, as `flagged` gate
+poly or `expected` resistor routing. A stub that hangs inside the span of two
+non-gate ports is not separable in a lumped number; the geometry-derived
+answer to that case remains the resistance graph (§3.D) and `klt pex
+--resistance-network`.
 
 ### Stage 1 — the measurement scaffolding (prerequisite, not this document's to build)
 

@@ -6566,8 +6566,8 @@ per-net lumped model would produce.
   > is over-charged the same way: the total sums every branch in series,
   > including stub arms that end on terminals carrying no DC current (e.g.
   > MOS gates), so it overstates the trunk-plus-two-arms path between the
-  > current-carrying terminals. The star keeps such a stub's *poly* off the
-  > non-gate legs (issue #9918, "per-terminal leg R" above), but
+  > current-carrying terminals. The star keeps such a stub's dead-end *poly* off
+  > the non-gate legs (issue #9918, "Dead-end gate poly" below), but
   > `resistance_ohm` itself still includes it and so does the ladder. The
   > true value depends
   > on which terminals carry current and on the boundary conditions, and a
@@ -6592,27 +6592,48 @@ per-net lumped model would produce.
   measurement (that is Option 2, still out of scope — see "What it does
   *not* do" below).
 
-  **Gate poly goes to the gate legs (issue #9918).** The poly role keeps
-  every poly shape outside the channel — a multi-finger device's gate comb,
-  its strap, the lead into a resistor head — so on a net that ties several
-  gates to terminals carrying DC current (a divider node with gate fingers
-  on it) the poly term could be over 90 % of `resistance_ohm`, and the plain
-  split put tens of kiloohms in series with resistor heads whose own metal
-  path is under a hundred ohms. Gate poly carries no DC current, so on a net
-  whose legs mix MOS gates with non-gate terminals the star no longer
-  spreads that term over every leg: the rest of the total (the metal
-  backbone) keeps the position weights over every leg, and the poly term is
-  re-weighted over the gate legs alone, by each gate's distance from the
+  **Dead-end gate poly goes to the gate legs (issue #9918).** The poly role
+  keeps every poly shape outside the channel — a multi-finger device's gate
+  comb, its strap, the lead into a resistor head — so on a net that ties
+  several gates to terminals carrying DC current (a divider node with gate
+  fingers on it) the poly term could be over 90 % of `resistance_ohm`, and the
+  plain split put tens of kiloohms in series with resistor heads whose own
+  metal path is under a hundred ohms. Gate poly carries no DC current, but not
+  every poly ohm of such a net is gate poly: a strip that joins two resistor
+  heads carries the current between them, and moving it onto the gate legs
+  would remove real path resistance. Pass 1 therefore measures the
+  **dead-end** part of the poly term from the geometry. For each poly fragment
+  that touches a gate channel it finds the fragment's *non-gate ports* — its
+  contact landings and its device cut faces other than a gate channel (a
+  resistor head's body) — and takes the through path to be the fragment
+  clipped to the box those ports span, measured by the same square count; a
+  fragment with fewer than two such ports has no through path at all. The rest
+  of the fragment's own term is dead-end, and a fragment that touches no gate
+  channel contributes none.
+
+  On a net whose legs mix MOS gates with non-gate terminals the star then
+  keeps the position weights over every leg for everything but the dead-end
+  part (the metal and the through poly — the *backbone*) and re-weights the
+  dead-end part over the gate legs alone, by each gate's distance from the
   gate group's own centroid. A non-gate leg is therefore cut from the
   backbone only. The legs still sum to `resistance_ohm`, and
   `resistance_ohm`/`by_layer[]` are unchanged — only the legs move, which is
-  what `model_revision` `4` discloses. A net whose legs are all gates, or
-  that has no gate leg, keeps the plain split above: its poly is each leg's
-  own lead, or its own routing. The poly share is
-  `by_layer[poly] / Σ by_layer`, so a net whose `resistance_ohm` another
+  what `model_revision` `4` discloses. The measured part is applied as a share
+  of the net's own `by_layer` total, so a net whose `resistance_ohm` another
   model replaced (`--mom-net`, `klt pex`'s graph-selected scalar) still
-  splits proportionally. `--distributed-rc` does **not** apply this: the
-  ladder conserves the whole total along the terminal order.
+  splits proportionally. A net whose legs are all gates, that has no gate leg,
+  or on which nothing was measured as dead-end keeps the plain split above:
+  its poly is each leg's own lead, its own routing, or a path.
+
+  The rule is one-sided on purpose. A gate stub that sits *between* two
+  non-gate ports — a finger hanging off the strap that joins two resistor
+  heads, inside the span of their ports — cannot be told from the strap in a
+  lumped number and stays on the backbone, and a through path that detours
+  outside the box of its ports is counted as dead-end. Neither is hidden: the
+  `poly_dominance` finding reports the net, and `--resistance-graph` is the
+  geometric answer. `--distributed-rc` does **not** apply the split: the
+  ladder conserves the whole total along the terminal order, and the
+  finding's `reason` says so.
 
 Conductor roles map to the deck's geometry layers: `poly` and each
 `metals[i]` metal-stack layer. Two roles are deliberately excluded because
@@ -9002,7 +9023,7 @@ treat the key as optional.
 | `distributed_rc`       | boolean         | `true` only when `--distributed-rc` was given (issue #977). `false` otherwise, `--critical-net`-only runs included. |
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |
-| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the poly term on the gate legs only, so a non-gate leg carries metal alone; `resistance_ohm` and `by_layer[]` are unchanged). Present only with `--parasitics`; `schema_version` is unchanged. |
+| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged). Present only with `--parasitics`; `schema_version` is unchanged. |
 | `mom_crosscheck`       | object \| null  | Additive field (issue #798). `null` unless `--mom-net <net>` was given, in which case it is the swap-and-measure report for that one net — see "`klt mom` cross-check for one net" above and the field list below. |
 | `mom_rlc_override`     | object \| null  | Additive field (issue #988). `null` unless `--mom-rlc-net <net>` was given, in which case it is the substitution report for that one net — see "Substitute a caller-supplied `klt mom` R/L/C for a critical net" above and the field list below. |
 | `substrate_dc_tie`     | object          | Additive field (issue #1263, extended by issue #1503). The DC reference written for every synthesized substrate net — see "Substrate DC reference" above and the field list below. Always present (never `null`); `nets` is `[]` when this extraction synthesized no substrate identity at all. |
@@ -9083,7 +9104,7 @@ Each `nets[]` entry:
 | `rc_model`       | string          | Additive field (issue #977). `"lumped"` (the star/Gamma-shunt model above, every net unless the next field applies) or `"distributed"` (the `--distributed-rc` ladder — see "Distributed (multi-segment) RC ladder for critical nets" above). |
 | `segments`       | array\<object\> | Additive field (issue #977). The ladder's per-segment resistors, in node order: `{"net_a", "net_b", "resistance_ohm"}`. `[]` unless `rc_model == "distributed"`. |
 | `pin_order`      | integer \| null | Additive field (issue #3937). For `rc_model == "distributed"`, the `order` of the terminal whose `leg_net` is the net's own name (the subcircuit pin) — the ladder's middle node, `N // 2`; the ends are `order` 0 and N-1. `null` for `"lumped"`. |
-| `terminals`      | array\<object\> | One entry per device terminal moved onto its own leg net. For `rc_model == "lumped"`: `{"device", "terminal", "leg_net", "resistance_ohm"}` — `device` is the owning device's `expanded_name()`, `terminal` its terminal name (e.g. `"D"`, `"G"`, `"A"`), `leg_net` the fresh internal node that terminal now connects to (`<net>__t<i>`, or a collision-suffixed variant; `<net>$<n>__t<i>` for a label drawn on several nets — issue #9557), and `resistance_ohm` that leg's own series resistance back to `hub_net` (on a net whose legs mix MOS gates with non-gate terminals the poly term sits on the gate legs only — issue #9918, see "The model: a star topology"). For `rc_model == "distributed"` the shape differs (issue #977): `{"device", "terminal", "leg_net", "order", "capacitance_ff"}` — `order` is the terminal's 0-based position in the ladder's node sequence and `capacitance_ff` its own per-node ground capacitance; resistance lives on `segments[]` instead (between adjacent nodes), not per terminal. **Empty** for the no-device-terminal fallback case above. |
+| `terminals`      | array\<object\> | One entry per device terminal moved onto its own leg net. For `rc_model == "lumped"`: `{"device", "terminal", "leg_net", "resistance_ohm"}` — `device` is the owning device's `expanded_name()`, `terminal` its terminal name (e.g. `"D"`, `"G"`, `"A"`), `leg_net` the fresh internal node that terminal now connects to (`<net>__t<i>`, or a collision-suffixed variant; `<net>$<n>__t<i>` for a label drawn on several nets — issue #9557), and `resistance_ohm` that leg's own series resistance back to `hub_net` (on a net whose legs mix MOS gates with non-gate terminals the dead-end gate poly sits on the gate legs only — issue #9918, see "The model: a star topology"). For `rc_model == "distributed"` the shape differs (issue #977): `{"device", "terminal", "leg_net", "order", "capacitance_ff"}` — `order` is the terminal's 0-based position in the ladder's node sequence and `capacitance_ff` its own per-node ground capacitance; resistance lives on `segments[]` instead (between adjacent nodes), not per terminal. **Empty** for the no-device-terminal fallback case above. |
 | `coupled`        | array\<object\> | This net's vertical-overlap coupling counterparts (issue #760), `{"net", "capacitance_ff", "levels"}`, sorted by counterpart `net`. `capacitance_ff` is the pair's total coupling capacitance summed over every contributing level pair; `levels` lists the contributing `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs. **Empty** when the net has no inter-net crossover. Each pair appears on both endpoints' lists — see `total_coupling_capacitance_ff`. |
 | `by_layer`       | array\<object\> | Additive field (issue #1701). This net's `resistance_ohm`/`capacitance_ff` totals broken down by contributing conductor: `{"layer", "resistance_ohm", "capacitance_ff"}` per role/level with non-zero geometry on this net. See below. |
 | `resistance_ohm_top_cell` | number \| `null` | Additive field (issue #1704). This net's series resistance attributable to geometry drawn directly in the top cell (as opposed to inside an instantiated sub-block) — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
@@ -9640,14 +9661,14 @@ Top-level `parasitics.integrity`:
 | `cap_tolerance` | object | The ground-capacitance reconciliation tolerances in force: `absolute_ff` (`1e-06` — below the report's own 6-decimal fF resolution) and `relative` (`1e-09`). |
 | `max_detail_items` | integer | The cap on every `details` list (`20`). Counts are always complete even when a list truncates. |
 | `nets_checked` | integer | Number of nets the checks ran on (== `len(nets)`). `0` on a run that injected nothing (the block is still present — schema stability). |
-| `nets_with_findings` | integer | Nets with at least one finding (`open`, any island/orphan/suspicious/short count, a `mismatch` capacitance, or a `flagged` `poly_dominance`). `not_applicable` never counts as a finding. |
+| `nets_with_findings` | integer | Nets with at least one finding (`open`, any island/orphan/suspicious/short count, a `mismatch` capacitance, or a `flagged` `poly_dominance` — an `expected` one is not a finding). `not_applicable` never counts as a finding. |
 | `open_nets` | integer | Nets whose `open.status` is `"open"`. |
 | `island_components` | integer | Total island components across all nets. A fully detached node is both an island and an orphan — the two definitions genuinely overlap, by design. |
 | `orphan_nodes` | integer | Total orphan nodes across all nets. |
 | `suspicious_resistors` | integer | Total malformed resistors across all nets. |
 | `short_candidates` | integer | Total cross-net short candidates across all nets. |
 | `capacitance_mismatches` | integer | Nets whose ground-capacitance reconciliation status is `"mismatch"`. |
-| `poly_dominant_nets` | integer | Additive counter (issue #9918). Nets whose `poly_dominance.status` is `"flagged"`: the poly term exceeds the metal term on a net that has both a MOS gate leg and a non-gate leg. |
+| `poly_dominant_nets` | integer | Additive counter (issue #9918). Nets whose `poly_dominance.status` is `"flagged"` or `"expected"`: the poly term exceeds the metal term on a net that has at least one non-gate leg. Only the `flagged` ones — gate poly — also count in `nets_with_findings`. |
 
 The summary carries no net names — per-net detail lives on the nets
 themselves, so rerun canonicalization re-sorts it together with each entry.
@@ -9662,7 +9683,7 @@ Per net, `nets[].integrity`:
 | `suspicious_resistors` | object | Malformed resistors this net emitted, diagnosed before any graph arithmetic so a malformed value can neither crash the checker nor leak into the JSON: `negative`, `zero`, `non_finite` (NaN/±Inf — the value serializes as `null`), `self_loop` (a resistor with both endpoints on one node). Each detail: `{"device", "node_a", "node_b", "resistance_ohm", "issues"}` with `issues` sorted, details sorted by device name. Intentional substrate DC ties are excluded. |
 | `short_candidates` | object | Injected parasitic resistors whose endpoints resolve to **different owners** — a different original net, or the shared ground — at or below `short_threshold_ohm` (default `1.0`, comparison **inclusive**: exactly at the threshold is a candidate). Each detail adds `owner_a`/`owner_b` (net ids, or `"ground"`). Attributed to exactly the net that emitted the resistor — never double-reported. Ordinary within-net segments (including ones clamped to the extractor's `1e-3` Ω minimum), drawn functional resistors (which are not part of this network at all), and the `1e12` Ω substrate DC ties are never short candidates. |
 | `capacitance` | object | Ground-capacitance reconciliation: `declared_ff` (the net's declared total) vs `computed_ff` (the sum of its emitted ground-capacitor values — each read back from the created device's own `C` parameter, so a capacitor whose emitted value went wrong is caught rather than the declared total being compared to a copy of itself — **each capacitor counted exactly once**; coupling capacitance is kept separate and never enters the sum), `delta_ff` = computed − declared, `status` (`"pass"` when `|delta| <= max(absolute_ff, relative × |declared|)`; `"mismatch"` otherwise — including when either side is non-finite, which also serializes its value as `null`; `"not_applicable"` only for a replacement model that declares itself incomparable, with its `reason`), plus the echoed `tolerance`. The current MoM substitutions stay checkable: they rewrite the declared entry *before* emission, so declared and emitted still describe the same capacitance. |
-| `poly_dominance` | object | Additive (issue #9918). Whether gate poly dominates the series sum of a net that also has terminals carrying current — the one check that reads the net's measured role terms (`by_layer[]`) rather than its emitted cards. `status` is `"flagged"` when `poly_resistance_ohm` (the net's `by_layer` poly term) exceeds `metal_resistance_ohm` (the sum of its `metal<i>` terms) **and** the net has at least one MOS gate leg and at least one non-gate leg: the star kept the poly term off the non-gate legs ("The model: a star topology"), so a non-gate terminal whose own path really runs through poly is under-counted, and the `reason` names `--resistance-graph` as the cross-check. `"pass"` is such a mixed net whose poly term does not exceed its metal term (equality included). `"not_applicable"` covers every other net, with the `reason` saying which: a `reduced` net (its legs come from the solved resistance graph, not the lumped role sum), a net that emitted no leg resistor (`drop-r`, or no device terminal), a net with no MOS gate leg (its poly is its own routing, in every terminal's path — a poly-resistor chain's internal node is the common case and is deliberately not a finding), a net with no non-gate leg (every leg is a gate, so the poly term is each leg's own lead resistance), or a non-finite role term (`suspicious_resistors` owns malformed values). `non_gate_terminals` lists each non-gate leg as `<device>.<terminal>` in emission order, capped at `max_detail_items` (`details_truncated`), while `non_gate_terminal_count` is always complete. |
+| `poly_dominance` | object | Additive (issue #9918). Whether poly dominates the series sum of a net that has terminals carrying current — the one check that reads the net's measured role terms (`by_layer[]`) rather than its emitted cards, and reports the measured condition whatever the emitted topology did with it. It applies to every net with a non-gate leg: `poly_resistance_ohm` (the net's `by_layer` poly term) exceeds `metal_resistance_ohm` (the sum of its `metal<i>` terms). `cause` says what that most likely is — `"gate_poly"` when the net also has a MOS gate leg (`gate_terminal_count` > 0: a gate lead or stub in the series sum, the possible error the star's gate split exists for) and `"resistor_routing"` when it has none (a poly resistor's node is poly-dominated by construction: expected). `status` follows the cause: `"flagged"` for `gate_poly`, a finding; `"expected"` for `resistor_routing`, reported and counted in `poly_dominant_nets` but not a finding, because a healthy extraction of a poly resistor trips nothing; `"pass"` when the poly term does not exceed the metal term (equality included; `cause` is `null`); `"not_applicable"` for a `reduced` net (its legs come from the solved resistance graph, not the lumped role sum), a net that emitted no leg resistor (`drop-r`, or no device terminal), a net with no non-gate leg (every leg is a gate, so the poly term is each leg's own lead resistance), or a non-finite role term (`suspicious_resistors` owns malformed values). `poly_dead_end_ohm` is the part of the poly term Pass 1 measured as dead-end gate branch (`null` when none was measured, e.g. a net with no gate leg); only a lumped star applies it, and the `reason` of a `flagged` net says which topology was written — the star's dead-end split, the distributed ladder that conserves the whole total with no correction, or a star that found nothing to move — with `--resistance-graph` named as the cross-check. `non_gate_terminals` lists each non-gate leg as `<device>.<terminal>` in emission order, capped at `max_detail_items` (`details_truncated`), while `non_gate_terminal_count` is always complete. |
 
 Example — a healthy lumped net (and the summary of a clean run) as emitted:
 
@@ -9705,30 +9726,54 @@ Example — a healthy lumped net (and the summary of a clean run) as emitted:
     "tolerance": { "absolute_ff": 1e-06, "relative": 1e-09 }
   },
   "poly_dominance": {
-    "status": "not_applicable",
+    "status": "pass",
+    "cause": null,
     "poly_resistance_ohm": 0.0,
     "metal_resistance_ohm": 38.2,
+    "poly_dead_end_ohm": null,
+    "gate_terminal_count": 0,
     "non_gate_terminal_count": 2,
     "non_gate_terminals": ["$3.D", "$4.S"],
     "details_truncated": false,
-    "reason": "no MOS gate leg: the poly term is this net's own routing, in every terminal's path"
+    "reason": null
   }
 }
 ```
 
 The `poly_dominance` block of a gate-bearing net the finding does flag —
 a divider node with gate fingers and a resistor head on it, as in issue
-#9918:
+#9918 (`poly_dead_end_ohm` is the part the star moved onto the gate legs):
 
 ```json
 "poly_dominance": {
   "status": "flagged",
+  "cause": "gate_poly",
   "poly_resistance_ohm": 1486.4095,
   "metal_resistance_ohm": 15.2381,
+  "poly_dead_end_ohm": 1421.0536,
+  "gate_terminal_count": 4,
   "non_gate_terminal_count": 1,
   "non_gate_terminals": ["$5.A"],
   "details_truncated": false,
-  "reason": "poly series R exceeds metal series R on a net with both MOS gate and non-gate legs; the star keeps the poly term off the non-gate legs, so a non-gate terminal whose own path runs through poly is under-counted -- cross-check with --resistance-graph"
+  "reason": "poly series R exceeds metal series R on a net with both MOS gate and non-gate legs; the star kept the measured dead-end gate poly (poly_dead_end_ohm) off the non-gate legs; poly that joins non-gate ports stays on the backbone -- cross-check with --resistance-graph"
+}
+```
+
+and the far end of that resistor, which is poly-dominated by construction —
+reported, counted in `poly_dominant_nets`, and not a finding:
+
+```json
+"poly_dominance": {
+  "status": "expected",
+  "cause": "resistor_routing",
+  "poly_resistance_ohm": 50.61,
+  "metal_resistance_ohm": 13.913,
+  "poly_dead_end_ohm": null,
+  "gate_terminal_count": 0,
+  "non_gate_terminal_count": 1,
+  "non_gate_terminals": ["$5.B"],
+  "details_truncated": false,
+  "reason": "poly series R exceeds metal series R on a net with no MOS gate leg: the poly is this net's own routing, in every terminal's path (expected for a poly resistor's node)"
 }
 ```
 

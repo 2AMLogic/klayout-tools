@@ -489,16 +489,17 @@ spread across matched devices".
 leg-value change they accompany is disclosed by the revision field.** Issue
 #9918 added `poly_dominance` to every `klt extract --parasitics`
 `parasitics.nets[].integrity` block (a status object in the `open` /
-`capacitance` manner: `status`, `poly_resistance_ohm`,
-`metal_resistance_ohm`, `non_gate_terminal_count`, `non_gate_terminals`,
-`details_truncated`, `reason`) and `poly_dominant_nets` to the
+`capacitance` manner: `status` (`flagged`, `expected`, `pass` or
+`not_applicable`), `cause`, `poly_resistance_ohm`, `metal_resistance_ohm`,
+`poly_dead_end_ohm`, `gate_terminal_count`, `non_gate_terminal_count`,
+`non_gate_terminals`, `details_truncated`, `reason`) and `poly_dominant_nets` to the
 `parasitics.integrity` summary — and, through `klt pex`'s verbatim
 propagation, to `extraction.parasitic_integrity` and its summed multi-top
 form. No field was removed, renamed or retyped, so **no `schema_version`
 bump**; a consumer must treat the counter as optional on reports written
 before the change (`klt pex`'s multi-top sum emits it only when a leg's
-report carries it). The same change moves a lumped star's poly term onto
-its MOS gate legs, which alters the leg values in
+report carries it). The same change moves the dead-end part of a lumped
+star's poly term onto its MOS gate legs, which alters the leg values in
 `parasitics.nets[].terminals[]` (`resistance_ohm`) — not a net's
 `resistance_ohm`, `by_layer[]` or any capacitance — on a net that mixes gate
 and non-gate terminals, and that is what `parasitics.model_revision` `4`

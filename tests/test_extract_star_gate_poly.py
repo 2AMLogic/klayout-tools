@@ -1,4 +1,4 @@
-"""Gate poly goes to the gate legs of a lumped star (issue #9918).
+"""Dead-end gate poly goes to the gate legs of a lumped star (issue #9918).
 
 `--parasitics` sums a net's series R over its conductor roles -- poly
 included, minus the MOS *channel* (#226) -- and distributes the total as a
@@ -8,18 +8,25 @@ net that ties several gates to a terminal carrying DC current (a resistor
 divider node with gate fingers on it) the poly term dominated
 `resistance_ohm` and the star put it in series with the resistor heads.
 
-The fix is the "each terminal's own path" option of the issue: a net with
-both MOS gate and non-gate terminals splits its budget into a backbone part
-(every non-poly role) and the poly part, the poly is re-weighted over the
-gate legs alone, and a non-gate leg carries metal only. The legs still sum
-to the net's total. `parasitics.integrity` additionally reports a
-`poly_dominance` finding when a gate-bearing net's poly term exceeds its
-metal term while it has non-gate terminals.
+The fix is the "each terminal's own path" option of the issue: Pass 1
+measures the *dead-end* part of the poly term from the geometry
+(`poly_dead_end_ohm`, tests in `tests/test_extract_poly_dead_end.py`), and a
+net with both MOS gate and non-gate terminals splits its budget into a
+backbone part (the metal and every poly ohm on a path between non-gate
+ports) and that dead-end part; the dead-end part is re-weighted over the gate
+legs alone, and a non-gate leg carries backbone only. The legs still sum to
+the net's total. Poly that joins two resistor heads is *not* dead-end and
+stays on the backbone. `parasitics.integrity` additionally reports a
+`poly_dominance` finding whenever a net with non-gate terminals has a poly
+term above its metal term, with a `cause` that separates a poly resistor's
+own routing from gate poly, and a reason that names what the emitted
+topology did with it.
 
 This module pins the pure helpers on hand-built `by_layer` lists and an
-in-memory circuit (no GDS deck), the `poly_dominance` block on hand-built
-integrity records, and `_inject_parasitics` on that circuit; the sky130
-end-to-end case lives in `tests/test_extract_star_gate_poly_report.py`.
+in-memory circuit (no GDS deck), and `_inject_parasitics` on that circuit.
+The `poly_dominance` block on hand-built integrity records is in
+`tests/test_parasitic_integrity_poly_dominance.py`; the sky130 end-to-end
+case lives in `tests/test_extract_star_gate_poly_report.py`.
 """
 
 from __future__ import annotations
@@ -31,24 +38,18 @@ import pytest
 
 from klayout_tools.extract_parasitics import _inject_parasitics
 from klayout_tools.extract_star_gate_poly import (
+    dead_end_share,
     gate_terminal_flags,
     metal_resistance_ohm,
     poly_dominance_fields,
     poly_resistance_ohm,
-    poly_resistance_share,
     star_leg_resistances,
-)
-from klayout_tools.parasitic_integrity import (
-    GROUND_OWNER,
-    MAX_DETAIL_ITEMS,
-    IntegrityRecordBuilder,
-    ParasiticNetworkRecord,
-    check_parasitic_network,
-    empty_integrity_summary,
 )
 
 #: A gate-bearing net's `by_layer[]`: the poly term dwarfs the metal.
 POLY_OHM, METAL_OHM = 1000.0, 10.0
+#: ...and Pass 1 measured all of that poly as dead-end gate branch.
+DEAD_END_OHM = POLY_OHM
 MIXED_BY_LAYER = [
     {"layer": "poly", "resistance_ohm": POLY_OHM, "capacitance_ff": 1.0},
     {"layer": "metal0", "resistance_ohm": METAL_OHM, "capacitance_ff": 1.0},
@@ -56,7 +57,7 @@ MIXED_BY_LAYER = [
 
 
 # ---------------------------------------------------------------------------
-# Pure helpers: the role terms and the poly share
+# Pure helpers: the role terms and the dead-end share
 # ---------------------------------------------------------------------------
 
 
@@ -75,22 +76,40 @@ def test_role_terms_of_a_net_without_a_breakdown_are_zero():
     assert poly_resistance_ohm(None) == 0.0
     assert metal_resistance_ohm([]) == 0.0
     assert poly_resistance_ohm([{"layer": "metal0"}]) == 0.0
-    assert poly_resistance_share(None) == 0.0
-    assert poly_resistance_share([]) == 0.0
-    assert poly_resistance_share([{"layer": "poly", "resistance_ohm": 0.0}]) == 0.0
+    assert dead_end_share(None, 5.0) == 0.0
+    assert dead_end_share([], 5.0) == 0.0
+    assert dead_end_share([{"layer": "poly", "resistance_ohm": 0.0}], 5.0) == 0.0
 
 
-def test_poly_share_is_the_poly_fraction_of_the_role_sum():
-    assert poly_resistance_share(MIXED_BY_LAYER) == pytest.approx(1000.0 / 1010.0)
-    only_poly = [{"layer": "poly", "resistance_ohm": 4.0}]
-    assert poly_resistance_share(only_poly) == pytest.approx(1.0)
+def test_dead_end_share_is_the_measured_fraction_of_the_role_sum():
+    assert dead_end_share(MIXED_BY_LAYER, 1000.0) == pytest.approx(1000.0 / 1010.0)
+    assert dead_end_share(MIXED_BY_LAYER, 400.0) == pytest.approx(400.0 / 1010.0)
     # A single-pass iterable is fine: the breakdown is read once.
-    assert poly_resistance_share(iter(MIXED_BY_LAYER)) == pytest.approx(1000.0 / 1010.0)
+    assert dead_end_share(iter(MIXED_BY_LAYER), 400.0) == pytest.approx(400.0 / 1010.0)
+
+
+def test_dead_end_share_is_zero_without_a_measurement_and_clamped_above():
+    """`None` (Pass 1 measured nothing) and `0.0` (every gate-touching
+    fragment is a through path) both leave the plain star; a measurement
+    larger than the breakdown it is applied to cannot exceed the whole."""
+    assert dead_end_share(MIXED_BY_LAYER, None) == 0.0
+    assert dead_end_share(MIXED_BY_LAYER, 0.0) == 0.0
+    assert dead_end_share(MIXED_BY_LAYER, -3.0) == 0.0
+    # The dead-end part is a part of the poly term: it is capped there.
+    assert dead_end_share(MIXED_BY_LAYER, 5000.0) == pytest.approx(1000.0 / 1010.0)
+    assert dead_end_share([{"layer": "metal0", "resistance_ohm": 100.0}], 40.0) == 0.0
 
 
 # ---------------------------------------------------------------------------
 # Terminal census and leg resistances on an in-memory circuit
 # ---------------------------------------------------------------------------
+
+
+def _legs(total, dead_end_ohm, refs, hub_only, *, by_layer=MIXED_BY_LAYER):
+    """`star_leg_resistances` on a net entry carrying ``by_layer`` and the
+    ``poly_dead_end_ohm`` Pass 1 would have measured (``None``: none)."""
+    entry = {"by_layer": by_layer, "poly_dead_end_ohm": dead_end_ohm}
+    return star_leg_resistances(total, entry, refs, hub_only)
 
 
 def _mixed_circuit(terminals):
@@ -136,7 +155,11 @@ def _mixed_circuit(terminals):
 def test_gate_flags_recognise_only_the_mos_gate():
     built = _mixed_circuit([("M", "G"), ("M", "D"), ("R", "A")])
     assert gate_terminal_flags(built.refs) == [True, False, False]
-    fields = poly_dominance_fields(MIXED_BY_LAYER, built.refs)
+    fields = poly_dominance_fields(MIXED_BY_LAYER, built.refs, 400.0)
+    assert fields["poly_dead_end_ohm"] == 400.0
+    assert (
+        poly_dominance_fields(MIXED_BY_LAYER, built.refs)["poly_dead_end_ohm"] is None
+    )
     assert fields["poly_resistance_ohm"] == pytest.approx(POLY_OHM)
     assert fields["metal_resistance_ohm"] == pytest.approx(METAL_OHM)
     assert fields["gate_terminal_count"] == 1
@@ -150,14 +173,14 @@ def test_legs_put_the_poly_on_the_gate_leg_only():
     leg carries the whole poly term."""
     total = POLY_OHM + METAL_OHM
     built = _mixed_circuit([("M", "G"), ("R", "A")])
-    assert star_leg_resistances(total, MIXED_BY_LAYER, built.refs, frozenset()) == [
+    assert _legs(total, DEAD_END_OHM, built.refs, frozenset()) == [
         pytest.approx(METAL_OHM * 0.5 + POLY_OHM),
         pytest.approx(METAL_OHM * 0.5),
     ]
     # The legs follow the refs' order, whatever terminals were connected first.
     built = _mixed_circuit([("R", "A"), ("M", "G")])
     assert gate_terminal_flags(built.refs) == [True, False]
-    assert star_leg_resistances(total, MIXED_BY_LAYER, built.refs, frozenset()) == [
+    assert _legs(total, DEAD_END_OHM, built.refs, frozenset()) == [
         pytest.approx(METAL_OHM * 0.5 + POLY_OHM),
         pytest.approx(METAL_OHM * 0.5),
     ]
@@ -168,9 +191,7 @@ def test_legs_still_sum_to_the_total_with_two_non_gate_terminals():
     centroid is at 10/3 and the position weights are 0.25, 0.25, 0.5. The
     lone gate leg takes the whole poly term on top of its backbone share."""
     built = _mixed_circuit([("M", "G"), ("M", "D"), ("R", "A")])
-    legs = star_leg_resistances(
-        POLY_OHM + METAL_OHM, MIXED_BY_LAYER, built.refs, frozenset()
-    )
+    legs = _legs(POLY_OHM + METAL_OHM, DEAD_END_OHM, built.refs, frozenset())
     assert legs[0] == pytest.approx(METAL_OHM * 0.25 + POLY_OHM)
     assert legs[1] == pytest.approx(METAL_OHM * 0.25)
     assert legs[2] == pytest.approx(METAL_OHM * 0.5)
@@ -180,11 +201,11 @@ def test_legs_still_sum_to_the_total_with_two_non_gate_terminals():
 def test_legs_fall_back_to_the_plain_star_without_a_poly_term():
     built = _mixed_circuit([("M", "G"), ("R", "A")])
     metal_only = [{"layer": "metal0", "resistance_ohm": 100.0}]
-    assert star_leg_resistances(100.0, metal_only, built.refs, frozenset()) == [
+    assert _legs(100.0, 40.0, built.refs, frozenset(), by_layer=metal_only) == [
         pytest.approx(50.0),
         pytest.approx(50.0),
     ]
-    assert star_leg_resistances(100.0, None, built.refs, frozenset()) == [
+    assert _legs(100.0, 40.0, built.refs, frozenset(), by_layer=None) == [
         pytest.approx(50.0),
         pytest.approx(50.0),
     ]
@@ -192,17 +213,40 @@ def test_legs_fall_back_to_the_plain_star_without_a_poly_term():
 
 def test_legs_fall_back_to_the_plain_star_when_every_leg_is_a_gate():
     built = _mixed_circuit([("M", "G")])
-    assert star_leg_resistances(1010.0, MIXED_BY_LAYER, built.refs, frozenset()) == [
+    assert _legs(1010.0, DEAD_END_OHM, built.refs, frozenset()) == [
         pytest.approx(1010.0)
     ]
 
 
 def test_legs_fall_back_to_the_plain_star_when_no_leg_is_a_gate():
     built = _mixed_circuit([("R", "A"), ("R", "B")])
-    assert star_leg_resistances(1010.0, MIXED_BY_LAYER, built.refs, frozenset()) == [
+    assert _legs(1010.0, DEAD_END_OHM, built.refs, frozenset()) == [
         pytest.approx(505.0),
         pytest.approx(505.0),
     ]
+
+
+def test_legs_keep_through_poly_on_the_backbone():
+    """Only the measured dead-end part moves. Of the 1000 ohm poly term 400
+    is dead-end gate branch; the other 600 joins non-gate ports and is in
+    every leg's backbone with the 10 ohm of metal (610 * 0.5 per leg), so the
+    non-gate leg keeps 305 ohm where moving the whole poly term would have
+    left it 5."""
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    legs = _legs(POLY_OHM + METAL_OHM, 400.0, built.refs, frozenset())
+    assert legs == [pytest.approx(305.0 + 400.0), pytest.approx(305.0)]
+    assert sum(legs) == pytest.approx(POLY_OHM + METAL_OHM)
+
+
+def test_legs_use_the_plain_star_when_nothing_is_dead_end():
+    """`0.0` measured (every poly fragment that touches a gate also joins
+    non-gate ports) and `None` (not measured) are the pre-#9918 legs."""
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    for dead_end in (0.0, None):
+        assert _legs(1010.0, dead_end, built.refs, frozenset()) == [
+            pytest.approx(505.0),
+            pytest.approx(505.0),
+        ]
 
 
 def test_hub_only_non_gate_leg_does_not_trigger_the_split():
@@ -210,7 +254,7 @@ def test_hub_only_non_gate_leg_does_not_trigger_the_split():
     the hub has no non-gate *leg* to keep the poly off, so the gate leg
     keeps the whole total."""
     built = _mixed_circuit([("M", "G"), ("R", "A")])
-    assert star_leg_resistances(1010.0, MIXED_BY_LAYER, built.refs, frozenset({1})) == [
+    assert _legs(1010.0, DEAD_END_OHM, built.refs, frozenset({1})) == [
         pytest.approx(1010.0),
         0.0,
     ]
@@ -236,7 +280,10 @@ def _inject(terminals, entry_extra=None):
 
 
 def test_inject_keeps_gate_poly_off_the_non_gate_leg_and_flags_the_net():
-    report = _inject([("M", "G"), ("R", "A")], {"by_layer": MIXED_BY_LAYER})
+    report = _inject(
+        [("M", "G"), ("R", "A")],
+        {"by_layer": MIXED_BY_LAYER, "poly_dead_end_ohm": DEAD_END_OHM},
+    )
     (entry,) = report["nets"]
     legs = {
         (t["device"], t["terminal"]): t["resistance_ohm"] for t in entry["terminals"]
@@ -251,18 +298,42 @@ def test_inject_keeps_gate_poly_off_the_non_gate_leg_and_flags_the_net():
 
     dominance = entry["integrity"]["poly_dominance"]
     assert dominance["status"] == "flagged"
+    assert dominance["cause"] == "gate_poly"
     assert dominance["poly_resistance_ohm"] == pytest.approx(POLY_OHM)
     assert dominance["metal_resistance_ohm"] == pytest.approx(METAL_OHM)
+    assert dominance["poly_dead_end_ohm"] == pytest.approx(DEAD_END_OHM)
+    assert dominance["gate_terminal_count"] == 1
     assert dominance["non_gate_terminal_count"] == 1
     assert dominance["non_gate_terminals"] == ["R.A"]
     assert dominance["details_truncated"] is False
-    assert "--resistance-graph" in dominance["reason"]
+    assert "dead-end gate poly" in dominance["reason"]
     assert report["integrity"]["poly_dominant_nets"] == 1
     assert report["integrity"]["nets_with_findings"] == 1
 
 
+def test_inject_keeps_through_poly_on_the_non_gate_leg():
+    """Judge finding 1 at the injection level: with 600 of the 1000 ohm poly
+    on a path between non-gate ports, the non-gate leg keeps its share of
+    that 600 -- the legs of the resistor head are not stripped of the poly
+    that carries the current."""
+    report = _inject(
+        [("M", "G"), ("R", "A")],
+        {"by_layer": MIXED_BY_LAYER, "poly_dead_end_ohm": 400.0},
+    )
+    (entry,) = report["nets"]
+    legs = {
+        (t["device"], t["terminal"]): t["resistance_ohm"] for t in entry["terminals"]
+    }
+    assert legs[("R", "A")] == pytest.approx(305.0, abs=1e-4)
+    assert legs[("M", "G")] == pytest.approx(705.0, abs=1e-4)
+    assert sum(legs.values()) == pytest.approx(entry["resistance_ohm"], abs=1e-4)
+    assert entry["integrity"]["poly_dominance"]["poly_dead_end_ohm"] == 400.0
+
+
 def test_inject_gate_only_net_keeps_the_plain_star():
-    report = _inject([("M", "G")], {"by_layer": MIXED_BY_LAYER})
+    report = _inject(
+        [("M", "G")], {"by_layer": MIXED_BY_LAYER, "poly_dead_end_ohm": DEAD_END_OHM}
+    )
     (entry,) = report["nets"]
     (leg,) = entry["terminals"]
     assert leg["resistance_ohm"] == pytest.approx(POLY_OHM + METAL_OHM)
@@ -273,6 +344,18 @@ def test_inject_gate_only_net_keeps_the_plain_star():
     assert report["integrity"]["nets_with_findings"] == 0
 
 
+def test_inject_without_a_dead_end_measurement_keeps_the_plain_star():
+    """A breakdown but no `poly_dead_end_ohm` (a caller that never ran Pass
+    1's measurement): the plain star, and the finding says why."""
+    report = _inject([("M", "G"), ("R", "A")], {"by_layer": MIXED_BY_LAYER})
+    (entry,) = report["nets"]
+    assert [t["resistance_ohm"] for t in entry["terminals"]] == [505.0, 505.0]
+    dominance = entry["integrity"]["poly_dominance"]
+    assert dominance["status"] == "flagged"
+    assert dominance["poly_dead_end_ohm"] is None
+    assert "no dead-end gate poly was measured" in dominance["reason"]
+
+
 def test_inject_without_a_breakdown_keeps_the_plain_star():
     report = _inject([("M", "G"), ("R", "A")])
     (entry,) = report["nets"]
@@ -280,148 +363,3 @@ def test_inject_without_a_breakdown_keeps_the_plain_star():
     # No poly term, no metal term: nothing to compare, and no finding.
     assert entry["integrity"]["poly_dominance"]["status"] == "pass"
     assert report["integrity"]["poly_dominant_nets"] == 0
-
-
-# ---------------------------------------------------------------------------
-# Integrity checker: the `poly_dominance` block on a hand-built record
-# ---------------------------------------------------------------------------
-
-
-def _mixed_net_builder(*, rc_model="lumped", **overrides):
-    """One two-leg star net (`N`) with the `poly_dominance` inputs of a
-    gate-bearing, poly-dominated net, plus any ``overrides``."""
-    b = IntegrityRecordBuilder()
-    ground = b.add_node("vsubs", GROUND_OWNER)
-    hub = b.add_node("N", 1)
-    gate = b.add_node("N__t0", 1)
-    head = b.add_node("N__t1", 1)
-    b.add_resistor("N_t0", gate, hub, 1005.0, 1)
-    b.add_resistor("N_t1", head, hub, 5.0, 1)
-    b.add_ground_capacitor("N", hub, ground, 2.0, 1)
-    kwargs = {
-        "poly_resistance_ohm": 1000.0,
-        "metal_resistance_ohm": 10.0,
-        "gate_terminal_count": 1,
-        "non_gate_terminals": ("R.A",),
-    }
-    kwargs.update(overrides)
-    b.add_net(1, "N", rc_model, (gate, head), 2.0, **kwargs)
-    return b
-
-
-def _dominance(builder, **record_overrides):
-    result = check_parasitic_network(
-        builder.build(ParasiticNetworkRecord(**record_overrides))
-    )
-    return result, result["nets"][0]["poly_dominance"]
-
-
-def test_integrity_flags_poly_above_metal_on_a_mixed_net():
-    result, block = _dominance(_mixed_net_builder())
-    assert block["status"] == "flagged"
-    assert block["poly_resistance_ohm"] == 1000.0
-    assert block["metal_resistance_ohm"] == 10.0
-    assert block["non_gate_terminal_count"] == 1
-    assert block["non_gate_terminals"] == ["R.A"]
-    assert block["details_truncated"] is False
-    assert block["reason"].startswith("poly series R exceeds metal series R")
-    assert "--resistance-graph" in block["reason"]
-    assert result["poly_dominant_nets"] == 1
-    assert result["nets_with_findings"] == 1
-
-
-def test_integrity_passes_poly_at_or_below_metal():
-    for poly, metal in ((10.0, 10.0), (5.0, 10.0), (0.0, 0.0)):
-        result, block = _dominance(
-            _mixed_net_builder(poly_resistance_ohm=poly, metal_resistance_ohm=metal)
-        )
-        assert block["status"] == "pass", (poly, metal)
-        assert block["reason"] is None
-        assert result["poly_dominant_nets"] == 0
-        assert result["nets_with_findings"] == 0
-
-
-def test_integrity_counts_a_flagged_net_once_alongside_other_findings():
-    b = _mixed_net_builder()
-    stray = b.add_node("N_bad", 1)
-    b.add_resistor("N_bad", stray, stray, -1.0, 1)
-    result = check_parasitic_network(b.build(ParasiticNetworkRecord()))
-    assert result["poly_dominant_nets"] == 1
-    assert result["suspicious_resistors"] == 1
-    assert result["nets_with_findings"] == 1
-
-
-@pytest.mark.parametrize(
-    ("overrides", "reason_prefix"),
-    [
-        ({"gate_terminal_count": 0}, "no MOS gate leg"),
-        ({"non_gate_terminals": ()}, "no non-gate leg"),
-    ],
-)
-def test_integrity_is_not_applicable_without_a_mixed_leg_set(overrides, reason_prefix):
-    result, block = _dominance(_mixed_net_builder(**overrides))
-    assert block["status"] == "not_applicable"
-    assert block["reason"].startswith(reason_prefix)
-    assert result["poly_dominant_nets"] == 0
-    assert result["nets_with_findings"] == 0
-
-
-def test_integrity_is_not_applicable_without_leg_resistors():
-    b = _mixed_net_builder()
-    b.add_net(
-        2,
-        "D",
-        "lumped",
-        (),
-        0.0,
-        network_dropped=True,
-        poly_resistance_ohm=1000.0,
-        metal_resistance_ohm=10.0,
-        gate_terminal_count=1,
-        non_gate_terminals=("R.A",),
-    )
-    result = check_parasitic_network(b.build(ParasiticNetworkRecord()))
-    block = result["nets"][1]["poly_dominance"]
-    assert block["status"] == "not_applicable"
-    assert block["reason"] == "no leg resistors emitted for this net"
-    assert result["poly_dominant_nets"] == 1
-    assert result["nets_with_findings"] == 1
-
-
-def test_integrity_is_not_applicable_on_a_reduced_net():
-    result, block = _dominance(_mixed_net_builder(rc_model="reduced"))
-    assert block["status"] == "not_applicable"
-    assert block["reason"].startswith("reduced network")
-    assert result["poly_dominant_nets"] == 0
-    assert result["nets_with_findings"] == 0
-
-
-def test_integrity_is_not_applicable_for_a_non_finite_role_term():
-    result, block = _dominance(_mixed_net_builder(poly_resistance_ohm=float("nan")))
-    assert block["status"] == "not_applicable"
-    assert block["poly_resistance_ohm"] is None
-    assert block["reason"] == "poly or metal series term is not finite"
-
-
-def test_integrity_truncates_the_terminal_list_but_keeps_the_count():
-    terminals = tuple(f"R{i}.A" for i in range(MAX_DETAIL_ITEMS + 5))
-    result, block = _dominance(_mixed_net_builder(non_gate_terminals=terminals))
-    assert block["status"] == "flagged"
-    assert block["non_gate_terminal_count"] == MAX_DETAIL_ITEMS + 5
-    assert block["non_gate_terminals"] == list(terminals[:MAX_DETAIL_ITEMS])
-    assert block["details_truncated"] is True
-
-
-def test_integrity_legacy_record_without_the_census_is_not_applicable():
-    b = IntegrityRecordBuilder()
-    hub = b.add_node("N", 1)
-    leg = b.add_node("N__t0", 1)
-    b.add_resistor("N_t0", leg, hub, 1.0, 1)
-    b.add_net(1, "N", "lumped", (leg,), 0.0)
-    result, block = _dominance(b)
-    assert block["status"] == "not_applicable"
-    assert result["poly_dominant_nets"] == 0
-
-
-def test_empty_summary_carries_the_new_counter():
-    assert empty_integrity_summary()["poly_dominant_nets"] == 0

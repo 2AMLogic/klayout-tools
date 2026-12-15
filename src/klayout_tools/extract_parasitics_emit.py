@@ -316,7 +316,7 @@ def emit_star_topology(
     """Star topology (issue #592). The net itself is the hub, and every
     device terminal moves to a fresh leg net with a series resistor back to
     the hub. The resistor is the net's total R times the terminal's weight
-    (poly on the gate legs only, issue #9918 -- ``star_leg_resistances``).
+    (dead-end gate poly on the gate legs only, issue #9918).
 
     Terminals in ``hub_only`` stay on the hub with no leg or resistor. These
     are all terminals under ``drop-r`` (issue #3056) and the body-class
@@ -325,7 +325,7 @@ def emit_star_topology(
     entry, net, origin_id = site.entry, site.net, site.origin_id
     emission = NetEmission(net, entry["net"], site.net_uid, site.r_total_ohm)
     leg_ohms = star_leg_resistances(
-        site.r_total_ohm, entry.get("by_layer"), site.terminal_refs, hub_only
+        site.r_total_ohm, entry, site.terminal_refs, hub_only
     )
     for i, (term_ref, leg_r_ohm) in enumerate(
         zip(site.terminal_refs, leg_ohms, strict=True)
