@@ -1785,9 +1785,16 @@ corner points: an unfinished shard's decks are reported `error` with
 diagnostic code `batch_shard_unfinished`, and `environment.remote` carries
 `unfinished_shards[]` (`index`, `job_id`, `state`, `unit_ids`) and
 `resumable: true`. A shard whose job is gone reports `lost_shard`. A shard
-recorded as `pending` or `submitted` reads `unlaunched`, and its
-diagnostic names the remedy: `--attach` launches nothing, so the request is
-re-run with `--submit-only` to launch that shard (below).
+whose job the fleet cancelled contributes failed decks in both plain and
+partial attach ([#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)).
+Its decks receive the diagnostic `batch_job_cancelled`. Attach clears their
+stale artifacts, collects the other shards in request order, and writes the
+combined report with `status: "error"` and exit code `4`.
+
+A confirmed cancellation is terminal even if the map still says
+`submitted`. Only unfinished shards appear in `unfinished_shards[]`. A
+shard still awaiting launch reads `unlaunched`. Re-run the same
+`--submit-only` request to launch it under its recorded job ID.
 
 **A split `decks` request submits and resumes the same way** ([#9904](https://github.com/2AMLogic/klayout-tools/issues/9904)).
 A deck list that `--max-units-per-job` / `batch.max_units_per_job` splits
@@ -2060,9 +2067,12 @@ If it cannot confirm the match, it exits before invoking the provisioner.
 non-`batch` `--backend`, and `--batch-set`. Cancelling a sharded
 `--submit-only` run takes one `--cancel` per shard job id (a shard-map form
 is future work). A cancelled job read with `--job-status` reports
-`terminal: true, known_state: true`; `--attach` or a blocking run on one
-fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
-or collecting a job whose results will never come.
+`terminal: true, known_state: true`; `--attach <job id>` or a blocking run on
+one fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
+or collecting a job whose results will never come. `--attach <shard map>` on
+a split `decks` request reports a cancelled shard on its own decks and keeps
+the other shards' results ("Collecting a partial result",
+[#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
 which jobs have pending or running instances and how much capacity is available.

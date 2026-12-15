@@ -27,6 +27,8 @@ from . import (
     sim_decks_resume,
     sim_decks_split,
 )
+from .sim_batch_cancel import terminal_or_cancelled
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_decks_split_failure import failure_report, held_back_report
 from .sim_decks_split_launch import UNLAUNCHED_REMEDY, note_unlaunched_shard
 from .sim_decks_split_manifest import SLICES_KEY
@@ -137,8 +139,6 @@ def attach_split(
     for index, ids in enumerate(slices):
         entry = entries[index]
         job_id = str(entry["job_id"])
-        if entry.get("state") in ("pending", "submitted") and not collect_partial:
-            note_unlaunched_shard(index, job_id, entry["state"])
         sub = sim_decks_split._slice_request(request, ids)
         _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         units = worker[sim_decks.DECKS_FIELD]
@@ -152,7 +152,13 @@ def attach_split(
                 config, job_id, entry, worker, outdir, collect_partial, request
             )
         except sim_batch.BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+            if exc.code != BATCH_JOB_CANCELLED_CODE:
+                raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+            sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
+            report = failure_report(
+                worker, code=exc.code, message=str(exc), outdir=outdir
+            )
+            state = "failed"
         if state not in ("collected", "failed"):
             unfinished.append(
                 {"index": index, "job_id": job_id, "state": state, "unit_ids": ids}
@@ -227,10 +233,12 @@ def _attach_shard(
         message := entry.get("runner_version_refusal")
     ):
         return held_back_report(worker, message, outdir), "failed"
-    if collect_partial:
-        state = _partial_state(config, job_id, entry)
-        if state not in sim_batch.BATCH_TERMINAL_STATES:
+    if collect_partial or entry.get("state") in ("pending", "submitted"):
+        state = _attach_state(config, job_id, entry)
+        if collect_partial and state not in sim_batch.BATCH_TERMINAL_STATES:
             return _unfinished_report(worker, job_id, state, outdir), state
+        if state == "unlaunched":
+            note_unlaunched_shard(int(entry["index"]), job_id, entry["state"])
     if not sim_batch.job_exists(config, job_id):
         message = f"no batch job {job_id!r} for this shard (expired or wrong bucket)"
         return (
@@ -246,18 +254,16 @@ def _attach_shard(
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
-def _partial_state(config: Any, job_id: str, entry: dict[str, Any]) -> str:
-    """The state ``--collect-partial`` reads for one shard: ``unlaunched``
-    for one the map records as pending or submitted, else one
-    ``status.json`` read (``unknown`` when there is none)."""
-    if entry.get("state") in ("pending", "submitted"):
-        return "unlaunched"
+def _attach_state(config: Any, job_id: str, entry: dict[str, Any]) -> str:
+    """Check for remote cancellation before treating a shard as unlaunched."""
     try:
         status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
     except Exception:  # - an unreadable status is "unknown"
         status = None
-    raw = status.get("state") if status else None
-    return str(raw) if raw else "unknown"
+    status = terminal_or_cancelled(job_id, status or {})
+    if entry.get("state") in ("pending", "submitted"):
+        return "unlaunched"
+    return str(status.get("state") or "unknown")
 
 
 def _unfinished_report(
