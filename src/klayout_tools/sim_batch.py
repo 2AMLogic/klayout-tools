@@ -175,6 +175,7 @@ from .sim_batch_transport import (
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
+    BatchSpawnError,
     _classify_launch_failure,
     _classify_upload_failure,
     _run_checked,
@@ -1240,8 +1241,9 @@ def launch_job(
     ``history`` (#9729). All other failures (including
     :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Under sharded sim
     dispatch, applies the scoped AWS metadata timeout/attempt defaults.
-    ``on_phase`` records ``launching`` before each paid command and
-    ``launch_refused`` on a confirmed capacity refusal.
+    ``on_phase`` records ``launching`` before each paid command,
+    ``launch_refused`` on a confirmed capacity refusal and
+    ``launch_not_started`` when the command could not be spawned.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1274,6 +1276,8 @@ def launch_job(
                 )
             return tally.observed()
         except BatchError as exc:
+            if isinstance(exc, BatchSpawnError):
+                on_phase("launch_not_started")
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
                 raise
             on_phase("launch_refused")
@@ -2444,8 +2448,9 @@ class _ShardManifest:
 
     def mark(self, index: int, state: str) -> None:
         """Advance shard ``index`` to ``state`` and stamp its timestamp. A
-        field already stamped is preserved. A capacity refusal returns an
-        attempted launch to submitted so it can safely be retried."""
+        field already stamped is preserved. A capacity refusal, or a launch
+        command that could not be spawned, returns an attempted launch to
+        submitted so it can safely be retried."""
         key = str(index)
         with self._lock:
             entry = self._entries.get(key)
@@ -2456,7 +2461,7 @@ class _ShardManifest:
                 entry = self._entries[key] = dict(prior)
             order = list(self._STATE_FIELDS)
             current = entry.get("state")
-            if state == "launch_refused":
+            if state in ("launch_refused", "launch_not_started"):
                 if current == "launching":
                     entry["state"] = "submitted"
                     self._flush_locked()

@@ -15,12 +15,20 @@ if TYPE_CHECKING:
 
 SLICES_KEY = "deck_slices"
 INPUT_DIGEST_KEY = "staged_inputs_sha256"
+LOCATION_CHANGED_CODE = "batch_location_changed"
+#: The job location a map records; the bucket is left out (issue #4079).
+_LOCATION_KEYS = ("jobs_prefix", "region", "profile")
+#: States of a shard whose job is already in the bucket and not yet collected.
+_UPLOADED = ("submitted", "launching", "launched")
 
 
 def read_plan(
     path: str, request: dict[str, Any], units: list[dict[str, Any]]
-) -> tuple[list[list[dict[str, Any]]], dict[str, dict[str, Any]]] | None:
-    """Recover the split under the output lock, including a run's pending subset."""
+) -> (
+    tuple[list[list[dict[str, Any]]], dict[str, dict[str, Any]], dict[str, Any]] | None
+):
+    """Recover the split under the output lock, including a run's pending
+    subset, with the job location the map records."""
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
@@ -35,9 +43,62 @@ def read_plan(
             raise sim_batch_shards.mismatch_error(path, document, fingerprint, True)
         slices, prior = _recorded_plan(document)
         by_id = {unit["id"]: unit for unit in units}
-        return [[by_id[unit_id] for unit_id in ids] for ids in slices], prior
+        location = {key: document[key] for key in _LOCATION_KEYS if key in document}
+        return [[by_id[unit_id] for unit_id in ids] for ids in slices], prior, location
     except (ValueError, KeyError, TypeError) as exc:
         raise _map_error(path, exc) from exc
+
+
+def check_location(
+    config: sim_batch.BatchConfig,
+    path: str,
+    location: dict[str, Any],
+    prior: dict[str, dict[str, Any]],
+) -> None:
+    """Refuse a retry that would put one campaign in two job locations.
+
+    Before the map is rewritten or anything is uploaded, the fleet location
+    this run resolves must be the one the map recorded. The map leaves out the
+    bucket, so one job the map says is already uploaded must also be found
+    under the current bucket and prefix. Every retry makes this check, so the
+    jobs of a map share one location and a single probe is enough.
+    """
+    for key, recorded in location.items():
+        current = getattr(config, key)
+        if current != recorded:
+            raise _location_error(
+                path,
+                f"the map records {key} {recorded!r}, this run resolves {current!r}",
+            )
+    uploaded = next(
+        (
+            entry
+            for _, entry in sorted(prior.items(), key=lambda item: int(item[0]))
+            if entry.get("state") in _UPLOADED
+        ),
+        None,
+    )
+    if uploaded is None:
+        return
+    try:
+        found = sim_batch.job_exists(config, str(uploaded["job_id"]))
+    except sim_batch.BatchError as exc:
+        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    if not found:
+        raise _location_error(
+            path,
+            f"job {uploaded['job_id']} ({uploaded['state']}) is not in the bucket "
+            "and jobs_prefix this run resolves",
+        )
+
+
+def _location_error(path: str, reason: str) -> SimError:
+    return SimError(
+        f"--submit-only: shard map {path} was written for another job location "
+        f"({reason}); restore the original bucket, jobs_prefix, region and profile, "
+        "or use a distinct -o for a new submission",
+        code=LOCATION_CHANGED_CODE,
+    )
 
 
 def _recorded_plan(

@@ -3,18 +3,43 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import deck_fleet_read
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch_receipt
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_decks_split_manifest import INPUT_DIGEST_KEY
 from test_sim_batch import _FakeClock
 from test_sim_decks import write_stub_engine
 from test_sim_decks_batch_split import _request, _run, _staged_ids
-from test_sim_decks_split_capacity import _decks_of, _refusing_launches
+from test_sim_decks_split_capacity import (
+    _REAL_LAUNCH_JOB,
+    _decks_of,
+    _refusing_launches,
+)
 from test_sim_decks_split_submit import _MAP, _entries, _install
+
+
+def _failing_launches(monkeypatch, fleet, fail):
+    """Drive the real ``launch_job`` against the fake fleet. ``fail(argv)``
+    runs before each launch command and may raise what the command raises;
+    returns the job ids whose launch command ran."""
+    launched: list[str] = []
+
+    def run(argv, _timeout_s):
+        if "launch" in argv and "--apply" in argv:
+            fail(argv)
+            launched.append(argv[argv.index("--job") + 1])
+            return fake_completed()
+        return deck_fleet_read(argv, fleet.specs)
+
+    monkeypatch.setattr(sb, "launch_job", partial(_REAL_LAUNCH_JOB, runner=run))
+    return launched
 
 
 def test_submit_reuses_the_pending_slices_of_a_blocking_resume(tmp_path, monkeypatch):
@@ -52,6 +77,41 @@ def test_submit_reuses_the_pending_slices_of_a_blocking_resume(tmp_path, monkeyp
     assert current["deck_slices"] == doc["deck_slices"]
     assert [entry["state"] for entry in entries] == ["collected", "launched"]
     assert [_staged_ids(fleet.specs[job_id]) for job_id in ids] == doc["deck_slices"]
+
+    monkeypatch.setattr(sb, "poll_status", fleet.poll)
+    attached = _run(tmp_path, request, attach_job_id=str(tmp_path / "out" / _MAP))
+
+    assert attached["status"] == "pass"
+    assert attached["unit_count"] == 5
+    assert [unit["id"] for unit in attached["units"]] == [f"d{i}" for i in range(5)]
+    assert [unit["resumed"] for unit in attached["units"]] == [True] + [False] * 4
+    assert attached["environment"]["resume"] == {
+        "resumed_units": 1,
+        "resumed_ids": ["d0"],
+    }
+    assert [s["job_id"] for s in attached["environment"]["remote"]["shards"]] == ids
+
+
+def test_attach_reports_a_deck_that_no_shard_or_record_covers(tmp_path, monkeypatch):
+    fleet, _ = _install(monkeypatch)
+    write_stub_engine(tmp_path)
+    request = _request(tmp_path, max_units_per_job=2, capacity_wait_s=0)
+    _run(tmp_path, {**request, "decks": request["decks"][:1]})
+    _run(tmp_path, request, resume=True)
+    monkeypatch.setattr(sb, "poll_status", fleet.poll)
+    assert _entries(tmp_path / "out")[0]["deck_slices"] == [["d1", "d2"], ["d3", "d4"]]
+    (tmp_path / "out" / "d0" / "unit.json").unlink()
+
+    attached = _run(tmp_path, request, attach_job_id=str(tmp_path / "out" / _MAP))
+
+    assert attached["status"] == "error"
+    assert attached["unit_count"] == 5
+    assert [unit["id"] for unit in attached["units"]] == [f"d{i}" for i in range(5)]
+    assert [unit["status"] for unit in attached["units"]] == ["error"] + ["pass"] * 4
+    (diagnostic,) = attached["units"][0]["diagnostics"]
+    assert diagnostic["code"] == "batch_deck_not_submitted"
+    assert "d0" in diagnostic["message"]
+    assert attached["errored"] == 1 and attached["passed"] == 4
 
 
 def test_output_path_conflict_blocks_all_submissions(tmp_path, monkeypatch):
@@ -237,3 +297,66 @@ def test_receipt_uses_the_shard_with_the_greatest_time_bound(tmp_path, monkeypat
     receipt = _run(tmp_path, request, submit_only=True)
 
     assert receipt["job_ceiling"]["job_bound_s"] == 720
+
+
+def test_a_launch_that_could_not_spawn_retries_under_the_same_job_ids(
+    tmp_path, monkeypatch
+):
+    fleet, _ = _install(monkeypatch)
+    broken = True
+
+    def fail(argv):
+        if broken:
+            raise PermissionError(13, "Permission denied", argv[0])
+
+    launched = _failing_launches(monkeypatch, fleet, fail)
+    request = _request(tmp_path, max_units_per_job=3)
+
+    with pytest.raises(sim.SimError, match="could not be spawned") as raised:
+        _run(tmp_path, request, submit_only=True)
+
+    _, entries = _entries(tmp_path / "out")
+    ids = [entry["job_id"] for entry in entries]
+    assert [entry["state"] for entry in entries] == ["submitted", "submitted"]
+    assert "2 of 2 deck shard(s) not launched" in str(raised.value)
+    assert "re-run the same --submit-only" in str(raised.value)
+    assert launched == []
+    assert set(fleet.specs) == set(ids)
+
+    broken = False
+    receipt = _run(tmp_path, request, submit_only=True)
+
+    assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert [shard["state"] for shard in receipt["shards"]] == ["launched"] * 2
+    assert sorted(launched) == sorted(ids)
+    assert set(fleet.specs) == set(ids)
+    assert [e["state"] for e in _entries(tmp_path / "out")[1]] == ["launched"] * 2
+
+
+def test_a_launch_that_timed_out_stays_unknown_and_is_never_repeated(
+    tmp_path, monkeypatch
+):
+    fleet, _ = _install(monkeypatch)
+    hung = True
+
+    def fail(argv):
+        if hung:
+            raise subprocess.TimeoutExpired(argv, 600)
+
+    launched = _failing_launches(monkeypatch, fleet, fail)
+    request = _request(tmp_path, max_units_per_job=3)
+    with pytest.raises(sim.SimError, match="timed out"):
+        _run(tmp_path, request, submit_only=True)
+    _, entries = _entries(tmp_path / "out")
+    assert [entry["state"] for entry in entries] == ["launching", "launching"]
+
+    hung = False
+    with pytest.raises(sim.SimError) as raised:
+        _run(tmp_path, request, submit_only=True)
+
+    assert raised.value.code == "batch_launch_outcome_unknown"
+    for entry in entries:
+        assert f"shard {entry['index']} ({entry['job_id']})" in str(raised.value)
+    assert "2 of 2 deck shard(s) not launched" in str(raised.value)
+    assert launched == []
+    assert [e["state"] for e in _entries(tmp_path / "out")[1]] == ["launching"] * 2

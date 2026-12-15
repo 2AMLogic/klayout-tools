@@ -39,6 +39,8 @@ UNLAUNCHED_REMEDY = (
     "same job id, then --attach again"
 )
 INPUT_CHANGED_CODE = "batch_deck_inputs_changed"
+#: A launch command ran and the map never recorded how it ended.
+LAUNCH_UNKNOWN_CODE = "batch_launch_outcome_unknown"
 
 
 @dataclass(frozen=True)

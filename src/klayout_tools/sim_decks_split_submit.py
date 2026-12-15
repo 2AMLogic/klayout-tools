@@ -10,9 +10,11 @@ was.
 
 A re-run with the same request and ``-o`` uses the map's slices and job IDs.
 A pending shard uploads only when its staged input digest matches the
-recorded digest. A submitted shard can launch under its original ID.
-Shards already launched and shards held after a runner mismatch are left
-alone. A run with a definitive pre-launch failure names the affected shards.
+recorded digest. A submitted shard can launch under its original ID, as can
+one whose launch command could not be spawned. Shards already launched and
+shards held after a runner mismatch are left alone. A run with a definitive
+pre-launch failure, or with a shard whose launch outcome was never recorded,
+names the affected shards and does not report a complete submission.
 
 A concurrency cap can defer shards until a later run. A status read may
 free a slot, but this client never waits for a running job to finish.
@@ -21,7 +23,6 @@ free a slot, but this client never waits for a running job to finish.
 from __future__ import annotations
 
 import os
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import partial
@@ -37,11 +38,21 @@ from . import (
     sim_decks_split,
     sim_decks_split_manifest,
 )
-from .sim_decks_split_launch import INPUT_CHANGED_CODE, SplitLaunchWatch
+from .sim_decks_split_launch import (
+    INPUT_CHANGED_CODE,
+    LAUNCH_UNKNOWN_CODE,
+    SplitLaunchWatch,
+)
 from .sim_errors import SimError
 
 _AWAITING_LAUNCH = {"new", "pending", "submitted"}
 _POSSIBLY_ACTIVE = {"launching", "launched"}
+#: Failures that a re-run of the same command does not resolve.
+_NOT_RETRYABLE = {
+    sim_batch.BATCH_RUNNER_MISMATCH_CODE,
+    INPUT_CHANGED_CODE,
+    LAUNCH_UNKNOWN_CODE,
+}
 
 
 def submit_only(
@@ -67,9 +78,9 @@ def submit_only(
         recorded = sim_decks_split_manifest.read_plan(
             os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME), request, units
         )
-        slices, prior = recorded if recorded is not None else (slices, {})
+        slices, prior, location = recorded if recorded is not None else (slices, {}, {})
         return _submit_split(
-            request, slices, prior, request_dir=request_dir, outdir=outdir
+            request, slices, prior, location, request_dir=request_dir, outdir=outdir
         )
 
 
@@ -77,15 +88,23 @@ def _submit_split(
     request: dict[str, Any],
     slices: list[list[dict[str, Any]]],
     prior: dict[str, dict[str, Any]],
+    location: dict[str, Any],
     *,
     request_dir: str,
     outdir: str,
 ) -> dict[str, Any]:
     """Submit and launch one job per slice of ``request`` without waiting,
     and return the sharded submission payload. Every slice is staged and
-    validated before the first S3 write. The shard map goes under the same
-    deck outdir as in a blocking run."""
+    validated, and a recorded job location is checked, before the first S3
+    write or map rewrite. The shard map goes under the same deck outdir as in
+    a blocking run."""
     prepared = sim_decks_split._prepare_slices(slices, request, request_dir=request_dir)
+    sim_decks_split_manifest.check_location(
+        prepared[0].config,
+        os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME),
+        location,
+        prior,
+    )
     manifest = sim_decks_split_manifest.publish_plan(request, prepared, outdir, prior)
     plan = [
         _plan_shard(item, manifest.prior[str(item.index)], str(item.index) not in prior)
@@ -121,12 +140,7 @@ def _launch_available(
         if shard["state"] == "failed" and not shard["entry"].get("launched_at"):
             failures.append(_held_shard_failure(shard))
         if shard["state"] == "launching":
-            print(
-                f"klt sim: notice: shard {shard['index']} (job {shard['job_id']}) "
-                "was being launched when an earlier submit stopped; not launching "
-                "it again -- --attach will report it if it never started",
-                file=sys.stderr,
-            )
+            failures.append(_unknown_launch_failure(shard))
     watch.watch.start_retry_pass([shard["index"] for shard in pending])
     advance = partial(_submit_shard, manifest=manifest, watch=watch)
     with ThreadPoolExecutor(max_workers=cap) as pool:
@@ -186,6 +200,18 @@ def _held_shard_failure(shard: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _unknown_launch_failure(shard: dict[str, Any]) -> dict[str, Any]:
+    """A shard whose launch started and never recorded how it ended. It might be
+    running, so it is not launched again; the submission stays incomplete."""
+    return _failure(
+        shard,
+        LAUNCH_UNKNOWN_CODE,
+        "an earlier submit started its launch and did not record the outcome; "
+        "not launching it again, which could start a second instance -- "
+        "--attach reports whether it ever started",
+    )
+
+
 def _check_upload_identity(shard: dict[str, Any]) -> None:
     expected = shard["entry"].get(sim_decks_split_manifest.INPUT_DIGEST_KEY)
     if expected == shard["input_digest"]:
@@ -210,7 +236,8 @@ def _submit_shard(
     index, job_id, config = shard["index"], shard["job_id"], shard["config"]
 
     def record_state(state: str) -> None:
-        shard["state"] = "submitted" if state == "launch_refused" else state
+        reverted = state in ("launch_refused", "launch_not_started")
+        shard["state"] = "submitted" if reverted else state
 
     try:
         state = shard["state"]
@@ -252,10 +279,7 @@ def _not_launched(failures: list[dict[str, Any]], total: int, path: str) -> SimE
     retry = (
         " re-run the same --submit-only command with the same -o to submit "
         "or launch what is missing under the same job ids, or"
-        if any(
-            f["code"] not in {sim_batch.BATCH_RUNNER_MISMATCH_CODE, INPUT_CHANGED_CODE}
-            for f in failures
-        )
+        if any(f["code"] not in _NOT_RETRYABLE for f in failures)
         else ""
     )
     return SimError(

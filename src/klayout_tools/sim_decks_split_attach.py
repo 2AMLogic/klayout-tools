@@ -7,7 +7,9 @@ shard the map records as submitted but never launched needs the request
 re-run with ``--submit-only`` (:mod:`sim_decks_split_submit`), which
 launches it under the same job id. A plain attach says so before it waits
 on such a shard; ``--collect-partial`` reports it unlaunched with the same
-remedy.
+remedy. A deck of the request that no shard carries (a blocking ``--resume``
+skipped it on a verified completion record) comes back from that record, in
+request order; one with no usable record is reported as an error unit.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from . import (
     sim_decks,
     sim_decks_attach,
     sim_decks_collect,
+    sim_decks_resume,
     sim_decks_split,
 )
 from .sim_decks_split_failure import failure_report, held_back_report
@@ -33,6 +36,9 @@ from .sim_errors import SimError
 SHARD_UNFINISHED_CODE = "batch_shard_unfinished"
 #: Per-unit diagnostic code of a shard whose job is gone / never submitted.
 SHARD_LOST_CODE = "lost_shard"
+#: Per-unit diagnostic code of a deck that no shard of the map carries and no
+#: verified completion record covers.
+DECK_NOT_SUBMITTED_CODE = "batch_deck_not_submitted"
 
 
 def attach(
@@ -43,20 +49,72 @@ def attach(
     request_dir: str,
     outdir: str,
     collect_partial: bool,
+    units: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """``--attach`` for a deck list: a shard map (``*.json``) collects every
-    shard of a split run; anything else is the one job id of an unsplit run."""
+    shard of a split run; anything else is the one job id of an unsplit run.
+    ``units`` is the request's planned decks, in request order."""
     if attach_job_id.endswith(".json"):
-        return attach_split(
+        report = attach_split(
             request,
             attach_job_id,
             request_dir=request_dir,
             outdir=outdir,
             collect_partial=collect_partial,
         )
+        return _fold_unsubmitted_decks(
+            report, units, request_dir=request_dir, outdir=outdir
+        )
     return sim_decks_attach.attach_single_job(
         request, worker_request, attach_job_id, outdir=outdir
     )
+
+
+def _fold_unsubmitted_decks(
+    report: dict[str, Any],
+    units: list[dict[str, Any]],
+    *,
+    request_dir: str,
+    outdir: str,
+) -> dict[str, Any]:
+    """Complete a split report with the decks the shard map does not carry.
+
+    A blocking ``--resume`` submits only the decks without a verified
+    completion record, so the map it leaves covers just those. Every other deck
+    of the request is read back from its record under ``outdir``, as the
+    blocking run reads it, and the report returns to request order. A deck with
+    no usable record is reported as an error unit: an attach never passes with
+    a requested deck missing."""
+    covered = {unit["id"] for unit in report["units"]}
+    missing = [unit for unit in units if unit["id"] not in covered]
+    if not missing:
+        return report
+    # The fleet's engine cannot be probed here, so records match on the rest of
+    # their key, as in a blocking batch resume.
+    found = sim_decks_resume._find_resumable(
+        missing, staging_root=request_dir, outdir=outdir, engine_version=None
+    )
+    recovered = {missing[index]["id"]: record for index, record in found.items()}
+    lost = [unit for unit in missing if unit["id"] not in recovered]
+    if lost:
+        message = (
+            f"deck(s) {', '.join(unit['id'] for unit in lost)} are in no shard of "
+            "the map and have no verified completion record under the output "
+            "directory; run them again, with --resume and the same -o"
+        )
+        report["units"] = [
+            *report["units"],
+            *(
+                sim_decks._failed_deck_unit(unit, DECK_NOT_SUBMITTED_CODE, message)
+                for unit in lost
+            ),
+        ]
+    resumed = {
+        index: recovered[unit["id"]]
+        for index, unit in enumerate(units)
+        if unit["id"] in recovered
+    }
+    return sim_decks_resume._apply_resume(report, units, resumed)
 
 
 def attach_split(

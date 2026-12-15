@@ -420,25 +420,26 @@ def test_a_resubmit_may_change_the_capacity_wait(tmp_path, monkeypatch):
     assert [s["state"] for s in payload["shards"]] == ["launched"] * 3
 
 
-def test_a_shard_stopped_mid_launch_is_not_relaunched(tmp_path, monkeypatch, capsys):
+def test_a_shard_stopped_mid_launch_is_reported_and_not_relaunched(
+    tmp_path, monkeypatch
+):
     fleet = _install(monkeypatch)[0]
     request = _request(tmp_path)
-    submitted = _run(tmp_path, request, max_units_per_job=2, submit_only=True)
+    _run(tmp_path, request, max_units_per_job=2, submit_only=True)
     launch = _spy(monkeypatch, "launch_job", fleet.launch)
     _document, entries = _entries(tmp_path / "out")
     entries[1]["state"] = "launching"
     (tmp_path / "out" / _MAP).write_text(json.dumps({**_document, "shards": entries}))
 
-    again = _run(tmp_path, request, max_units_per_job=2, submit_only=True)
+    with pytest.raises(sim.SimError) as raised:
+        _run(tmp_path, request, max_units_per_job=2, submit_only=True)
 
-    assert [s["job_id"] for s in again["shards"]] == [
-        s["job_id"] for s in submitted["shards"]
-    ]
-    assert again["shards"][1]["state"] == "launching"
+    assert raised.value.code == "batch_launch_outcome_unknown"
+    assert f"shard 1 ({entries[1]['job_id']})" in str(raised.value)
+    assert "1 of 3 deck shard(s) not launched" in str(raised.value)
+    assert "re-run the same --submit-only" not in str(raised.value)
     launch.assert_not_called()
-    assert "was being launched when an earlier submit stopped" in (
-        capsys.readouterr().err
-    )
+    assert _entries(tmp_path / "out")[1][1]["state"] == "launching"
 
 
 def test_a_plain_attach_says_a_shard_was_never_launched(tmp_path, monkeypatch, capsys):

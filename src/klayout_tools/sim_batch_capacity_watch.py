@@ -99,7 +99,7 @@ class _CapacityWatch:
         if job_id is not None and state in ("launch_refused", "launched"):
             report_awaiting_retry(job_id, state == "launch_refused")
         with self._lock:
-            if state == "launch_refused":
+            if state in ("launch_refused", "launch_not_started"):
                 state = "submitted"
             if state == "launched":
                 self._launch_events += 1

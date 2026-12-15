@@ -1825,6 +1825,21 @@ checks the staged files against the saved digest. Restore the original
 inputs if they changed. Older maps can still launch their uploaded shards.
 A shard that needs a new upload requires a recorded input digest.
 
+A retry keeps the whole campaign in one place. Before it rewrites the map or
+uploads anything it checks that this run resolves the `jobs_prefix`, `region`
+and `profile` the map recorded, and that an already-uploaded job is found in
+the current bucket; otherwise it fails with `batch_location_changed` and
+leaves the map untouched. A launch command that could not be spawned returns
+its shard to `submitted`, so the retry launches it under the same job ID. A
+shard recorded as `launching` — a launch that started and never recorded its
+end, such as a timeout — is never launched a second time: the retry fails
+with `batch_launch_outcome_unknown` naming it, and `--attach` reports whether
+it ever ran. `--attach <map>` on the map a blocking `--resume` left also
+returns the decks that run skipped, read back from their verified completion
+records in request order (`resumed: true`); a deck with no usable record is an
+`error` unit with `batch_deck_not_submitted`, so the report never passes with
+a requested deck missing.
+
 With a client-side `--max-concurrent-jobs` cap, a job recorded as launching
 or launched occupies a slot until its status confirms it has finished. If
 every slot is still occupied, the command leaves the deferred shards in the

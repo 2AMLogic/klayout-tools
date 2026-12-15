@@ -1859,6 +1859,7 @@ def _run_decks_offhost(
             request_dir=request_dir,
             outdir=outdir,
             collect_partial=collect_partial,
+            units=units,
         )
     else:
         report = _run_decks_batch_pending(

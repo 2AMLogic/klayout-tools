@@ -224,6 +224,16 @@ def _format_credential_error(label: str, returncode: int, stderr: str) -> str:
     )
 
 
+class BatchSpawnError(BatchError):
+    """The command's process could not be started, so it did nothing.
+
+    Same message and ``code`` (``None``) as the plain :class:`BatchError` it
+    replaces. The type is the only difference: a launch that ends this way
+    is confirmed not started and safe to retry under the same job id, unlike
+    a timeout or a non-zero exit, whose effect on the fleet is unknown.
+    """
+
+
 def _run_checked(
     runner: remote_transport.CommandRunner,
     argv: list[str],
@@ -240,13 +250,14 @@ def _run_checked(
     message -- after classification, so ``classify`` sees the raw stderr --
     because the message can reach committed reports (issue #3890).
     Credential failures never copy raw stderr into the error message.
+    A command that cannot be spawned raises :class:`BatchSpawnError`.
     """
     try:
         result = runner(argv, timeout_s)
     except subprocess.TimeoutExpired as exc:
         raise BatchError(f"{label} timed out after {timeout_s}s") from exc
     except OSError as exc:
-        raise BatchError(f"{label} could not be spawned: {exc}") from exc
+        raise BatchSpawnError(f"{label} could not be spawned: {exc}") from exc
     if result.returncode != 0:
         detail = (result.stderr or "").strip()
         code = classify(detail, result.returncode) if classify is not None else None
