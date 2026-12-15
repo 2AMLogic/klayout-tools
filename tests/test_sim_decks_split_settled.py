@@ -237,26 +237,46 @@ def test_a_cancellation_seen_in_the_blocking_poll_is_remembered(tmp_path, monkey
     assert attempts == dict.fromkeys(ids, 1)
 
 
-def test_a_failed_download_does_not_lose_what_the_poll_saw(tmp_path, monkeypatch):
-    request, fleet, _, attempts, ids = _leave_queued(tmp_path, monkeypatch, "submitted")
-    # Shard 0 is queued when the attach first reads it. Its poll then finds the
-    # job done, and the download of its outputs times out.
-    _poll_after_pickup(monkeypatch, fleet, {ids[0]: _DONE})
+@pytest.mark.parametrize("collect_partial", [False, True])
+def test_attach_keeps_completion_when_download_fails(
+    tmp_path, monkeypatch, collect_partial
+):
+    request, fleet, _, attempts = _two_shards(tmp_path, monkeypatch)
+    fleet.status = {"state": "running"}
+    with pytest.raises(sim.SimError, match="no free launch slots"):
+        _run(tmp_path, request, submit_only=True)
+    ids = [entry["job_id"] for entry in _entries(tmp_path / "out")[1]]
+    if collect_partial:
+        fleet.statuses[ids[0]] = _DONE
+        read_config = sb._submitted_job_config
+
+        def check_first_read(config, job_id):
+            assert _entries(tmp_path / "out")[1][0]["finished_at"]
+            return read_config(config, job_id)
+
+        monkeypatch.setattr(sb, "_submitted_job_config", check_first_read)
+    else:
+        _poll_after_pickup(monkeypatch, fleet, {ids[0]: _DONE})
     _fail_download_of(monkeypatch, fleet, "d0")
 
     with pytest.raises(sim.SimError) as failed:
-        _run(tmp_path, request, attach_job_id=str(tmp_path / "out" / _MAP))
+        _run(
+            tmp_path,
+            request,
+            attach_job_id=str(tmp_path / "out" / _MAP),
+            collect_partial=collect_partial,
+        )
 
     assert failed.value.code == "batch_download_timeout"
-    assert _states(tmp_path)[0] == "launched"
-    # The map holds the evidence: no later submit launches that job again.
-    fleet.statuses.pop(ids[0], None)
-    attempts.clear()
-    try:
-        _run(tmp_path, request, submit_only=True)
-    except sim.SimError as exc:
-        assert exc.code == sb.BATCH_CONCURRENCY_CAP_CODE
-    assert ids[0] not in attempts
+    assert _states(tmp_path) == ["launched", "pending"]
+    assert _entries(tmp_path / "out")[1][0]["finished_at"]
+    fleet.statuses.pop(ids[0])
+    fleet.launched.discard(ids[0])
+
+    receipt = _run(tmp_path, request, submit_only=True)
+
+    assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert attempts == dict.fromkeys(ids, 1)
 
 
 @pytest.mark.parametrize("mode", ["blocking", "submit-only"])
@@ -322,18 +342,38 @@ def test_a_poll_that_cannot_classify_an_accepted_job_keeps_its_slot(
     assert attempts == {ids[0]: 1, ids[1]: 1}
 
 
-def test_a_failed_download_of_a_finished_job_frees_its_slot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("capacity_refused", [False, True])
+def test_a_failed_download_of_a_finished_job_frees_its_slot(
+    tmp_path, monkeypatch, capacity_refused
+):
     request, fleet, calls, attempts = _two_shards(tmp_path, monkeypatch)
     # The poll proved d0 done before the download failed: nothing of it runs.
     _poll_job_of(monkeypatch, fleet, "d0", _DONE)
     _fail_download_of(monkeypatch, fleet, "d0")
+    if capacity_refused:
+        attempts = _refusing_launches(
+            monkeypatch,
+            fleet,
+            _FakeClock(),
+            lambda job, _: _decks_of(fleet, job) == ["d1"],
+        )
 
     report = _run(tmp_path, request)
 
-    assert [unit["status"] for unit in report["units"]] == ["error", "pass"]
+    expected = "error" if capacity_refused else "pass"
+    assert [unit["status"] for unit in report["units"]] == ["error", expected]
     assert report["units"][0]["diagnostics"][0]["code"] == "batch_download_timeout"
-    ids = [entry["job_id"] for entry in _entries(tmp_path / "out")[1]]
+    _, entries = _entries(tmp_path / "out")
+    ids = [entry["job_id"] for entry in entries]
+    assert entries[0]["state"] == "launched" and entries[0]["finished_at"]
     assert attempts == {ids[0]: 1, ids[1]: 1} and calls.count("submit") == 2
+    if capacity_refused:
+        fleet.statuses.pop(ids[0])
+        fleet.launched.discard(ids[0])
+        retries = _refusing_launches(monkeypatch, fleet, _FakeClock(), lambda *_: False)
+        receipt = _run(tmp_path, request, submit_only=True)
+        assert [shard["job_id"] for shard in receipt["shards"]] == ids
+        assert retries == {ids[1]: 1} and calls.count("submit") == 2
 
 
 def test_a_collected_job_stops_holding_a_launch_slot(tmp_path, monkeypatch):

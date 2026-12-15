@@ -299,7 +299,7 @@ def _attach_shard(
         worker,
         outdir=outdir,
         policy=policy,
-        on_state=partial(_note_polled_state, record),
+        on_state=record,
     )
     # A job collected after it ended no longer holds a launch slot; one the
     # poll only ran out on does.
@@ -308,22 +308,16 @@ def _attach_shard(
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
-def _note_polled_state(record: Callable[[str], None], state: str) -> None:
-    """``on_state`` of the collection poll: keep the first sight of a worker
-    on the job, or of its cancellation."""
-    if state == CANCELLED_STATE:
-        record(CANCELLED_STATE)
-    elif state in WORKER_STATES:
-        record("launched")
-
-
 def _record_evidence(manifest_path: str, index: int, job_id: str, state: str) -> None:
-    """Keep what this attach saw of a shard, so a later ``--submit-only``
-    cannot launch it again once its status object is unreadable or gone, and
-    does not count a job it has collected against ``max_concurrent_jobs``.
-    Collecting never fails for want of the write."""
+    """Keep worker evidence for retries, including the end of the job before
+    collection. A map write failure is reported without stopping collection."""
+    if state not in WORKER_STATES and state not in (CANCELLED_STATE, "collected"):
+        return
+    phase = "launched" if state in WORKER_STATES else state
     try:
-        record_evidence(manifest_path, index, job_id, state)
+        record_evidence(
+            manifest_path, index, job_id, phase, finished=state in ENDED_STATES
+        )
     except (OutputLockError, SimError, OSError, ValueError) as exc:
         print(
             f"klt sim: notice: could not record the fleet state of shard {index} "
@@ -339,7 +333,7 @@ def _attach_state(
     awaiting_launch = entry.get("state") in ("pending", "submitted")
     state = read_shard_state(config, job_id, missing_as_pending=awaiting_launch)
     if state in WORKER_STATES:
-        record("launched")
+        record(state)
         return state
     if state == CANCELLED_STATE or entry.get("state") == CANCELLED_STATE:
         record(CANCELLED_STATE)

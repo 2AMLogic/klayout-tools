@@ -126,6 +126,49 @@ def test_retry_checks_the_bucket_of_a_collected_shard(tmp_path, monkeypatch):
     assert [unit["id"] for unit in attached["units"]] == ["d0", "d1"]
 
 
+@pytest.mark.parametrize(
+    "legacy", [False, True], ids=["recorded-location", "legacy-map"]
+)
+def test_retry_when_a_collected_jobs_metadata_has_expired(
+    tmp_path, monkeypatch, legacy
+):
+    fleet, calls = _install(monkeypatch)
+    uploaded = _locate_uploads(monkeypatch, fleet)
+    fleet.status = {"state": "running"}
+    request = _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1)
+    request["batch"].pop("bucket")
+    _resolve_to(tmp_path, monkeypatch, **_HOME)
+    with pytest.raises(sim.SimError, match="no free launch slots"):
+        _run(tmp_path, request, submit_only=True)
+    ids = [entry["job_id"] for entry in _entries(tmp_path / "out")[1]]
+    fleet.statuses[ids[0]] = {"state": "done", "exit_code": "0"}
+    path = tmp_path / "out" / _MAP
+    _run(tmp_path, request, attach_job_id=str(path), collect_partial=True)
+    doc, entries = _entries(path.parent)
+    assert [entry["state"] for entry in entries] == ["collected", "pending"]
+    del uploaded[ids[0]]
+    del fleet.specs[ids[0]]
+    calls.clear()
+
+    if legacy:
+        del doc["bucket_sha256"]
+        path.write_text(json.dumps(doc))
+        with pytest.raises(sim.SimError) as refused:
+            _run(tmp_path, request, submit_only=True)
+        assert refused.value.code == "batch_location_changed"
+        assert _entries(path.parent)[0] == doc
+        assert calls == []
+    else:
+        receipt = _run(tmp_path, request, submit_only=True)
+        assert [shard["job_id"] for shard in receipt["shards"]] == ids
+        assert [shard["state"] for shard in receipt["shards"]] == [
+            "collected",
+            "launched",
+        ]
+        assert list(uploaded) == ids[1:]
+        assert calls == ["submit", "launch"]
+
+
 @pytest.mark.parametrize("legacy", [False, True], ids=["initial-digest", "older-map"])
 @pytest.mark.parametrize("accepted", [False, True], ids=["no-uploads", "acks-lost"])
 def test_all_pending_plan_verifies_the_original_bucket(

@@ -41,6 +41,12 @@ def read_plan(
 ):
     """Recover the split under the output lock, including a run's pending
     subset, with the job location the map records."""
+    if os.path.islink(path):
+        raise SimError(
+            f"--submit-only: shard map {path} is a symbolic link; "
+            "use the original output directory with -o",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
@@ -81,6 +87,8 @@ def check_location(
     if not prior:
         return
     current = _job_location(config)
+    if location == current:
+        return
     for key, recorded in location.items():
         if recorded != current[key]:
             label = "bucket" if key == "bucket_sha256" else key
@@ -207,18 +215,21 @@ def publish_plan(
     return manifest
 
 
-def takes_evidence(current: Any, state: str) -> bool:
-    """Accept worker or collection evidence that supersedes cancellation."""
+def takes_evidence(current: Any, state: str, *, finished: bool = False) -> bool:
+    """Accept new worker, completion or collection evidence."""
     return (
         current in UNSETTLED_STATES
+        or (current == state == "launched" and finished)
         or (current == "launched" and state in (CANCELLED_STATE, "collected"))
         or (current == CANCELLED_STATE and state in ("launched", "collected"))
     )
 
 
-def record_evidence(path: str, index: int, job_id: str, state: str) -> None:
+def record_evidence(
+    path: str, index: int, job_id: str, state: str, *, finished: bool = False
+) -> None:
     """Persist an attach observation so a later submit can skip work already
-    launched, cancelled or collected even when the fleet status is gone.
+    launched, finished, cancelled or collected even when the fleet status is gone.
     Check the job ID and current state under the map's directory lock.
     """
     with output_lock.hold_output_dir(os.path.dirname(os.path.abspath(path))):
@@ -233,7 +244,7 @@ def record_evidence(path: str, index: int, job_id: str, state: str) -> None:
         if (
             entry is None
             or entry.get("job_id") != job_id
-            or not takes_evidence(entry.get("state"), state)
+            or not takes_evidence(entry.get("state"), state, finished=finished)
         ):
             return
         manifest = sim_batch._ShardManifest(
@@ -244,7 +255,7 @@ def record_evidence(path: str, index: int, job_id: str, state: str) -> None:
             location={k: v for k, v in document.items() if k not in _ENTRY_KEYS},
             write=_required_writer(),
         )
-        manifest.mark(index, state)
+        manifest.mark(index, state, finished=finished)
 
 
 def _required_writer() -> Callable[[str, dict[str, Any]], None]:

@@ -56,6 +56,38 @@ def _entries(outdir):
     return document, document["shards"]
 
 
+def test_submit_refuses_a_symlinked_shard_map(tmp_path, monkeypatch):
+    fleet, calls = _install(monkeypatch)
+    fleet.status = {"state": "running"}
+    request = _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1)
+    with pytest.raises(sim.SimError, match="no free launch slots"):
+        _run(tmp_path, request, submit_only=True)
+    original = tmp_path / "out" / _MAP
+    saved = original.read_bytes()
+    ids = [entry["job_id"] for entry in _entries(original.parent)[1]]
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    (alias / _MAP).symlink_to(original)
+    fleet.statuses[ids[0]] = {"state": "done", "exit_code": "0"}
+    calls.clear()
+
+    with pytest.raises(sim.SimError, match="symbolic link") as denied:
+        sim.run_sim(
+            str(write_request(tmp_path, request)),
+            backend="batch",
+            artifacts_dir=str(alias),
+            submit_only=True,
+        )
+    assert denied.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert (alias / _MAP).is_symlink()
+    assert original.read_bytes() == saved
+    assert calls == []
+
+    receipt = _run(tmp_path, request, submit_only=True)
+    assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert calls == ["submit", "launch"]
+
+
 def test_submit_only_returns_the_sharded_payload_and_never_polls(tmp_path, monkeypatch):
     fleet = _install(monkeypatch)[0]
     poll = _spy(monkeypatch, "poll_status", fleet.poll)

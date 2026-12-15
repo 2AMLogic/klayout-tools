@@ -48,6 +48,7 @@ from .sim_decks_split_failure import (
     held_back_report,
 )
 from .sim_decks_split_launch import (
+    ENDED_STATES,
     STATUS_UNKNOWN_CODE,
     UNLAUNCHED_REMEDY,
     LaunchSlots,
@@ -268,6 +269,12 @@ def run_split(
             return report, _shard_summary(index, ids, job_id, "failed")
         phases: list[str] = []
         polled: list[str] = []
+
+        def note_state(state: str) -> None:
+            polled.append(state)
+            if state in ENDED_STATES:
+                manifest.mark(index, "launched", finished=True)
+
         keep_slot = False
         try:
             seen = watch.submit(config, job_id, spec, manifest=manifest, index=index)
@@ -286,7 +293,7 @@ def run_split(
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
                 policy=request,
-                on_state=polled.append,
+                on_state=note_state,
             )
             refusal.observe(index, report)
             if reported_fleet_state(report) in sim_batch.BATCH_TERMINAL_STATES:
