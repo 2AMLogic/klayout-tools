@@ -13103,8 +13103,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         assert entry["capacitance_ff"] > 0.0
         assert entry["resistance_ohm"] >= 0.0
         # `integrity` (issue #2764): every check runs on every net; a healthy
-        # lumped net reports a vacuous-open `not_applicable` and zero findings
-        # elsewhere; no inverter net has poly above its metal (#9918).
+        # lumped net reports a vacuous `open` and zero findings elsewhere.
         integrity = entry["integrity"]
         assert set(integrity) == {
             "open",
@@ -13121,8 +13120,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         assert integrity["orphan_nodes"]["count"] == 0
         assert integrity["suspicious_resistors"]["count"] == 0
         assert integrity["short_candidates"]["count"] == 0
-        # A net with a non-gate terminal is compared (`pass`); the gate-only
-        # input has no non-gate leg to keep poly off (`not_applicable`).
+        # Non-gate nets are compared (`pass`); gate-only inputs are n/a (#9918).
         assert integrity["poly_dominance"]["status"] in ("pass", "not_applicable")
         assert integrity["capacitance"]["status"] == "pass"
         assert integrity["capacitance"]["declared_ff"] == pytest.approx(
