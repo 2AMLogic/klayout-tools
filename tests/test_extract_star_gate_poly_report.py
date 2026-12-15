@@ -23,6 +23,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import extract_poly_dead_end
 from klayout_tools.extract import run_extract
 from test_extract import _write_gds
 
@@ -190,6 +191,38 @@ def test_fixture_has_gate_poly_outside_the_channel_dominating_the_net(gate_lead_
     gate = _net(gate_lead_report, "GATE")
     assert _role_ohm(gate, "poly") > 10.0 * _role_ohm(gate, "metal0")
     assert sorted(t["terminal"] for t in gate["terminals"]) == ["A", "G", "G", "G", "G"]
+
+
+@pytest.mark.parametrize("extra_gates", [32, 64])
+def test_shared_gate_bus_checks_only_its_own_contact_groups(
+    tmp_path, monkeypatch, extra_gates
+):
+    layout = _make_gate_lead_mos_layout()
+    top = layout.top_cell()
+
+    def draw(layer, *coords):
+        top.shapes(layout.layer(*layer)).insert(kdb.Box(*coords))
+
+    xs = [-3000 - 1500 * i for i in range(extra_gates)]
+    draw(DIFF, xs[-1] - 500, 0, xs[0] + 1000, 1000)
+    draw(LI, xs[-1] - 200, 1640, 5500, 1960)
+    for x in xs:
+        draw(POLY, x, -150, x + 500, 2000)
+        draw(LICON, x + 160, 1715, x + 330, 1885)
+
+    contact_checks = 0
+    non_gate_ports = extract_poly_dead_end._non_gate_ports
+
+    def count_contact_checks(component, contacts, drawn, poly_plates=None):
+        nonlocal contact_checks
+        contact_checks += contacts is not None
+        return non_gate_ports(component, contacts, drawn, poly_plates)
+
+    monkeypatch.setattr(extract_poly_dead_end, "_non_gate_ports", count_contact_checks)
+    gate = _net(_extract(tmp_path, layout, "shared_gate_bus"), "GATE")
+    assert gate["integrity"]["poly_dominance"]["gate_terminal_count"] == extra_gates + 4
+    # Each added island has one contact group, as does the original comb.
+    assert contact_checks == extra_gates + 1
 
 
 def test_gate_poly_stays_off_the_non_gate_leg(gate_lead_report):

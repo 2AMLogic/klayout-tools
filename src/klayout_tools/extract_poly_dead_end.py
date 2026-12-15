@@ -86,6 +86,12 @@ def _poly_pin_points(
     return points
 
 
+def _cuts_touching_poly(cuts: kdb.Region, polygon: kdb.Polygon) -> kdb.Region:
+    import klayout.db as kdb
+
+    return index_for(cuts).touching(polygon.bbox()).interacting(kdb.Region(polygon))
+
+
 def _poly_contacts(
     poly: kdb.Region,
     cuts: kdb.Region,
@@ -97,12 +103,7 @@ def _poly_contacts(
 
     landings: dict[_Contact, list[kdb.Polygon]] = defaultdict(list)
     for component in poly.each():
-        for cut in (
-            index_for(cuts)
-            .touching(component.bbox())
-            .interacting(kdb.Region(component))
-            .each()
-        ):
+        for cut in _cuts_touching_poly(cuts, component).each():
             cut_groups = {
                 groups.find(("metal0", pad))
                 for pad in index_for(metal)
@@ -158,8 +159,8 @@ def _contact_paths(
     sites: Iterable[PinSite],
     terminals: Iterable[kdb.NetTerminalRef],
     drawn: kdb.Region | None = None,
-) -> tuple[list[kdb.Region], kdb.Region, kdb.Region] | None:
-    """Return through attachments, gate-connected poly and capacitor plates.
+) -> tuple[dict[kdb.Polygon, list[kdb.Region]], kdb.Region, kdb.Region] | None:
+    """Return attachments by poly island, gate-connected poly and capacitor plates.
 
     An attachment holds the cuts between one poly island and one metal group:
     a single electrical port however many cuts it has. Without a registered
@@ -199,14 +200,18 @@ def _contact_paths(
     reached = _connected_nodes(next(iter(required)), adjacency) if required else set()
     if not required.issubset(reached) or not metal_ports.issubset(adjacency):
         return None  # The extracted net has a connection missing from our graph.
+    attachments: dict[kdb.Polygon, list[kdb.Region]] = defaultdict(list)
     if "metal0" not in metals:
-        return [kdb.Region(cut) for cut in cuts.each()], gate_poly, poly_plates
+        for polygon in gate_poly.each():
+            attachments[polygon] = [
+                kdb.Region(cut) for cut in _cuts_touching_poly(cuts, polygon).each()
+            ]
+        return attachments, gate_poly, poly_plates
     conducting = current_carrying_nodes(adjacency, metal_ports | poly_ports)
-    attachments = [
-        kdb.Region(cut_shapes)
-        for contact, cut_shapes in landings.items()
-        if contact[2] in metal_ports or contact in conducting
-    ]
+    for contact, cut_shapes in landings.items():
+        _, island, metal_group = contact
+        if metal_group in metal_ports or contact in conducting:
+            attachments[island].append(kdb.Region(cut_shapes))
     gate_poly = (
         kdb.Region([node[1] for node in reached if node[0] == "poly"])
         if gates
@@ -357,7 +362,7 @@ def _links(
 
 def _through_poly(
     gate_poly: kdb.Region,
-    attachments: Sequence[kdb.Region],
+    attachments: dict[kdb.Polygon, list[kdb.Region]],
     drawn: kdb.Region | None,
     pin_points: Sequence[kdb.Point],
     poly_plates: kdb.Region,
@@ -372,7 +377,7 @@ def _through_poly(
         component = kdb.Region(polygon)
         ports = [
             landings
-            for cuts in attachments
+            for cuts in attachments.get(polygon, [])
             if (landings := _non_gate_ports(component, cuts, None)[0])
         ]
         device_ports = _non_gate_ports(component, None, drawn, poly_plates)[1]
