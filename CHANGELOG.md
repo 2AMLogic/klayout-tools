@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.5 (2026-12-15)
+
 ## 0.10.4 (2026-12-14)
 
 ## 0.10.3 (2026-12-13)
