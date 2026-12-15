@@ -545,9 +545,9 @@ additive per #216's accepted interface decision **[REPO]**.
 
 **Stage 0 refinement — status: landed (#9918).** On a lumped net whose legs
 mix MOS gates with non-gate terminals, Pass 1 measures the dead-end part of
-the poly term from the geometry (the poly of each gate-touching fragment that
-lies on no path between two of its non-gate ports) and the star keeps that part
-off the non-gate legs: the rest of the total keeps the position weights over every leg
+the poly term from the geometry. It traces paths between non-gate ports through
+continuous poly, including gate stripes, then measures only poly outside the
+channels. The star keeps dead-end poly off the non-gate legs: the rest of the total keeps the position weights over every leg
 and the dead-end part is re-weighted over the gate legs alone. Poly that
 carries current between two non-gate ports stays on the backbone. The legs
 still sum to `resistance_ohm`, which is still the series sum; the ladder still

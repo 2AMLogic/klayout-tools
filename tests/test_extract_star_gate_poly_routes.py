@@ -18,9 +18,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from test_extract_star_gate_poly_report import (
+    LI,
+    LI_LABEL,
+    LICON,
+    POLY,
+    POLY_RES,
     _extract,
     _make_gate_lead_mos_layout,
     _net,
@@ -125,3 +131,41 @@ def test_gate_lead_from_the_comb_to_the_head_is_dead_end(tmp_path):
     assert backbone(long) == pytest.approx(backbone(base), rel=1e-6)
     assert _emitted_head_ohm(long, 1) <= backbone(long)
     assert _emitted_head_ohm(long, 1) < 0.05 * growth
+
+
+def _across_gate_layout(depth):
+    """Join a second resistor head to the first gate finger below the active.
+
+    Reaching the original head above the active requires crossing the channel.
+    Only the depth of the U changes between extractions.
+    """
+    layout = _make_gate_lead_mos_layout()
+    top = layout.top_cell()
+
+    def box(layer, *coordinates):
+        top.shapes(layout.layer(*layer)).insert(kdb.Box(*coordinates))
+
+    box(POLY, 450, -depth, 850, -100)
+    box(POLY, -8000, -depth, 850, -depth + 400)
+    box(POLY, -8000, -depth, -7600, -1000)
+    box(POLY, -13000, -1400, -7600, -1000)
+    box(POLY_RES, -12580, -1400, -8420, -1000)
+    box(LICON, -8295, -1300, -8125, -1100)
+    box(LICON, -12875, -1300, -12705, -1100)
+    box(LI, -8420, -1450, -8000, -950)
+    box(LI, -13040, -1450, -12580, -950)
+    top.shapes(layout.layer(*LI_LABEL)).insert(
+        kdb.Text("RBODY2", kdb.Trans(-12780, -1200))
+    )
+    return layout
+
+
+def test_route_crossing_a_gate_channel_stays_in_series(tmp_path):
+    shallow = _extract(tmp_path, _across_gate_layout(U_SHALLOW), "across_shallow")
+    deep = _extract(tmp_path, _across_gate_layout(U_DEEP), "across_deep")
+    growth = _role_ohm(_net(deep, "GATE"), "poly") - _role_ohm(
+        _net(shallow, "GATE"), "poly"
+    )
+    assert growth > 4000.0
+    assert _emitted_head_ohm(deep) - _emitted_head_ohm(shallow) > 0.5 * growth
+    assert _dead_end_ohm(deep) == pytest.approx(_dead_end_ohm(shallow), rel=0.01)

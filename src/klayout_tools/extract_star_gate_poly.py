@@ -9,13 +9,11 @@ poly run into a resistor head. On a net that ties several gates to terminals
 carrying DC current -- a resistor divider node with eight gate fingers on it
 -- those shapes made the poly term 90-99 % of ``resistance_ohm``, and the
 star then put tens of kiloohms in series with the resistor heads, whose own
-metal path is under a hundred ohms. Gate poly carries no DC current: it is
-a dead-end branch off the net's backbone, and a lumped star has exactly one
-thing it can do with it -- give it to the gate legs, and only to them.
+metal path is under a hundred ohms.
 
-Not every poly ohm of such a net is dead-end, though: a strip joining two
-resistor heads carries the current, and moving it onto the gate legs would
-*remove* real path resistance. So the star moves only the **dead-end share**
+A lead ending at a gate carries no DC current. A poly route joining two
+resistor heads can carry current even where it crosses a gate channel.
+The star therefore moves only the **dead-end share** that
 Pass 1 measured from the geometry
 (:func:`klayout_tools.extract_poly_dead_end.poly_dead_end_ohm`, the net
 entry's ``poly_dead_end_ohm``); the rest of the poly term stays in the

@@ -6598,26 +6598,28 @@ per-net lumped model would produce.
   several gates to terminals carrying DC current (a divider node with gate
   fingers on it) the poly term could be over 90 % of `resistance_ohm`, and the
   plain split put tens of kiloohms in series with resistor heads whose own
-  metal path is under a hundred ohms. Gate poly carries no DC current, but not
-  every poly ohm of such a net is gate poly: a strip that joins two resistor
-  heads carries the current between them, and moving it onto the gate legs
-  would remove real path resistance. Pass 1 therefore measures the
-  **dead-end** part of the poly term from the geometry. For each poly fragment
-  that touches a gate channel it finds the fragment's *non-gate ports* — its
-  contact landings and its device cut faces other than a gate channel (a
-  resistor head's body) — and takes the through path to be the poly that lies
-  on a path between two of them, however the route runs. The fragment is cut
-  into the grid of rectangles `klt power` and `--resistance-graph` mesh
-  polygons with, the ports are landed on their cells, and a cell is on the
-  through path when it lies on a simple path between two ports: a U-shaped
-  strip between two resistor heads is all through path however far it strays
-  from the ports' bounding box, and a gate finger hanging off it is not,
-  however close to the path it sits. A cell that holds ports, or at which the
-  path ends, is cut back along its long axis to them, so the lead from a head
-  back to the gate comb is dead-end however long it grows. The through path is
-  measured by the same square count; a fragment with fewer than two such ports
-  has no through path at all. The rest of the fragment's own term is
-  dead-end, and a fragment that touches no gate channel contributes none.
+  metal path is under a hundred ohms.
+
+  Pass 1 restores each net's gate channels to trace paths through continuous
+  poly. A gate stripe can carry current between two resistor heads connected
+  on opposite sides of the channel. Removing the channel before tracing those
+  paths would make each side look like a dead end.
+
+  For each connected poly shape that touches a gate channel, the extractor
+  finds the contact landings and device cut faces, such as resistor heads.
+  These are its *non-gate ports*. The extractor uses the same rectangular
+  mesh as `klt power` and `--resistance-graph` to find cells on a simple
+  path between two ports. This includes a U-shaped detour between heads.
+  A finger hanging off that route is a dead end. At a path endpoint, the
+  extractor trims the cell along its long axis to the port or connection,
+  so a lead extending beyond the last contact stays off the through path.
+
+  For the resistance measurement, the extractor intersects that path with
+  the original poly fragments, which exclude the channels. It measures the
+  retained squares in each fragment. The rest of the fragment's resistance
+  is dead-end poly. A connected shape with fewer than two ports has no
+  through path. Poly components away from gate channels keep their full
+  measured resistance.
 
   On a net whose legs mix MOS gates with non-gate terminals the star then
   keeps the position weights over every leg for everything but the dead-end
@@ -6636,7 +6638,7 @@ per-net lumped model would produce.
   The rule is one-sided on purpose: it never drops a branch it cannot tell
   apart from the path. A dead-end branch is dropped only when every route from
   it to a port goes through one mesh cell of the path. A branch that meets the
-  path through a wider neck (more than one cell), and a fragment that cannot
+  path through a wider neck (more than one cell), and a connected poly shape that cannot
   be meshed — not Manhattan, or over the 4096-cell cap — stay on the backbone,
   so nothing here removes real path resistance. None of this is hidden: the
   `poly_dominance` finding reports the net, and `--resistance-graph` is the
