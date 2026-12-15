@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T03:31:11Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T10:38:15Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -22,6 +22,8 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
+- **#9915**: Move gen, gen-compose, layout-plan, and draw parser registrations into cli/parsers/layout_authoring.py
+- **#9916**: Move size, report, trajectory, and design-centering parser registrations into cli/parsers/sizing_opt.py
 
 ## Ready
 
@@ -49,8 +51,10 @@ Issues currently being built (`loom:building`).
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
-- **#9892**: place-and-route: post-route write_verilog silently drops port-to-net bindings when a feedthrough submodule aliases a top-level port to a differently-named net
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing
+- **#9915**: Move gen, gen-compose, layout-plan, and draw parser registrations into cli/parsers/layout_authoring.py
+- **#9916**: Move size, report, trajectory, and design-centering parser registrations into cli/parsers/sizing_opt.py
+- **#9918**: extract --parasitics: gate poly (50-200 kohm per net) enters the lumped net R on 0.10.0-generated MOS blocks, and the star puts it in series with current-carrying terminals
 
 ## PRs Awaiting Review
 
@@ -64,7 +68,6 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
 - **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
-- **#9901**: fix: reject routed Verilog with unverified DEF port bindings
 - **#9907**: feat: submit split deck lists async and name capacity-waiting shards
 
 ## Approved (Awaiting Merge)
@@ -103,8 +106,10 @@ Issues carrying `loom:curated`.
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
-- **#9892**: place-and-route: post-route write_verilog silently drops port-to-net bindings when a feedthrough submodule aliases a top-level port to a differently-named net *(curated)*
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
+- **#9915**: Move gen, gen-compose, layout-plan, and draw parser registrations into cli/parsers/layout_authoring.py *(curated)*
+- **#9916**: Move size, report, trajectory, and design-centering parser registrations into cli/parsers/sizing_opt.py *(curated)*
+- **#9918**: extract --parasitics: gate poly (50-200 kohm per net) enters the lumped net R on 0.10.0-generated MOS blocks, and the star puts it in series with current-carrying terminals *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -121,13 +126,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 8 |
 | Held, no other bucket | 27 |
-| PRs awaiting review | 10 |
+| PRs awaiting review | 9 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 28 |
+| Curated | 30 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
