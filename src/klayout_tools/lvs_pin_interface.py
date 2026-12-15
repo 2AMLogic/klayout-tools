@@ -1,23 +1,23 @@
 """Pin-interface checks ``klt lvs`` makes itself over the two compared
-netlists (issues #2845, #2854, #9149, #9160, #9194, #9246).
+netlists (issues #2845, #2854, #9149, #9160, #9194, #9246, #9928).
 
 Split out of ``lvs.py`` to keep that file under its size-ratchet ceiling.
 Each check compares what the two netlists *declare* -- the top circuits' pin
 counts, the declared names a promoted pin net carries, an abstracted cell's
 stub pins, what a top-level pin's net touches -- which ``NetlistComparer``
 alone does not hold them to. Imports only ``lvs_base``/``lvs_mismatch``/
-``lvs_net_identity``/``lvs_pin_anchors``, so ``lvs.py`` can import this
-module at module level (the same direction ``lvs_pin_anchors`` takes).
+``lvs_net_identity``/``lvs_pin_anchors``/``lvs_same_nets_rejections``, so
+``lvs.py`` can import this module at module level (the same direction
+``lvs_pin_anchors`` takes).
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
 from .lvs_base import (
-    CATEGORY_HINTS_REJECTED,
     CATEGORY_PIN_COUNT,
     CATEGORY_PIN_DECLARED_SHORT,
     CATEGORY_PIN_OPEN,
@@ -27,6 +27,7 @@ from .lvs_base import (
 from .lvs_mismatch import _mismatch
 from .lvs_net_identity import _name_or_none
 from .lvs_pin_anchors import _pin_nets_by_name
+from .lvs_same_nets_rejections import _mark_open_pin_anchor_refusals
 
 
 class _CellPins(NamedTuple):
@@ -255,23 +256,6 @@ def _stub_pins_absent_from_cell(
     return findings
 
 
-def _refused_anchor_pins(mismatches: Sequence[dict[str, Any]]) -> set[str]:
-    """The top-level pin names whose ``options.anchor_top_level_pins`` anchor
-    the comparer already refused (issue #2692), read off the
-    ``hints.rejected`` entries that name one in
-    ``details.anchored_top_level_pin`` -- the spelling
-    :func:`~klayout_tools.lvs_pin_anchors._pin_nets_by_name` upper-cases to.
-    A hand-written ``hints.same_nets`` refusal (``details`` is ``null``) names
-    no pin and suppresses nothing."""
-    return {
-        details["anchored_top_level_pin"]
-        for entry in mismatches
-        if entry["category"] == CATEGORY_HINTS_REJECTED
-        and isinstance(details := entry.get("details"), dict)
-        and "anchored_top_level_pin" in details
-    }
-
-
 def _is_open(net: Any) -> bool:
     """Whether ``net`` touches no device terminal and no subcircuit pin."""
     return net.terminal_count() + net.subcircuit_pin_count() == 0
@@ -294,7 +278,6 @@ def _open_top_level_pin_findings(
     layout_circuit: Any,
     reference_circuit: Any,
     status: str,
-    mismatches: Sequence[dict[str, Any]],
     subcircuit_wired_before_flatten: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Issue #9194: one ``pin.open`` error per top-level pin name both sides
@@ -322,10 +305,13 @@ def _open_top_level_pin_findings(
     Both sides open is a match -- an input left unconnected in the schematic
     and in the layout -- and a reference pin open where the layout pin is
     wired is left to ``options.anchor_top_level_pins``, whose assertion that
-    case refuses. A pin whose anchor the comparer already refused is not
-    reported again: its ``hints.rejected`` entry is in ``mismatches`` and
-    names the pin. An anchor that was only *applied* suppresses nothing,
-    since only the refusal is a diagnosis.
+    case refuses. A pin whose anchor the comparer refused is reported like
+    any other (issue #9928): the refusal follows from the open pin and its
+    own text, written for a pin the two sides wire differently, is no
+    diagnosis of it. That ``hints.rejected`` entry stays beside the
+    ``pin.open`` one and is marked as the open pin's by
+    :func:`~klayout_tools.lvs_same_nets_rejections._mark_open_pin_anchor_refusals`.
+    An anchor that was only *applied* changes nothing.
 
     ``subcircuit_wired_before_flatten`` (issue #9246) is
     :func:`_subcircuit_wired_pin_names` read off the layout top before
@@ -358,7 +344,6 @@ def _open_top_level_pin_findings(
         layout_nets.pop(family, None)
         reference_nets.pop(family, None)
     shared = set(layout_nets) & set(reference_nets)
-    shared -= _refused_anchor_pins(mismatches)
     spared = subcircuit_wired_before_flatten or set()
     spelled = {
         (pin.name() or "").upper(): pin.name() for pin in reference_circuit.each_pin()
@@ -400,15 +385,18 @@ def _open_pin_findings(
     subcircuit_wired_before_flatten: set[str] | None,
 ) -> list[dict[str, Any]]:
     """:func:`_open_top_level_pin_findings` as ``run_lvs`` calls it: on the
-    compare's own ``status`` and ``mismatches``, and ``[]`` for every engine
-    but ``"klayout"`` -- the netgen and ``klayout-runset`` engines emit no
-    ``pin.open``."""
+    compare's own ``status``, and ``[]`` for every engine but ``"klayout"``
+    -- the netgen and ``klayout-runset`` engines emit no ``pin.open``. The
+    refused anchors of the pins it names are marked in place in the
+    compare's own ``mismatches`` (issue #9928), before ``run_lvs``
+    aggregates them."""
     if engine != "klayout":
         return []
-    return _open_top_level_pin_findings(
+    findings = _open_top_level_pin_findings(
         layout_circuit,
         reference_circuit,
         comparison.status,
-        comparison.mismatches,
         subcircuit_wired_before_flatten,
     )
+    _mark_open_pin_anchor_refusals(comparison.mismatches, findings)
+    return findings
