@@ -65,11 +65,24 @@ def read_shard_state(
     return state if isinstance(state, str) and state in _KNOWN_STATES else UNKNOWN_STATE
 
 
-def status_unknown_error(job_id: str) -> sim_batch.BatchError:
+def status_unknown_error(
+    job_id: str, *, after_upload: BaseException | None = None
+) -> sim_batch.BatchError:
+    cause = "" if after_upload is None else f" after its upload failed ({after_upload})"
     return sim_batch.BatchError(
-        f"could not determine fleet status for {job_id}; retry once status is readable",
+        f"could not determine fleet status for {job_id}{cause}; "
+        "retry once status is readable",
         code=STATUS_UNKNOWN_CODE,
     )
+
+
+def reported_fleet_state(report: dict[str, Any]) -> str | None:
+    """The fleet state a collected deck report names for its job: the state
+    the job ended in or, for a poll that ran out, the last one the poll read
+    (``None`` when it never read one)."""
+    remote = (report.get("environment") or {}).get("remote") or {}
+    state = remote.get("state")
+    return state if isinstance(state, str) else None
 
 
 @dataclass(frozen=True)
@@ -175,10 +188,43 @@ class SplitLaunchWatch:
         manifest: _ShardManifest,
         index: int,
     ) -> None:
-        """Upload shard ``index``'s job and record it ``submitted``."""
-        with sim_batch_transport.scope_sharded_metadata_env():
-            sim_batch.submit_job(config, job_id, spec)
+        """Upload shard ``index``'s job and record it ``submitted``. An
+        upload that raised can still have taken effect; see
+        :meth:`_upload_took_effect`."""
+        try:
+            with sim_batch_transport.scope_sharded_metadata_env():
+                sim_batch.submit_job(config, job_id, spec)
+        except sim_batch.BatchError as exc:
+            if not self._upload_took_effect(config, job_id, index, exc):
+                raise
         manifest.mark(index, "submitted")
+
+    def _upload_took_effect(
+        self, config: BatchConfig, job_id: str, index: int, error: sim_batch.BatchError
+    ) -> bool:
+        """Whether the fleet already has a job whose upload raised.
+
+        The acknowledgement may be all that was lost, so the shard's recorded
+        job id is read before the shard gives up its ``max_concurrent_jobs``
+        slot. A worker on the job, or a cancellation, means the upload took
+        effect: the shard goes on to the launch step, which sends no command
+        for a job that is not pending. A status that cannot be read raises
+        ``batch_shard_status_unknown`` -- the job may be running, so the slot
+        stays reserved and nothing is launched. A job the fleet shows nothing
+        of failed for certain, and the caller raises the upload's own error.
+        """
+        state = read_shard_state(config, job_id)
+        if state == UNKNOWN_STATE:
+            raise status_unknown_error(job_id, after_upload=error) from error
+        if state not in WORKER_STATES and state != CANCELLED_STATE:
+            return False
+        print(
+            f"klt sim: notice: shard {index} ({job_id}): the upload reported an "
+            f"error ({error}) but the fleet already shows the job {state}; "
+            "not uploading it again",
+            file=sys.stderr,
+        )
+        return True
 
     def phase(
         self,

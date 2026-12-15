@@ -52,6 +52,7 @@ from .sim_decks_split_launch import (
     LaunchSlots,
     SplitLaunchWatch,
     pin_staged_inputs,
+    reported_fleet_state,
 )
 from .sim_errors import SimError
 
@@ -283,7 +284,12 @@ def run_split(
                 policy=request,
             )
             refusal.observe(index, report)
-            manifest.mark(index, "collected")
+            if reported_fleet_state(report) in sim_batch.BATCH_TERMINAL_STATES:
+                manifest.mark(index, "collected")
+            else:
+                # The poll ran out on a job that did not end: it is still the
+                # fleet's, so it keeps its slot and stays ``launched``.
+                keep_slot = True
             state = "collected" if report.get("status") == "pass" else "failed"
         except sim_batch.BatchError as exc:
             # The fleet may be running a job whose status or launch outcome is unknown.

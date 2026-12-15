@@ -39,7 +39,17 @@
   blocking run keeps a slot reserved for such a shard, and for one whose
   launch command ended without a recorded outcome, and does not start
   shards it cannot fit: each is a failed shard with `batch_concurrency_cap`,
-  left `pending` in the map under its job ID for `--submit-only`. The
+  left `pending` in the map under its job ID for `--submit-only`. The slot
+  also stays reserved for a job whose collection poll ran out without the
+  job ending (`batch_poll_timeout`, `batch_job_interrupted`); that shard
+  stays `launched` in the map rather than `collected`. A plain `--attach`
+  records what its own collection poll saw (`launched`, or `cancelled`) for
+  a shard the map still listed as awaiting launch. An upload call that
+  raised is checked against the fleet by its recorded job ID before the
+  shard gives up its slot: a job already running, finished or cancelled is
+  not uploaded again, an unreadable status is `batch_shard_status_unknown`
+  with the slot kept, and a job the fleet shows nothing of is an ordinary
+  upload failure. The
   original request can keep `options.resume: true` for split-map submission and attach recovery.
   `--attach` on the map of a blocking `--resume` returns the skipped decks
   from their verified completion records, or reports them as

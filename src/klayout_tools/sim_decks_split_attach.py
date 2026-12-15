@@ -39,6 +39,7 @@ from .sim_decks_split_launch import (
     WORKER_STATES,
     note_unlaunched_shard,
     read_shard_state,
+    reported_fleet_state,
 )
 from .sim_decks_split_manifest import SLICES_KEY, UNSETTLED_STATES, record_evidence
 from .sim_errors import SimError
@@ -154,6 +155,7 @@ def attach_split(
         sub = sim_decks_split._slice_request(request, ids)
         _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         units = worker[sim_decks.DECKS_FIELD]
+        record = partial(_record_evidence, manifest_path, index, entry)
         try:
             config = sim_batch.resolve_batch_config(
                 sub,
@@ -161,18 +163,13 @@ def attach_split(
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
             )
             report, state = _attach_shard(
-                config,
-                job_id,
-                entry,
-                worker,
-                outdir,
-                collect_partial,
-                request,
-                partial(_record_evidence, manifest_path, index, entry),
+                config, job_id, entry, worker, outdir, collect_partial, request, record
             )
         except sim_batch.BatchError as exc:
             if exc.code != BATCH_JOB_CANCELLED_CODE:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+            # The collection poll can be where the cancellation was first seen.
+            record(CANCELLED_STATE)
             sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
             report = failure_report(
                 worker, code=exc.code, message=str(exc), outdir=outdir
@@ -276,6 +273,10 @@ def _attach_shard(
     report = sim_decks_collect.collect(
         submitted, job_id, worker, outdir=outdir, policy=policy
     )
+    # The poll can be where a worker was first seen on a shard the map lists
+    # as awaiting launch, whether the job ended or the poll ran out on it.
+    if reported_fleet_state(report) in WORKER_STATES:
+        record("launched")
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 

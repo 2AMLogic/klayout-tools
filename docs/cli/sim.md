@@ -1780,8 +1780,12 @@ so a later plain `--attach` (or `--resume`) still finishes the remaining
 shards. (A split deck list's map also records a fleet fact the read confirmed
 for a shard it lists as `pending`, `submitted` or `launching`: `launched` when a
 worker picked the job up or finished it, `cancelled` when the fleet cancelled
-it. It never advances a shard otherwise, and a failed write only prints a
-notice.) Without `--attach <shard map>` the flag is refused
+it. A plain `--attach` records the same fact from its collection poll: a job
+that was still queued at its first read but ended, was cancelled or was still
+running when the poll ran out is `launched` or `cancelled` in the map, and a
+poll that never saw a worker leaves the map as it was. It never advances a
+shard otherwise, and a failed write only prints a notice.) Without
+`--attach <shard map>` the flag is refused
 (`error.code: "collect_partial_requires_attach"`).
 
 For a split `decks` request the same flags apply, with deck ids in place of
@@ -1865,6 +1869,13 @@ shard. Both split launch paths check for worker pickup or cancellation
 before sending a launch command and again after each capacity wait.
 If that check cannot determine the job's status, the blocking report records
 `batch_shard_status_unknown` for the affected decks and retains the job ID.
+An upload call that raised may still have reached the fleet, so the shard's
+recorded job ID is read before the shard gives up its slot. A job the fleet
+already shows running, finished or cancelled is not uploaded again; the shard
+goes on to the launch check, which sends no command for it, and stderr notes
+it. An unreadable status reports `batch_shard_status_unknown` and keeps the
+slot, with the shard `pending` in the map. A job the fleet shows nothing of is
+an ordinary upload failure and frees its slot.
 A fleet launch report that fails to confirm the configured
 `max_launch_attempts` still produces `batch_launch_attempts_unsupported`.
 `--attach <map>` on the map a blocking `--resume` left also
@@ -1899,7 +1910,11 @@ shard in the report, the map keeps it `submitted`, and stderr names the
 `--submit-only` re-run. The blocking run's cap holds a slot for a shard whose
 status could not be read (`batch_shard_status_unknown`) and for one whose launch
 command ended without saying whether a worker started (`launching` in the map),
-because the fleet may be running that job. Shards the run has not reached when
+because the fleet may be running that job. It holds one too for a job whose
+collection poll ran out without the job ending (`batch_poll_timeout` or
+`batch_job_interrupted`): that shard stays `launched` in the map, not
+`collected`, and a `--submit-only` retry counts it against the cap until its
+status shows it finished. Shards the run has not reached when
 no slot can still free up are not uploaded: each is a failed shard with
 `batch_concurrency_cap`, the map keeps it `pending` under its recorded job ID,
 and `--submit-only` with the same request and `-o` starts it.
