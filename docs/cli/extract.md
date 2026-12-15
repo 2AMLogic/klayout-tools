@@ -9759,7 +9759,7 @@ a divider node with gate fingers and a resistor head on it, as in issue
   "cause": "gate_poly",
   "poly_resistance_ohm": 1486.4095,
   "metal_resistance_ohm": 15.2381,
-  "poly_dead_end_ohm": 1421.0536,
+  "poly_dead_end_ohm": 1450.862,
   "gate_terminal_count": 4,
   "non_gate_terminal_count": 1,
   "non_gate_terminals": ["$5.A"],
