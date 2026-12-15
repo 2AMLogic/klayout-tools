@@ -29,7 +29,7 @@ from .lvs_combine import (
 from .lvs_coverage import _implausible_dimensions
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
-from .lvs_flatten import root_selected_circuit
+from .lvs_flatten import resolved_keep, root_selected_circuit
 from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
@@ -418,9 +418,13 @@ def _stack_normalise(
         warning = _flatten_netlist_safely(
             reference_netlist,
             "reference",
-            keep=opts.flatten_reference
-            if isinstance(opts.flatten_reference, list)
-            else None,
+            # Issue #9935: the same keep-list the reference stage resolves.
+            keep=resolved_keep(
+                opts.flatten_reference,
+                reference_netlist,
+                layout_netlist,
+                reference_spec.get("form") == "gate-level-verilog",
+            ),
         )
         if warning is not None:
             flatten_warnings.append(warning)

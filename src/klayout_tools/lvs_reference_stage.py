@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 
 from . import lvs as _lvs
 from .lvs_coverage import _implausible_dimensions
-from .lvs_flatten import root_selected_circuit
+from .lvs_flatten import resolved_keep, root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_pin_interface import _CellPins, _declared_cell_pins
@@ -44,12 +44,21 @@ class _ReferenceStage(NamedTuple):
 
 
 def _flatten_reference(
-    netlist: Any, top: str | None, flatten: bool | list[str]
+    netlist: Any,
+    top: str | None,
+    flatten: bool | list[str],
+    layout_netlist: Any,
+    gate_level: bool,
 ) -> dict[str, Any] | None:
-    """Make a selected interior circuit the root before inlining its descendants."""
+    """Make a selected interior circuit the root before inlining its descendants.
+
+    Issue #9935: a boolean ``flatten`` spares the pin-only stubs that pair
+    with the layout's abstracted black boxes (``resolved_keep``)."""
     root_selected_circuit(netlist, top)
     return _lvs._flatten_netlist_safely(
-        netlist, "reference", keep=flatten if isinstance(flatten, list) else None
+        netlist,
+        "reference",
+        keep=resolved_keep(flatten, netlist, layout_netlist, gate_level),
     )
 
 
@@ -377,7 +386,11 @@ def _read_reference_stage(
     # (`lvs_layout_stage._stack_normalise`).
     if opts.flatten_reference and not opts.normalize_stacks:
         reference_flatten_warning = _flatten_reference(
-            reference_netlist, reference_spec.get("top"), opts.flatten_reference
+            reference_netlist,
+            reference_spec.get("top"),
+            opts.flatten_reference,
+            layout_netlist,
+            gate_level=reference_form == "gate-level-verilog",
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)
