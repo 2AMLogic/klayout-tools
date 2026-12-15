@@ -37,27 +37,48 @@ DIFF, POLY, LICON, LI, LI_LABEL, POLY_RES = (
 )
 
 
-def _draw_left_resistor_head(draw, label, gap: int | None) -> None:
+def _draw_left_route(draw, x1: int, rise: int, u_depth: int | None) -> None:
+    """The poly between the left head (its near end at ``x1``, ``rise`` dbu
+    above the comb) and the comb's left end at x = 400, 0.4 um wide: a
+    straight strip, or with ``u_depth`` an inverted U that goes up that far
+    and comes back down, so the only conductor between the two is a detour."""
+    if u_depth is not None:
+        top = 2000 + u_depth
+        draw(POLY, kdb.Box(x1, 1600, x1 + 400, top))
+        draw(POLY, kdb.Box(x1, top - 400, 400, top))
+        draw(POLY, kdb.Box(0, 1600, 400, top))
+        return
+    draw(POLY, kdb.Box(x1, 1600, 400, 2000))  # the strip into the comb
+    if rise:  # a vertical run from the strip up to the raised head
+        draw(POLY, kdb.Box(x1, 1600, x1 + 400, 2000 + rise))
+
+
+def _draw_left_resistor_head(
+    draw, label, gap: int | None, rise: int = 0, u_depth: int | None = None
+) -> None:
     if gap is None:
         return
 
-    x1 = 400 - gap
-    draw(POLY, kdb.Box(x1, 1600, 400, 2000))  # the strip into the comb
-    draw(POLY, kdb.Box(x1 - 5000, 1600, x1, 2000))
-    draw(POLY_RES, kdb.Box(x1 - 4580, 1600, x1 - 420, 2000))
-    draw(LICON, kdb.Box(x1 - 295, 1700, x1 - 125, 1900))
-    draw(LI, kdb.Box(x1 - 420, 1550, x1, 2050))
-    label("GATE", x1 - 210, 1800)
-    draw(LICON, kdb.Box(x1 - 4875, 1700, x1 - 4705, 1900))
-    draw(LI, kdb.Box(x1 - 5040, 1550, x1 - 4580, 2050))
-    label("RBODY2", x1 - 4810, 1800)
+    x1, y = 400 - gap, rise
+    _draw_left_route(draw, x1, rise, u_depth)
+    draw(POLY, kdb.Box(x1 - 5000, 1600 + y, x1, 2000 + y))
+    draw(POLY_RES, kdb.Box(x1 - 4580, 1600 + y, x1 - 420, 2000 + y))
+    draw(LICON, kdb.Box(x1 - 295, 1700 + y, x1 - 125, 1900 + y))
+    draw(LI, kdb.Box(x1 - 420, 1550 + y, x1, 2050 + y))
+    label("GATE", x1 - 210, 1800 + y)
+    draw(LICON, kdb.Box(x1 - 4875, 1700 + y, x1 - 4705, 1900 + y))
+    draw(LI, kdb.Box(x1 - 5040, 1550 + y, x1 - 4580, 2050 + y))
+    label("RBODY2", x1 - 4810, 1800 + y)
 
 
 def _make_gate_lead_mos_layout(
     *,
     resistor_head: bool = True,
     left_head_gap: int | None = None,
+    left_head_rise: int = 0,
+    left_route_depth: int | None = None,
     stub_extension: int = 0,
+    lead_extension: int = 0,
 ) -> kdb.Layout:
     """A four-finger NMOS (w = 1 um per finger, l = 0.5 um) whose gate is one
     poly comb: four fingers joined by a 0.4 um strap above the active, each
@@ -73,8 +94,12 @@ def _make_gate_lead_mos_layout(
     joined to the comb by a 0.4 um poly strip that long. (A resistor's two
     terminals are symmetric: which of them the extractor names ``A`` depends
     on the drawing, so the tests count terminals and never name this one.)
+    ``left_head_rise`` (dbu) lifts that head, with a vertical poly run back to
+    the strip, and ``left_route_depth`` (dbu) replaces the strip with an
+    inverted U that deep: both lengthen the conductor *between* the heads.
     ``stub_extension`` (dbu) grows the rightmost finger's top end past the
-    strap, a gate-only stub."""
+    strap, a gate-only stub. ``lead_extension`` (dbu) lengthens the poly lead
+    from the comb to the resistor head, a gate-only lead."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -94,7 +119,7 @@ def _make_gate_lead_mos_layout(
         comb += kdb.Region(kdb.Box(x0, -150, x0 + width, 2000))
     comb += kdb.Region(kdb.Box(400, 1600, x_right, 2000))
     if resistor_head:
-        body_x0 = x_right + 1600
+        body_x0 = x_right + 1600 + lead_extension
         comb += kdb.Region(kdb.Box(x_right, 1600, body_x0, 2000))
     for poly in comb.merged().each():
         draw(POLY, poly)
@@ -122,7 +147,9 @@ def _make_gate_lead_mos_layout(
     label("SRC", (x_right + 400) // 2, -250)
     draw(LI, kdb.Box(pitch, 1100, x_right, 1300))
     label("DRN", x_right // 2, 1200)
-    _draw_left_resistor_head(draw, label, left_head_gap)
+    _draw_left_resistor_head(
+        draw, label, left_head_gap, left_head_rise, left_route_depth
+    )
     if stub_extension:
         x0 = 400 + (fingers - 1) * pitch
         draw(POLY, kdb.Box(x0, 2000, x0 + width, 2000 + stub_extension))
@@ -301,8 +328,10 @@ def _non_gate_legs_ohm(report):
     return sum(t["resistance_ohm"] for t in gate["terminals"] if t["terminal"] != "G")
 
 
-def _two_head_report(tmp_path, name, gap=NEAR_GAP, stub=0):
-    layout = _make_gate_lead_mos_layout(left_head_gap=gap, stub_extension=stub)
+def _two_head_report(tmp_path, name, gap=NEAR_GAP, stub=0, **options):
+    layout = _make_gate_lead_mos_layout(
+        left_head_gap=gap, stub_extension=stub, **options
+    )
     return _extract(tmp_path, layout, name)
 
 

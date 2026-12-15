@@ -14,23 +14,30 @@ This module answers it where the geometry is, in Pass 1. For each poly
 fragment that touches a gate channel it finds the fragment's **non-gate
 ports**: the contact landings on it and the device cut faces that are not a
 gate channel (a resistor head's body). Current runs between ports, so the
-fragment's through path is the part inside the box those ports span, and
-everything outside it -- the fingers hanging across a strap, the comb beyond
-the last port -- is dead-end:
+fragment's **through path** is the poly that lies on some simple path between
+two of them, wherever it is routed, and everything else is dead-end -- the
+fingers hanging across a strap, the comb beyond the last port, a stub:
 
 - a fragment with fewer than two non-gate ports has no through path at all:
   all of its resistance is dead-end;
-- otherwise the through path is the fragment clipped to its ports' box,
-  measured by the same square count, and the rest of the fragment's own term
-  is dead-end;
+- otherwise the fragment is cut into the grid of rectangles
+  :func:`~klayout_tools.resistor_mesh.decompose_manhattan_polygon` gives, the
+  ports are landed on their cells, and the cells on a path between two ports
+  are found on the cell graph (:mod:`klayout_tools.extract_poly_current_path`).
+  The through path is those cells, measured by the same square count; the
+  rest of the fragment's own term is dead-end;
 - a fragment that touches no gate channel is never dead-end here.
 
-The test is deliberately one-sided. A gate stub that sits *between* two
-non-gate ports stays in the through path (a lumped number cannot tell it from
-the strap), and a through path that detours outside its ports' box is counted
-as dead-end; the resistance graph (``--resistance-graph``) is the geometric
-answer for such a net. What the clip guarantees is the case the star exists
-for: fingers and combs that hang off a through strap cannot take it with them.
+A route is judged by what it connects, not where it sits: a U-shaped strip
+between two heads is all through path however far it goes from the ports'
+bounding box, and a gate stub is dead-end however close to the path it grows.
+
+The test is deliberately one-sided. A branch is dead-end only when every route
+from it to a port goes through one mesh cell of the path; a branch attached
+through a wider neck, and a fragment that cannot be meshed (not Manhattan, or
+over the cell cap), stay in the through path, so nothing here removes real
+path resistance. The resistance graph (``--resistance-graph``) is the
+geometric answer for such a net.
 
 This is a **private implementation module, not part of the public API**.
 """
@@ -41,33 +48,142 @@ from typing import TYPE_CHECKING
 
 from ._touching_region_index import index_for
 from .extract_fragment_resistance import _region_n_squares
+from .extract_poly_current_path import current_carrying_nodes
 from .extract_star_gate_poly import gate_terminal_flags
+from .resistor_mesh import decompose_manhattan_polygon
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     import klayout.db as kdb
 
+#: The most mesh cells one fragment is cut into, the cap ``klt power`` and
+#: ``--resistance-graph`` use for a polygon. A gate comb is a few hundred.
+_MAX_CELLS = 4096
 
-def _non_gate_port_boxes(
+
+def _non_gate_ports(
     fragment: kdb.Region,
     channel: kdb.Region,
     contacts: kdb.Region | None,
     drawn: kdb.Region | None,
-) -> list[kdb.Box]:
-    """The bounding boxes of ``fragment``'s non-gate ports: each contact
-    landing on it, and each merged device cut face -- a fragment edge lying
-    inside the drawn poly -- that is not part of a gate channel's boundary
-    (the gate channels were subtracted, so their faces are cut faces too)."""
-    boxes: list[kdb.Box] = []
+) -> tuple[list[kdb.Box], list[kdb.Box]]:
+    """``(landings, faces)``: the bounding boxes of ``fragment``'s non-gate
+    ports. ``landings`` are the contacts on it, ``faces`` the merged device
+    cut faces -- a fragment edge lying inside the drawn poly -- that are not
+    part of a gate channel's boundary (the gate channels were subtracted, so
+    their faces are cut faces too)."""
     area = fragment.bbox()
+    landings: list[kdb.Box] = []
+    faces: list[kdb.Box] = []
     if contacts is not None and not contacts.is_empty():
-        landings = (index_for(contacts).touching(area) & fragment).merged()
-        boxes.extend(polygon.bbox() for polygon in landings.each())
+        touching = (index_for(contacts).touching(area) & fragment).merged()
+        landings = [polygon.bbox() for polygon in touching.each()]
     if drawn is not None and not drawn.is_empty():
         cut = fragment.edges().inside_part(index_for(drawn).touching(area))
-        boxes.extend(edge.bbox() for edge in (cut - channel.edges()).merged().each())
-    return boxes
+        faces = [edge.bbox() for edge in (cut - channel.edges()).merged().each()]
+    return landings, faces
+
+
+def _region_of(boxes: Iterable[kdb.Box]) -> kdb.Region:
+    """A ``Region`` of ``boxes`` (``Region(list)`` takes polygons by type)."""
+    import klayout.db as kdb
+
+    region = kdb.Region()
+    for box in boxes:
+        region.insert(box)
+    return region
+
+
+def _cell_neighbours(key: tuple[int, int]) -> tuple[tuple[int, int], ...]:
+    column, row = key
+    return (column - 1, row), (column + 1, row), (column, row - 1), (column, row + 1)
+
+
+def _trimmed(
+    box: kdb.Box, windows: Sequence[kdb.Box], low: bool, high: bool, side: bool
+) -> kdb.Box:
+    """The part of one through cell that can carry current. ``low`` and
+    ``high`` say whether a through cell lies beyond the cell's two ends along
+    its long axis, ``side`` whether one lies on a long side. A cell with a
+    through neighbour on a side is kept whole. Otherwise it is cut back along
+    its long axis to the ports it holds and the ends that lead on: the lead
+    that runs from a head's contact back to the comb is in the same cell as
+    the contact, and is a gate lead however long it grows."""
+    import klayout.db as kdb
+
+    if side:
+        return box
+    wide = box.width() >= box.height()
+    first, last = (box.left, box.right) if wide else (box.bottom, box.top)
+    marks = [coord for coord, linked in ((first, low), (last, high)) if linked]
+    for window in windows:
+        part = box & window
+        if not part.empty():
+            marks += [part.left, part.right] if wide else [part.bottom, part.top]
+    if not marks:
+        return box
+    a, b = min(marks), max(marks)
+    return (
+        kdb.Box(a, box.bottom, b, box.top)
+        if wide
+        else kdb.Box(box.left, a, box.right, b)
+    )
+
+
+def _through_cells(
+    polygon: kdb.Polygon, ports: Sequence[kdb.Box]
+) -> list[kdb.Box] | None:
+    """The part of ``polygon`` that lies on a path between two of ``ports``,
+    as boxes, or ``None`` when the polygon cannot be meshed or no port lands
+    on it. Two mesh cells are neighbours when they share a side -- the mesh
+    is a grid, so a shared boundary is always the whole side. A port reaches
+    every cell it overlaps; a cut face is a zero-width box on the polygon's
+    edge, widened by one dbu to overlap the cell behind it."""
+    cells, _reason = decompose_manhattan_polygon(polygon, _MAX_CELLS)
+    if cells is None:
+        return None
+    boxes = {(column, row): box for column, row, box in cells}
+    adjacency = {
+        key: [other for other in _cell_neighbours(key) if other in boxes]
+        for key in boxes
+    }
+    windows = [
+        port.enlarged(int(port.width() == 0), int(port.height() == 0)) for port in ports
+    ]
+    landed = {
+        key
+        for key, box in boxes.items()
+        if any(box.overlaps(window) for window in windows)
+    }
+    if not landed:
+        return None
+    through = current_carrying_nodes(adjacency, landed)
+    return [
+        _trimmed(boxes[key], windows, *_links(key, boxes[key], through))
+        for key in through
+    ]
+
+
+def _links(
+    key: tuple[int, int], box: kdb.Box, through: set[tuple[int, int]]
+) -> tuple[bool, bool, bool]:
+    """``(low, high, side)`` of a through cell: whether a through cell lies
+    beyond its low end, its high end and either long side, the long axis
+    being the wider of the two."""
+    column, row = key
+    wide = box.width() >= box.height()
+    along = (
+        ((column - 1, row), (column + 1, row))
+        if wide
+        else ((column, row - 1), (column, row + 1))
+    )
+    across = (
+        ((column, row - 1), (column, row + 1))
+        if wide
+        else ((column - 1, row), (column + 1, row))
+    )
+    return along[0] in through, along[1] in through, any(n in through for n in across)
 
 
 def _through_squares(
@@ -76,33 +192,29 @@ def _through_squares(
     channel: kdb.Region,
     contacts: kdb.Region | None,
     drawn: kdb.Region | None,
-) -> float:
-    """The square count of ``fragment``'s through path: the fragment clipped
-    to the box of its non-gate ports, ``0.0`` with fewer than two ports. The
-    drawn poly is clipped to the same box so the clip lines are free ends,
-    not device cut faces, in the measurement."""
-    import klayout.db as kdb
+) -> float | None:
+    """The square count of ``fragment``'s through path -- the cells on a path
+    between two non-gate ports -- ``0.0`` with fewer than two ports, ``None``
+    when the fragment cannot be meshed (its poly then stays on the backbone).
 
-    boxes = _non_gate_port_boxes(fragment, channel, contacts, drawn)
-    if len(boxes) < 2:
+    The drawn poly is cut down to the device cut faces and the through path
+    itself, so the edges where dead-end branches were taken off are free ends
+    in the measurement, not cut faces: only a port is a way in or out."""
+    landings, faces = _non_gate_ports(fragment, channel, contacts, drawn)
+    if len(landings) + len(faces) < 2:
         return 0.0
-    span = boxes[0]
-    for box in boxes[1:]:
-        span = span + box
-    # A span that is a line (two cut faces on one x) still has to clip
-    # something; any other span is used as it is, so geometry outside it --
-    # a gate stub's growth -- cannot reach the measurement.
-    window = span.enlarged(1, 1) if span.width() == 0 or span.height() == 0 else span
-    through = fragment & kdb.Region(window)
-    if through.is_empty():
-        return 0.0
-    drawn_window = (
-        None
-        if drawn is None or drawn.is_empty()
-        else index_for(drawn).touching(window) & kdb.Region(window)
-    )
+    polygon = next(iter(fragment.merged().each()))
+    cells = _through_cells(polygon, [*landings, *faces])
+    if cells is None:
+        return None
+    through = _region_of(cells).merged()
+    drawn_through = None
+    if drawn is not None and not drawn.is_empty() and faces:
+        zone = _region_of(face.enlarged(1, 1) for face in faces)
+        near_faces = index_for(drawn).touching(fragment.bbox()) & zone
+        drawn_through = (through + near_faces).merged()
     return _region_n_squares(
-        through, dbu, port_region=contacts, drawn_region=drawn_window
+        through, dbu, port_region=contacts, drawn_region=drawn_through
     )
 
 
@@ -124,7 +236,8 @@ def poly_dead_end_ohm(
     no gate channel in this layout, or ``fragment_squares`` (each fragment's
     own square count, in ``role_region.merged()`` order) does not line up
     with its fragments. ``0.0`` is an answer: every gate-touching fragment is
-    a through path, so the star keeps the plain split.
+    a through path -- or cannot be meshed, and is left on the backbone -- so
+    the star keeps the plain split.
 
     ``channel_indices`` are the layers the poly role subtracts (the gate
     channels); ``contacts`` and ``drawn`` are the net's contact landings and
@@ -148,5 +261,6 @@ def poly_dead_end_ohm(
         if fragment.interacting(channel).is_empty():
             continue
         through = _through_squares(fragment, dbu, channel, contacts, drawn)
-        dead_squares += max(0.0, squares - through)
+        if through is not None:
+            dead_squares += max(0.0, squares - through)
     return min(role_r_ohm, sheet_res_ohm_sq * dead_squares)

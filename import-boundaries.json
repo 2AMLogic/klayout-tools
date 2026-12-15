@@ -391,6 +391,7 @@
         "klayout_tools.extract_star_leg_spread",
         "klayout_tools.extract_star_gate_poly",
         "klayout_tools.extract_poly_dead_end",
+        "klayout_tools.extract_poly_current_path",
         "klayout_tools.extract_parasitics_roles",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",

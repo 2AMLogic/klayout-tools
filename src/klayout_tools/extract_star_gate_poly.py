@@ -36,7 +36,7 @@ The dead-end share is applied as a fraction of the net's own ``by_layer[]``
 total, so a net whose ``resistance_ohm`` another model replaced
 (``--mom-net``, ``klt pex``'s graph-selected scalar) still splits
 proportionally and still sums to the replaced total. The poly and metal role
-terms, with a census of the net's gate and non-gate terminals, also feed the
+terms, with a census of the net's gate and non-gate legs, also feed the
 ``poly_dominance`` integrity finding (:func:`poly_dominance_fields`).
 
 This is a **private implementation module, not part of the public API**,
@@ -132,6 +132,7 @@ def poly_dominance_fields(
     by_layer: Iterable[Mapping[str, Any]] | None,
     terminal_refs: Sequence[Any],
     dead_end_ohm: float | None = None,
+    hub_only: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
     """The ``IntegrityRecordBuilder.add_net`` keyword arguments the
     ``poly_dominance`` finding reads (issue #9918): ``poly_resistance_ohm``
@@ -141,19 +142,32 @@ def poly_dominance_fields(
     not measure one), ``gate_terminal_count`` (:func:`gate_terminal_flags`
     over ``terminal_refs``) and ``non_gate_terminals`` (each non-gate
     terminal as ``"<device>.<terminal>"``, in ``terminal_refs`` order -- the
-    spelling the finding lists). Call it before anything edits the circuit: a
-    terminal ref picked up from ``Net.each_terminal()`` need not still
-    resolve to its terminal once the emitters have moved terminals and
-    created devices."""
+    spelling the finding lists).
+
+    The census is of the **legs the net emits**, the same set
+    :func:`star_leg_resistances` splits over: a terminal in ``hub_only``
+    (every terminal under ``drop-r``, the body terminals under
+    ``drop-r-body``) stays on the hub with no leg, so it is neither a gate
+    leg nor a non-gate leg here -- a gate-plus-body net under
+    ``drop-r-body`` is a gate-only net, as far as the star is concerned.
+
+    Call it before anything edits the circuit: a terminal ref picked up from
+    ``Net.each_terminal()`` need not still resolve to its terminal once the
+    emitters have moved terminals and created devices."""
     gate_flags = gate_terminal_flags(terminal_refs)
+    legs = [
+        (ref, gate)
+        for i, (ref, gate) in enumerate(zip(terminal_refs, gate_flags, strict=True))
+        if i not in hub_only
+    ]
     return {
         "poly_resistance_ohm": poly_resistance_ohm(by_layer),
         "metal_resistance_ohm": metal_resistance_ohm(by_layer),
         "poly_dead_end_ohm": dead_end_ohm,
-        "gate_terminal_count": sum(gate_flags),
+        "gate_terminal_count": sum(gate for _, gate in legs),
         "non_gate_terminals": tuple(
             f"{ref.device().expanded_name()}.{ref.terminal_def().name}"
-            for ref, gate in zip(terminal_refs, gate_flags, strict=True)
+            for ref, gate in legs
             if not gate
         ),
     }

@@ -1801,15 +1801,21 @@ def _emit_single_net_parasitics(
         variant_dropped_c=drop_c,
         emit_selected_resistance=options.emit_selected_resistance,
     )
-    dominance = poly_dominance_fields(
-        entry.get("by_layer"), site.terminal_refs, entry.get("poly_dead_end_ohm")
-    )
-    tail = (drop_r, drop_c, dominance)
-    if (
+    ladder = (
         options.distributed_rc_nets is not None
         and net_escaped in options.distributed_rc_nets
         and len(site.terminal_refs) >= 2
-    ):
+    )
+    # The census is of the legs this net emits: a star leaves its `hub_only`
+    # terminals on the hub with no leg; the ladder has no such terminals.
+    dominance = poly_dominance_fields(
+        entry.get("by_layer"),
+        site.terminal_refs,
+        entry.get("poly_dead_end_ohm"),
+        frozenset() if ladder else hub_only,
+    )
+    tail = (drop_r, drop_c, dominance)
+    if ladder:
         return (
             emit_distributed_ladder(
                 ctx,

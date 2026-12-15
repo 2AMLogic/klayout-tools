@@ -1,12 +1,15 @@
 """Which poly ohms of a net are a dead-end gate branch (issue #9918).
 
 `klayout_tools.extract_poly_dead_end` decides, per poly fragment that touches
-a gate channel, how much of the fragment's own square count lies outside the
-box its non-gate ports span. These tests draw that geometry by hand -- a
-10 um strap with gate fingers across it, a contact at one end and a resistor
-body abutting the other -- and call the pure functions on `Region`s, so the
-rule is pinned without an extraction run; `tests/test_extract_star_gate_poly_
-report.py` runs the same shapes through `klt extract`.
+a gate channel, how much of the fragment's own square count is poly that lies
+on no path between two non-gate ports. These tests draw that geometry by
+hand -- a 10 um strap with gate fingers across it, a contact at one end and a
+resistor body abutting the other, and a 0.4 um inverted U between a contact
+and a body -- and call the pure functions on `Region`s, so the rule is pinned
+without an extraction run; `tests/test_extract_star_gate_poly_report.py` and
+`tests/test_extract_star_gate_poly_routes.py` run the same shapes through
+`klt extract`. The graph half of the rule is in
+`tests/test_extract_poly_current_path.py`.
 
 Coordinates are dbu with ``DBU = 0.001`` um: the strap is 10 x 0.4 um.
 """
@@ -18,9 +21,10 @@ from types import SimpleNamespace
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import extract_poly_dead_end
 from klayout_tools.extract_fragment_resistance import _region_n_squares
 from klayout_tools.extract_poly_dead_end import (
-    _non_gate_port_boxes,
+    _non_gate_ports,
     _through_squares,
     poly_dead_end_ohm,
 )
@@ -61,8 +65,9 @@ def _main(fragment):
 
 def test_ports_are_the_contact_and_the_resistor_cut_not_the_gate_faces():
     fragment, channel, contacts, drawn = _geometry()
-    boxes = _non_gate_port_boxes(fragment, channel, contacts, drawn)
-    assert sorted((b.left, b.right) for b in boxes) == [(100, 300), (10000, 10000)]
+    landings, faces = _non_gate_ports(fragment, channel, contacts, drawn)
+    assert [(b.left, b.right) for b in landings] == [(100, 300)]
+    assert [(b.left, b.right) for b in faces] == [(10000, 10000)]
     # The gate channels were cut out of the fingers, so the fragment has four
     # more cut faces inside the drawn poly: all of them are gate faces.
     all_cuts = fragment.edges().inside_part(drawn)
@@ -75,7 +80,7 @@ def test_a_lone_port_has_no_through_path():
     body): nothing joins it to anything, so every square is dead-end."""
     fragment, channel, contacts, drawn = _geometry(contact=False)
     main = _main(fragment)
-    assert len(_non_gate_port_boxes(main, channel, contacts, drawn)) == 1
+    assert sum(map(len, _non_gate_ports(main, channel, contacts, drawn))) == 1
     assert _through_squares(main, DBU, channel, contacts, drawn) == 0.0
 
 
@@ -83,14 +88,15 @@ def test_the_through_path_is_the_strap_between_the_ports():
     fragment, channel, contacts, drawn = _geometry()
     main = _main(fragment)
     through = _through_squares(main, DBU, channel, contacts, drawn)
-    # 9.9 um of 0.4 um strap between the contact's left edge and the body.
-    assert through == pytest.approx(9.9 / 0.4, rel=0.05)
+    # The 10 x 0.4 um strap between the contact and the body: the fingers
+    # across it are dead-end and are not in it.
+    assert through == pytest.approx(10.0 / 0.4, rel=0.05)
     assert through < _region_n_squares(main, DBU, contacts, drawn)
 
 
 def test_a_gate_stub_does_not_move_the_through_path():
     """Lengthening a finger past the strap grows the whole fragment and none
-    of the through path: the clip keeps the stub out of the measurement."""
+    of the through path: the stub is a branch off one cell of the strap."""
     short = _geometry()
     long = _geometry(extra_poly=[kdb.Box(6000, 1400, 6500, 9400)])
     main_short, main_long = _main(short[0]), _main(long[0])
@@ -102,10 +108,63 @@ def test_a_gate_stub_does_not_move_the_through_path():
     )
 
 
+def _u_geometry(depth, *, stub=None, contact_y=100):
+    """``(fragment, channel, contacts, drawn)`` of an inverted U of 0.4 um
+    poly -- legs ``depth`` dbu tall joined by a bar -- with a contact on the
+    left leg and a resistor body (drawn, not in the net's poly) under the
+    right foot. With ``stub`` a gate finger hangs from the bar into the U,
+    its channel ``stub`` dbu below the bar. ``contact_y`` is the contact's
+    bottom edge: at the top of the left leg the ports' bounding box spans
+    the whole U, and the finger sits inside it."""
+    legs = [kdb.Box(0, 0, 400, depth), kdb.Box(9600, 0, 10000, depth)]
+    parts = [*legs, kdb.Box(0, depth - 400, 10000, depth)]
+    channel = kdb.Region()
+    if stub is not None:
+        tip = depth - 400 - stub
+        parts.append(kdb.Box(4000, tip - 1000, 4500, depth - 400))
+        channel = kdb.Region(kdb.Box(4000, tip - 700, 4500, tip - 300))
+    net_poly = kdb.Region(parts)
+    drawn = (net_poly + kdb.Region(kdb.Box(9600, -6000, 10000, 0))).merged()
+    contact = kdb.Region(kdb.Box(100, contact_y, 300, contact_y + 200))
+    return (net_poly - channel).merged(), channel, contact, drawn
+
+
+def test_a_detour_between_the_ports_is_all_through_path():
+    """The U goes up and comes back: the ports' bounding box is a sliver at
+    its feet, but the only way between them is the whole U. Making it 20 um
+    taller adds 40 um of 0.4 um poly, 100 squares, to the through path."""
+    shallow, deep = _u_geometry(4000), _u_geometry(24000)
+    through_shallow = _through_squares(_main(shallow[0]), DBU, *shallow[1:])
+    through_deep = _through_squares(_main(deep[0]), DBU, *deep[1:])
+    assert through_deep - through_shallow == pytest.approx(100.0, rel=0.1)
+    # Nothing hangs off it: the whole fragment is through path.
+    whole = _region_n_squares(_main(deep[0]), DBU, deep[2], deep[3])
+    assert through_deep == pytest.approx(whole, rel=0.05)
+
+
+def test_a_gate_stub_inside_the_ports_span_is_dead_end():
+    """With the contact at the top of the left leg the ports' bounding box
+    spans the whole U, and the finger hanging from the bar sits inside it.
+    It is still a branch off one cell of the path: growing it adds to the
+    fragment and to none of the through path."""
+    short = _u_geometry(24000, stub=1000, contact_y=23600)
+    long = _u_geometry(24000, stub=9000, contact_y=23600)
+    main_short, main_long = _main(short[0]), _main(long[0])
+    through_short = _through_squares(main_short, DBU, *short[1:])
+    assert _through_squares(main_long, DBU, *long[1:]) == through_short
+    assert _region_n_squares(main_long, DBU, long[2], long[3]) > _region_n_squares(
+        main_short, DBU, short[2], short[3]
+    )
+    # The leg below the contact is a tail off the junction, dead-end too: the
+    # path is the bar and the right leg, 10 + 24 um of 0.4 um poly.
+    assert through_short == pytest.approx(34.0 / 0.4, rel=0.05)
+
+
 def test_poly_beyond_the_ports_is_dead_end_and_between_them_is_through():
-    """Strap added on the far side of the contact is outside the ports' box
-    and leaves the through path alone; moving the contact to the strap's new
-    end puts the same strap between the ports, and it all becomes through."""
+    """Strap added on the far side of the contact is a tail beyond the ports
+    and leaves the through path alone -- though it shares the contact's mesh
+    cell; moving the contact to the strap's new end puts the same strap
+    between the ports, and it all becomes through."""
     short = _geometry()
     stretched = _geometry(extra_poly=[kdb.Box(-20000, 0, 0, 400)])
     main_short, main = _main(short[0]), _main(stretched[0])
@@ -116,6 +175,32 @@ def test_poly_beyond_the_ports_is_dead_end_and_between_them_is_through():
     far_contact = kdb.Region(kdb.Box(-19900, 100, -19700, 300))
     moved = _through_squares(main, DBU, channel, far_contact, drawn)
     assert moved == pytest.approx(29.9 / 0.4, rel=0.05)
+
+
+def test_a_gate_lead_is_dead_end_however_long_it_grows():
+    """The lead from a head back to the gate comb shares the head's mesh
+    cell. It is a gate lead all the same: lengthening it leaves the through
+    path, and so the head's leg, alone."""
+    base, long = _geometry(), _geometry(extra_poly=[kdb.Box(-30000, 0, 0, 400)])
+    through = _through_squares(_main(base[0]), DBU, *base[1:])
+    assert _through_squares(_main(long[0]), DBU, *long[1:]) == pytest.approx(through)
+
+
+def test_a_branch_is_dead_end_until_a_port_is_moved_to_its_far_end():
+    """A 9 um branch off the top of the strap leaves the through path alone
+    while the ports are the contact and the body. Move the contact to the
+    branch's far end and the branch is on the path -- and the strap left of
+    it, now a tail off the junction, is not."""
+    short = _geometry()
+    branched = _geometry(extra_poly=[kdb.Box(5000, 400, 5400, 9400)])
+    main_short, main = _main(short[0]), _main(branched[0])
+    assert _through_squares(main, DBU, *branched[1:]) == pytest.approx(
+        _through_squares(main_short, DBU, *short[1:])
+    )
+    _, channel, _, drawn = branched
+    far_contact = kdb.Region(kdb.Box(5100, 9100, 5300, 9300))
+    moved = _through_squares(main, DBU, channel, far_contact, drawn)
+    assert moved == pytest.approx((9.0 + 5.0) / 0.4, rel=0.1)
 
 
 def _l2n(channel):
@@ -154,7 +239,7 @@ def test_dead_end_ohm_is_the_fragment_outside_the_through_path():
 
 
 def test_dead_end_ohm_of_a_through_only_fragment_is_zero():
-    """A fragment that touches a gate but whose ports' box covers all of it:
+    """A fragment that touches a gate but whose ports' span covers all of it:
     nothing hangs outside, so the star keeps the plain split."""
     built = _mixed_circuit([("M", "G"), ("R", "A")])
     fragment = kdb.Region(kdb.Box(0, 0, 10000, 400))
@@ -163,11 +248,60 @@ def test_dead_end_ohm_of_a_through_only_fragment_is_zero():
     contacts = kdb.Region(kdb.Box(0, 100, 200, 300))  # flush with the strap's end
     ohm, _ = _dead_end(built, (fragment, channel, contacts, drawn))
     assert ohm == pytest.approx(0.0, abs=1.0)
-    # Pulled in from the end, the 0.1 um left of the contact is outside the
-    # ports' box: a quarter of a square of dead-end strap.
+    # Pulled in from the end, the 0.1 um left of the contact is a tail beyond
+    # the ports, in the same mesh cell: a quarter of a square of dead-end strap.
     contacts = kdb.Region(kdb.Box(100, 100, 300, 300))
     ohm, _ = _dead_end(built, (fragment, channel, contacts, drawn))
     assert ohm == pytest.approx(0.25 * SHEET_OHM, rel=0.02)
+
+
+def test_dead_end_ohm_of_a_detour_is_zero_and_of_its_stub_is_the_stub():
+    """The U is path, the finger inside it is not: the dead-end part is the
+    finger's own growth, whatever the U's depth."""
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    stub = _dead_end(built, _u_geometry(24000, stub=9000))[0]
+    deeper = _dead_end(built, _u_geometry(34000, stub=9000))[0]
+    shorter = _dead_end(built, _u_geometry(24000, stub=1000))[0]
+    assert deeper == pytest.approx(stub, rel=0.01)
+    assert stub > shorter > 0.0
+
+
+def test_a_fragment_that_cannot_be_meshed_stays_on_the_backbone(monkeypatch):
+    """Over the mesh-cell cap, or not Manhattan: no decomposition, so nothing
+    is dropped -- the fragment's poly is not counted dead-end."""
+    built = _mixed_circuit([("M", "G"), ("R", "A")])
+    geometry = _geometry()
+    assert _dead_end(built, geometry)[0] > 0.0
+    main = _main(geometry[0])
+    monkeypatch.setattr(extract_poly_dead_end, "_MAX_CELLS", 1)
+    assert _through_squares(main, DBU, *geometry[1:]) is None
+    assert _dead_end(built, geometry)[0] == pytest.approx(
+        SHEET_OHM * _dead_end_endcaps(geometry), rel=1e-6
+    )
+
+
+def _dead_end_endcaps(geometry):
+    """The squares of the fragments that have no port at all (the fingers'
+    cut-off endcaps): dead-end whether or not the strap can be meshed."""
+    fragment, channel, contacts, drawn = geometry
+    squares: list[float] = []
+    _region_n_squares(fragment, DBU, contacts, drawn, squares)
+    return sum(
+        count
+        for polygon, count in zip(fragment.each(), squares, strict=True)
+        if sum(map(len, _non_gate_ports(kdb.Region(polygon), channel, contacts, drawn)))
+        < 2
+    )
+
+
+def test_a_non_manhattan_fragment_stays_on_the_backbone():
+    chamfered = kdb.Region(
+        kdb.Polygon([(0, 0), (10000, 0), (10000, 400), (200, 400), (0, 200)])
+    )
+    channel = kdb.Region(kdb.Box(-300, 0, 0, 200))
+    drawn = (chamfered + channel + kdb.Region(BODY)).merged()
+    contacts = kdb.Region(kdb.Box(300, 100, 500, 300))
+    assert _through_squares(chamfered, DBU, channel, contacts, drawn) is None
 
 
 def test_a_fragment_that_touches_no_gate_is_never_dead_end():

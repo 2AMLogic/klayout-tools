@@ -132,13 +132,14 @@ class IntegrityNet:
     Issue #9918 adds the inputs of the ``poly_dominance`` finding: the
     net's lumped series-R terms as ``parasitics.nets[].by_layer[]`` reports
     them (``poly_resistance_ohm``, the poly role's own term, and
-    ``metal_resistance_ohm``, summed over the metal levels) and its terminal
-    census -- ``gate_terminal_count`` MOS gate legs, and every non-gate
-    terminal as ``"<device>.<terminal>"`` in ``non_gate_terminals``, in
-    emission order. ``poly_dead_end_ohm`` is the part of the poly term that
-    Pass 1 measured as a dead-end gate branch (``None``: not measured). All
-    stay at their defaults for a record built without them, which makes the
-    finding ``not_applicable``.
+    ``metal_resistance_ohm``, summed over the metal levels) and its census of
+    the legs it emits -- ``gate_terminal_count`` MOS gate legs, and every
+    non-gate leg as ``"<device>.<terminal>"`` in ``non_gate_terminals``, in
+    emission order; a terminal left on the hub with no leg is in neither.
+    ``poly_dead_end_ohm`` is the part of the poly term that Pass 1 measured as
+    a dead-end gate branch (``None``: not measured). All stay at their
+    defaults for a record built without them, which makes the finding
+    ``not_applicable``.
     """
 
     net_id: int

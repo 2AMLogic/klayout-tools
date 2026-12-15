@@ -36,6 +36,7 @@ from types import SimpleNamespace
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.extract_parasitic_body import parse_parasitic_variants
 from klayout_tools.extract_parasitics import _inject_parasitics
 from klayout_tools.extract_star_gate_poly import (
     dead_end_share,
@@ -166,6 +167,24 @@ def test_gate_flags_recognise_only_the_mos_gate():
     assert fields["non_gate_terminals"] == ("M.D", "R.A")
 
 
+def test_census_counts_the_emitted_legs_not_the_hub_only_terminals():
+    """A `hub_only` terminal stays on the hub with no leg, so it is neither
+    a gate leg nor a non-gate leg: the census is of what the star emits."""
+    built = _mixed_circuit([("M", "G"), ("M", "B"), ("R", "A")])
+    assert gate_terminal_flags(built.refs) == [True, False, False]
+    everything = poly_dominance_fields(MIXED_BY_LAYER, built.refs, 400.0)
+    assert everything["non_gate_terminals"] == ("M.B", "R.A")
+    legs_only = poly_dominance_fields(MIXED_BY_LAYER, built.refs, 400.0, frozenset({1}))
+    assert legs_only["gate_terminal_count"] == 1
+    assert legs_only["non_gate_terminals"] == ("R.A",)
+    # `drop-r`: every terminal is hub-only, there is nothing to count.
+    none_left = poly_dominance_fields(
+        MIXED_BY_LAYER, built.refs, 400.0, frozenset({0, 1, 2})
+    )
+    assert none_left["gate_terminal_count"] == 0
+    assert none_left["non_gate_terminals"] == ()
+
+
 def test_legs_put_the_poly_on_the_gate_leg_only():
     """The split: the backbone keeps the position weights over every leg,
     the poly is re-weighted over the gates. One gate and one non-gate
@@ -265,7 +284,7 @@ def test_hub_only_non_gate_leg_does_not_trigger_the_split():
 # ---------------------------------------------------------------------------
 
 
-def _inject(terminals, entry_extra=None):
+def _inject(terminals, entry_extra=None, variants=None):
     built = _mixed_circuit(terminals)
     entry = {
         "net_id": built.net.cluster_id,
@@ -276,7 +295,7 @@ def _inject(terminals, entry_extra=None):
     entry.update(entry_extra or {})
     if "by_layer" in entry:
         entry["by_layer"] = [dict(layer) for layer in entry["by_layer"]]
-    return _inject_parasitics(kdb, built.circuit, [entry], [], "0")
+    return _inject_parasitics(kdb, built.circuit, [entry], [], "0", variants=variants)
 
 
 def test_inject_keeps_gate_poly_off_the_non_gate_leg_and_flags_the_net():
@@ -363,3 +382,65 @@ def test_inject_without_a_breakdown_keeps_the_plain_star():
     # No poly term, no metal term: nothing to compare, and no finding.
     assert entry["integrity"]["poly_dominance"]["status"] == "pass"
     assert report["integrity"]["poly_dominant_nets"] == 0
+
+
+# ---------------------------------------------------------------------------
+# `drop-r-body`: the finding reads the legs the emitter wrote
+# ---------------------------------------------------------------------------
+
+DROP_BODY = parse_parasitic_variants(["drop-r-body:N"], ValueError)
+DEAD_ENTRY = {"by_layer": MIXED_BY_LAYER, "poly_dead_end_ohm": DEAD_END_OHM}
+
+
+def test_inject_gate_and_hub_only_body_is_a_gate_only_net_to_the_finding():
+    """Review finding 2. A MOS4 whose gate and body share the net, with
+    `drop-r-body`: the body stays on the hub at 0 ohm and the gate gets the
+    only leg, all 1,010 ohm of it. The star made no split and there is no
+    non-gate leg to keep the poly off, so the finding must not call the net a
+    mixed-leg star, list `M.B` as its non-gate leg, or count it a finding."""
+    report = _inject([("M", "G"), ("M", "B")], DEAD_ENTRY, DROP_BODY)
+    (entry,) = report["nets"]
+    legs = {
+        (t["device"], t["terminal"]): t["resistance_ohm"] for t in entry["terminals"]
+    }
+    assert legs[("M", "B")] == 0.0
+    assert legs[("M", "G")] == pytest.approx(POLY_OHM + METAL_OHM, abs=1e-4)
+    dominance = entry["integrity"]["poly_dominance"]
+    assert dominance["status"] == "not_applicable"
+    assert dominance["cause"] is None
+    assert dominance["reason"].startswith("no non-gate leg")
+    assert dominance["gate_terminal_count"] == 1
+    assert dominance["non_gate_terminal_count"] == 0
+    assert dominance["non_gate_terminals"] == []
+    assert report["integrity"]["poly_dominant_nets"] == 0
+    assert report["integrity"]["nets_with_findings"] == 0
+
+
+def test_inject_without_the_variant_the_body_is_a_non_gate_leg():
+    """The control: the same net without `drop-r-body` emits a leg for the
+    body, so the star splits and the finding lists it."""
+    report = _inject([("M", "G"), ("M", "B")], DEAD_ENTRY)
+    (entry,) = report["nets"]
+    dominance = entry["integrity"]["poly_dominance"]
+    assert dominance["status"] == "flagged"
+    assert dominance["non_gate_terminals"] == ["M.B"]
+    assert report["integrity"]["nets_with_findings"] == 1
+
+
+def test_inject_hub_only_body_beside_a_real_non_gate_leg_is_left_out_of_the_list():
+    """With a resistor terminal on the net as well, `drop-r-body` still
+    leaves the star split between the gate and that terminal: the finding
+    lists the resistor, not the body that has no leg."""
+    report = _inject([("M", "G"), ("M", "B"), ("R", "A")], DEAD_ENTRY, DROP_BODY)
+    (entry,) = report["nets"]
+    dominance = entry["integrity"]["poly_dominance"]
+    assert dominance["status"] == "flagged"
+    assert dominance["gate_terminal_count"] == 1
+    assert dominance["non_gate_terminals"] == ["R.A"]
+    assert dominance["non_gate_terminal_count"] == 1
+    legs = {
+        (t["device"], t["terminal"]): t["resistance_ohm"] for t in entry["terminals"]
+    }
+    assert legs[("M", "B")] == 0.0
+    assert legs[("R", "A")] == pytest.approx(METAL_OHM * 0.5, abs=1e-4)
+    assert report["integrity"]["nets_with_findings"] == 1

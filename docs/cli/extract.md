@@ -6605,11 +6605,19 @@ per-net lumped model would produce.
   **dead-end** part of the poly term from the geometry. For each poly fragment
   that touches a gate channel it finds the fragment's *non-gate ports* — its
   contact landings and its device cut faces other than a gate channel (a
-  resistor head's body) — and takes the through path to be the fragment
-  clipped to the box those ports span, measured by the same square count; a
-  fragment with fewer than two such ports has no through path at all. The rest
-  of the fragment's own term is dead-end, and a fragment that touches no gate
-  channel contributes none.
+  resistor head's body) — and takes the through path to be the poly that lies
+  on a path between two of them, however the route runs. The fragment is cut
+  into the grid of rectangles `klt power` and `--resistance-graph` mesh
+  polygons with, the ports are landed on their cells, and a cell is on the
+  through path when it lies on a simple path between two ports: a U-shaped
+  strip between two resistor heads is all through path however far it strays
+  from the ports' bounding box, and a gate finger hanging off it is not,
+  however close to the path it sits. A cell that holds ports, or at which the
+  path ends, is cut back along its long axis to them, so the lead from a head
+  back to the gate comb is dead-end however long it grows. The through path is
+  measured by the same square count; a fragment with fewer than two such ports
+  has no through path at all. The rest of the fragment's own term is
+  dead-end, and a fragment that touches no gate channel contributes none.
 
   On a net whose legs mix MOS gates with non-gate terminals the star then
   keeps the position weights over every leg for everything but the dead-end
@@ -6625,11 +6633,12 @@ per-net lumped model would produce.
   or on which nothing was measured as dead-end keeps the plain split above:
   its poly is each leg's own lead, its own routing, or a path.
 
-  The rule is one-sided on purpose. A gate stub that sits *between* two
-  non-gate ports — a finger hanging off the strap that joins two resistor
-  heads, inside the span of their ports — cannot be told from the strap in a
-  lumped number and stays on the backbone, and a through path that detours
-  outside the box of its ports is counted as dead-end. Neither is hidden: the
+  The rule is one-sided on purpose: it never drops a branch it cannot tell
+  apart from the path. A dead-end branch is dropped only when every route from
+  it to a port goes through one mesh cell of the path. A branch that meets the
+  path through a wider neck (more than one cell), and a fragment that cannot
+  be meshed — not Manhattan, or over the 4096-cell cap — stay on the backbone,
+  so nothing here removes real path resistance. None of this is hidden: the
   `poly_dominance` finding reports the net, and `--resistance-graph` is the
   geometric answer. `--distributed-rc` does **not** apply the split: the
   ladder conserves the whole total along the terminal order, and the
@@ -9683,7 +9692,7 @@ Per net, `nets[].integrity`:
 | `suspicious_resistors` | object | Malformed resistors this net emitted, diagnosed before any graph arithmetic so a malformed value can neither crash the checker nor leak into the JSON: `negative`, `zero`, `non_finite` (NaN/±Inf — the value serializes as `null`), `self_loop` (a resistor with both endpoints on one node). Each detail: `{"device", "node_a", "node_b", "resistance_ohm", "issues"}` with `issues` sorted, details sorted by device name. Intentional substrate DC ties are excluded. |
 | `short_candidates` | object | Injected parasitic resistors whose endpoints resolve to **different owners** — a different original net, or the shared ground — at or below `short_threshold_ohm` (default `1.0`, comparison **inclusive**: exactly at the threshold is a candidate). Each detail adds `owner_a`/`owner_b` (net ids, or `"ground"`). Attributed to exactly the net that emitted the resistor — never double-reported. Ordinary within-net segments (including ones clamped to the extractor's `1e-3` Ω minimum), drawn functional resistors (which are not part of this network at all), and the `1e12` Ω substrate DC ties are never short candidates. |
 | `capacitance` | object | Ground-capacitance reconciliation: `declared_ff` (the net's declared total) vs `computed_ff` (the sum of its emitted ground-capacitor values — each read back from the created device's own `C` parameter, so a capacitor whose emitted value went wrong is caught rather than the declared total being compared to a copy of itself — **each capacitor counted exactly once**; coupling capacitance is kept separate and never enters the sum), `delta_ff` = computed − declared, `status` (`"pass"` when `|delta| <= max(absolute_ff, relative × |declared|)`; `"mismatch"` otherwise — including when either side is non-finite, which also serializes its value as `null`; `"not_applicable"` only for a replacement model that declares itself incomparable, with its `reason`), plus the echoed `tolerance`. The current MoM substitutions stay checkable: they rewrite the declared entry *before* emission, so declared and emitted still describe the same capacitance. |
-| `poly_dominance` | object | Additive (issue #9918). Whether poly dominates the series sum of a net that has terminals carrying current — the one check that reads the net's measured role terms (`by_layer[]`) rather than its emitted cards, and reports the measured condition whatever the emitted topology did with it. It applies to every net with a non-gate leg: `poly_resistance_ohm` (the net's `by_layer` poly term) exceeds `metal_resistance_ohm` (the sum of its `metal<i>` terms). `cause` says what that most likely is — `"gate_poly"` when the net also has a MOS gate leg (`gate_terminal_count` > 0: a gate lead or stub in the series sum, the possible error the star's gate split exists for) and `"resistor_routing"` when it has none (a poly resistor's node is poly-dominated by construction: expected). `status` follows the cause: `"flagged"` for `gate_poly`, a finding; `"expected"` for `resistor_routing`, reported and counted in `poly_dominant_nets` but not a finding, because a healthy extraction of a poly resistor trips nothing; `"pass"` when the poly term does not exceed the metal term (equality included; `cause` is `null`); `"not_applicable"` for a `reduced` net (its legs come from the solved resistance graph, not the lumped role sum), a net that emitted no leg resistor (`drop-r`, or no device terminal), a net with no non-gate leg (every leg is a gate, so the poly term is each leg's own lead resistance), or a non-finite role term (`suspicious_resistors` owns malformed values). `poly_dead_end_ohm` is the part of the poly term Pass 1 measured as dead-end gate branch (`null` when none was measured, e.g. a net with no gate leg); only a lumped star applies it, and the `reason` of a `flagged` net says which topology was written — the star's dead-end split, the distributed ladder that conserves the whole total with no correction, or a star that found nothing to move — with `--resistance-graph` named as the cross-check. `non_gate_terminals` lists each non-gate leg as `<device>.<terminal>` in emission order, capped at `max_detail_items` (`details_truncated`), while `non_gate_terminal_count` is always complete. |
+| `poly_dominance` | object | Additive (issue #9918). Whether poly dominates the series sum of a net that has terminals carrying current — the one check that reads the net's measured role terms (`by_layer[]`) rather than its emitted cards, and reports the measured condition whatever the emitted topology did with it. It applies to every net with a non-gate leg: `poly_resistance_ohm` (the net's `by_layer` poly term) exceeds `metal_resistance_ohm` (the sum of its `metal<i>` terms). `cause` says what that most likely is — `"gate_poly"` when the net also has a MOS gate leg (`gate_terminal_count` > 0: a gate lead or stub in the series sum, the possible error the star's gate split exists for) and `"resistor_routing"` when it has none (a poly resistor's node is poly-dominated by construction: expected). `status` follows the cause: `"flagged"` for `gate_poly`, a finding; `"expected"` for `resistor_routing`, reported and counted in `poly_dominant_nets` but not a finding, because a healthy extraction of a poly resistor trips nothing; `"pass"` when the poly term does not exceed the metal term (equality included; `cause` is `null`); `"not_applicable"` for a `reduced` net (its legs come from the solved resistance graph, not the lumped role sum), a net that emitted no leg resistor (`drop-r`, or no device terminal), a net with no non-gate leg (every leg is a gate, so the poly term is each leg's own lead resistance), or a non-finite role term (`suspicious_resistors` owns malformed values). `poly_dead_end_ohm` is the part of the poly term Pass 1 measured as dead-end gate branch (`null` when none was measured, e.g. a net with no gate leg); only a lumped star applies it, and the `reason` of a `flagged` net says which topology was written — the star's dead-end split, the distributed ladder that conserves the whole total with no correction, or a star that found nothing to move — with `--resistance-graph` named as the cross-check. `non_gate_terminals` lists each non-gate leg as `<device>.<terminal>` in emission order, capped at `max_detail_items` (`details_truncated`), while `non_gate_terminal_count` is always complete. `gate_terminal_count`, `non_gate_terminal_count` and `non_gate_terminals` are a census of the **legs the net emits**, not of its physical terminals: a terminal left on the hub with no leg (every terminal under `drop-r`, the body terminal under `drop-r-body`) is in none of them, so a net whose only terminals are a gate and a `drop-r-body` body is `not_applicable` (no non-gate leg), not a mixed-leg star. |
 
 Example — a healthy lumped net (and the summary of a clean run) as emitted:
 

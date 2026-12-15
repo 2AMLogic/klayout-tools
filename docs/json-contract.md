@@ -492,7 +492,9 @@ leg-value change they accompany is disclosed by the revision field.** Issue
 `capacitance` manner: `status` (`flagged`, `expected`, `pass` or
 `not_applicable`), `cause`, `poly_resistance_ohm`, `metal_resistance_ohm`,
 `poly_dead_end_ohm`, `gate_terminal_count`, `non_gate_terminal_count`,
-`non_gate_terminals`, `details_truncated`, `reason`) and `poly_dominant_nets` to the
+`non_gate_terminals` -- a census of the legs the net emits, so a terminal
+left on the hub by `drop-r` / `drop-r-body` is in neither count --
+`details_truncated`, `reason`) and `poly_dominant_nets` to the
 `parasitics.integrity` summary — and, through `klt pex`'s verbatim
 propagation, to `extraction.parasitic_integrity` and its summed multi-top
 form. No field was removed, renamed or retyped, so **no `schema_version`
