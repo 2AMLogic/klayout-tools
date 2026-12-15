@@ -134,6 +134,9 @@ CATEGORY_PIN_UNMATCHED = "pin.unmatched"
 #: circuits after the compare and reports the open pin itself; a pin whose net
 #: touched a subcircuit pin before `options.flatten_layout` inlined it is not
 #: reported where the reference pin is wired that same way (issue #9246).
+#: Reported whether or not `options.anchor_top_level_pins` ran: under it the
+#: pin's refused anchor is a `hints.rejected` entry beside this one, carrying
+#: `details.pin_open: true` (issue #9928).
 #: Always `severity: "error"`: `net` names both pin nets and `details.pin`
 #: names the pin, and `status` is forced to `"mismatch"`. `"engine":
 #: "klayout"` only. See `_open_top_level_pin_findings`.
@@ -203,7 +206,9 @@ CATEGORY_TOPOLOGY_REFERENCE_PORT_ALIAS_JOINED = "topology.reference_port_alias_j
 #: interchangeable with its neighbour and compares clean. See
 #: `_apply_top_level_pin_anchors`; a pin pairing the comparer *refuses* is
 #: reported as `hints.rejected` (carrying `details.anchored_top_level_pin`),
-#: exactly as a hand-written `hints.same_nets` entry would be.
+#: exactly as a hand-written `hints.same_nets` entry would be -- plus
+#: `details.pin_open: true` where that pin is open on the layout side, which
+#: the `pin.open` entry beside it diagnoses (issue #9928).
 CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED = "topology.top_level_pins_anchored"
 CATEGORY_TOPOLOGY_NET_ANCHORS_DERIVED = "topology.net_anchors_derived"
 DERIVED_NET_ANCHOR_METHOD = "connectivity_refinement"
