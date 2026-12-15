@@ -96,7 +96,7 @@ from klayout_tools._macros_blackbox import (
     missing_lef_master_hint,  # noqa: F401 -- re-exported; macro_spec callers
     validate_blackbox_entry,
 )
-from klayout_tools.lef_header import read_lef_header
+from klayout_tools.lef_header import lef_bus_bounds, lef_bus_pin, read_lef_header
 from klayout_tools.macro_blackbox import (
     check_blackbox_declares_cell,
     resolve_lefless_identity,
@@ -130,10 +130,6 @@ _LEF_DIRECTION_TO_VERILOG = {
 #: this grammar is emitted in Verilog's escaped form (``\\name `` -- the
 #: trailing space is part of the token), never silently rewritten.
 _SIMPLE_VERILOG_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\Z")
-
-#: A LEF bus-bit pin name (``A[3]``) under LEF's default ``BUSBITCHARS``
-#: (``[]``): the bus base and the bit index.
-_LEF_BUS_BIT_RE = re.compile(r"(?P<base>.+)\[(?P<index>\d+)\]\Z")
 
 #: Yosys's counterpart diagnostic: a module instantiated but never read.
 #: Yosys prefixes a public identifier with a backslash in diagnostics
@@ -502,17 +498,16 @@ def _blackbox_ports(
     for pin in macro.get("pins") or []:
         name = pin["name"]
         direction = _LEF_DIRECTION_TO_VERILOG.get(pin.get("direction") or "", "inout")
-        match = _LEF_BUS_BIT_RE.match(name)
-        if match is None:
+        bit = lef_bus_pin(name)
+        if bit is None:
             scalar_names.add(name)
             ports.append((name, direction, ""))
             continue
-        base = match.group("base")
+        base, index = bit
         bits = buses.setdefault(base, {})
         if base not in slots:
             slots[base] = len(ports)
             ports.append((base, direction, ""))
-        index = int(match.group("index"))
         if index in bits:
             raise error_cls(
                 f"macro '{cell}': LEF pin '{name}' is declared more than once"
@@ -524,13 +519,14 @@ def _blackbox_ports(
                 f"macro '{cell}': LEF pin '{base}' is both a scalar pin and the "
                 f"base of bus pins '{base}[n]'; cannot generate a blackbox port"
             )
-        low, high = min(bits), max(bits)
-        if len(bits) != high - low + 1:
+        bounds = lef_bus_bounds(bits.keys())
+        if bounds is None:
             raise error_cls(
                 f"macro '{cell}': LEF bus '{base}' has non-contiguous bits "
                 f"{sorted(bits)}; supply the macro's verilog_blackbox or lib "
                 "instead of a LEF-derived stub"
             )
+        high, low = bounds
         directions = set(bits.values())
         if len(directions) != 1:
             raise error_cls(

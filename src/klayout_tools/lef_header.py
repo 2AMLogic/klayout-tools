@@ -47,6 +47,7 @@ import at all -- this module has no KLayout dependency.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import Any
 
 #: Strip everything from a ``#`` to end of line -- LEF's only comment form.
@@ -74,6 +75,9 @@ _PIN_RE = re.compile(
     r"^[ \t]*PIN[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*END[ \t]+\1[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
+
+# The default LEF BUSBITCHARS spelling, used by netlist-facing consumers.
+_BUS_PIN_RE = re.compile(r"(?P<base>.+)\[(?P<index>\d+)\]\Z")
 
 _MANUFACTURING_GRID_RE = re.compile(r"\bMANUFACTURINGGRID\s+([0-9.eE+-]+)\s*;")
 _DATABASE_MICRONS_RE = re.compile(r"\bDATABASE\s+MICRONS\s+(\d+)\s*;")
@@ -144,6 +148,21 @@ _PORT_BLOCK_RE = re.compile(
 #: enough to associate each geometry statement with the ``LAYER`` currently
 #: in effect.
 _PORT_STATEMENT_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)([^;]*);", re.DOTALL)
+
+
+def lef_bus_pin(name: str) -> tuple[str, int] | None:
+    """Return the base name and numeric index of a LEF bus bit."""
+    if match := _BUS_PIN_RE.fullmatch(name):
+        return match["base"], int(match["index"])
+    return None
+
+
+def lef_bus_bounds(indices: Collection[int]) -> tuple[int, int] | None:
+    """Return high and low bounds for a nonempty, contiguous set of indices."""
+    if not indices:
+        return None
+    high, low = max(indices), min(indices)
+    return (high, low) if len(indices) == high - low + 1 else None
 
 
 def _strip_comments(text: str) -> str:
