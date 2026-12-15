@@ -1779,13 +1779,12 @@ def _dispatch_deck_request(
         ),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
-    # Issue #3958: a deck list is one batch job with one job id, so
-    # --submit-only / --attach apply -- under the corner path's own
-    # refusals, all before the first S3 write.
+    # Deck submission validates resume against its split map (issue #9904).
     if submit_only:
-        _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
-        if not resume and plot_dir is None:
-            refuse_sharded_deck_submit(hosts)
+        _refuse_unsupported_submit_only(
+            resolved_backend, resume=None, plot_dir=plot_dir
+        )
+        refuse_sharded_deck_submit(hosts)
     _apply_attach(
         {},
         attach_job_id,

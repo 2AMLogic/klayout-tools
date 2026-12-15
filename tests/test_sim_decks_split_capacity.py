@@ -429,6 +429,8 @@ def test_a_shard_stopped_mid_launch_is_reported_and_not_relaunched(
     launch = _spy(monkeypatch, "launch_job", fleet.launch)
     _document, entries = _entries(tmp_path / "out")
     entries[1]["state"] = "launching"
+    entries[1]["launched_at"] = None
+    fleet.statuses[entries[1]["job_id"]] = {"state": "pending"}
     (tmp_path / "out" / _MAP).write_text(json.dumps({**_document, "shards": entries}))
 
     with pytest.raises(sim.SimError) as raised:

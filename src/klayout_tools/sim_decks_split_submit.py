@@ -12,9 +12,10 @@ A re-run with the same request and ``-o`` uses the map's slices and job IDs.
 A pending shard uploads only when its staged input digest matches the
 recorded digest. A submitted shard can launch under its original ID, as can
 one whose launch command could not be spawned. Shards already launched and
-shards held after a runner mismatch are left alone. A run with a definitive
-pre-launch failure, or with a shard whose launch outcome was never recorded,
-names the affected shards and does not report a complete submission.
+shards held after a runner mismatch are left alone. A retry checks worker
+status to reconcile a launch that ended without an acknowledgement. A run
+with a definitive pre-launch failure or a still-unknown launch outcome names
+the affected shards and reports an incomplete submission.
 
 A concurrency cap can defer shards until a later run. A status read may
 free a slot, but this client never waits for a running job to finish.
@@ -38,6 +39,7 @@ from . import (
     sim_decks_split,
     sim_decks_split_manifest,
 )
+from .sim_batch_contract import CANCELLED_STATE
 from .sim_decks_split_launch import (
     INPUT_CHANGED_CODE,
     LAUNCH_UNKNOWN_CODE,
@@ -47,6 +49,10 @@ from .sim_errors import SimError
 
 _AWAITING_LAUNCH = {"new", "pending", "submitted"}
 _POSSIBLY_ACTIVE = {"launching", "launched"}
+# A cancellation record can be written before a worker ever starts.
+_WORKER_STATES = frozenset(
+    sim_batch.BATCH_WAITING_STATES + sim_batch.BATCH_TERMINAL_STATES
+) - {CANCELLED_STATE}
 #: Failures that a re-run of the same command does not resolve.
 _NOT_RETRYABLE = {
     sim_batch.BATCH_RUNNER_MISMATCH_CODE,
@@ -61,12 +67,13 @@ def submit_only(
     *,
     request_dir: str,
     artifacts_dir: str | None,
+    resume: bool,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list: the sharded payload when the unit
     cap cuts ``units`` into several slices (issue #9904), else the one job's
     receipt (:func:`sim_decks._submit_decks_batch_only`, issue #3958)."""
     slices = sim_decks_split.plan_slices(request, units)
-    if len(slices) < 2:
+    if len(slices) < 2 and not resume:
         files, worker_request = sim_decks.stage_deck_job(
             request, request_dir=request_dir
         )
@@ -78,6 +85,12 @@ def submit_only(
         recorded = sim_decks_split_manifest.read_plan(
             os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME), request, units
         )
+        if resume and recorded is None:
+            raise SimError(
+                "--submit-only with --resume/options.resume requires an existing "
+                "split deck shard map in the output directory",
+                code=sim_batch_async.SUBMIT_ONLY_UNSUPPORTED_CODE,
+            )
         slices, prior, location = recorded if recorded is not None else (slices, {}, {})
         return _submit_split(
             request, slices, prior, location, request_dir=request_dir, outdir=outdir
@@ -132,18 +145,16 @@ def _launch_available(
     without waiting for a job to finish. Missing status consumes a slot:
     the job could still be starting or its launch outcome could be unknown.
     """
-    pending = [shard for shard in plan if shard["state"] in _AWAITING_LAUNCH]
-    active = [shard for shard in plan if shard["state"] in _POSSIBLY_ACTIVE]
-    failures = []
-    for shard in plan:
-        watch.watch.seed(shard["index"], shard["state"])
-        if shard["state"] == "failed" and not shard["entry"].get("launched_at"):
-            failures.append(_held_shard_failure(shard))
-        if shard["state"] == "launching":
-            failures.append(_unknown_launch_failure(shard))
-    watch.watch.start_retry_pass([shard["index"] for shard in pending])
     advance = partial(_submit_shard, manifest=manifest, watch=watch)
     with ThreadPoolExecutor(max_workers=cap) as pool:
+        failures = _reconcile_launches(plan, manifest, pool)
+        pending = [shard for shard in plan if shard["state"] in _AWAITING_LAUNCH]
+        active = [shard for shard in plan if shard["state"] in _POSSIBLY_ACTIVE]
+        for shard in plan:
+            watch.watch.seed(shard["index"], shard["state"])
+            if shard["state"] == "failed" and not shard["entry"].get("launched_at"):
+                failures.append(_held_shard_failure(shard))
+        watch.watch.start_retry_pass([shard["index"] for shard in pending])
         while pending:
             if len(active) + len(pending) > cap:
                 still_active = pool.map(_is_active, active)
@@ -170,10 +181,32 @@ def _launch_available(
 
 
 def _is_active(shard: dict[str, Any]) -> bool:
+    return _remote_state(shard) not in sim_batch.BATCH_TERMINAL_STATES
+
+
+def _remote_state(shard: dict[str, Any]) -> str | None:
     status = sim_batch._read_status(
         shard["config"], shard["job_id"], sim_batch._run_subprocess
     )
-    return (status or {}).get("state") not in sim_batch.BATCH_TERMINAL_STATES
+    state = (status or {}).get("state")
+    return state if isinstance(state, str) else None
+
+
+def _reconcile_launches(
+    plan: list[dict[str, Any]],
+    manifest: sim_batch._ShardManifest,
+    pool: ThreadPoolExecutor,
+) -> list[dict[str, Any]]:
+    """Use one status read per ambiguous launch to confirm that a worker ran."""
+    unknown = [shard for shard in plan if shard["state"] == "launching"]
+    failures = []
+    for shard, state in zip(unknown, pool.map(_remote_state, unknown), strict=True):
+        if state in _WORKER_STATES:
+            manifest.mark(shard["index"], "launched")
+            shard["state"] = "launched"
+        else:
+            failures.append(_unknown_launch_failure(shard))
+    return failures
 
 
 def _plan_shard(

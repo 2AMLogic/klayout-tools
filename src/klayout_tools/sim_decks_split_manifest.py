@@ -18,8 +18,8 @@ INPUT_DIGEST_KEY = "staged_inputs_sha256"
 LOCATION_CHANGED_CODE = "batch_location_changed"
 #: The job location a map records; the bucket is left out (issue #4079).
 _LOCATION_KEYS = ("jobs_prefix", "region", "profile")
-#: States of a shard whose job is already in the bucket and not yet collected.
-_UPLOADED = ("submitted", "launching", "launched")
+#: States of a shard whose job was uploaded to the campaign bucket.
+_UPLOADED = ("submitted", "launching", "launched", "collected")
 
 
 def read_plan(
@@ -70,13 +70,11 @@ def check_location(
                 path,
                 f"the map records {key} {recorded!r}, this run resolves {current!r}",
             )
-    uploaded = next(
-        (
-            entry
-            for _, entry in sorted(prior.items(), key=lambda item: int(item[0]))
-            if entry.get("state") in _UPLOADED
-        ),
-        None,
+    # Prefer an uncollected job, which is less likely to have expired.
+    uploaded = min(
+        (entry for entry in prior.values() if entry.get("state") in _UPLOADED),
+        key=lambda entry: (entry["state"] == "collected", int(entry["index"])),
+        default=None,
     )
     if uploaded is None:
         return

@@ -7,7 +7,7 @@ import pytest
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_decks_batch_split import _request, _run
-from test_sim_decks_split_submit import _entries, _install
+from test_sim_decks_split_submit import _MAP, _entries, _install
 
 _HOME = {"bucket": "bucket-a", "prefix": "jobs-a", "region": None}
 
@@ -81,3 +81,43 @@ def test_retry_refuses_a_different_job_location(tmp_path, monkeypatch, moved):
         uploaded[shard["job_id"]] for shard in receipt["shards"]
     ]
     assert receipt["jobs_prefix"] == "jobs-a"
+
+
+def test_retry_checks_the_bucket_of_a_collected_shard(tmp_path, monkeypatch):
+    fleet, _ = _install(monkeypatch)
+    uploaded = _locate_uploads(monkeypatch, fleet)
+    submit = sb.submit_job
+    fail_second = True
+
+    def fail_after_first(config, job_id, spec, **kwargs):
+        if uploaded and fail_second:
+            raise sb.BatchError("second upload failed")
+        submit(config, job_id, spec, **kwargs)
+
+    monkeypatch.setattr(sb, "submit_job", fail_after_first)
+    request = _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1)
+    request["batch"].pop("bucket")
+    _resolve_to(tmp_path, monkeypatch, **_HOME)
+    assert _run(tmp_path, request)["status"] == "error"
+    doc, entries = _entries(tmp_path / "out")
+    assert [entry["state"] for entry in entries] == ["collected", "pending"]
+    ids = [entry["job_id"] for entry in entries]
+    assert list(uploaded) == ids[:1]
+    fail_second = False
+
+    _resolve_to(tmp_path, monkeypatch, **{**_HOME, "bucket": "bucket-b"})
+    with pytest.raises(sim.SimError, match="another job location") as refused:
+        _run(tmp_path, request, submit_only=True)
+    assert refused.value.code == "batch_location_changed"
+    assert _entries(tmp_path / "out")[0] == doc
+    assert list(uploaded) == ids[:1]
+
+    _resolve_to(tmp_path, monkeypatch, **_HOME)
+    receipt = _run(tmp_path, request, submit_only=True)
+    assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert [shard["job_uri"] for shard in receipt["shards"]] == [
+        uploaded[job_id] for job_id in ids
+    ]
+    attached = _run(tmp_path, request, attach_job_id=str(tmp_path / "out" / _MAP))
+    assert attached["status"] == "pass"
+    assert [unit["id"] for unit in attached["units"]] == ["d0", "d1"]

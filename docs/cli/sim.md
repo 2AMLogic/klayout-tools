@@ -1812,10 +1812,13 @@ with their job ids, and the command fails (exit `1`) with the refusal's own
 shard, its job and the budget it waited out. **Re-run the same
 `--submit-only` command with the same request and `-o`** once capacity
 returns. The retry uses the recorded deck slices and job IDs, including when
-a blocking `--resume` skipped completed decks. It uploads a shard still
-`pending` and launches a `submitted` shard under its recorded ID. A shard
-held before launch after a confirmed runner-version refusal stays held and
-the command reports the refusal. The retry can change `--wait-for-capacity`
+a blocking `--resume` skipped completed decks. Keep `options.resume: true`
+in the original request file when retrying or attaching. With resume
+enabled, `--submit-only` requires the existing split map in the output
+directory. It uploads a shard still `pending` and launches a `submitted`
+shard under its recorded ID. A shard held before launch after a confirmed
+runner-version refusal stays held and the command reports the refusal.
+The retry can change `--wait-for-capacity`
 and `--max-concurrent-jobs`. Changes to the request identity fail with
 `resume_fingerprint_mismatch` and preserve the original map.
 
@@ -1828,13 +1831,16 @@ A shard that needs a new upload requires a recorded input digest.
 A retry keeps the whole campaign in one place. Before it rewrites the map or
 uploads anything it checks that this run resolves the `jobs_prefix`, `region`
 and `profile` the map recorded, and that an already-uploaded job is found in
-the current bucket; otherwise it fails with `batch_location_changed` and
-leaves the map untouched. A launch command that could not be spawned returns
-its shard to `submitted`, so the retry launches it under the same job ID. A
-shard recorded as `launching` — a launch that started and never recorded its
-end, such as a timeout — is never launched a second time: the retry fails
-with `batch_launch_outcome_unknown` naming it, and `--attach` reports whether
-it ever ran. `--attach <map>` on the map a blocking `--resume` left also
+the current bucket, even if that job has already been collected. A mismatch
+fails with `batch_location_changed` and leaves the map untouched. A launch
+command that could not be spawned returns its shard to `submitted`, so the
+retry launches it under the same job ID. A shard recorded as `launching`
+— a launch that started and never recorded its
+end, such as a timeout — is never launched a second time. The retry checks
+its remote status for evidence that the worker ran and records the
+shard as `launched` if it finds that evidence. If the outcome is still
+unknown, the retry fails with `batch_launch_outcome_unknown` and names the
+shard. `--attach <map>` on the map a blocking `--resume` left also
 returns the decks that run skipped, read back from their verified completion
 records in request order (`resumed: true`); a deck with no usable record is an
 `error` unit with `batch_deck_not_submitted`, so the report never passes with
@@ -2153,7 +2159,8 @@ leaves the other shards' unit directories as they are; collect a split run
 through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
-is touched. `--resume` is refused with `--submit-only` and `--attach`.
+is touched. Single-job deck submission and attach require resume to be
+disabled. Split deck recovery uses the recorded shard map.
 `--wait-for-capacity` is refused with `--attach` (attach launches nothing, so
 there is no capacity to wait for) but combines with `--submit-only`.
 

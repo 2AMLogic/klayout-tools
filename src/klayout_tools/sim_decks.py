@@ -1846,7 +1846,11 @@ def _run_decks_offhost(
         from . import sim_decks_split_submit
 
         return sim_decks_split_submit.submit_only(
-            request, units, request_dir=request_dir, artifacts_dir=artifacts_dir
+            request,
+            units,
+            request_dir=request_dir,
+            artifacts_dir=artifacts_dir,
+            resume=resume,
         )
     elif attach_job_id is not None:
         from . import sim_decks_split_attach
@@ -1870,7 +1874,7 @@ def _run_decks_offhost(
             outdir=outdir,
             ngspice_binary=ngspice_binary,
         )
-    if resume:
+    if resume and attach_job_id is None:
         from . import sim_decks_resume
 
         sim_decks_resume._apply_resume(report, units, resumed)
@@ -1904,21 +1908,17 @@ def run_deck_request(
     the unit's current key and still verifies on disk, and reports it with
     ``resumed: true``; the rest run as usual.
 
-    ``submit_only`` / ``attach_job_id`` (issue #3958; ``batch`` only -- the
-    caller refuses every other combination) split the one deck job at the
-    launch/poll seam: submit-only returns the ``status: "submitted"``
-    payload of :func:`sim_batch_async.launch_prepared_job`; attach collects
-    an already-submitted job's report; a list the unit cap splits submits
-    one job per shard (issue #9904).
+    ``submit_only`` returns a batch job receipt or a sharded submission
+    (issues #3958 and #9904). ``attach_job_id`` collects a job or shard map.
+    Async recovery uses the recorded shard map when resume is enabled.
     """
     from . import sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host
 
-    if resume and (submit_only or attach_job_id is not None):
+    if resume and attach_job_id is not None and not attach_job_id.endswith(".json"):
         raise SimError(
-            "--resume/options.resume cannot be combined with --submit-only or "
-            "--attach for a deck-list request -- the submitted job is one "
-            "unit of work that is collected whole"
+            "--resume/options.resume with --attach for a deck-list request "
+            "requires a split deck shard map"
         )
     options = request_options(request)
     if max_workers is not None:
@@ -1955,7 +1955,7 @@ def run_deck_request(
             outdir=outdir,
             ngspice_binary=ngspice_binary,
         )
-        if resume
+        if resume and not submit_only and attach_job_id is None
         else {}
     )
     pending = [unit for index, unit in enumerate(units) if index not in resumed]

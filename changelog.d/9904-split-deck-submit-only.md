@@ -20,11 +20,13 @@
   `--submit-only` re-run instead of a plain `--attach` for such a shard.
   Corner sharded submits and unsplit deck lists are unchanged (the text form
   of a sharded corner submit, which raised on `job_id`, now prints).
-  A retry now keeps a campaign in one job location (`batch_location_changed`
-  when the bucket, `jobs_prefix`, `region` or `profile` moved), returns a
-  shard whose launch command could not be spawned to `submitted`, and fails
-  on a shard whose launch outcome was never recorded
-  (`batch_launch_outcome_unknown`) instead of reporting success. `--attach` on
-  the map of a blocking `--resume` returns the skipped decks from their
-  verified completion records, or reports them as `batch_deck_not_submitted`
-  errors.
+  A retry checks the job location even after a shard has been collected
+  (`batch_location_changed` when the bucket, `jobs_prefix`, `region` or
+  `profile` moved). It returns a shard whose launch command could not be
+  spawned to `submitted` and uses worker status to reconcile a launch whose
+  acknowledgement was lost. An outcome that remains unknown produces
+  `batch_launch_outcome_unknown`. The original request can keep
+  `options.resume: true` for split-map submission and attach recovery.
+  `--attach` on the map of a blocking `--resume` returns the skipped decks
+  from their verified completion records, or reports them as
+  `batch_deck_not_submitted` errors.
