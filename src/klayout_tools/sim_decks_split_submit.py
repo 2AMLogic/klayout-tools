@@ -72,29 +72,28 @@ def submit_only(
     """``--submit-only`` for a deck list: the sharded payload when the unit
     cap cuts ``units`` into several slices (issue #9904), else the one job's
     receipt (:func:`sim_decks._submit_decks_batch_only`, issue #3958)."""
-    slices = sim_decks_split.plan_slices(request, units)
-    if len(slices) < 2 and not resume:
-        files, worker_request = sim_decks.stage_deck_job(
-            request, request_dir=request_dir
-        )
-        return sim_decks._submit_decks_batch_only(
-            request, files, worker_request, artifacts_dir=artifacts_dir
-        )
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
     with output_lock.hold_output_dir(outdir):
         recorded = sim_decks_split_manifest.read_plan(
             os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME), request, units
         )
-        if resume and recorded is None:
-            raise SimError(
-                "--submit-only with --resume/options.resume requires an existing "
-                "split deck shard map in the output directory",
-                code=sim_batch_async.SUBMIT_ONLY_UNSUPPORTED_CODE,
-            )
-        slices, prior, location = recorded if recorded is not None else (slices, {}, {})
-        return _submit_split(
-            request, slices, prior, location, request_dir=request_dir, outdir=outdir
-        )
+        if recorded is None:
+            if resume:
+                raise SimError(
+                    "--submit-only with --resume/options.resume requires an existing "
+                    "split deck shard map in the output directory",
+                    code=sim_batch_async.SUBMIT_ONLY_UNSUPPORTED_CODE,
+                )
+            slices = sim_decks_split.plan_slices(request, units)
+            if len(slices) == 1:
+                files, worker_request = sim_decks.stage_deck_job(
+                    request, request_dir=request_dir
+                )
+                return sim_decks._submit_decks_batch_only(
+                    request, files, worker_request, artifacts_dir=artifacts_dir
+                )
+            recorded = slices, {}, {}
+        return _submit_split(request, *recorded, request_dir=request_dir, outdir=outdir)
 
 
 def _submit_split(

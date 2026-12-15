@@ -1681,10 +1681,11 @@ collects:
 | `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — `unit_count: 1`, bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
 | `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
 
-Anything it cannot represent fails **before any S3 write** with
-`error.code: "submit_only_unsupported"`: a non-`batch` backend, `--resume`,
-or `--plot`. Combining it with `--batch-set` is a usage error instead (exit
-`2`, `--batch-set cannot be combined with --submit-only`).
+`--submit-only` requires the `batch` backend and rejects `--plot`.
+It accepts `--resume` only for a deck list with an existing split map in the
+output directory. Unsupported combinations fail **before any S3 write** with
+`error.code: "submit_only_unsupported"`. Combining it with `--batch-set` is a
+usage error (exit `2`, `--batch-set cannot be combined with --submit-only`).
 `--hosts`/`remote.hosts` greater than the unit count is refused by name
 before any S3 write.
 
@@ -2241,8 +2242,9 @@ made. Things worth knowing:
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
   `--resume` to launch. While any shard
   waits, stderr (never stdout) carries `klt sim: waiting for capacity: K of M
-  shards pending, W waiting on a launch (last refusal: <code>)` whenever W
-  changes and at least every 5 minutes. A split `decks` request's line names
+  shards pending, W waiting on a launch (last refusal: <code>)` when a refusal
+  changes which shards are waiting. Repeat refusals for the same set print at
+  most once every 5 minutes. A split `decks` request's line names
   the waiting shards and the budget each draws on — `... (last refusal:
   <code>; waiting: shard 7 (<job id>), shard 8 (<job id>); capacity wait
   budget 600s)` — and, as every shard of a deck split launches on its own

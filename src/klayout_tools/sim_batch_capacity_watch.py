@@ -50,7 +50,7 @@ class _CapacityWatch:
 
     Each shard's :func:`launch_job` retries on its own thread; this folds
     their refusals into one stderr line -- ``K of M shards pending`` and the
-    last refusal's code -- printed when the number of waiting shards changes
+    last refusal's code -- printed when the set of waiting shards changes
     and otherwise at most once per :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S`.
     """
 
@@ -72,7 +72,7 @@ class _CapacityWatch:
         self._waiting_budgets: dict[int, float] = {}
         self._finished = 0
         self._last_emit: float | None = None
-        self._last_waiting = 0
+        self._last_waiting: set[int] = set()
         self._states: dict[int, str] = {}
         self._launch_events = 0
         self._first_launch_at: float | None = None
@@ -181,12 +181,12 @@ class _CapacityWatch:
             now = self._monotonic()
             if (
                 self._last_emit is not None
-                and len(self._waiting) == self._last_waiting
+                and self._waiting == self._last_waiting
                 and now - self._last_emit < _heartbeat_interval_s()
             ):
                 return
             self._last_emit = now
-            self._last_waiting = len(self._waiting)
+            self._last_waiting = self._waiting.copy()
             reason = exc.code or str(exc).splitlines()[0]
             self._emit(
                 "klt sim: waiting for capacity: "

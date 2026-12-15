@@ -228,6 +228,28 @@ def test_text_output_of_a_sharded_corner_submit_still_prints(capsys):
     assert lines[3] == "collect with: klt sim <request> --attach out/batch-shards.json"
 
 
+@pytest.mark.parametrize("retry_cap", [None, 3])
+def test_unsplit_retry_preserves_running_split_jobs(tmp_path, monkeypatch, retry_cap):
+    fleet, calls = _install(monkeypatch)
+    fleet.status = {"state": "running"}
+    request = _request(tmp_path, count=3, max_concurrent_jobs=1)
+    with pytest.raises(sim.SimError) as first:
+        _run(tmp_path, request, max_units_per_job=1, submit_only=True)
+    assert first.value.code == sb.BATCH_CONCURRENCY_CAP_CODE
+    out = tmp_path / "out"
+    _, shards = _entries(out)
+    assert [shard["state"] for shard in shards] == ["launched", "pending", "pending"]
+    saved_map = (out / _MAP).read_bytes()
+    calls.clear()
+
+    with pytest.raises(sim.SimError) as retry:
+        _run(tmp_path, request, max_units_per_job=retry_cap, submit_only=True)
+
+    assert retry.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert (out / _MAP).read_bytes() == saved_map
+    assert calls == []
+
+
 def test_an_unsplit_deck_list_still_submits_one_job(tmp_path, monkeypatch):
     fleet = _install(monkeypatch)[0]
     payload = _run(tmp_path, _request(tmp_path), max_units_per_job=5, submit_only=True)

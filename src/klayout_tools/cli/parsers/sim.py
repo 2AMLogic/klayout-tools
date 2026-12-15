@@ -98,11 +98,11 @@ def add_sim_parser(
         help=(
             "with --backend batch, upload and launch the job, print its identity "
             "(job_id, bucket, region, launched_at, request_sha256) and exit 0 "
-            "immediately -- no polling, no collection (issue #3073); read it later "
-            "with --job-status. --hosts N or a deck list --max-units-per-job splits "
-            "submits one job per shard (issues #5281, #9904): re-run it to launch "
-            "the shards a full fleet refused. Refused with --batch-set, --resume, "
-            "--plot, or a non-batch backend. See docs/cli/sim.md."
+            "without polling or collecting. Read job state with --job-status. "
+            "For sharded requests (--hosts or --max-units-per-job), re-run the "
+            "same command to launch the remaining shards (issues #5281, #9904). "
+            "--resume requires a matching split deck map in the output directory. "
+            "Incompatible with --batch-set and --plot. See docs/cli/sim.md."
         ),
     )
     add_wait_for_capacity_arg(

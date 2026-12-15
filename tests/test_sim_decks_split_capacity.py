@@ -115,6 +115,28 @@ def test_a_shard_refused_for_capacity_is_named_until_it_launches(tmp_path, monke
     assert not [line for line in lines if "launch refused" in line]
 
 
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_each_new_waiting_shard_is_named_within_one_heartbeat(
+    tmp_path, monkeypatch, submit_only
+):
+    fleet = _install(monkeypatch)[0]
+    clock = _FakeClock()
+    lines = _watch_lines(monkeypatch, clock)
+    _refusing_launches(monkeypatch, fleet, clock, lambda job, attempt: attempt == 1)
+    request = _request(tmp_path, count=3, max_concurrent_jobs=1, capacity_wait_s=600)
+
+    _run(tmp_path, request, max_units_per_job=1, submit_only=submit_only)
+
+    _, entries = _entries(tmp_path / "out")
+    assert clock.now < sb.BATCH_HEARTBEAT_INTERVAL_S
+    assert _waiting(lines) == [
+        f"klt sim: waiting for capacity: {3 - index} of 3 shards pending, "
+        "1 waiting on a launch (last refusal: batch_no_capacity; "
+        f"waiting: shard {index} ({entry['job_id']}); capacity wait budget 600s)"
+        for index, entry in enumerate(entries)
+    ]
+
+
 def test_the_blocking_run_names_the_wait_the_same_way(tmp_path, monkeypatch):
     fleet = _install(monkeypatch)[0]
     clock = _FakeClock()
