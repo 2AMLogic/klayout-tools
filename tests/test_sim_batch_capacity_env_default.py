@@ -11,30 +11,43 @@ and what the report says about it, per launched shard under sharding.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools.cli import main
 from klayout_tools.place_and_route_batch_job import PAR_IMAGE_PROFILES
 from klayout_tools.sim_batch_capacity import CapacityWait
 from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
 from test_sim_batch import (
     _SET_MEASUREMENT,
+    FAKE_BUCKET,
     _batch_request,
     _FakeClock,
     _FakeRunner,
     _grade_shard_reports,
     _split_runner,
+    _status,
     _write_body,
     _write_request,
 )
+from test_sim_batch_cancel import _CANCELLED_STDOUT, JOB
 from test_sim_batch_capacity_provenance import (
     _done,
     _fleet_with_refusals,
+    _on_clock,
     _run_single,
     _wait,
 )
 from test_sim_batch_capacity_retry import _lost
+from test_sim_batch_fleet_status import inventory
+from test_sim_decks_batch_split import _install_and_fleet
+from test_sim_decks_batch_split import _request as _deck_request
+from test_sim_decks_batch_split import _run as _run_decks
+from test_sim_job_status_requestless import _requestless_batch_env
 
 _ENV = CAPACITY_WAIT_ENV
 
@@ -80,6 +93,22 @@ def test_a_blank_environment_default_is_no_setting(tmp_path, monkeypatch):
     report = _run_single(tmp_path, monkeypatch, _refused(0), _FakeClock(), env="   ")
 
     assert report["environment"]["remote"]["capacity_wait"] == _wait()
+
+
+def test_submit_only_waits_out_a_refusal(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    runner = _refused(1)
+    _on_clock(monkeypatch, clock)
+    monkeypatch.setenv(_ENV, "600")
+    monkeypatch.setattr(sb, "_run_subprocess", runner)
+    _write_body(tmp_path)
+    path = _write_request(tmp_path, _batch_request(tmp_path))
+
+    receipt = sim.run_sim(str(path), submit_only=True)
+
+    assert receipt["job_id"]
+    assert len(runner.argvs_matching("launch")) == 2
+    assert clock.sleeps == [30.0]
 
 
 # --------------------------------------------------------------------------- #
@@ -158,14 +187,75 @@ def test_only_klt_sim_reads_the_environment_default(tmp_path, monkeypatch):
             request, corner_count=1, timeout_s=30.0, check_runner=False, **kwargs
         )
 
-    sim_config = resolved()
+    sim_config = resolved(for_launch=True)
     assert sim_config.capacity_wait_s == 600.0
     assert sim_config.capacity_wait == CapacityWait(600.0, "env")
     # Another verb's launch shares the resolver but not the vocabulary.
     for profiles in (None, PAR_IMAGE_PROFILES):
-        other = resolved(image_profiles=profiles)
+        other = resolved(for_launch=True, image_profiles=profiles)
         assert other.capacity_wait_s == 0.0
         assert other.capacity_wait == CapacityWait()
+
+
+@pytest.mark.parametrize(
+    ("args", "response", "field", "expected"),
+    [
+        (["--job-status", JOB], _status("done"), "state", "done"),
+        (["--cancel", JOB], _CANCELLED_STDOUT, "state", "cancelled"),
+        (["--list-jobs"], json.dumps(inventory()), "jobs", []),
+    ],
+    ids=["status", "cancel", "list"],
+)
+def test_existing_job_commands_ignore_a_bad_default(
+    tmp_path, monkeypatch, capsys, args, response, field, expected
+):
+    runner = _FakeRunner()
+    runner.default = fake_completed(response)
+    monkeypatch.setattr(sb, "_run_subprocess", runner)
+    _requestless_batch_env(tmp_path, monkeypatch)
+    (tmp_path / "batch-fleet.env").write_text(
+        f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=jobs\n"
+    )
+    monkeypatch.setenv(_ENV, "bad")
+
+    assert main(["sim", *args, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)[field] == expected
+    assert len(runner.calls) == 1
+
+
+def test_attaching_to_an_existing_corner_job_ignores_a_bad_default(
+    tmp_path, monkeypatch
+):
+    runner = _refused(0)
+    original = _run_single(tmp_path, monkeypatch, runner, _FakeClock())
+    job_id = original["environment"]["remote"]["job_id"]
+    runner.calls.clear()
+    monkeypatch.setenv(_ENV, "bad")
+
+    report = sim.run_sim(str(tmp_path / "request.json"), attach_job_id=job_id)
+
+    assert report["corners"] == original["corners"]
+    assert report["environment"]["remote"]["job_id"] == job_id
+    assert "capacity_wait" not in report["environment"]["remote"]
+    assert not runner.argvs_matching("launch")
+
+
+@pytest.mark.parametrize("max_units_per_job", [1, 2], ids=["split", "single"])
+def test_attaching_to_existing_deck_jobs_ignores_a_bad_default(
+    tmp_path, monkeypatch, max_units_per_job
+):
+    fleet = _install_and_fleet(monkeypatch)
+    request = _deck_request(tmp_path, count=2, max_units_per_job=max_units_per_job)
+    original = _run_decks(tmp_path, request)
+    target = (
+        str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME)
+        if max_units_per_job == 1
+        else next(iter(fleet.specs))
+    )
+    monkeypatch.setenv(_ENV, "bad")
+
+    assert _run_decks(tmp_path, request, attach_job_id=target)["status"] == "pass"
+    assert original["status"] == "pass"
 
 
 # --------------------------------------------------------------------------- #

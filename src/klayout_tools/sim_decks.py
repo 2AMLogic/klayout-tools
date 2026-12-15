@@ -1621,13 +1621,14 @@ def _prepare_decks_batch(
     request: dict[str, Any],
     files: list[sim_staging.StagedFile],
     worker_request: dict[str, Any],
+    *,
+    dry_run: bool = False,
 ) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec, dict[str, Any]]:
-    """Resolve the batch config and the deck ceiling assessment (issue #8243), then
-    build the job spec before any S3 write: serial plus slack, or a stated bound."""
+    """Resolve launch config, assess the deck ceiling and build the job spec."""
     units = worker_request[DECKS_FIELD]
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
     config = sim_batch.resolve_batch_config(
-        request, corner_count=1, timeout_s=serial_worst_s
+        request, corner_count=1, timeout_s=serial_worst_s, for_launch=not dry_run
     )
     sim_batch._assess_deck_support(request, config)
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
@@ -1669,11 +1670,8 @@ def _run_decks_batch(
     *,
     outdir: str,
 ) -> dict[str, Any]:
-    """Submit the deck list to 2am's EDA batch fleet as one job and collect
-    its report -- the batch analog of :func:`_run_decks_remote`, reusing
-    the batch transport primitives (submit/launch/poll/collect and the
-    runner-identity preflight) exactly as the corner backend does. The
-    request's own PDK policy grades the collected report (issue #9399)."""
+    """Submit one deck-list job and collect its report with the request's
+    PDK policy (issue #9399)."""
     from . import sim_decks_collect
 
     config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
@@ -1752,7 +1750,9 @@ def _deck_dry_run_report(
         staged, worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, spec, _ = _prepare_decks_batch(request, staged, worker_request)
+                config, spec, _ = _prepare_decks_batch(
+                    request, staged, worker_request, dry_run=True
+                )
                 prelaunch_fields = sim_batch_plan.prelaunch_diagnostics_field(config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

@@ -731,7 +731,7 @@ def _run_batch(
     os.makedirs(outdir, exist_ok=True)
     serial_worst_s = sum(u["timeout_s"] * len(u["steps"]) for u in units)
     config = sim_batch.resolve_batch_config(
-        request, corner_count=1, timeout_s=serial_worst_s
+        request, corner_count=1, timeout_s=serial_worst_s, for_launch=True
     )
     job_id = _batch_common.make_job_id("commands")
     with tempfile.TemporaryDirectory(prefix="klt-sim-commands-") as scratch:

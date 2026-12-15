@@ -157,7 +157,7 @@ def submit_only(
     request-feature diagnostic as a top-level ``diagnostics[]`` (#9040).
     """
     config = resolve_batch_config(
-        request, corner_count=len(corner_points), timeout_s=timeout_s
+        request, corner_count=len(corner_points), timeout_s=timeout_s, for_launch=True
     )
     job_ceiling, hosts = plan_batch_job(
         config,

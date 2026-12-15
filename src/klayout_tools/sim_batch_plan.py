@@ -258,6 +258,7 @@ def plan_explicit_batch_fleet(
         corner_count=unit_count,
         timeout_s=timeout_s,
         capacity_wait_flag=capacity_wait_flag,
+        for_launch=True,
     )
     assessment, effective_hosts = plan_batch_job(
         config, unit_count=unit_count, timeout_s=timeout_s, hosts=hosts, request=request
@@ -403,6 +404,7 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
         corner_count=len(points),
         timeout_s=resolved.timeout_s,
         check_runner=False,
+        for_launch=True,
     )
     job_ceiling, _hosts = plan_batch_job(
         config,
@@ -434,7 +436,11 @@ def _preflight_decks_request(
     )
     serial_worst_s = deck_serial_worst_s(units)
     config = resolve_batch_config(
-        request, corner_count=1, timeout_s=serial_worst_s, check_runner=False
+        request,
+        corner_count=1,
+        timeout_s=serial_worst_s,
+        check_runner=False,
+        for_launch=True,
     )
     _assess_deck_support(request, config)
     return plan_deck_job(config, units, quiet=True, request=request)

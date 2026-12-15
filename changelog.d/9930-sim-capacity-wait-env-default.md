@@ -9,15 +9,15 @@
   number `>= 0` of seconds (blank counts as unset; it is read, and validated,
   only when neither the flag nor the request gave a budget), else the submit
   is refused before any S3 write naming the variable. Like the other
-  `KLT_BATCH_*` fallbacks it is host configuration: `--dry-run` does not
-  validate it, and no other verb's batch launch reads it. `environment.remote.
-  capacity_wait.source` gains `env` for a job launched under it (additive;
-  `requested_s` is the environment's seconds, per launched `fleet[]` member
-  under sharding). `docs/cli/sim.md` gains "Driving `klt sim` from a block
+  `KLT_BATCH_*` fallbacks it is host configuration for submission. Dry runs,
+  job status, listing, cancellation and attach work independently of it.
+  Corner-sweep reports record the configured seconds and `source: "env"` in
+  `environment.remote.capacity_wait`, per launched `fleet[]` member under
+  sharding. `docs/cli/sim.md` gains "Driving `klt sim` from a block
   harness": the subprocess contract (`klt sim <request.json> --backend batch
   --format json [--report-out <path>]` -- a report on stdout for exit `0`/`3`/
   `4`, the error envelope as the last document on stderr for exit `1`, after
   the batch backend's progress lines; argparse owns exit `2`), the in-process
   `klayout_tools.sim.run_sim(request_path, backend="batch")` form, where the
-  `--report-out` file goes, and a reference submit whose excerpt from the guide
-  is exercised against a stub fleet in `tests/test_sim_harness_snippet.py`.
+  `--report-out` file goes, and a reference submit with a caller-supplied
+  stderr callback exercised against a stub fleet in `tests/test_sim_harness_snippet.py`.

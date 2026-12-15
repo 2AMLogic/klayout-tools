@@ -19,6 +19,7 @@ import pytest
 from klayout_tools import place_and_route_batch_async as par_async
 from klayout_tools.cli import main
 from klayout_tools.place_and_route import PlaceAndRouteError
+from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
 from test_place_and_route_batch import _FakeRunner, _status, fake
 from test_place_and_route_batch_async import (
     UNSUPPORTED,
@@ -41,8 +42,9 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 @pytest.mark.parametrize(
     ("state", "terminal"), [("done", True), ("running", False), ("failed", True)]
 )
-def test_job_status_reads_one_state(fake, state, terminal):
+def test_job_status_reads_one_state(fake, state, terminal, monkeypatch):
     request_path = _single(fake)
+    monkeypatch.setenv(CAPACITY_WAIT_ENV, "bad")
     job_id = _submit(request_path)["job_id"]
     fake.status[CORNERS[0]] = _status(
         state, exit_code="1" if state == "failed" else "0"

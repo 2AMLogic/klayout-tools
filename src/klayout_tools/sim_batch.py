@@ -675,19 +675,16 @@ def resolve_batch_config(
     check_runner: bool = True,
     image_profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES,
     capacity_wait_flag: float | None = None,
+    for_launch: bool = False,
 ) -> BatchConfig:
     """Resolve every ``batch.*`` knob, raising
     :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
     resolution order: ``request.batch.<field>``, then a ``KLT_BATCH_*``
     environment variable, then 2am's own ``batch-fleet.env`` beside the
     provision script, then (profile and jobs prefix only) a documented
-    literal default. The **bucket has no literal default** -- an
-    unresolvable bucket errors naming all three sources, never a guess.
+    literal default. An unresolvable bucket errors naming all three sources.
 
-    ``models.pdk`` is validated here too (:func:`_validate_batch_pdk`),
-    first: a PDK the fleet publishes no image for has no compliant execution
-    path on this backend at all -- a property of the *request*, reported
-    even when the provision script or bucket is also unresolvable.
+    Validate ``models.pdk`` first, even if the fleet configuration is missing.
 
     Last, the runner ``klt`` the batch image pointer publishes is compared with
     this client (:func:`_assess_published_runner`, issue #2851): under
@@ -695,15 +692,14 @@ def resolve_batch_config(
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
     (#5851). Read-only callers skip both with ``check_runner=False``.
-    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it (#9729);
-    with neither it nor the field, ``$KLT_BATCH_CAPACITY_WAIT_S`` applies (#9930).
+    ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
+    budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
     _validate_batch_pdk(request)
     _validate_batch_models_lib(request)
     _validate_batch_pdk_root(request)
     batch_spec = request.get("batch") or {}
-    # `image_profiles` is the verb's fleet-profile vocabulary, first entry its
-    # default (issue #9421); only `klt sim`'s honors `max_launch_attempts` (#7950).
+    # Only `klt sim` honors `max_launch_attempts` (#7950).
     sim_set = image_profiles == SIM_IMAGE_PROFILES
     max_launch_attempts = _resolve_max_launch_attempts(batch_spec) if sim_set else None
     provision_script = _resolve_provision_script(batch_spec)
@@ -721,7 +717,9 @@ def resolve_batch_config(
             f"{FLEET_CONFIG_FILENAME} beside the provision script"
         )
     budget_s = resolve_capacity_wait_s(batch_spec)
-    wait = CapacityWait.resolve(batch_spec, budget_s, capacity_wait_flag, env=sim_set)
+    wait = CapacityWait.resolve(
+        batch_spec, budget_s, capacity_wait_flag, env=for_launch and sim_set
+    )
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
@@ -3010,6 +3008,7 @@ def _run_batch(
         corner_count=len(corner_points),
         timeout_s=timeout_s,
         capacity_wait_flag=capacity_wait_flag,
+        for_launch=attach_job_id is None,
     )
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(
@@ -3569,9 +3568,7 @@ def _run_batch_fleet(
     ``_run_remote_fleet``: every shard is a real billed instance, so there
     is no benign reading of "more hosts than units".
 
-    ``config`` is for :func:`_run_batch`'s split reroute (issue #3446), which
-    has already resolved it (and run the once-per-request runner check); a
-    direct caller leaves it ``None``.
+    ``config`` can carry the caller's already checked configuration (#3446).
 
     ``shard_fingerprint`` (issue #3300) is the request's resume fingerprint;
     given, each shard's job id is recorded in ``batch-shards.json`` under
@@ -3600,7 +3597,10 @@ def _run_batch_fleet(
 
     if config is None:
         config = resolve_batch_config(
-            request, corner_count=len(corner_points), timeout_s=timeout_s
+            request,
+            corner_count=len(corner_points),
+            timeout_s=timeout_s,
+            for_launch=not attach_only,
         )
     manifest = _open_shard_manifest(
         artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config

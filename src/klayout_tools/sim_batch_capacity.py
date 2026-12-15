@@ -82,7 +82,8 @@ class CapacityWait:
         budget falls back to ``$KLT_BATCH_CAPACITY_WAIT_S`` (issue #9930):
         with neither flag nor request field, that variable is read -- only
         then, so it is validated only when it is the value selected -- and a
-        set value is the ``"env"`` budget. Other verbs pass ``False``.
+        set value is the ``"env"`` budget. Dry runs and operations on
+        existing jobs leave ``env`` off.
         """
         if flag is not None:
             return cls(requested_s, "flag")

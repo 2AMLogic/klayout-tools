@@ -128,10 +128,13 @@ def test_a_passing_run_comes_back_as_its_report(tmp_path, monkeypatch):
 
     namespace, seen = _harness(monkeypatch, runner)
 
-    report = namespace["run_klt_sim"](_request(tmp_path))
+    transcript = io.StringIO()
+    report = namespace["run_klt_sim"](_request(tmp_path), on_stderr=transcript.write)
 
     assert seen[0].returncode == 0
     assert report["status"] == "pass"
+    assert transcript.getvalue() == seen[0].stderr
+    assert "klt sim: batch job" in transcript.getvalue()
     # The environment's capacity wait reaches the fleet launch unchanged.
     assert report["environment"]["remote"]["capacity_wait"] == {
         "requested_s": 600.0,
@@ -147,11 +150,14 @@ def test_a_failed_limit_is_a_report_too_not_an_error(tmp_path, monkeypatch):
 
     namespace, seen = _harness(monkeypatch, runner)
 
-    report = namespace["run_klt_sim"](_request(tmp_path))
+    transcript: list[str] = []
+    report = namespace["run_klt_sim"](_request(tmp_path), on_stderr=transcript.append)
 
     assert seen[0].returncode == 3
     assert report["status"] == "fail"
     assert report["corners"][0]["status"] == "fail"
+    assert transcript == [seen[0].stderr]
+    assert "klt sim: batch job" in transcript[0]
 
 
 def test_the_report_file_is_an_additive_copy_of_stdout(tmp_path, monkeypatch):
@@ -177,8 +183,9 @@ def test_an_exhausted_capacity_wait_is_the_exit_1_envelope(tmp_path, monkeypatch
     runner = _done(_FakeRunner(), refusals=1)
     harness, seen = _harness(monkeypatch, runner)
 
+    transcript: list[str] = []
     with pytest.raises(harness["KltSimError"]) as excinfo:
-        harness["run_klt_sim"](_request(tmp_path))
+        harness["run_klt_sim"](_request(tmp_path), on_stderr=transcript.append)
 
     error = excinfo.value
     assert seen[0].returncode == 1
@@ -186,6 +193,7 @@ def test_an_exhausted_capacity_wait_is_the_exit_1_envelope(tmp_path, monkeypatch
     assert error.code == 1
     assert error.envelope["error"]["code"] == "batch_no_capacity"
     assert error.envelope["error"]["command"] == "sim"
+    assert transcript == [error.stderr]
     # The backend's progress line came first; the envelope still parses.
     assert "klt sim: batch job" in error.stderr
 

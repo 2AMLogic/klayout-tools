@@ -2217,13 +2217,12 @@ made. Things worth knowing:
   finite number `>= 0` of seconds (blank counts as unset), else the submit
   is refused before any S3 write with
   `$KLT_BATCH_CAPACITY_WAIT_S must be a non-negative number of seconds (got ...)`.
-  Like the other `KLT_BATCH_*` fallbacks it is host configuration, not a
-  request property: `--dry-run` does not validate it (it plans past a
-  malformed value, as past any host configuration), and neither does another
-  verb's batch launch (`klt drc`, `klt pex`, ...: their own
-  `--wait-for-capacity` and request field are unchanged). A report names the
-  source: `environment.remote.capacity_wait.source` is `"env"` (see "Three
-  budgets, and the fleet's whole-job ceiling"). See
+  The setting applies to new `klt sim` batch submissions, including
+  `--submit-only`. A dry run, job status, listing, cancellation, or attach
+  can proceed independently of the setting. A corner-sweep report gives
+  this budget the source `"env"` in `environment.remote.capacity_wait`
+  or the corresponding `fleet[]` entry (see "Three budgets, and the fleet's
+  whole-job ceiling"). See
   ["Driving `klt sim` from a block harness"](#driving-klt-sim-from-a-block-harness)
   below for the submit contract a harness builds on.
 
@@ -3319,11 +3318,13 @@ reports only the first two, a failed job the first three. Under sharding every
 `client_status_terminal_at - client_submitted_at - elapsed_seconds`; it is an
 approximation, since it also includes upload, launch and polling latency.
 
-Every job the reporting client launched also carries `capacity_wait`
+In a corner-sweep report, every job the reporting client launched carries
+`capacity_wait`
 ([#9729](https://github.com/2AMLogic/klayout-tools/issues/9729)),
 `{requested_s, source, waited_s, attempts}`, so a committed report says
 whether the submit was asked to wait for fleet capacity, for how long, and
-what the waiting cost:
+what the waiting cost. Deck-list and command-list submissions also use the
+launch budget. Their reports omit this field.
 
 | Field | Measured |
 |---|---|
@@ -5292,10 +5293,11 @@ stdout, after the sweep has run -- so name a path you can write.
 
 ### The reference submit
 
-One function: it returns the report and raises on anything else. Logging the
-report, keeping the stderr transcript and mapping `status` to a block-level
-verdict stay with the caller. (`klt` must be on `PATH`, or pass the path to
-the executable.)
+The function returns the report and leaves logging and verdict mapping to the
+caller. To keep the transcript, pass a callback such as
+`on_stderr=transcript_file.write`. After `klt` exits, the function passes the
+complete stderr text to the callback before it returns a report or raises.
+Put `klt` on `PATH` or pass the path to the executable.
 
 ```python
 import json
@@ -5313,7 +5315,7 @@ class KltSimError(RuntimeError):
         self.code, self.stderr, self.envelope = code, stderr, envelope
 
 
-def run_klt_sim(request_path, *, report_out=None, klt="klt"):
+def run_klt_sim(request_path, *, report_out=None, klt="klt", on_stderr=None):
     """Submit one request to the batch fleet and return its report.
 
     `klt sim` writes its report to stdout for exit codes 0, 3 and 4 alike,
@@ -5323,6 +5325,8 @@ def run_klt_sim(request_path, *, report_out=None, klt="klt"):
     if report_out is not None:
         argv += ["--report-out", report_out]
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if on_stderr is not None:
+        on_stderr(done.stderr)
     if done.returncode in (0, 3, 4):
         return json.loads(done.stdout)
     # The envelope is the last document on stderr, after the batch
@@ -5338,12 +5342,12 @@ def run_klt_sim(request_path, *, report_out=None, klt="klt"):
 
 ### What a harness should know
 
-- **Waiting for capacity is the environment's call.** Set
-  `KLT_BATCH_CAPACITY_WAIT_S=600` once in the harness environment and every
-  `klt sim` launch inherits it -- no per-call flag (see "Capacity refusal
-  and `batch_no_capacity`"). A request that needs a different budget says so
-  in `batch.capacity_wait_s`; `--wait-for-capacity` is for a one-off. The
-  report records which one applied (`environment.remote.capacity_wait`).
+- **Waiting for capacity.** Set `KLT_BATCH_CAPACITY_WAIT_S=600` in the harness
+  environment to give new `klt sim` batch submissions a default (see "Capacity
+  refusal and `batch_no_capacity`"). Override it in the request with
+  `batch.capacity_wait_s` or for one invocation with `--wait-for-capacity`.
+  Corner-sweep reports record the budget and its source in
+  `environment.remote.capacity_wait`, per launched `fleet[]` member when sharded.
   A capacity refusal starts no instance and computes nothing: the client
   waits it out within the budget, and when the budget runs out the run is
   exit `1` with `error.code: "batch_no_capacity"` (under sharding, the shard
