@@ -66,6 +66,23 @@ SDF_ENTRIES_MODES = ("all", "interconnect")
 #: echo unambiguous about which entry population was annotated.
 DEFAULT_SDF_ENTRIES = "all"
 
+#: The ``environment.sdf.dropped`` class counting ``COND``- or ``CONDELSE``-
+#: wrapped ``IOPATH`` entries that carry delay operands and whose condition
+#: Icarus's SDF *parser* accepts -- a bare signal (``COND D``) or a simple
+#: equality (``COND D==1'b1``) -- yet applies no delay for: Icarus 13.0's
+#: grammar frees the entry without calling the annotator and prints
+#: ``COND not supported.`` / ``CONDELSE not supported.`` only under ``vvp
+#: -sdf-warn`` (issue #9917; the issue #9513 record had assumed a textual
+#: match with the specify ``if`` binds these, which does not hold). Unlike
+#: its sibling ``iopath_cond_expression`` these entries are left in the SDF
+#: for the simulator to discard, so the class is counted from Icarus's own
+#: warning and carries an ``arcs`` list; the pre-build refusal
+#: (``functional_verification_sdf_cond_twin``) guarantees a bare ``IOPATH``
+#: supplies each listed arc's delay. Lives here, not beside its sibling in
+#: ``functional_verification_sdf_steps``, because :data:`SDF_BENIGN_DIAGNOSTIC_CLASSES`
+#: names it.
+SDF_COND_UNSUPPORTED_DROPPED_CLASS = "iopath_cond_unsupported"
+
 #: Every SDF problem Icarus hits -- an unopenable file, an instance it cannot
 #: find, an ``IOPATH`` the cell's ``specify`` block does not declare, an
 #: ``INTERCONNECT`` without ``-ginterconnect`` -- is reported with one of
@@ -77,7 +94,8 @@ DEFAULT_SDF_ENTRIES = "all"
 #: the expected verdicts).
 SDF_DIAGNOSTIC_MARKERS = ("SDF WARNING", "SDF ERROR")
 
-#: ...with two deliberate exemptions, both of which fire on *correct* input:
+#: ...with the deliberate exemptions, each mapped to the
+#: ``environment.sdf.dropped`` class that counts it:
 #:
 #: - ``TIMINGCHECK not supported`` -- Icarus implements SDF delays but not
 #:   SDF timing checks (spike §3.4), and a real ``write_sdf`` emits
@@ -86,9 +104,21 @@ SDF_DIAGNOSTIC_MARKERS = ("SDF WARNING", "SDF ERROR")
 #:   apply are unaffected. The consequence worth knowing (no setup/hold
 #:   violation reporting on this path -- that is OpenSTA's job) is documented
 #:   in ``docs/cli/functional-verification.md``.
+#: - ``COND not supported`` / ``CONDELSE not supported`` (issue #9917) --
+#:   Icarus 13.0 frees a conditional ``IOPATH`` whose condition its parser
+#:   accepts (``COND D``, ``COND D==1'b1``, ``CONDELSE``) without annotating
+#:   it, and prints this only under ``vvp -sdf-warn``. The pre-build refusal
+#:   guarantees each such entry sits on an arc the same ``CELL`` also covers
+#:   with a bare ``IOPATH``, so the warning is a counted omission of
+#:   state-dependent delay, never a lost arc.
 #: - ``NEGATIVE_CONSTRAINT``/``PATHPULSE`` &c. are **not** exempted: only the
-#:   timing-check family is, because only it is both benign and unavoidable.
-SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS = ("TIMINGCHECK",)
+#:   timing-check family and the accounted ``COND`` family are, because only
+#:   they are both benign and unavoidable.
+SDF_BENIGN_DIAGNOSTIC_CLASSES: dict[str, str] = {
+    "TIMINGCHECK": "timingcheck",
+    "COND not supported.": SDF_COND_UNSUPPORTED_DROPPED_CLASS,
+    "CONDELSE not supported.": SDF_COND_UNSUPPORTED_DROPPED_CLASS,
+}
 
 #: The shape Icarus gives *every* SDF diagnostic it emits: the marker, then
 #: a ``<file>:<line-number>:`` locator, then the message -- true of all four

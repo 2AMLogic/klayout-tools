@@ -868,7 +868,13 @@ delay operands does not count — it is removed as `iopath_empty_delay`, issue
 #9644), the run is refused before the build (exit 1) and
 `error.sdf.dropped.iopath_cond_expression` carries `count` and `arcs` for
 those twinless arcs only, so a success report's class always has delay-bearing
-`IOPATH` coverage for each arc it lists. A run with no such
+`IOPATH` coverage for each arc it lists. Issue #9917 corrects the premise that
+Icarus binds a simple `COND D` / `COND D==1'b1` or `CONDELSE` entry to the
+`specify` `if` (it applies none of them), adds the `iopath_cond_unsupported`
+class for those entries with `count`, `reason` and `arcs` the same way, and
+extends the refusal to them: a conditional arc with no twin is refused under
+each class it carries, and `error.sdf.dropped` holds a per-class `count` and
+`arcs`. A run with no such
 arc never carries the class, so **no `schema_version` bump**. A consumer
 must keep treating `dropped` as an open map and read `arcs` as optional. See
 `docs/cli/functional-verification.md`'s "SDF back-annotation" section.
