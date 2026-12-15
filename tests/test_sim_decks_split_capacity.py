@@ -235,7 +235,7 @@ def test_the_blocking_run_reports_shards_left_unlaunched(tmp_path, monkeypatch, 
     )
     notice = capsys.readouterr().err
     assert (
-        "klt sim: 1 deck shard(s) were submitted but never launched; "
+        "klt sim: 1 deck shard(s) remain submitted without a confirmed launch; "
         "re-run the same request with --submit-only and the same -o"
     ) in notice
     _document, entries = _entries(tmp_path / "out")

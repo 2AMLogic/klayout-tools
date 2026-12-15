@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 import test_sim_decks
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
@@ -28,13 +29,19 @@ def _install(monkeypatch):
     fleet = _MultiFleet({"state": "done", "exit_code": "0"})
     calls = test_sim_decks.TestBatchAsync.install(monkeypatch, fleet)
     monkeypatch.setattr(sb, "job_exists", lambda _config, job_id: job_id in fleet.specs)
-    monkeypatch.setattr(
-        sb,
-        "_read_status",
-        lambda _config, job_id, _run: fleet.statuses.get(
-            job_id, fleet.status if job_id in fleet.launched else None
-        ),
-    )
+    run = sb._run_subprocess
+
+    def read(argv, timeout):
+        if argv[-2].endswith("/status.json") and argv[-1] == "-":
+            job_id = argv[-2].split("/")[-2]
+            status = fleet.statuses.get(job_id)
+            if status is None and job_id in fleet.launched:
+                status = fleet.status
+            if status is not None:
+                return fake_completed(json.dumps(status))
+        return run(argv, timeout)
+
+    monkeypatch.setattr(sb, "_run_subprocess", read)
     return fleet, calls
 
 

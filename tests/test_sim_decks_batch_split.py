@@ -225,7 +225,7 @@ def test_only_confirmed_runner_mismatch_holds_back_queued_shards(
     if expected_jobs < len(shards):
         # A held shard has no remote job. Reattaching should recover the same
         # explanation from the map, even when only collecting finished work.
-        def read_status(config, job_id, runner):
+        def read_status(config, job_id, runner, **kwargs):
             assert job_id in submitted
             return fleet.status
 
@@ -335,7 +335,9 @@ def test_attach_collect_partial_lists_unfinished(tmp_path, monkeypatch):
     jobs = list(fleet.specs)
     fleet.statuses[jobs[1]] = {"state": "running"}
     monkeypatch.setattr(
-        sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
+        sb,
+        "_read_status",
+        lambda config, job_id, runner, **kwargs: fleet.poll(config, job_id),
     )
     map_path = str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME)
     path = write_request(tmp_path, request)

@@ -119,7 +119,12 @@ from .remote_launcher import (
     _signal_handlers_install,
     _signal_handlers_restore,
 )
-from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
+from .sim_batch_capacity import (
+    CapacityWait,
+    CapacityWaitLedger,
+    capacity_wait_field,
+    remaining_capacity_wait,
+)
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
 from .sim_batch_failure import (
@@ -1220,6 +1225,10 @@ def _ignore_phase(state: str) -> None:
     """The ``on_phase`` default: no shard map to tell."""
 
 
+def _allow_launch() -> bool:
+    return True
+
+
 def launch_job(
     config: BatchConfig,
     job_id: str,
@@ -1231,6 +1240,7 @@ def launch_job(
     on_refusal: Callable[[BatchError, int], None] | None = None,
     on_phase: Callable[[str], None] = _ignore_phase,
     history: CapacityWaitLedger | None = None,
+    should_launch: Callable[[], bool] = _allow_launch,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
@@ -1244,6 +1254,7 @@ def launch_job(
     ``on_phase`` records ``launching`` before each paid command,
     ``launch_refused`` on a confirmed capacity refusal and
     ``launch_not_started`` when the command could not be spawned.
+    ``should_launch`` can stop dispatch before a report or any apply attempt.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1263,8 +1274,12 @@ def launch_job(
         try:
             with sim_batch_transport.apply_sharded_metadata_env():
                 if needs_report:
+                    if not should_launch():
+                        return tally.observed()
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
+                if not should_launch():
+                    return tally.observed()
                 on_phase("launching")
                 _run_checked(
                     run,
@@ -1281,15 +1296,9 @@ def launch_job(
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
                 raise
             on_phase("launch_refused")
-            if config.capacity_wait_s <= 0:
-                raise
-            remaining = config.capacity_wait_s - (monotonic() - started)
-            if remaining <= 0:
-                raise BatchError(
-                    f"{exc} (capacity wait budget of {config.capacity_wait_s:g}s "
-                    f"exhausted after {attempts} launch attempt(s))",
-                    code=exc.code,
-                ) from exc
+            remaining = remaining_capacity_wait(
+                exc, config.capacity_wait_s, monotonic() - started, attempts
+            )
             if on_refusal is not None:
                 on_refusal(exc, attempts)
             before = monotonic()
@@ -1301,26 +1310,16 @@ def _read_status(
     config: BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
+    *,
+    missing_as_pending: bool = False,
 ) -> dict[str, Any] | None:
-    """One ``aws s3 cp <prefix>/status.json -`` read.
-
-    Returns ``None`` -- meaning "keep waiting", never an error -- when the
-    object does not exist yet (the instance has not booted) or holds a
-    partially-uploaded document: ``status.json`` is written repeatedly by
-    the harness, so a transient unreadable read is expected, not a failure.
-    """
-    argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")
-    try:
-        result = run(argv, _BATCH_AWS_TIMEOUT_S)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if result.returncode != 0:
-        return None
-    try:
-        status = json.loads(result.stdout or "")
-    except (TypeError, ValueError):
-        return None
-    return status if isinstance(status, dict) else None
+    """Read status once. Polling treats missing or unreadable status as absent."""
+    return sim_batch_transport.read_status(
+        run,
+        _aws_argv(config),
+        f"{job_uri(config, job_id)}/status.json",
+        missing_as_pending=missing_as_pending,
+    )
 
 
 def _remote_state_note(config: BatchConfig, job_id: str) -> str:

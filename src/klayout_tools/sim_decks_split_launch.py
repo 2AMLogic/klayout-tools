@@ -23,9 +23,11 @@ import sys
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch, sim_batch_shards, sim_batch_transport
+from . import sim_batch, sim_batch_observer, sim_batch_shards, sim_batch_transport
 from ._digest import sha256_file_required
+from .sim_batch_cancel import terminal_or_cancelled
 from .sim_batch_contract import CANCELLED_STATE
+from .sim_batch_transport import PENDING_STATE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
@@ -42,10 +44,31 @@ UNLAUNCHED_REMEDY = (
 INPUT_CHANGED_CODE = "batch_deck_inputs_changed"
 #: A launch command ran and the map never recorded how it ended.
 LAUNCH_UNKNOWN_CODE = "batch_launch_outcome_unknown"
+STATUS_UNKNOWN_CODE = "batch_shard_status_unknown"
+UNKNOWN_STATE = "unknown"
 #: These fleet states prove a worker ran. A queue entry can be cancelled before launch.
 WORKER_STATES = frozenset(
     sim_batch.BATCH_WAITING_STATES + sim_batch.BATCH_TERMINAL_STATES
 ) - {CANCELLED_STATE}
+_KNOWN_STATES = WORKER_STATES | {PENDING_STATE, CANCELLED_STATE}
+
+
+def read_shard_state(
+    config: BatchConfig, job_id: str, *, missing_as_pending: bool = True
+) -> str:
+    """Read worker status for recovery. An unreadable object is inconclusive."""
+    status = sim_batch._read_status(
+        config, job_id, sim_batch._run_subprocess, missing_as_pending=missing_as_pending
+    )
+    state = (status or {}).get("state")
+    return state if isinstance(state, str) and state in _KNOWN_STATES else UNKNOWN_STATE
+
+
+def status_unknown_error(job_id: str) -> sim_batch.BatchError:
+    return sim_batch.BatchError(
+        f"could not determine fleet status for {job_id}; retry once status is readable",
+        code=STATUS_UNKNOWN_CODE,
+    )
 
 
 @dataclass(frozen=True)
@@ -161,22 +184,37 @@ class SplitLaunchWatch:
         manifest: _ShardManifest,
         index: int,
         record_state: Callable[[str], None] | None = None,
-    ) -> None:
+    ) -> str:
         """Launch shard ``index``'s submitted job and record it ``launched``.
-        A capacity refusal that ends the launch is named before it
-        propagates: the shard stays ``submitted`` in the map, for a re-run of
-        ``--submit-only``."""
+        Return the observed state, which is pending when a launch was sent. Refusals
+        leave the shard submitted for a re-run of ``--submit-only``."""
         on_phase = self.phase(manifest, index, job_id, record_state)
+        observed = PENDING_STATE
+
+        def should_launch() -> bool:
+            nonlocal observed
+            observed = read_shard_state(config, job_id)
+            if observed == CANCELLED_STATE:
+                on_phase(CANCELLED_STATE)
+                terminal_or_cancelled(job_id, {"state": observed})
+            if observed == UNKNOWN_STATE:
+                self.watch.phase(index, UNKNOWN_STATE)
+                raise status_unknown_error(job_id)
+            return observed == PENDING_STATE
+
         try:
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.launch_job(
                     config,
                     job_id,
                     on_phase=on_phase,
+                    should_launch=should_launch,
                     **self.launch_kwargs(index, job_id, config),
                 )
             on_phase("launched")
+            return observed
         except sim_batch.BatchError as exc:
+            sim_batch_observer.report_awaiting_retry(job_id, False)
             if exc.code in sim_batch_transport._RETRYABLE_LAUNCH_CODES:
                 self.watch.launch_abandoned(index, job_id, exc, config)
             raise
@@ -195,17 +233,15 @@ class SplitLaunchWatch:
 
 
 def warn_unlaunched(manifest: _ShardManifest) -> None:
-    """Name the shards the run left submitted but never launched, and the way
-    to launch them under the same job ids: the same request re-run with
-    ``--submit-only`` and the same ``-o``, which reuses this shard map
-    (``--attach`` launches nothing)."""
+    """Report submitted shards whose launch remains unconfirmed."""
     count = manifest.unlaunched()
     if not count:
         return
     print(
-        f"klt sim: {count} deck shard(s) were submitted but never launched; "
-        "re-run the same request with --submit-only and the same -o to launch "
-        "them under the same job ids, then --attach the shard map "
+        f"klt sim: {count} deck shard(s) remain submitted without a confirmed launch; "
+        "re-run the same request with --submit-only and the same -o to check "
+        "their status and launch pending jobs under the same job ids, then "
+        "--attach the shard map "
         f"(shard map: {manifest.path})",
         file=sys.stderr,
     )

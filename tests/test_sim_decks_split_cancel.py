@@ -37,7 +37,9 @@ def _run_then_say(tmp_path, monkeypatch, statuses, count=6):
             fleet.statuses[document["shards"][index]["job_id"]] = status
     monkeypatch.setattr(sb, "poll_status", real_poll)
     monkeypatch.setattr(
-        sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
+        sb,
+        "_read_status",
+        lambda config, job_id, runner, **kwargs: fleet.poll(config, job_id),
     )
     monkeypatch.setattr(sb, "submit_job", Mock())
     monkeypatch.setattr(sb, "launch_job", Mock())
@@ -223,7 +225,9 @@ def test_collect_partial_keeps_an_unlaunched_shard_unfinished(
     monkeypatch.setattr(
         sb,
         "_read_status",
-        lambda config, job, runner: None if job == job_id else fleet.poll(config, job),
+        lambda config, job, runner, **kwargs: (
+            {"state": "pending"} if job == job_id else fleet.poll(config, job)
+        ),
     )
     code, report, _ = _attach(tmp_path, request, capsys, "--collect-partial")
 

@@ -44,13 +44,17 @@ from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_decks_split_launch import (
     INPUT_CHANGED_CODE,
     LAUNCH_UNKNOWN_CODE,
+    STATUS_UNKNOWN_CODE,
+    UNKNOWN_STATE,
     WORKER_STATES,
     SplitLaunchWatch,
+    read_shard_state,
+    status_unknown_error,
 )
 from .sim_errors import SimError
 
 _AWAITING_LAUNCH = {"new", "pending", "submitted"}
-_POSSIBLY_ACTIVE = {"launching", "launched"}
+_POSSIBLY_ACTIVE = {"launching", "launched", UNKNOWN_STATE}
 #: Failures that a re-run of the same command does not resolve.
 _NOT_RETRYABLE = {
     BATCH_JOB_CANCELLED_CODE,
@@ -140,8 +144,8 @@ def _launch_available(
     """Admit work as slots open. A status read can free slots between launches.
 
     If every slot is still in use, return the rest for a later invocation
-    without waiting for a job to finish. Missing status consumes a slot:
-    the job could still be starting or its launch outcome could be unknown.
+    without waiting for a job to finish. An inconclusive status read reserves
+    a slot, since the job could already be running.
     """
     advance = partial(_submit_shard, manifest=manifest, watch=watch)
     with ThreadPoolExecutor(max_workers=cap) as pool:
@@ -184,12 +188,8 @@ def _is_active(shard: dict[str, Any]) -> bool:
     return _remote_state(shard) not in sim_batch.BATCH_TERMINAL_STATES
 
 
-def _remote_state(shard: dict[str, Any]) -> str | None:
-    status = sim_batch._read_status(
-        shard["config"], shard["job_id"], sim_batch._run_subprocess
-    )
-    state = (status or {}).get("state")
-    return state if isinstance(state, str) else None
+def _remote_state(shard: dict[str, Any]) -> str:
+    return read_shard_state(shard["config"], shard["job_id"])
 
 
 def _reconcile_launches(
@@ -211,7 +211,7 @@ def _reconcile_launches(
 
 
 def _observe_job(
-    shard: dict[str, Any], state: str | None, manifest: sim_batch._ShardManifest
+    shard: dict[str, Any], state: str, manifest: sim_batch._ShardManifest
 ) -> dict[str, Any] | None:
     if state in WORKER_STATES:
         shard["observed_terminal"] = state in sim_batch.BATCH_TERMINAL_STATES
@@ -223,6 +223,10 @@ def _observe_job(
         return _failure(shard, BATCH_JOB_CANCELLED_CODE, "the fleet cancelled this job")
     elif shard["state"] == "launching":
         return _unknown_launch_failure(shard)
+    elif state == UNKNOWN_STATE:
+        shard["state"] = UNKNOWN_STATE
+        exc = status_unknown_error(shard["job_id"])
+        return _failure(shard, exc.code, str(exc))
     return None
 
 
@@ -280,7 +284,7 @@ def _submit_shard(
 ) -> dict[str, Any] | None:
     """Advance one shard as far as its recorded state allows; returns the
     failure of a shard that could not be submitted or launched, else
-    ``None``. ``shard["state"]`` ends as the state the map records. A shard
+    ``None``. An unknown status reserves a slot without overwriting the map. A shard
     still ``pending`` in the map is checked for an upload an earlier run
     finished without recording it."""
     index, job_id, config = shard["index"], shard["job_id"], shard["config"]
@@ -300,17 +304,14 @@ def _submit_shard(
                     config, job_id, shard["spec"], manifest=manifest, index=index
                 )
             record_state("submitted")
-        if state != "new":
-            # Another wave may have waited for capacity since the admission check.
-            failure = _observe_job(shard, _remote_state(shard), manifest)
-            if failure or shard["state"] == "launched":
-                watch.watch.seed(index, shard["state"])
-                return failure
-        watch.launch(
+        observed = watch.launch(
             config, job_id, manifest=manifest, index=index, record_state=record_state
         )
+        shard["observed_terminal"] = observed in sim_batch.BATCH_TERMINAL_STATES
         return None
     except sim_batch.BatchError as exc:
+        if exc.code == STATUS_UNKNOWN_CODE:
+            shard["state"] = UNKNOWN_STATE
         return _failure(shard, exc.code, str(exc))
     finally:
         watch.finished(index, collected=False)
@@ -338,9 +339,14 @@ def _not_launched(failures: list[dict[str, Any]], total: int, path: str) -> SimE
         if any(f["code"] not in _NOT_RETRYABLE for f in failures)
         else ""
     )
+    outcome = (
+        "without a confirmed launch"
+        if any(f["code"] == STATUS_UNKNOWN_CODE for f in failures)
+        else "not launched"
+    )
     return SimError(
         f"batch backend failed: {named}. {len(failures)} of {total} deck "
-        f"shard(s) not launched (shard map: {path});{retry} --attach the shard map "
+        f"shard(s) {outcome} (shard map: {path});{retry} --attach the shard map "
         "with --collect-partial to collect the launched shards",
         code=failures[0]["code"] or "batch_error",
     )

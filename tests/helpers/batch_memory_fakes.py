@@ -121,4 +121,9 @@ def deck_fleet_read(argv, specs):
         return fake_completed(ADMITTED_DOCUMENT)
     if "describe-instance-types" in argv:
         return fake_completed(ALL_MEMORY_ROWS)
+    if argv[-2].endswith("/status.json") and argv[-1] == "-":
+        return fake_completed(
+            returncode=1,
+            stderr="An error occurred (NoSuchKey) when calling the GetObject operation",
+        )
     return read_job_contract(argv, specs)

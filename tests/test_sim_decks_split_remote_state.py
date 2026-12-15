@@ -1,7 +1,10 @@
 """A worker can pick up a queued split-deck job between client invocations."""
 
+import subprocess
+
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_batch import _FakeClock
@@ -115,18 +118,17 @@ def test_attach_uses_the_workers_status_before_a_retry(
 def test_worker_picked_up_after_admission_check_occupies_its_slot(
     tmp_path, monkeypatch
 ):
-    request, fleet, calls, attempts, ids = _leave_queued(
-        tmp_path, monkeypatch, "submitted"
-    )
+    request, fleet, calls, _, ids = _leave_queued(tmp_path, monkeypatch, "submitted")
     read = sb._read_status
 
-    def pickup(config, job_id, runner):
-        status = read(config, job_id, runner)
+    def pickup(config, job_id, runner, **kwargs):
+        status = read(config, job_id, runner, **kwargs)
         if job_id == ids[0]:
             fleet.statuses[job_id] = {"state": "running"}
         return status
 
     monkeypatch.setattr(sb, "_read_status", pickup)
+    attempts = _refusing_launches(monkeypatch, fleet, _FakeClock(), lambda *_: False)
     with pytest.raises(sim.SimError, match="no free launch slots"):
         _run(tmp_path, request, submit_only=True)
     assert calls == [] and not attempts
@@ -141,12 +143,133 @@ def test_confirmed_completion_frees_a_slot_when_later_reads_are_missing(
     read = sb._read_status
     states = iter([{"state": "done"}])
 
-    def read_once(config, job_id, runner):
+    def read_once(config, job_id, runner, **kwargs):
         if job_id == ids[0]:
             return next(states, None)
-        return read(config, job_id, runner)
+        return read(config, job_id, runner, **kwargs)
 
     monkeypatch.setattr(sb, "_read_status", read_once)
     receipt = _run(tmp_path, request, submit_only=True)
     assert [shard["job_id"] for shard in receipt["shards"]] == ids
     assert calls == ["submit"] and attempts == {ids[2]: 1}
+
+
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_fresh_upload_already_picked_up_does_not_launch(
+    tmp_path, monkeypatch, submit_only
+):
+    fleet, calls = _install(monkeypatch)
+    request = _request(tmp_path, count=2, max_units_per_job=1)
+    submit = sb.submit_job
+
+    def upload(config, job_id, spec):
+        submit(config, job_id, spec)
+        if _staged_ids(spec) == ["d0"]:
+            fleet.statuses[job_id] = {"state": "done", "exit_code": "0"}
+
+    monkeypatch.setattr(sb, "submit_job", upload)
+    attempts = _refusing_launches(monkeypatch, fleet, _FakeClock(), lambda *_: False)
+    result = _run(tmp_path, request, submit_only=submit_only)
+    _, entries = _entries(tmp_path / "out")
+    assert calls.count("submit") == 2
+    assert attempts == {entries[1]["job_id"]: 1}
+    assert [e["state"] for e in entries] == (
+        ["launched", "launched"] if submit_only else ["collected", "collected"]
+    )
+    assert result["status"] == ("submitted" if submit_only else "pass")
+
+
+@pytest.mark.parametrize(
+    "state", ["running", "done", "cancelled", "pending", "unknown", None]
+)
+def test_resume_rechecks_status_after_a_capacity_sleep(tmp_path, monkeypatch, state):
+    request, fleet, calls, _, ids = _leave_queued(tmp_path, monkeypatch, "submitted")
+    request["batch"]["capacity_wait_s"] = 600
+    fleet.status = {"state": "done"}
+    clock = _FakeClock()
+    sleep = clock.sleep
+
+    def publish_status(delay):
+        sleep(delay)
+        if state is not None:
+            fleet.statuses[ids[0]] = {"state": state}
+
+    monkeypatch.setattr(clock, "sleep", publish_status)
+    attempts = _refusing_launches(
+        monkeypatch, fleet, clock, _refuse_shard(fleet, ["d0"], 1)
+    )
+    incomplete = {
+        "running": sb.BATCH_CONCURRENCY_CAP_CODE,
+        "pending": sb.BATCH_CONCURRENCY_CAP_CODE,
+        "cancelled": "batch_job_cancelled",
+        "unknown": "batch_shard_status_unknown",
+    }
+    if state in incomplete:
+        with pytest.raises(sim.SimError) as denied:
+            _run(tmp_path, request, submit_only=True)
+        assert denied.value.code == incomplete[state]
+    else:
+        receipt = _run(tmp_path, request, submit_only=True)
+        assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert clock.now > 0
+    _, entries = _entries(tmp_path / "out")
+    assert entries[0]["state"] == {
+        "cancelled": "cancelled",
+        "unknown": "submitted",
+    }.get(state, "launched")
+    assert attempts[ids[0]] == (2 if state in ("pending", None) else 1)
+    if state in ("running", "unknown"):
+        assert attempts == {ids[0]: 1} and calls == []
+
+
+@pytest.mark.parametrize("failure", ["denied", "malformed", "timeout", "bad-state"])
+def test_unreadable_status_is_unknown_and_reserves_a_slot(
+    tmp_path, monkeypatch, failure
+):
+    request, fleet, calls, attempts, ids = _leave_queued(
+        tmp_path, monkeypatch, "submitted"
+    )
+    fleet.statuses[ids[0]] = {"state": "running"}
+    run = sb._run_subprocess
+
+    def unreadable(argv, timeout):
+        if argv[-2].endswith(f"/{ids[0]}/status.json") and argv[-1] == "-":
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if failure == "denied":
+                return fake_completed(
+                    returncode=1,
+                    stderr=(
+                        "An error occurred (AccessDenied) when calling the "
+                        "GetObject operation"
+                    ),
+                )
+            return fake_completed("{" if failure == "malformed" else '{"state":[]}')
+        return run(argv, timeout)
+
+    monkeypatch.setattr(sb, "_run_subprocess", unreadable)
+    path = str(tmp_path / "out" / _MAP)
+    report = _run(tmp_path, request, attach_job_id=path, collect_partial=True)
+    remote = report["environment"]["remote"]
+    assert [shard["state"] for shard in remote["unfinished_shards"]] == [
+        "unknown",
+        "unlaunched",
+    ]
+    diagnostic = report["units"][0]["diagnostics"][0]["message"]
+    assert "unknown" in diagnostic and "--submit-only" not in diagnostic
+    with pytest.raises(sim.SimError, match="no free launch slots") as denied:
+        _run(tmp_path, request, submit_only=True)
+    assert denied.value.code == "batch_shard_status_unknown"
+    assert ids[0] in str(denied.value)
+    assert [e["state"] for e in _entries(tmp_path / "out")[1]] == [
+        "submitted",
+        "launched",
+        "pending",
+    ]
+    assert calls.count("submit") == 0 and not attempts
+
+    monkeypatch.setattr(sb, "_run_subprocess", run)
+    fleet.statuses[ids[0]] = {"state": "done"}
+    receipt = _run(tmp_path, request, submit_only=True)
+    assert [shard["job_id"] for shard in receipt["shards"]] == ids
+    assert calls.count("submit") == 1 and attempts == {ids[2]: 1}

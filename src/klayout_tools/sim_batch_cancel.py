@@ -31,15 +31,14 @@ from typing import Any
 from . import remote_transport, sim_batch
 from .sim_batch_async import (
     _JOB_ID_RE,
-    _MISSING_HEAD_CODES,
     BATCH_JOB_ID_INVALID_CODE,
-    PENDING_STATE,
 )
 from .sim_batch_contract import (
     BATCH_JOB_CANCELLED_CODE,
     CANCELLED_STATE,
     BatchError,
 )
+from .sim_batch_transport import PENDING_STATE, status_object_missing
 from .sim_errors import SimError
 
 #: Machine-readable ``error.code`` when the fleet script refuses a cancel
@@ -53,11 +52,6 @@ CANCEL_NOTHING_TO_CANCEL_CODE = "batch_cancel_nothing_to_cancel"
 _NOTHING_TO_CANCEL_MARKER = "nothing to cancel"
 
 _FAILED_TERMINATION = re.compile(r"\bcould not terminate (i-[a-z0-9]+)(?=\s|[.,:]|$)")
-
-_S3_READ_ERROR = re.compile(
-    r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
-    r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
-)
 
 #: One cancel is an instance listing, one S3 write and one terminate call.
 _CANCEL_TIMEOUT_S = 900.0
@@ -73,7 +67,7 @@ class BatchCancelNothingToCancel(SimError):
     ``status.json`` positively shows the job is queued, on either of two
     paths: (a) the read succeeds, parses to an object and its ``state`` is
     ``pending``; or (b) the read fails with a missing-object error
-    (:func:`_status_object_missing`) and ``job.json`` exists
+    (:func:`status_object_missing`) and ``job.json`` exists
     (:func:`sim_batch.job_exists`). The job was accepted into the queue but
     never provisioned, so the cancel verb short-circuits before the
     bookkeeping that would stop the reconciler from later launching it. Such
@@ -228,14 +222,6 @@ def cancel_job_with_destination(
     return payload, config.profile, region
 
 
-def _status_object_missing(stderr: str, uri: str) -> bool:
-    """Recognize a missing key from the AWS CLI error code for this download."""
-    detail = stderr.strip().removeprefix(f"download failed: {uri} to - ")
-    detail = detail.removeprefix("fatal error: ")
-    error = _S3_READ_ERROR.match(detail)
-    return (error[1] if error else detail) in _MISSING_HEAD_CODES
-
-
 def _nothing_to_cancel(
     config: sim_batch.BatchConfig,
     job_id: str,
@@ -253,7 +239,7 @@ def _nothing_to_cancel(
             status = json.loads(result.stdout)
             pending = isinstance(status, dict) and status.get("state") == PENDING_STATE
         else:
-            pending = _status_object_missing(
+            pending = status_object_missing(
                 result.stderr or "", uri
             ) and sim_batch.job_exists(config, job_id, runner=run)
     except Exception:  # A failed diagnostic must never mask the cancel refusal.

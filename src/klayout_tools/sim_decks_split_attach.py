@@ -29,11 +29,13 @@ from . import (
 )
 from .sim_batch_cancel import terminal_or_cancelled
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
+from .sim_batch_transport import PENDING_STATE
 from .sim_decks_split_failure import failure_report, held_back_report
 from .sim_decks_split_launch import (
     UNLAUNCHED_REMEDY,
     WORKER_STATES,
     note_unlaunched_shard,
+    read_shard_state,
 )
 from .sim_decks_split_manifest import SLICES_KEY
 from .sim_errors import SimError
@@ -264,16 +266,13 @@ def _attach_shard(
 
 def _attach_state(config: Any, job_id: str, entry: dict[str, Any]) -> str:
     """Prefer worker evidence over an older client-side launch phase."""
-    try:
-        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
-    except Exception:  # - an unreadable status is "unknown"
-        status = None
-    state = str((status or {}).get("state") or "unknown")
+    awaiting_launch = entry.get("state") in ("pending", "submitted")
+    state = read_shard_state(config, job_id, missing_as_pending=awaiting_launch)
     if state in WORKER_STATES:
         return state
     if state == CANCELLED_STATE or entry.get("state") == CANCELLED_STATE:
         terminal_or_cancelled(job_id, {"state": CANCELLED_STATE})
-    if entry.get("state") in ("pending", "submitted"):
+    if state == PENDING_STATE and awaiting_launch:
         return "unlaunched"
     return state
 

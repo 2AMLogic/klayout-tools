@@ -1857,21 +1857,28 @@ end, such as a timeout — is never launched a second time. The retry checks
 its remote status for evidence that the worker ran and records the
 shard as `launched` if it finds that evidence. If the outcome is still
 unknown, the retry fails with `batch_launch_outcome_unknown` and names the
-shard. `--attach <map>` on the map a blocking `--resume` left also
+shard. Both split launch paths check for worker pickup or cancellation
+before sending a launch command and again after each capacity wait.
+`--attach <map>` on the map a blocking `--resume` left also
 returns the decks that run skipped, read back from their verified completion
 records in request order (`resumed: true`); a deck with no usable record is an
 `error` unit with `batch_deck_not_submitted`, so the report never passes with
 a requested deck missing.
 
 With a client-side `--max-concurrent-jobs` cap, a job recorded as launching
-or launched occupies a slot until its status confirms it has finished. If
+or launched occupies a slot until its status confirms it has finished.
+An unreadable fleet status also holds a slot. Submission reports
+`batch_shard_status_unknown` for a queued shard whose status it cannot
+verify and retains its ID for retry. An explicit pending state or a
+confirmed missing status object allows the existing launch recovery. If
 every slot is still occupied, the command leaves the deferred shards in the
 map, returns exit `1` with `batch_concurrency_cap`, and names their job IDs.
 Re-run once a slot frees up. The cap check reads job status as needed during
 submission and returns immediately when it cannot admit another shard.
 
 Meanwhile `--attach <map> --collect-partial` collects the finished shards
-and lists those awaiting launch as `unlaunched`. A plain `--attach` names
+and lists those awaiting launch as `unlaunched`. An inconclusive status
+read appears as `unknown`. A plain `--attach` names
 the unlaunched shards on stderr.
 The blocking run reports the same way: a shard left unlaunched is a failed
 shard in the report, the map keeps it `submitted`, and stderr names the
