@@ -2216,14 +2216,18 @@ made. Things worth knowing:
   flag to put first: `--wait-for-capacity` is refused for it (exit `1`,
   `--wait-for-capacity does not apply to command-list requests`, whatever
   the variable holds), so `batch.capacity_wait_s` > the variable > `0`
-  decides, and a command list that outwaits the budget reports it as an
-  exit-`4` report, not the exit-`1` envelope (see
+  decides, and a command list that outwaits the budget comes back as an
+  exit-`4` report with a `batch_no_capacity` unit diagnostic, not the
+  exit-`1` envelope (see
   ["Driving `klt sim` from a block harness"](#driving-klt-sim-from-a-block-harness)).
   The variable is read -- and
   validated -- only when it is the value selected: a set value must be a
   finite number `>= 0` of seconds (blank counts as unset), else the submit
   is refused before any S3 write with
   `$KLT_BATCH_CAPACITY_WAIT_S must be a non-negative number of seconds (got ...)`.
+  Under `--batch-set` that check covers every member that will launch,
+  corner sweeps, deck lists and command lists alike, before any member
+  submits (`batch_set_preflight_failed`, nothing written).
   The setting applies to new `klt sim` batch submissions, including
   `--submit-only`. A dry run, job status, listing, cancellation, or attach
   can proceed independently of the setting. A corner-sweep report gives
