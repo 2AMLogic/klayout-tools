@@ -3,10 +3,9 @@
   reads back as a resistor device, and that same field switches the #585 correction
   on -- so a default-extracted series chain (one head term already in each written
   `r`) could recover its devices or compare `R` as written, never both: with
-  `layout.deck` and `options.combine_devices` the fold summed N head terms and the
-  correction added one more, and without a deck the cards collapsed into abstract
-  circuits with only topology errors to show for it. With
-  `"apply_resistor_fixed_offset": false` the written `r` values are compared as
+  `layout.deck` and `options.combine_devices` the correction applied the deck's width
+  factor to the folded sum and then added a head term. Without a deck the
+  cards were read as abstract circuits. With `"apply_resistor_fixed_offset": false` the written `r` values are compared as
   they stand: on a three-primitive `res_high_po` chain written in the writer's
   `X`-card shape, a reference stating the chained resistance goes `mismatch` on
   `r` (chained value plus one head term) to `match` with `R` compared.
@@ -18,7 +17,7 @@
   correction was switched off. The option is echoed under `options` only when
   `false`, and `--check --rerun` replays it. A bare `{"netlist", "top"}` request
   whose `X` cards name a curated deck's resistor, inductor or MoM-capacitor class
-  now carries one `device.deck_missing` warning (`details.cards` / `classes` /
-  `decks`) naming the missing `layout.deck`; the compare and `status` are
-  unchanged, and the #3078 refusal for a `reference.deck`-only request still
-  comes first.
+  now carries one `device.deck_missing` warning naming the missing `layout.deck`.
+  The warning includes cards in active SPICE includes and library sections and
+  identifies each card's enclosing circuit in `details.occurrences`. The
+  #3078 refusal for a `reference.deck`-only request still comes first.

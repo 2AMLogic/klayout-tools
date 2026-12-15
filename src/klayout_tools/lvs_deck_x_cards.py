@@ -7,8 +7,7 @@ Since issue #1157 ``klt extract`` writes a bulk-bearing drawn resistor as an
 a deck's own class tables -- i.e. only when ``layout.deck`` is given, which is
 also the switch that turns the resistor ``fixed_offset_ohm`` correction on
 (issue #585). Without the deck the card degrades to KLayout's abstract
-circuit and the compare reports a spurious topology mismatch that names
-nothing a caller can act on.
+circuit and its parameters drop out of the device-level comparison.
 
 Two guards on that shape, in the order ``_resolve_layout`` applies them:
 
@@ -30,6 +29,7 @@ this module at module level (nothing here imports ``lvs`` back).
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
@@ -43,7 +43,7 @@ from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .netlist_capacitor_recovery import custom_device_classes_for_deck
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
-from .netlist_normalize_scan import recovery_subckt_names
+from .netlist_normalize_scan import iter_scoped_x_cards, recovery_subckt_names
 from .netlist_resistor_recovery import resistor_classes_for_deck
 
 CATEGORY_DEVICE_DECK_MISSING = "device.deck_missing"
@@ -174,6 +174,15 @@ def _deck_recovered_card(
     return None
 
 
+@dataclass
+class _Card:
+    name: str
+    circuit: str | None
+    kind: str
+    class_name: str
+    decks: list[str]
+
+
 def deck_missing_x_card_findings(
     netlist_text: str, netlist_path: str, layout_deck_name: str | None
 ) -> list[dict[str, Any]]:
@@ -186,25 +195,28 @@ def deck_missing_x_card_findings(
     every one that does names a subcircuit the netlist itself defines.
     ``details`` lists the offending ``cards`` as written, the ``classes``
     they name and the ``decks`` that declare them, each sorted.
+    ``occurrences`` locates each card in its enclosing subcircuit.
     """
     if layout_deck_name:
         return []
     tables = _curated_class_tables()
-    declared: set[str] = set()
-    for _, resistors, inductors, custom in tables:
-        declared |= resistors.keys() | inductors.keys() | custom.keys()
-    defined = recovery_subckt_names(netlist_text, netlist_path, declared)
-    # `(card name, kind, class)` -> the decks that would recover it.
-    hits: dict[tuple[str, str, str], set[str]] = {}
-    for line in fold_spice_continuations(netlist_text.splitlines()):
+    hits: list[_Card] = []
+    for circuit, line in iter_scoped_x_cards(netlist_text, netlist_path):
         tokens = _x_card_tokens(line)
         parsed = _x_card(tokens)
-        if parsed is None or parsed[2] in defined:
+        if parsed is None:
             continue
+        matches: dict[tuple[str, str], list[str]] = {}
         for deck_name, resistors, inductors, custom in tables:
             kind = _deck_recovered_card(tokens, parsed, resistors, inductors, custom)
             if kind is not None:
-                hits.setdefault((parsed[0], *kind), set()).add(deck_name)
+                matches.setdefault(kind, []).append(deck_name)
+        for (kind_name, class_name), decks in matches.items():
+            hits.append(_Card(parsed[0], circuit, kind_name, class_name, decks))
+    defined = recovery_subckt_names(
+        netlist_text, netlist_path, {card.class_name.upper() for card in hits}
+    )
+    hits = [card for card in hits if card.class_name.upper() not in defined]
     if not hits:
         return []
     return [_deck_missing_mismatch(netlist_path, hits)]
@@ -227,16 +239,14 @@ def _curated_class_tables() -> list[_ClassTables]:
     return tables
 
 
-def _deck_missing_mismatch(
-    netlist_path: str, hits: dict[tuple[str, str, str], set[str]]
-) -> dict[str, Any]:
-    kinds = sorted({kind for _, kind, _ in hits})
-    classes = sorted({class_name for _, _, class_name in hits})
-    decks = sorted({deck for deck_names in hits.values() for deck in deck_names})
-    cards = sorted({name for name, _, _ in hits}, key=_card_order)
+def _deck_missing_mismatch(netlist_path: str, hits: list[_Card]) -> dict[str, Any]:
+    hits = sorted(hits, key=lambda card: (_card_order(card.name), card.circuit or ""))
+    kinds = sorted({card.kind for card in hits})
+    classes = sorted({card.class_name for card in hits})
+    decks = sorted({deck for card in hits for deck in card.decks})
     by_kind = ", ".join(
-        f"{sum(1 for _, k, _ in hits if k == kind)} {kind} X card(s) naming "
-        + "/".join(sorted({c for _, k, c in hits if k == kind}))
+        f"{sum(card.kind == kind for card in hits)} {kind} X card(s) naming "
+        + "/".join(sorted({card.class_name for card in hits if card.kind == kind}))
         for kind in kinds
     )
     remedy = f'Add `layout.deck` (e.g. "deck": "{decks[0]}") to recover them as devices'
@@ -248,14 +258,21 @@ def _deck_missing_mismatch(
     return _mismatch(
         CATEGORY_DEVICE_DECK_MISSING,
         "warning",
-        f"layout netlist '{netlist_path}' contains {len(cards)} X card(s) a "
+        f"layout netlist '{netlist_path}' contains {len(hits)} X card(s) a "
         f"curated deck would recover as devices -- {by_kind} -- but no "
         "`layout.deck` was given: they are read as undefined subcircuits "
-        "(abstract circuits) instead of devices, and the compare reports a "
-        f"spurious mismatch. {remedy} (see docs/cli/lvs.md, "
+        "(abstract circuits). Their device parameters are omitted from the "
+        f"comparison. {remedy} (see docs/cli/lvs.md, "
         "'device.deck_missing')",
         "layout",
-        details={"cards": cards, "classes": classes, "decks": decks},
+        details={
+            "cards": [card.name for card in hits],
+            "occurrences": [
+                {"circuit": card.circuit, "card": card.name} for card in hits
+            ],
+            "classes": classes,
+            "decks": decks,
+        },
     )
 
 

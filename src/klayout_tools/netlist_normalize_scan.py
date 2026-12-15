@@ -33,6 +33,7 @@ _LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
 _LIB_LINE_RE = re.compile(
     rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
 )
+_ENDS_RE = re.compile(r"^\s*\.ends(?:\s|$)", re.IGNORECASE)
 _ENDL_RE = re.compile(r"^\s*\.endl(?:\s|$)", re.IGNORECASE)
 
 
@@ -93,23 +94,21 @@ def _lib_arguments(line: str) -> list[str] | None:
 
 
 # (path, selected library section, read cards outside named sections).
-_HeaderSource = tuple[str, str | None, bool]
+_SpiceSource = tuple[str, str | None, bool]
 
 
-def _scan_subckt_headers(
+def _active_spice_items(
     text: str,
     source_path: str,
     section: str | None = None,
     read_unsectioned: bool = True,
-) -> tuple[list[tuple[str, str]], list[_HeaderSource]]:
-    """Active subcircuit headers in ``text`` and the directives to follow.
+) -> Iterator[str | _SpiceSource]:
+    """Active lines and include targets in source order.
 
     A library reference reads only its selected section. A plain include
     inherits the current library selection and also reads unsectioned cards.
     """
     base_dir = os.path.dirname(source_path)
-    headers: list[tuple[str, str]] = []
-    children: list[_HeaderSource] = []
     enclosing: list[bool] = []
     active = read_unsectioned
     for line in fold_spice_continuations(text.splitlines()):
@@ -121,21 +120,20 @@ def _scan_subckt_headers(
             active = enclosing.pop() if enclosing else read_unsectioned
         elif not active:
             continue
-        elif match := _SUBCKT_RE.match(line):
-            headers.append((match[1], match[2]))
         elif match := _INCLUDE_LINE_RE.match(line):
-            target = _unquote(match.group(2))
-            children.append((_include_path(base_dir, target), section, True))
+            target = match.group(2)
+            quoted = _QUOTED_TARGET_RE.match(target)
+            path = _unquote(quoted[1]) if quoted else target
+            yield os.path.realpath(_include_path(base_dir, path)), section, True
         elif arguments is not None and len(arguments) == 2:
             # The two-argument form selects a section of another file.
-            children.append(
-                (
-                    _include_path(base_dir, arguments[0]),
-                    spice_name_key(arguments[1]),
-                    False,
-                )
+            yield (
+                os.path.realpath(_include_path(base_dir, arguments[0])),
+                spice_name_key(arguments[1]),
+                False,
             )
-    return headers, children
+        else:
+            yield line
 
 
 def _read_spice_text(path: str) -> str | None:
@@ -161,29 +159,52 @@ def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]
     """Yield each active header's source name and arguments, including those
     reached through relative includes and selected library sections.
     """
-    # KLayout anchors nested paths at the real file, including through symlinks.
-    source_path = os.path.realpath(source_path)
-    headers, pending = _scan_subckt_headers(text, source_path)
-    yield from headers
-    seen: set[_HeaderSource] = {(source_path, None, True)}
-    while pending:
-        path, section, read_unsectioned = pending.pop()
-        if not os.path.isfile(path):
-            continue
-        # One file selected for two different sections is read twice -- the
-        # sections define different circuits -- so the visited key carries
-        # the selection.
-        real_path = os.path.realpath(path)
-        source = (real_path, section, read_unsectioned)
-        if source in seen:
-            continue
-        seen.add(source)
-        included = _read_spice_text(real_path)
-        if included is None:
-            continue
-        headers, children = _scan_subckt_headers(included, *source)
-        yield from headers
-        pending.extend(children)
+    for line in _iter_active_spice_lines(text, source_path, unique_sources=True):
+        if match := _SUBCKT_RE.match(line):
+            yield match[1], match[2]
+
+
+def _iter_active_spice_lines(
+    text: str, source_path: str, *, unique_sources: bool
+) -> Iterator[str]:
+    """Expand includes in place, guarding cycles by real path and library selection.
+
+    A declaration scan needs each source only once. Instance scans also need
+    repeated includes because their cards inherit the caller's circuit.
+    """
+    root = (os.path.realpath(source_path), None, True)
+    seen: set[_SpiceSource] = {root}
+    stack: list[tuple[_SpiceSource, Iterator[str | _SpiceSource]]] = [
+        (root, _active_spice_items(text, *root))
+    ]
+    while stack:
+        source, items = stack[-1]
+        item = next(items, None)
+        if item is None:
+            stack.pop()
+            if not unique_sources:
+                seen.remove(source)
+        elif isinstance(item, str):
+            yield item
+        elif item not in seen and os.path.isfile(item[0]):
+            included = _read_spice_text(item[0])
+            if included is not None:
+                seen.add(item)
+                stack.append((item, _active_spice_items(included, *item)))
+
+
+def iter_scoped_x_cards(
+    text: str, source_path: str
+) -> Iterator[tuple[str | None, str]]:
+    """Yield each active X card with its enclosing subcircuit, or None at file scope."""
+    circuits: list[str] = []
+    for line in _iter_active_spice_lines(text, source_path, unique_sources=False):
+        if match := _SUBCKT_RE.match(line):
+            circuits.append(_unquote(match[1]))
+        elif line.lstrip()[:1].upper() == "X":
+            yield circuits[-1] if circuits else None, line
+        elif circuits and _ENDS_RE.match(line):
+            circuits.pop()
 
 
 def recovery_subckt_names(

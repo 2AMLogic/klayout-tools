@@ -252,7 +252,8 @@ def test_fold_offset_warning_states_both_extraction_pairings(tmp_path):
     assert "--defer-resistor-fixed-offset" in text
     assert "was not charged to the compare" in text
     assert "default-extracted" in text
-    assert "the compared value is the chained value plus one more head term" in text
+    assert f"final layout R of {fx.CHAINED_OHM + fx.HEAD_OHM:.12g} ohm" in text
+    assert "adding one more head term" in text
     assert "options.apply_resistor_fixed_offset" in text
     # The details keys keep their values.
     assert entry["details"]["folded_primitives"] == fx.SEGMENTS
@@ -262,3 +263,27 @@ def test_fold_offset_warning_states_both_extraction_pairings(tmp_path):
     assert entry["details"]["fraction_of_r"] == pytest.approx(
         (fx.SEGMENTS - 1) * fx.HEAD_OHM / (fx.CHAINED_OHM + fx.HEAD_OHM)
     )
+
+
+def test_fold_warning_accounts_for_sg13g2_width_correction(tmp_path):
+    layout = (
+        ".SUBCKT TOP A B BULK\n"
+        "X$1 A MID BULK rsil r=999.099 L=10U W=1U\n"
+        "X$2 MID B BULK rsil r=999.099 L=10U W=1U\n.ENDS\n"
+    )
+    reference = ".SUBCKT TOP A B BULK\nR1 A B BULK 1998.198 rsil L=20U W=1U\n.ENDS\n"
+    report = fx.run_fixture(
+        tmp_path, "rsil", layout, reference, _ON, layout_deck="sg13g2"
+    )
+    compared = fx.r_property(report)["layout"]
+    assert compared == pytest.approx(1998.198 / 1.01 + 9)
+    (entry,) = fx.fold_entries(report)
+    assert "W / (W + width_offset_um)" in entry["description"]
+    assert "width_offset_um = 0.01" in entry["description"]
+    assert f"{compared:.12g} ohm" in entry["description"]
+    assert entry["details"]["absorbed_offset_ohm"] == pytest.approx(9)
+    uncorrected = fx.run_fixture(
+        tmp_path, "written", layout, reference, _OFF, layout_deck="sg13g2"
+    )
+    assert uncorrected["status"] == "match"
+    assert fx.fold_entries(uncorrected) == []

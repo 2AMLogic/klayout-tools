@@ -2,9 +2,9 @@
 and the request option that switches it off (issues #559, #585, #3017 and
 #9923).
 
-Whenever ``layout.deck`` names a deck, ``klt lvs`` adds each opted-in
-resistor row's head term (``fixed_offset_ohm`` plus ``end_term_ohm_um / W``,
-rescaled by ``width_offset_um``) to ``R`` once per post-combine device: after
+Whenever ``layout.deck`` names a deck, ``klt lvs`` applies each opted-in
+resistor row's width correction to the folded resistance, then adds its head
+term (``fixed_offset_ohm`` plus ``end_term_ohm_um / W``) once per device: after
 ``Netlist.combine_devices()`` under ``options.combine_devices`` (issue #559
 for inline extraction, #585 for the pre-extracted ``layout.netlist`` shape),
 netlist-wide under ``options.combine_devices_per_circuit`` (issue #1557).
@@ -171,8 +171,9 @@ def _series_fold_offset_absorbed_warnings(
     extracted with the correction deferred absorbs ``(N-1) *
     fixed_offset_ohm`` the drawn chain physically carries. A
     default-extracted netlist instead carries one head term per *written*
-    ``r``, so the same fold sums N of them and the correction adds one more
-    (issue #9923); the entry names both readings rather than asserting the
+    ``r``. The correction rescales the entire folded sum for the deck's
+    width offset before adding a head term (issue #9923). The entry names
+    both readings rather than asserting the
     deferred pairing's arithmetic for a run that cannot tell them apart, and
     is not emitted at all when ``options.apply_resistor_fixed_offset`` left
     the correction off. N is derived from `pre_combine_netlist` topology: the
@@ -188,7 +189,7 @@ def _series_fold_offset_absorbed_warnings(
     """
 
     offsets = {
-        resistor.name.lower(): (resistor.fixed_offset_ohm, resistor.end_term_ohm_um)
+        resistor.name.lower(): resistor
         for resistor in deck.resistors
         if resistor.fixed_offset_ohm or resistor.end_term_ohm_um
     }
@@ -207,11 +208,13 @@ def _series_fold_offset_absorbed_warnings(
         chain_cache: dict[str, Any] = {}
         for device in circuit.each_device():
             device_class = device.device_class()
-            terms = offsets.get(device_class.name.lower())
-            if terms is None:
+            resistor = offsets.get(device_class.name.lower())
+            if resistor is None:
                 continue
-            fixed_offset, end_term = terms
-            offset = _resistor_head_term_ohm(device, fixed_offset, end_term)
+            fixed_offset = resistor.fixed_offset_ohm
+            offset = _resistor_head_term_ohm(
+                device, fixed_offset, resistor.end_term_ohm_um
+            )
             net_a, net_b = device.net_for_terminal(0), device.net_for_terminal(1)
             if net_a is None or net_b is None:
                 continue
@@ -228,6 +231,13 @@ def _series_fold_offset_absorbed_warnings(
             absorbed = (folded - 1) * offset
             r_final = device.parameter("R")
             fraction = absorbed / r_final if r_final else None
+            width_correction = (
+                "The correction first scales the folded resistance by W / "
+                "(W + width_offset_um) when both widths are nonzero "
+                f"(width_offset_um = {resistor.width_offset_um:g} µm). "
+                if resistor.width_offset_um
+                else ""
+            )
             warnings.append(
                 _mismatch(
                     CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED,
@@ -235,21 +245,17 @@ def _series_fold_offset_absorbed_warnings(
                     f"options.combine_devices folded {folded} series "
                     f"{device_class.name} primitives in circuit "
                     f"{circuit.name!r} into one device ({device.name or '<unnamed>'}) "
-                    "and the deferred fixed_offset_ohm correction charged the "
-                    f"head term ({offset!r} ohm: fixed_offset_ohm + "
-                    "end_term_ohm_um / W) once, after the fold. A contacted "
-                    f"chain of {folded} primitives physically carries {folded} "
-                    "head terms: against a netlist extracted with the "
-                    "correction deferred (klt extract "
-                    "--defer-resistor-fixed-offset, whose written r values "
-                    f"carry none) the {absorbed!r} ohm ((N-1) * head term) "
-                    "the fold absorbed was not charged to the compare, while "
-                    "against a default-extracted netlist each written r "
-                    "already carried its own head term, so the compared value "
-                    f"is the chained value plus one more head term ({offset!r} "
-                    "ohm). This run cannot tell the two apart; to compare a "
-                    "default-extracted netlist's written r values as they "
-                    "stand, set options.apply_resistor_fixed_offset to false "
+                    f"with a final layout R of {r_final:.12g} ohm. {width_correction}"
+                    "The correction charged the head term "
+                    f"({offset!r} ohm: fixed_offset_ohm + end_term_ohm_um / W) once. "
+                    "With deferred extraction (klt extract "
+                    "--defer-resistor-fixed-offset), the written r values carry only "
+                    f"body resistance, so the extra {absorbed!r} ohm ((N-1) * head "
+                    "term) was not charged to the compare. "
+                    "With a default-extracted netlist, each written r already includes "
+                    "its own head term. The correction acts on that entire sum before "
+                    "adding one more head term. To compare the written r values "
+                    "as they stand, set options.apply_resistor_fixed_offset to false "
                     "(see docs/cli/lvs.md, "
                     "'device.series_fold_offset_absorbed')",
                     "layout",

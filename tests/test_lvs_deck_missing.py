@@ -56,6 +56,10 @@ def test_deckless_layout_netlist_with_deck_x_cards_is_diagnosed(tmp_path):
     assert "options.apply_resistor_fixed_offset: false" in entry["description"]
     assert entry["details"] == {
         "cards": ["X$1", "X$2"],
+        "occurrences": [
+            {"card": "X$1", "circuit": "TOP"},
+            {"card": "X$2", "circuit": "TOP"},
+        ],
         "classes": ["res_high_po"],
         "decks": ["sky130"],
     }
@@ -123,6 +127,7 @@ def test_deck_missing_diagnostic_names_every_deck_that_declares_the_class(tmp_pa
     (entry,) = fx.entries(report, _CATEGORY)
     assert entry["details"] == {
         "cards": ["XD1"],
+        "occurrences": [{"card": "XD1", "circuit": "TOP"}],
         "classes": ["cap_cmomi"],
         "decks": ["sg13cmos5l", "sg13g2"],
     }
@@ -157,3 +162,51 @@ def test_reference_deck_guard_still_refuses_before_the_diagnostic(tmp_path):
             layout_deck=None,
             reference_deck="sky130",
         )
+
+
+def test_deck_missing_reports_cards_in_the_selected_library_and_its_include(tmp_path):
+    (tmp_path / "cards.lib").write_text(
+        ".lib tt\n.include 'body.spice'\n.endl\n"
+        ".lib ff\n.SUBCKT IGNORED A B vsubs\n"
+        "Xunused A B vsubs res_high_po r=1\n.ENDS\n.endl\n"
+    )
+    (tmp_path / "body.spice").write_text(_TWO_CARDS)
+    layout = ".lib 'cards.lib' tt\n"
+    ref = fx.reference_card(2 * (fx.BODY_OHM + fx.HEAD_OHM), 2)
+    report = fx.run_fixture(tmp_path, "include", layout, ref, {}, **_DECKLESS)
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert entry["details"]["cards"] == ["X$1", "X$2"]
+    assert report["counts"]["devices"]["layout"] == 0
+    recovered = fx.run_fixture(
+        tmp_path,
+        "recovered",
+        layout,
+        ref,
+        {"combine_devices": True, "apply_resistor_fixed_offset": False},
+    )
+    assert recovered["status"] == "match"
+
+
+def test_deck_missing_locates_repeated_names_in_each_enclosing_circuit(tmp_path):
+    (tmp_path / "res.spice").write_text("X$1 A B vsubs res_high_po r=1\n")
+    layout = (
+        ".SUBCKT LEFT A B vsubs\n.include 'res.spice'\n.ENDS\n"
+        ".SUBCKT RIGHT A B vsubs\n.include 'res.spice'\n.ENDS\n"
+        ".SUBCKT TOP A B vsubs\nXl A B vsubs LEFT\nXr A B vsubs RIGHT\n.ENDS\n"
+    )
+    report = fx.run_fixture(tmp_path, "reused", layout, layout, {}, **_DECKLESS)
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert "2 resistor X card(s)" in entry["description"]
+    assert entry["details"]["occurrences"] == [
+        {"card": "X$1", "circuit": "LEFT"},
+        {"card": "X$1", "circuit": "RIGHT"},
+    ]
+
+
+def test_deckless_match_discloses_loss_of_device_comparison(tmp_path):
+    report = fx.run_fixture(tmp_path, "match", _TWO_CARDS, _TWO_CARDS, {}, **_DECKLESS)
+    assert report["status"] == "match"
+    assert report["counts"]["devices"]["layout"] == 0
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert "device parameters" in entry["description"]
+    assert "mismatch" not in entry["description"]
