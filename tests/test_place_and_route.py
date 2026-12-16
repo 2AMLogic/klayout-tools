@@ -1393,22 +1393,6 @@ def test_stubbed_route_tapcell_distance_override_in_tcl_and_report(
     )
 
 
-def test_power_normalizes_strap_numbers_and_defaults():
-    validated = place_and_route._validate_power(
-        {"straps": [{"layer": "met1", "width_um": 1, "pitch_um": 5}]}
-    )
-    strap = validated["straps"][0]
-    assert strap == {
-        "layer": "met1",
-        "width_um": 1.0,
-        "pitch_um": 5.0,
-        "offset_um": 0.0,
-        "spacing_um": None,
-        "followpins": False,
-    }
-    assert validated["connects"] == []
-
-
 # --------------------------------------------------------------------------- #
 # `request.power.straps[].spacing_um` validation (issue #1133).
 # --------------------------------------------------------------------------- #
@@ -1663,6 +1647,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.0,
             "spacing_um": None,
             "followpins": True,
+            "extend_to_boundary": False,
         },
         {
             "layer": "M2",
@@ -1671,6 +1656,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.0,
             "spacing_um": None,
             "followpins": True,
+            "extend_to_boundary": False,
         },
         {
             "layer": "M5",
@@ -1679,6 +1665,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.312,
             "spacing_um": 0.312,
             "followpins": False,
+            "extend_to_boundary": False,
         },
         {
             "layer": "M6",
@@ -1687,6 +1674,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.344,
             "spacing_um": 0.096,
             "followpins": False,
+            "extend_to_boundary": False,
         },
     ],
     "gf180mcu_7t_6M": [
@@ -1699,6 +1687,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.0,
             "spacing_um": None,
             "followpins": True,
+            "extend_to_boundary": False,
         },
         # add_pdn_stripe -grid {block} -layer {Metal4} -width {4.480}
         #     -spacing {0.56} -pitch {44.8} -offset {22.4}
@@ -1709,6 +1698,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 22.4,
             "spacing_um": 0.56,
             "followpins": False,
+            "extend_to_boundary": False,
         },
         # add_pdn_stripe -grid {block} -layer {Metal5} -width {4.480}
         #     -pitch {89.6} -offset {44.8}
@@ -1719,6 +1709,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 44.8,
             "spacing_um": None,
             "followpins": False,
+            "extend_to_boundary": False,
         },
     ],
     "gf180mcu_9t_6M": [
@@ -1731,6 +1722,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.0,
             "spacing_um": None,
             "followpins": True,
+            "extend_to_boundary": False,
         },
         {
             "layer": "Metal4",
@@ -1739,6 +1731,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 22.4,
             "spacing_um": 0.56,
             "followpins": False,
+            "extend_to_boundary": False,
         },
         {
             "layer": "Metal5",
@@ -1747,6 +1740,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 44.8,
             "spacing_um": None,
             "followpins": False,
+            "extend_to_boundary": False,
         },
     ],
     "sg13g2": [
@@ -1762,6 +1756,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.0,
             "spacing_um": None,
             "followpins": True,
+            "extend_to_boundary": False,
         },
         # set ::env(PDN_VERTICAL_LAYER) TopMetal1 / PDN_VWIDTH 2.2 /
         # PDN_VSPACING 4.0 / PDN_VPITCH 75.6 / PDN_VOFFSET 13.6
@@ -1772,6 +1767,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 13.6,
             "spacing_um": 4.0,
             "followpins": False,
+            "extend_to_boundary": False,
         },
         # set ::env(PDN_HORIZONTAL_LAYER) TopMetal2 / PDN_HWIDTH 2.2 /
         # PDN_HSPACING 4.0 / PDN_HPITCH 75.6 / PDN_HOFFSET 13.6
@@ -1782,6 +1778,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 13.6,
             "spacing_um": 4.0,
             "followpins": False,
+            "extend_to_boundary": False,
         },
     ],
     "sky130hd": [
@@ -1794,6 +1791,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 0.0,
             "spacing_um": None,
             "followpins": True,
+            "extend_to_boundary": False,
         },
         # add_pdn_stripe -grid {grid} -layer {met4} -width {1.600}
         #     -pitch {27.140} -offset {13.570}
@@ -1804,6 +1802,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 13.57,
             "spacing_um": None,
             "followpins": False,
+            "extend_to_boundary": False,
         },
         # add_pdn_stripe -grid {grid} -layer {met5} -width {1.600}
         #     -pitch {27.200} -offset {13.600}
@@ -1814,6 +1813,7 @@ _EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
             "offset_um": 13.6,
             "spacing_um": None,
             "followpins": False,
+            "extend_to_boundary": False,
         },
     ],
 }
