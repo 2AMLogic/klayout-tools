@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T20:39:30Z (snapshot; compare against live labels)_
+_Generated: 2026-12-16T10:23:20Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#9899**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -22,6 +22,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
+- **#9112**: Daily canary inventory check failed *(held)*
 
 ## Ready
 
@@ -50,9 +51,10 @@ Issues currently being built (`loom:building`).
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing
-- **#9918**: extract --parasitics: gate poly (50-200 kohm per net) enters the lumped net R on 0.10.0-generated MOS blocks, and the star puts it in series with current-carrying terminals
-- **#9930**: klt sim: environment-level capacity-wait default and a documented harness submit contract
-- **#9935**: klt lvs: options.flatten_reference flattens the library-cell stubs of a gate-level-verilog reference, so a hierarchical reference can never match
+- **#9908**: sim: a deck-list request pins no thread count, so deck units on the batch fleet oversubscribe the instance
+- **#9943**: extract --parasitics: #9918's pad-to-cut grouping is quadratic in a net's contact-cut count (2.2x slower extraction at 8,192 gate fingers)
+- **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands
+- **#9949**: klt diff --flattened: no database-unit normalisation, so equal micron geometry at different dbu reports different with the XOR omitted
 
 ## PRs Awaiting Review
 
@@ -66,14 +68,14 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
 - **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
-- **#9933**: feat: add an environment default for klt sim's batch capacity wait
-- **#9936**: fix(lvs): keep library-cell stubs when flatten_reference is true
+- **#9948**: feat: let place-and-route PDN straps extend to the die boundary
+- **#9951**: fix: resample integer-related database units in flattened diff
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9899**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
+- **#9947**: fix(sim): pin ngspice threads for deck-list units — closes #9908
 
 ## Proposed
 
@@ -94,6 +96,7 @@ Issues carrying `loom:curated`.
 - **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check *(curated)* *(held)*
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push *(curated)*
 - **#9061**: Observe the paginated release-PR lookup live on the next Release run with a release PR open *(curated)* *(held)*
+- **#9112**: Daily canary inventory check failed *(curated)* *(held)*
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN *(curated)*
 - **#9202**: Live-verify on gf180mcu: a routed block with single-pin net markers composes after #9197 *(curated)* *(held)*
 - **#9322**: place-and-route: the post_route_spef OpenSTA session never reads macros[].lib, so a hard macro is untimed in spef_sta and the SDF *(curated)* *(held)*
@@ -106,9 +109,10 @@ Issues carrying `loom:curated`.
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
-- **#9918**: extract --parasitics: gate poly (50-200 kohm per net) enters the lumped net R on 0.10.0-generated MOS blocks, and the star puts it in series with current-carrying terminals *(curated)*
-- **#9930**: klt sim: environment-level capacity-wait default and a documented harness submit contract *(curated)*
-- **#9935**: klt lvs: options.flatten_reference flattens the library-cell stubs of a gate-level-verilog reference, so a hierarchical reference can never match *(curated)*
+- **#9908**: sim: a deck-list request pins no thread count, so deck units on the batch fleet oversubscribe the instance *(curated)*
+- **#9943**: extract --parasitics: #9918's pad-to-cut grouping is quadratic in a net's contact-cut count (2.2x slower extraction at 8,192 gate fingers) *(curated)*
+- **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)*
+- **#9949**: klt diff --flattened: no database-unit normalisation, so equal micron geometry at different dbu reports different with the XOR omitted *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -123,15 +127,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 8 |
-| Held, no other bucket | 28 |
+| In Progress (`loom:building`) | 9 |
+| Held, no other bucket | 29 |
 | PRs awaiting review | 10 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 30 |
+| Curated | 32 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->

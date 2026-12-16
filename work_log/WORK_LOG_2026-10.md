@@ -2,6 +2,495 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-16
+
+- **Issue #2927** (closed): gen-compose: existing library cells cannot derive ports from in-cell labels or search for a legal via-stack landing on the port's own net
+- **PR #3678**: feat(gen-compose): draw rows x cols cut arrays for label-derived port landings
+- **Issue #3650** (closed): klt lvs: compare MOS flavour models instead of collapsing to base nfet/pfet class
+- **PR #3683**: feat(lvs): opt-in options.compare_mos_flavour for flavour-aware MOS compare
+- **Issue #3645** (closed): feat(decks): sg13cmos5l NW.d/NW.d1/NW.f/NW.f1 NWell space to Activ (PR b of #3573)
+- **PR #3684**: feat(drc): check NWell space to N+/P+ Activ in sg13cmos5l deck
+- **Issue #2842** (closed): Remove or wire up digital_fleet.py: ~1,850 LOC with no production caller
+- **Issue #3668** (closed): sta: SPEF from 'klt extract --def-pins' still leaves unannotated and partially-unannotated drivers after #3663
+- **PR #3680**: docs(sta): record measured port-alias cause of partial drivers
+- **PR #3667**: feat: draw sky130 tap-ring implants and npc over gate contacts
+- **PR #3673**: fix(sta): keep driver-net evidence loop alive past a no-net output pin
+- **Issue #3631** (closed): DerivedLayer: scope Activ&implant operands by NWell membership and ThickGateOx/DigiBnd (enables sg13cmos5l NW.c-NW.f1)
+- **PR #3309**: feat(gen-compose): derive cell ports from in-cell labels with legal via-stack landing search
+- **Issue #3400** (closed): klt power: default via resistance from a parasitics deck and corner (phase 2 of #3053)
+- **PR #3670**: feat(power): default via resistance from a deck and corner
+- **Issue #2908** (closed): Friction: klt signoff grades T1 item 6 from whichever yield report is cited, with no way to declare the statistical-row set or partial/unratified coverage
+- **PR #3656**: feat(signoff): grade item 6 against declared statistical rows
+- **Issue #3001** (closed): Friction: gf180mcu curated drc deck reports status=clean on generated cells that the PDK's own runset fails (no OFFGRID or SB.* coverage)
+- **PR #3365**: feat(drc): add gf180mcu OFFGRID and salicide-block rules to the curated deck
+- **Issue #3093** (closed): Friction: no verb to compare two layout streams for equal geometry/labels, so regenerate-and-compare checks hand-roll GDS parsing
+- **PR #3496**: feat(diff): add klt diff to compare two layout streams for equal geometry
+- **PR #3672**: fix(sta): spelling-insensitive floating-pin match and per-pin unannotated driver detail
+- **Issue #3573** (closed): sg13cmos5l: NW.c/d/e/f* NWell enclosure/space rules
+- **Issue #3669** (closed): klt sta --spef: dummy-load cell outputs with no routed net stay unannotated and block annotation_complete
+- **PR #3671**: fix: treat driver-only dangling nets as floating in sta annotation check
+- **PR #3644**: feat(decks): model sg13cmos5l NWell enclosure of P+/N+ Activ (NW.c/c1/e/e1)
+- **Issue #3600** (closed): feat(gen,lvs): draw sky130 native-Vt NMOS in mos_array and accept nfet_05v0_nvt in subckt-call LVS
+- **PR #3634**: feat(gen): draw sky130 native-Vt NMOS as hvi+lvtn markers
+- **Issue #3548** (closed): docs/json-contract.md: list lvs-response.schema.json in the response-schemas index
+- **PR #3666**: docs: list lvs-response schema in the response-schemas index
+- **Issue #2901** (closed): Friction: batch runner older than client silently drops newer request options (e.g. osdi_preload) under runner_version_check=warn
+- **PR #3633**: feat(sim): flag batch request fields the pinned runner predates under warn
+- **Issue #3300** (closed): klt sim --backend batch: resume an interrupted sharded request without re-running finished shards
+- **PR #3665**: feat: persist batch shard job ids so --resume re-attaches instead of resubmitting
+- **Issue #2831** (closed): Contracts: ship JSON response schemas for the core verbs (layers, cells, stats, drc, lvs) with conformance tests
+- **PR #3538**: feat: draw sky130 nsdm/psdm S/D implant in mos_array and diff_pair
+- **Issue #3053** (closed): Curated parasitics decks carry no via/contact cut resistance and no interconnect-resistance corners
+- **PR #3526**: feat: add via/contact cut resistance and R corners to gf180mcu and sky130 parasitics decks
+- **Issue #2887** (closed): signoff: no evidence form for T1 items 1/2 (generator/netlist-freshness, directory of committed artifacts)
+- **PR #3292**: feat(signoff): graded regeneration claims on T1 items 1/2 (#2887)
+- **Issue #3572** (closed): DRC: net-aware different-net NWell spacing (NW.b1) in the deck engine
+- **PR #3636**: feat: add net-aware net_space DRC check and sg13cmos5l NW.b1
+- **Issue #3552** (closed): gen: mos_array mirror option for alternate rows/columns (Phase 3 of #3299)
+- **PR #3637**: feat: add mirror option to mos_array for mirrored shared-diffusion columns
+- **Issue #3108** (closed): klt sim: an unreached .meas WHEN target errors the whole corner, indistinguishable from a solver failure
+- **PR #3510**: feat(sim): opt-in on_unreached grades unreached .meas targets as not_reached
+- **Issue #3004** (closed): Contracts phase 3: LVS response schema and conformance tests
+- **PR #3532**: feat: add JSON Schema for klt lvs response with conformance tests
+- **Issue #2853** (closed): Friction: mixed-level LVS (transistor-level region + abstracted standard cells) needs a pre-extracted netlist, which drops body_verification and power_connectivity
+- **PR #3193**: feat(lvs): forward abstract_cells/abstract_cell_lef to inline extraction (mixed-level LVS)
+- **Issue #3595** (closed): op-lint: cap total expanded device count in subckt hierarchy walk
+- **PR #3661**: feat: cap total subckt instances expanded by op-lint walk
+- **Issue #3159** (closed): sim dual-injection increment 1: named local AC passes and complex capture
+- **PR #3597**: feat(sim): add analysis.passes for multi-pass local AC acquisition
+- **Issue #3662** (closed): klt sta/extract --spef: annotation_complete stays false after PIN/NET fixes (sub-cell label nets, floating outputs, partial drivers unexplained)
+- **PR #3663**: fix(sta): omit non-DEF nets from SPEF and split floating drivers from annotation_complete
+- **Issue #3125** (closed): klt sim requests can only sweep PVT corner axes — deck-parameter and .options sweeps need one request per value
+- **PR #3598**: feat: add corners.options solver-tolerance axis to klt sim
+- **Issue #3618** (closed): CI flake: CodeQL Analyze (rust) fails after ~51m with no failed step
+- **Issue #3653** (closed): CI red on main: test_margin_tokens_are_refused_off_host_like_the_others[batch|remote] fails when batch provision script is unset
+- **PR #3659**: test: assert current off-host gate for margin tokens
+- **Issue #2977** (closed): klt sim: no declarative timed stimulus; KLT_SIM_BACKEND silently ignored by older clients (multi-corner ran locally)
+- **PR #3348**: feat(sim): declarative timed stimulus block and resolved-backend provenance
+- **Issue #3607** (closed): gf180mcu DRC: activate DF.13_LV/DF.14_LV tap-distance rules (PR-B of #3587)
+- **PR #3649**: feat: enforce gf180mcu DF.13_LV/DF.14_LV tap distance by default
+- **Issue #2904** (closed): Friction: mos_array dummy units expose no ports, so dummy gates and S/D cannot be tied off and extract as dead metal
+- **PR #3459**: feat(gen): opt-in dummy_ports for mos_array dummy units
+- **Issue #3566** (closed): test: cover batch_job_interrupted in netlist_batch and sim_decks paths
+- **PR #3660**: test: cover batch_job_interrupted in netlist_batch and sim_decks
+- **PR #3638**: feat(sim): write submit receipt from --submit-only and test submit/status/attach round trip
+- **Issue #3423** (closed): feat(sim): deterministic shard planner for klt sim-merge
+- **PR #3614**: feat: add klt sim-plan to split a sim request into sim-merge shards
+- **Issue #3626** (closed): tests/test_sim_transfer_meas.py::test_margin_tokens_are_refused_off_host_like_the_others fails on main
+- **PR #3657**: test: expect margin-token sim requests to reach off-host backends
+- **Issue #2281** (closed): Track synthesis memory-mapping reporting and the observability design spike
+- **Issue #3654** (closed): Reconcile epic #2281 acceptance criteria against merged children before closing
+- **Issue #3651** (closed): main CI red: test_margin_tokens_are_refused_off_host_like_the_others[batch|remote] message mismatch
+- **Issue #3647** (closed): main CI red: test_margin_tokens_are_refused_off_host_like_the_others fails for batch/remote
+- **Issue #2858** (closed): Track STA input-transition constraints and interconnect SPEF matrix
+- **Issue #3640** (closed): main CI red: test_margin_tokens_are_refused_off_host_like_the_others[batch|remote] regex mismatch
+- **Issue #3632** (closed): CI red on main: test_sim_transfer_meas margin-token off-host refusal tests fail
+- **Issue #3630** (closed): main red: test_margin_tokens_are_refused_off_host_like_the_others fails for batch/remote backends
+- **Issue #3584** (closed): sg13cmos5l/sg13g2 DRC: NWell follow-ups (net-aware NW.b1, NW.c/d/e/f*, sg13g2 NWell audit)
+- **Issue #3628** (closed): tests: test_margin_tokens_are_refused_off_host fails on main (batch/remote)
+- **Issue #3627** (closed): main red: test_margin_tokens_are_refused_off_host_like_the_others fails for batch/remote
+- **PR #3622**: fix(pex): grade asymmetric absent measurement as delta error
+- **Issue #3620** (closed): klt pex: delta row grades 'pass' when an optional measurement is absent on the extracted side
+- **PR #3617**: fix: point --substrate-tie-ohms help at 'Substrate tie value' section
+- **Issue #3615** (closed): Fix --substrate-tie-ohms help text pointing at a non-existent docs section
+- **PR #3613**: feat(extract): add sky130 native-Vt NMOS flavour via marker combination
+- **PR #3611**: docs: correct sky130 deck rule count in #3316 changelog entry
+- **PR #3606**: feat(drc): add comp_coverage check and gf180mcu DF.12 rule
+- **PR #3604**: feat: gate transfer measurements on mandatory worker support for batch and remote
+- **PR #3602**: feat(sim): grade all-crossing stability margins via transfer metrics
+- **PR #3601**: feat: add options.nodeset per-point initial-guess hints to klt sim
+- **Issue #3599** (closed): feat(extract): sky130 native-Vt NMOS (nfet_05v0_nvt) extractor class via marker combination
+- **PR #3594**: feat(extract): add opt-in --resistance-graph terminal-pair resistance result
+- **PR #3593**: feat(sim): add --wait-for-capacity flag overriding batch.capacity_wait_s
+- **Issue #3592** (closed): CHANGELOG: sky130 deck rule count for #3316 says 136 -> 140, actual is 138 -> 142
+- **PR #3590**: feat(sim): warn before submit on unresolvable literal AT= on a dc sweep
+- **PR #3588**: fix: omit unlabelled $N nets absent from DEF in --spef output
+- **Issue #3587** (closed): gf180mcu curated DRC deck: activate DF.12 and DF.13/DF.14 production rules (child of #2351)
+- **Issue #3580** (closed): klt extract --spef: unlabelled $N nets still emit *D_NET blocks that OpenSTA rejects (STA-1650)
+- **PR #3576**: feat(gen): mos_array share_sd option to abut units and share S/D diffusion
+- **PR #3570**: feat(drc): add sg13cmos5l NWell width/space rules; report NW.b1 as unchecked
+- **PR #3567**: feat(extract): time the normalized-hash step and record large-block scaling
+- **Issue #3564** (closed): klt sim: add --wait-for-capacity CLI flag for batch capacity refusals
+- **PR #3559**: fix: bound sim corner artifact dir names with hashed fallback
+- **PR #3556**: feat(drc): add sky130 nwell.9 HVnwell rule and coverage.unmodeled_rules
+- **Issue #3551** (closed): gen: mos_array share_sd option to abut adjacent units and share S/D diffusion (Phase 2 of #3299)
+- **Issue #3549** (closed): klt sim: keep_artifacts corner directory name overflows NAME_MAX when many supply_v keys are swept (OSError locally, failed job on batch)
+- **PR #3524**: fix: expand user subckts and count B sources in klt sim --op-lint
+- **PR #3523**: feat(sta): add constraints.false_path_from for static-input timing exclusions
+- **Issue #3520** (closed): klt sim --batch-set: per-request results are named by index and capacity refusals are not retried
+- **PR #3511**: feat(lvs): add opt-in hints.constant_nets for explicit tie-net binding
+- **PR #3502**: feat(sim): pin OMP_NUM_THREADS per worker and flag all-units-timeout jobs
+- **PR #3501**: feat(functional-verification): drop zero-delay bit-selected input-port INTERCONNECT under options.sdf
+- **PR #3493**: feat(sim): disclose transient-noise coverage in environment.transient_noise
+- **PR #3486**: feat: check V9.PAD.EN.2 and V9.AUX.1 in the ASAP7 DRC deck
+- **PR #3472**: feat(erc): add --check/--rerun to verify committed ERC reports
+- **PR #3460**: feat(sim): add corners.variants axis for named correlated source arrangements
+- **PR #3454**: feat: add measurements[].optional so absent figures grade absent, not error
+- **PR #3434**: feat(sim): add engine_version pin and unsupported_analysis rejection
+- **PR #3433**: feat(signoff): opt-in require_annotation_complete for sta evidence
+- **PR #3425**: fix(pex): let a measure-command's nested klt sim own dirs under its artifacts dir
+- **Issue #3408** (closed): klt extract: record per-stage timing on a large routed block (~8.5k instances)
+- **PR #3406**: feat(sim): accept "<SRC>.ac" AC-magnitude overrides in analysis_steps alter
+- **PR #3394**: feat(sim): add monte_carlo.injected design-owned per-instance mismatch
+- **PR #3389**: fix(lvs): reject PDK-bound MOS X-card layout netlists with a form-mismatch error
+- **PR #3382**: feat: record PDK git/fetched revision and cross-variant linked trees in provenance
+- **PR #3381**: feat(lvs): disclose unmodelled substrate continuity on ground power findings
+- **PR #3376**: feat(sim): bound the wait on interrupted batch jobs and report progress on stderr
+- **PR #3375**: feat(sim): opt-in per-unit retry on nonconvergence errors
+- **PR #3362**: feat(sim): add options.capture_only for waveform-capture-only runs
+- **PR #3359**: feat(extract): warn when a declared resistor marker is claimed by no device
+- **PR #3356**: feat: add klt yield-csv to derive a yield sample set from per-draw MC CSV
+- **PR #3346**: feat(lvs): resolve parametrised subckt-call geometry before parsing
+- **PR #3343**: feat(lvs): disclose series-fold absorption of fixed_offset_ohm
+- **PR #3340**: feat(sim): write batch submit receipt and report job id on client termination
+- **PR #3333**: feat(sta): report max-transition/max-capacitance checks against extracted SPEF
+- **PR #3326**: feat(sim): add native noise-spectrum measurements
+- **PR #3323**: feat(tap-distance): add klt tap-distance Euclidean tie-spacing check
+- **PR #3306**: feat(extract): report gf180mcu MOS-cap marker shapes as unsupported_devices
+- **PR #3305**: feat(lvs): accept part-select, sized-constant and LHS-concat assigns in gate-level Verilog
+- **PR #3301**: feat(sim): scale PWL/PULSE supply sources across corners.supply_v
+- **PR #3295**: feat(lvs): subckt-call resistor R from the deck's extract formula (#2905)
+- **Issue #3291** (closed): klt pex --measure-command: KLT_PEX_ARTIFACTS_DIR is inside a locked tree, so a nested 'klt sim' hits outdir_locked by default
+- **PR #3288**: fix(lvs): report unresolved reference subckt calls as errors (#2952)
+- **PR #3262**: feat(sta): per-corner post-route SDF export (sdf: true)
+- **PR #3260**: feat(synthesize): accept constraints.clocks and echo clock_targets
+- **Issue #3258** (closed): signoff: opt-in require sta spef_annotation.annotation_complete; document design_nets_annotated as name match (split from #2880)
+- **PR #3256**: fix(extract): keep SPEF *CONN for dotted DEF net names (#2903)
+- **Issue #3252** (closed): klt sim: no way to sweep named alternative bias arrangements (correlated supplies/tied nodes) as a request axis
+- **PR #3232**: feat(sim): request feature minimum-runner-version registry and docs (#2877)
+- **PR #3209**: feat(extract): SizeFilter / BipolarDevice.emitter_size (#2861)
+- **PR #3200**: feat(signoff): item 6 not_applicable outcome (#2865)
+- **PR #3178**: feat(signoff): --attest producer for T1 items 1, 9, 10
+- **Issue #3158** (closed): klt sim: a waveform-capture-only request exits 4 (nothing_checked) with no way to declare the intent
+- **Issue #3156** (closed): ASAP7 DRC deck: M8-M9 / V8-V9 rules
+- **Issue #3138** (closed): sg13g2 curated deck: poly-resistor body derivation (strict poly∩marker intersection) misses the PDK's own rsil/rppd/rhigh primitive cells, silently
+- **Issue #3101** (closed): klt sim --op-lint: devices inside X-instantiated subcircuits are not linted (device_count 0); B-source-driven nodes reported as floating
+- **Issue #3088** (closed): klt sim: generic loop-stability margin reduction for AC traces (all-crossing PM/GM, encirclement, band validity)
+- **Issue #3070** (closed): Envelope provenance.pdk.version is null for git-checkout / tarball PDK installs and ignores cross-variant symlinked model trees
+- **Issue #3065** (closed): klt sim --backend batch: terminating the client neither cancels the submitted job nor records its id
+- **Issue #3060** (closed): Friction: klt erc has no --check/--rerun mode, unlike drc/extract/lvs
+- **Issue #3041** (closed): klt sim: no way to pin/query the simulator build a request needs, nor to request periodic small-signal analyses
+- **Issue #3036** (closed): sim: structured nodeset hints selected by corner coordinates
+- **Issue #3031** (closed): Friction: curated sky130 deck has no via1 max-size, two-adjacent-edge met2 enclosure or hv-marker well-enclosure rules; official runset flags layouts it calls clean
+- **Issue #3028** (closed): klt sim analysis_steps: alter cannot set a source AC magnitude (CMRR-style two-excitation AC Monte Carlo)
+- **Issue #3017** (closed): lvs: combine_devices series fold of fixed-offset resistors absorbs (N-1) head/end terms without disclosure
+- **Issue #3014** (closed): klt lvs: explicit constant-net (tie) binding for gate-level-verilog references (follow-up to #2704 spike)
+- **Issue #3012** (closed): decks: curated sg13cmos5l DRC deck has no NWell rules (width, same-net and different-net spacing), so multi-net wells get a vacuously clean verdict
+- **Issue #3009** (closed): Max-distance-to-nearest-feature check (e.g. well/substrate tie spacing) with island partition and net-identity filter
+- **Issue #3008** (closed): klt sim: add --capacity-wait flag for batch capacity refusals (field already shipped in #2721)
+- **Issue #3005** (closed): sta / post-route SPEF: no max-transition or max-capacitance check against extracted parasitics (only in-flow global-route estimate)
+- **Issue #2992** (closed): klt sim --backend batch: spot-interrupted jobs are polled to timeout instead of resubmitted or failed fast
+- **Issue #2985** (closed): klt sim: transient results do not disclose that the ngspice engine generates no device or resistor noise in .tran (only trnoise sources); no PSS/pnoise
+- **Issue #2984** (closed): functional-verification options.sdf: zero-delay INTERCONNECT whose source is a bit-selected top-level input port fails the run — extend the counted zero-delay drop
+- **Issue #2982** (closed): extract resistance graph increment 3: opt-in extraction and JSON integration
+- **Issue #2973** (closed): klt sim monte_carlo: no way to re-run a single errored unit with its recorded seeds (or retry on convergence error)
+- **Issue #2972** (closed): Friction: klt lvs silently compares a PDK-bound (X-card) layout netlist as zero devices instead of rejecting its form
+- **Issue #2971** (closed): Friction: abstract-cell extraction reports ground rail on N nets where transistor-level extraction of the same GDS reports one
+- **Issue #2970** (closed): batch backend: per-corner transient runtime scales with corner count, large transient grids time out
+- **Issue #2968** (closed): klt sta: no way to exclude static inputs from timing (set_false_path -from)
+- **Issue #2953** (closed): lvs: subckt-call reference rejects parametrised subcircuit values (identifiers / simple expressions)
+- **Issue #2952** (closed): lvs: reference-side subcircuit call to an unrecognised device class is dropped silently, so a zero-device layout reports status=match
+- **Issue #2941** (closed): lvs gate-level-verilog: assign part-select RHS, sized-constant bus assign, and 1'h0/1'h1 constants still rejected after #2657
+- **Issue #2938** (closed): klt sim: no .meas-card path for .noise results (spot density / band-integrated), so noise benches depend on measurements[].expr and cannot run on older batch runners
+- **Issue #2931** (closed): Friction: klt yield has no ingest for long-format per-draw Monte Carlo CSV records
+- **Issue #2925** (closed): klt sim: no way to mark a measurement optional, so a legitimately absent figure grades the whole corner error
+- **Issue #2924** (closed): sim AC transfer increment 3: batch and remote mandatory worker compatibility
+- **Issue #2911** (closed): klt sim monte_carlo: no first-class way to declare design-owned per-instance mismatch for devices whose PDK model has no local hook
+- **Issue #2905** (closed): Friction: klt lvs subckt-call cannot verify a resistor's R although klt extract reports r_ohm from the same deck
+- **Issue #2903** (closed): klt extract --def-net-connections: nets whose DEF name contains '.' get no SPEF *CONN block since the dotted-name rewrite (#2145)
+- **Issue #2902** (closed): klt sim: no way to sweep supply level on a ramped (PWL) supply source; transient-settling benches need one request per supply
+- **Issue #2886** (closed): Post-route SDF export is tied to the place-and-route flow corner: no way to emit a slow/fast-corner SDF for an already-routed DEF
+- **Issue #2883** (closed): klt synthesize: no way to express a multi-clock design's constraints (single constraints.clock_period_ns)
+- **Issue #2880** (closed): klt sta: SPEF annotation reported complete by name count while parasitics are not applied (delay_changed false)
+- **Issue #2877** (closed): klt sim batch: request features newer than the fleet runner fail the whole job instead of being refused client-side
+- **Issue #2865** (closed): klt signoff: a 'not applicable' outcome for T1 item 6 when the ratified spec has no statistical row (operator ruling 2026-10-08)
+- **Issue #2861** (closed): extraction decks: no size-filtered region (bbox / area) to tell device flavours apart (bipolar gap 2 of 4 from #1232)
+- **Issue #2844** (closed): signoff: no tool-produced envelope for T1 items 1, 9, 10 (citation graded on presence only)
+- **Issue #2724** (closed): klt sim: no AC measurement over a two-node complex ratio (loop gain / phase margin)
+- **PR #3612**: test: loosen netlist-hash scaling bound to absorb runner noise
+- **PR #3608**: test: cover source_defines wrapper wiring on the mutation path
+- **PR #3605**: feat(place-and-route): add --backend batch for pdk.rebuild_corners units
+- **PR #3596**: fix: flag margin band starting exactly on the -180 deg axis as ambiguous
+- **PR #3586**: docs(sim): record ngspice 46 verification of per-instance mismatch gating
+- **PR #3577**: fix(examples): make the Monte Carlo instances request pass validation
+- **PR #3508**: feat(erc): add --compact summary mode for --findings-only reports
+- **PR #3504**: fix: draw gf180mcu res_array SAB clear of contacts and past poly body
+- **PR #3481**: feat: add cap_vpp_array generator for PDK fixed capacitor cells
+- **PR #3473**: feat: add --substrate-tie-ohms to choose the extracted substrate DC tie
+- **PR #3453**: feat(sim): add monte_carlo.seed_scope for paired and split-stable draws
+- **PR #3449**: fix: refuse bare layout.netlist resistor X cards that need layout.deck
+- **PR #3438**: feat(sim): stream batch job state to stderr and bound never-started jobs
+- **PR #3432**: feat(sim): refuse a batch PDK variant the fleet image does not ship
+- **PR #3430**: feat(sim): add options.portable_artifacts for portable kept deck and log
+- **PR #3422**: feat(sim): add klt sim-merge to recombine per-request corner-grid reports
+- **PR #3413**: feat: check and draw the sky130 gate-poly endcap (poly.8)
+- **PR #3374**: feat(sim): add client-side timing fields to batch environment.remote
+- **PR #3372**: feat(yield): add klt yield-threshold probit threshold fit for binary-outcome circuits
+- **PR #3361**: feat(sim): add save_vectors option and waveform size guard
+- **PR #3358**: feat: select gf180mcu MIM option A via --deck-option mim_option
+- **PR #3341**: docs: document parameter_tolerance limit on passive-only cells and anchor workaround
+- **PR #3334**: feat(functional-verification): echo test/build console log paths in environment
+- **PR #3329**: feat(asap7): check SRAMDRC-scoped active/well and select enclosure rules
+- **PR #3304**: feat(sim): accept a per-step PWL vector for alter on PWL sources
+- **PR #3220**: docs: point SG13G2 SiGe HBT finding at the runset-backed LVS ruling (#2864)
+- **Issue #3610** (closed): test flake: test_normalized_netlist_hash_scales_roughly_linearly fails on Tests (Python 3.10)
+- **Issue #3574** (closed): fix(examples): examples/sim/request-monte-carlo-instances.json fails request validation
+- **Issue #3562** (closed): analyze_margins: low-frequency axis guard misses a start exactly on -180 deg (0.0 falsy)
+- **Issue #3554** (closed): Add automated test for options.source_defines on the --mutations path
+- **Issue #3518** (closed): place-and-route: dispatch per-corner rebuild units to the batch fleet (backend selection)
+- **Issue #3442** (closed): Live-verify klt sim monte_carlo.instances mismatch gating on a PDK host
+- **Issue #3251** (closed): klt sim/pex batch: request naming PDK variant gf180mcuC is accepted and submitted, then fails on the runner (image ships only gf180mcuD); no client-side variant check
+- **Issue #3212** (closed): klt sim: document client-observed submit/collect timestamps in environment.remote (batch)
+- **Issue #3211** (closed): klt sim: honor .save / allow restricting saved vectors; waveform artifacts are multi-GB for a modest transient
+- **Issue #3132** (closed): klt sim --backend batch: sharded request has no per-shard progress and can hang indefinitely when the shared fleet cap is saturated
+- **Issue #3117** (closed): klt sim analysis_steps: no way to retarget a PWL-declared source's waveform per step
+- **Issue #3100** (closed): gen: no generator for a PDK's fixed-layout capacitor cells or varactors; sky130 PDK PCells need an unavailable dependency
+- **Issue #3089** (closed): Friction: klt extract --parasitics has no control over the substrate DC tie (fixed 1e12 shunt), so transient results depend on an uncontrolled floating substrate
+- **Issue #3082** (closed): ASAP7 SRAM FEOL: active/well and select enclosure rules
+- **Issue #3078** (closed): klt lvs: pre-extracted netlist form cannot compare resistor devices against a subckt-call reference
+- **Issue #3052** (closed): klt sim: keep_artifacts deck and log embed absolute host paths, so they cannot be committed as evidence unmodified
+- **Issue #3045** (closed): klt sim: no verb to merge per-request reports when one logical grid must run as several requests
+- **Issue #3023** (closed): lvs: parameter_tolerance cannot match a passive-only cell where every device differs slightly unless pins are anchored
+- **Issue #3013** (closed): Friction: functional-verification does not return or name the testbench console log (only an overwritten file under .klt/)
+- **Issue #3000** (closed): Friction: gf180mcu res_array ppolyf_u cell violates the PDK runset's salicide-block rules SB.4 and SB.10
+- **Issue #2976** (closed): Friction: no Monte Carlo reduction for binary outcomes vs a swept stimulus (comparator/latch offset via probit with CIs)
+- **Issue #2965** (closed): klt erc --findings-only envelope is megabytes of null per-gate scaffolding
+- **Issue #2936** (closed): gen (sky130): mos_array/diff_pair gate poly has no endcap past the diffusion (poly.8), and the curated deck has no rule for it
+- **Issue #2920** (closed): extract: gf180mcu deck models only MIM option B; an option-A (Metal2/Metal3) MIM is unrecognised and its top-plate vias short the two plates
+- **Issue #2899** (closed): klt sim monte_carlo: mismatch seed is keyed on corner_index, so the same sample_index is a different die at each corner
+- **Issue #2864** (closed): Revisit #1232: SG13G2 bipolar recognition is declined, and three blocks cannot reach T1 because of it
+- **Issue #2093** (closed): The tools klt orchestrates have silent-failure modes: a catalogue with evidence, for workaround-or-report decisions
+- **PR #3583**: fix: fill CI wall-clock baseline from usable runs when main is mostly cancelled
+- **PR #3582**: docs: codify external-tool wrapper contract in json-contract
+- **PR #3521**: fix: fail klt netlist on unevaluated expr() and report xschem version
+- **PR #3478**: fix(gen): clear sky130 poly.4 and diff/tap.10 for short-gate pfet pairs with a guard ring
+- **PR #3477**: feat(signoff): disclose content_hash pin state on yield campaign refusals
+- **PR #3461**: fix(sim): recover stepping narration on capture-only tran from an intact waveform
+- **PR #3417**: feat(drc): add enclosing_adjacent check and sky130 two-adjacent-edge via rules
+- **PR #3336**: docs(gen,lvs): flag sky130 native-Vt NMOS as unsupported with a specific note
+- **PR #3325**: feat(signoff): bind T1 evidence to a set of artifacts via provenance.input.paths
+- **PR #3307**: feat(sim): report sg13g2 MOS subckts as mosfet with section-dependent mismatch activity
+- **PR #3302**: feat(pex): pass --backend through to --measure-command harnesses
+- **Issue #3591** (closed): perf(extract): netlist_normalized_hash is quadratic in device count
+- **Issue #3575** (closed): ci: 'CI wall-clock budget' job fails on main — Tests (Python 3.10-3.13) run 710-800s vs 700s ceiling
+- **Issue #3569** (closed): docs: codify the external-tool wrapper contract (requested-vs-achieved, stage, tool identity, retained failure evidence)
+- **Issue #3482** (closed): klt netlist: silently emits unevaluated expr() device parameters when xschem predates expr() support
+- **Issue #3316** (closed): sky130 DRC: add two-adjacent-edges enclosure check primitive and via.5a/m2.5/via2.5/via3.5 rules
+- **Issue #3246** (closed): klt sim: a waveform-only request never gets the recovered-stepping downgrade, so OP gmin-stepping narration errors a completed transient
+- **Issue #3115** (closed): gen (sky130): short-L gate landing pad abuts diffusion (poly.4) and pfet guard-ring well under-encloses the n-tap (diff/tap.10)
+- **Issue #3063** (closed): signoff: report stale content_hash pin even when a yield citation is unmet for sample size
+- **Issue #3044** (closed): signoff: artifact-anchored generic evidence (items 1, 2, 9, 10) binds a single path; no way to bind a set of source files
+- **Issue #2962** (closed): pex --measure-command: no way to route the per-corner measurement grid to the sim batch backend
+- **Issue #2961** (closed): klt sim monte_carlo: family_mismatch reports sg13g2 MOS subcircuit calls (sg13_lv_nmos/...) as 'other' and has no curated sg13g2 entry
+- **PR #3506**: feat(gen): add mos_cap option to mos_array for marked MOS capacitors
+- **PR #3421**: fix(extract): replay --pins/--def-pins and keep --rerun off the committed netlist
+- **PR #3579**: fix: side-aware input_transitions port-check prefix and live-engine tests
+- **PR #3503**: feat(drc): add JSON Schema and conformance tests for klt drc responses
+- **PR #3465**: feat: check eight SRAMDRC-scoped SDT, LISD and LIG rules in the ASAP7 deck
+- **PR #3322**: feat(sim): refuse absolute host-path model libs on batch before submit
+- **PR #3513**: fix: keep schematic results when a pex extracted-side backend call fails
+- **PR #3208**: feat(extract): recognise sg13g2 poly resistors with abutting-head topology (#2679)
+- **PR #3187**: test(asap7): gate shipped R/L/SL cells on exact deviations and a clean CLI run; document no DRM density rule
+- **PR #3539**: feat(sta): accept a min/nom/max SPEF map for a liberty x interconnect matrix
+- **PR #3476**: feat(drc): add rpm/urpm marker width rules to curated sky130 deck
+- **PR #3578**: perf: make extract netlist digest canonicalization linear in net count
+- **PR #3565**: feat(extract): add terminal-pair effective-resistance adapter over solve_ir_drop
+- **PR #3447**: feat: add corners.params numeric parameter axis to klt sim
+- **PR #3561**: feat(extract): glob and all-nets selectors for critical/parasitics nets
+- **PR #3581**: docs(extract): record live OpenSTA result for --spef --def-pins on routed gcd
+- **PR #3550**: feat(place-and-route): rebuild floorplan-to-route per corner from one request
+- **PR #3342**: feat(sim): add energy measurement form for per-source energy over a tran window
+- **PR #3380**: feat(sim): add source and runner model digests to off-host sim provenance
+- **PR #3544**: docs: record live OpenSTA check of DEF-divider SPEF names
+- **PR #3345**: feat(drc): klayout unavailable codes, deck-tree identity, negative control
+- **PR #3542**: feat: opt-in auto-split of batch sim requests over the fleet job ceiling
+- **PR #3395**: docs(drc): record GATE.AUX.2 and ACTIVE.AUX.3 as topological gaps with measured probes
+- **PR #3354**: feat(sim): add monte_carlo.window_scope for per-corner window gating
+- **PR #3416**: feat(sim): refuse deck-list batch submits the fleet runner cannot run
+- **PR #3563**: fix: re-pin gf180mcu LVS citations and Metal5 resistance to open_pdks f6eeac7
+- **PR #3437**: feat(sim): batch job id on stderr, poll heartbeat, and --attach
+- **PR #3412**: fix: name interpreter and tool-install remedy in missing-cocotb error
+- **PR #3479**: fix(gen): snap guard-ring box edges onto the manufacturing grid
+- **PR #3370**: feat(pex): add --device-only-leg to split delta[] into representation and parasitic parts
+- **PR #3311**: feat(extract): add --probe point-to-net queries
+- **PR #3363**: feat(sim): refuse spice .meas cards that read another measurement
+- **PR #3494**: fix: exclude recognised MiM top-plate footprint from vertical-overlap coupling
+- **PR #3439**: feat(sim): add normalised netlist identity stamp and expect_netlist_identity check
+- **PR #3500**: docs: document batch runner skew pitfalls in sim reference
+- **PR #3519**: feat(drc): check ASAP7 net-aware spacings on a minimal conductor model
+- **PR #3553**: feat: add measurements[].transfer AC return-ratio metrics to klt sim
+- **PR #3557**: feat(sim): incremental set manifest and opt-in capacity retries for --batch-set
+- **PR #3428**: feat(sim): add corners.units explicit non-crossed unit list
+- **PR #3543**: docs: re-pin sky130 and gf180mcu DRC deck provenance to open_pdks f6eeac7
+- **PR #3541**: feat: add all-crossing margin reducer with encirclement and ambiguous grading
+- **PR #3547**: feat: add options.source_defines for per-source define scope
+- **PR #3387**: feat(sim): support options.resume on the batch backend
+- **PR #3435**: feat(sim): add --dry-run to validate and expand a request without dispatch
+- **PR #3512**: fix(extract): name SPEF ports by DEF PIN, skip floating duplicate nets, warn on missing --def-pins
+- **PR #3495**: feat: let gen-compose waypoints change routing plane mid-leg
+- **PR #3492**: feat(erc): add --omit-antenna-tables for committable findings-only output
+- **PR #3525**: feat: declare open_pdks pin for sky130A/gf180mcuD so stale trees report mismatch
+- **PR #3546**: fix(drc): split gf180mcu NP.3/PP.5 PCOMP rules by Nwell distance
+- **PR #3530**: feat(mom): retarded series-path coupling for windings in the frequency sweep
+- **PR #3537**: feat: add per-step reset to klt sim analysis_steps
+- **PR #3533**: feat: add synthesize parameters override and reject unknown request keys
+- **PR #3536**: perf: stream-parse ngspice rawfile to waveform JSON in bounded memory
+- **PR #3455**: feat(sim): report engine aborts as distinct engine_aborted diagnostic
+- **PR #3527**: feat(drc): rule-scoped cell waivers reported in a separate waived section
+- **PR #3515**: Bump Repo Skills 0.24.1 -> 0.24.3
+- **PR #3317**: feat(sim): per-instance mismatch gating via monte_carlo.instances
+- **PR #3404**: fix: make lvs body_verification case-insensitive for read-back netlists
+- **PR #3535**: test: pin batch per-corner waveform artifacts and document recipe
+- **PR #3480**: feat(pex): explain errored delta rows with a per-row error object
+- **PR #3517**: fix: run memory-evidence Yosys invocation in repo_root
+- **PR #3514**: feat(draw): erase windows from a base layout via base_gds/erase_um
+- **PR #3529**: feat(sim): add --submit-only and --job-status for async batch runs
+- **PR #3319**: feat(sta): accept input transitions and emit set_input_transition
+- **PR #3397**: fix: run openroad Docker wrapper as the caller's uid:gid
+- **PR #3470**: fix(extract): bound capacitor top-via exclusion by the top-plate footprint
+- **PR #3545**: fix: grade generic signoff evidence partial when its coverage lists skipped work
+- **PR #3456**: fix(sim): forward CLI --budget-s to remote/batch worker requests
+- **PR #3384**: feat(netlist): add batch include/exclude filters and remote stderr tail
+- **PR #3377**: docs: note bare M card from klt extract is not mismatch-capable
+- **PR #3509**: fix: attribute sim ngspice provenance to the machine that ran it
+- **PR #3444**: feat: add cycle_mean sim measurement for means over whole reference cycles
+- **PR #3528**: fix(gen-compose): echo blocks[].source_path as spelled, not resolved
+- **PR #3499**: feat: add options.initial_state for gate-level power-up state in functional-verification
+- **PR #3409**: feat(extract): stage timing in the report and stderr progress for long runs
+- **PR #3388**: feat(sim): add --report-out for gzip-able report files
+- **PR #3457**: docs(erc): record WIDTH=128 measurement of the bounded active lookup
+- **PR #3392**: feat(extract): nested .SUBCKT trees for nested --hierarchical-cells
+- **PR #3398**: feat(sim): surface engine exit status and output tail for silent corners
+- **PR #3383**: feat(sim): report sky130 resistor mismatch as active in family_mismatch
+- **PR #3424**: feat: add resistance-graph builder and shared mesh helpers
+- **PR #3445**: fix: resolve per-port I/O delay keys by exact name instead of get_ports
+- **PR #3414**: docs: scope vary=process sigma=0 control to non-RNG-drawn decks
+- **PR #3475**: feat: ignore + continuation layout in netlist --check
+- **PR #3386**: feat: add power.tapcell.distance_um override to place-and-route
+- **PR #3418**: feat: add -o/--outdir to klt functional-verification
+- **PR #3468**: feat(sim): reach a noise step's spectrum via <step>.spectrum.<vec>
+- **PR #3390**: feat(lvs): name the unmapped device class in topology mismatches
+- **PR #3391**: feat(stats): report merged per-layer area and windowed density
+- **PR #3402**: feat(sim): add pure AC return-ratio metrics helper
+- **PR #3452**: feat(sim): add options.ngspice_options solver .options map
+- **PR #3355**: feat(extract): bind gf180mcu 1f0/1f5 MiM densities, flag fixed-value capacitors
+- **PR #3371**: feat(components): and/not boolean qualifiers on conductors and vias
+- **PR #3314**: feat(layers): map deck rule layers to stream layer/datatype in CLI JSON
+- **PR #3464**: feat(mom): add bent-path driving-point mode to NEC2++ reference adapter
+- **PR #3353**: feat(pex): report per-side limit status on delta rows and schematic_failed count
+- **PR #3357**: feat: add res_array series option joining units into one folded resistor
+- **PR #3385**: feat(gen): add mos_array pitch override with clamp reporting
+- **PR #3327**: fix(sim): reject bare < and > in measurements[].expr
+- **PR #3471**: feat: expand MOS instance multiplier m in subckt-call LVS reference
+- **PR #3485**: test: pin gf180 operator-probe golden synthesis regression
+- **PR #3490**: feat: report dangling symlinks after fetching ihp-sg13cmos5l
+- **PR #3436**: docs: record ACTIVE.LUP.1 DRM evidence and latch-up experiments
+- **PR #3463**: feat(sta): report per-port worst setup/hold paths via constraints.report_ports
+- **PR #3349**: feat(sim): refuse batch requests using features the runner predates
+- **Issue #3283** (closed): gen: no MOS-capacitor primitive; mos_array w_um floor (0.42) is above the PDK minimum diffusion width (gf180mcu)
+- **Issue #3061** (closed): Friction: klt extract --check --rerun cannot replay --pins and overwrites the committed netlist
+- **Issue #3555** (closed): Follow-on from PR #3319: live OpenSTA check for input transitions + generic port-check error prefix
+- **Issue #3003** (closed): Contracts phase 2: DRC response schema and conformance tests
+- **Issue #3083** (closed): ASAP7 SRAM MOL: SDT, LISD and LIG marker-scoped rules
+- **Issue #3296** (closed): klt sim/pex batch: absolute host-path models.lib is submitted and fails on the runner ('model library not found'); no client-side preflight or PDK-relative rewrite
+- **Issue #2990** (closed): klt pex: a backend failure on one side aborts the run and discards the other side's completed results
+- **Issue #2679** (closed): decks/sg13g2: poly-resistor body/marker are inverted vs the PDK's own PCell convention, so no drawn rsil/rppd/rhigh is ever recognized
+- **Issue #2811** (closed): ASAP7 DRC deck phase 3: density checks and full shipped-cell clean-run gate
+- **Issue #3228** (closed): sta: characterize a routed DEF over a liberty × interconnect SPEF matrix
+- **Issue #3030** (closed): Friction: gen res_array (sky130) draws rpm/urpm marker at body width, below the PDK's minimum marker width; curated deck has no rule for it
+- **Issue #3568** (closed): perf(extract): netlist_normalized_sha256 canonicalization is quadratic in net count
+- **Issue #2981** (closed): extract resistance graph increment 2: terminal-pair DC solve and matrix
+- **Issue #3035** (closed): sim: numeric design-parameter corner axis with evaluated overrides
+- **Issue #2974** (closed): klt extract: --critical-net / --parasitics-net take exact names only; no pattern or all-nets selector for regular structures
+- **Issue #3560** (closed): Live OpenSTA verification of klt extract --spef PIN-name / floating-net fixes (#3257 follow-up)
+- **Issue #3507** (closed): place-and-route: no multi-corner physical rebuild request or fleet dispatch; callers must loop N full runs
+- **Issue #3033** (closed): klt sim: no first-class per-source energy measurement (signed net / gross delivered / recovered) for tran analyses
+- **Issue #2734** (closed): Epic: STA completeness, P&R density coverage, repair validation and iteration cost
+- **Issue #3071** (closed): klt sim: off-host reports carry no verifiable model-closure provenance (models_lib_sha256 is client-side; staged_model_inputs lacks source digests)
+- **Issue #3448** (closed): Live OpenSTA verification of DEF-hierarchy SPEF names (follow-up to #2969)
+- **Issue #3076** (closed): klt drc: no way to run a PDK vendor's own Ruby DRC deck as a supplemental check
+- **Issue #3446** (closed): klt sim batch: auto-split a request that cannot fit the fleet's whole-job ceiling
+- **Issue #3086** (closed): ASAP7 topology gap disposition: GATE.AUX.2 and ACTIVE.AUX.3
+- **Issue #2960** (closed): klt sim: Monte-Carlo x PVT requests gate status only on the pooled mean+/-k*sigma window; per-corner populations and other population statistics cannot be graded
+- **Issue #3303** (closed): klt sim batch: fleet runner's klt rejects decks[] requests (job fails with 'missing required field: netlist')
+- **Issue #3540** (closed): Re-verify gf180mcu LVS device entries and Metal5 parasitics against open_pdks f6eeac7
+- **Issue #2978** (closed): klt sim --backend batch: no wait bound, no progress output, no re-attach to a running job
+- **Issue #3102** (closed): Friction: functional-verification's missing-cocotb hint offers no working remedy for a tool install (uv tool / pipx / uvx) without the functional-verification extra
+- **Issue #3364** (closed): klt gen guard-ring cells with an off-grid ring_padding_um draw Comp/Pplus/Metal1 vertices off the 0.005um grid (gf180mcu)
+- **Issue #3067** (closed): klt sim batch: intermittent whole-unit ngspice abort reported only as 'measurement produced no value'; no per-unit retry
+- **Issue #3298** (closed): Friction: klt pex delta[] conflates device-representation (fingering/diffusion) effects with parasitics; no parasitic-free extracted leg
+- **Issue #2986** (closed): extract: no point-to-net query, so endpoint membership can only be inferred from net names
+- **Issue #3488** (closed): sim: batch backend refuses requests whose checks need raw waveform traces (e.g. ramp-monotonicity post-processing)
+- **Issue #3038** (closed): Friction: klt sim measurement cards cannot reference an earlier measurement (find ... at=<meas_name> fails: Undefined parameter)
+- **Issue #3021** (closed): extract --parasitics: vertical-overlap coupling double-counts a recognised MiM capacitor inside its own top-plate footprint
+- **Issue #3074** (closed): klt sim: reports carry no netlist-identity stamp, so comparison against a record from a different netlist is silent
+- **Issue #2914** (closed): klt sim batch: per-section corner libs, mixed-case .meas names and $PDK_ROOT in .lib cards fail opaquely on the fleet runner
+- **Issue #3084** (closed): ASAP7 different-net spacing: ACTIVE and LIG connectivity rules
+- **Issue #2923** (closed): sim AC transfer increment 2: local request form and complex acquisition
+- **Issue #2993** (closed): Friction: klt sim cannot express a dependent (per-supply) sample axis or a sparse explicit unit list, so adaptive refinement over-simulates
+- **Issue #3429** (closed): Re-pin deck provenance constants to open_pdks f6eeac7 after re-verifying cited rules
+- **Issue #3290** (closed): functional-verification: per-source define scope so a hard-macro model can use FUNCTIONAL alongside options.sdf
+- **Issue #3367** (closed): klt sim --resume unsupported on batch backend; lost shards force a full re-submit
+- **Issue #3064** (closed): klt sim: no validate-only / dry-run mode or published request schema; pre-submission checks need private helpers
+- **Issue #3257** (closed): extract SPEF: warn on --def-net-connections without --def-pins; PIN/NET name and floating-output fixes (split from #2880)
+- **Issue #2930** (closed): gen-compose: a leg cannot change plane at a waypoint, so a two-layer (H/V) channel route needs hand-made junction blocks
+- **Issue #3011** (closed): klt erc: no way to omit the per-gate antenna tables from the response (--findings-only still emits ~20 MB on a large stream)
+- **Issue #3427** (closed): Declare sky130/gf180mcu open_pdks pins in pdk_compat so a stale ~/.volare tree reports mismatch
+- **Issue #3484** (closed): gf180mcu deck: flat 0.16um NP/PP spacing/enclosure flags PDK endcap/filltie cells
+- **Issue #2730** (closed): Extend retarded MoM impedance to oriented winding segments
+- **Issue #3103** (closed): klt sim analysis_steps: no per-step circuit reset, so independent configurations must be split into separate requests
+- **Issue #3466** (closed): synthesize: request has no Verilog parameter override, and an unknown request key is silently ignored
+- **Issue #3360** (closed): sim: binary rawfile reader / streaming waveform conversion
+- **Issue #3483** (closed): klt drc: no way to waive or classify violations that originate in PDK standard-cell library geometry
+- **Issue #2995** (closed): klt sim monte_carlo: no per-instance / per-family mismatch selection; per-device-group variance attribution needs a hand-written netlist wrapper
+- **Issue #3177** (closed): klt lvs: body_verification reports "verified" for a pre-extracted layout.netlist + layout.deck whose NMOS body is on vsubs (case-sensitive class/net match)
+- **Issue #3062** (closed): klt pex: when every row errors under --backend batch, neither the JSON envelope nor stderr says why
+- **Issue #3487** (closed): synthesize: memory_mapping evidence run ignores repo_root cwd
+- **Issue #3378** (closed): klt draw: read-modify-write mode (base_gds + erase windows) for layout refinement
+- **Issue #3227** (closed): sta: accept scalar and per-port input-transition constraints
+- **Issue #3151** (closed): openroad Docker wrapper runs as root: leaves root-owned files in the bind-mounted $PWD and $TMPDIR on Linux
+- **Issue #3020** (closed): extract: MiM top-plate-via exclusion still cuts a via on the bottom-plate polygon outside the top-plate footprint (false open; residual of #1388)
+- **Issue #2906** (closed): Grader decides partial_coverage from envelope status alone; ignores skipped-work entries in the coverage block
+- **Issue #3167** (closed): klt sim: --budget-s is not forwarded to the remote/batch worker's request
+- **Issue #3282** (closed): klt netlist --backend batch: input cap blocks repo-sized roots; narrowed-root job fails without a usable report
+- **Issue #3497** (closed): test_option_injection_refused fails on main: missing-required-args refusal precedes option check
+- **Issue #3039** (closed): Friction: klt extract emits bare MOS model cards; no way to emit PDK subckt-wrapper calls, so adapted netlists are silently mismatch-free under Monte Carlo
+- **Issue #3299** (closed): gen: mos_array has no pitch / shared-diffusion / mirror control, so it cannot express a compact device array
+- **Issue #3110** (closed): klt sim batch report: environment.ngspice_binary records the submitting host's path, not the fleet worker's
+- **Issue #2947** (closed): klt sim: no request-level way to average a signal over a whole number of cycles of another signal
+- **Issue #2935** (closed): gen-compose: response records blocks[].cell source_path as an absolute path even when the request gave a relative one
+- **Issue #2998** (closed): functional-verification: no control over gate-level power-up state (X / seeded-random flop init) and no reset-coverage report for a netlist
+- **Issue #3181** (closed): klt extract: no progress output and ~1 h wall clock on a ~4 MB routed digital GDS
+- **Issue #2975** (closed): Friction: klt sim Monte Carlo reports grow to tens of MB of JSON (no compact/columnar per-sample output)
+- **Issue #3122** (closed): perf(erc): measure WIDTH=128 after #2751 bounded active lookup
+- **Issue #2916** (closed): klt extract hierarchical mode: nested selections, --parasitics and --subcircuit/--abstract-cells interaction (follow-up to #2722)
+- **Issue #3016** (closed): klt sim --backend local: single-unit request returns 'measurement produced no value' (runtime ~0.002 s) though ngspice -b on the emitted corner.cir succeeds
+- **Issue #3032** (closed): klt sim monte_carlo: family_mismatch reports resistor family as unverified (active: null) for sky130 although per-instance resistor mismatch is demonstrably active
+- **Issue #2980** (closed): extract resistance graph increment 1: deterministic geometry graph construction
+- **Issue #3050** (closed): STA: preserve literal port names through OpenSTA get_ports list parsing
+- **Issue #2937** (closed): klt sim monte_carlo: vary="process" does not hold RNG-drawn mismatch fixed (combined .options seed follows process_seed), so the documented sigma=0 negative control fails
+- **Issue #3324** (closed): klt netlist --check: reports drift when the committed netlist differs only in .subckt wrapper and line wrapping
+- **Issue #3051** (closed): place-and-route: request.power cannot override the tapcell -distance (hardcoded per-library constant)
+- **Issue #3091** (closed): Friction: functional-verification has no output-directory option; artifacts go to ./.klt/ of the cwd and a second run overwrites them
+- **Issue #3284** (closed): klt sim: expose noise spectrum vectors inside analysis_steps noise steps
+- **Issue #2945** (closed): lvs: 'device class could not be mapped' topology entries do not name the class
+- **Issue #3107** (closed): klt stats: per-layer area sums unmerged polygon geometry; no windowed per-layer density report
+- **Issue #2922** (closed): sim AC transfer increment 1: pure numerical metrics with oracle tests
+- **Issue #3111** (closed): klt sim: no request-level way to set ngspice solver options (gminsteps/itl/noopiter) or record them in the report
+- **Issue #3090** (closed): Friction: klt extract --parasitics emits the MiM capacitor as a fixed-value C card, so PDK process-corner sections cannot move it
+- **Issue #2921** (closed): components: no boolean (AND/NOT mask) qualifier on conductors/vias, so capacitor top-plate vias and resistor bodies cannot be modelled
+- **Issue #3092** (closed): Deck rule layers cannot be mapped to stream layer/datatype from CLI JSON (klt deck rules gives names only; klt layers name is always null)
+- **Issue #3037** (closed): Extend NEC2++ oracle adapter for bent winding paths
+- **Issue #2989** (closed): klt pex: delta rows grade only the extracted side's limits; the schematic side's limit status is dropped
+- **Issue #2997** (closed): gen res_array: no option to draw one logical resistor as a series-connected folded string
+- **Issue #2940** (closed): klt sim measurements[].expr: '<' and '>' in an expression are parsed as ngspice I/O redirection, creating stray files and silently losing the measurement
+- **Issue #3123** (closed): klt lvs: subckt-call reference cannot take a MOS card with m>1 (or mult>1)
+- **Issue #3069** (closed): synthesize: pin gf180 operator-probe golden area regression
+- **Issue #3133** (closed): fetch-ihp-sg13cmos5l.sh: ~half of the fetched subtree's sibling symlinks dangle against the v0.3.0 ihp-sg13g2 sibling, unreported
+- **Issue #3087** (closed): ASAP7 latch-up: classify MOS/tap populations for ACTIVE.LUP.1
+- **Issue #3042** (closed): klt sta: per-port worst setup/hold slack for a requested port list (follow-up to #2740)
+- **Issue #3249** (closed): klt sim batch: runner at a matching release version rejects analysis_steps[] requests (feature landed after the tag); no pre-submit capability check
+
 ### 2026-10-15
 
 - **PR #3411**: fix: preserve DEF hierarchy divider in SPEF names
