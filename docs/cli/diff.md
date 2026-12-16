@@ -163,6 +163,25 @@ Whenever `dbu_equal` is `false`, label positions are compared and reported in
 label position is geometry in this mode. The default mode never normalizes
 the unit: there a differing `dbu` is itself a difference.
 
+### Coordinate limits
+
+To avoid stalls and errors in KLayout's region booleans, the command checks
+each input's flattened bounding box as drawn and after scaling its bounds to
+the comparison grid. It accepts coordinates from `-(2^31 - 1)` to `2^31 - 2`
+database units and declines to process spans greater than `2^31 - 1`
+database units on either axis. On each layer/datatype, the combined extent of
+the two inputs must also fit that span on the comparison grid. All checks run
+before any region is merged.
+
+Geometry beyond either limit skips the XOR for the whole report: the run is
+`different` (exit `3`), `xor_skip_reason` is `boolean_coordinate_range`, every
+layer's `xor_polygon_count` / `xor_area_dbu2` / `xor_area_um2` is `null`, and
+the text output says so — also when the `dbu` values match, since the limits
+do not depend on the grid. The drawn layer set, the labels and the bounding
+box are compared as usual, because none of them needs a boolean. A layout
+within the limits compares exactly as before; a real layout is far inside
+them (2^31 nm is about 2.1 m).
+
 ```json
 {
   "schema_version": 1,

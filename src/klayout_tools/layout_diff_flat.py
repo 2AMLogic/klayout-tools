@@ -28,6 +28,14 @@ skipped (``xor_skip_reason`` says why) and the run is ``different``. The
 default mode never normalizes the unit: there a different ``dbu`` is itself a
 difference, by contract.
 
+**Boolean limits** (issue #9956). Before any region boolean runs, each side's
+flattened bounding box is checked as drawn and on the comparison grid. Every
+extreme must lie one unit inside the signed 32-bit range, and no axis may
+span more than ``2**31 - 1`` units. The combined bounds of both operands on
+each layer must also fit that span on the comparison grid. Beyond these
+limits the XOR is skipped with its own reason and null counts, while the
+drawn layers, labels and bounding box are still compared.
+
 Pure library; the CLI adapter is :mod:`klayout_tools.cli.diff_cmd`.
 """
 
@@ -49,10 +57,22 @@ LabelKey = tuple[str, int, int] | tuple[str, float, float]
 #: so there is no grid both streams land on exactly.
 XOR_SKIP_NON_INTEGER_RATIO = "non_integer_dbu_ratio"
 
+#: The per-layer XOR was skipped: the flattened geometry lies outside the
+#: coordinate range KLayout's region booleans are defined on.
+XOR_SKIP_BOOLEAN_RANGE = "boolean_coordinate_range"
+
 #: A database-unit ratio this close to a whole number is taken as one: float
 #: noise in the units cannot hide a whole multiple (0.001 against 0.0005),
 #: while every realistic other ratio (2.5, 5/3) lies far outside it.
 _RATIO_TOLERANCE = 1e-9
+
+#: The signed 32-bit range a KLayout coordinate can hold.
+_COORD_MIN, _COORD_MAX = -(2**31), 2**31 - 1
+
+#: Limits for region booleans. A box touching ``_COORD_MAX`` can stall
+#: ``merged()``, and spans beyond ``_BOOLEAN_SPAN_MAX`` can raise errors.
+_BOOLEAN_COORD_MIN, _BOOLEAN_COORD_MAX = _COORD_MIN + 1, _COORD_MAX - 1
+_BOOLEAN_SPAN_MAX = 2**31 - 1
 
 
 class _ComparisonGrid(NamedTuple):
@@ -92,6 +112,60 @@ def _um(value: int, dbu: float) -> float:
     return float(Decimal(value) * Decimal(repr(dbu)))
 
 
+def _scaled_bounds(box: Any, factor: int) -> tuple[int, int, int, int]:
+    return box.left * factor, box.bottom * factor, box.right * factor, box.top * factor
+
+
+def _fits_boolean_span(left: int, bottom: int, right: int, top: int) -> bool:
+    return right - left <= _BOOLEAN_SPAN_MAX and top - bottom <= _BOOLEAN_SPAN_MAX
+
+
+def _fits_boolean_limits(box: Any, factor: int = 1) -> bool:
+    """Whether ``box``, scaled by ``factor``, is inside the boolean limits.
+
+    Every extreme must lie one unit inside the signed 32-bit range and no
+    axis may span more than ``_BOOLEAN_SPAN_MAX`` units. An empty box (no
+    geometry) fits. Plain integer arithmetic: the decision must not come
+    from the engine it guards.
+    """
+    if box.empty():
+        return True
+    bounds = _scaled_bounds(box, factor)
+    return _fits_boolean_span(*bounds) and all(
+        _BOOLEAN_COORD_MIN <= coord <= _BOOLEAN_COORD_MAX for coord in bounds
+    )
+
+
+def _xor_skip_reason(
+    a: dict[str, Any], b: dict[str, Any], grid: _ComparisonGrid | None
+) -> str | None:
+    """Why the per-layer XOR cannot be taken, or ``None`` when it can."""
+    if grid is None:
+        return XOR_SKIP_NON_INTEGER_RATIO
+    for info, factor in ((a, grid.factor_a), (b, grid.factor_b)):
+        # each side is merged as drawn, then XOR-ed as resampled
+        if not (
+            _fits_boolean_limits(info["bbox"])
+            and _fits_boolean_limits(info["bbox"], factor)
+        ):
+            return XOR_SKIP_BOOLEAN_RANGE
+
+    # The XOR result can span both operands. Layers present on just one
+    # side are already covered by that side's projected bounds above.
+    boxes_a, boxes_b = a["layer_bboxes"], b["layer_bboxes"]
+    for key in boxes_a.keys() & boxes_b.keys():
+        left_a, bottom_a, right_a, top_a = _scaled_bounds(boxes_a[key], grid.factor_a)
+        left_b, bottom_b, right_b, top_b = _scaled_bounds(boxes_b[key], grid.factor_b)
+        if not _fits_boolean_span(
+            min(left_a, left_b),
+            min(bottom_a, bottom_b),
+            max(right_a, right_b),
+            max(top_a, top_b),
+        ):
+            return XOR_SKIP_BOOLEAN_RANGE
+    return None
+
+
 def _roots(layout: Any, top: str | None, path: str) -> list[Any]:
     if top is None:
         return list(layout.top_cells())
@@ -122,6 +196,7 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
     regions: dict[LayerKey, Any] = {}
     shapes: dict[LayerKey, int] = {}
     labels: dict[LayerKey, Counter[LabelKey]] = {}
+    layer_bboxes: dict[LayerKey, kdb.Box] = {}
     bbox = kdb.Box()
     for key, index in _layer_indexes(layout).items():
         region = kdb.Region()
@@ -136,7 +211,9 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
         if count:
             regions[key] = region
             shapes[key] = count
-            bbox += region.bbox()
+            layer_bbox = region.bbox()
+            layer_bboxes[key] = layer_bbox
+            bbox += layer_bbox
     return {
         "file": path,
         # The regions are lazy views over the layout's shapes: the layout must
@@ -147,6 +224,7 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
         "shapes": shapes,
         "labels": labels,
         "bbox": bbox,
+        "layer_bboxes": layer_bboxes,
     }
 
 
@@ -172,7 +250,7 @@ def _layer_entry(
         "shapes_a": a["shapes"].get(key, 0),
         "shapes_b": b["shapes"].get(key, 0),
     }
-    if grid is None:  # no common database unit: an XOR is not defined
+    if grid is None:  # the XOR is skipped: no grid, or geometry beyond the limits
         entry.update(xor_polygon_count=None, xor_area_dbu2=None, xor_area_um2=None)
         entry["equivalent"] = False
         return entry
@@ -241,11 +319,11 @@ def _side(info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _bbox_tuple(info: dict[str, Any], factor: int) -> tuple[int, ...] | None:
+def _bbox_tuple(info: dict[str, Any], factor: int) -> tuple[int, int, int, int] | None:
     box = info["bbox"]
     if box.empty():
         return None
-    return tuple(c * factor for c in (box.left, box.bottom, box.right, box.top))
+    return _scaled_bounds(box, factor)
 
 
 def flattened_report(
@@ -260,6 +338,7 @@ def flattened_report(
     b = _scan(file_b, top)
     dbu_equal = a["dbu_um"] == b["dbu_um"]
     grid = _comparison_grid(a["dbu_um"], b["dbu_um"])
+    skip_reason = _xor_skip_reason(a, b, grid)
     if not dbu_equal:
         if grid is not None:
             _labels_in_um(a, grid.factor_a, grid.dbu_um)
@@ -275,7 +354,8 @@ def flattened_report(
     # Union, never one side's layers: a layer only the other stream drew must
     # still get an entry. Differing layers sort first so --max-items keeps them.
     union = sorted(keys_a | keys_b)
-    entries = [_layer_entry(k, a, b, grid) for k in union]
+    xor_grid = grid if skip_reason is None else None
+    entries = [_layer_entry(k, a, b, xor_grid) for k in union]
     entries.sort(key=lambda e: e["equivalent"])
     different_layers = sum(1 for e in entries if not e["equivalent"])
 
@@ -304,7 +384,7 @@ def flattened_report(
         "b": _side(b),
         "dbu_equal": dbu_equal,
         "comparison_dbu_um": grid.dbu_um if grid is not None else None,
-        "xor_skip_reason": XOR_SKIP_NON_INTEGER_RATIO if grid is None else None,
+        "xor_skip_reason": skip_reason,
         "drawn_layers": {
             "equal": layers_equal,
             "only_in_a": only_a,
