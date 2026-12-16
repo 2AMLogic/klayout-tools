@@ -9,7 +9,7 @@ from ._touching_region_index import index_for
 from ._unionfind import UnionFind
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     import klayout.db as kdb
 
@@ -18,14 +18,47 @@ if TYPE_CHECKING:
     MetalGroup = tuple[str, kdb.Polygon]
 
 
+def _cuts_by_pad(
+    metal: kdb.Region, cuts: kdb.Region
+) -> Iterator[tuple[kdb.Polygon, kdb.Region]]:
+    """Find all whole cuts touching each pad in one exact geometry query."""
+    import klayout.db as kdb
+
+    if cuts.is_empty():
+        return
+    cut_index = index_for(cuts)
+    for pad in metal.each():
+        nearby = cut_index.touching(pad.bbox())
+        if not nearby.is_empty():
+            yield pad, nearby.interacting(kdb.Region(pad))
+
+
+def _join_via_pads(
+    metals: dict[str, kdb.Region], level: int, vias: kdb.Region, groups: UnionFind
+) -> None:
+    """Join all pads touching each via, coalescing parallel connections."""
+    pads: list[MetalGroup] = []
+    first_pad_by_via: dict[kdb.Polygon, int] = {}
+    for role in (f"metal{level}", f"metal{level + 1}"):
+        for pad, touching_vias in _cuts_by_pad(metals[role], vias):
+            # A bus polygon can have thousands of vertices. Deduplicate by
+            # integer pad ID so each via only needs to hash its own geometry.
+            pad_id = len(pads)
+            pads.append((role, pad))
+            neighbors = {
+                first_pad_by_via.setdefault(via, pad_id) for via in touching_vias.each()
+            }
+            neighbors.discard(pad_id)
+            for other in neighbors:
+                groups.union(pads[other], pads[pad_id])
+
+
 def metal_components(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     layers: set[str],
 ) -> tuple[dict[str, kdb.Region], UnionFind]:
     """Group same-level metal islands joined by the net's vias."""
-    import klayout.db as kdb
-
     metals = {
         name: l2n.polygons_of_net(net, l2n.layer_index(name)).merged()
         for name in layers
@@ -37,18 +70,8 @@ def metal_components(
         if via_role not in layers:
             continue
         vias = l2n.polygons_of_net(net, l2n.layer_index(via_role)).merged()
-        for via in vias.each():
-            window = kdb.Region(via)
-            pads = [
-                (role, pad)
-                for role in (f"metal{level}", f"metal{level + 1}")
-                for pad in index_for(metals[role])
-                .touching(via.bbox())
-                .interacting(window)
-                .each()
-            ]
-            for pad in pads[1:]:
-                groups.union(pads[0], pad)
+        if not vias.is_empty():
+            _join_via_pads(metals, level, vias, groups)
     return metals, groups
 
 
@@ -56,16 +79,11 @@ class MetalContacts:
     """The net's merged cuts and the first-layer metal groups they touch."""
 
     def __init__(self, metal: kdb.Region, cuts: kdb.Region, groups: UnionFind) -> None:
-        import klayout.db as kdb
-
         self.cuts = cuts
         self.groups_by_cut: dict[kdb.Polygon, set[MetalGroup]] = defaultdict(set)
-        cut_index = index_for(cuts)
-        # One exact interaction query per pad, including pads shared by a bus.
-        for pad in metal.each():
+        for pad, touching_cuts in _cuts_by_pad(metal, cuts):
             group = groups.find(("metal0", pad))
-            nearby = cut_index.touching(pad.bbox())
-            for cut in nearby.interacting(kdb.Region(pad)).each():
+            for cut in touching_cuts.each():
                 self.groups_by_cut[cut].add(group)
 
     def metal_groups(self, landings: kdb.Region) -> set[MetalGroup]:

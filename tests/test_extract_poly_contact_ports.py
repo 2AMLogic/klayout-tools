@@ -5,8 +5,10 @@ from types import SimpleNamespace
 import klayout.db as kdb
 import pytest
 
+from klayout_tools._unionfind import UnionFind
 from klayout_tools.extract_graph_ports import PinSite
 from klayout_tools.extract_poly_dead_end import _contact_paths
+from klayout_tools.extract_poly_endpoint_geometry import metal_components
 
 CUT_A, CUT_B = kdb.Box(0, 0, 200, 200), kdb.Box(500, 0, 700, 200)
 PAD_A, PAD_B = kdb.Box(-100, -100, 300, 300), kdb.Box(400, -100, 800, 300)
@@ -25,6 +27,51 @@ def _metal_l2n(metal, via=None):
         layer_names=lambda: layers,
         layer_index=lambda name: name,
     )
+
+
+@pytest.mark.parametrize("via_count", [32, 64])
+def test_parallel_vias_between_two_pads_are_batched(monkeypatch, via_count):
+    vias = [kdb.Box(4 * i, 0, 4 * i + 2, 2) for i in range(via_count)]
+    l2n = _metal_l2n(PAD_A, vias)
+    interactions = unions = 0
+    interacting = kdb.Region.interacting
+    union = UnionFind.union
+
+    def count_interactions(region, other):
+        nonlocal interactions
+        interactions += 1
+        return interacting(region, other)
+
+    def count_unions(groups, a, b):
+        nonlocal unions
+        unions += 1
+        return union(groups, a, b)
+
+    monkeypatch.setattr(kdb.Region, "interacting", count_interactions)
+    monkeypatch.setattr(UnionFind, "union", count_unions)
+    _, groups = metal_components(l2n, None, set(l2n.layer_names()))
+    pad = kdb.Polygon(PAD_A)
+    assert groups.find(("metal0", pad)) == groups.find(("metal1", pad))
+    assert interactions <= 2
+    assert unions <= 1
+
+
+def test_via_joins_all_touching_islands_and_skips_a_pad_hole():
+    # One via touches both lower pads and the upper pad. Another sits
+    # inside a hole in the lower ring and touches only the upper pad.
+    ring = kdb.Region(kdb.Box(25, 25, 125, 125)) - kdb.Region(kdb.Box(40, 40, 110, 110))
+    (isolated_pad,) = ring.each()
+    pads = [
+        kdb.Polygon(box)
+        for box in (kdb.Box(180, 0, 200, 100), kdb.Box(220, 0, 240, 100))
+    ]
+    vias = [kdb.Box(195, 30, 220, 60), kdb.Box(50, 50, 60, 60)]
+    l2n = _metal_l2n([*pads, isolated_pad], vias)
+    _, groups = metal_components(l2n, None, set(l2n.layer_names()))
+    upper = groups.find(("metal1", kdb.Polygon(PAD_A)))
+    for pad in pads:
+        assert groups.find(("metal0", pad)) == upper
+    assert groups.find(("metal0", isolated_pad)) != upper
 
 
 @pytest.mark.parametrize(
