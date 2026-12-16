@@ -168,11 +168,10 @@ The two streams need not share one. `dbu_equal` says whether they do,
   that differ by more than the readback noise.
   For GDS round and square caps with implicit extensions, each extension
   is half the path width on the comparison grid. Explicit extensions
-  retain their drawn lengths. Straight paths with flat ends and orthogonal
-  paths with flat ends retain fractional outline coordinates through
-  placement, so vertices close to a half-grid boundary snap the same way
-  as the corresponding polygon vertices. For other joins and round ends,
-  KLayout forms the outline relative to the placed start of the path.
+  retain their drawn lengths. Path corners are formed by intersecting the
+  offset edges before placement and snapping. A corner at exactly half a
+  grid unit rounds away from zero in either direction along the path.
+  For example, a corner at (2.5, 15) snaps to (3, 15).
   Each unit is taken as a decimal. The grid is their greatest common divisor,
   computed with exact integer arithmetic. It equals the finer unit when the
   coarser is a whole multiple of it.

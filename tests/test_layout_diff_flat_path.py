@@ -1,5 +1,6 @@
 """A path outline must not depend on how its layout drew it (issue #9953)."""
 
+import json
 from fractions import Fraction
 from pathlib import Path
 
@@ -252,3 +253,94 @@ def test_path_snapping_preserves_a_real_half_grid_difference(
     assert report["bbox"]["equal"] is (expected_area == 0)
     assert report["layers"][0]["xor_area_dbu2"] == expected_area
     assert main(["diff", "--flattened", first, second]) == (3 if expected_area else 0)
+
+
+@pytest.mark.parametrize("reverse_files", [False, True])
+@pytest.mark.parametrize(
+    "first, second",
+    [("forward", "backward"), ("forward", "polygon"), ("backward", "polygon")],
+)
+def test_reversing_a_bent_path_preserves_its_snapped_outline(
+    tmp_path: Path,
+    first: str,
+    second: str,
+    reverse_files: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The two offset lines meet at (2.5, 15) and (17.5, -15) on the
+    # comparison grid. Both half-grid ties round away from zero.
+    hull = [(0, 15), (3, 15), (58, 89), (82, 71), (18, -15), (0, -15)]
+    drawings = {
+        "forward": (
+            0.001,
+            kdb.Path([kdb.Point(0, 0), kdb.Point(5, 0), kdb.Point(35, 40)], 15),
+        ),
+        "backward": (
+            0.0025,
+            kdb.Path([kdb.Point(14, 16), kdb.Point(2, 0), kdb.Point(0, 0)], 6),
+        ),
+        "polygon": (0.0005, kdb.Polygon([kdb.Point(x, y) for x, y in hull])),
+    }
+    files = []
+    for name in (first, second):
+        dbu, shape = drawings[name]
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        layout.create_cell("TOP").shapes(layout.layer(1, 0)).insert(shape)
+        file = str(tmp_path / f"{name}.gds")
+        layout.write(file)
+        files.append(file)
+
+    if reverse_files:
+        files.reverse()
+    assert main(["diff", "--flattened", "--format", "json", *files]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["comparison_dbu_um"] == 0.0005
+    assert report["bbox"]["equal"] is True
+    assert report["layers"][0]["xor_polygon_count"] == 0
+    assert report["layers"][0]["xor_area_dbu2"] == 0
+
+
+@pytest.mark.parametrize("dx, snapped", [(Fraction(0), -3), (Fraction(1, 10**12), -2)])
+def test_negative_bent_path_corner_distinguishes_a_tie_from_a_near_tie(
+    dx: Fraction, snapped: int
+) -> None:
+    spine = [(0, 0), (-5, 0), (-35, 40)]
+    placement = GridPlacement(dx=dx)
+    for direction in (spine, spine[::-1]):
+        _, hull = _placed(direction, 15, 2, placement)
+        assert (snapped, 15) in hull
+
+
+@pytest.mark.parametrize(
+    "spine, round_ends",
+    [
+        pytest.param([(0, 0), (10, 0), (4, 8)], False, id="clipped-miter"),
+        pytest.param([(0, 0), (2, 0), (0, 1)], False, id="short-inside-edges"),
+        pytest.param([(0, 0), (4, 0), (4, 0), (8, 0), (0, 0)], False, id="turnback"),
+        pytest.param([(3, -4), (13, 5), (4, 8)], True, id="round-ends"),
+        pytest.param([(3, -4)], True, id="round-point"),
+    ],
+)
+def test_path_joins_and_caps_match_klayout_away_from_ties(
+    spine: list[tuple[int, int]], round_ends: bool
+) -> None:
+    # The fractional translation keeps the reference outline off snapping ties.
+    placement = GridPlacement(
+        cos_mag=0, sin_mag=1, dx=Fraction(1, 8), dy=Fraction(-1, 5)
+    )
+    placed = [kdb.DPoint(-y + 0.125, x - 0.2) for x, y in spine]
+    reference = kdb.DPath(placed, 15, 4, 7, round_ends).polygon().to_itype(1)
+    layout = kdb.Layout()
+    shapes = layout.create_cell("TOP").shapes(layout.layer(1, 0))
+    for points, begin, end in ((spine, 4, 7), (spine[::-1], 7, 4)):
+        if len(points) == 1:
+            # A point path has no direction to reverse.
+            begin, end = 4, 7
+        shape = shapes.insert(
+            kdb.Path([kdb.Point(*p) for p in points], 15, begin, end, round_ends)
+        )
+        result = placed_polygon(shape, placement, 1)
+        assert result is not None
+        polygon, _ = result
+        assert (kdb.Region(polygon) ^ kdb.Region(reference)).is_empty()

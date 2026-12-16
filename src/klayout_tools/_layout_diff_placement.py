@@ -163,81 +163,128 @@ def _snap(value: Coordinate) -> int:
     return -rounded if n < 0 else rounded
 
 
-def _straight_outline(
-    start: tuple[int, int],
-    end: tuple[int, int],
-    half_width: Fraction,
-    begin: Coordinate,
-    extension: Coordinate,
+class _PathEdge(NamedTuple):
+    ux: Fraction
+    uy: Fraction
+    length: Fraction
+
+    @classmethod
+    def between(cls, start: tuple[int, int], end: tuple[int, int]) -> _PathEdge:
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        square = dx * dx + dy * dy
+        root = math.isqrt(square)
+        length = Fraction(root)
+        if root * root != square:
+            with localcontext() as context:
+                context.prec = _SERIES_DIGITS
+                length = Fraction(Decimal(square).sqrt())
+        return cls(dx / length, dy / length, length)
+
+    def offset(
+        self, point: tuple[int, int], along: Coordinate, left: Coordinate
+    ) -> tuple[Coordinate, Coordinate]:
+        return (
+            point[0] + self.ux * along - self.uy * left,
+            point[1] + self.uy * along + self.ux * left,
+        )
+
+
+def _path_spine(path: Any) -> list[tuple[int, int]]:
+    """Keep the endpoints of each straight run, including any turnbacks."""
+    points: list[tuple[int, int]] = []
+    for p in path.each_point():
+        point = (p.x, p.y)
+        if points and point == points[-1]:
+            continue
+        if len(points) >= 2:
+            ax, ay = points[-2]
+            bx, by = points[-1]
+            dx, dy = bx - ax, by - ay
+            ex, ey = p.x - bx, p.y - by
+            if dx * ey == dy * ex and dx * ex + dy * ey > 0:
+                points.pop()
+        points.append(point)
+    return points
+
+
+def _path_join(
+    corner: tuple[int, int], incoming: _PathEdge, outgoing: _PathEdge, left: Fraction
 ) -> list[tuple[Coordinate, Coordinate]]:
-    """A straight path with flat ends, in its source frame."""
-    dx, dy = end[0] - start[0], end[1] - start[1]
-    length_squared = dx * dx + dy * dy
-    root = math.isqrt(length_squared)
-    length: Coordinate = root
-    if root * root != length_squared:
-        with localcontext() as context:
-            context.prec = _SERIES_DIGITS
-            length = Fraction(Decimal(length_squared).sqrt())
-    ux, uy = Fraction(dx, length), Fraction(dy, length)
-    nx, ny = -uy * half_width, ux * half_width
-    ax, ay = start[0] - ux * begin, start[1] - uy * begin
-    bx, by = end[0] + ux * extension, end[1] + uy * extension
+    """Intersect the offset edges, clipping long miters as KLayout does."""
+    cross = incoming.ux * outgoing.uy - incoming.uy * outgoing.ux
+    dot = incoming.ux * outgoing.ux + incoming.uy * outgoing.uy
+    half_width = abs(left)
+    if cross:
+        # tan(turn / 2), using the well-conditioned form in each quadrant.
+        tangent = cross / (1 + dot) if dot >= 0 else (1 - dot) / cross
+        along = -left * tangent
+        if along < -min(incoming.length, outgoing.length) - half_width:
+            # Short inside edges do not meet. Both offsets return to the spine.
+            return [
+                incoming.offset(corner, 0, left),
+                corner,
+                outgoing.offset(corner, 0, left),
+            ]
+        if along <= half_width:
+            return [incoming.offset(corner, along, left)]
+    # At a turnback or clipped outside corner each edge extends half a width.
     return [
-        (ax + nx, ay + ny),
-        (bx + nx, by + ny),
-        (bx - nx, by - ny),
-        (ax - nx, ay - ny),
+        incoming.offset(corner, half_width, left),
+        outgoing.offset(corner, -half_width, left),
     ]
+
+
+@lru_cache(maxsize=1)
+def _round_cap_profile() -> tuple[tuple[Fraction, Fraction], ...]:
+    """KLayout's circumscribed semicircle in the endpoint's tangent frame."""
+    import klayout.db as kdb
+
+    unit_circle = kdb.DPath([kdb.DPoint(0, 0)], 2, 1, 1, True).polygon()
+    count = unit_circle.num_points_hull() // 2
+    half_step = Fraction(90, count)
+    radius_divisor, _ = _rotation(half_step)
+    profile = []
+    for i in range(count):
+        cosine, sine = _rotation(90 - (2 * i + 1) * half_step)
+        profile.append(
+            (Fraction(cosine, radius_divisor), Fraction(sine, radius_divisor))
+        )
+    return tuple(profile)
 
 
 def _placed_path_hull(
     path: Any, placement: GridPlacement, factor: int, implicit_caps: tuple[bool, bool]
 ) -> list[tuple[int, int]]:
-    """Form the outline and snap its vertices once, on the comparison grid."""
-    import klayout.db as kdb
-
-    points = [(p.x, p.y) for p in path.each_point()]
+    """Build the offset outline in the source frame, then place and snap once."""
+    points = _path_spine(path)
     if not points:
         return []
     half_width = Fraction(path.width, 2)
     begin = half_width if implicit_caps[0] else path.bgn_ext
     end = half_width if implicit_caps[1] else path.end_ext
-    if not path.round and len(points) == 2 and points[0] != points[1]:
-        source = _straight_outline(points[0], points[1], half_width, begin, end)
-    elif not path.round and all(
-        ax == bx or ay == by for (ax, ay), (bx, by) in pairwise(points)
-    ):
-        outline = kdb.DPath(
-            [kdb.DPoint(x, y) for x, y in points], path.width, float(begin), float(end)
-        ).polygon()
-        # Orthogonal flat-ended paths have source vertices on the half-DBU
-        # grid. Recover those coordinates before applying the exact placement.
-        source = [
-            (Fraction(round(2 * p.x), 2), Fraction(round(2 * p.y), 2))
-            for p in outline.each_point_hull()
-        ]
-    else:
-        # Form the outline relative to the placed start. Equal placed spines
-        # give equal outlines without losing precision to a large origin.
-        placed = [placement.settled_point(x * factor, y * factor) for x, y in points]
-        ox, oy = placed[0]
-        scale = placement.scale * factor
-        placed_outline = kdb.DPath(
-            [kdb.DPoint(float(x - ox), float(y - oy)) for x, y in placed],
-            float(path.width * scale),
-            float(begin * scale),
-            float(end * scale),
-            path.round,
-        ).polygon()
-        return [
-            (_snap(ox + Fraction(p.x)), _snap(oy + Fraction(p.y)))
-            for p in placed_outline.each_point_hull()
-        ]
+    edges = [_PathEdge.between(a, b) for a, b in pairwise(points)]
+    if not edges:
+        # KLayout treats a point path as a zero-length horizontal segment.
+        edges = [_PathEdge(Fraction(1), Fraction(0), Fraction(0))]
+        if path.round:
+            # Its round cap has no spine direction. Orient the facets on the
+            # comparison axes as for a point path drawn at the placed center.
+            dx, dy = placement.point(points[0][0] * factor, points[0][1] * factor)
+            placement = GridPlacement(cos_mag=placement.scale, dx=dx, dy=dy)
+            points = [(0, 0)]
+
+    cap = _round_cap_profile() if path.round else ((1, 1), (1, -1))
+    hull = [edges[0].offset(points[0], -begin * u, -half_width * v) for u, v in cap]
+    right = []
+    for point, (incoming, outgoing) in zip(points[1:-1], pairwise(edges), strict=True):
+        hull.extend(_path_join(point, incoming, outgoing, half_width))
+        right.extend(_path_join(point, incoming, outgoing, -half_width))
+    hull.extend(edges[-1].offset(points[-1], end * u, half_width * v) for u, v in cap)
+    hull.extend(reversed(right))
     return [
         (_snap(x), _snap(y))
         for x, y in (
-            placement.settled_point(px * factor, py * factor) for px, py in source
+            placement.settled_point(px * factor, py * factor) for px, py in hull
         )
     ]
 
