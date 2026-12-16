@@ -72,8 +72,29 @@ def _arc(src: str, dst: str, celltype: str = "cellx") -> dict[str, str]:
 # -- which arcs have a twin ---------------------------------------------------
 
 
-def test_bare_twin_in_the_same_cell_is_enough():
-    assert _expression_twinless(_sdf(_cell("u", _COND, _BARE))) == (0, [])
+#: Issue #9926: whitespace after the wrapper's and the entry's opening parens.
+_PADDINGS = [("", ""), (" ", ""), ("", " "), (" ", " ")]
+_PADDING_IDS = ["tight", "outer", "inner", "both"]
+
+
+def _spelled(entry: str, outer: str = "", inner: str = "") -> str:
+    """``entry`` with ``outer`` whitespace after its wrapper's opening
+    parenthesis and ``inner`` after the wrapped ``IOPATH``'s."""
+    return entry.replace("(", f"({outer}", 1).replace("(IOPATH", f"({inner}IOPATH", 1)
+
+
+@pytest.mark.parametrize(("outer", "inner"), _PADDINGS, ids=_PADDING_IDS)
+def test_bare_twin_in_the_same_cell_is_enough(outer, inner):
+    sdf = _sdf(_cell("u", _spelled(_COND, outer, inner), _BARE))
+    assert _expression_twinless(sdf) == (0, [])
+
+
+@pytest.mark.parametrize(("outer", "inner"), _PADDINGS, ids=_PADDING_IDS)
+def test_cond_only_arc_is_twinless_and_named_whatever_its_spelling(outer, inner):
+    assert _expression_twinless(_sdf(_cell("u", _spelled(_COND, outer, inner)))) == (
+        1,
+        [_arc("CLK", "Q")],
+    )
 
 
 def test_twin_may_precede_the_conditional_entry():
@@ -97,13 +118,6 @@ def test_empty_delay_entry_preceding_the_conditional_one_is_no_twin_either():
 @pytest.mark.parametrize("entries", [(_EMPTY, _BARE, _COND), (_COND, _EMPTY, _BARE)])
 def test_valued_bare_twin_beside_an_empty_delay_entry_still_covers_the_arc(entries):
     assert _expression_twinless(_sdf(_cell("u", *entries))) == (0, [])
-
-
-def test_cond_only_arc_is_twinless_and_named():
-    assert _expression_twinless(_sdf(_cell("u", _COND))) == (
-        1,
-        [_arc("CLK", "Q")],
-    )
 
 
 def test_every_entry_on_a_twinless_arc_is_counted_but_the_arc_is_named_once():
@@ -171,6 +185,9 @@ def test_twin_matches_under_the_drop_steps_own_normalization(conditional, bare):
         ("(IOPATH CLK Q)", False),
         ("(IOPATH (posedge CLK) Q (0))", True),
         ("(IOPATH (posedge CLK) Q () ())", True),
+        # issue #9926: the shared head matcher tolerates the whitespace
+        ("( IOPATH (posedge CLK) Q)", False),
+        ("( IOPATH (posedge CLK) Q (0))", True),
     ],
 )
 def test_a_bare_entry_twins_exactly_when_the_empty_delay_pass_keeps_it(
@@ -190,6 +207,9 @@ def test_a_bare_entry_twins_exactly_when_the_empty_delay_pass_keeps_it(
         f"(COND D (IOPATH (posedge CLK) Q {_D}))",
         f"(COND D==1'b1 (IOPATH (posedge CLK) Q {_D}))",
         f"(CONDELSE (IOPATH (posedge CLK) Q {_D}))",
+        # issue #9926: spelled with whitespace, still no twin
+        f"( COND D ( IOPATH (posedge CLK) Q {_D}))",
+        f"( CONDELSE ( IOPATH (posedge CLK) Q {_D}))",
     ],
 )
 def test_simple_cond_and_condelse_siblings_are_not_twins(sibling):
