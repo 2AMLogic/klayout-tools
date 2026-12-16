@@ -1401,12 +1401,17 @@ if [[ "$CODEX_SESSION_EXEC" != "true" ]] && ! command -v codex >/dev/null 2>&1; 
 fi
 
 # --- Dispatch ---
+# A managed launch reaches Codex only after session-exec admits the worker.
+_cli_transport=direct
+[[ "$CODEX_SESSION_EXEC" != "true" ]] || _cli_transport=session-exec
+_cli_start_marker="# LOOM_CLI_START runtime=codex transport=$_cli_transport"
+
 # Interactive runs (no prompt) and an explicit LOOM_CODEX_NO_CAPTURE keep a
 # plain pid-preserving `exec`. Note stdin is NOT redirected in the interactive
 # case — an operator at the keyboard needs it. A prompt run with
 # LOOM_CODEX_NO_CAPTURE is headless, so it gets /dev/null like the capture path.
 if [[ "$HAS_PROMPT" != "true" || -n "${LOOM_CODEX_NO_CAPTURE:-}" ]]; then
-    echo "# LOOM_CLI_START runtime=codex" >&2; [[ "$HAS_PROMPT" == "true" ]] && exec </dev/null
+    echo "$_cli_start_marker" >&2; [[ "$HAS_PROMPT" == "true" ]] && exec </dev/null
     exec "${CODEX_INVOKE[@]}"
 fi
 
@@ -1440,7 +1445,7 @@ trap "rm -f '$_stderr_file' '$_stderr_file.cancel'" EXIT
 # same line: a nested spawn's watcher would overwrite this session's handle.
 [[ -z "${LOOM_RESUME_HANDLE_FILE:-}" ]] || LOOM_CODEX_SANDBOX_MODE="${SANDBOX_MODE:-}" exec "$(loom_resolve_self_daemon_bin)" agent-resume capture-codex --stderr-file "$_stderr_file" --handle-file "$LOOM_RESUME_HANDLE_FILE" --watch-pid $$ --codex-home "${CODEX_HOME:-}" --account "${CODEX_PROFILE_NAME:-}" --container "${CODEX_SESSION_CONTAINER:-}" </dev/null >/dev/null 2>&1 & unset LOOM_RESUME_HANDLE_FILE
 set +e
-echo "# LOOM_CLI_START runtime=codex" >&2
+echo "$_cli_start_marker" >&2
 if [[ "$CODEX_SESSION_EXEC" == "true" ]]; then
     # The Rust transport tees stderr itself. Keep this shell alive until its
     # cleanup acknowledgement, including signals arriving during child startup.

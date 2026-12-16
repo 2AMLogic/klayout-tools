@@ -1147,8 +1147,8 @@ table_patterns() {
         printf '%s\n' $managed
     } | sort -u
 }
-# The first case arm of is_resync_surface_path(), as the Rust parity test
-# reads it: one pattern list, `\`-continued, up to the `)` that closes it.
+# The first case arm of is_resync_surface_path(): one pattern list,
+# `\`-continued, up to the `)` that closes it.
 land_patterns() {
     awk '
         /^is_resync_surface_path\(\) \{$/ { infn = 1; next }
@@ -1163,14 +1163,23 @@ land_patterns() {
 TABLE="$(table_patterns "$SHARED_FN")" || exit 1
 LAND="$(land_patterns)"
 [[ -n "$LAND" ]] || { echo "FATAL: could not read is_resync_surface_path() from $LAND_RESYNC" >&2; exit 1; }
-# Two paths are resync output that land-resync-commit.sh's list does not name,
-# each for a documented reason: package.json is resync-installed.sh's #4285
-# field edit, and .loom/AGENTS.md is the guide the daemon's payload resync
-# writes (Rule::Guide), which the script only creates when absent. Everything
-# else must agree with land's list exactly.
-EXTRAS=$'package.json\n.loom/AGENTS.md'
-assert_eq "$LAND" "$(grep -vxF -f <(printf '%s\n' "$EXTRAS") <<<"$TABLE")" "the classifier's surface table mirrors is_resync_surface_path() exactly"
-assert_eq "$(sort <<<"$EXTRAS")" "$(grep -xF -f <(printf '%s\n' "$EXTRAS") <<<"$TABLE" | sort)" "the classifier also knows the two paths only resync-installed.sh / the payload resync write"
+# The two lists differ only as declared:
+#  - Table-only: package.json is resync output that land-resync-commit.sh's
+#    list does not name, for a documented reason: it is resync-installed.sh's
+#    #4285 field edit.
+#  - Land-only: .agents/hooks.json (#17432). The landing helper names the
+#    candidate path before checking its content. The classifier checks content
+#    via _resync_agents_hooks_wiring (#17377) outside its path table.
+#  - .loom/AGENTS.md (#17435) used to be table-only too; both staging
+#    classifiers name it now, so it must stay in BOTH lists.
+EXTRAS=$'package.json'
+PROVED=$'.agents/hooks.json'
+assert_eq "$(grep -vxF -f <(printf '%s\n' "$PROVED") <<<"$LAND")" "$(grep -vxF -f <(printf '%s\n' "$EXTRAS") <<<"$TABLE")" "the classifier's surface table mirrors is_resync_surface_path() exactly, save the declared differences"
+assert_eq "$(sort <<<"$EXTRAS")" "$(grep -xF -f <(printf '%s\n' "$EXTRAS") <<<"$TABLE" | sort)" "the classifier also knows the one path only resync-installed.sh writes"
+assert_eq "$PROVED" "$(grep -xF -f <(printf '%s\n' "$PROVED") <<<"$LAND")" "land-resync-commit.sh names .agents/hooks.json as a candidate"
+assert_eq yes "$(grep -qF '[[ "$p" == .agents/hooks.json ]]' <<<"$SHARED_FN" && echo yes || echo no)" "the classifier admits .agents/hooks.json through its wiring proof"
+assert_eq "" "$(grep -xF -f <(printf '%s\n' "$PROVED") <<<"$TABLE")" "no table entry admits .agents/hooks.json without the proof"
+assert_eq ".loom/AGENTS.md" "$(grep -xF -f <(printf '%s\n' ".loom/AGENTS.md") <<<"$LAND")" "land-resync-commit.sh names the backfilled guide .loom/AGENTS.md (#17435)"
 
 # =====================================================================
 # 4. The prose: each role carries the rule once, with its dispositions

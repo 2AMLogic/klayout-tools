@@ -114,7 +114,9 @@ could not release it (the keys do not approve), in a queue Doctor never lists.
   the PR forever. The tick makes one `gh pr edit` (`loom:changes-requested`
   on, `loom:pr` off, `loom:blocked` off only when the other-holds read
   succeeded and said none stands) and posts one comment linking the ee
-  review.
+  review. When that head is the recorded result of a one-cycle Doctor grant,
+  the verb answers `action=capped`. Champion keeps the ratification park and
+  swaps the verdict labels. The blocking EE review closes the granted cycle.
 - **Idempotent per head.** The routing notice opens with the ordinary
   `ratification-release-respected` marker and carries
   `<!-- champion:ratification-doctor head=<sha> -->` on a line of its own —

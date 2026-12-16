@@ -203,7 +203,13 @@ holds") or a human's; nothing auto-releases.
   artifact's body to populate `Evidence::declared`; an artifact whose only
   blocker reference is NOT inside a park record is reported as **PROSE-ONLY**
   (`stale_blocked::undeclared`), separate from **UNDOCUMENTED** (no blocker
-  reference anywhere). Its forge reads are batched (#10480: one REST + ETag
+  reference anywhere). A `loom:epic-phase` issue's `**Epic**: #N` line names
+  its **parent epic**, not a blocker: the parent stays open until every phase
+  closes, so this pass and the close-triggered notifier never count it
+  (#17442). Every other phrase (`Blocked by`, `Depends on`, `Requires`, a
+  park record, a `## Dependencies` entry) is still read there, and an issue
+  without the label reads `**Epic** #N` as a reference as before. Its forge
+  reads are batched (#10480: one REST + ETag
   listing, REST blocker reads, one GraphQL query per 100 issues) and run under
   a **budget floor**: after the listing it reads the free `/rate_limit` probe,
   and if the run's projected cost would leave fewer than
