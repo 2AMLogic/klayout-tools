@@ -17,6 +17,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,7 +45,7 @@ def _snippet() -> dict:
     """The namespace the section's first ``python`` block defines."""
     text = _GUIDE.read_text(encoding="utf-8")
     section = re.search(
-        rf"^{re.escape(_SECTION)}[ \t]*\n(.*?)(?=^#{1, 2} |\Z)",
+        rf"^{re.escape(_SECTION)}[ \t]*\n(.*?)(?=^#{{1,2}} |\Z)",
         text,
         flags=re.MULTILINE | re.DOTALL,
     )
@@ -247,3 +248,43 @@ def test_a_usage_error_is_argparse_exit_2_with_no_envelope(tmp_path, monkeypatch
     assert error.code == 2
     assert error.envelope is None
     assert "usage:" in error.stderr
+
+
+_HARNESS_BLOCK = 'BLOCK = "harness"\n'
+_LATER_BLOCK = 'BLOCK = "later"\n'
+
+
+def _guide_with_a_later_block(
+    tmp_path, monkeypatch, heading: str, fence: str | None
+) -> None:
+    """A guide standing in for ``_GUIDE``: the harness section, whose
+    ``###`` subsection holds the ``python`` fence ``fence`` -- or nothing,
+    when ``fence`` is ``None`` -- then a ``heading`` (``#`` or ``##``) and a
+    later section with a ``python`` block of its own."""
+    harness = "" if fence is None else f"```python\n{fence}```\n\n"
+    guide = tmp_path / "sim.md"
+    guide.write_text(
+        f"# `klt sim`\n\n{_SECTION}\n\nText.\n\n### The reference submit\n\n"
+        f"{harness}{heading} Later\n\n```python\n{_LATER_BLOCK}```\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_GUIDE", guide)
+
+
+@pytest.mark.parametrize("heading", ["##", "#"])
+def test_a_later_python_block_leaves_the_harness_block_the_one_run(
+    tmp_path, monkeypatch, heading
+):
+    _guide_with_a_later_block(tmp_path, monkeypatch, heading, _HARNESS_BLOCK)
+
+    assert _snippet()["BLOCK"] == "harness"
+
+
+@pytest.mark.parametrize("heading", ["##", "#"])
+def test_a_section_without_a_fence_asserts_even_with_a_later_block_to_run(
+    tmp_path, monkeypatch, heading
+):
+    _guide_with_a_later_block(tmp_path, monkeypatch, heading, None)
+
+    with pytest.raises(AssertionError, match="has no python block"):
+        _snippet()
