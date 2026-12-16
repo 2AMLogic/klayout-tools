@@ -128,6 +128,18 @@ class IntegrityNet:
     (``--parasitic-variant``, issue #3056) marks a net whose series R and
     ground C were both deliberately omitted: its lone node then has no
     emitted element by design, so it is not reported as an orphan.
+
+    Issue #9918 adds the inputs of the ``poly_dominance`` finding: the
+    net's lumped series-R terms as ``parasitics.nets[].by_layer[]`` reports
+    them (``poly_resistance_ohm``, the poly role's own term, and
+    ``metal_resistance_ohm``, summed over the metal levels) and its census of
+    the legs it emits -- ``gate_terminal_count`` MOS gate legs, and every
+    non-gate leg as ``"<device>.<terminal>"`` in ``non_gate_terminals``, in
+    emission order; a terminal left on the hub with no leg is in neither.
+    ``poly_dead_end_ohm`` is the part of the poly term that Pass 1 measured as
+    a dead-end gate branch (``None``: not measured). All stay at their
+    defaults for a record built without them, which makes the finding
+    ``not_applicable``.
     """
 
     net_id: int
@@ -138,6 +150,11 @@ class IntegrityNet:
     capacitance_checkable: bool = True
     capacitance_reason: str | None = None
     network_dropped: bool = False
+    poly_resistance_ohm: float = 0.0
+    metal_resistance_ohm: float = 0.0
+    gate_terminal_count: int = 0
+    non_gate_terminals: tuple[str, ...] = ()
+    poly_dead_end_ohm: float | None = None
 
 
 @dataclass
@@ -262,6 +279,11 @@ class IntegrityRecordBuilder:
         capacitance_checkable: bool = True,
         capacitance_reason: str | None = None,
         network_dropped: bool = False,
+        poly_resistance_ohm: float = 0.0,
+        metal_resistance_ohm: float = 0.0,
+        gate_terminal_count: int = 0,
+        non_gate_terminals: tuple[str, ...] = (),
+        poly_dead_end_ohm: float | None = None,
     ) -> None:
         self._nets.append(
             IntegrityNet(
@@ -273,6 +295,11 @@ class IntegrityRecordBuilder:
                 capacitance_checkable=capacitance_checkable,
                 capacitance_reason=capacitance_reason,
                 network_dropped=network_dropped,
+                poly_resistance_ohm=poly_resistance_ohm,
+                metal_resistance_ohm=metal_resistance_ohm,
+                gate_terminal_count=gate_terminal_count,
+                non_gate_terminals=tuple(non_gate_terminals),
+                poly_dead_end_ohm=poly_dead_end_ohm,
             )
         )
 

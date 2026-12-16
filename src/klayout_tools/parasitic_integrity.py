@@ -13,7 +13,10 @@ are additive status values an agent branches on
 *emitted RC model* (the ``R``/``C``/``L`` cards injection actually wrote and
 the bookkeeping that produced them): opens in the distributed-ladder
 connectivity, floating islands, orphan nodes, malformed resistor values,
-cross-net short candidates, and declared-vs-emitted ground capacitance. It
+cross-net short candidates, declared-vs-emitted ground capacitance, and --
+the one check that reads the net's measured role terms rather than its
+emitted cards -- gate poly dominating the series sum of a net that also has
+non-gate terminals (issue #9918). It
 cannot certify geometric opens or shorts -- a layout-level discontinuity the
 extractor measured faithfully is a *good* model of a bad layout, and this
 checker's ``pass`` says nothing about it.
@@ -51,6 +54,7 @@ from .parasitic_integrity_checks import (
     _check_islands,
     _check_open,
     _check_orphans,
+    _check_poly_dominance,
     _check_short_candidates,
     _check_suspicious_resistors,
     _endpoints_known,
@@ -218,6 +222,7 @@ def check_parasitic_network(record: ParasiticNetworkRecord) -> dict[str, Any]:
     suspicious_resistors = 0
     short_candidates = 0
     capacitance_mismatches = 0
+    poly_dominant_nets = 0
     nets_with_findings = 0
     for net in record.nets:
         uid_set, reps = _net_connectivity(index, net.net_id)
@@ -230,6 +235,7 @@ def check_parasitic_network(record: ParasiticNetworkRecord) -> dict[str, Any]:
         capacitance_block = _check_capacitance(
             record, net, index.ground_caps_by_owner.get(net.net_id, [])
         )
+        poly_block = _check_poly_dominance(record, net)
         findings = (
             open_block["status"] == "open"
             or islands_block["count"] > 0
@@ -237,6 +243,7 @@ def check_parasitic_network(record: ParasiticNetworkRecord) -> dict[str, Any]:
             or suspicious_block["count"] > 0
             or shorts_block["count"] > 0
             or capacitance_block["status"] == "mismatch"
+            or poly_block["status"] == "flagged"
         )
         if findings:
             nets_with_findings += 1
@@ -248,6 +255,8 @@ def check_parasitic_network(record: ParasiticNetworkRecord) -> dict[str, Any]:
         short_candidates += shorts_block["count"]
         if capacitance_block["status"] == "mismatch":
             capacitance_mismatches += 1
+        if poly_block["status"] in ("flagged", "expected"):
+            poly_dominant_nets += 1
         nets_report.append(
             {
                 "net": net.net,
@@ -259,6 +268,7 @@ def check_parasitic_network(record: ParasiticNetworkRecord) -> dict[str, Any]:
                 "suspicious_resistors": suspicious_block,
                 "short_candidates": shorts_block,
                 "capacitance": capacitance_block,
+                "poly_dominance": poly_block,
             }
         )
     return {
@@ -276,6 +286,7 @@ def check_parasitic_network(record: ParasiticNetworkRecord) -> dict[str, Any]:
         "suspicious_resistors": suspicious_resistors,
         "short_candidates": short_candidates,
         "capacitance_mismatches": capacitance_mismatches,
+        "poly_dominant_nets": poly_dominant_nets,
         "nets": nets_report,
     }
 
@@ -309,4 +320,5 @@ def empty_integrity_summary(
         "suspicious_resistors": 0,
         "short_candidates": 0,
         "capacitance_mismatches": 0,
+        "poly_dominant_nets": 0,
     }

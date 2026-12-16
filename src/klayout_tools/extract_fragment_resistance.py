@@ -389,6 +389,7 @@ def _region_n_squares(
     dbu: float,
     port_region: kdb.Region | Sequence[kdb.Region] | None = None,
     drawn_region: kdb.Region | None = None,
+    fragment_squares: list[float] | None = None,
 ) -> float:
     """Square count of a net's conductor on one role -- the net-level entry
     point every lumped-R call site in this module uses (issue #2359).
@@ -433,6 +434,9 @@ def _region_n_squares(
     Fragments that are genuinely in *parallel* are still charged in series --
     an acknowledged limitation this split does not address, see
     ``docs/design/extract-fidelity-roadmap.md`` Stage 3.
+
+    ``fragment_squares``, when given, receives each fragment's own count in
+    ``region.merged()`` order (``0.0`` for a skipped one), issue #9918.
     """
     import klayout.db as kdb
 
@@ -452,6 +456,8 @@ def _region_n_squares(
         area_um2 = fragment.area() * dbu * dbu
         perim_um = fragment.perimeter() * dbu
         if area_um2 <= 0.0 or perim_um <= 0.0:
+            if fragment_squares is not None:
+                fragment_squares.append(0.0)
             continue
         squares = _n_squares(area_um2, perim_um)
         # Two opposing interface rows (issue #7028) fix the axis outright;
@@ -471,5 +477,7 @@ def _region_n_squares(
             )
         if directed is not None:
             squares = min(squares, directed)
+        if fragment_squares is not None:
+            fragment_squares.append(squares)
         total += squares
     return total

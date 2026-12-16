@@ -17,10 +17,10 @@ orchestrator so the canary tests can patch them on ``extract_parasitics``:
 - the capacitor read-back, passed in as ``EmitContext.read_capacitance_ff``.
 
 This module is a leaf. Its import chain is ``extract_base ->
-extract_terminal_topology -> extract_parasitic_body -> this module`` (plus
-``extract_abstract`` for instance-name sanitizing), and it never imports
-``extract`` or ``extract_parasitics`` (``tests/test_extract_base_imports.py``
-pins that). Like the rest of the
+extract_terminal_topology -> extract_parasitic_body -> extract_star_gate_poly
+-> this module`` (plus ``extract_abstract`` for instance-name sanitizing), and
+it never imports ``extract`` or ``extract_parasitics``
+(``tests/test_extract_base_imports.py`` pins that). Like the rest of the
 parasitics subsystem it is a **private implementation module, not part of
 the public API**.
 """
@@ -33,11 +33,10 @@ from typing import Any
 
 from .extract_abstract import _sanitize_instance_name
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
-from .extract_parasitic_body import body_adjusted_star_weights
+from .extract_star_gate_poly import star_leg_resistances
 from .extract_terminal_topology import (
     _deck_net_names,
     _tag_slice_origin,
-    _terminal_star_positions_um,
     _unique_net_name,
     emit_reduced_network,
 )
@@ -316,7 +315,8 @@ def emit_star_topology(
 ) -> NetEmission:
     """Star topology (issue #592). The net itself is the hub, and every
     device terminal moves to a fresh leg net with a series resistor back to
-    the hub. The resistor is the net's total R times the terminal's weight.
+    the hub. The resistor is the net's total R times the terminal's weight
+    (dead-end gate poly on the gate legs only, issue #9918).
 
     Terminals in ``hub_only`` stay on the hub with no leg or resistor. These
     are all terminals under ``drop-r`` (issue #3056) and the body-class
@@ -324,11 +324,11 @@ def emit_star_topology(
     """
     entry, net, origin_id = site.entry, site.net, site.origin_id
     emission = NetEmission(net, entry["net"], site.net_uid, site.r_total_ohm)
-    weights = body_adjusted_star_weights(
-        _terminal_star_positions_um(site.terminal_refs), hub_only
+    leg_ohms = star_leg_resistances(
+        site.r_total_ohm, entry, site.terminal_refs, hub_only
     )
-    for i, (term_ref, weight) in enumerate(
-        zip(site.terminal_refs, weights, strict=True)
+    for i, (term_ref, leg_r_ohm) in enumerate(
+        zip(site.terminal_refs, leg_ohms, strict=True)
     ):
         if i in hub_only:
             emission.terminal_reports.append(
@@ -348,7 +348,7 @@ def emit_star_topology(
         device.disconnect_terminal(terminal_def.id())
         device.connect_terminal(terminal_def.id(), leg)
 
-        leg_r_ohm = max(site.r_total_ohm * weight, _MIN_PARASITIC_R_OHM)
+        leg_r_ohm = max(leg_r_ohm, _MIN_PARASITIC_R_OHM)
         ctx.add_resistor(
             f"{site.instance_name}_t{i}",
             leg,

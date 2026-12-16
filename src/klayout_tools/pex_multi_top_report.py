@@ -39,6 +39,7 @@ _INTEGRITY_SUM_KEYS = (
     "suspicious_resistors",
     "short_candidates",
     "capacitance_mismatches",
+    "poly_dominant_nets",
 )
 
 
