@@ -165,16 +165,13 @@ the unit: there a differing `dbu` is itself a difference.
 
 ### Coordinate limits
 
-The per-layer XOR runs KLayout's region booleans, which are not defined at
-the ends of their signed 32-bit coordinates: a coordinate at `2^31 - 1`
-never returns, and a shape `2^31` units wide or tall raises. So each input's
-flattened bounding box is checked before anything is merged — as drawn, and
-again as resampled onto the comparison grid, with each input's own factor —
-and must satisfy both:
-
-- every extreme lies one unit inside the signed 32-bit range, from
-  `-(2^31 - 1)` to `2^31 - 2` database units;
-- no axis spans more than `2^31 - 1` database units.
+To avoid stalls and errors in KLayout's region booleans, the command checks
+each input's flattened bounding box as drawn and after scaling its bounds to
+the comparison grid. It accepts coordinates from `-(2^31 - 1)` to `2^31 - 2`
+database units and declines to process spans greater than `2^31 - 1`
+database units on either axis. On each layer/datatype, the combined extent of
+the two inputs must also fit that span on the comparison grid. All checks run
+before any region is merged.
 
 Geometry beyond either limit skips the XOR for the whole report: the run is
 `different` (exit `3`), `xor_skip_reason` is `boolean_coordinate_range`, every

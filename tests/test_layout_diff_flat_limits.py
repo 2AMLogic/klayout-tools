@@ -158,6 +158,65 @@ def test_resampled_geometry_beyond_the_limit_skips_xor_on_a_shared_grid(
     assert main(["diff", "--flattened", a, b]) == 3
 
 
+@pytest.mark.parametrize("factor", [1, 2])
+def test_combined_projected_span_beyond_the_limit_skips_all_xor(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    factor: int,
+) -> None:
+    monkeypatch.setattr("klayout_tools.layout_diff_flat._BOOLEAN_SPAN_MAX", 100)
+    monkeypatch.setattr(
+        "klayout_tools.layout_diff_flat._on_grid",
+        lambda *args: pytest.fail("the boolean engine was reached"),
+    )
+    # On the comparison grid the boxes span y=0..60 and y=40..101.
+    a, b = _pair(
+        tmp_path,
+        _one_box(
+            kdb.Box(0, 0, 20 // factor, 60 // factor),
+            dbu=0.001 * factor,
+            label="VDD",
+            extra=True,
+        ),
+        _one_box(kdb.Box(10, 40, 30, 101), label="VSS"),
+    )
+
+    assert main(["diff", "--flattened", "--format", "json", a, b]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "different"
+    assert report["comparison_dbu_um"] == 0.001
+    assert report["xor_skip_reason"] == "boolean_coordinate_range"
+    assert [layer["layer"] for layer in report["layers"]] == [7, 34]
+    for layer in report["layers"]:
+        assert layer["xor_polygon_count"] is None
+        assert layer["xor_area_dbu2"] is None
+        assert layer["xor_area_um2"] is None
+    assert report["drawn_layers"]["only_in_a"] == [{"layer": 7, "datatype": 0}]
+    assert report["bbox"]["equal"] is False
+    (labels,) = report["labels"]["layers"]
+    assert [item["text"] for item in labels["only_in_a"]] == ["VDD"]
+    assert [item["text"] for item in labels["only_in_b"]] == ["VSS"]
+
+
+def test_combined_projected_span_at_the_limit_runs_xor_per_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("klayout_tools.layout_diff_flat._BOOLEAN_SPAN_MAX", 100)
+    coarse = _one_box(kdb.Box(0, 0, 10, 30), dbu=0.002)
+    # The combined span across all layers is 102, but layer 34 spans exactly 100.
+    coarse.cell("TOP").shapes(coarse.layer(7, 0)).insert(kdb.Box(0, -1, 1, 0))
+    fine = _one_box(kdb.Box(10, 40, 30, 100))
+    a, b = _pair(tmp_path, fine, coarse)
+
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["xor_skip_reason"] is None
+    assert {layer["layer"]: layer["xor_area_dbu2"] for layer in report["layers"]} == {
+        7: 4,
+        34: 2000,
+    }
+
+
 @pytest.mark.parametrize(
     "box",
     [

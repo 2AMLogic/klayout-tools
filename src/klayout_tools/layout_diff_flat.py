@@ -28,14 +28,13 @@ skipped (``xor_skip_reason`` says why) and the run is ``different``. The
 default mode never normalizes the unit: there a different ``dbu`` is itself a
 difference, by contract.
 
-**Boolean limits** (issue #9956). KLayout's region booleans are not defined
-at the ends of their signed 32-bit coordinates: a coordinate at ``2**31 - 1``
-never returns and a shape ``2**31`` units wide raises. So each side's
-flattened bounding box is checked, as drawn and again as resampled, before
-anything is merged: every extreme must lie one unit inside that range and no
-axis may span more than ``2**31 - 1`` units. Beyond that the XOR is skipped
-with its own reason and null counts, while the drawn layers, the labels and
-the bounding box are still compared.
+**Boolean limits** (issue #9956). Before any region boolean runs, each side's
+flattened bounding box is checked as drawn and on the comparison grid. Every
+extreme must lie one unit inside the signed 32-bit range, and no axis may
+span more than ``2**31 - 1`` units. The combined bounds of both operands on
+each layer must also fit that span on the comparison grid. Beyond these
+limits the XOR is skipped with its own reason and null counts, while the
+drawn layers, labels and bounding box are still compared.
 
 Pure library; the CLI adapter is :mod:`klayout_tools.cli.diff_cmd`.
 """
@@ -70,9 +69,8 @@ _RATIO_TOLERANCE = 1e-9
 #: The signed 32-bit range a KLayout coordinate can hold.
 _COORD_MIN, _COORD_MAX = -(2**31), 2**31 - 1
 
-#: Where the region booleans stay defined: one unit inside that range on both
-#: ends (``merged`` of a box touching ``_COORD_MAX`` never returns), with no
-#: axis spanning more than ``2**31 - 1`` units (one unit wider raises).
+#: Limits for region booleans. A box touching ``_COORD_MAX`` can stall
+#: ``merged()``, and spans beyond ``_BOOLEAN_SPAN_MAX`` can raise errors.
 _BOOLEAN_COORD_MIN, _BOOLEAN_COORD_MAX = _COORD_MIN + 1, _COORD_MAX - 1
 _BOOLEAN_SPAN_MAX = 2**31 - 1
 
@@ -114,6 +112,14 @@ def _um(value: int, dbu: float) -> float:
     return float(Decimal(value) * Decimal(repr(dbu)))
 
 
+def _scaled_bounds(box: Any, factor: int) -> tuple[int, int, int, int]:
+    return box.left * factor, box.bottom * factor, box.right * factor, box.top * factor
+
+
+def _fits_boolean_span(left: int, bottom: int, right: int, top: int) -> bool:
+    return right - left <= _BOOLEAN_SPAN_MAX and top - bottom <= _BOOLEAN_SPAN_MAX
+
+
 def _fits_boolean_limits(box: Any, factor: int = 1) -> bool:
     """Whether ``box``, scaled by ``factor``, is inside the boolean limits.
 
@@ -124,16 +130,9 @@ def _fits_boolean_limits(box: Any, factor: int = 1) -> bool:
     """
     if box.empty():
         return True
-    left, bottom, right, top = (
-        c * factor for c in (box.left, box.bottom, box.right, box.top)
-    )
-    return (
-        all(
-            _BOOLEAN_COORD_MIN <= c <= _BOOLEAN_COORD_MAX
-            for c in (left, bottom, right, top)
-        )
-        and right - left <= _BOOLEAN_SPAN_MAX
-        and top - bottom <= _BOOLEAN_SPAN_MAX
+    bounds = _scaled_bounds(box, factor)
+    return _fits_boolean_span(*bounds) and all(
+        _BOOLEAN_COORD_MIN <= coord <= _BOOLEAN_COORD_MAX for coord in bounds
     )
 
 
@@ -148,6 +147,20 @@ def _xor_skip_reason(
         if not (
             _fits_boolean_limits(info["bbox"])
             and _fits_boolean_limits(info["bbox"], factor)
+        ):
+            return XOR_SKIP_BOOLEAN_RANGE
+
+    # The XOR result can span both operands. Layers present on just one
+    # side are already covered by that side's projected bounds above.
+    boxes_a, boxes_b = a["layer_bboxes"], b["layer_bboxes"]
+    for key in boxes_a.keys() & boxes_b.keys():
+        left_a, bottom_a, right_a, top_a = _scaled_bounds(boxes_a[key], grid.factor_a)
+        left_b, bottom_b, right_b, top_b = _scaled_bounds(boxes_b[key], grid.factor_b)
+        if not _fits_boolean_span(
+            min(left_a, left_b),
+            min(bottom_a, bottom_b),
+            max(right_a, right_b),
+            max(top_a, top_b),
         ):
             return XOR_SKIP_BOOLEAN_RANGE
     return None
@@ -183,6 +196,7 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
     regions: dict[LayerKey, Any] = {}
     shapes: dict[LayerKey, int] = {}
     labels: dict[LayerKey, Counter[LabelKey]] = {}
+    layer_bboxes: dict[LayerKey, kdb.Box] = {}
     bbox = kdb.Box()
     for key, index in _layer_indexes(layout).items():
         region = kdb.Region()
@@ -197,7 +211,9 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
         if count:
             regions[key] = region
             shapes[key] = count
-            bbox += region.bbox()
+            layer_bbox = region.bbox()
+            layer_bboxes[key] = layer_bbox
+            bbox += layer_bbox
     return {
         "file": path,
         # The regions are lazy views over the layout's shapes: the layout must
@@ -208,6 +224,7 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
         "shapes": shapes,
         "labels": labels,
         "bbox": bbox,
+        "layer_bboxes": layer_bboxes,
     }
 
 
@@ -302,11 +319,11 @@ def _side(info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _bbox_tuple(info: dict[str, Any], factor: int) -> tuple[int, ...] | None:
+def _bbox_tuple(info: dict[str, Any], factor: int) -> tuple[int, int, int, int] | None:
     box = info["bbox"]
     if box.empty():
         return None
-    return tuple(c * factor for c in (box.left, box.bottom, box.right, box.top))
+    return _scaled_bounds(box, factor)
 
 
 def flattened_report(
