@@ -18,19 +18,42 @@ if TYPE_CHECKING:
     MetalGroup = tuple[str, kdb.Polygon]
 
 
+#: ``Region.interacting`` tests every nearby cut against each vertex of the
+#: pad it is handed. Above this many pairs, tile rectilinear queries.
+_TILE_ABOVE = 4096
+
+
+def _query_operand(pad: kdb.Polygon, nearby: kdb.Region) -> kdb.Region:
+    """Tile a growing strap when the pad and cuts have only axis-aligned edges.
+
+    On a rectilinear grid the tiles are rectangles and every crossing is
+    integral. With sloped edges KLayout can resolve a cut differently
+    against a tile than against the original pad, even if only the cut
+    has a sloped edge. Keep the whole-pad query in that case.
+    """
+    import klayout.db as kdb
+
+    region = kdb.Region(pad)
+    if (
+        nearby.count() * pad.num_points() > _TILE_ABOVE
+        and pad.is_rectilinear()
+        and all(cut.is_rectilinear() for cut in nearby.each())
+    ):
+        return region.decompose_trapezoids_to_region()
+    return region
+
+
 def _cuts_by_pad(
     metal: kdb.Region, cuts: kdb.Region
 ) -> Iterator[tuple[kdb.Polygon, kdb.Region]]:
     """Find all whole cuts touching each pad in one exact geometry query."""
-    import klayout.db as kdb
-
     if cuts.is_empty():
         return
     cut_index = index_for(cuts)
     for pad in metal.each():
         nearby = cut_index.touching(pad.bbox())
         if not nearby.is_empty():
-            yield pad, nearby.interacting(kdb.Region(pad))
+            yield pad, nearby.interacting(_query_operand(pad, nearby))
 
 
 def _join_via_pads(

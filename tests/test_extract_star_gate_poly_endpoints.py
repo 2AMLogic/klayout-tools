@@ -215,6 +215,34 @@ def test_diode_connected_array_reads_diffusion_once(tmp_path, monkeypatch, extra
     assert reads == {"nfet_sd": 1}
 
 
+MET1, MCON = (68, 20), (67, 44)
+
+
+def _strapped_diode_array(extra_gates):
+    """The diode-connected array under a Metal1 strap that lands an mcon on
+    every finger's li1 pad (issue #9943's fixture). Both merged straps grow
+    with the array, and so does the grouping of the cuts under them."""
+    layout = _diode_connected_array(extra_gates)
+    top = layout.top_cell()
+    xs = [-3000 - 1500 * i for i in range(extra_gates)]
+    top.shapes(layout.layer(*MET1)).insert(kdb.Box(xs[-1] - 500, 1640, 5500, 1960))
+    for x in xs:
+        top.shapes(layout.layer(*MCON)).insert(kdb.Box(x + 160, 1715, x + 330, 1885))
+    return layout
+
+
+def test_metal_strap_over_the_diode_array_keeps_its_poly_classification(tmp_path):
+    plain = _extract(tmp_path, _diode_connected_array(64), "array")
+    strapped = _extract(tmp_path, _strapped_diode_array(64), "strapped_array")
+    # The strap and its 64 mcons run parallel to the li1 they land on, so the
+    # same gate poly is dead-end.
+    assert _dead_end_ohm(strapped) == pytest.approx(_dead_end_ohm(plain), rel=1e-6)
+    dominance = _net(strapped, "GATE")["integrity"]["poly_dominance"]
+    assert dominance["gate_terminal_count"] == 68
+    assert dominance["non_gate_terminal_count"] == 65
+    assert _role_ohm(_net(strapped, "GATE"), "metal1") > 0
+
+
 def _cut(layout, layer, box):
     shapes = layout.top_cell().shapes(layout.layer(*layer))
     kept = kdb.Region(shapes) - kdb.Region(box)
