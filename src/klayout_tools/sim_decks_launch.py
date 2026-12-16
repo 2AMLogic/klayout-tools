@@ -23,7 +23,11 @@ last. Two caller-supplied inits are the one combination refused
 
 The launch record (:attr:`Launch.environment`) has a corner report's
 shapes: ``threads_per_worker`` and ``ngspice_init`` describe the launch
-configuration, never what a later command left in effect.
+configuration, never what a later command left in effect. A generated init
+replaces the executing host's ``~/.spiceinit`` as a corner's does. The
+same stderr warning (:func:`sim_spiceinit.warn`) is emitted when there
+are pending decks and an ambient file to displace (issue #9950).
+``ngspice_init`` is ``None`` when there are no generated init lines.
 
 Imports :mod:`sim_spiceinit` and :mod:`sim_errors` at load time;
 :mod:`sim_decks` imports this module at load time.
@@ -34,7 +38,7 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from .sim_errors import SimError
-from .sim_spiceinit import effective_init, with_thread_pin
+from .sim_spiceinit import effective_init, warn, with_thread_pin
 
 
 class Launch(NamedTuple):
@@ -70,6 +74,10 @@ def resolve(
         if init
         else None
     )
+    # Only pending units write an init file that can displace this host's
+    # ambient file.
+    if units > 0:
+        warn(environment["ngspice_init"])
     return Launch(init, environment)
 
 
