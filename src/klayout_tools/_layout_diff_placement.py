@@ -15,22 +15,26 @@ def fits_coordinates(bounds: Bounds | None) -> bool:
     return bounds is None or all(-(2**31) <= coord < 2**31 for coord in bounds)
 
 
-# KLayout reads a rotation back with float noise (30 degrees as
-# 29.999999999999993) and each cell level adds its own, so placements that
-# split one transform differently across cells carry different noise. Composed
-# exactly, it decides which way a vertex on a half-grid boundary rounds. The
-# composed values are settled to far less than a layout can draw and far more
-# than that noise reaches before they become coefficients.
-_ANGLE_DECIMALS = 9  # degrees: an absolute quantum, as an angle can be near 0
-_MAG_DIGITS = 12  # significant digits: a relative quantum, as mag scales
+def _readback_angle(degrees: float) -> Fraction:
+    """Recover a nanodegree decimal within the precision of the angle readback."""
+    rounded = round(degrees, 9)
+    # KLayout can read 240° as 239.9999999999999° (four float steps).
+    if abs(rounded - degrees) <= 4 * math.ulp(degrees):
+        return Fraction(str(rounded))
+    # Near the horizontal axis, one float step in the cosine spans a larger
+    # angle, e.g. 0.1° reads back as 0.09999999999990612°.
+    cosine = math.cos(math.radians(degrees))
+    candidate = math.cos(math.radians(rounded))
+    if abs(candidate - cosine) <= math.ulp(1.0):
+        return Fraction(str(rounded))
+    return Fraction(str(degrees))
 
 
-def _settled_angle(angle: Fraction) -> Fraction:
-    return round(angle, _ANGLE_DECIMALS)
-
-
-def _settled_mag(mag: Coordinate) -> Fraction:
-    return Fraction(f"{float(mag):.{_MAG_DIGITS}g}")
+def _magnification(value: float) -> Fraction:
+    """Recover simple ratios such as 1/3 only if they give the exact readback."""
+    decimal = Fraction(str(value))
+    ratio = decimal.limit_denominator()
+    return ratio if float(ratio) == value else decimal
 
 
 def _rotation(angle: Fraction) -> tuple[Coordinate, Coordinate]:
@@ -41,9 +45,16 @@ def _rotation(angle: Fraction) -> tuple[Coordinate, Coordinate]:
     cosine: Coordinate = 1
     sine: Coordinate = 0
     if offset:
-        radians = math.radians(min(offset, 90 - offset))
+        acute = min(offset, 90 - offset)
+        radians = math.radians(acute)
         cosine = Fraction(math.cos(radians))
-        sine = cosine if offset == 45 else Fraction(math.sin(radians))
+        if acute == 30:
+            # sin(30°) = 1/2. Keep it exact through scale and translation.
+            sine = Fraction(1, 2)
+        elif acute == 45:
+            sine = cosine
+        else:
+            sine = Fraction(math.sin(radians))
         if offset > 45:
             cosine, sine = sine, cosine
     return ((cosine, sine), (-sine, cosine), (-cosine, -sine), (sine, -cosine))[
@@ -77,14 +88,14 @@ def grid_placement(item: Any, factor: int) -> GridPlacement:
     for element in item.path():
         step = element.specific_cplx_trans()
         dx, dy = placement.point(step.disp.x * factor, step.disp.y * factor)
-        step_angle = Fraction(str(step.angle))
-        angle += -step_angle if placement.mirror else step_angle
+        if step.angle:
+            step_angle = _readback_angle(step.angle)
+            angle += -step_angle if placement.mirror else step_angle
         if step.mag != 1:
-            mag *= Fraction(str(step.mag))
-        cosine, sine = _rotation(_settled_angle(angle))
-        scale = _settled_mag(mag)
+            mag *= _magnification(step.mag)
+        cosine, sine = _rotation(angle)
         placement = GridPlacement(
-            scale * cosine, scale * sine, placement.mirror ^ step.is_mirror(), dx, dy
+            mag * cosine, mag * sine, placement.mirror ^ step.is_mirror(), dx, dy
         )
     return placement
 

@@ -152,12 +152,15 @@ The two streams need not share one. `dbu_equal` says whether they do,
   and instance offsets are expressed in common-grid units before placement.
   The placed outlines are snapped once, then used for bounding boxes and
   merged for XOR. Label comparison retains positions between grid points.
-  Instance rotations and magnifications are composed down the hierarchy and
-  then settled to 1e-9 degrees and 12 significant digits, because KLayout
-  reads a 30° rotation back as 29.999999999999993° and each cell level adds
-  its own noise. Placements that split one transform differently across cells
-  (+30° inside −30° against none) therefore snap and compare alike; a real
-  difference larger than that is still reported.
+  Instance magnifications are composed as fractions. A simple ratio such as
+  1/3 is used if it converts back to the exact magnification read by KLayout.
+  Otherwise the full readback decimal is used. A magnification just below
+  1.25 can therefore snap a box to a different grid point than 1.25.
+  Rotations are composed in degrees. To handle angle readback noise, such as
+  30° reading as 29.999999999999993°, an angle is rounded to the nearest
+  nanodegree only if the change is within a few float steps of the angle
+  or its unit-circle cosine. The half-length component of a 30° rotation
+  and its reflected or complementary angles is exact, including for labels.
   Each unit is taken as a decimal. The grid is their greatest common divisor,
   computed with exact integer arithmetic. It equals the finer unit when the
   coarser is a whole multiple of it.

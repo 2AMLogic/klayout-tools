@@ -6,6 +6,7 @@ float noise. Composing that noise exactly moves a vertex that sits on a
 half-grid boundary to the other side of its rounding.
 """
 
+import math
 from pathlib import Path
 
 import klayout.db as kdb
@@ -94,6 +95,7 @@ def test_equivalent_placements_snap_and_compare_alike(
         pytest.param(
             [(1.25, 30)], [(1.25, 30.001)], id="angle-differs-by-a-millidegree"
         ),
+        pytest.param([(1, 30)], [(1, 29.9999999999)], id="angle-near-exact-half-sine"),
         pytest.param([(1.25, 0)], [(1.250001, 0)], id="magnification-differs-by-1e-6"),
     ],
 )
@@ -105,3 +107,68 @@ def test_placements_that_really_differ_stay_distinct(
     assert report["labels"]["equal"] is False
     assert report["equivalent"] is False
     assert main(["diff", "--flattened", a, b]) == 3
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("smaller", [1.249999999998, math.nextafter(1.25, 0.0)])
+def test_distinct_magnifications_snap_to_different_boxes(
+    tmp_path: Path, reverse: bool, smaller: float
+) -> None:
+    a, b = _pair(tmp_path, reverse, [(1.25, 0)], [(smaller, 0)])
+    report = diff_report(a, b, top="TOP", flattened=True)
+    # On the 0.5 nm grid the two 50 x 50 boxes overlap in a 49 x 49 square.
+    (layer,) = report["layers"]
+    assert layer["xor_area_dbu2"] == 198
+    assert layer["xor_area_um2"] == pytest.approx(0.0000495)
+    small, large = (report["a"], report["b"]) if reverse else (report["b"], report["a"])
+    assert small["bbox_um"]["left"] == small["bbox_um"]["bottom"] == 0.006
+    assert large["bbox_um"]["left"] == large["bbox_um"]["bottom"] == 0.0065
+    assert report["labels"]["equal"] is False
+    assert main(["diff", "--flattened", a, b]) == 3
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("overflow", [False, True])
+@pytest.mark.parametrize(
+    "angle_a, angle_b, offset",
+    [(30, 330, (0, 1)), (60, 120, (1, 0)), (240, 300, (-1, 0))],
+)
+def test_rotated_and_translated_labels_share_an_anchor(
+    tmp_path: Path,
+    reverse: bool,
+    overflow: bool,
+    angle_a: int,
+    angle_b: int,
+    offset: tuple[int, int],
+) -> None:
+    def write(name: str, dbu: float, step: int, angle: int, dx: int, dy: int) -> str:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        top = layout.create_cell("TOP")
+        child = layout.create_cell("CHILD")
+        child.shapes(layout.layer(1, 10)).insert(kdb.Text("NET", step, 0))
+        top.insert(
+            kdb.CellInstArray(
+                child.cell_index(),
+                kdb.ICplxTrans(1, angle, False, dx * step, dy * step),
+            )
+        )
+        if overflow:
+            top.shapes(layout.layer(1, 0)).insert(
+                kdb.Box(0, 0, 200_000_000 * step, step)
+            )
+        path = str(tmp_path / name)
+        layout.write(path)
+        return path
+
+    # The reflected component of the 10 nm anchor is exactly half its length.
+    a = write("a.gds", 0.001, 10, angle_a, 0, 0)
+    b = write("b.gds", 0.0025, 4, angle_b, *offset)
+    if reverse:
+        a, b = b, a
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["a"]["label_count"] == report["b"]["label_count"] == 1
+    assert report["labels"]["equal"] is True
+    assert report["xor_skip_reason"] == ("coordinate_overflow" if overflow else None)
+    assert report["equivalent"] is (not overflow)
+    assert main(["diff", "--flattened", a, b]) == (3 if overflow else 0)
