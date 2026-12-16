@@ -16,8 +16,9 @@ Imports :mod:`sim_decks`, :mod:`sim_decks_batch` and
 lazily, inside the functions that use it. Each slice is collected by
 :func:`sim_decks_collect.collect` under the submitter's PDK policy, so every
 shard is graded against its own worker and the merged report keeps each
-shard's stamp (issue #9399) and, for a shard this client launched, its
-``capacity_wait`` (issue #9944).
+shard's stamp (issue #9399), for a shard this client launched its
+``capacity_wait`` (issue #9944), and each shard's own thread pin and
+generated init (issue #9908).
 """
 
 from __future__ import annotations
@@ -121,9 +122,12 @@ def merge_reports(
     """One deck report from the per-slice reports: units in slice order (the
     request order), recounted, with ``environment.remote`` describing the
     shards -- each keeping its own worker's PDK stamp and comparison (issue
-    #9399) and its ``capacity_wait`` when this client launched it (issue
-    #9944) -- and keeping the first slice's pool diagnostic and report-level
-    ``diagnostics[]``, when any slice reported one."""
+    #9399), its ``capacity_wait`` when this client launched it (issue #9944)
+    and its launch configuration (issue #9908) -- and keeping the first
+    slice's pool diagnostic and report-level ``diagnostics[]``, when any
+    slice reported one. The thread pin and generated init differ per shard
+    (one slice may pin where another did not), so the merged top-level
+    ``environment`` carries neither: each shard's own is the record."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
@@ -137,6 +141,8 @@ def merge_reports(
         (r["diagnostics"] for r in reports if r.get("diagnostics")), []
     )
     environment = dict(base.get("environment") or {})
+    for field in ("threads_per_worker", "ngspice_init"):
+        environment.pop(field, None)
     engine_version = next(
         (
             (r.get("environment") or {}).get("engine_version")

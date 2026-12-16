@@ -1278,6 +1278,30 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
 
+**Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
+carries, for every run that launched units, the launch configuration a
+corner report does:
+`environment.threads_per_worker` (the pin klt launched each pending unit
+with; absent when the ambient environment decided) and
+`environment.ngspice_init` (`{source, lines, sha256}` of the init klt
+generated -- `thread_pin` for the pin alone, `request` when declared
+`options.ngspice_init` lines follow it; `null` when klt generated none, since
+what ngspice then read, a unit's own staged `.spiceinit` or the host's
+`~/.spiceinit`, is not observed). A single-job `batch` report -- the worker's
+own, collected -- exposes both through
+`environment.remote.worker_environment` (`threads_per_worker`, a
+positive integer or `null`; `ngspice_init`, the same bounded shape as a
+corner job's or `null`), read from the collected worker report -- for a
+failed job that left a usable one too. A split report keeps each shard's own
+`threads_per_worker` and `ngspice_init` beside its `unit_ids` on every
+`environment.remote.shards[]` entry, on `--attach` as well, and carries
+neither at the top level: one shard pins where another does not. Missing
+evidence stays `null` -- an older runner, a job whose units are reported from
+their completion records, a shard that collected nothing -- and the client's
+own request is never the fallback. The fields describe the launch
+configuration; a caller init line or a netlist `.control` command can override
+the pin afterwards. Additive fields only; no `schema_version` bump.
+
 `klt sim --backend batch --dry-run`'s `published_runner.images[]` entries
 (issue #5851) gain the additive `ngspice_version` and `pdk_snapshot` fields
 each AMI-manifest image publishes, `null` for a legacy entry — the same

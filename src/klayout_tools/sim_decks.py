@@ -90,6 +90,7 @@ from . import (
     sim_batch,
     sim_batch_plan,
     sim_deck_expand,
+    sim_decks_launch,
     sim_decks_staging,
     sim_memory_cap,
     sim_staging,
@@ -104,7 +105,11 @@ from .sim_remote_common import (
     require_remote_config,
     wait_for_remote_ssh,
 )
-from .sim_spiceinit import add_deck_init_hints, validate_ngspice_init, write_spiceinit
+from .sim_spiceinit import (
+    add_deck_init_hints,
+    validate_ngspice_init,
+    write_deck_spiceinit,
+)
 
 #: Top-level request field that marks a deck-list request.
 DECKS_FIELD = "decks"
@@ -252,7 +257,7 @@ def plan_deck_units(
     Raises ``sim.SimError`` naming the offending ``request.decks[i]`` field
     for every rejection.
     """
-    from .sim import DEFAULT_TIMEOUT_S
+    from .sim import DEFAULT_TIMEOUT_S, _validate_threads_per_worker
 
     decks = request.get(DECKS_FIELD)
     if not isinstance(decks, list) or not decks:
@@ -284,6 +289,9 @@ def plan_deck_units(
     # a malformed value is a named error before any unit runs or anything
     # is uploaded, never a silently dropped option.
     ngspice_init_lines = validate_ngspice_init(options.get("ngspice_init"))
+    # Issue #9908: the thread pin is the corner path's, validated the same
+    # way and by name in the check every backend funnels through.
+    _validate_threads_per_worker(options.get("threads_per_worker"))
     roots = sim_staging.host_resolved_roots(request)
     seen_ids: set[str] = set()
     units: list[dict[str, Any]] = []
@@ -310,32 +318,9 @@ def plan_deck_units(
             )
         )
     if ngspice_init_lines:
-        _refuse_staged_spiceinit(units)
+        sim_decks_launch.refuse_staged_spiceinit(units)
     sim_xspice_bridge.validate_deck_units(units)
     return units
-
-
-def _refuse_staged_spiceinit(units: list[dict[str, Any]]) -> None:
-    """Refuse a unit that stages its own ``.spiceinit`` while
-    ``options.ngspice_init`` is set (issue #5738): the runner materializes
-    the option at exactly ``<unit_dir>/.spiceinit``, and a staged deck,
-    input, or include landing on that same name would be silently
-    overwritten -- letting either side win silently is this issue's own
-    defect class, so the combination is rejected by name instead (the
-    ``_reject_corner_only_fields`` reasoning)."""
-    for unit in units:
-        staged = (
-            unit["deck"]["name"],
-            *(item["name"] for item in unit["inputs"]),
-            *(item["name"] for item in unit["includes"]),
-        )
-        if ".spiceinit" in staged:
-            raise _deck_error(
-                f"deck unit {unit['id']!r} stages a file named '.spiceinit' "
-                "while options.ngspice_init is set -- both write the same "
-                "file in the unit's directory; remove the staged file or "
-                "the option"
-            )
 
 
 def _reject_corner_only_fields(request: dict[str, Any]) -> None:
@@ -846,11 +831,14 @@ def run_deck_unit(
     in, and ``ngspice -b <deck>`` runs with ``unit_dir`` as ``cwd`` --
     exactly the invocation a local ``ngspice -b`` in the caller's own
     harness would be, so its stdout/stderr bytes are comparable evidence.
-    ``ngspice_init`` (issue #5738, the already-validated
-    ``options.ngspice_init`` lines -- see
-    ``sim_spiceinit.validate_ngspice_init``) is materialized as
-    ``unit_dir/.spiceinit`` after the unit's files are copied in and
-    before the engine spawns, so ``cwd=unit_dir`` makes ngspice read it.
+    ``ngspice_init`` (issue #5738, the already-validated init lines -- see
+    ``sim_spiceinit.validate_ngspice_init``) is what klt generates for the
+    unit: ``options.ngspice_init``, preceded by the thread pin when one is in
+    effect (issue #9908). It is materialized as ``unit_dir/.spiceinit``
+    after the unit's files are copied in and before the engine spawns, so
+    ``cwd=unit_dir`` makes ngspice read it; a ``.spiceinit`` the unit staged
+    itself follows the generated lines
+    (:func:`sim_spiceinit.write_deck_spiceinit`).
     Streams are captured as raw bytes and written unmodified; a timeout
     keeps whatever the engine emitted before it was killed; a spawn failure
     leaves empty stream files so the result shape is uniform. Never raises
@@ -866,14 +854,15 @@ def run_deck_unit(
         if parent:
             os.makedirs(parent, exist_ok=True)
     _copy_unit_files(unit, unit_dir=unit_dir, staging_root=staging_root)
-    # Issue #5738: materialize options.ngspice_init in the unit's own
+    # Issue #5738: materialize the generated init in the unit's own
     # directory -- `_spawn_engine` runs with cwd=unit_dir, so ngspice reads
     # exactly this file before touching the deck. Only called with lines
     # set: the directory was just recreated (no stale file can exist), and
     # a caller-staged '.spiceinit' input -- the documented pre-#5738
-    # workaround -- must survive untouched when the option is unset.
+    # workaround -- is the one file klt leaves in place when it writes its
+    # own (issue #9908).
     if ngspice_init:
-        write_spiceinit(unit_dir, ngspice_init)
+        write_deck_spiceinit(unit_dir, ngspice_init)
     input_key = _unit_input_key(unit, staging_root=staging_root)
 
     deck_name = unit["deck"]["name"]
@@ -1820,7 +1809,9 @@ def run_deck_request(
     report's ``environment.remote.capacity_wait.source`` says ``flag``.
 
     Every unit writes its streams and declared outputs under ``artifacts_dir``,
-    which defaults to ``.klt/sim/`` next to the request file.
+    which defaults to ``.klt/sim/`` next to the request file. A run on
+    ``local``/``local-parallel`` pins ngspice's thread count and records its
+    launch configuration (:mod:`sim_decks_launch`, issue #9908).
 
     ``resume`` (``local``/``local-parallel``/``batch``; issue #3957) skips
     every unit whose ``<outdir>/<id>/unit.json`` completion record matches
@@ -1904,6 +1895,9 @@ def run_deck_request(
 
     # Issue #8373: the memory cap, applied where the deck pool is built.
     workers, pool_env = sim_memory_cap.resolve_deck_pool(backend, max_workers, options)
+    launch = sim_decks_launch.resolve(  # issue #9908: pinned where the units run
+        options.get("threads_per_worker"), workers, len(pending), ngspice_init_lines
+    )
     report = _run_decks_local(
         pending,
         staging_root=request_dir,
@@ -1911,9 +1905,11 @@ def run_deck_request(
         ngspice_binary=ngspice_binary,
         max_workers=workers,
         backend=backend,
-        ngspice_init=ngspice_init_lines,
+        ngspice_init=launch.init,
     )
     report["environment"].update(pool_env)
+    if pending:
+        report["environment"].update(launch.environment)
     if resume:
         sim_decks_resume._apply_resume(report, units, resumed)
     apply_engine_host(report["environment"], backend=backend)

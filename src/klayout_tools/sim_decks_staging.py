@@ -34,13 +34,16 @@ _SHARED_STAGED_PREFIX = "sha-"
 #: request document the job actually runs. ``mem_per_worker_mb`` ships
 #: (issue #8373) so the worker's pool obeys the memory cap the client
 #: validated instead of silently ignoring it; the worker applies it to its
-#: own memory, where the pool runs.
+#: own memory, where the pool runs. ``threads_per_worker`` ships (issue
+#: #9908) so the worker's pin is the one the client validated -- an
+#: explicit pin applies to every unit, a one-unit job included.
 WORKER_OPTION_KEYS = (
     "timeout_s",
     "max_workers",
     "ngspice_binary",
     "ngspice_init",
     "mem_per_worker_mb",
+    "threads_per_worker",
 )
 
 
