@@ -13,6 +13,7 @@ from klayout_tools.extract_graph_ports import PinSite
 from klayout_tools.extract_poly_dead_end import _contact_paths
 from klayout_tools.extract_poly_endpoint_geometry import (
     _TILE_ABOVE,
+    MetalContacts,
     _cuts_by_pad,
     metal_components,
 )
@@ -85,6 +86,30 @@ def test_via_joins_all_touching_islands_and_skips_a_pad_hole():
     assert groups.find(("metal0", isolated_pad)) != upper
 
 
+@pytest.mark.parametrize("distant_cuts", [511, 512])
+def test_distant_cuts_preserve_triangular_via_connectivity(distant_cuts):
+    pad = kdb.Polygon(kdb.Box(0, 0, 1100, 30))
+    pad.insert_hole(kdb.Box(9, 9, 15, 11))
+    upper = kdb.Polygon(kdb.Box(-8, 5, -1, 12))
+    via = kdb.Polygon([kdb.Point(-6, 7), kdb.Point(-1, 10), kdb.Point(1, 10)])
+    cuts = kdb.Region(via)
+    for i in range(distant_cuts):
+        x = 20 + 2 * i
+        cuts.insert(kdb.Box(x, 2, x + 1, 3))
+
+    # Only the triangle can bridge the two pads. Use KLayout's whole-pad
+    # result on each side of the threshold as the connectivity reference.
+    assert kdb.Region(via).interacting(kdb.Region(upper)).count() == 1
+    expected = set(cuts.interacting(kdb.Region(pad)).each())
+    assert len(expected - {via}) == distant_cuts
+    l2n = _metal_l2n(pad, cuts, upper=upper)
+    metals, groups = metal_components(l2n, None, set(l2n.layer_names()))
+    joined = groups.find(("metal0", pad)) == groups.find(("metal1", upper))
+    assert joined == (via in expected)
+    contacts = MetalContacts(metals["metal0"], cuts.merged(), groups)
+    assert set(contacts.groups_by_cut) == expected
+
+
 def _strap_with_vias(fingers):
     """One merged strap that picks up a stub per finger, a via under each:
     the li1 strap of the diode-connected array in issue #9943, whose vertex
@@ -133,8 +158,7 @@ def test_vias_under_a_growing_strap_group_in_near_linear_time():
 
 def _random_strap(rng, angle, chamfer):
     """The 32-finger strap with 45-degree corners clipped off random stubs
-    and a hole, turned by ``angle`` degrees: axis-aligned and 45-degree
-    edges tile exactly, other angles must keep the whole-pad query."""
+    and an optional hole, turned by ``angle`` degrees."""
     strap, _ = _strap_with_vias(32)
     if chamfer:
         for i in range(32):
@@ -198,14 +222,18 @@ def _cuts_near(rng, pad):
 @pytest.mark.parametrize(
     ("angle", "chamfer"), [(0, False), (0, True), (30, False), (30, True)]
 )
+@pytest.mark.parametrize("rectilinear_cuts", [False, True])
 @pytest.mark.parametrize("seed", range(3))
-def test_grouping_equals_a_whole_pad_query(seed, angle, chamfer):
+def test_grouping_equals_a_whole_pad_query(seed, angle, chamfer, rectilinear_cuts):
     rng = random.Random(seed)
     pad = _random_strap(rng, angle, chamfer)
     cuts = _cuts_near(rng, pad)
+    if rectilinear_cuts:
+        cuts = cuts.extents().merged()
     (polygon,) = pad.each()
-    assert polygon.is_halfmanhattan() == (angle == 0)
-    # Enough cuts under enough vertices to be tiled, had the pad stayed axis-aligned.
+    assert polygon.is_rectilinear() == (angle == 0 and not chamfer)
+    assert all(cut.is_rectilinear() for cut in cuts.each()) == rectilinear_cuts
+    # Exercise the large-query path for both rectilinear and sloped inputs.
     assert polygon.num_points() * cuts.count() > _TILE_ABOVE
     whole = {}
     for pad_polygon in pad.each():
@@ -216,7 +244,7 @@ def test_grouping_equals_a_whole_pad_query(seed, angle, chamfer):
     grouped = dict(_cuts_by_pad(pad, cuts))
     assert set(grouped) == set(whole)
     for pad_polygon, touching in whole.items():
-        assert (grouped[pad_polygon] ^ touching).is_empty()
+        assert set(grouped[pad_polygon].each()) == set(touching.each())
 
 
 @pytest.mark.parametrize(

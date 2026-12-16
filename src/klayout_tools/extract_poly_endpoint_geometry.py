@@ -19,26 +19,27 @@ if TYPE_CHECKING:
 
 
 #: ``Region.interacting`` tests every nearby cut against each vertex of the
-#: pad it is handed. Beyond this many cut-vertex pairs the pad is tiled first.
+#: pad it is handed. Above this many pairs, tile rectilinear queries.
 _TILE_ABOVE = 4096
 
 
-def _query_operand(pad: kdb.Polygon, nearby_count: int) -> kdb.Region:
-    """The ``other`` operand for the cuts near ``pad``.
+def _query_operand(pad: kdb.Polygon, nearby: kdb.Region) -> kdb.Region:
+    """Tile a growing strap when the pad and cuts have only axis-aligned edges.
 
-    A merged strap can grow with its cuts -- a diode-connected array's li1
-    strap takes a stub per finger -- so one exact test per cut against the
-    whole polygon costs cuts x vertices (issue #9943). Above a few thousand
-    pairs the pad goes in as trapezoids: four vertices each, however many
-    cuts land on it. A cut touches a tile iff it touches the pad, so the
-    grouping is the same. The tiling is exact only for horizontal, vertical
-    and 45-degree edges; any other pad keeps the whole-polygon query.
+    On a rectilinear grid the tiles are rectangles and every crossing is
+    integral. With sloped edges KLayout can resolve a cut differently
+    against a tile than against the original pad, even if only the cut
+    has a sloped edge. Keep the whole-pad query in that case.
     """
     import klayout.db as kdb
 
     region = kdb.Region(pad)
-    if nearby_count * pad.num_points() > _TILE_ABOVE and pad.is_halfmanhattan():
-        region = region.decompose_trapezoids_to_region()
+    if (
+        nearby.count() * pad.num_points() > _TILE_ABOVE
+        and pad.is_rectilinear()
+        and all(cut.is_rectilinear() for cut in nearby.each())
+    ):
+        return region.decompose_trapezoids_to_region()
     return region
 
 
@@ -52,7 +53,7 @@ def _cuts_by_pad(
     for pad in metal.each():
         nearby = cut_index.touching(pad.bbox())
         if not nearby.is_empty():
-            yield pad, nearby.interacting(_query_operand(pad, nearby.count()))
+            yield pad, nearby.interacting(_query_operand(pad, nearby))
 
 
 def _join_via_pads(
