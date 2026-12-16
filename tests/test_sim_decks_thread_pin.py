@@ -234,6 +234,105 @@ class TestImplicitPin:
         assert "ngspice_init" not in again["environment"]
 
 
+class TestAmbientInitWarning:
+    """The init klt generates replaces the executing host's `~/.spiceinit`
+    exactly as a corner's does (issue #9950): the corner path's warning is
+    said once, where `sim_decks_launch.resolve` runs, and only when there
+    is an ambient file to displace."""
+
+    def _home(self, tmp_path, monkeypatch, home_init="set ngbehavior=hsa\n"):
+        home = tmp_path / "home"
+        home.mkdir(exist_ok=True)
+        if home_init is not None:
+            (home / ".spiceinit").write_text(home_init)
+        monkeypatch.setenv("HOME", str(home))
+
+    @pytest.mark.parametrize(
+        ("count", "options", "source"),
+        [
+            (2, {"max_workers": 2}, "thread_pin"),
+            (2, {"max_workers": 2, "ngspice_init": ["set numdgt=12"]}, "request"),
+            (1, {"threads_per_worker": 2}, "thread_pin"),
+            (2, {"max_workers": 1, "ngspice_init": ["set numdgt=12"]}, "request"),
+        ],
+        ids=["pin", "pin-and-declared", "explicit-pin", "declared-alone"],
+    )
+    def test_a_generated_init_warns_once_when_it_displaces_the_home_file(
+        self, tmp_path, monkeypatch, capsys, count, options, source
+    ):
+        self._home(tmp_path, monkeypatch)
+        report = run_local(
+            tmp_path, _decks(tmp_path, count, backend="local-parallel", **options)
+        )
+        assert report["status"] == "pass"
+        assert _spiceinits(tmp_path)  # klt's own file is what displaced it
+        assert report["environment"]["ngspice_init"]["source"] == source
+        err = capsys.readouterr().err
+        assert err.count("klt: warning:") == 1
+        assert (
+            "replaces (does not merge with) the ambient init file ~/.spiceinit;" in err
+        )
+        assert str(tmp_path / "home") not in err
+
+    @pytest.mark.parametrize(
+        "options",
+        [{"threads_per_worker": 2}, {"ngspice_init": ["set numdgt=12"]}],
+        ids=["explicit-pin", "declared-alone"],
+    )
+    def test_a_fully_resumed_run_does_not_warn(
+        self, tmp_path, monkeypatch, capsys, options
+    ):
+        self._home(tmp_path, monkeypatch)
+        request = _decks(tmp_path, count=1, backend="local-parallel", **options)
+        assert run_local(tmp_path, request)["status"] == "pass"
+        assert capsys.readouterr().err.count("klt: warning:") == 1
+        init_path = tmp_path / "out" / "d0" / ".spiceinit"
+        stamp = init_path.stat().st_mtime_ns
+
+        request["options"]["resume"] = True
+        report = run_local(tmp_path, request)
+        assert report["status"] == "pass"
+        assert report["environment"]["resume"]["resumed_units"] == 1
+        assert init_path.stat().st_mtime_ns == stamp
+        assert "klt: warning:" not in capsys.readouterr().err
+
+    def test_a_host_without_a_home_file_is_silent(self, tmp_path, monkeypatch, capsys):
+        self._home(tmp_path, monkeypatch, home_init=None)
+        report = run_local(
+            tmp_path, _decks(tmp_path, backend="local-parallel", max_workers=2)
+        )
+        assert report["status"] == "pass"
+        assert _spiceinits(tmp_path) == [f"{_PIN}\n", f"{_PIN}\n"]
+        assert "klt: warning:" not in capsys.readouterr().err
+
+    def test_no_generated_init_is_silent_and_reports_none(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        self._home(tmp_path, monkeypatch)
+        report = run_local(
+            tmp_path, _decks(tmp_path, count=1, backend="local-parallel", max_workers=4)
+        )
+        assert report["status"] == "pass"
+        assert _spiceinits(tmp_path) == []
+        assert report["environment"]["ngspice_init"] is None
+        assert "klt: warning:" not in capsys.readouterr().err
+
+    def test_the_worker_says_it_once_on_a_batch_run(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # Only the executing host sees its own `~/.spiceinit`, and the client
+        # never resolves the pin: the fake fleet's in-process worker is the
+        # one warning, once.
+        self._home(tmp_path, monkeypatch)
+        _done_fleet(monkeypatch)
+        report = _run(tmp_path, _decks(tmp_path, batch=True, max_workers=2))
+        assert report["status"] == "pass"
+        assert _worker(report)["ngspice_init"]["source"] == "thread_pin"
+        err = capsys.readouterr().err
+        assert err.count("klt: warning:") == 1
+        assert "replaces (does not merge with)" in err
+
+
 class TestStagedSpiceinit:
     """A `.spiceinit` the unit stages itself is kept, after the pin."""
 
