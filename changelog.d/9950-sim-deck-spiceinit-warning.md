@@ -7,6 +7,6 @@
   deck path now emits the same `klt: warning:` line, once, on the host that
   runs the units — the client on `local-parallel`, the worker on
   `remote`/`batch` — whenever it generated an init (the thread pin or
-  declared `options.ngspice_init` lines) and an ambient init file is there to
-  displace. Silent on a host with no `~/.spiceinit`, and on a run that
-  generated no init, whose `environment.ngspice_init` stays `null`.
+  declared `options.ngspice_init` lines) for a pending deck and an ambient
+  init file is there to displace. Fully resumed deck runs are silent, as
+  are launches without a generated init or without a host `~/.spiceinit`.

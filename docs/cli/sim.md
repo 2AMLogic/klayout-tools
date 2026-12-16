@@ -631,10 +631,10 @@ Two stderr warnings (stdout JSON unaffected, silent when no
 own `.spiceinit` **replaced** it rather than merging. Each names the file as
 `~/.spiceinit`, never by its expanded path
 ([#8975](https://github.com/2AMLogic/klayout-tools/issues/8975)). A deck list
-emits the **replaced** warning too, once, on the host that runs the units — the
-only one that can see its own ambient file — whenever klt generated an init
-for them, thread pin or declared lines; a deck run that generated none is
-silent ([#9950](https://github.com/2AMLogic/klayout-tools/issues/9950)).
+emits the **replaced** warning once on the executing host when klt generates
+an init for a pending deck, whether from a thread pin or declared lines.
+A fully resumed deck run is silent
+([#9950](https://github.com/2AMLogic/klayout-tools/issues/9950)).
 
 ### Transient noise coverage (ngspice, [#2985](https://github.com/2AMLogic/klayout-tools/issues/2985))
 
@@ -1128,9 +1128,9 @@ of the `.spiceinit` klt writes in its directory. The pool is the one resolved
 on the executing host -- `$KLT_SIM_MAX_WORKERS` and `options.mem_per_worker_mb`
 included -- and a unit whose own `inputs[]` stage a `.spiceinit` keeps those
 bytes after the pin, so they override it as a declared line does. The file
-klt generates replaces the executing host's `$HOME/.spiceinit` rather than
-merging with it, and says so with the corner path's stderr warning when one
-is there to displace
+klt generates for each pending deck takes the place of the executing host's
+`$HOME/.spiceinit`. If the ambient file exists, klt emits the corner path's
+stderr warning once
 ([#9950](https://github.com/2AMLogic/klayout-tools/issues/9950)). See
 "Pre-composed decks".
 

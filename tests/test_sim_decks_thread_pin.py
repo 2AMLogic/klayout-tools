@@ -274,6 +274,28 @@ class TestAmbientInitWarning:
         )
         assert str(tmp_path / "home") not in err
 
+    @pytest.mark.parametrize(
+        "options",
+        [{"threads_per_worker": 2}, {"ngspice_init": ["set numdgt=12"]}],
+        ids=["explicit-pin", "declared-alone"],
+    )
+    def test_a_fully_resumed_run_does_not_warn(
+        self, tmp_path, monkeypatch, capsys, options
+    ):
+        self._home(tmp_path, monkeypatch)
+        request = _decks(tmp_path, count=1, backend="local-parallel", **options)
+        assert run_local(tmp_path, request)["status"] == "pass"
+        assert capsys.readouterr().err.count("klt: warning:") == 1
+        init_path = tmp_path / "out" / "d0" / ".spiceinit"
+        stamp = init_path.stat().st_mtime_ns
+
+        request["options"]["resume"] = True
+        report = run_local(tmp_path, request)
+        assert report["status"] == "pass"
+        assert report["environment"]["resume"]["resumed_units"] == 1
+        assert init_path.stat().st_mtime_ns == stamp
+        assert "klt: warning:" not in capsys.readouterr().err
+
     def test_a_host_without_a_home_file_is_silent(self, tmp_path, monkeypatch, capsys):
         self._home(tmp_path, monkeypatch, home_init=None)
         report = run_local(
