@@ -410,6 +410,30 @@ def _wire_rc_lines(
     return [f"set_wire_rc -layer {io_spec['layer_v']}"]
 
 
+def _pdn_stripe_call(strap: dict[str, Any]) -> str:
+    """The ``add_pdn_stripe`` Tcl for one validated ``request.power.straps[]``
+    entry: ``-spacing`` only when ``strap["spacing_um"]`` was given (issue
+    #1133), then ``-followpins`` and ``-extend_to_boundary`` (issue #9946)
+    only when that strap asked for them. Flag order (``-width`` ->
+    ``-spacing`` -> ``-pitch`` -> ``-offset``) matches real platform PDN
+    configs verbatim -- e.g. gf180's own ``pdn_grid_strategy_9t_6M.cfg``:
+    ``add_pdn_stripe -layer {Metal4} -width {4.480} -spacing {0.56}
+    -pitch {44.8} -offset {22.4}``.
+    """
+    call = (
+        f"add_pdn_stripe -grid {{grid}} -layer {{{strap['layer']}}} "
+        f"-width {{{strap['width_um']}}}"
+    )
+    if strap["spacing_um"] is not None:
+        call += f" -spacing {{{strap['spacing_um']}}}"
+    call += f" -pitch {{{strap['pitch_um']}}} -offset {{{strap['offset_um']}}}"
+    if strap["followpins"]:
+        call += " -followpins"
+    if strap["extend_to_boundary"]:
+        call += " -extend_to_boundary"
+    return call
+
+
 def _power_delivery_lines(
     power: dict[str, Any],
     cell_library: str,
@@ -441,8 +465,12 @@ def _power_delivery_lines(
 
     Builds a single flat standard-cell PDN grid from ``power["straps"]``
     (already validated/normalized by :func:`_validate_power`): one
-    ``add_pdn_stripe`` per strap (with ``-spacing`` when ``strap["spacing_um"]``
-    was given -- issue #1133), ``add_pdn_connect`` between each consecutive
+    ``add_pdn_stripe`` per strap (:func:`_pdn_stripe_call`, which adds
+    ``-spacing`` for a given ``spacing_um`` -- issue #1133 -- and
+    ``-extend_to_boundary`` as the last token when
+    ``strap["extend_to_boundary"]`` is set -- issue #9946, the opt-in that
+    carries a strap out to the die bounds so abutting copies of a block
+    share one supply), ``add_pdn_connect`` between each consecutive
     pair (in the order the request lists them -- matching every real ORFS
     platform's own pdn config, whose stripes are always listed bottom-to-top
     with each pair connected to its immediate neighbor only; via-stack
@@ -485,24 +513,7 @@ def _power_delivery_lines(
         f"define_pdn_grid -name {{grid}} -voltage_domains {{CORE}} "
         f"-pins {{{top_layer}}}"
     )
-    for strap in straps:
-        # Flag order (`-width` -> `-spacing` -> `-pitch` -> `-offset`)
-        # matches real platform PDN configs verbatim -- e.g. gf180's own
-        # `pdn_grid_strategy_9t_6M.cfg`: `add_pdn_stripe -layer {Metal4}
-        # -width {4.480} -spacing {0.56} -pitch {44.8} -offset {22.4}`
-        # (issue #1133).
-        stripe_call = (
-            f"add_pdn_stripe -grid {{grid}} -layer {{{strap['layer']}}} "
-            f"-width {{{strap['width_um']}}}"
-        )
-        if strap["spacing_um"] is not None:
-            stripe_call += f" -spacing {{{strap['spacing_um']}}}"
-        stripe_call += (
-            f" -pitch {{{strap['pitch_um']}}} -offset {{{strap['offset_um']}}}"
-        )
-        if strap["followpins"]:
-            stripe_call += " -followpins"
-        lines.append(stripe_call)
+    lines += [_pdn_stripe_call(strap) for strap in straps]
     for lower, upper in zip(straps, straps[1:], strict=False):
         connect_spec = _pdn_connect_spec(power, lower["layer"], upper["layer"])
         connect_call = (
