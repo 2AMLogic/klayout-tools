@@ -173,6 +173,48 @@ def test_free_gate_finger_stays_off_the_head_with_disjoint_diffusion_pads(tmp_pa
     assert _dead_end_ohm(long) - _dead_end_ohm(short) == pytest.approx(growth)
 
 
+def _diode_connected_array(extra_gates):
+    layout = _make_gate_lead_mos_layout()
+    top = layout.top_cell()
+
+    def draw(layer, *coords):
+        top.shapes(layout.layer(*layer)).insert(kdb.Box(*coords))
+
+    xs = [-3000 - 1500 * i for i in range(extra_gates)]
+    draw(DIFF, xs[-1] - 500, 0, xs[0] + 1000, 1000)
+    draw(LI, xs[-1] - 500, 1640, 5500, 1960)
+    draw(LI, xs[-1] - 500, -400, 300, -130)
+    draw(LICON, xs[-1] - 350, 150, xs[-1] - 180, 320)
+    draw(LI, xs[-1] - 410, 80, xs[-1] - 110, 1850)
+    for i, x in enumerate(xs):
+        draw(POLY, x, -150, x + 500, 2000)
+        draw(LICON, x + 160, 1715, x + 330, 1885)
+        draw(LICON, x + 710, 150, x + 880, 320)
+        bottom, top_y = (80, 1850) if i % 2 == 0 else (-300, 385)
+        draw(LI, x + 650, bottom, x + 940, top_y)
+    return layout
+
+
+@pytest.mark.parametrize("extra_gates", [32, 64])
+def test_diode_connected_array_reads_diffusion_once(tmp_path, monkeypatch, extra_gates):
+    reads = Counter()
+    polygons_of_net = kdb.LayoutToNetlist.polygons_of_net
+
+    def count_diffusion_reads(l2n, net, layer, *args, **kwargs):
+        role = l2n.layer_name(layer)
+        if net.name == "GATE" and role.startswith(("nfet_sd", "pfet_sd")):
+            reads[role] += 1
+        return polygons_of_net(l2n, net, layer, *args, **kwargs)
+
+    monkeypatch.setattr(kdb.LayoutToNetlist, "polygons_of_net", count_diffusion_reads)
+    report = _extract(tmp_path, _diode_connected_array(extra_gates), "diode_array")
+    dominance = _net(report, "GATE")["integrity"]["poly_dominance"]
+    assert dominance["gate_terminal_count"] == extra_gates + 4
+    assert dominance["non_gate_terminal_count"] == extra_gates + 1
+    assert dominance["poly_dead_end_ohm"] > 0
+    assert reads == {"nfet_sd": 1}
+
+
 def _cut(layout, layer, box):
     shapes = layout.top_cell().shapes(layout.layer(*layer))
     kept = kdb.Region(shapes) - kdb.Region(box)

@@ -9,11 +9,13 @@ from ._touching_region_index import index_for
 from ._unionfind import UnionFind
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     import klayout.db as kdb
 
     from .extract_graph_ports import PinSite
+
+    MetalGroup = tuple[str, kdb.Polygon]
 
 
 def metal_components(
@@ -50,11 +52,48 @@ def metal_components(
     return metals, groups
 
 
+class MetalContacts:
+    """The net's merged cuts and the first-layer metal groups they touch."""
+
+    def __init__(self, metal: kdb.Region, cuts: kdb.Region, groups: UnionFind) -> None:
+        import klayout.db as kdb
+
+        self.cuts = cuts
+        self.groups_by_cut: dict[kdb.Polygon, set[MetalGroup]] = defaultdict(set)
+        cut_index = index_for(cuts)
+        # One exact interaction query per pad, including pads shared by a bus.
+        for pad in metal.each():
+            group = groups.find(("metal0", pad))
+            nearby = cut_index.touching(pad.bbox())
+            for cut in nearby.interacting(kdb.Region(pad)).each():
+                self.groups_by_cut[cut].add(group)
+
+    def metal_groups(self, landings: kdb.Region) -> set[MetalGroup]:
+        """Find the metal groups reached by these whole cuts."""
+        return {
+            group
+            for cut in landings.each()
+            for group in self.groups_by_cut.get(cut, ())
+        }
+
+    def groups_on_island(self, island: kdb.Polygon) -> set[MetalGroup]:
+        """Follow only the cuts that touch this diffusion island."""
+        import klayout.db as kdb
+
+        nearby = index_for(self.cuts).touching(island.bbox())
+        return self.metal_groups(nearby.interacting(kdb.Region(island)))
+
+
+def _source_drain_role(role: str) -> bool:
+    return role in {"nfet_sd", "pfet_sd"} or role.startswith(("nfet_sd_", "pfet_sd_"))
+
+
 def _ordinary_diffusion(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     layers: set[str],
     metals: dict[str, kdb.Region],
+    diffusion_for: Callable[[str], kdb.Region],
 ) -> kdb.Region | None:
     """Collect S/D islands when the net has no other untraced conductors."""
     import klayout.db as kdb
@@ -64,10 +103,9 @@ def _ordinary_diffusion(
     for role in layers - modeled:
         if role.endswith("_label") or role.startswith(("nfet_gate", "pfet_gate")):
             continue
-        region = l2n.polygons_of_net(net, l2n.layer_index(role))
-        if role in {"nfet_sd", "pfet_sd"} or role.startswith(("nfet_sd_", "pfet_sd_")):
-            diffusion += region
-        elif not region.is_empty():
+        if _source_drain_role(role):
+            diffusion += diffusion_for(role)
+        elif not l2n.polygons_of_net(net, l2n.layer_index(role)).is_empty():
             # A well, tap, derived terminal or drain marker can connect cuts
             # beyond these islands. Leave its path in the shared budget.
             return None
@@ -79,37 +117,34 @@ def unmodeled_contact_bridge(
     net: kdb.Net,
     layers: set[str],
     metals: dict[str, kdb.Region],
-    groups: UnionFind,
-    cuts: kdb.Region,
+    contacts: MetalContacts,
     poly: kdb.Region,
+    diffusion_for: Callable[[str], kdb.Region],
 ) -> bool:
     """Could pads in different metal groups connect below the modeled stack?"""
     import klayout.db as kdb
 
-    first_metal = metals.get("metal0")
-    if first_metal is None:
+    if not contacts.groups_by_cut:
         return False
 
-    def metal_groups(contacts: kdb.Region) -> set[tuple[str, kdb.Polygon]]:
-        return {
-            groups.find(("metal0", pad))
-            for pad in first_metal.interacting(contacts).each()
-        }
-
-    other_cuts = cuts.interacting(first_metal).not_interacting(poly)
-    if len(metal_groups(other_cuts)) < 2:
+    other_cuts = kdb.Region(
+        [
+            cut
+            for cut in contacts.cuts.not_interacting(poly).each()
+            if cut in contacts.groups_by_cut
+        ]
+    )
+    if len(contacts.metal_groups(other_cuts)) < 2:
         return False
-    diffusion = _ordinary_diffusion(l2n, net, layers, metals)
+    diffusion = _ordinary_diffusion(l2n, net, layers, metals, diffusion_for)
     if diffusion is None or not other_cuts.not_interacting(diffusion).is_empty():
         return True
     # An island may reach a cut that also touches poly. Count that cut as
     # well when checking for a connection to a second metal group.
-    contact_index = index_for(cuts)
-    for island in diffusion.interacting(other_cuts).each():
-        nearby = contact_index.touching(island.bbox())
-        if len(metal_groups(nearby.interacting(kdb.Region(island)))) > 1:
-            return True
-    return False
+    return any(
+        len(contacts.groups_on_island(island)) > 1
+        for island in diffusion.interacting(other_cuts).each()
+    )
 
 
 def well_pin_contacts(
@@ -155,23 +190,25 @@ def _poly_resistor_face(
     return not (faces & footprint.edges()).is_empty()
 
 
-def _terminal_pads(
-    l2n: kdb.LayoutToNetlist,
-    terminal: kdb.NetTerminalRef,
+def _terminal_metal_groups(
     role: str,
     region: kdb.Region,
     metals: dict[str, kdb.Region],
-    cuts: kdb.Region,
-) -> tuple[str, kdb.Region] | None:
+    groups: UnionFind,
+    contacts: MetalContacts,
+    diffusion_for: Callable[[str], kdb.Region],
+) -> set[MetalGroup] | None:
     """Follow a metal terminal or a contacted source/drain diffusion island."""
     if role in metals:
-        return role, index_for(metals[role]).touching(region.bbox()).interacting(region)
-    if (
-        role in {"nfet_sd", "pfet_sd"} or role.startswith(("nfet_sd_", "pfet_sd_"))
-    ) and "metal0" in metals:
-        diffusion = l2n.polygons_of_net(terminal.net(), l2n.layer_index(role)).merged()
-        islands = diffusion.interacting(region)
-        return "metal0", metals["metal0"].interacting(cuts.interacting(islands))
+        pads = index_for(metals[role]).touching(region.bbox()).interacting(region)
+        return {groups.find((role, pad)) for pad in pads.each()}
+    if _source_drain_role(role) and "metal0" in metals:
+        diffusion = index_for(diffusion_for(role)).touching(region.bbox())
+        return {
+            group
+            for island in diffusion.interacting(region).each()
+            for group in contacts.groups_on_island(island)
+        }
     return None
 
 
@@ -179,10 +216,12 @@ def _locate_terminal(
     l2n: kdb.LayoutToNetlist,
     terminal: kdb.NetTerminalRef,
     metals: dict[str, kdb.Region],
+    groups: UnionFind,
     poly: kdb.Region,
     drawn: kdb.Region | None,
-    cuts: kdb.Region,
-    endpoints: dict[str, kdb.Region],
+    contacts: MetalContacts,
+    diffusion_for: Callable[[str], kdb.Region],
+    endpoints: set[MetalGroup],
     plates: kdb.Region,
 ) -> bool:
     """Only accept footprints with a known connection to a modeled conductor."""
@@ -191,12 +230,13 @@ def _locate_terminal(
     shapes = l2n.shapes_of_terminal(terminal)
     for index, region in shapes.items():
         role = l2n.layer_name(index)
-        access = _terminal_pads(l2n, terminal, role, region, metals, cuts)
+        access = _terminal_metal_groups(
+            role, region, metals, groups, contacts, diffusion_for
+        )
         if access is not None:
-            metal, pads = access
-            if pads.is_empty():
+            if not access:
                 return False
-            endpoints[metal] += pads
+            endpoints.update(access)
         elif role == "poly" and isinstance(
             terminal.device_class(), kdb.DeviceClassResistor
         ):
@@ -225,14 +265,15 @@ def endpoint_ports(
     terminals: Iterable[kdb.NetTerminalRef],
     metals: dict[str, kdb.Region],
     groups: UnionFind,
-    cuts: kdb.Region,
+    contacts: MetalContacts,
     poly: kdb.Region,
     drawn: kdb.Region | None,
-) -> tuple[set[tuple[str, kdb.Polygon]], kdb.Region] | None:
+    diffusion_for: Callable[[str], kdb.Region],
+) -> tuple[set[MetalGroup], kdb.Region] | None:
     """Map every non-gate endpoint, or leave the net's poly in the shared budget."""
     import klayout.db as kdb
 
-    endpoints: dict[str, kdb.Region] = defaultdict(kdb.Region)
+    endpoints: set[MetalGroup] = set()
     for site in sites:
         if site.role in ("poly", "well"):
             continue
@@ -243,27 +284,30 @@ def endpoint_ports(
         pads = [pad for pad in nearby.each() if pad.inside(point)]
         if not pads:
             return None
-        endpoints[site.role] += kdb.Region(pads)
+        endpoints.update(groups.find((site.role, pad)) for pad in pads)
 
     well_sites = [site for site in sites if site.role == "well"]
     first_metal = metals.get("metal0", kdb.Region())
     well_cuts = well_pin_contacts(
-        l2n, net, well_sites, set(l2n.layer_names()), cuts, first_metal
+        l2n, net, well_sites, set(l2n.layer_names()), contacts.cuts, first_metal
     )
     if well_cuts is None:
         return None
-    if not well_cuts.is_empty():
-        endpoints["metal0"] += first_metal.interacting(well_cuts)
+    endpoints.update(contacts.metal_groups(well_cuts))
 
     plates = kdb.Region()
     for terminal in terminals:
         if not _locate_terminal(
-            l2n, terminal, metals, poly, drawn, cuts, endpoints, plates
+            l2n,
+            terminal,
+            metals,
+            groups,
+            poly,
+            drawn,
+            contacts,
+            diffusion_for,
+            endpoints,
+            plates,
         ):
             return None
-    ports = {
-        groups.find((role, pad))
-        for role, region in endpoints.items()
-        for pad in region.each()
-    }
-    return ports, plates
+    return endpoints, plates

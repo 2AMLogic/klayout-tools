@@ -16,6 +16,7 @@ Use ``--resistance-graph`` for a geometry-derived network in those cases.
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from ._touching_region_index import index_for
@@ -23,6 +24,7 @@ from .extract_fragment_resistance import _region_n_squares
 from .extract_graph_ports import pin_label_layers, pin_label_sites
 from .extract_poly_current_path import current_carrying_nodes
 from .extract_poly_endpoint_geometry import (
+    MetalContacts,
     endpoint_ports,
     metal_components,
     unmodeled_contact_bridge,
@@ -35,7 +37,6 @@ if TYPE_CHECKING:
 
     import klayout.db as kdb
 
-    from ._unionfind import UnionFind
     from .extract_graph_ports import PinSite
 
     _Island = tuple[str, kdb.Polygon]
@@ -94,24 +95,13 @@ def _cuts_touching_poly(cuts: kdb.Region, polygon: kdb.Polygon) -> kdb.Region:
 
 def _poly_contacts(
     poly: kdb.Region,
-    cuts: kdb.Region,
-    metal: kdb.Region,
-    groups: UnionFind,
+    contacts: MetalContacts,
 ) -> dict[_Contact, list[kdb.Polygon]]:
     """Group the physical cuts between each pair of poly and metal islands."""
-    import klayout.db as kdb
-
     landings: dict[_Contact, list[kdb.Polygon]] = defaultdict(list)
     for component in poly.each():
-        for cut in _cuts_touching_poly(cuts, component).each():
-            cut_groups = {
-                groups.find(("metal0", pad))
-                for pad in index_for(metal)
-                .touching(cut.bbox())
-                .interacting(kdb.Region(cut))
-                .each()
-            }
-            for group in cut_groups:
+        for cut in _cuts_touching_poly(contacts.cuts, component).each():
+            for group in contacts.groups_by_cut.get(cut, ()):
                 landings["contact", component, group].append(cut)
     return landings
 
@@ -174,19 +164,33 @@ def _contact_paths(
     sites = tuple(sites)
     metals, groups = metal_components(l2n, net, layers)
     cuts = contacts.merged() if contacts is not None else kdb.Region()
+    first_metal = metals.get("metal0", kdb.Region())
+    metal_contacts = MetalContacts(first_metal, cuts, groups)
+
+    @cache
+    def diffusion_for(role: str) -> kdb.Region:
+        return l2n.polygons_of_net(net, l2n.layer_index(role)).merged()
+
     endpoints = endpoint_ports(
-        l2n, net, sites, terminals, metals, groups, cuts, continuous_poly, drawn
+        l2n,
+        net,
+        sites,
+        terminals,
+        metals,
+        groups,
+        metal_contacts,
+        continuous_poly,
+        drawn,
+        diffusion_for,
     )
     if endpoints is None:
         return None
     metal_ports, poly_plates = endpoints
-    first_metal = metals.get("metal0", kdb.Region())
-
     if unmodeled_contact_bridge(
-        l2n, net, layers, metals, groups, cuts, continuous_poly
+        l2n, net, layers, metals, metal_contacts, continuous_poly, diffusion_for
     ):
         return None
-    landings = _poly_contacts(continuous_poly, cuts, first_metal, groups)
+    landings = _poly_contacts(continuous_poly, metal_contacts)
     poly_pins = [kdb.Point(site.x, site.y) for site in sites if site.role == "poly"]
     poly_ports = {
         ("poly", poly)
