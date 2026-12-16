@@ -1,0 +1,261 @@
+"""``environment.remote.capacity_wait`` on a ``mode: "decks"`` batch report
+(issue #9944): the capacity-wait budget a deck-list launch was given, where
+it came from and what the waiting cost -- the object a corner-sweep report
+carries (#9729), on the report of the one job, one per ``shards[]`` entry of
+a split run, and none for a job this client only collected.
+
+Fakes come from ``test_sim_decks_batch_split`` (the fleet that executes the
+worker locally), ``test_sim_batch`` (the runner) and
+``test_sim_batch_capacity_provenance`` (the clock). :func:`_fleet` keeps the
+real ``launch_job``, so a refused launch is waited out and counted exactly as
+a corner job's is.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from helpers.batch_memory_fakes import deck_fleet_read
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
+from test_sim_batch import _FakeClock, _FakeRunner
+from test_sim_batch_capacity_provenance import _on_clock, _wait
+from test_sim_batch_capacity_retry import _NO_CAPACITY
+from test_sim_decks import install_fake_batch
+from test_sim_decks_batch_split import _MultiFleet
+from test_sim_decks_batch_split import _request as _deck_request
+from test_sim_decks_batch_split import _run as _run_decks
+
+#: The real launch, bound before any test swaps ``sb.launch_job`` for a fake.
+_LAUNCH_JOB = sb.launch_job
+
+_ONE_REFUSAL = {"waited_s": 30.0, "attempts": 1}
+
+_SPLITS = {"count": 2, "max_units_per_job": 1}
+
+
+class _RefusingRunner(_FakeRunner):
+    """Answers the provisioner's launch commands, refusing the first
+    ``refusals`` launches of every job for capacity, then succeeding."""
+
+    def __init__(self, refusals: int) -> None:
+        super().__init__()
+        self.refusals = refusals
+        self.refused: dict[str, int] = {}
+
+    def __call__(self, argv, timeout_s):
+        if "--apply" in argv:
+            job = argv[argv.index("--job") + 1]
+            seen = self.refused.get(job, 0)
+            self.refused[job] = seen + 1
+            if seen < self.refusals:
+                self.calls.append(list(argv))
+                return fake_completed(returncode=1, stderr=_NO_CAPACITY)
+        return super().__call__(argv, timeout_s)
+
+
+class _WaitingFleet(_MultiFleet):
+    """``_MultiFleet`` under the real ``launch_job``: every provisioner
+    launch command goes to ``runner`` and the fleet's other reads to the
+    deck fakes."""
+
+    def __init__(self, refusals: int = 0, status: dict | None = None) -> None:
+        super().__init__(status)
+        self.runner = _RefusingRunner(refusals)
+
+    def read(self, argv, timeout_s):
+        if "launch" in argv:
+            return self.runner(argv, timeout_s)
+        return deck_fleet_read(argv, self.specs)
+
+
+def _fleet(monkeypatch, *, refusals: int = 0, status: dict | None = None):
+    """A deck fleet that launches for real, on a fake clock."""
+    clock = _FakeClock()
+    fleet = _WaitingFleet(refusals, status)
+    install_fake_batch(monkeypatch, fleet)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    monkeypatch.setattr(sb, "launch_job", _LAUNCH_JOB)
+    monkeypatch.setattr(sb, "_run_subprocess", fleet.read)
+    _on_clock(monkeypatch, clock)
+    return fleet, clock
+
+
+def _submit(
+    tmp_path, monkeypatch, *, wait_s=None, flag=None, env=None, **request_kwargs
+):
+    """``klt sim`` on a deck list: ``wait_s`` is ``batch.capacity_wait_s``,
+    ``flag`` ``--wait-for-capacity`` and ``env`` ``$KLT_BATCH_CAPACITY_WAIT_S``
+    (set after the clock cleared it). Other keywords shape the request."""
+    if env is not None:
+        monkeypatch.setenv(CAPACITY_WAIT_ENV, env)
+    request = _deck_request(tmp_path, **request_kwargs)
+    if wait_s is not None:
+        request["batch"]["capacity_wait_s"] = wait_s
+    return _run_decks(tmp_path, request, capacity_wait_s=flag)
+
+
+# --------------------------------------------------------------------------- #
+# One job: the report's ``environment.remote.capacity_wait``
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("wait_s", "flag", "env", "expected"),
+    [
+        (None, None, None, _wait()),
+        (600, None, None, _wait(requested_s=600.0, source="request")),
+        (0, None, None, _wait(source="request")),
+        (300, 600, None, _wait(requested_s=600.0, source="flag")),
+        (600, 0, None, _wait(source="flag")),
+        (None, 45.5, None, _wait(requested_s=45.5, source="flag")),
+        (None, None, "600", _wait(requested_s=600.0, source="env")),
+        (None, None, "0", _wait(source="env")),
+        (600, None, "45", _wait(requested_s=600.0, source="request")),
+        (0, None, "600", _wait(source="request")),
+        (300, 600, "45", _wait(requested_s=600.0, source="flag")),
+        (600, 0, "600", _wait(source="flag")),
+        (None, 45.5, "600", _wait(requested_s=45.5, source="flag")),
+    ],
+    ids=[
+        "omitted",
+        "request",
+        "explicit-zero-request",
+        "flag-over-request",
+        "zero-flag-over-request",
+        "flag-alone",
+        "env-alone",
+        "explicit-zero-env",
+        "request-over-env",
+        "zero-request-over-env",
+        "flag-over-request-and-env",
+        "zero-flag-over-env",
+        "flag-alone-over-env",
+    ],
+)
+def test_the_report_names_the_budget_and_where_it_came_from(
+    tmp_path, monkeypatch, wait_s, flag, env, expected
+):
+    _fleet(monkeypatch)
+
+    report = _submit(tmp_path, monkeypatch, wait_s=wait_s, flag=flag, env=env)
+
+    assert report["status"] == "pass"
+    # Compared as the serialized report carries it, in a corner report's shape.
+    remote = json.loads(json.dumps(report))["environment"]["remote"]
+    assert remote["capacity_wait"] == expected
+
+
+def test_a_refused_launch_is_waited_out_and_its_backoff_reported(tmp_path, monkeypatch):
+    fleet, clock = _fleet(monkeypatch, refusals=1)
+
+    report = _submit(tmp_path, monkeypatch, flag=3600)
+
+    assert len(fleet.runner.argvs_matching("launch", "--apply")) == 2
+    assert clock.sleeps == [30.0]
+    assert report["environment"]["remote"]["capacity_wait"] == _wait(
+        requested_s=3600.0, source="flag", **_ONE_REFUSAL
+    )
+
+
+def test_a_failed_job_still_reports_the_capacity_wait_of_its_launch(
+    tmp_path, monkeypatch
+):
+    _fleet(monkeypatch, refusals=1, status={"state": "failed", "exit_code": "1"})
+
+    report = _submit(tmp_path, monkeypatch, wait_s=600)
+
+    remote = report["environment"]["remote"]
+    assert remote["state"] == "failed"
+    assert remote["capacity_wait"] == _wait(
+        requested_s=600.0, source="request", **_ONE_REFUSAL
+    )
+
+
+def test_a_poll_timeout_still_reports_the_capacity_wait_of_its_launch(
+    tmp_path, monkeypatch
+):
+    def timed_out(config, job_id, **kwargs):
+        raise sb.BatchPollTimeout(
+            "job did not reach a terminal state", last_state="running"
+        )
+
+    _fleet(monkeypatch, refusals=1)
+    monkeypatch.setattr(sb, "poll_status", timed_out)
+
+    report = _submit(tmp_path, monkeypatch, wait_s=600)
+
+    remote = report["environment"]["remote"]
+    assert report["status"] == "error"
+    assert remote["state"] == "running"
+    assert remote["capacity_wait"] == _wait(
+        requested_s=600.0, source="request", **_ONE_REFUSAL
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Split: one object per launched shard
+# --------------------------------------------------------------------------- #
+
+
+def test_each_launched_shard_of_a_split_reports_its_own_wait(tmp_path, monkeypatch):
+    # Every shard in flight at once, each refused once: each reports the
+    # same budget and its own wait, as a corner report's fleet[] entries do.
+    fleet, _ = _fleet(monkeypatch, refusals=1)
+
+    report = _submit(tmp_path, monkeypatch, flag=600, count=3, max_units_per_job=1)
+
+    assert len(fleet.specs) == 3
+    remote = report["environment"]["remote"]
+    assert [shard["state"] for shard in remote["shards"]] == ["collected"] * 3
+    assert [shard["capacity_wait"] for shard in remote["shards"]] == [
+        _wait(requested_s=600.0, source="flag", **_ONE_REFUSAL)
+    ] * 3
+    assert "capacity_wait" not in remote
+
+
+def test_a_shard_that_never_launched_reports_no_wait(tmp_path, monkeypatch):
+    # --wait-for-capacity 10: one 10 s backoff, then the budget is spent on
+    # the second refusal, so neither shard ever launches.
+    _fleet(monkeypatch, refusals=2)
+
+    report = _submit(tmp_path, monkeypatch, flag=10, **_SPLITS)
+
+    remote = report["environment"]["remote"]
+    assert [shard["state"] for shard in remote["shards"]] == ["failed", "failed"]
+    assert all("capacity_wait" not in shard for shard in remote["shards"])
+    assert "capacity_wait" not in remote
+
+
+@pytest.mark.parametrize("max_units_per_job", [None, 1], ids=["one-job", "split"])
+def test_an_attached_report_carries_no_capacity_wait(
+    tmp_path, monkeypatch, max_units_per_job
+):
+    kwargs = {} if max_units_per_job is None else _SPLITS
+    fleet, _ = _fleet(monkeypatch, refusals=1)
+    original = _submit(tmp_path, monkeypatch, flag=600, **kwargs)
+    remote = original["environment"]["remote"]
+    launched = [remote] if max_units_per_job is None else remote["shards"]
+    assert [entry["capacity_wait"] for entry in launched] == [
+        _wait(requested_s=600.0, source="flag", **_ONE_REFUSAL)
+    ] * len(launched)
+    target = (
+        next(iter(fleet.specs))
+        if max_units_per_job is None
+        else str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME)
+    )
+    fleet.runner.calls.clear()
+
+    attached = _run_decks(
+        tmp_path, _deck_request(tmp_path, **kwargs), attach_job_id=target
+    )
+
+    assert attached["status"] == "pass"
+    assert not fleet.runner.argvs_matching("launch")
+    remote = attached["environment"]["remote"]
+    assert "capacity_wait" not in remote
+    if max_units_per_job is not None:
+        assert all("capacity_wait" not in shard for shard in remote["shards"])

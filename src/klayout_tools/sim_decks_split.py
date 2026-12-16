@@ -11,11 +11,13 @@ recorded in the corner path's shard map (``batch-shards.json``, one
 single deck-report shape in request order, and
 ``--attach <shard map> [--collect-partial]`` collects them later.
 
-Imports :mod:`sim_decks` and :mod:`sim_decks_collect` at load time;
-:mod:`sim_decks` imports this module lazily, inside the functions that use
-it. Each slice is collected by :func:`sim_decks_collect.collect` under the
-submitter's PDK policy, so every shard is graded against its own worker and
-the merged report keeps each shard's stamp (issue #9399).
+Imports :mod:`sim_decks`, :mod:`sim_decks_batch` and
+:mod:`sim_decks_collect` at load time; :mod:`sim_decks` imports this module
+lazily, inside the functions that use it. Each slice is collected by
+:func:`sim_decks_collect.collect` under the submitter's PDK policy, so every
+shard is graded against its own worker and the merged report keeps each
+shard's stamp (issue #9399) and, for a shard this client launched, its
+``capacity_wait`` (issue #9944).
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from . import (
     sim_batch_transport,
     sim_decks,
     sim_decks_attach,
+    sim_decks_batch,
     sim_decks_collect,
     sim_decks_pool,
     sim_remote,
@@ -118,7 +121,8 @@ def merge_reports(
     """One deck report from the per-slice reports: units in slice order (the
     request order), recounted, with ``environment.remote`` describing the
     shards -- each keeping its own worker's PDK stamp and comparison (issue
-    #9399) -- and keeping the first slice's pool diagnostic and report-level
+    #9399) and its ``capacity_wait`` when this client launched it (issue
+    #9944) -- and keeping the first slice's pool diagnostic and report-level
     ``diagnostics[]``, when any slice reported one."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
@@ -173,6 +177,7 @@ def run_split(
     *,
     request_dir: str,
     outdir: str,
+    capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """Submit one batch job per slice of ``pending_request`` and merge the
     reports. ``request`` is the whole (pre-resume) request: its digest is the
@@ -181,14 +186,18 @@ def run_split(
     Every slice is staged and validated before the first S3 write. A shard
     that fails (transport error, failed or timed-out job) is reported on its
     own units and in ``environment.remote.shards[]``; the other shards'
-    units are kept."""
+    units are kept. ``capacity_wait_flag`` is ``--wait-for-capacity`` as the
+    CLI gave it, so each launched shard's ``capacity_wait.source`` says
+    ``flag`` (issue #9944)."""
     prepared = []
     for index, chunk in enumerate(slices):
         ids = [unit["id"] for unit in chunk]
         sub = _slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         try:
-            config, spec, _ceiling = sim_decks._prepare_decks_batch(sub, files, worker)
+            config, spec, _ceiling = sim_decks_batch._prepare_decks_batch(
+                sub, files, worker, capacity_wait_flag=capacity_wait_flag
+            )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
         prepared.append((index, ids, config, spec, worker))
@@ -238,7 +247,7 @@ def run_split(
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.submit_job(config, job_id, spec)
                 manifest.mark(index, "submitted")
-                sim_batch.launch_job(
+                observed = sim_batch.launch_job(
                     config, job_id, on_phase=partial(manifest.mark, index)
                 )
             manifest.mark(index, "launched")
@@ -249,6 +258,7 @@ def run_split(
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
                 policy=request,
+                capacity_wait=observed,
             )
             refusal.observe(index, report)
             manifest.mark(index, "collected")
@@ -439,24 +449,6 @@ def _attach_shard(
         )
         report = failure_report(worker, code=exc.code, message=str(exc), outdir=outdir)
     return report, ("collected" if report.get("status") == "pass" else "failed")
-
-
-def run_if_split(
-    request: dict[str, Any],
-    pending_request: dict[str, Any],
-    pending: list[dict[str, Any]],
-    *,
-    request_dir: str,
-    outdir: str,
-) -> dict[str, Any] | None:
-    """:func:`run_split` when the cap cuts ``pending`` into several slices,
-    else ``None`` (the caller runs the one-job path)."""
-    slices = plan_slices(pending_request, pending)
-    if len(slices) < 2:
-        return None
-    return run_split(
-        request, pending_request, slices, request_dir=request_dir, outdir=outdir
-    )
 
 
 def refuse_submit_only(request: dict[str, Any], units: list[dict[str, Any]]) -> None:

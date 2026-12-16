@@ -1798,8 +1798,7 @@ def _dispatch_deck_request(
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
     _check_capacity_wait_applies(capacity_wait_s, resolved_backend, attach_job_id)
-    # Issue #4543: the CLI value wins over `batch.capacity_wait_s`, and is
-    # validated before any S3 write.
+    # Issue #4543: folded in and validated before any S3 write; #9944 passes it on.
     request = _with_capacity_wait_override(request, capacity_wait_s)
     if dry_run and (submit_only or attach_job_id is not None):
         raise SimError("--dry-run cannot be combined with --submit-only or --attach")
@@ -1845,6 +1844,7 @@ def _dispatch_deck_request(
         attach_job_id=attach_job_id,
         dry_run=dry_run,
         collect_partial=collect_partial,
+        capacity_wait_flag=capacity_wait_s,
     )
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only

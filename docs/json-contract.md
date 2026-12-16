@@ -1243,6 +1243,15 @@ launch made during `--resume` reports its own values. Additive fields only; no
 `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md), "Three budgets, and
 the fleet's whole-job ceiling".
 
+A `mode: "decks"` batch report carries the same object (issue #9944): on the
+`environment.remote` of the one job the reporting client launched, whichever
+way the job ended, and on each `shards[]` entry of a split run for the slice
+this client launched -- a slice held back or never launched has no key. The
+precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_s`
+> `$KLT_BATCH_CAPACITY_WAIT_S` > unset, and `source` says `flag`, `request`,
+`env` or `default` accordingly. A report collected with `--attach` omits the
+key. Additive field only; no `schema_version` bump.
+
 `klt sim --backend batch --dry-run`'s `published_runner.images[]` entries
 (issue #5851) gain the additive `ngspice_version` and `pdk_snapshot` fields
 each AMI-manifest image publishes, `null` for a legacy entry — the same
