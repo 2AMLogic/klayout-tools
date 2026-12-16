@@ -1611,7 +1611,7 @@ _VERILOG_SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 #: A bare ``IOPATH`` entry's two port specs: an optionally edge-qualified
 #: input port and the output port.
 _SDF_IOPATH_HEAD_RE = re.compile(
-    r"\(IOPATH\s+(?:\(\s*(?:posedge|negedge)\s+(?P<edge_src>[^()\s]+)\s*\)"
+    r"\(\s*IOPATH\s+(?:\(\s*(?:posedge|negedge)\s+(?P<edge_src>[^()\s]+)\s*\)"
     r"|(?P<src>[^()\s]+))\s+(?P<dst>[^()\s]+)"
 )
 
