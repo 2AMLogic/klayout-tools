@@ -19,18 +19,77 @@ under the comparison roots (``--top``, else every top cell):
 * **labels** -- ``Region`` ignores text, so text is compared by its own walk,
   keyed by ``(layer, texttype)``, and never counts toward the drawn set.
 
+**Database units** (issue #9949). Equal units are compared as they are. When
+they differ, label positions -- geometry by this mode's own definition -- are
+compared in microns. Polygons and bounding boxes are resampled onto the finer
+of the two units, which the coarser one must divide a whole number of times
+(1 nm against 0.5 nm); any other ratio leaves no common grid, so the XOR is
+skipped (``xor_skip_reason`` says why) and the run is ``different``. The
+default mode never normalizes the unit: there a different ``dbu`` is itself a
+difference, by contract.
+
 Pure library; the CLI adapter is :mod:`klayout_tools.cli.diff_cmd`.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any
+from decimal import Decimal
+from typing import Any, NamedTuple
 
 from ._layout import bbox_um_dict, load_layout
 from .layout_diff import LayoutDiffError
 
 LayerKey = tuple[int, int]
+#: ``(string, x, y)``: positions in database units, or in micrometres when the
+#: two streams' database units differ.
+LabelKey = tuple[str, int, int] | tuple[str, float, float]
+
+#: The per-layer XOR was skipped: the database units are not integer-related,
+#: so there is no grid both streams land on exactly.
+XOR_SKIP_NON_INTEGER_RATIO = "non_integer_dbu_ratio"
+
+#: A database-unit ratio this close to a whole number is taken as one: float
+#: noise in the units cannot hide a whole multiple (0.001 against 0.0005),
+#: while every realistic other ratio (2.5, 5/3) lies far outside it.
+_RATIO_TOLERANCE = 1e-9
+
+
+class _ComparisonGrid(NamedTuple):
+    """The database unit the comparison is taken on."""
+
+    dbu_um: float
+    #: Each side's integer coordinates are multiplied by this to reach it.
+    factor_a: int
+    factor_b: int
+
+
+def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
+    """The grid both streams land on exactly, or ``None`` when there is none.
+
+    Equal units share their own grid. Otherwise it is the finer of the two,
+    provided the coarser one is a whole multiple of it.
+    """
+    fine = min(dbu_a, dbu_b)
+    if fine <= 0:
+        return None
+    factors = []
+    for dbu in (dbu_a, dbu_b):
+        ratio = dbu / fine
+        if abs(ratio - round(ratio)) > _RATIO_TOLERANCE * ratio:
+            return None
+        factors.append(round(ratio))
+    return _ComparisonGrid(fine, *factors)
+
+
+def _um(value: int, dbu: float) -> float:
+    """``value`` database units of ``dbu`` micrometres, as exact micrometres.
+
+    The product is taken in decimal arithmetic before it becomes a float, so
+    one physical position reached from two grids yields the same key where
+    ``value * dbu`` can differ in its last bit.
+    """
+    return float(Decimal(value) * Decimal(repr(dbu)))
 
 
 def _roots(layout: Any, top: str | None, path: str) -> list[Any]:
@@ -50,8 +109,8 @@ def _layer_indexes(layout: Any) -> dict[LayerKey, int]:
     return indexes
 
 
-def _label_key(text: Any) -> str:
-    return f"{text.string}\t{text.x}\t{text.y}"
+def _label_key(text: Any) -> LabelKey:
+    return (text.string, text.x, text.y)
 
 
 def _scan(path: str, top: str | None) -> dict[str, Any]:
@@ -62,11 +121,11 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
     roots = _roots(layout, top, path)
     regions: dict[LayerKey, Any] = {}
     shapes: dict[LayerKey, int] = {}
-    labels: dict[LayerKey, Counter[str]] = {}
+    labels: dict[LayerKey, Counter[LabelKey]] = {}
     bbox = kdb.Box()
     for key, index in _layer_indexes(layout).items():
         region = kdb.Region()
-        counter: Counter[str] = Counter()
+        counter: Counter[LabelKey] = Counter()
         for root in roots:
             region += kdb.Region(root.begin_shapes_rec(index))
             for text in kdb.Texts(root.begin_shapes_rec(index)).each():
@@ -91,8 +150,21 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
     }
 
 
+def _on_grid(info: dict[str, Any], key: LayerKey, factor: int) -> Any:
+    """The side's merged ``key`` region, resampled onto the comparison grid."""
+    import klayout.db as kdb
+
+    region = info["regions"].get(key)
+    if region is None:
+        return kdb.Region()
+    region = region.merged()
+    if factor != 1:
+        region = region.transformed_icplx(kdb.ICplxTrans(factor, 0, False, 0, 0))
+    return region
+
+
 def _layer_entry(
-    key: LayerKey, a: dict[str, Any], b: dict[str, Any], dbu_equal: bool
+    key: LayerKey, a: dict[str, Any], b: dict[str, Any], grid: _ComparisonGrid | None
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "layer": key[0],
@@ -100,23 +172,34 @@ def _layer_entry(
         "shapes_a": a["shapes"].get(key, 0),
         "shapes_b": b["shapes"].get(key, 0),
     }
-    if not dbu_equal:  # an XOR across different database units is not defined
+    if grid is None:  # no common database unit: an XOR is not defined
         entry.update(xor_polygon_count=None, xor_area_dbu2=None, xor_area_um2=None)
         entry["equivalent"] = False
         return entry
-    import klayout.db as kdb
 
-    empty = kdb.Region()
-    xor = a["regions"].get(key, empty).merged() ^ b["regions"].get(key, empty).merged()
+    xor = _on_grid(a, key, grid.factor_a) ^ _on_grid(b, key, grid.factor_b)
     xor.merge()
     area = xor.area()
     entry.update(
         xor_polygon_count=xor.count(),
         xor_area_dbu2=area,
-        xor_area_um2=area * a["dbu_um"] ** 2,
+        xor_area_um2=area * grid.dbu_um**2,
     )
     entry["equivalent"] = xor.is_empty()
     return entry
+
+
+def _labels_in_um(info: dict[str, Any], factor: int, dbu: float) -> None:
+    """Rekey a side's labels from grid integers to exact micrometres, in place."""
+    info["labels"] = {
+        key: Counter(
+            {
+                (text, _um(x * factor, dbu), _um(y * factor, dbu)): n
+                for (text, x, y), n in counter.items()
+            }
+        )
+        for key, counter in info["labels"].items()
+    }
 
 
 def _label_entry(
@@ -129,14 +212,8 @@ def _label_entry(
     if not only_a and not only_b:
         return None
 
-    def items(keys: list[str]) -> list[dict[str, Any]]:
-        out = []
-        for k in keys[:limit]:
-            # Split from the right: only the two numeric fields are peeled off,
-            # so a tab inside the label string itself survives intact.
-            text, x, y = k.rsplit("\t", 2)
-            out.append({"text": text, "x": int(x), "y": int(y)})
-        return out
+    def items(keys: list[LabelKey]) -> list[dict[str, Any]]:
+        return [{"text": text, "x": x, "y": y} for text, x, y in keys[:limit]]
 
     return (
         {
@@ -164,18 +241,32 @@ def _side(info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _bbox_tuple(info: dict[str, Any]) -> tuple[int, ...] | None:
+def _bbox_tuple(info: dict[str, Any], factor: int) -> tuple[int, ...] | None:
     box = info["bbox"]
-    return None if box.empty() else (box.left, box.bottom, box.right, box.top)
+    if box.empty():
+        return None
+    return tuple(c * factor for c in (box.left, box.bottom, box.right, box.top))
 
 
 def flattened_report(
     file_a: str, file_b: str, *, top: str | None, max_items: int
 ) -> dict[str, Any]:
-    """Compare two streams on their flattened geometry; see the module docstring."""
+    """Compare two streams on their flattened geometry; see the module docstring.
+
+    Label ``x``/``y`` are in database units when ``dbu_equal`` is true and in
+    micrometres otherwise; ``xor_area_dbu2`` is always in ``comparison_dbu_um``.
+    """
     a = _scan(file_a, top)
     b = _scan(file_b, top)
     dbu_equal = a["dbu_um"] == b["dbu_um"]
+    grid = _comparison_grid(a["dbu_um"], b["dbu_um"])
+    if not dbu_equal:
+        if grid is not None:
+            _labels_in_um(a, grid.factor_a, grid.dbu_um)
+            _labels_in_um(b, grid.factor_b, grid.dbu_um)
+        else:
+            _labels_in_um(a, 1, a["dbu_um"])
+            _labels_in_um(b, 1, b["dbu_um"])
 
     keys_a, keys_b = set(a["shapes"]), set(b["shapes"])
     only_a = [{"layer": k[0], "datatype": k[1]} for k in sorted(keys_a - keys_b)]
@@ -184,7 +275,7 @@ def flattened_report(
     # Union, never one side's layers: a layer only the other stream drew must
     # still get an entry. Differing layers sort first so --max-items keeps them.
     union = sorted(keys_a | keys_b)
-    entries = [_layer_entry(k, a, b, dbu_equal) for k in union]
+    entries = [_layer_entry(k, a, b, grid) for k in union]
     entries.sort(key=lambda e: e["equivalent"])
     different_layers = sum(1 for e in entries if not e["equivalent"])
 
@@ -197,15 +288,11 @@ def flattened_report(
             truncated = truncated or found[1]
     labels_equal = not label_layers
 
-    bbox_equal = dbu_equal and _bbox_tuple(a) == _bbox_tuple(b)
-    layers_equal = not only_a and not only_b
-    equivalent = (
-        dbu_equal
-        and layers_equal
-        and bbox_equal
-        and labels_equal
-        and different_layers == 0
+    bbox_equal = grid is not None and _bbox_tuple(a, grid.factor_a) == _bbox_tuple(
+        b, grid.factor_b
     )
+    layers_equal = not only_a and not only_b
+    equivalent = bbox_equal and layers_equal and labels_equal and different_layers == 0
     truncated = truncated or len(entries) > max_items or len(label_layers) > max_items
     return {
         "schema_version": 1,
@@ -216,6 +303,8 @@ def flattened_report(
         "a": _side(a),
         "b": _side(b),
         "dbu_equal": dbu_equal,
+        "comparison_dbu_um": grid.dbu_um if grid is not None else None,
+        "xor_skip_reason": XOR_SKIP_NON_INTEGER_RATIO if grid is None else None,
         "drawn_layers": {
             "equal": layers_equal,
             "only_in_a": only_a,

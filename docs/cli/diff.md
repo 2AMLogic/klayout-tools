@@ -46,7 +46,9 @@ instance transform (displacement, angle, mirror, magnification) and array
 parameters, the database unit, cell names, layer/datatype numbers.
 
 This is the default mode's contract. **`--flattened` is the only mode that
-ignores cell names and hierarchy** — the default never does.
+ignores cell names and hierarchy** — the default never does — and the only
+one that compares across database units (see
+[Database units](#database-units)).
 
 Duplicates count: two identical boxes differ from one. Polygons are compared
 after rotating each contour to start at its smallest point. A rectangular
@@ -133,11 +135,33 @@ every top cell). The run is `equivalent` (exit `0`) only if **all four** agree:
    `(layer, texttype)`, as the multiset of `(string, x, y)` after flattening.
 
 Exit codes are unchanged (`0` equivalent, `3` differ, `1` unreadable file or
-`--top` absent from either stream). A differing `dbu` is `different`; the XOR
-fields are then `null` because an XOR across database units is undefined.
-`--max-items` caps the `layers[]` and per-layer label lists (differing layers
-are listed first); `layer_count`, `different_layer_count` and every
-`*_count` stay exact, and `truncated` says whether anything was cut.
+`--top` absent from either stream). `--max-items` caps the `layers[]` and
+per-layer label lists (differing layers are listed first); `layer_count`,
+`different_layer_count` and every `*_count` stay exact, and `truncated` says
+whether anything was cut.
+
+### Database units
+
+The two streams need not share one. `dbu_equal` says whether they do, and
+`comparison_dbu_um` names the grid the comparison was taken on:
+
+- **Same `dbu`** — compared as they are; label `x`/`y` are in database units.
+- **Integer-related `dbu`** — the coarser is a whole multiple of the finer, as
+  1 nm is of 0.5 nm. Both sides are resampled onto the finer grid (the
+  coarser side's coordinates are multiplied by the ratio) and the XOR, the
+  bounding box and the labels are compared there. Equal micron geometry is
+  `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
+  finer grid's database units, so `xor_area_um2` is
+  `xor_area_dbu2 × comparison_dbu_um²`.
+- **Any other ratio** — there is no common grid. The per-layer XOR is skipped
+  and its fields are `null`, `bbox.equal` is `false` and the run is
+  `different` (exit `3`); `xor_skip_reason` is `non_integer_dbu_ratio`, and
+  the text output says so.
+
+Whenever `dbu_equal` is `false`, label positions are compared and reported in
+**micrometres** (`x`/`y` are floats), also when the XOR is skipped, since a
+label position is geometry in this mode. The default mode never normalizes
+the unit: there a differing `dbu` is itself a difference.
 
 ```json
 {
@@ -151,6 +175,8 @@ are listed first); `layer_count`, `different_layer_count` and every
         "label_count": 0},
   "b": {"...": "same shape as a"},
   "dbu_equal": true,
+  "comparison_dbu_um": 0.001,
+  "xor_skip_reason": null,
   "drawn_layers": {"equal": true, "only_in_a": [], "only_in_b": []},
   "bbox": {"equal": true},
   "layer_count": 1,
@@ -165,7 +191,7 @@ are listed first); `layer_count`, `different_layer_count` and every
 }
 ```
 
-`xor_area_um2` is `xor_area_dbu2 × dbu²`; `shapes_a`/`shapes_b` are the
-flattened polygon-bearing shape counts before merging. A flattened-compare is
-not the signoff geometry digest either: `klt stats --geometry-digest` is
-hierarchy-sensitive, so it differs across a cell rename.
+`xor_area_um2` is `xor_area_dbu2 × comparison_dbu_um²`; `shapes_a`/`shapes_b`
+are the flattened polygon-bearing shape counts before merging. A
+flattened-compare is not the signoff geometry digest either: `klt stats
+--geometry-digest` is hierarchy-sensitive, so it differs across a cell rename.
