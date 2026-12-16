@@ -11,6 +11,19 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-16
 
+- **PR #9960**: chore(loom): resync installed Loom to v0.20.144
+- **PR #9958**: fix: skip flattened diff XOR beyond KLayout's boolean limits
+- **Issue #9956** (closed): klt diff --flattened: the XOR hangs or raises on geometry at the int32 coordinate extremes
+- **PR #9955**: perf(extract): tile a growing metal pad before grouping its cuts
+- **Issue #9943** (closed): extract --parasitics: #9918's pad-to-cut grouping is quadratic in a net's contact-cut count (2.2x slower extraction at 8,192 gate fingers)
+- **Issue #9959** (closed): CI flake: Ruby CodeQL loses its hosted runner during analysis after 45 minutes
+- **PR #9954**: fix(sim): warn when a deck's generated init replaces ~/.spiceinit
+- **Issue #9950** (closed): sim: a deck run's implicit thread pin replaces the host's ~/.spiceinit without the corner path's warning
+- **PR #9951**: fix: resample integer-related database units in flattened diff
+- **Issue #9949** (closed): klt diff --flattened: no database-unit normalisation, so equal micron geometry at different dbu reports different with the XOR omitted
+- **PR #9948**: feat: let place-and-route PDN straps extend to the die boundary
+- **PR #9947**: fix(sim): pin ngspice threads for deck-list units
+- **Issue #9908** (closed): sim: a deck-list request pins no thread count, so deck units on the batch fleet oversubscribe the instance
 - **PR #9899**: chore(loom): resync installed Loom to v0.20.136
 - **Issue #9944** (closed): sim.md: the sg13g2 models.pdk example names a variant the fleet refuses; deck-list reports carry no capacity_wait
 - **PR #9945**: feat(sim): report capacity_wait on deck-list batch reports
