@@ -149,11 +149,11 @@ The two streams need not share one. `dbu_equal` says whether they do,
 - **Same `dbu`** — compared as they are; label `x`/`y` are in database units.
 - **Different `dbu` with a common grid** — both sides are resampled onto the
   **greatest common grid** of the two units (each side's coordinates are
-  multiplied by its scale factor) and the XOR, the bounding box and the
-  labels are compared there. Each unit is taken as a decimal, and the grid is
-  their greatest common divisor, computed with exact integer arithmetic: the
-  finer unit when the coarser is a whole multiple of it, otherwise one both
-  share.
+  multiplied by its scale factor). Polygons are merged on that grid before
+  the XOR. The bounding box and labels are also compared there. Each unit is
+  taken as a decimal. The grid is their greatest common divisor, computed
+  with exact integer arithmetic. It equals the finer unit when the coarser
+  is a whole multiple of it.
 
   | `dbu` pair (µm)  | `comparison_dbu_um` | scale factors |
   | ---------------- | ------------------- | ------------- |
@@ -161,10 +161,11 @@ The two streams need not share one. `dbu_equal` says whether they do,
   | 0.001 and 0.0025 | 0.0005              | 2 and 5       |
   | 0.003 and 0.007  | 0.001               | 3 and 7       |
 
-  The ratio need not be a whole number, or even a decimal that ends (7/3). A
-  unit is read as the decimal it rounds to at 12 significant digits, so the
-  float noise a GDS round trip can leave in it (0.025 reading back as
-  0.024999999999999998) does not split the grid. Equal micron geometry is
+  The ratio need not be a whole number, or even a decimal that ends (7/3).
+  A unit's 15-significant-digit decimal is used only if it maps to the same
+  float or its immediate neighbour. This handles GDS round-trip noise such
+  as 0.025 reading back as 0.024999999999999998. Larger differences retain
+  the full precision of the readback value. Equal micron geometry is
   `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
   grid's units, so `xor_area_um2` is
   `xor_area_dbu2 × comparison_dbu_um²`.
@@ -180,10 +181,10 @@ The two streams need not share one. `dbu_equal` says whether they do,
   `non_integer_dbu_ratio` — the token earlier versions used for every ratio
   that was not a whole number — and the text output says so.
 
-Whenever `dbu_equal` is `false`, label positions are compared and reported in
-**micrometres** (`x`/`y` are floats), also when the XOR is skipped, since a
-label position is geometry in this mode. The default mode never normalizes
-the unit: there a differing `dbu` is itself a difference.
+Whenever `dbu_equal` is `false`, label positions are compared exactly, even
+when the XOR is skipped. The report converts differing positions to
+**micrometres** (`x`/`y` are floats), so distinct positions can display the
+same value. In default mode a differing `dbu` is itself a difference.
 
 ```json
 {

@@ -1,5 +1,6 @@
 """The common comparison grid of ``klt diff --flattened`` (issue #9953)."""
 
+from fractions import Fraction
 from pathlib import Path
 
 import klayout.db as kdb
@@ -46,12 +47,19 @@ def _on_grid(
         (0.007, 0.003, (0.001, 7, 3)),
         # a GDS round trip leaves an ulp of float noise in some units
         (0.024999999999999998, 0.005, (0.005, 5, 1)),
+        # a higher-precision unit can differ from a shorter one by many ulps
+        (
+            0.001000000000000004,
+            0.0025,
+            (4e-18, 250_000_000_000_001, 625_000_000_000_000),
+        ),
     ],
 )
 def test_comparison_grid_is_the_decimal_gcd(
     dbu_a: float, dbu_b: float, expected: tuple[float, int, int]
 ) -> None:
-    assert _comparison_grid(dbu_a, dbu_b) == expected
+    dbu_um, factor_a, factor_b = expected
+    assert _comparison_grid(dbu_a, dbu_b) == (Fraction(str(dbu_um)), factor_a, factor_b)
 
 
 @pytest.mark.parametrize("dbu", [0.0, -0.001, float("inf"), float("nan")])
@@ -119,6 +127,88 @@ def test_unit_read_back_with_float_noise_keeps_its_grid(tmp_path: Path) -> None:
     assert report["equivalent"] is True
     assert report["comparison_dbu_um"] == 0.005
     assert report["xor_skip_reason"] is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_overlapping_polygons_are_merged_on_the_common_grid(
+    tmp_path: Path, reverse: bool
+) -> None:
+    def overlapping(dbu: float, step: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        shapes = layout.create_cell("TOP").shapes(layout.layer(34, 0))
+        shapes.insert(kdb.Box(0, 0, step, 2 * step))
+        shapes.insert(
+            kdb.Polygon(
+                [kdb.Point(x * step, y * step) for x, y in [(0, 0), (4, 0), (4, 2)]]
+            )
+        )
+        return layout
+
+    a = _write(overlapping(0.001, 5), tmp_path / "a.gds")
+    b = _write(overlapping(0.0025, 2), tmp_path / "b.gds")
+    if reverse:
+        a, b = b, a
+    report = diff_report(a, b, top="TOP", flattened=True)
+    (layer,) = report["layers"]
+    assert layer["xor_polygon_count"] == 0
+    assert layer["xor_area_dbu2"] == 0
+    assert report["equivalent"] is True
+    assert main(["diff", "--flattened", a, b]) == 0
+
+
+def test_distinct_unit_survives_gds_round_trip(tmp_path: Path) -> None:
+    def square(dbu: float, width: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        layout.create_cell("TOP").shapes(layout.layer(34, 0)).insert(
+            kdb.Box(0, 0, width, width)
+        )
+        return layout
+
+    unit = 0.001000000000004
+    a = _write(square(unit, 5), tmp_path / "a.gds")
+    b = _write(square(0.0025, 2), tmp_path / "b.gds")
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["a"]["dbu_um"] == unit
+    assert report["comparison_dbu_um"] == 4e-15
+    assert report["bbox"]["equal"] is False
+    assert report["xor_skip_reason"] == "coordinate_overflow"
+    assert report["layers"][0]["xor_polygon_count"] is None
+    assert main(["diff", "--flattened", a, b]) == 3
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("draw_box", [False, True])
+def test_labels_one_grid_unit_apart_remain_distinct(
+    tmp_path: Path, reverse: bool, draw_box: bool
+) -> None:
+    def labeled(dbu: float, x: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        top = layout.create_cell("TOP")
+        top.shapes(layout.layer(34, 10)).insert(kdb.Text("NET", x, 0))
+        if draw_box:
+            top.shapes(layout.layer(34, 0)).insert(kdb.Box(0, 0, 10, 10))
+        return layout
+
+    a = _write(labeled(0.00100000099999, 1_000_000), tmp_path / "a.gds")
+    b = _write(labeled(0.00099999999999, 1_000_001), tmp_path / "b.gds")
+    if reverse:
+        a, b = b, a
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["comparison_dbu_um"] == 1e-14
+    assert report["xor_skip_reason"] == ("coordinate_overflow" if draw_box else None)
+    assert report["labels"]["equal"] is False
+    (labels,) = report["labels"]["layers"]
+    assert labels["only_in_a_count"] == labels["only_in_b_count"] == 1
+    # JSON's floats display the same x even though the exact positions differ.
+    assert (
+        labels["only_in_a"]
+        == labels["only_in_b"]
+        == [{"text": "NET", "x": 1000.00099999, "y": 0.0}]
+    )
+    assert main(["diff", "--flattened", a, b]) == 3
 
 
 @pytest.mark.parametrize("far_in", ["a", "b", "both"])

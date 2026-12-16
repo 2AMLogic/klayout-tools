@@ -38,15 +38,16 @@ from __future__ import annotations
 import math
 from collections import Counter
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, NamedTuple
 
 from ._layout import bbox_um_dict, load_layout
 from .layout_diff import LayoutDiffError
 
 LayerKey = tuple[int, int]
-#: ``(string, x, y)``: positions in database units, or in micrometres when the
-#: two streams' database units differ.
-LabelKey = tuple[str, int, int] | tuple[str, float, float]
+#: ``(string, x, y)``: integer grid coordinates, or decimal micrometres if
+#: there is no grid.
+LabelKey = tuple[str, int | Decimal, int | Decimal]
 
 #: The per-layer XOR was skipped: a database unit is not a positive finite
 #: number, so there is no grid to share. Earlier versions reported it for
@@ -57,12 +58,6 @@ XOR_SKIP_NON_INTEGER_RATIO = "non_integer_dbu_ratio"
 #: signed 32-bit range.
 XOR_SKIP_COORDINATE_OVERFLOW = "coordinate_overflow"
 
-#: A database unit is read as the decimal it rounds to at this many
-#: significant digits. It is a short decimal by intent (0.001, 0.0025), but a
-#: GDS round trip can leave an ulp of float noise in it (0.025 um reads back
-#: as 0.024999999999999998), which taken literally would split the grid.
-_DBU_SIGNIFICANT_DIGITS = 12
-
 #: KLayout stores coordinates, resampled ones included, as signed 32-bit
 #: integers.
 _COORD_MIN, _COORD_MAX = -(2**31), 2**31 - 1
@@ -71,7 +66,7 @@ _COORD_MIN, _COORD_MAX = -(2**31), 2**31 - 1
 class _ComparisonGrid(NamedTuple):
     """The database unit the comparison is taken on."""
 
-    dbu_um: float
+    dbu_um: Fraction
     #: Each side's integer coordinates are multiplied by this to reach it.
     factor_a: int
     factor_b: int
@@ -81,7 +76,14 @@ def _decimal_dbu(dbu: float) -> Decimal | None:
     """The exact decimal ``dbu`` stands for; ``None`` unless positive and finite."""
     if not (math.isfinite(dbu) and dbu > 0):
         return None
-    return Decimal(f"{dbu:.{_DBU_SIGNIFICANT_DIGITS}g}")
+    # GDS readback can move a simple decimal by one float step, such as
+    # 0.025 becoming 0.024999999999999998. Keep the full readback precision
+    # when a shorter decimal is farther away.
+    candidate = format(dbu, ".15g")
+    rounded = float(candidate)
+    if math.isfinite(rounded) and math.nextafter(dbu, rounded) == rounded:
+        return Decimal(candidate)
+    return Decimal(str(dbu))
 
 
 def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
@@ -93,9 +95,9 @@ def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
     finite decimal form. Equal units share their own grid, as they are.
     """
     if dbu_a == dbu_b:
-        return (
-            _ComparisonGrid(dbu_a, 1, 1) if math.isfinite(dbu_a) and dbu_a > 0 else None
-        )
+        if math.isfinite(dbu_a) and dbu_a > 0:
+            return _ComparisonGrid(Fraction(str(dbu_a)), 1, 1)
+        return None
     unit_a, unit_b = _decimal_dbu(dbu_a), _decimal_dbu(dbu_b)
     if unit_a is None or unit_b is None:
         return None
@@ -104,7 +106,9 @@ def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
     scale = math.lcm(den_a, den_b)
     count_a, count_b = num_a * (scale // den_a), num_b * (scale // den_b)
     divisor = math.gcd(count_a, count_b)
-    return _ComparisonGrid(divisor / scale, count_a // divisor, count_b // divisor)
+    return _ComparisonGrid(
+        Fraction(divisor, scale), count_a // divisor, count_b // divisor
+    )
 
 
 def _fits_coordinates(box: Any, factor: int) -> bool:
@@ -133,16 +137,6 @@ def _xor_skip_reason(
     ):
         return XOR_SKIP_COORDINATE_OVERFLOW
     return None
-
-
-def _um(value: int, dbu: float) -> float:
-    """``value`` database units of ``dbu`` micrometres, as exact micrometres.
-
-    The product is taken in decimal arithmetic before it becomes a float, so
-    one physical position reached from two grids yields the same key where
-    ``value * dbu`` can differ in its last bit.
-    """
-    return float(Decimal(value) * Decimal(repr(dbu)))
 
 
 def _roots(layout: Any, top: str | None, path: str) -> list[Any]:
@@ -210,10 +204,11 @@ def _on_grid(info: dict[str, Any], key: LayerKey, factor: int) -> Any:
     region = info["regions"].get(key)
     if region is None:
         return kdb.Region()
-    region = region.merged()
+    # Merging rounds polygon intersections on the current grid. Transform
+    # the raw polygons first so both sides round on the same grid.
     if factor != 1:
         region = region.transformed_icplx(kdb.ICplxTrans(factor, 0, False, 0, 0))
-    return region
+    return region.merged()
 
 
 def _layer_entry(
@@ -236,27 +231,28 @@ def _layer_entry(
     entry.update(
         xor_polygon_count=xor.count(),
         xor_area_dbu2=area,
-        xor_area_um2=area * grid.dbu_um**2,
+        xor_area_um2=area * float(grid.dbu_um) ** 2,
     )
     entry["equivalent"] = xor.is_empty()
     return entry
 
 
-def _labels_in_um(info: dict[str, Any], factor: int, dbu: float) -> None:
-    """Rekey a side's labels from grid integers to exact micrometres, in place."""
+def _scale_labels(info: dict[str, Any], factor: int | Decimal) -> None:
+    """Rekey labels on the common grid or in decimal micrometres, in place."""
     info["labels"] = {
         key: Counter(
-            {
-                (text, _um(x * factor, dbu), _um(y * factor, dbu)): n
-                for (text, x, y), n in counter.items()
-            }
+            {(text, x * factor, y * factor): n for (text, x, y), n in counter.items()}
         )
         for key, counter in info["labels"].items()
     }
 
 
 def _label_entry(
-    key: LayerKey, a: dict[str, Any], b: dict[str, Any], limit: int
+    key: LayerKey,
+    a: dict[str, Any],
+    b: dict[str, Any],
+    limit: int,
+    grid_dbu: Fraction | None,
 ) -> tuple[dict[str, Any], bool] | None:
     left = a["labels"].get(key, Counter())
     right = b["labels"].get(key, Counter())
@@ -265,8 +261,16 @@ def _label_entry(
     if not only_a and not only_b:
         return None
 
+    def display(value: int | Decimal) -> int | float:
+        if isinstance(value, Decimal):
+            return float(value)
+        return float(value * grid_dbu) if grid_dbu is not None else value
+
     def items(keys: list[LabelKey]) -> list[dict[str, Any]]:
-        return [{"text": text, "x": x, "y": y} for text, x, y in keys[:limit]]
+        return [
+            {"text": text, "x": display(x), "y": display(y)}
+            for text, x, y in keys[:limit]
+        ]
 
     return (
         {
@@ -314,13 +318,15 @@ def flattened_report(
     dbu_equal = a["dbu_um"] == b["dbu_um"]
     grid = _comparison_grid(a["dbu_um"], b["dbu_um"])
     skip_reason = _xor_skip_reason(a, b, grid)
+    label_grid_dbu = None
     if not dbu_equal:
         if grid is not None:
-            _labels_in_um(a, grid.factor_a, grid.dbu_um)
-            _labels_in_um(b, grid.factor_b, grid.dbu_um)
+            _scale_labels(a, grid.factor_a)
+            _scale_labels(b, grid.factor_b)
+            label_grid_dbu = grid.dbu_um
         else:
-            _labels_in_um(a, 1, a["dbu_um"])
-            _labels_in_um(b, 1, b["dbu_um"])
+            _scale_labels(a, Decimal(str(a["dbu_um"])))
+            _scale_labels(b, Decimal(str(b["dbu_um"])))
 
     keys_a, keys_b = set(a["shapes"]), set(b["shapes"])
     only_a = [{"layer": k[0], "datatype": k[1]} for k in sorted(keys_a - keys_b)]
@@ -336,7 +342,7 @@ def flattened_report(
     label_layers: list[dict[str, Any]] = []
     truncated = False
     for key in sorted(set(a["labels"]) | set(b["labels"])):
-        found = _label_entry(key, a, b, max_items)
+        found = _label_entry(key, a, b, max_items, label_grid_dbu)
         if found is not None:
             label_layers.append(found[0])
             truncated = truncated or found[1]
@@ -357,7 +363,7 @@ def flattened_report(
         "a": _side(a),
         "b": _side(b),
         "dbu_equal": dbu_equal,
-        "comparison_dbu_um": grid.dbu_um if grid is not None else None,
+        "comparison_dbu_um": float(grid.dbu_um) if grid is not None else None,
         "xor_skip_reason": skip_reason,
         "drawn_layers": {
             "equal": layers_equal,
