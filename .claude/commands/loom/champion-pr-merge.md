@@ -5219,9 +5219,10 @@ Never the failure exit **1**; each means "the merge did not happen":
   (#17231) the script may first have updated the PR branch from base once;
   the verdict carries across that clean merge (#9416), so the next pass merges
   the new head once its checks are green.
-- **7** — `merge-pr.sh` ran: a sequencing hold (`LOOM-SEQUENCED-HOLD`,
-  #11330), never a stall. Or Step 3's: `merge-queue step` gave no direct
-  verdict, so `merge-pr.sh` never ran (#10256). QUEUED / DROPPED / HANDED-OFF /
+- **7** — If `merge-pr.sh` ran, the sequencing guard reported
+  `LOOM-SEQUENCED-HOLD` (#11330). Use `reason=sequenced_hold` only when the
+  signal names this PR and a numeric predecessor. Step 3 also returns 7
+  when `merge-queue step` gives no direct verdict (#10256). QUEUED / DROPPED / HANDED-OFF /
   MERGED is the queue working; anything else (UNDETERMINED, REFUSED, bad mode,
   a too-old `loom-daemon`) is a **stall** Step 3 already surfaced
   (`CHAMPION-MERGE-QUEUE-STALL`, #10628): name it in the summary, no error.

@@ -1340,6 +1340,12 @@ instead of slipping through with no constraints.
 
 ### Daemon runtime binding and admission
 
+The 2am replay supervisor can submit a signed per-job launch record through
+the standard worker selector for qualification. Both replay roles stop before
+Codex at this stage. The [replay launch contract](guardrail-parity-codex.md#2am-replay-launch-qualification)
+defines the issuer, descriptor format, worker bindings and outstanding hook
+verification.
+
 Standalone periodic roles support per-role bindings:
 
 ```json

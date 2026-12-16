@@ -41,7 +41,7 @@ a hook is killed after its timeout (`SIGKILL`) or exits without valid JSON; see
 
 | Mechanism | What it controls | How the adapter drives it |
 |---|---|---|
-| `.agents/hooks.json` (`"loom-guards"`) | Repository-scoped `PreToolUse` (`matcher: "*"`) and `Stop` hooks executed by Antigravity with working directory `.agents/`. | Provisioned/merged idempotently by `loom-daemon init` (`scaffolding.rs`) and `resync-installed.sh` pointing at `../.loom/hooks/guard-agy-bridge.sh`, preserving sibling top-level bundles such as `"repo-skills-handoff"`. |
+| `.agents/hooks.json` (`"loom-guards"`) | Repository-scoped `PreToolUse` (`matcher: "*"`) and `Stop` hooks executed by Antigravity with working directory `.agents/`. | Provisioned/merged idempotently by `loom-daemon init` (`scaffolding.rs`), daemon/fleet resync (`payload/surfaces.rs`), and `resync-installed.sh` pointing at `../.loom/hooks/guard-agy-bridge.sh`, preserving sibling top-level bundles such as `"repo-skills-handoff"`. |
 | `$AGY_HOME/.gemini/config/hooks.json` (`"loom-guards"`) | Per-launch `PreToolUse`, `Stop`, and `PreInvocation` hooks inside the isolated `HOME` created by `spawn-agy.sh`. | Written per launch (mode `0600`) in default Tier-2 mode with quoted absolute bridge and `--project-root` paths; launch fails closed (exit 78) if `guard-agy-bridge.sh` is missing or unreadable. |
 | `--settings <AGY_HOME>/settings.json` + `$AGY_HOME/.gemini/antigravity-cli/settings.json` | Tool execution policy (`toolPermission: "request-review"`) and `permissions.allow` / `permissions.deny`. | Default Tier-2 mode allows scoped workspace/worktree `read_file` & `write_file` plus guarded `command(*)` so Curator/Guide/Champion/Auditor (`gh`, `loom-daemon`) and Builder/Doctor/Judge run native tools through `guard-agy-bridge.sh`. |
 | `--sandbox` | Antigravity terminal sandbox (userns/bubblewrap when host kernel allows). | Always passed on the CLI argv (operators cannot pass `--sandbox=false`). |
@@ -93,12 +93,14 @@ defaults/hooks/guard-agy-bridge.sh
 ## Provisioning and launch-time environment
 
 1. **Consumer repository hook provisioning:** `loom-daemon init`
-   (`loom-daemon/src/init/scaffolding.rs`) and `defaults/scripts/resync-installed.sh`
-   copy `defaults/hooks/guard-agy-bridge.sh` into `.loom/hooks/guard-agy-bridge.sh`
-   and idempotently merge `"loom-guards"` into `.agents/hooks.json` with command
-   `"../.loom/hooks/guard-agy-bridge.sh"` (relative to `.agents/`, where
-   Antigravity executes repo hook commands), leaving sibling top-level keys
-   untouched and skipping symlinks or invalid JSON files safely.
+   (`loom-daemon/src/init/scaffolding.rs`), daemon/fleet resync
+   (`loom-daemon/src/init/payload/surfaces.rs`), and
+   `defaults/scripts/resync-installed.sh` copy `defaults/hooks/guard-agy-bridge.sh`
+   into `.loom/hooks/guard-agy-bridge.sh` and idempotently merge `"loom-guards"`
+   into `.agents/hooks.json` with command `"../.loom/hooks/guard-agy-bridge.sh"`
+   (relative to `.agents/`, where Antigravity executes repo hook commands),
+   leaving sibling top-level keys untouched and skipping symlinks, gitignored
+   paths, or invalid JSON files safely.
 2. **Per-launch `spawn-agy.sh` environment:**
    - Exports `LOOM_AGENT_SESSION_PID="$$"` (and `LOOM_HEADLESS_SESSION=1` for
      headless `-p`/`--prompt` launches when unset).
