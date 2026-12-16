@@ -250,7 +250,6 @@ def economy_report(
     grid_cols: int = DEFAULT_GRID_COLS,
     grid_rows: int = DEFAULT_GRID_ROWS,
     max_empty_regions: int = DEFAULT_MAX_EMPTY_REGIONS,
-    content_layers: Sequence[Sequence[int]] | None = None,
     budget_um2: float | None = None,
     reference_area_um2: float | None = None,
     area_eff_max_dead_margin_um: float | None = None,
@@ -265,6 +264,8 @@ def economy_report(
     device_classes: bool = False,
     deck: str | None = None,
     device_class_map: str | None = None,
+    *,
+    content_layers: Sequence[Sequence[int]] | None = None,
 ) -> dict[str, Any]:
     """Compute the layout-economy report for one top cell of a GDSII/OASIS
     stream.

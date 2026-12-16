@@ -65,6 +65,19 @@ def test_default_selection_saturates_and_echoes_stream_layers(tmp_path):
     }
 
 
+def test_economy_report_preserves_positional_budget(tmp_path):
+    report = economy_report(_write(tmp_path), None, 2, 2, 1, 200.0)
+
+    assert report["budget"]["budget_um2"] == 200.0
+    assert report["budget"]["status"] == "pass"
+
+
+def test_economy_report_preserves_positional_reference(tmp_path):
+    report = economy_report(_write(tmp_path), None, 2, 2, 1, None, 200.0)
+
+    assert report["reference"]["ratio"] == pytest.approx(0.5)
+
+
 # --- filtered top-level figures ---------------------------------------------
 
 
@@ -237,6 +250,20 @@ def test_library_revalidates_pairs(tmp_path):
         _report(tmp_path, content_layers=[(-68, 20)])
     with pytest.raises(EconomyError, match="at least one layer"):
         _report(tmp_path, content_layers=[])
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [(True, 0), (1, 0)],
+        [(1, 0), (True, 0)],
+        [(68, False), (68, 0)],
+        [(68, 0), (68, False)],
+    ],
+)
+def test_library_rejects_boolean_content_layers(tmp_path, pairs):
+    with pytest.raises(EconomyError, match="non-negative integers"):
+        _report(tmp_path, content_layers=pairs)
 
 
 # --- CLI -----------------------------------------------------------------

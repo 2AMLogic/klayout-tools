@@ -91,15 +91,17 @@ def normalize_content_layers(
     flag: str,
     error_cls: ErrorFactory,
 ) -> tuple[tuple[int, int], ...]:
-    """Sorted, de-duplicated ``(layer, datatype)`` pairs; raises
-    ``error_cls`` for an entry that is not a pair of non-negative integers,
-    names a reserved annotation layer, or for an empty selection."""
+    """Sorted, de-duplicated ``(layer, datatype)`` pairs.
+
+    Both values must be non-negative built-in integers. Raise ``error_cls``
+    for malformed pairs, reserved annotation layers, or an empty selection.
+    """
     normalized: set[tuple[int, int]] = set()
     for pair in pairs:
         if (
             not isinstance(pair, (list, tuple))
             or len(pair) != 2
-            or not all(isinstance(v, int) and v >= 0 for v in pair)
+            or not all(type(v) is int and v >= 0 for v in pair)
         ):
             raise error_cls(
                 f"{flag} entries must be (layer, datatype) pairs of "
