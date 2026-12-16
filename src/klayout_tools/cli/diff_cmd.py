@@ -18,8 +18,8 @@ EXIT_DIFFERENT = 3
 #: Text for each ``xor_skip_reason`` token of the flattened report.
 _XOR_SKIP_TEXT = {
     XOR_SKIP_NON_INTEGER_RATIO: (
-        "the database units are not integer-related, so there is no common "
-        "grid; labels are compared in microns"
+        "a database unit is not a positive finite number, so there is no "
+        "common grid; labels are compared in microns"
     ),
     XOR_SKIP_BOOLEAN_RANGE: (
         "the flattened geometry lies outside the coordinate range KLayout's "

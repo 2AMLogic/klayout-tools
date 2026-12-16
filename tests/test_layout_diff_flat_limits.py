@@ -46,32 +46,28 @@ def _one_box(
 
 
 @pytest.mark.parametrize(
-    ("box", "factor", "fits"),
+    ("bounds", "fits"),
     [
         # every extreme one unit inside the signed 32-bit range
-        (kdb.Box(0, 0, 2**31 - 2, 10), 1, True),
-        (kdb.Box(0, 0, 2**31 - 1, 10), 1, False),
-        (kdb.Box(0, 0, 10, 2**31 - 1), 1, False),
-        (kdb.Box(-(2**31) + 1, 0, 0, 10), 1, True),
-        (kdb.Box(-(2**31), 0, 10, 10), 1, False),
-        (kdb.Box(0, -(2**31), 10, 10), 1, False),
+        ((0, 0, 2**31 - 2, 10), True),
+        ((0, 0, 2**31 - 1, 10), False),
+        ((0, 0, 10, 2**31 - 1), False),
+        ((-(2**31) + 1, 0, 0, 10), True),
+        ((-(2**31), 0, 10, 10), False),
+        ((0, -(2**31), 10, 10), False),
         # an axis may span at most 2**31 - 1 units
-        (kdb.Box(-(2**30), 0, -(2**30) + 2**31 - 1, 10), 1, True),
-        (kdb.Box(-(2**30), 0, -(2**30) + 2**31, 10), 1, False),
-        (kdb.Box(0, -(2**30), 10, -(2**30) + 2**31), 1, False),
-        # the same geometry once resampled by a factor of 2
-        (kdb.Box(0, 0, 2**30 - 1, 10), 2, True),
-        (kdb.Box(0, 0, 2**30, 10), 2, False),
-        (kdb.Box(-(2**30) + 1, 0, 2**30 - 1, 10), 1, True),
-        (kdb.Box(-(2**30) + 1, 0, 2**30 - 1, 10), 2, False),
-        (kdb.Box(), 1, True),
+        ((-(2**30), 0, 2**30 - 1, 10), True),
+        ((-(2**30), 0, 2**30, 10), False),
+        ((0, -(2**30), 10, 2**30), False),
+        ((0, 0, 2**31, 10), False),
+        (None, True),
     ],
 )
 def test_boolean_limit_is_decided_in_integer_arithmetic(
-    box: kdb.Box, factor: int, fits: bool
+    bounds: tuple[int, int, int, int] | None, fits: bool
 ) -> None:
     """No Region takes part: the engine this guards hangs on the refused boxes."""
-    assert _fits_boolean_limits(box, factor) is fits
+    assert _fits_boolean_limits(bounds) is fits
 
 
 def test_coordinate_beyond_the_boolean_limit_skips_xor_and_reports_the_rest(
@@ -85,7 +81,7 @@ def test_coordinate_beyond_the_boolean_limit_skips_xor_and_reports_the_rest(
         _one_box(at_limit, label="VSS"),
     )
     monkeypatch.setattr(
-        "klayout_tools.layout_diff_flat._on_grid",
+        "klayout_tools.layout_diff_flat._merged_region",
         lambda *args: pytest.fail("the boolean engine was reached"),
     )
     report = diff_report(a, b, top="TOP", flattened=True)
@@ -158,28 +154,33 @@ def test_resampled_geometry_beyond_the_limit_skips_xor_on_a_shared_grid(
     assert main(["diff", "--flattened", a, b]) == 3
 
 
-@pytest.mark.parametrize("factor", [1, 2])
+@pytest.mark.parametrize(("factor_a", "factor_b"), [(1, 1), (2, 1), (5, 2)])
 def test_combined_projected_span_beyond_the_limit_skips_all_xor(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    factor: int,
+    factor_a: int,
+    factor_b: int,
 ) -> None:
     monkeypatch.setattr("klayout_tools.layout_diff_flat._BOOLEAN_SPAN_MAX", 100)
     monkeypatch.setattr(
-        "klayout_tools.layout_diff_flat._on_grid",
+        "klayout_tools.layout_diff_flat._merged_region",
         lambda *args: pytest.fail("the boolean engine was reached"),
     )
-    # On the comparison grid the boxes span y=0..60 and y=40..101.
+    # On the comparison grid the boxes span y=0..60 and y=40..102.
     a, b = _pair(
         tmp_path,
         _one_box(
-            kdb.Box(0, 0, 20 // factor, 60 // factor),
-            dbu=0.001 * factor,
+            kdb.Box(0, 0, 20 // factor_a, 60 // factor_a),
+            dbu=0.001 * factor_a,
             label="VDD",
             extra=True,
         ),
-        _one_box(kdb.Box(10, 40, 30, 101), label="VSS"),
+        _one_box(
+            kdb.Box(10 // factor_b, 40 // factor_b, 30 // factor_b, 102 // factor_b),
+            dbu=0.001 * factor_b,
+            label="VSS",
+        ),
     )
 
     assert main(["diff", "--flattened", "--format", "json", a, b]) == 3
@@ -197,6 +198,30 @@ def test_combined_projected_span_beyond_the_limit_skips_all_xor(
     (labels,) = report["labels"]["layers"]
     assert [item["text"] for item in labels["only_in_a"]] == ["VDD"]
     assert [item["text"] for item in labels["only_in_b"]] == ["VSS"]
+
+
+def test_boolean_limit_uses_grid_placement_before_snapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("klayout_tools.layout_diff_flat._BOOLEAN_SPAN_MAX", 250)
+    monkeypatch.setattr(
+        "klayout_tools.layout_diff_flat._merged_region",
+        lambda *args: pytest.fail("the boolean engine was reached"),
+    )
+    coarse = _one_box(kdb.Box(0, 0, 42, 10), dbu=0.0025)
+    child = coarse.cell("TOP")
+    top = coarse.create_cell("ROOT")
+    top.insert(
+        kdb.CellInstArray(child.cell_index(), kdb.ICplxTrans(1.2, 0, False, 0, 0))
+    )
+    a, b = _pair(tmp_path, coarse, _one_box(kdb.Box(0, 0, 100, 10)))
+
+    # 42 × 1.2 snaps to 50 native units, but 42 × 1.2 × 5 is 252 grid units.
+    assert top.bbox().right == 50
+    report = diff_report(a, b, flattened=True)
+    assert report["comparison_dbu_um"] == 0.0005
+    assert report["a"]["bbox_um"]["right"] == 0.126
+    assert report["xor_skip_reason"] == "boolean_coordinate_range"
 
 
 def test_combined_projected_span_at_the_limit_runs_xor_per_layer(

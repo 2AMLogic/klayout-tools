@@ -1,4 +1,8 @@
-"""Tests for ``klt diff --flattened`` (issue #5729): hierarchy-insensitive compare."""
+"""Tests for ``klt diff --flattened`` (issue #5729): hierarchy-insensitive compare.
+
+The common-grid arithmetic behind the differing-unit cases is covered in
+``test_layout_diff_flat_dbu.py``.
+"""
 
 import json
 from pathlib import Path
@@ -6,6 +10,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import layout_diff_flat
 from klayout_tools.cli import main
 from klayout_tools.layout_diff import LayoutDiffError, diff_report
 
@@ -210,15 +215,17 @@ def _pair(tmp_path: Path, a: kdb.Layout, b: kdb.Layout) -> tuple[str, str]:
     return _write(a, tmp_path / "a.gds"), _write(b, tmp_path / "b.gds")
 
 
-def test_non_integer_dbu_ratio_is_different_with_null_xor(
+def test_same_integers_on_decimal_common_grid_are_physically_different(
     tmp_path: Path, a: str
 ) -> None:
+    """0.001 and 0.0025 um meet at 0.0005 um: microns are equated, never integers."""
     report = _flat(a, tmp_path, _layout(dbu=0.0025))
     assert report["equivalent"] is False
     assert report["dbu_equal"] is False
-    assert report["layers"][0]["xor_polygon_count"] is None
-    assert report["xor_skip_reason"] == "non_integer_dbu_ratio"
-    assert report["comparison_dbu_um"] is None
+    assert report["comparison_dbu_um"] == 0.0005
+    assert report["xor_skip_reason"] is None
+    (layer,) = report["layers"]
+    assert layer["xor_area_um2"] == pytest.approx(5.75)  # on the 0.0005 um grid
 
 
 def test_same_integers_on_integer_related_grid_are_physically_different(
@@ -232,10 +239,13 @@ def test_same_integers_on_integer_related_grid_are_physically_different(
     assert layer["xor_area_um2"] == pytest.approx(4.0)  # on the finer 0.001 um grid
 
 
-@pytest.mark.parametrize("dbu_a, dbu_b", [(0.001, 0.0005), (0.0005, 0.001)])
-def test_equal_micron_geometry_on_integer_related_grids_is_equivalent(
+@pytest.mark.parametrize(
+    "dbu_a, dbu_b", [(0.001, 0.0005), (0.0005, 0.001), (0.001, 0.0025), (0.0025, 0.001)]
+)
+def test_equal_micron_geometry_on_a_common_grid_is_equivalent(
     tmp_path: Path, dbu_a: float, dbu_b: float
 ) -> None:
+    """Units meet on the finer one or, failing that, on a grid both share."""
     a, b = _pair(tmp_path, _physical(dbu_a), _physical(dbu_b))
     report = diff_report(a, b, top="TOP", flattened=True)
     assert report["equivalent"] is True
@@ -260,11 +270,12 @@ def test_equal_micron_geometry_on_integer_related_grids_is_equivalent(
     assert strict["dbu_equal"] is False
 
 
-def test_change_on_integer_related_grids_is_different_on_the_finer_grid(
-    tmp_path: Path,
+@pytest.mark.parametrize("dbu_a, dbu_b", [(0.001, 0.0005), (0.001, 0.0025)])
+def test_change_on_a_common_grid_is_different_on_that_grid(
+    tmp_path: Path, dbu_a: float, dbu_b: float
 ) -> None:
     a, b = _pair(
-        tmp_path, _physical(0.001), _physical(0.0005, box_dx=0.01, label_dx=0.01)
+        tmp_path, _physical(dbu_a), _physical(dbu_b, box_dx=0.01, label_dx=0.01)
     )
     report = diff_report(a, b, top="TOP", flattened=True)
     assert report["equivalent"] is False
@@ -279,9 +290,13 @@ def test_change_on_integer_related_grids_is_different_on_the_finer_grid(
     assert labels["only_in_b"] == [{"text": "NET", "x": 1.38, "y": 0.51}]
 
 
-def test_non_integer_dbu_ratio_skips_xor_but_compares_labels_in_microns(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_no_common_grid_skips_xor_but_compares_labels_in_microns(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Only a unit that is not a positive number leaves no grid at all."""
+    monkeypatch.setattr(layout_diff_flat, "_comparison_grid", lambda dbu_a, dbu_b: None)
     a, b = _pair(tmp_path, _physical(0.001), _physical(0.0025))
     report = diff_report(a, b, top="TOP", flattened=True)
     assert report["equivalent"] is False
@@ -291,7 +306,7 @@ def test_non_integer_dbu_ratio_skips_xor_but_compares_labels_in_microns(
     assert report["bbox"]["equal"] is False
     assert report["labels"]["equal"] is True  # the same micron position
     assert main(["diff", "--flattened", a, b]) == 3
-    assert "xor skipped" in capsys.readouterr().out
+    assert "xor skipped (non_integer_dbu_ratio)" in capsys.readouterr().out
 
     moved = _write(_physical(0.0025, label_dx=0.01), tmp_path / "moved.gds")
     report = diff_report(a, moved, top="TOP", flattened=True)

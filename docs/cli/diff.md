@@ -142,45 +142,82 @@ whether anything was cut.
 
 ### Database units
 
-The two streams need not share one. `dbu_equal` says whether they do, and
-`comparison_dbu_um` names the grid the comparison was taken on:
+The two streams need not share one. `dbu_equal` says whether they do,
+`comparison_dbu_um` names the grid the comparison was taken on, and
+`xor_skip_reason` says when the per-layer XOR could not be taken:
 
 - **Same `dbu`** — compared as they are; label `x`/`y` are in database units.
-- **Integer-related `dbu`** — the coarser is a whole multiple of the finer, as
-  1 nm is of 0.5 nm. Both sides are resampled onto the finer grid (the
-  coarser side's coordinates are multiplied by the ratio) and the XOR, the
-  bounding box and the labels are compared there. Equal micron geometry is
-  `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
-  finer grid's database units, so `xor_area_um2` is
-  `xor_area_dbu2 × comparison_dbu_um²`.
-- **Any other ratio** — there is no common grid. The per-layer XOR is skipped
-  and its fields are `null`, `bbox.equal` is `false` and the run is
-  `different` (exit `3`); `xor_skip_reason` is `non_integer_dbu_ratio`, and
-  the text output says so.
+- **Different `dbu` with a common grid** — both sides are resampled onto the
+  **greatest common grid** of the two units. Path dimensions, polygon vertices
+  and instance offsets are expressed in common-grid units before placement.
+  The placed outlines are snapped once, then used for bounding boxes and
+  merged for XOR. Label comparison retains positions between grid points.
+  Instance magnifications are composed as fractions. A simple ratio such as
+  1/3 is used if it converts back to the exact magnification read by KLayout.
+  Otherwise the full readback decimal is used. A magnification just below
+  1.25 can therefore snap a box to a different grid point than 1.25.
+  Rotations are composed in degrees. To handle angle readback noise, such as
+  30° reading as 29.999999999999993°, an angle is rounded to the nearest
+  nanodegree only if the change is within a few float steps of the angle
+  or its unit-circle cosine. Sines and cosines are computed to 40 decimal
+  places, not as floats, so a rotation with a rational sine or cosine, such
+  as 30° or 60°, is exact. A placed point is rounded to 10⁻²⁰ grid units
+  before it is snapped or compared as a label position. This removes the
+  noise left by composing displacements through cells rotated differently,
+  so equivalent nested placements agree, and it still separates angles
+  that differ by more than the readback noise.
+  For GDS round and square caps with implicit extensions, each extension
+  is half the path width on the comparison grid. Explicit extensions
+  retain their drawn lengths. Path corners are formed by intersecting the
+  offset edges before placement and snapping. A corner at exactly half a
+  grid unit rounds away from zero in either direction along the path.
+  For example, a corner at (2.5, 15) snaps to (3, 15).
+  Each unit is taken as a decimal. The grid is their greatest common divisor,
+  computed with exact integer arithmetic. It equals the finer unit when the
+  coarser is a whole multiple of it.
 
-Whenever `dbu_equal` is `false`, label positions are compared and reported in
-**micrometres** (`x`/`y` are floats), also when the XOR is skipped, since a
-label position is geometry in this mode. The default mode never normalizes
-the unit: there a differing `dbu` is itself a difference.
+  | `dbu` pair (µm)  | `comparison_dbu_um` | scale factors |
+  | ---------------- | ------------------- | ------------- |
+  | 0.001 and 0.0005 | 0.0005              | 2 and 1       |
+  | 0.001 and 0.0025 | 0.0005              | 2 and 5       |
+  | 0.003 and 0.007  | 0.001               | 3 and 7       |
+
+  The ratio need not be a whole number, or even a decimal that ends (7/3).
+  A unit's 15-significant-digit decimal is used only if it maps to the same
+  float or its immediate neighbour. This handles GDS round-trip noise such
+  as 0.025 reading back as 0.024999999999999998. Larger differences retain
+  the full precision of the readback value. Equal micron geometry is
+  `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
+  grid's units, so `xor_area_um2` is
+  `xor_area_dbu2 × comparison_dbu_um²`.
+- **No common grid** — only when a `dbu` is not a positive finite number.
+  The per-layer XOR is skipped and its fields are `null`, `bbox.equal` is
+  `false` and the run is `different` (exit `3`); `xor_skip_reason` is
+  `non_integer_dbu_ratio` — the token earlier versions used for every ratio
+  that was not a whole number — and the text output says so.
+
+Whenever `dbu_equal` is `false`, label comparison uses unsnapped positions in
+common-grid units or decimal micrometres when there is no common grid. The
+report converts differing positions to **micrometres** (`x`/`y` are floats),
+so distinct positions can display the same value. In default mode a
+differing `dbu` is itself a difference.
 
 ### Coordinate limits
 
 To avoid stalls and errors in KLayout's region booleans, the command checks
-each input's flattened bounding box as drawn and after scaling its bounds to
-the comparison grid. It accepts coordinates from `-(2^31 - 1)` to `2^31 - 2`
-database units and declines to process spans greater than `2^31 - 1`
-database units on either axis. On each layer/datatype, the combined extent of
-the two inputs must also fit that span on the comparison grid. All checks run
-before any region is merged.
+each input's flattened bounding box as drawn and checks the snapped outline
+bounds on the comparison grid. It accepts coordinates from `-(2^31 - 1)` to
+`2^31 - 2` grid units and spans up to `2^31 - 1` units on either axis. The
+combined extent of both inputs must also fit that span on each layer/datatype
+on the comparison grid. Outlines that would overflow signed 32-bit storage
+contribute their bounds without being inserted into a region. All range
+checks run before any region is merged.
 
 Geometry beyond either limit skips the XOR for the whole report: the run is
 `different` (exit `3`), `xor_skip_reason` is `boolean_coordinate_range`, every
 layer's `xor_polygon_count` / `xor_area_dbu2` / `xor_area_um2` is `null`, and
-the text output says so — also when the `dbu` values match, since the limits
-do not depend on the grid. The drawn layer set, the labels and the bounding
-box are compared as usual, because none of them needs a boolean. A layout
-within the limits compares exactly as before; a real layout is far inside
-them (2^31 nm is about 2.1 m).
+the text output reports the skip even when the `dbu` values match. The drawn
+layer set, the labels and the bounding box are compared as usual.
 
 ```json
 {
