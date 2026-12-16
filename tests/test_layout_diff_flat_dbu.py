@@ -290,7 +290,9 @@ def test_placed_labels_keep_subgrid_positions(
     if reverse:
         a, b = b, a
     report = diff_report(a, b, top="TOP", flattened=True)
-    assert report["xor_skip_reason"] == ("coordinate_overflow" if overflow else None)
+    assert report["xor_skip_reason"] == (
+        "boolean_coordinate_range" if overflow else None
+    )
     assert report["labels"]["equal"] is False
     (layer,) = report["labels"]["layers"]
     positions = (0.0, 0.000125) if reverse else (0.000125, 0.0)
@@ -373,7 +375,7 @@ def test_distinct_unit_survives_gds_round_trip(tmp_path: Path) -> None:
     assert report["a"]["dbu_um"] == unit
     assert report["comparison_dbu_um"] == 4e-15
     assert report["bbox"]["equal"] is False
-    assert report["xor_skip_reason"] == "coordinate_overflow"
+    assert report["xor_skip_reason"] == "boolean_coordinate_range"
     assert report["layers"][0]["xor_polygon_count"] is None
     assert main(["diff", "--flattened", a, b]) == 3
 
@@ -398,7 +400,9 @@ def test_labels_one_grid_unit_apart_remain_distinct(
         a, b = b, a
     report = diff_report(a, b, top="TOP", flattened=True)
     assert report["comparison_dbu_um"] == 1e-14
-    assert report["xor_skip_reason"] == ("coordinate_overflow" if draw_box else None)
+    assert report["xor_skip_reason"] == (
+        "boolean_coordinate_range" if draw_box else None
+    )
     assert report["labels"]["equal"] is False
     (labels,) = report["labels"]["layers"]
     assert labels["only_in_a_count"] == labels["only_in_b_count"] == 1
@@ -430,7 +434,7 @@ def test_resampled_extents_beyond_32_bits_skip_the_xor(
     assert report["equivalent"] is False
     assert report["dbu_equal"] is False
     assert report["comparison_dbu_um"] == 0.0005
-    assert report["xor_skip_reason"] == "coordinate_overflow"
+    assert report["xor_skip_reason"] == "boolean_coordinate_range"
     (layer,) = report["layers"]
     assert (
         layer["xor_polygon_count"],
@@ -440,7 +444,7 @@ def test_resampled_extents_beyond_32_bits_skip_the_xor(
     assert report["bbox"]["equal"] is (far_in == "both")
     assert report["labels"]["equal"] is True
     assert main(["diff", "--flattened", a, b]) == 3
-    assert "xor skipped (coordinate_overflow)" in capsys.readouterr().out
+    assert "xor skipped (boolean_coordinate_range)" in capsys.readouterr().out
 
     moved = _write(_on_grid(0.0025, 0.0005, near, (20, 2000)), tmp_path / "m.gds")
     report = diff_report(a, moved, top="TOP", flattened=True)

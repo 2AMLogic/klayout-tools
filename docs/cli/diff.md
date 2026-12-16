@@ -179,12 +179,6 @@ The two streams need not share one. `dbu_equal` says whether they do,
   `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
   grid's units, so `xor_area_um2` is
   `xor_area_dbu2 × comparison_dbu_um²`.
-- **Common grid, but resampling would overflow** — the placed outline
-  coordinates on the comparison grid must fit KLayout's signed 32-bit range.
-  When they do not, the per-layer XOR is skipped and its fields are
-  `null`, and the run is `different` (exit `3`); `xor_skip_reason` is
-  `coordinate_overflow`, and the text output says so. The bounding box and
-  labels are still compared, including fractional label positions.
 - **No common grid** — only when a `dbu` is not a positive finite number.
   The per-layer XOR is skipped and its fields are `null`, `bbox.equal` is
   `false` and the run is `different` (exit `3`); `xor_skip_reason` is
@@ -192,10 +186,27 @@ The two streams need not share one. `dbu_equal` says whether they do,
   that was not a whole number — and the text output says so.
 
 Whenever `dbu_equal` is `false`, label comparison uses unsnapped positions in
-common-grid units or decimal micrometres when there is no common grid. The report converts
-differing positions to **micrometres** (`x`/`y` are floats), so distinct
-positions can display the same value. In default mode a differing `dbu` is
-itself a difference.
+common-grid units or decimal micrometres when there is no common grid. The
+report converts differing positions to **micrometres** (`x`/`y` are floats),
+so distinct positions can display the same value. In default mode a
+differing `dbu` is itself a difference.
+
+### Coordinate limits
+
+To avoid stalls and errors in KLayout's region booleans, the command checks
+each input's flattened bounding box as drawn and checks the snapped outline
+bounds on the comparison grid. It accepts coordinates from `-(2^31 - 1)` to
+`2^31 - 2` grid units and spans up to `2^31 - 1` units on either axis. The
+combined extent of both inputs must also fit that span on each layer/datatype
+on the comparison grid. Outlines that would overflow signed 32-bit storage
+contribute their bounds without being inserted into a region. All range
+checks run before any region is merged.
+
+Geometry beyond either limit skips the XOR for the whole report: the run is
+`different` (exit `3`), `xor_skip_reason` is `boolean_coordinate_range`, every
+layer's `xor_polygon_count` / `xor_area_dbu2` / `xor_area_um2` is `null`, and
+the text output reports the skip even when the `dbu` values match. The drawn
+layer set, the labels and the bounding box are compared as usual.
 
 ```json
 {

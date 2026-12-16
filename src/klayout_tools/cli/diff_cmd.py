@@ -9,10 +9,7 @@ means an unreadable file or unknown ``--top``.
 import argparse
 
 from ..layout_diff import LayoutDiffError, diff_report
-from ..layout_diff_flat import (
-    XOR_SKIP_COORDINATE_OVERFLOW,
-    XOR_SKIP_NON_INTEGER_RATIO,
-)
+from ..layout_diff_flat import XOR_SKIP_BOOLEAN_RANGE, XOR_SKIP_NON_INTEGER_RATIO
 from .output import emit_error, emit_success
 
 #: Exit code for "ran fine, layouts differ" (matches ``klt drc`` violations).
@@ -24,9 +21,10 @@ _XOR_SKIP_TEXT = {
         "a database unit is not a positive finite number, so there is no "
         "common grid; labels are compared in microns"
     ),
-    XOR_SKIP_COORDINATE_OVERFLOW: (
-        "a coordinate would not fit the signed 32-bit range on the common "
-        "grid; labels are compared in microns"
+    XOR_SKIP_BOOLEAN_RANGE: (
+        "the flattened geometry lies outside the coordinate range KLayout's "
+        "boolean engine supports; drawn layers, labels and the bounding box "
+        "are still compared"
     ),
 }
 
@@ -50,14 +48,17 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _print_grid(report: dict) -> None:
-    """The streams' database units and, when they differ, how they were compared."""
-    if report["dbu_equal"]:
-        return
-    a, b = report["a"], report["b"]
-    print(f"dbu_um: a={a['dbu_um']} b={b['dbu_um']}")
-    grid = report["comparison_dbu_um"]
-    if grid is not None:
-        print(f"compared on the {grid} um grid")
+    """The streams' database units and, whenever the XOR was skipped, why.
+
+    The reason is printed for equal units too: the boolean limits do not
+    depend on the grid.
+    """
+    if not report["dbu_equal"]:
+        a, b = report["a"], report["b"]
+        print(f"dbu_um: a={a['dbu_um']} b={b['dbu_um']}")
+        grid = report["comparison_dbu_um"]
+        if grid is not None:
+            print(f"compared on the {grid} um grid")
     reason = report["xor_skip_reason"]
     if reason is not None:
         print(f"xor skipped ({reason}): {_XOR_SKIP_TEXT.get(reason, reason)}")

@@ -25,10 +25,16 @@ definition -- are compared in microns. Polygons and bounding boxes are
 resampled onto the greatest grid both units land on exactly, each taken as a
 decimal: the finer unit when the coarser one is a whole multiple of it (1 nm
 against 0.5 nm), else one both share (0.001 and 0.0025 um meet at 0.0005 um).
-The XOR is skipped (``xor_skip_reason`` says why) and the run is ``different``
-when there is no such grid or a resampled coordinate would not fit the
-signed 32-bit range. The default mode never normalizes the unit: there a
-different ``dbu`` is itself a difference, by contract.
+The XOR is skipped when there is no such grid. The default mode treats a
+different ``dbu`` as a difference in itself.
+
+**Boolean limits** (issue #9956). Before any region boolean runs, each side's
+flattened bounding box is checked as drawn and on the comparison grid. Every
+extreme must lie one unit inside the signed 32-bit range, and no axis may
+span more than ``2**31 - 1`` units. The combined bounds of both operands on
+each layer must also fit that span on the comparison grid. Beyond these
+limits the XOR is skipped with null metrics and a skip reason. Drawn layers,
+labels and bounding boxes are still compared.
 
 Pure library; the CLI adapter is :mod:`klayout_tools.cli.diff_cmd`.
 """
@@ -45,7 +51,6 @@ from ._layout import load_layout
 from ._layout_diff_placement import (
     Bounds,
     Coordinate,
-    fits_coordinates,
     grid_placement,
     placed_polygon,
 )
@@ -61,9 +66,14 @@ LabelKey = tuple[str, Coordinate | Decimal, Coordinate | Decimal]
 #: every ratio that was not a whole number; the token is kept.
 XOR_SKIP_NON_INTEGER_RATIO = "non_integer_dbu_ratio"
 
-#: The per-layer XOR was skipped: a resampled coordinate would not fit the
-#: signed 32-bit range.
-XOR_SKIP_COORDINATE_OVERFLOW = "coordinate_overflow"
+#: The per-layer XOR was skipped because the flattened geometry lies outside
+#: the coordinate range KLayout's region booleans support.
+XOR_SKIP_BOOLEAN_RANGE = "boolean_coordinate_range"
+
+#: A box touching either end of the signed 32-bit range can stall merged(),
+#: and a span beyond the signed 32-bit maximum can raise an error.
+_BOOLEAN_COORD_MIN, _BOOLEAN_COORD_MAX = -(2**31) + 1, 2**31 - 2
+_BOOLEAN_SPAN_MAX = 2**31 - 1
 
 
 class _ComparisonGrid(NamedTuple):
@@ -120,14 +130,39 @@ def _union_bounds(a: Bounds | None, b: Bounds | None) -> Bounds | None:
     return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
 
 
+def _fits_boolean_span(bounds: Bounds | None) -> bool:
+    if bounds is None:
+        return True
+    left, bottom, right, top = bounds
+    return right - left <= _BOOLEAN_SPAN_MAX and top - bottom <= _BOOLEAN_SPAN_MAX
+
+
+def _fits_boolean_limits(bounds: Bounds | None) -> bool:
+    """Check the bounds in Python integers before invoking any region boolean."""
+    return bounds is None or (
+        _fits_boolean_span(bounds)
+        and all(_BOOLEAN_COORD_MIN <= coord <= _BOOLEAN_COORD_MAX for coord in bounds)
+    )
+
+
 def _xor_skip_reason(
     a: dict[str, Any], b: dict[str, Any], grid: _ComparisonGrid | None
 ) -> str | None:
     """Why the per-layer XOR cannot be taken, or ``None`` when it can."""
     if grid is None:
         return XOR_SKIP_NON_INTEGER_RATIO
-    if not (fits_coordinates(a["bbox"]) and fits_coordinates(b["bbox"])):
-        return XOR_SKIP_COORDINATE_OVERFLOW
+    for info in (a, b):
+        if not (
+            _fits_boolean_limits(info["native_bbox"])
+            and _fits_boolean_limits(info["bbox"])
+        ):
+            return XOR_SKIP_BOOLEAN_RANGE
+
+    # The XOR result can span both operands even when each fits on its own.
+    boxes_a, boxes_b = a["layer_bboxes"], b["layer_bboxes"]
+    for key in boxes_a.keys() & boxes_b.keys():
+        if not _fits_boolean_span(_union_bounds(boxes_a[key], boxes_b[key])):
+            return XOR_SKIP_BOOLEAN_RANGE
     return None
 
 
@@ -148,20 +183,31 @@ def _layer_indexes(layout: Any) -> dict[LayerKey, int]:
     return indexes
 
 
+def _native_region(roots: list[Any], index: int) -> Any:
+    import klayout.db as kdb
+
+    region = kdb.Region()
+    for root in roots:
+        region += kdb.Region(root.begin_shapes_rec(index))
+    return region
+
+
+def _region_bounds(region: Any) -> Bounds | None:
+    box = region.bbox()
+    return None if box.empty() else (box.left, box.bottom, box.right, box.top)
+
+
 def _native_layer(
     roots: list[Any], index: int
 ) -> tuple[Any, int, Bounds | None, Counter[LabelKey]]:
     import klayout.db as kdb
 
-    region = kdb.Region()
+    region = _native_region(roots, index)
     labels: Counter[LabelKey] = Counter()
     for root in roots:
-        region += kdb.Region(root.begin_shapes_rec(index))
         for text in kdb.Texts(root.begin_shapes_rec(index)).each():
             labels[text.string, text.x, text.y] += 1
-    box = region.bbox()
-    bounds = None if box.empty() else (box.left, box.bottom, box.right, box.top)
-    return region, region.count(), bounds, labels
+    return region, region.count(), _region_bounds(region), labels
 
 
 def _resampled_layer(
@@ -200,7 +246,9 @@ def _scan(
     regions: dict[LayerKey, Any] = {}
     shapes: dict[LayerKey, int] = {}
     labels: dict[LayerKey, Counter[LabelKey]] = {}
+    layer_bboxes: dict[LayerKey, Bounds | None] = {}
     bbox = None
+    native_bbox = None
     for key, index in _layer_indexes(layout).items():
         if resampling is None:
             region, count, bounds, counter = _native_layer(roots, index)
@@ -213,7 +261,11 @@ def _scan(
         if count:
             regions[key] = region
             shapes[key] = count
+            layer_bboxes[key] = bounds
             bbox = _union_bounds(bbox, bounds)
+            if resampling is not None:
+                native_bounds = _region_bounds(_native_region(roots, index))
+                native_bbox = _union_bounds(native_bbox, native_bounds)
     return {
         "file": path,
         # The regions are lazy views over the layout's shapes: the layout must
@@ -224,6 +276,8 @@ def _scan(
         "shapes": shapes,
         "labels": labels,
         "bbox": bbox,
+        "native_bbox": bbox if resampling is None else native_bbox,
+        "layer_bboxes": layer_bboxes,
         "bbox_dbu_um": resampling[1] if resampling is not None else layout.dbu,
     }
 
@@ -246,7 +300,7 @@ def _layer_entry(
         "shapes_a": a["shapes"].get(key, 0),
         "shapes_b": b["shapes"].get(key, 0),
     }
-    if grid is None:  # the XOR is skipped: there is no grid it could be taken on
+    if grid is None:  # the XOR is skipped: no grid or geometry beyond the limits
         entry.update(xor_polygon_count=None, xor_area_dbu2=None, xor_area_um2=None)
         entry["equivalent"] = False
         return entry

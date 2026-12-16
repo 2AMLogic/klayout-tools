@@ -169,6 +169,8 @@ def test_rotated_and_translated_labels_share_an_anchor(
     report = diff_report(a, b, top="TOP", flattened=True)
     assert report["a"]["label_count"] == report["b"]["label_count"] == 1
     assert report["labels"]["equal"] is True
-    assert report["xor_skip_reason"] == ("coordinate_overflow" if overflow else None)
+    assert report["xor_skip_reason"] == (
+        "boolean_coordinate_range" if overflow else None
+    )
     assert report["equivalent"] is (not overflow)
     assert main(["diff", "--flattened", a, b]) == (3 if overflow else 0)
