@@ -22,6 +22,8 @@
 #      launch proceeds when the pin names the pinned account and refuses
 #      when it names another — the shape the launcher's pinned draw produces
 #      is the former.
+#   4. On a mixed host, a fresh pin reaches the stock selector and launches
+#      on the exact host-direct account, including dot and hyphen prefixes.
 #
 # What is real here: spawn-claude.sh itself, with a real `loom-daemon` behind
 # a shim that refuses only a real selection. What is stubbed: `claude` (it
@@ -195,6 +197,28 @@ if [[ $rc -eq 78 ]]; then pass "the mismatched pin exits EX_CONFIG (78)"; else f
 assert_not_contains "stub-claude ran" "$out" "the mismatched pin launches nothing"
 assert_not_contains "refusing daemon: a second draw" "$out" \
     "the mismatched pin is refused before any draw"
+
+echo ""
+echo "A fresh mixed-host pin reaches the stock selector..."
+mkdir -p "$STUBS/seats/other" "$STUBS/shared-pool" "$STUBS/mixed-workspace/.loom"
+chmod 700 "$STUBS/shared-pool"
+ln -s "$SCRIPTS_DIR" "$STUBS/mixed-workspace/.loom/scripts"
+cp "$WS/.loom/config.json" "$STUBS/mixed-workspace/.loom/config.json"
+echo '{}' > "$STUBS/seats/other/.session-managed.json"
+echo -n "$OTHER_TOKEN" > "$STUBS/shared-pool/other.token"
+for account in .night -night; do
+    echo -n "$PINNED_TOKEN" > "$STUBS/shared-pool/$account.token"
+    chmod 600 "$STUBS/shared-pool/$account.token"
+    out="$(run_spawn LOOM_WORKSPACE="$STUBS/mixed-workspace" \
+        LOOM_DAEMON_BIN="$DAEMON_BIN" LOOM_CLAUDE_SEAT_ROOT="$STUBS/seats" \
+        LOOM_SHARED_TOKENS_DIR="$STUBS/shared-pool" LOOM_RESUME_ACCOUNT="$account")" || true
+    assert_contains "stub-claude ran" "$out" "a fresh pin to $account reaches Claude"
+    if child_env_has "LOOM_TOKEN_NAME=$account"; then
+        pass "the stock selector honors $account on a mixed host"
+    else
+        fail "the stock selector honors $account on a mixed host"
+    fi
+done
 
 echo ""
 echo "==================================="

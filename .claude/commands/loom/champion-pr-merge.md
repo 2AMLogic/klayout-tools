@@ -2645,7 +2645,7 @@ A FAIL skips Steps 2-3 for this PR this pass in **every** one of those states, i
 ### `ratification`: Ratification Hold (#12992)
 - [ ] No spec/decision file in the PR declares that merging it ratifies it
 
-Run [`champion-ratification-hold.md`](champion-ratification-hold.md)'s tick on every PR that reaches this point, whatever `merge-risk` and `critical-files` returned. It asks `loom-daemon champion-hold ratification --pr <N>` (a mechanical detector over the PR's head contents, never merge-risk judgment) and owns a **hard hold**: `loom:blocked` + a reason-only park record + its own markers, with an “Awaiting ratification” notice. It is **never waived**: `standing_auth_eval` is not consulted for it, no `champion.standingAuthorizations` class clears it, `loom:auto-merge-ok` and `merge-risk`'s release phrases do not release it, and a hand-removed `loom:blocked` is put back. Only both trusted reviewer keys approving the current head (`action=keys`, #16711; no operator sign-off, 24 h post-merge veto) or a trusted non-bot comment opening `clear the hold —` releases it. When the tick sets `SKIP_REMAINING=true` (`hold`, `stands`, `defer`, `doctor`, `routed`, `stale`) skip Steps 2-3 for this PR this pass.
+Run [`champion-ratification-hold.md`](champion-ratification-hold.md)'s tick on every PR that reaches this point, whatever `merge-risk` and `critical-files` returned. It asks `loom-daemon champion-hold ratification --pr <N>` (a mechanical detector over the PR's head contents, never merge-risk judgment) and owns a **hard hold**: `loom:blocked` + a reason-only park record + its own markers, with an “Awaiting ratification” notice. It is **never waived**: `standing_auth_eval` is not consulted for it, no `champion.standingAuthorizations` class clears it, `loom:auto-merge-ok` and `merge-risk`'s release phrases do not release it, and a hand-removed `loom:blocked` is put back. Only both trusted reviewer keys approving the current head (`action=keys`, #16711; no operator sign-off, 24 h post-merge veto) or a trusted non-bot comment opening `clear the hold —` releases it. When the tick sets `SKIP_REMAINING=true` (`hold`, `stands`, `defer`, `doctor`, `capped`, `routed`, `stale`) skip Steps 2-3 for this PR this pass.
 
 ### `mergeable`: Merge Conflict Check
 - [ ] PR is mergeable (no conflicts with base branch)
@@ -4938,7 +4938,7 @@ if [ "$("$GH_READ" pr view "$PR_NUMBER" --json comments --jq "[.comments[].body]
   ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$REC
 **Champion: Held PR at the Doctor-cycle cap**
 
-<WHY_DOCTOR_CANNOT_FINISH_IT> A human should review it, close it, or remove both \`loom:blocked\` and \`loom:operator\` to release the hold. Removing only \`loom:operator\` clears the inbox item and releases nothing.
+<WHY_DOCTOR_CANNOT_FINISH_IT> A human should review it, close it, remove both \`loom:blocked\` and \`loom:operator\` to release the hold, or grant **one scoped Doctor cycle**: comment \`<!-- loom:doctor-cycle-grant head=<sha> -->\` (the PR's current head) followed by the scope, and the daemon admits exactly one Doctor pass at that head (\`label-state-machine.md\` → \"The operator's one-cycle Doctor grant\"). Removing only \`loom:operator\` clears the inbox item and releases nothing.
 
 ---
 *Automated by Champion role*"
@@ -4946,6 +4946,15 @@ fi
 ```
 
 **The query skips any PR with an operator hold**: it is already routed to a human. Process the rest oldest first.
+
+**The one-cycle grant is a human's to give** (#17447). On a held capped PR the
+recommendation above names it beside release and closure: an operator comments
+`<!-- loom:doctor-cycle-grant head=<sha> -->` followed by the scope, and the
+daemon's step engine admits exactly one scoped Doctor pass at that head,
+reserving the grant under the Doctor lease and spending it when Doctor launches. Champion never writes that marker
+(an automation identity's grant is not one), never removes the `loom:operator`
+a grant supersedes (the consumption does), and needs no step of its own when a
+grant stands: the PR is Champion's again only once the pass is over.
 
 Two more entry guards, checked against the thread in Step 2 before any decision is made:
 
@@ -5002,6 +5011,10 @@ This is the **same test** as the sweep's in-sweep distinct-defect exception ([Do
 
 ### Step 4a: Outcome — grant another Doctor cycle
 
+A scoped operator grant controls recovery at its granted head and its handback
+head, including a sweep park with no Champion hold or inbox label. Read the
+live grant state before applying the forward-progress exception.
+
 Remove **only** `loom:blocked`. `loom:changes-requested` stays, and it is what routes the PR back to Doctor via the normal flow (the fleet role runner, or the next `/loom:sweep --prs` at C1b). Do **not** add `loom:pr` or `loom:review-requested`, and do not dispatch anything yourself — there is no new dispatch surface here.
 
 ```bash
@@ -5009,7 +5022,9 @@ PR_NUMBER=<number>
 GRANT_MARKER="<!-- champion:capped-pr-grant -->"
 # PRIOR_GRANTS from Step 2 (0 on a first-time decision).
 
-./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$GRANT_MARKER
+# Only an affirmative live read permits this automatic grant.
+if RECOVERY=$(loom-daemon champion-hold capped-recovery --pr "$PR_NUMBER") && [ "$RECOVERY" = eligible ]; then
+  ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$GRANT_MARKER
 **Champion: Extra Doctor Cycle Granted**
 
 Parked at the Doctor-cycle cap; the latest rejection shows forward progress, so it is returned to the Doctor→Judge flow for one more bounded cycle.
@@ -5024,9 +5039,12 @@ Removing \`loom:blocked\`; \`loom:changes-requested\` stays, so Doctor picks thi
 ---
 *Automated by Champion role*"
 
-# Remove ONLY loom:blocked — never touch loom:changes-requested here.
-gh pr edit "$PR_NUMBER" --remove-label "loom:blocked"
-echo "Granted an extra Doctor cycle on #$PR_NUMBER (loom:blocked removed)"
+  # Remove ONLY loom:blocked — never touch loom:changes-requested here.
+  gh pr edit "$PR_NUMBER" --remove-label "loom:blocked" &&
+    echo "Granted an extra Doctor cycle on #$PR_NUMBER (loom:blocked removed)"
+else
+  echo "Keeping #$PR_NUMBER parked: operator cycle active or grant state unavailable."
+fi
 ```
 
 A granted PR leaves the parked set at once, so this outcome is self-idempotent.

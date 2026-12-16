@@ -19,8 +19,10 @@ gh pr comment $N --body "Standing down: re-checked labels immediately before wri
 is not a verdict):
 
 ```bash
-gh pr comment $N --body "Standing down: the PR head moved from \`$REVIEW_HEAD_SHA\` to \`$VERDICT_SHA\` while I was reviewing. A review verdict is a statement about a specific tree, so I am discarding mine rather than labelling a tree I did not evaluate. Leaving the PR on \`loom:review-requested\` for a fresh pass. <!-- loom:judge-note -->"
-gh pr edit $N --remove-label "loom:reviewing"
+gh pr comment $N --body "The PR head moved from \`$REVIEW_HEAD_SHA\` to \`$VERDICT_SHA\` during review. Discarding the findings so the new head can receive a fresh review. <!-- loom:judge-note -->"
+# With ownership confirmed, remove the claim label before releasing its lease.
+gh pr edit "$N" --remove-label loom:reviewing
+loom-daemon lease pr release "$N" --role judge --watch-pid "${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}"
 ```
 
 This shrinks the race window from the full review duration (minutes) to the

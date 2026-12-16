@@ -856,71 +856,94 @@ _prepare_ephemeral() {
     fi
 
     _containment_cwd="$(pwd -P)"
-    _containment_mounts=(-v "${WORKSPACE}:${WORKSPACE}")
-
-    # --- Secrets mounts (MOUNT-CONTRACT.md §2) ---
-    # The per-repo token pool ($WORKSPACE/.loom/tokens) is already covered by
-    # the workspace mount above. The shared machine-level pool (the
-    # spawn-claude.sh fallback documented at the top of this file) lives
-    # outside $WORKSPACE and needs its own read-only parity mount — except
-    # under the credential egress proxy (#8697), where the container must hold
-    # no real credential on its filesystem either: the shared pool is not
-    # mounted, and `worker proxy-exec --docker-workspace` masks every pool
-    # directory the workspace mount would expose with an empty tmpfs.
-    _containment_shared_tokens="${LOOM_SHARED_TOKENS_DIR:-${HOME:-}/.loom/tokens}"
-    if [[ "$_CONTAINMENT_CRED_PROXY" != "1" && -n "$_containment_shared_tokens" && -d "$_containment_shared_tokens" \
-        && "$_containment_shared_tokens" != "${WORKSPACE}"/* ]]; then
-        _containment_mounts+=(-v "${_containment_shared_tokens}:${_containment_shared_tokens}:ro")
+    _containment_mounts=()
+    _containment_env=()
+    # shellcheck source=lib/locate-daemon-bin.sh
+    source "${_script_dir}/lib/locate-daemon-bin.sh"
+    _containment_plan_bin="$(loom_resolve_self_daemon_bin)"
+    # Use the same bind plan as step admission. Keep the shell path for
+    # standalone adapters paired with a daemon that predates the mount verb.
+    # requires-daemon: worker optional   `worker claude-ephemeral-mounts`
+    _mount_plan=()
+    _mount_plan_complete=false
+    if [[ -n "$_containment_plan_bin" ]]; then
+        _mount_proxy_flag=()
+        [[ "$_CONTAINMENT_CRED_PROXY" != "1" ]] || _mount_proxy_flag=(--credential-proxy)
+        while IFS= read -r -d '' _mount_arg; do
+            if [[ -z "$_mount_arg" ]]; then
+                _mount_plan_complete=true
+                break
+            fi
+            _mount_plan+=("$_mount_arg")
+        done < <("$_containment_plan_bin" worker claude-ephemeral-mounts --workspace "$WORKSPACE" ${_mount_proxy_flag[@]+"${_mount_proxy_flag[@]}"} 2>/dev/null)
     fi
-    # gh/git forge auth (docker/worker/README.md "Bootstrap seams"): prefer
-    # the env-var form already in this process's environment (forwarded by
-    # name); best-effort read-only bind of ~/.config/gh only when neither
-    # token env var is present.
+    if [[ "$_mount_plan_complete" == true ]]; then
+        _containment_mounts=("${_mount_plan[@]}")
+    else
+        _containment_mounts=(-v "${WORKSPACE}:${WORKSPACE}")
+
+        # --- Secrets mounts (MOUNT-CONTRACT.md §2) ---
+        # The per-repo token pool ($WORKSPACE/.loom/tokens) is already covered by
+        # the workspace mount above. The shared machine-level pool (the
+        # spawn-claude.sh fallback documented at the top of this file) lives
+        # outside $WORKSPACE and needs its own read-only parity mount — except
+        # under the credential egress proxy (#8697), where the container must hold
+        # no real credential on its filesystem either: the shared pool is not
+        # mounted, and `worker proxy-exec --docker-workspace` masks every pool
+        # directory the workspace mount would expose with an empty tmpfs.
+        _containment_shared_tokens="${LOOM_SHARED_TOKENS_DIR:-${HOME:-}/.loom/tokens}"
+        if [[ "$_CONTAINMENT_CRED_PROXY" != "1" && -n "$_containment_shared_tokens" && -d "$_containment_shared_tokens" \
+            && "$_containment_shared_tokens" != "${WORKSPACE}"/* ]]; then
+            _containment_mounts+=(-v "${_containment_shared_tokens}:${_containment_shared_tokens}:ro")
+        fi
+        # gh/git forge auth (docker/worker/README.md "Bootstrap seams"): prefer
+        # the env-var form already in this process's environment (forwarded by
+        # name); best-effort read-only bind of ~/.config/gh only when neither
+        # token env var is present.
+        if [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" && -n "${HOME:-}" && -d "${HOME}/.config/gh" ]]; then
+            _containment_mounts+=(-v "${HOME}/.config/gh:${HOME}/.config/gh:ro")
+        fi
+        # Gateway read profiles (#17271): bind read-only when present on the host
+        # (and a real directory shaped `…/.loom/gh-config-gateway`) so in-container
+        # `gh` and `loom-daemon forge` reads route through `github-read` even when
+        # the daemon root sits outside $WORKSPACE.
+        if [[ -n "${LOOM_GH_GATEWAY_DIR:-}" && -d "${LOOM_GH_GATEWAY_DIR}" && ! -L "${LOOM_GH_GATEWAY_DIR}" \
+            && "${LOOM_GH_GATEWAY_DIR}" == */.loom/gh-config-gateway ]]; then
+            _containment_mounts+=(-v "${LOOM_GH_GATEWAY_DIR}:${LOOM_GH_GATEWAY_DIR}:ro")
+        fi
+        # The agent `gh` front's ledger sink (#10607), read-write, so a contained
+        # worker's forge-call rows reach the daemon. Best-effort: no daemon, or one
+        # without the verb, mounts nothing.
+        # requires-daemon: gh-shim optional   `gh-shim container-mount`; an older binary prints usage on stderr and nothing on stdout, so no sink is mounted.
+        _containment_gh_bin="$(loom_locate_daemon_bin "$WORKSPACE" 2>/dev/null || true)"
+        if [[ -n "$_containment_gh_bin" ]]; then
+            while IFS= read -r _containment_gh_line; do # Bash 3.2: no mapfile
+                if [[ -n "$_containment_gh_line" ]]; then _containment_mounts+=("$_containment_gh_line"); fi
+            done < <("$_containment_gh_bin" gh-shim container-mount 2>/dev/null || true)
+        fi
+        # Git commit identity (check-git-identity.sh's global user.name/user.email).
+        if [[ -n "${HOME:-}" && -f "${HOME}/.gitconfig" ]]; then
+            _containment_mounts+=(-v "${HOME}/.gitconfig:${HOME}/.gitconfig:ro")
+        fi
+
+        # --- Build-cache placement (MOUNT-CONTRACT.md §4, issue #6013/#6014) ---
+        if [[ -f "${WORKSPACE}/Cargo.toml" && -f "${_script_dir}/lib/cargo-target-dir.sh" ]]; then
+            # shellcheck source=./lib/cargo-target-dir.sh
+            source "${_script_dir}/lib/cargo-target-dir.sh"
+            _containment_target_dir="$(loom_resolve_cargo_target_dir "$WORKSPACE")"
+            if [[ -n "$_containment_target_dir" ]]; then
+                if [[ "$_containment_target_dir" != "${WORKSPACE}"/* ]]; then
+                    mkdir -p "$_containment_target_dir" 2>/dev/null || true
+                    _containment_mounts+=(-v "${_containment_target_dir}:${_containment_target_dir}")
+                fi
+                _containment_env+=(-e "CARGO_TARGET_DIR=${_containment_target_dir}")
+            fi
+        fi
+    fi
+    # Forward the forge credential by name regardless of which plan was used.
     for _containment_var in GH_TOKEN GITHUB_TOKEN; do
         if [[ -n "${!_containment_var+x}" ]]; then _containment_mounts+=(-e "$_containment_var"); fi
     done
-    if [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" && -n "${HOME:-}" && -d "${HOME}/.config/gh" ]]; then
-        _containment_mounts+=(-v "${HOME}/.config/gh:${HOME}/.config/gh:ro")
-    fi
-    # Gateway read profiles (#17271): bind read-only when present on the host
-    # (and a real directory shaped `…/.loom/gh-config-gateway`) so in-container
-    # `gh` and `loom-daemon forge` reads route through `github-read` even when
-    # the daemon root sits outside $WORKSPACE.
-    if [[ -n "${LOOM_GH_GATEWAY_DIR:-}" && -d "${LOOM_GH_GATEWAY_DIR}" && ! -L "${LOOM_GH_GATEWAY_DIR}" \
-        && "${LOOM_GH_GATEWAY_DIR}" == */.loom/gh-config-gateway ]]; then
-        _containment_mounts+=(-v "${LOOM_GH_GATEWAY_DIR}:${LOOM_GH_GATEWAY_DIR}:ro")
-    fi
-    # The agent `gh` front's ledger sink (#10607), read-write, so a contained
-    # worker's forge-call rows reach the daemon. Best-effort: no daemon, or one
-    # without the verb, mounts nothing.
-    # requires-daemon: gh-shim optional   `gh-shim container-mount`; an older binary prints usage on stderr and nothing on stdout, so no sink is mounted.
-    # shellcheck source=lib/locate-daemon-bin.sh
-    source "${_script_dir}/lib/locate-daemon-bin.sh"
-    _containment_gh_bin="$(loom_locate_daemon_bin "$WORKSPACE" 2>/dev/null || true)"
-    if [[ -n "$_containment_gh_bin" ]]; then
-        while IFS= read -r _containment_gh_line; do # Bash 3.2: no mapfile
-            if [[ -n "$_containment_gh_line" ]]; then _containment_mounts+=("$_containment_gh_line"); fi
-        done < <("$_containment_gh_bin" gh-shim container-mount 2>/dev/null || true)
-    fi
-    # Git commit identity (check-git-identity.sh's global user.name/user.email).
-    if [[ -n "${HOME:-}" && -f "${HOME}/.gitconfig" ]]; then
-        _containment_mounts+=(-v "${HOME}/.gitconfig:${HOME}/.gitconfig:ro")
-    fi
-
-    # --- Build-cache placement (MOUNT-CONTRACT.md §4, issue #6013/#6014) ---
-    _containment_env=()
-    if [[ -f "${WORKSPACE}/Cargo.toml" && -f "${_script_dir}/lib/cargo-target-dir.sh" ]]; then
-        # shellcheck source=./lib/cargo-target-dir.sh
-        source "${_script_dir}/lib/cargo-target-dir.sh"
-        _containment_target_dir="$(loom_resolve_cargo_target_dir "$WORKSPACE")"
-        if [[ -n "$_containment_target_dir" ]]; then
-            if [[ "$_containment_target_dir" != "${WORKSPACE}"/* ]]; then
-                mkdir -p "$_containment_target_dir" 2>/dev/null || true
-                _containment_mounts+=(-v "${_containment_target_dir}:${_containment_target_dir}")
-            fi
-            _containment_env+=(-e "CARGO_TARGET_DIR=${_containment_target_dir}")
-        fi
-    fi
 
     # --- sccache-effective worker builds (issue #8456, parent #8453 §1) ---
     # CARGO_INCREMENTAL=0 rides the same docker boundary the build cache
@@ -1035,6 +1058,10 @@ if [[ -z "${LOOM_SPAWN_CONTAINERIZED:-}" && -n "$_seat_root" ]]; then
     for _marker in "$_seat_root"/*/.session-managed.json "$_seat_root"/.*/.session-managed.json; do
         if [[ -f "$_marker" ]]; then _has_seats=true; break; fi
     done
+fi
+if [[ -n "${LOOM_CLAUDE_EXPECTED_CONTAINER_ID:-}" && "$_has_seats" != true ]]; then
+    log_error "spawn-claude: the Claude seat verified at command admission is no longer registered for this launch"
+    exit 78
 fi
 if [[ "$CONTAINMENT_ENABLED" == "1" && "$_has_seats" == false ]]; then
     _prepare_ephemeral "$@"
@@ -1438,8 +1465,16 @@ if [[ "$_has_seats" == true ]]; then
             log_error "The selected Claude seat requires an updated loom-daemon${_seat_floor:+ >= $_seat_floor} with session-exec claude-seat"
             exit 78
         fi
+        _seat_pin_args=()
+        if [[ -n "${LOOM_CLAUDE_EXPECTED_CONTAINER_ID:-}" ]]; then
+            _seat_pin_args=(--expected-container-id "$LOOM_CLAUDE_EXPECTED_CONTAINER_ID")
+        fi
         exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} "$_seat_bin" session-exec claude-seat \
-            --workspace "$WORKSPACE" -- ${_spawn_args[@]+"${_spawn_args[@]}"}
+            --workspace "$WORKSPACE" ${_seat_pin_args[@]+"${_seat_pin_args[@]}"} -- ${_spawn_args[@]+"${_spawn_args[@]}"}
+    fi
+    if [[ -n "${LOOM_CLAUDE_EXPECTED_CONTAINER_ID:-}" ]]; then
+        log_error "spawn-claude: the Claude seat verified at command admission is no longer registered for this account"
+        exit 78
     fi
     # A retry inside an unadopted account's host/ephemeral wrapper must
     # also return to host dispatch before it can switch to an adopted seat.
@@ -1563,8 +1598,13 @@ if [[ "$_loom_print_mode" == "true" ]]; then
             _min_need_budget_append=false
             _loom_try_expand_argv() {
                 local _orig="$1" _cand _cbytes
-                _cand="$(loom_expand_role_prompt "$_orig" "${WORKSPACE:-$(pwd)}" "$_exp_mode")"
+                _cand="$(loom_expand_role_prompt "$_orig" "${WORKSPACE:-$(pwd)}" "$_exp_mode")" || return 1
                 _cbytes="$(LC_ALL=C; printf '%d' "${#_cand}")"
+                # A missing role body leaves the slash invocation intact. Let
+                # Claude resolve it from project or user commands in that case.
+                if [[ "$_orig" == /loom:* && "$_cand" == "$_orig" ]]; then
+                    return 1
+                fi
                 if (( _cbytes <= _max_argv_bytes )); then
                     printf '%s' "$_cand"
                     return 0

@@ -43,6 +43,7 @@ cat > "$STUB/gh" <<'EOF'
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$1 $2" in
   "api graphql") echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
+  "api repos/me/widgets/pulls/7?verify="*) echo '{"state":"open","head":{"sha":"0123456789abcdef0123456789abcdef01234567"},"labels":[]}' ;;
   "api "*) printf '' ;;
   "pr comment"|"issue comment") echo "https://github.com/x/y/pull/1#issuecomment-1" ;;
 esac
@@ -59,7 +60,13 @@ mk_daemon() { # <name> <body>
 }
 mk_daemon daemon-old 'echo "error: unrecognized subcommand '\''may-write'\''" >&2; exit 2'
 mk_daemon daemon-deny 'echo "the credential in use cannot write to me/solo (repository role \`pull\`)" >&2; exit 1'
-mk_daemon daemon-allow '[[ "${1:-} ${2:-}" == "forge comment" ]] && { echo "issue comment $3 --repo ${5:-}" >> "$GH_LOG"; exit 0; }; [[ "${2:-}" == verdict-reconcile ]] && { echo "LOOM-VERDICT-RECONCILE STABLE"; exit 0; }; echo "me/widgets"; exit 0'
+mk_daemon daemon-allow '
+case "${1:-} ${2:-}" in
+  "forge comment") echo "issue comment $3 --repo ${5:-}" >> "$GH_LOG" ;;
+  "forge verdict-reconcile") echo "LOOM-VERDICT-RECONCILE STABLE" ;;
+  "forge verdict-labels") echo "--expected-head-sha" ;;
+  *) echo "me/widgets" ;;
+esac'
 mk_daemon daemon-silent 'exit 0'
 NO_DAEMON="$WORK/no-such-loom-daemon"
 

@@ -46,10 +46,12 @@ Full convention and rationale: `.loom/docs/untrusted-external-content.md`. A mar
 
 **Arguments**: `$ARGUMENTS`
 
-If `<number>` is provided (e.g., `/judge 123`), skip "Finding Work" and gate before any claim, label, or comment (#11863):
-1. **Kind and state probe**: `gh api "repos/{owner}/{repo}/issues/<number>" --jq '[(.pull_request != null), .state, ([.labels[].name] | join(","))] | @tsv'`. Refuse on `false` (an issue number; Judge is a PR role), `closed`, `loom:frozen`, any `loom:operator*` label (#11861; retired names too), or a failed read. On Gitea checkouts (`gh` unsupported), run `loom-daemon forge pr view <number> --json number,state,labels,headRefOid,mergeable` (#14939) using inherited `GITEA_URL` and `GITEA_TOKEN` (non-zero exit refuses).
-2. **Stage**: `loom:review-requested` (or `loom:reviewing` alone) → claim exactly as Primary Queue step 2 (re-attaching own `$LOOM_SWEEP_ID` lease). Neither those nor a verdict label (e.g. only `loom:important`) → "Fallback Queue" rules (guard, review only, never claim or label). A verdict label without `loom:review-requested` → no-op, unless explicitly requested by the user (never `closed` / `loom:frozen` / `loom:operator` / an issue number) or `loom-daemon forge verdict-proof <n>` answers `INCOMPLETE` for a second-runtime review ([`judge-claim.md`](judge-claim.md#independent-second-review-16709)).
-3. End with the outcome line from `.loom/docs/targeted-role-invocation.md`: `LOOM_STEP_OUTCOME role=judge target=<n> class=<verdict|noop|refused|failed> reason=<token>`. It is the **last line of your final reply's text** (`target` is the bare PR number, no `#`). Never `echo` or `printf` it from a tool call: a tool call's output returns to you and is never captured, so the step is counted `class=none` (#14841).
+A numbered target skips discovery. Gate before writing (#11863).
+1. Read `gh api "repos/{owner}/{repo}/issues/<number>" --jq '[(.pull_request != null), .state, ([.labels[].name] | join(","))] | @tsv'`. Refuse on `false` (an issue number; Judge is a PR role), `closed`, `loom:frozen`, any `loom:operator*` label (#11861; retired names too), or a failed read. On Gitea, use `loom-daemon forge pr view <number> --json number,state,labels,headRefOid,mergeable` with inherited `GITEA_URL` and `GITEA_TOKEN` (#14939, refuse on error).
+2. **Stage**: `loom:review-requested` (or `loom:reviewing` alone) → claim exactly as Primary Queue step 2 (reattach own `$LOOM_SWEEP_ID` lease). Neither those nor a verdict label (e.g. only `loom:important`) → "Fallback Queue" rules (guard, review only, never claim or label). With a verdict and no review request, re-review an unheld PR on explicit user request (never `closed` / `loom:frozen` / `loom:operator` / an issue number). Otherwise use the label.
+   - `loom:changes-requested` → `noop` / `already_judged`.
+   - For `loom:pr`, run `loom-daemon forge verdict-proof <n> --protected-second-review`. Exit `10` → claim as in step 2, exit `0` → `noop` / `already_judged`, exit `1` or `2` → `failed` / `probe_failed`.
+3. End the final reply with `LOOM_STEP_OUTCOME role=judge target=<n> class=<verdict|noop|refused|failed> reason=<token>` (bare PR number). Never `echo` or `printf` it from a tool call. The step counts as `class=none` because a tool call's output returns to you and is never captured (#14841).
 ## Label Workflow
 
 **Skip `loom:frozen` and `loom:operator`** (#11861; route human holds per `.loom/docs/label-state-machine.md` → "Routing to a human"). Discover work with `loom-daemon pr-queue --role judge` (`$GH_READ` for cached listings, live `gh` for verdict/claim gates).
@@ -93,15 +95,17 @@ fi
 0. **Sweep stale verdicts first**: run the Stale-Verdict Sweep ([`judge-claim.md`](judge-claim.md#stale-verdict-sweep-run-before-the-primary-queue-every-pass)).
 1. **Find work**: `loom-daemon pr-queue --role judge` (`mode=workflow` here; `mode=fallback` uses the Fallback Queue ([`judge-fallback.md`](judge-fallback.md))).
 2. **Claim PR** (check stale `loom:reviewing` below first): `loom-daemon lease pr claim <number> --role judge --watch-pid "${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}"; [[ $? =~ ^[02]$ ]] && gh pr edit <number> --add-label "loom:reviewing"`.
-2b. **CI pre-check (before any checkout or test, #11690)**: `loom-daemon forge wait-checks <number> --timeout 20 --settle-red`. Read the first stdout line and keep stderr in the tool result (`LOOM-CHECKS-TIMEOUT*` / `LOOM-CHECKS-HEAD-MOVED*` / `LOOM-CHECKS-NO-RUN*` → "When CI is Pending"; `LOOM-CHECKS-RED*` → "When CI Fails"; `GREEN` / `NONE` → continue, running documented targeted test for `NONE`).
-3. **Check merge state.** When `mergeStateStatus` is `DIRTY`, load **[judge-merge-conflicts.md](judge-merge-conflicts.md)** (load when DIRTY). Review `BEHIND` as-is without pushing. On a strict base, `merge-pr.sh` updates the branch before merge (#17231).
-4. **Pin commits & read context**: pin `REVIEW_BASE_SHA` / `REVIEW_HEAD_SHA` before Step 4b and reconcile `Closes`/`Fixes`/`Resolves`/`Part of`/`Contributes to` specs ([`judge-evaluation.md`](judge-evaluation.md)):
+2a. **Pin the review commits** before CI or conflict verdicts:
    ```bash
    PR_NUMBER=${N:?claimed PR number required}
    REVIEW_REFS=$(gh pr view "$PR_NUMBER" --json baseRefOid,headRefOid --jq '[.baseRefOid,.headRefOid] | @tsv') || exit 1
    IFS=$'\t' read -r REVIEW_BASE_SHA REVIEW_HEAD_SHA <<< "$REVIEW_REFS"
    [[ "$REVIEW_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
    ```
+   For a protected second review, match `REVIEW_HEAD_SHA` to the proof's `head=<sha>`. On any head mismatch or failed head read after claim (including the writer's last read), confirm ownership, run `gh pr edit <PR> --remove-label loom:reviewing` while owned, then release. Report `refused` / `head_moved` or `failed` / `probe_failed` respectively.
+2b. **CI pre-check (before any checkout or test, #11690)**: `loom-daemon forge wait-checks <number> --timeout 20 --settle-red`. Read the first stdout line and keep stderr in the tool result (`LOOM-CHECKS-TIMEOUT*` / `LOOM-CHECKS-HEAD-MOVED*` / `LOOM-CHECKS-NO-RUN*` → "When CI is Pending"; `LOOM-CHECKS-RED*` → "When CI Fails"; `GREEN` / `NONE` → continue, running documented targeted test for `NONE`).
+3. **Check merge state.** When `mergeStateStatus` is `DIRTY`, load **[judge-merge-conflicts.md](judge-merge-conflicts.md)** (load when DIRTY). After your own conflict fix, restart an ordinary review at 2a. Review `BEHIND` as-is without pushing. On a strict base, `merge-pr.sh` updates the branch before merge (#17231).
+4. **Read context**: reconcile `Closes`/`Fixes`/`Resolves`/`Part of`/`Contributes to` specs ([`judge-evaluation.md`](judge-evaluation.md)).
 4b. **Check docs-only fast-path eligibility** (load [`judge-docs-only-fast-path.md`](judge-docs-only-fast-path.md) per "Docs-Only Fast Path (WORK_LOG / WORK_PLAN / README, #6134)" below, only when the changed-file list is confined to the allowlist) — if the changed-file list is an exact match against the fast-path allowlist **and the PR has no closing-issue reference** (Step 3 of the sibling, #14182) **and every WORK_LOG record the diff adds verifies against the base repository** (Step 4 of the sibling, #13760) **and any change to WORK_PLAN.md's `guide:plan-body` region carries the machine-rendered `written` receipt with a matching render-hash** (Step 5 of the sibling, #15220), skip the checkout and [Evaluation Focus Areas](judge-evaluation.md#evaluation-focus-areas). Proceed to CI Status Check, formal-review reconciliation (#7647), and the fast-path approval write. Read the changed-file list **here, always, before the load decision** (never `gh pr view --json files`, which truncates at 100 files, #4613):
    ```bash
    FILES=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename') || FILES=""
@@ -128,7 +132,7 @@ the claim-activity progress-marker rule that keeps your fresh claim from being
 classified idle).
 ### Verdict-Time CAS Recheck
 
-Capture `$VERDICT_SHA` and fence the lease immediately before every verdict write ([`judge-claim.md`](judge-claim.md#verdict-time-cas-recheck-mandatory-immediately-before-every-verdict-label-write)):
+Immediately before either verdict, fence the lease and match the live `VERDICT_SHA` to `REVIEW_HEAD_SHA` ([`judge-claim.md`](judge-claim.md#verdict-time-cas-recheck-mandatory-immediately-before-every-verdict-label-write)):
 
 ```bash
 : "${N:?claimed PR number required}"
@@ -136,8 +140,9 @@ Capture `$VERDICT_SHA` and fence the lease immediately before every verdict writ
 loom-daemon lease pr fence $N --role judge --watch-pid "${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}"; [[ $? =~ ^[02]$ ]] || { echo "CLAIM LOST" >&2; exit 1; }
 CURRENT=$(gh pr view $N --json labels,headRefOid,baseRefOid) || exit 1
 CURRENT_LABELS=$(printf '%s\n' "$CURRENT" | jq -r '[.labels[].name] | join(",")')
-VERDICT_SHA=$(printf '%s\n' "$CURRENT" | jq -r '.headRefOid')
+VERDICT_SHA=$(jq -er '.headRefOid | strings | select(test("^[0-9a-f]{40}$"))' <<<"$CURRENT") || exit 1
 VERDICT_BASE_SHA=$(printf '%s\n' "$CURRENT" | jq -r '.baseRefOid')
+[[ "$VERDICT_SHA" = "${REVIEW_HEAD_SHA:?missing review pin}" ]] || { echo "Head mismatch: stand down per step 2a." >&2; exit 1; }
 ```
 
 ### Verdict SHA Marker
@@ -150,7 +155,7 @@ Run `verdict-staleness-guard.sh` before Primary Queue on every pass ([`judge-cla
 
 ## CI Status Check (REQUIRED Before Approval)
 
-**CRITICAL: Never approve a PR until ALL checks on the exact reviewed head pass, required or not (#10485).** `post-verdict.sh ... approved` enforces this itself: it reads the head via `loom-daemon forge wait-checks` and refuses an approval — exit **5** (pending, empty-with-required-contexts, head moved, unreadable reader) or **6** (any red check) — posting nothing. **The script, not you, is the authority:** never approve "because the required checks passed", never accept a red or skipped-for-approval non-required check, never weaken a check to get green. Exit 5: do not add `loom:pr`; follow "When CI is Pending". Exit 6: post `changes-requested` per "When CI Fails" (an external approval-required workflow: say so and point at the operator, not the Doctor). The gate lives in the script, so every approval path (full, Docs-Only, conflict-only, minor-description-fix, trivial-fix) is covered. The `&&` chain means `loom:pr` is unreachable after a refusal.
+**CRITICAL: Never approve a PR until ALL checks on the exact reviewed head pass, required or not (#10485).** `post-verdict.sh ... approved` runs `loom-daemon forge wait-checks`. Exit **5** (pending, empty with required contexts, moved or unreadable head) and **6** (red CI) post nothing. Never weaken checks to get green. On a head mismatch use step 2a. For pending CI follow "When CI is Pending". Exit 6: post `changes-requested` per "When CI Fails" (an external approval-required workflow: say so and point at the operator, not the Doctor).
 
 ### How to Check CI Status
 

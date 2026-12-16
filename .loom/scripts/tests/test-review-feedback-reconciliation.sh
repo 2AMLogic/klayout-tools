@@ -75,7 +75,7 @@ OLD_SHA="1111111111111111111111111111111111111111"
 
 # --- Stub gh ---------------------------------------------------------------
 # Handles exactly what the subjects call:
-#   gh api repos/O/R/pulls/N                       --jq .head.sha
+#   gh api repos/O/R/pulls/N                       (live verdict state)
 #   gh api repos/O/R/pulls/N/reviews?per_page=100  --paginate --jq FILTER
 #   gh api repos/O/R/pulls/N/comments?per_page=100 --paginate --jq FILTER
 #   gh api graphql -f query=... -F ...             (reviewThreads)
@@ -296,8 +296,13 @@ fi
 # #13055: approvals are gated on a live Judge lease; the caller holds it here.
 [[ "${1:-} ${2:-} ${3:-}" == "lease pr check" ]] && { echo "PR_LEASE_STATE=held-self"; exit 0; }
 [[ "${1:-} ${2:-}" == "forge verdict-gate" ]] && { echo "LOOM-VERDICT-GATE PROCEED ok"; exit 0; }
-[[ "${1:-} ${2:-}" == "forge verdict-labels" ]] && { echo "LOOM-VERDICT-LABELS OK"; exit 0; }
+if [[ "${1:-} ${2:-}" == "forge verdict-labels" ]]; then
+  [[ "${3:-}" == --help ]] && { echo '--expected-head-sha'; exit 0; }
+  echo "LOOM-VERDICT-LABELS OK"
+  exit 0
+fi
 [[ "${1:-} ${2:-}" == "forge verdict-lock" ]] && exit 0
+[[ "${1:-} ${2:-} ${3:-}" == "forge verdict-reconcile --help" ]] && { echo '--confirm-approval'; exit 0; }
 [[ "${1:-} ${2:-}" == "forge verdict-reconcile" ]] && { echo "LOOM-VERDICT-RECONCILE STABLE"; exit 0; }
 # #9865: comments post only through the daemon; the mock lands them on the
 # suite's stub gh (as `gh issue comment`) so the call-log assertions still hold.
@@ -320,7 +325,7 @@ export LOOM_DAEMON_SELF_BIN="$STUB_DIR/loom-daemon"
 write_scope_register "$STUB_DIR/checkout" owner/repo
 cd "$STUB_DIR/checkout"
 
-printf '{"head":{"sha":"%s"}}\n' "$HEAD_SHA" > "$FIX_DIR/pr.json"
+printf '{"state":"open","head":{"sha":"%s"},"labels":[]}\n' "$HEAD_SHA" > "$FIX_DIR/pr.json"
 
 reset_fixtures() {
   rm -f "$FIX_DIR"/reviews-page-*.json "$FIX_DIR"/inline-page-*.json \

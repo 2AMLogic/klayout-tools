@@ -699,9 +699,10 @@ as a classifier gap. On one gateway host on 2026-11-23, 99.98% of these two
 callers' `direct_read` rows fell inside a logged withdrawal window; outside
 one, all but one row per caller were `gateway` (#15134).
 
-Discovery listings can also skip GitHub, and the gateway, entirely: with a
-state mirror configured (`forge.mirror`), the work finder
-reads fresh listings from it and fall back to the paths above. See
+Discovery listings can also skip GitHub and the gateway entirely. With a state
+mirror configured (`forge.mirror`) and `forge.mirror.discovery = "worklist"`,
+the step tick reads one worklist from it and falls back to the paths above
+for a repo it could not answer. See
 [`forge-events.md`](forge-events.md#the-state-mirror-forgemirror-discovery-reads-and-the-change-stream).
 
 ### The cached-permission window: `403 … not accessible by integration` (#6074)
