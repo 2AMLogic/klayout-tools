@@ -152,6 +152,12 @@ The two streams need not share one. `dbu_equal` says whether they do,
   and instance offsets are expressed in common-grid units before placement.
   The placed outlines are snapped once, then used for bounding boxes and
   merged for XOR. Label comparison retains positions between grid points.
+  Instance rotations and magnifications are composed down the hierarchy and
+  then settled to 1e-9 degrees and 12 significant digits, because KLayout
+  reads a 30° rotation back as 29.999999999999993° and each cell level adds
+  its own noise. Placements that split one transform differently across cells
+  (+30° inside −30° against none) therefore snap and compare alike; a real
+  difference larger than that is still reported.
   Each unit is taken as a decimal. The grid is their greatest common divisor,
   computed with exact integer arithmetic. It equals the finer unit when the
   coarser is a whole multiple of it.

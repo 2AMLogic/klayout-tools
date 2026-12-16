@@ -15,6 +15,24 @@ def fits_coordinates(bounds: Bounds | None) -> bool:
     return bounds is None or all(-(2**31) <= coord < 2**31 for coord in bounds)
 
 
+# KLayout reads a rotation back with float noise (30 degrees as
+# 29.999999999999993) and each cell level adds its own, so placements that
+# split one transform differently across cells carry different noise. Composed
+# exactly, it decides which way a vertex on a half-grid boundary rounds. The
+# composed values are settled to far less than a layout can draw and far more
+# than that noise reaches before they become coefficients.
+_ANGLE_DECIMALS = 9  # degrees: an absolute quantum, as an angle can be near 0
+_MAG_DIGITS = 12  # significant digits: a relative quantum, as mag scales
+
+
+def _settled_angle(angle: Fraction) -> Fraction:
+    return round(angle, _ANGLE_DECIMALS)
+
+
+def _settled_mag(mag: Coordinate) -> Fraction:
+    return Fraction(f"{float(mag):.{_MAG_DIGITS}g}")
+
+
 def _rotation(angle: Fraction) -> tuple[Coordinate, Coordinate]:
     # Use the same coefficients for equivalent rotations of the coordinate
     # axes. A separate trig call in each quadrant can differ by one float step
@@ -63,9 +81,10 @@ def grid_placement(item: Any, factor: int) -> GridPlacement:
         angle += -step_angle if placement.mirror else step_angle
         if step.mag != 1:
             mag *= Fraction(str(step.mag))
-        cosine, sine = _rotation(angle)
+        cosine, sine = _rotation(_settled_angle(angle))
+        scale = _settled_mag(mag)
         placement = GridPlacement(
-            mag * cosine, mag * sine, placement.mirror ^ step.is_mirror(), dx, dy
+            scale * cosine, scale * sine, placement.mirror ^ step.is_mirror(), dx, dy
         )
     return placement
 
