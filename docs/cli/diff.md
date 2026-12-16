@@ -166,6 +166,11 @@ The two streams need not share one. `dbu_equal` says whether they do,
   noise left by composing displacements through cells rotated differently,
   so equivalent nested placements agree, and it still separates angles
   that differ by more than the readback noise.
+  A path is placed before its outline is formed: the spine, width and
+  extensions are placed first, so equal placed paths give equal outlines
+  whichever cell, unit or origin drew them. KLayout forms the outline in
+  doubles, so its vertices are rounded to 2⁻²⁰ grid units (about 10⁻⁶)
+  before they are snapped, and that noise cannot decide a half-grid tie.
   Each unit is taken as a decimal. The grid is their greatest common divisor,
   computed with exact integer arithmetic. It equals the finer unit when the
   coarser is a whole multiple of it.

@@ -29,6 +29,10 @@ _SERIES_DIGITS = 60
 _COEFFICIENT_PLACES = 40
 _COEFFICIENT_SCALE = 10**_COEFFICIENT_PLACES
 _COORDINATE_SCALE = 10**20
+#: A path outline is formed in doubles, which carry a relative error near 1e-16:
+#: below 2**-21 grid units even at the signed 32-bit limit. A multiple of 2**-20
+#: keeps that noise from deciding a half-grid tie yet leaves every dyadic tie exact.
+_OUTLINE_STEP = 2**20
 
 
 def fits_coordinates(bounds: Bounds | None) -> bool:
@@ -115,6 +119,8 @@ class GridPlacement(NamedTuple):
     mirror: bool = False
     dx: Coordinate = 0
     dy: Coordinate = 0
+    #: The exact magnification; ``cos_mag`` and ``sin_mag`` carry it rounded.
+    scale: Coordinate = 1
 
     def point(self, x: Coordinate, y: Coordinate) -> tuple[Coordinate, Coordinate]:
         """The unrounded image: ``grid_placement`` composes displacements with it."""
@@ -148,7 +154,7 @@ def grid_placement(item: Any, factor: int) -> GridPlacement:
             mag *= _magnification(step.mag)
         cosine, sine = _rotation(angle)
         placement = GridPlacement(
-            mag * cosine, mag * sine, placement.mirror ^ step.is_mirror(), dx, dy
+            mag * cosine, mag * sine, placement.mirror ^ step.is_mirror(), dx, dy, mag
         )
     return placement
 
@@ -160,6 +166,38 @@ def _snap(value: Coordinate) -> int:
     return -rounded if n < 0 else rounded
 
 
+def _outline_coordinate(value: float) -> Fraction:
+    """A coordinate of a placed path outline with its double noise rounded off."""
+    return Fraction(round(value * _OUTLINE_STEP), _OUTLINE_STEP)
+
+
+def _placed_path_outline(path: Any, placement: GridPlacement, factor: int) -> Any:
+    """The outline of ``path`` after its spine and dimensions are placed.
+
+    KLayout forms a diagonal outline in doubles, so each vertex carries the
+    rounding of the frame it was formed in. In the child's frame that rounding
+    depends on where the path starts, and the exact ``Fraction`` of the double
+    would keep it. In the common frame, equal placed spines, widths and
+    extensions are equal doubles, so the outline no longer depends on how the
+    layout split its units, origins or cells. The caller rounds the noise that
+    remains in the outline itself with ``_outline_coordinate``.
+    """
+    import klayout.db as kdb
+
+    spine = []
+    for point in path.each_point():
+        x, y = placement.settled_point(point.x * factor, point.y * factor)
+        spine.append(kdb.DPoint(float(x), float(y)))
+    scale = placement.scale * factor
+    return kdb.DPath(
+        spine,
+        float(path.width * scale),
+        float(path.bgn_ext * scale),
+        float(path.end_ext * scale),
+        path.round,
+    ).polygon()
+
+
 def placed_polygon(
     shape: Any, placement: GridPlacement, factor: int
 ) -> tuple[Any, Bounds | None] | None:
@@ -167,22 +205,23 @@ def placed_polygon(
     import klayout.db as kdb
 
     if shape.is_path():
-        # Form the path outline only after its spine, width and extensions
-        # share a unit with the other layout, including for diagonal paths.
-        outline = shape.path.to_dtype(factor).polygon()
-        factor = 1
+        outline = _placed_path_outline(shape.path, placement, factor)
+
+        def place(x: Any, y: Any) -> tuple[Coordinate, Coordinate]:
+            return _outline_coordinate(x), _outline_coordinate(y)
     else:
         outline = shape.polygon
+
+        def place(x: Any, y: Any) -> tuple[Coordinate, Coordinate]:
+            return placement.settled_point(x * factor, y * factor)
+
     if outline is None:
         return None
 
     def snap_ring(vertices: Any) -> list[tuple[int, int]]:
         ring = []
         for vertex in vertices:
-            x, y = vertex.x, vertex.y
-            if isinstance(x, float):  # double-coordinate path outline
-                x, y = Fraction(x), Fraction(y)
-            gx, gy = placement.settled_point(x * factor, y * factor)
+            gx, gy = place(vertex.x, vertex.y)
             ring.append((_snap(gx), _snap(gy)))
         return ring
 
