@@ -1,0 +1,172 @@
+"""The common comparison grid of ``klt diff --flattened`` (issue #9953)."""
+
+from pathlib import Path
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools.cli import main
+from klayout_tools.layout_diff import diff_report
+from klayout_tools.layout_diff_flat import _comparison_grid, _fits_coordinates
+
+
+def _write(layout: kdb.Layout, path: Path) -> str:
+    layout.write(str(path))
+    return str(path)
+
+
+def _on_grid(
+    dbu: float, grid_um: float, box: tuple[int, int, int, int], label: tuple[int, int]
+) -> kdb.Layout:
+    """A ``box`` and a ``NET`` label at ``label``, both given in ``grid_um`` units.
+
+    The same call at two units the grid divides a whole number of times
+    draws the same micron geometry.
+    """
+    steps = round(dbu / grid_um)
+    ly = kdb.Layout()
+    ly.dbu = dbu
+    top = ly.create_cell("TOP")
+    top.shapes(ly.layer(34, 0)).insert(kdb.Box(*(c // steps for c in box)))
+    top.shapes(ly.layer(34, 10)).insert(
+        kdb.Text("NET", label[0] // steps, label[1] // steps)
+    )
+    return ly
+
+
+@pytest.mark.parametrize(
+    "dbu_a, dbu_b, expected",
+    [
+        (0.001, 0.001, (0.001, 1, 1)),
+        (0.001, 0.0005, (0.0005, 2, 1)),
+        (0.0005, 0.001, (0.0005, 1, 2)),
+        (0.001, 0.0025, (0.0005, 2, 5)),
+        (0.0025, 0.001, (0.0005, 5, 2)),
+        (0.003, 0.007, (0.001, 3, 7)),
+        (0.007, 0.003, (0.001, 7, 3)),
+        # a GDS round trip leaves an ulp of float noise in some units
+        (0.024999999999999998, 0.005, (0.005, 5, 1)),
+    ],
+)
+def test_comparison_grid_is_the_decimal_gcd(
+    dbu_a: float, dbu_b: float, expected: tuple[float, int, int]
+) -> None:
+    assert _comparison_grid(dbu_a, dbu_b) == expected
+
+
+@pytest.mark.parametrize("dbu", [0.0, -0.001, float("inf"), float("nan")])
+def test_unit_that_is_no_positive_number_offers_no_grid(dbu: float) -> None:
+    assert _comparison_grid(dbu, 0.001) is None
+    assert _comparison_grid(dbu, dbu) is None
+
+
+@pytest.mark.parametrize(
+    "coordinate, factor, fits",
+    [
+        (2**30 - 1, 2, True),  # scaled: 2**31 - 2
+        (2**30, 2, False),  # scaled: 2**31
+        (-(2**30), 2, True),  # scaled: -2**31
+        (-(2**30) - 1, 2, False),  # scaled: -2**31 - 2
+        (2**30, 1, True),
+    ],
+)
+def test_scaled_extrema_must_fit_the_signed_32_bit_range(
+    coordinate: int, factor: int, fits: bool
+) -> None:
+    assert _fits_coordinates(kdb.Box(coordinate, 0, coordinate, 10), factor) is fits
+    assert _fits_coordinates(kdb.Box(), factor) is True  # nothing drawn
+
+
+@pytest.mark.parametrize("dbu_a, dbu_b", [(0.003, 0.007), (0.007, 0.003)])
+def test_units_whose_ratio_has_no_decimal_form_still_share_a_grid(
+    tmp_path: Path, dbu_a: float, dbu_b: float
+) -> None:
+    """7/3 does not terminate, yet 0.003 and 0.007 um meet exactly at 0.001 um."""
+    box, label = (0, 0, 2100, 1050), (210, 105)
+    a, b = (
+        _write(_on_grid(dbu_a, 0.001, box, label), tmp_path / "a.gds"),
+        _write(_on_grid(dbu_b, 0.001, box, label), tmp_path / "b.gds"),
+    )
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["equivalent"] is True
+    assert report["comparison_dbu_um"] == 0.001
+    assert report["xor_skip_reason"] is None
+    assert report["layers"][0]["xor_polygon_count"] == 0
+    assert report["bbox"]["equal"] is True
+    assert report["labels"]["equal"] is True
+    assert main(["diff", "--flattened", a, b]) == 0
+
+    moved = _write(
+        _on_grid(dbu_b, 0.001, (21, 0, 2121, 1050), label), tmp_path / "m.gds"
+    )
+    report = diff_report(a, moved, top="TOP", flattened=True)
+    assert report["equivalent"] is False
+    assert main(["diff", "--flattened", a, moved]) == 3
+    (layer,) = report["layers"]
+    # the box moves 0.021 um: two 0.021 x 1.05 um strips
+    assert layer["xor_area_um2"] == pytest.approx(0.0441)
+    assert layer["xor_area_um2"] == pytest.approx(layer["xor_area_dbu2"] * 0.001**2)
+
+
+def test_unit_read_back_with_float_noise_keeps_its_grid(tmp_path: Path) -> None:
+    """An ulp of GDS round-trip noise in a unit must not split the grid."""
+    box, label = (0, 0, 25000, 1000), (250, 2500)
+    a, b = (
+        _write(_on_grid(0.025, 0.005, box, label), tmp_path / "a.gds"),
+        _write(_on_grid(0.005, 0.005, box, label), tmp_path / "b.gds"),
+    )
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["equivalent"] is True
+    assert report["comparison_dbu_um"] == 0.005
+    assert report["xor_skip_reason"] is None
+
+
+@pytest.mark.parametrize("far_in", ["a", "b", "both"])
+def test_resampled_extents_beyond_32_bits_skip_the_xor(
+    tmp_path: Path, far_in: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """4e9 grid units cannot be resampled into a signed 32-bit coordinate."""
+    far, near = (0, 0, 4_000_000_000, 1000), (0, 0, 1000, 1000)
+    label = (10, 2000)
+    a = _write(
+        _on_grid(0.001, 0.0005, far if far_in in ("a", "both") else near, label),
+        tmp_path / "a.gds",
+    )
+    b = _write(
+        _on_grid(0.0025, 0.0005, far if far_in in ("b", "both") else near, label),
+        tmp_path / "b.gds",
+    )
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["equivalent"] is False
+    assert report["dbu_equal"] is False
+    assert report["comparison_dbu_um"] == 0.0005
+    assert report["xor_skip_reason"] == "coordinate_overflow"
+    (layer,) = report["layers"]
+    assert (
+        layer["xor_polygon_count"],
+        layer["xor_area_dbu2"],
+        layer["xor_area_um2"],
+    ) == (None, None, None)
+    assert report["bbox"]["equal"] is (far_in == "both")
+    assert report["labels"]["equal"] is True
+    assert main(["diff", "--flattened", a, b]) == 3
+    assert "xor skipped (coordinate_overflow)" in capsys.readouterr().out
+
+    moved = _write(_on_grid(0.0025, 0.0005, near, (20, 2000)), tmp_path / "m.gds")
+    report = diff_report(a, moved, top="TOP", flattened=True)
+    (labels,) = report["labels"]["layers"]  # still exact micrometres
+    assert labels["only_in_a"] == [{"text": "NET", "x": 0.005, "y": 1.0}]
+    assert labels["only_in_b"] == [{"text": "NET", "x": 0.01, "y": 1.0}]
+
+
+def test_large_extents_that_fit_are_still_resampled(tmp_path: Path) -> None:
+    """2e9 grid units fit the signed 32-bit range, so the XOR is taken there."""
+    box, label = (0, 0, 2_000_000_000, 1000), (10, 2000)
+    a = _write(_on_grid(0.001, 0.0005, box, label), tmp_path / "a.gds")
+    b = _write(_on_grid(0.0025, 0.0005, box, label), tmp_path / "b.gds")
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["xor_skip_reason"] is None
+    assert report["equivalent"] is True
+    assert report["layers"][0]["xor_polygon_count"] == 0
+    assert report["bbox"]["equal"] is True
+    assert main(["diff", "--flattened", a, b]) == 0

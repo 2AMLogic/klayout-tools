@@ -142,21 +142,43 @@ whether anything was cut.
 
 ### Database units
 
-The two streams need not share one. `dbu_equal` says whether they do, and
-`comparison_dbu_um` names the grid the comparison was taken on:
+The two streams need not share one. `dbu_equal` says whether they do,
+`comparison_dbu_um` names the grid the comparison was taken on, and
+`xor_skip_reason` says when the per-layer XOR could not be taken:
 
 - **Same `dbu`** — compared as they are; label `x`/`y` are in database units.
-- **Integer-related `dbu`** — the coarser is a whole multiple of the finer, as
-  1 nm is of 0.5 nm. Both sides are resampled onto the finer grid (the
-  coarser side's coordinates are multiplied by the ratio) and the XOR, the
-  bounding box and the labels are compared there. Equal micron geometry is
+- **Different `dbu` with a common grid** — both sides are resampled onto the
+  **greatest common grid** of the two units (each side's coordinates are
+  multiplied by its scale factor) and the XOR, the bounding box and the
+  labels are compared there. Each unit is taken as a decimal, and the grid is
+  their greatest common divisor, computed with exact integer arithmetic: the
+  finer unit when the coarser is a whole multiple of it, otherwise one both
+  share.
+
+  | `dbu` pair (µm)  | `comparison_dbu_um` | scale factors |
+  | ---------------- | ------------------- | ------------- |
+  | 0.001 and 0.0005 | 0.0005              | 2 and 1       |
+  | 0.001 and 0.0025 | 0.0005              | 2 and 5       |
+  | 0.003 and 0.007  | 0.001               | 3 and 7       |
+
+  The ratio need not be a whole number, or even a decimal that ends (7/3). A
+  unit is read as the decimal it rounds to at 12 significant digits, so the
+  float noise a GDS round trip can leave in it (0.025 reading back as
+  0.024999999999999998) does not split the grid. Equal micron geometry is
   `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
-  finer grid's database units, so `xor_area_um2` is
+  grid's units, so `xor_area_um2` is
   `xor_area_dbu2 × comparison_dbu_um²`.
-- **Any other ratio** — there is no common grid. The per-layer XOR is skipped
-  and its fields are `null`, `bbox.equal` is `false` and the run is
-  `different` (exit `3`); `xor_skip_reason` is `non_integer_dbu_ratio`, and
-  the text output says so.
+- **Common grid, but resampling would overflow** — a side's coordinates,
+  times its scale factor, must fit the signed 32-bit range KLayout stores
+  them in. When they do not, the per-layer XOR is skipped and its fields are
+  `null`, and the run is `different` (exit `3`); `xor_skip_reason` is
+  `coordinate_overflow`, and the text output says so. The bounding box and
+  the labels are still compared on the grid, which `comparison_dbu_um` names.
+- **No common grid** — only when a `dbu` is not a positive finite number.
+  The per-layer XOR is skipped and its fields are `null`, `bbox.equal` is
+  `false` and the run is `different` (exit `3`); `xor_skip_reason` is
+  `non_integer_dbu_ratio` — the token earlier versions used for every ratio
+  that was not a whole number — and the text output says so.
 
 Whenever `dbu_equal` is `false`, label positions are compared and reported in
 **micrometres** (`x`/`y` are floats), also when the XOR is skipped, since a

@@ -19,20 +19,23 @@ under the comparison roots (``--top``, else every top cell):
 * **labels** -- ``Region`` ignores text, so text is compared by its own walk,
   keyed by ``(layer, texttype)``, and never counts toward the drawn set.
 
-**Database units** (issue #9949). Equal units are compared as they are. When
-they differ, label positions -- geometry by this mode's own definition -- are
-compared in microns. Polygons and bounding boxes are resampled onto the finer
-of the two units, which the coarser one must divide a whole number of times
-(1 nm against 0.5 nm); any other ratio leaves no common grid, so the XOR is
-skipped (``xor_skip_reason`` says why) and the run is ``different``. The
-default mode never normalizes the unit: there a different ``dbu`` is itself a
-difference, by contract.
+**Database units** (issues #9949 and #9953). Equal units are compared as they
+are. When they differ, label positions -- geometry by this mode's own
+definition -- are compared in microns. Polygons and bounding boxes are
+resampled onto the greatest grid both units land on exactly, each taken as a
+decimal: the finer unit when the coarser one is a whole multiple of it (1 nm
+against 0.5 nm), else one both share (0.001 and 0.0025 um meet at 0.0005 um).
+The XOR is skipped (``xor_skip_reason`` says why) and the run is ``different``
+when there is no such grid or a resampled coordinate would not fit the
+signed 32-bit range. The default mode never normalizes the unit: there a
+different ``dbu`` is itself a difference, by contract.
 
 Pure library; the CLI adapter is :mod:`klayout_tools.cli.diff_cmd`.
 """
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -45,14 +48,24 @@ LayerKey = tuple[int, int]
 #: two streams' database units differ.
 LabelKey = tuple[str, int, int] | tuple[str, float, float]
 
-#: The per-layer XOR was skipped: the database units are not integer-related,
-#: so there is no grid both streams land on exactly.
+#: The per-layer XOR was skipped: a database unit is not a positive finite
+#: number, so there is no grid to share. Earlier versions reported it for
+#: every ratio that was not a whole number; the token is kept.
 XOR_SKIP_NON_INTEGER_RATIO = "non_integer_dbu_ratio"
 
-#: A database-unit ratio this close to a whole number is taken as one: float
-#: noise in the units cannot hide a whole multiple (0.001 against 0.0005),
-#: while every realistic other ratio (2.5, 5/3) lies far outside it.
-_RATIO_TOLERANCE = 1e-9
+#: The per-layer XOR was skipped: a resampled coordinate would not fit the
+#: signed 32-bit range.
+XOR_SKIP_COORDINATE_OVERFLOW = "coordinate_overflow"
+
+#: A database unit is read as the decimal it rounds to at this many
+#: significant digits. It is a short decimal by intent (0.001, 0.0025), but a
+#: GDS round trip can leave an ulp of float noise in it (0.025 um reads back
+#: as 0.024999999999999998), which taken literally would split the grid.
+_DBU_SIGNIFICANT_DIGITS = 12
+
+#: KLayout stores coordinates, resampled ones included, as signed 32-bit
+#: integers.
+_COORD_MIN, _COORD_MAX = -(2**31), 2**31 - 1
 
 
 class _ComparisonGrid(NamedTuple):
@@ -64,22 +77,62 @@ class _ComparisonGrid(NamedTuple):
     factor_b: int
 
 
-def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
-    """The grid both streams land on exactly, or ``None`` when there is none.
-
-    Equal units share their own grid. Otherwise it is the finer of the two,
-    provided the coarser one is a whole multiple of it.
-    """
-    fine = min(dbu_a, dbu_b)
-    if fine <= 0:
+def _decimal_dbu(dbu: float) -> Decimal | None:
+    """The exact decimal ``dbu`` stands for; ``None`` unless positive and finite."""
+    if not (math.isfinite(dbu) and dbu > 0):
         return None
-    factors = []
-    for dbu in (dbu_a, dbu_b):
-        ratio = dbu / fine
-        if abs(ratio - round(ratio)) > _RATIO_TOLERANCE * ratio:
-            return None
-        factors.append(round(ratio))
-    return _ComparisonGrid(fine, *factors)
+    return Decimal(f"{dbu:.{_DBU_SIGNIFICANT_DIGITS}g}")
+
+
+def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
+    """The greatest grid both streams land on exactly, or ``None`` when there is none.
+
+    Each unit is taken as a decimal; put on their least common scale as
+    integers, their greatest common divisor is the grid. 0.001 and 0.0025 um
+    meet at 0.0005 um, and 0.003 and 0.007 um at 0.001 um although 7/3 has no
+    finite decimal form. Equal units share their own grid, as they are.
+    """
+    if dbu_a == dbu_b:
+        return (
+            _ComparisonGrid(dbu_a, 1, 1) if math.isfinite(dbu_a) and dbu_a > 0 else None
+        )
+    unit_a, unit_b = _decimal_dbu(dbu_a), _decimal_dbu(dbu_b)
+    if unit_a is None or unit_b is None:
+        return None
+    num_a, den_a = unit_a.as_integer_ratio()
+    num_b, den_b = unit_b.as_integer_ratio()
+    scale = math.lcm(den_a, den_b)
+    count_a, count_b = num_a * (scale // den_a), num_b * (scale // den_b)
+    divisor = math.gcd(count_a, count_b)
+    return _ComparisonGrid(divisor / scale, count_a // divisor, count_b // divisor)
+
+
+def _fits_coordinates(box: Any, factor: int) -> bool:
+    """Whether the box's extrema, times ``factor``, stay inside the 32-bit range.
+
+    KLayout wraps a scaled coordinate that does not fit -- silently, into a
+    wrong XOR -- so a side that would not fit is not resampled at all.
+    """
+    if box.empty():
+        return True
+    return all(
+        _COORD_MIN <= c * factor <= _COORD_MAX
+        for c in (box.left, box.bottom, box.right, box.top)
+    )
+
+
+def _xor_skip_reason(
+    a: dict[str, Any], b: dict[str, Any], grid: _ComparisonGrid | None
+) -> str | None:
+    """Why the per-layer XOR cannot be taken, or ``None`` when it can."""
+    if grid is None:
+        return XOR_SKIP_NON_INTEGER_RATIO
+    if not (
+        _fits_coordinates(a["bbox"], grid.factor_a)
+        and _fits_coordinates(b["bbox"], grid.factor_b)
+    ):
+        return XOR_SKIP_COORDINATE_OVERFLOW
+    return None
 
 
 def _um(value: int, dbu: float) -> float:
@@ -172,7 +225,7 @@ def _layer_entry(
         "shapes_a": a["shapes"].get(key, 0),
         "shapes_b": b["shapes"].get(key, 0),
     }
-    if grid is None:  # no common database unit: an XOR is not defined
+    if grid is None:  # the XOR is skipped: there is no grid it could be taken on
         entry.update(xor_polygon_count=None, xor_area_dbu2=None, xor_area_um2=None)
         entry["equivalent"] = False
         return entry
@@ -260,6 +313,7 @@ def flattened_report(
     b = _scan(file_b, top)
     dbu_equal = a["dbu_um"] == b["dbu_um"]
     grid = _comparison_grid(a["dbu_um"], b["dbu_um"])
+    skip_reason = _xor_skip_reason(a, b, grid)
     if not dbu_equal:
         if grid is not None:
             _labels_in_um(a, grid.factor_a, grid.dbu_um)
@@ -275,7 +329,7 @@ def flattened_report(
     # Union, never one side's layers: a layer only the other stream drew must
     # still get an entry. Differing layers sort first so --max-items keeps them.
     union = sorted(keys_a | keys_b)
-    entries = [_layer_entry(k, a, b, grid) for k in union]
+    entries = [_layer_entry(k, a, b, None if skip_reason else grid) for k in union]
     entries.sort(key=lambda e: e["equivalent"])
     different_layers = sum(1 for e in entries if not e["equivalent"])
 
@@ -304,7 +358,7 @@ def flattened_report(
         "b": _side(b),
         "dbu_equal": dbu_equal,
         "comparison_dbu_um": grid.dbu_um if grid is not None else None,
-        "xor_skip_reason": XOR_SKIP_NON_INTEGER_RATIO if grid is None else None,
+        "xor_skip_reason": skip_reason,
         "drawn_layers": {
             "equal": layers_equal,
             "only_in_a": only_a,

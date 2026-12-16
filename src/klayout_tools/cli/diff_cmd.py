@@ -9,7 +9,10 @@ means an unreadable file or unknown ``--top``.
 import argparse
 
 from ..layout_diff import LayoutDiffError, diff_report
-from ..layout_diff_flat import XOR_SKIP_NON_INTEGER_RATIO
+from ..layout_diff_flat import (
+    XOR_SKIP_COORDINATE_OVERFLOW,
+    XOR_SKIP_NON_INTEGER_RATIO,
+)
 from .output import emit_error, emit_success
 
 #: Exit code for "ran fine, layouts differ" (matches ``klt drc`` violations).
@@ -18,9 +21,13 @@ EXIT_DIFFERENT = 3
 #: Text for each ``xor_skip_reason`` token of the flattened report.
 _XOR_SKIP_TEXT = {
     XOR_SKIP_NON_INTEGER_RATIO: (
-        "the database units are not integer-related, so there is no common "
+        "a database unit is not a positive finite number, so there is no "
+        "common grid; labels are compared in microns"
+    ),
+    XOR_SKIP_COORDINATE_OVERFLOW: (
+        "a coordinate would not fit the signed 32-bit range on the common "
         "grid; labels are compared in microns"
-    )
+    ),
 }
 
 
