@@ -160,17 +160,20 @@ class TestNgspiceInit:
             encoding="utf-8"
         ) == "set ngbehavior=hsa\n"
 
-    def test_local_parallel_each_unit_gets_its_own_file(self, tmp_path):
+    def test_local_parallel_each_unit_gets_its_own_file(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("KLT_SIM_MAX_WORKERS", raising=False)
         request = deck_request(tmp_path)
         request["backend"] = "local-parallel"
         request["options"]["max_workers"] = 2
         request["options"]["ngspice_init"] = ["set ngbehavior=hsa"]
         report = run_local(tmp_path, request)
         assert report["status"] == "pass"
+        # Issue #9908: two workers sharing the host pin each unit first;
+        # the declared line follows and can override the pin.
         for unit_id in ("tt_27c", "ss_125c"):
             assert (tmp_path / "out" / unit_id / ".spiceinit").read_text(
                 encoding="utf-8"
-            ) == "set ngbehavior=hsa\n"
+            ) == "set num_threads=1\nset ngbehavior=hsa\n"
 
     def test_forwarded_in_worker_request(self, tmp_path):
         request = deck_request(tmp_path)

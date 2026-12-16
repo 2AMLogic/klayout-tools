@@ -35,6 +35,16 @@ need it: ``_read_job_identity`` -- which marks the comparison ``required``
 and downgrades an image-only stamp (issue #7981) -- and :func:`grade`.
 :func:`attach_shard_stamps` keeps every slice's stamp on a split report,
 and the ``capacity_wait`` of each slice this client launched (issue #9944).
+
+**Launch configuration (issue #9908).** The worker's deck report records
+the thread pin and the init klt generated for it
+(:mod:`sim_decks_launch`); the collector reads both from the collected
+report, the way a corner job does, into
+``environment.remote.worker_environment.threads_per_worker`` /
+``.ngspice_init`` -- for a failed job that still left a usable report too,
+each slice of a split run beside its ``unit_ids``. Without that report (an
+older runner, a job whose units are reported from their completion records)
+both stay ``None``: the client's own request is never the fallback.
 """
 
 from __future__ import annotations
@@ -149,12 +159,18 @@ def attach_shard_stamps(
     A shard whose report carries a unit-recovery record (issue #9412) keeps
     that too, for the same reason, as one whose launch this client made
     keeps its ``capacity_wait`` (issue #9944); a shard without one -- held
-    back, never launched, or collected by ``--attach`` -- gets no key."""
+    back, never launched, or collected by ``--attach`` -- gets no key. The
+    worker's launch configuration, ``threads_per_worker`` and
+    ``ngspice_init`` (issue #9908), is copied the same way and is ``None``
+    without a collected report: one shard may pin where another did not, so
+    the merged report has no single value and keeps each shard's own."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
         shard["worker_pdk"] = worker.get("pdk")
         shard["pdk_stamp_comparison"] = worker.get("pdk_stamp_comparison")
+        shard["threads_per_worker"] = worker.get("threads_per_worker")
+        shard["ngspice_init"] = worker.get("ngspice_init")
         if "capacity_wait" in remote:
             shard["capacity_wait"] = remote["capacity_wait"]
         recovery = remote.get(sim_decks_recovery.UNIT_RECOVERY_KEY)
@@ -179,7 +195,9 @@ def recover_failed(
     report the job failure with any recovered runner diagnostic -- a job
     killed at its ceiling keeps first the units whose completion record
     verifies (issue #9412), graded the same way. ``capacity_wait`` is what
-    the submitting launch waited through; ``None`` omits the key."""
+    the submitting launch waited through; ``None`` omits the key. The
+    worker's launch configuration (issue #9908) is read from the deck
+    report it left, and stays unknown when there is none."""
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -198,7 +216,7 @@ def recover_failed(
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
             sim_batch.collect_outputs(config, job_id, collected)
-            environment.update(sim_batch._read_job_identity(collected, worker_request))
+            report: dict[str, Any] | None = None
             try:
                 report = read_report(collected)
             except sim_batch.BatchError:
@@ -213,7 +231,12 @@ def recover_failed(
                     kind = "unusable"
                 if kind != "error":
                     runner_error = None
-            else:
+            # The worker's launch configuration is read from its deck report
+            # (issue #9908); a job that left none keeps it unknown.
+            environment.update(
+                sim_batch._read_job_identity(collected, worker_request, report=report)
+            )
+            if report is not None:
                 sim_decks._install_unit_trees(
                     units,
                     outdir=outdir,
@@ -282,7 +305,9 @@ def collect(
     ``capacity_wait`` (issue #9944) is what the submitting launch waited
     through, reported as ``environment.remote.capacity_wait`` whichever way
     the job ended; ``None`` (a job this client only collected) omits the
-    key, as it does for a corner job."""
+    key, as it does for a corner job. The worker's launch configuration
+    (issue #9908) reaches ``environment.remote.worker_environment`` from the
+    collected report."""
     units = worker_request[sim_decks.DECKS_FIELD]
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
@@ -332,7 +357,7 @@ def collect(
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
-                **sim_batch._read_job_identity(collected, grading),
+                **sim_batch._read_job_identity(collected, grading, report=report),
                 **sim_batch.capacity_wait_field(config, capacity_wait),
             }
             sim_decks._install_unit_trees(
