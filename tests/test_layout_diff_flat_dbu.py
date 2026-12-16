@@ -8,7 +8,7 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.layout_diff import diff_report
-from klayout_tools.layout_diff_flat import _comparison_grid, _fits_coordinates
+from klayout_tools.layout_diff_flat import _bounds, _comparison_grid, _fits_coordinates
 
 
 def _write(layout: kdb.Layout, path: Path) -> str:
@@ -81,8 +81,11 @@ def test_unit_that_is_no_positive_number_offers_no_grid(dbu: float) -> None:
 def test_scaled_extrema_must_fit_the_signed_32_bit_range(
     coordinate: int, factor: int, fits: bool
 ) -> None:
-    assert _fits_coordinates(kdb.Box(coordinate, 0, coordinate, 10), factor) is fits
-    assert _fits_coordinates(kdb.Box(), factor) is True  # nothing drawn
+    assert (
+        _fits_coordinates(_bounds(kdb.Box(coordinate, 0, coordinate, 10), factor))
+        is fits
+    )
+    assert _fits_coordinates(_bounds(kdb.Box(), factor)) is True  # nothing drawn
 
 
 @pytest.mark.parametrize("dbu_a, dbu_b", [(0.003, 0.007), (0.007, 0.003)])
@@ -154,6 +157,71 @@ def test_overlapping_polygons_are_merged_on_the_common_grid(
     assert layer["xor_polygon_count"] == 0
     assert layer["xor_area_dbu2"] == 0
     assert report["equivalent"] is True
+    assert main(["diff", "--flattened", a, b]) == 0
+
+
+@pytest.mark.parametrize("width_a, xor_area", [(5, 0), (9, 200)])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_path_width_is_preserved_on_the_common_grid(
+    tmp_path: Path, width_a: int, xor_area: int, reverse: bool
+) -> None:
+    def flush_path(dbu: float, length: int, width: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        layout.create_cell("TOP").shapes(layout.layer(1, 0)).insert(
+            kdb.Path([kdb.Point(0, 0), kdb.Point(length, 0)], width, 0, 0)
+        )
+        return layout
+
+    a = _write(flush_path(0.001, 50, width_a), tmp_path / "a.gds")
+    b = _write(flush_path(0.0025, 20, 2 if width_a == 5 else 4), tmp_path / "b.gds")
+    if reverse:
+        a, b = b, a
+    report = diff_report(a, b, top="TOP", flattened=True)
+    (layer,) = report["layers"]
+    assert layer["xor_area_dbu2"] == xor_area
+    assert layer["xor_area_um2"] == pytest.approx(xor_area * 0.0005**2)
+    assert layer["xor_polygon_count"] == (2 if xor_area else 0)
+    assert report["bbox"]["equal"] is (xor_area == 0)
+    assert main(["diff", "--flattened", a, b]) == (3 if xor_area else 0)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_instance_placement_of_shapes_and_labels_rounds_on_the_common_grid(
+    tmp_path: Path, reverse: bool, nested: bool
+) -> None:
+    def placed(dbu: float, step: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        top = layout.create_cell("TOP")
+        child = layout.create_cell("CHILD")
+        child.shapes(layout.layer(1, 0)).insert(kdb.Box(step, step, 3 * step, 3 * step))
+        child.shapes(layout.layer(1, 10)).insert(kdb.Text("NET", step, step))
+        placed_cell = child
+        if nested:
+            placed_cell = layout.create_cell("PARENT")
+            placed_cell.insert(
+                kdb.CellInstArray(child.cell_index(), kdb.Trans(step, -step))
+            )
+        top.insert(
+            kdb.CellInstArray(
+                placed_cell.cell_index(), kdb.ICplxTrans(0.5, 0, False, 0, 0)
+            )
+        )
+        return layout
+
+    a = _write(placed(0.001, 5), tmp_path / "a.gds")
+    b = _write(placed(0.0025, 2), tmp_path / "b.gds")
+    if reverse:
+        a, b = b, a
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["labels"]["equal"] is True
+    assert report["bbox"]["equal"] is True
+    assert report["a"]["bbox_um"] == report["b"]["bbox_um"]
+    assert report["a"]["bbox_um"]["left"] == (0.005 if nested else 0.0025)
+    assert report["a"]["bbox_um"]["right"] == (0.010 if nested else 0.0075)
+    assert report["layers"][0]["xor_polygon_count"] == 0
     assert main(["diff", "--flattened", a, b]) == 0
 
 

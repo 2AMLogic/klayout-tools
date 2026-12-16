@@ -148,12 +148,13 @@ The two streams need not share one. `dbu_equal` says whether they do,
 
 - **Same `dbu`** — compared as they are; label `x`/`y` are in database units.
 - **Different `dbu` with a common grid** — both sides are resampled onto the
-  **greatest common grid** of the two units (each side's coordinates are
-  multiplied by its scale factor). Polygons are merged on that grid before
-  the XOR. The bounding box and labels are also compared there. Each unit is
-  taken as a decimal. The grid is their greatest common divisor, computed
-  with exact integer arithmetic. It equals the finer unit when the coarser
-  is a whole multiple of it.
+  **greatest common grid** of the two units. Path dimensions and instance
+  placements retain fractional coordinates until the outlines and label
+  positions are snapped to the comparison grid. Polygons are merged there
+  before the XOR, and the snapped outlines also supply the bounding boxes.
+  Each unit is taken as a decimal. The grid is their greatest common divisor,
+  computed with exact integer arithmetic. It equals the finer unit when the
+  coarser is a whole multiple of it.
 
   | `dbu` pair (µm)  | `comparison_dbu_um` | scale factors |
   | ---------------- | ------------------- | ------------- |
@@ -169,9 +170,9 @@ The two streams need not share one. `dbu_equal` says whether they do,
   `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
   grid's units, so `xor_area_um2` is
   `xor_area_dbu2 × comparison_dbu_um²`.
-- **Common grid, but resampling would overflow** — a side's coordinates,
-  times its scale factor, must fit the signed 32-bit range KLayout stores
-  them in. When they do not, the per-layer XOR is skipped and its fields are
+- **Common grid, but resampling would overflow** — the placed outline
+  coordinates on the comparison grid must fit KLayout's signed 32-bit range.
+  When they do not, the per-layer XOR is skipped and its fields are
   `null`, and the run is `different` (exit `3`); `xor_skip_reason` is
   `coordinate_overflow`, and the text output says so. The bounding box and
   the labels are still compared on the grid, which `comparison_dbu_um` names.
@@ -181,10 +182,11 @@ The two streams need not share one. `dbu_equal` says whether they do,
   `non_integer_dbu_ratio` — the token earlier versions used for every ratio
   that was not a whole number — and the text output says so.
 
-Whenever `dbu_equal` is `false`, label positions are compared exactly, even
-when the XOR is skipped. The report converts differing positions to
-**micrometres** (`x`/`y` are floats), so distinct positions can display the
-same value. In default mode a differing `dbu` is itself a difference.
+Whenever `dbu_equal` is `false`, label positions are compared as exact grid
+coordinates or as decimals when there is no common grid. The report converts
+differing positions to **micrometres** (`x`/`y` are floats), so distinct
+positions can display the same value. In default mode a differing `dbu` is
+itself a difference.
 
 ```json
 {

@@ -41,10 +41,11 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any, NamedTuple
 
-from ._layout import bbox_um_dict, load_layout
+from ._layout import load_layout
 from .layout_diff import LayoutDiffError
 
 LayerKey = tuple[int, int]
+Bounds = tuple[int, int, int, int]
 #: ``(string, x, y)``: integer grid coordinates, or decimal micrometres if
 #: there is no grid.
 LabelKey = tuple[str, int | Decimal, int | Decimal]
@@ -111,18 +112,33 @@ def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
     )
 
 
-def _fits_coordinates(box: Any, factor: int) -> bool:
-    """Whether the box's extrema, times ``factor``, stay inside the 32-bit range.
+def _grid_coordinate(coordinate: float, factor: int) -> int:
+    """Scale and round half away from zero, including beyond KLayout's range."""
+    numerator, denominator = coordinate.as_integer_ratio()
+    scaled = numerator * factor
+    rounded = (2 * abs(scaled) + denominator) // (2 * denominator)
+    return -rounded if scaled < 0 else rounded
 
-    KLayout wraps a scaled coordinate that does not fit -- silently, into a
-    wrong XOR -- so a side that would not fit is not resampled at all.
-    """
+
+def _bounds(box: Any, factor: int) -> Bounds | None:
     if box.empty():
-        return True
-    return all(
-        _COORD_MIN <= c * factor <= _COORD_MAX
-        for c in (box.left, box.bottom, box.right, box.top)
+        return None
+    return (
+        _grid_coordinate(box.left, factor),
+        _grid_coordinate(box.bottom, factor),
+        _grid_coordinate(box.right, factor),
+        _grid_coordinate(box.top, factor),
     )
+
+
+def _union_bounds(a: Bounds | None, b: Bounds | None) -> Bounds | None:
+    if a is None or b is None:
+        return a if b is None else b
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
+
+
+def _fits_coordinates(bounds: Bounds | None) -> bool:
+    return bounds is None or all(_COORD_MIN <= coord <= _COORD_MAX for coord in bounds)
 
 
 def _xor_skip_reason(
@@ -131,10 +147,7 @@ def _xor_skip_reason(
     """Why the per-layer XOR cannot be taken, or ``None`` when it can."""
     if grid is None:
         return XOR_SKIP_NON_INTEGER_RATIO
-    if not (
-        _fits_coordinates(a["bbox"], grid.factor_a)
-        and _fits_coordinates(b["bbox"], grid.factor_b)
-    ):
+    if not (_fits_coordinates(a["bbox"]) and _fits_coordinates(b["bbox"])):
         return XOR_SKIP_COORDINATE_OVERFLOW
     return None
 
@@ -156,34 +169,105 @@ def _layer_indexes(layout: Any) -> dict[LayerKey, int]:
     return indexes
 
 
-def _label_key(text: Any) -> LabelKey:
-    return (text.string, text.x, text.y)
-
-
-def _scan(path: str, top: str | None) -> dict[str, Any]:
-    """Flattened drawn regions, bbox and labels of one stream, keyed by layer."""
+def _native_layer(
+    roots: list[Any], index: int
+) -> tuple[Any, int, Bounds | None, Counter[LabelKey]]:
     import klayout.db as kdb
 
-    layout = load_layout(path, LayoutDiffError)
+    region = kdb.Region()
+    labels: Counter[LabelKey] = Counter()
+    for root in roots:
+        region += kdb.Region(root.begin_shapes_rec(index))
+        for text in kdb.Texts(root.begin_shapes_rec(index)).each():
+            labels[text.string, text.x, text.y] += 1
+    return region, region.count(), _bounds(region.bbox(), 1), labels
+
+
+def _grid_polygon(outline: Any, factor: int) -> Any:
+    import klayout.db as kdb
+
+    def points(vertices: Any) -> list[Any]:
+        return [
+            kdb.Point(
+                _grid_coordinate(point.x, factor), _grid_coordinate(point.y, factor)
+            )
+            for point in vertices
+        ]
+
+    polygon = kdb.Polygon(points(outline.each_point_hull()))
+    for hole in range(outline.holes()):
+        polygon.insert_hole(points(outline.each_point_hole(hole)))
+    return polygon
+
+
+def _placed_outline(shape: Any, placement: Any) -> Any:
+    if shape.is_path():
+        # Form the outline with the full width and end extensions in double
+        # coordinates. Snap its vertices only after scaling to the common grid.
+        return shape.path.to_dtype(1.0).transformed(placement).polygon()
+    polygon = shape.polygon
+    return polygon.to_dtype(1.0).transformed(placement) if polygon is not None else None
+
+
+def _resampled_layer(
+    roots: list[Any], index: int, factor: int
+) -> tuple[Any, int, Bounds | None, Counter[LabelKey]]:
+    import klayout.db as kdb
+
+    region = kdb.Region()
+    count = 0
+    bounds = None
+    labels: Counter[LabelKey] = Counter()
+    for root in roots:
+        for item in root.begin_shapes_rec(index).each():
+            shape = item.shape()
+            # Converting the iterator transform keeps fractional displacement
+            # from nested instances, in source DBUs, until the final snap.
+            placement = kdb.DCplxTrans(item.trans())
+            if shape.is_text():
+                text = shape.text
+                point = placement * kdb.DPoint(text.x, text.y)
+                labels[
+                    text.string,
+                    _grid_coordinate(point.x, factor),
+                    _grid_coordinate(point.y, factor),
+                ] += 1
+                continue
+            outline = _placed_outline(shape, placement)
+            if outline is None:
+                continue
+            count += 1
+            extent = _bounds(outline.bbox(), factor)
+            bounds = _union_bounds(bounds, extent)
+            # Keep bounds in Python integers so an overflow never wraps in
+            # KLayout and the report can still compare and display the bounds.
+            if _fits_coordinates(extent):
+                region.insert(_grid_polygon(outline, factor))
+    return region, count, bounds, labels
+
+
+def _scan(
+    layout: Any, path: str, top: str | None, resampling: tuple[int, Fraction] | None
+) -> dict[str, Any]:
+    """Flattened drawn regions, bounds and labels of one stream, keyed by layer."""
     roots = _roots(layout, top, path)
     regions: dict[LayerKey, Any] = {}
     shapes: dict[LayerKey, int] = {}
     labels: dict[LayerKey, Counter[LabelKey]] = {}
-    bbox = kdb.Box()
+    bbox = None
     for key, index in _layer_indexes(layout).items():
-        region = kdb.Region()
-        counter: Counter[LabelKey] = Counter()
-        for root in roots:
-            region += kdb.Region(root.begin_shapes_rec(index))
-            for text in kdb.Texts(root.begin_shapes_rec(index)).each():
-                counter[_label_key(text)] += 1
+        if resampling is None:
+            region, count, bounds, counter = _native_layer(roots, index)
+        else:
+            region, count, bounds, counter = _resampled_layer(
+                roots, index, resampling[0]
+            )
         if counter:
             labels[key] = counter
-        count = region.count()  # raw polygon count: text is not a Region member
         if count:
             regions[key] = region
             shapes[key] = count
-            bbox += region.bbox()
+            bbox = _union_bounds(bbox, bounds)
     return {
         "file": path,
         # The regions are lazy views over the layout's shapes: the layout must
@@ -194,20 +278,16 @@ def _scan(path: str, top: str | None) -> dict[str, Any]:
         "shapes": shapes,
         "labels": labels,
         "bbox": bbox,
+        "bbox_dbu_um": resampling[1] if resampling is not None else layout.dbu,
     }
 
 
-def _on_grid(info: dict[str, Any], key: LayerKey, factor: int) -> Any:
-    """The side's merged ``key`` region, resampled onto the comparison grid."""
+def _merged_region(info: dict[str, Any], key: LayerKey) -> Any:
     import klayout.db as kdb
 
     region = info["regions"].get(key)
     if region is None:
         return kdb.Region()
-    # Merging rounds polygon intersections on the current grid. Transform
-    # the raw polygons first so both sides round on the same grid.
-    if factor != 1:
-        region = region.transformed_icplx(kdb.ICplxTrans(factor, 0, False, 0, 0))
     return region.merged()
 
 
@@ -225,7 +305,7 @@ def _layer_entry(
         entry["equivalent"] = False
         return entry
 
-    xor = _on_grid(a, key, grid.factor_a) ^ _on_grid(b, key, grid.factor_b)
+    xor = _merged_region(a, key) ^ _merged_region(b, key)
     xor.merge()
     area = xor.area()
     entry.update(
@@ -237,11 +317,12 @@ def _layer_entry(
     return entry
 
 
-def _scale_labels(info: dict[str, Any], factor: int | Decimal) -> None:
-    """Rekey labels on the common grid or in decimal micrometres, in place."""
+def _labels_in_micrometres(info: dict[str, Any]) -> None:
+    """Rekey labels in decimal micrometres when there is no common grid."""
+    unit = Decimal(str(info["dbu_um"]))
     info["labels"] = {
         key: Counter(
-            {(text, x * factor, y * factor): n for (text, x, y), n in counter.items()}
+            {(text, x * unit, y * unit): n for (text, x, y), n in counter.items()}
         )
         for key, counter in info["labels"].items()
     }
@@ -286,6 +367,8 @@ def _label_entry(
 
 
 def _side(info: dict[str, Any]) -> dict[str, Any]:
+    left, bottom, right, top = info["bbox"] or (0, 0, 0, 0)
+    unit = info["bbox_dbu_um"] if info["bbox"] is not None else 0.0
     return {
         "file": info["file"],
         "dbu_um": info["dbu_um"],
@@ -293,16 +376,16 @@ def _side(info: dict[str, Any]) -> dict[str, Any]:
             {"layer": k[0], "datatype": k[1]} for k in sorted(info["shapes"])
         ],
         "flattened_shapes": sum(info["shapes"].values()),
-        "bbox_um": bbox_um_dict(info["bbox"], info["dbu_um"]),
+        "bbox_um": {
+            "left": float(left * unit),
+            "bottom": float(bottom * unit),
+            "right": float(right * unit),
+            "top": float(top * unit),
+            "width": float((right - left) * unit),
+            "height": float((top - bottom) * unit),
+        },
         "label_count": sum(sum(c.values()) for c in info["labels"].values()),
     }
-
-
-def _bbox_tuple(info: dict[str, Any], factor: int) -> tuple[int, ...] | None:
-    box = info["bbox"]
-    if box.empty():
-        return None
-    return tuple(c * factor for c in (box.left, box.bottom, box.right, box.top))
 
 
 def flattened_report(
@@ -313,20 +396,22 @@ def flattened_report(
     Label ``x``/``y`` are in database units when ``dbu_equal`` is true and in
     micrometres otherwise; ``xor_area_dbu2`` is always in ``comparison_dbu_um``.
     """
-    a = _scan(file_a, top)
-    b = _scan(file_b, top)
-    dbu_equal = a["dbu_um"] == b["dbu_um"]
-    grid = _comparison_grid(a["dbu_um"], b["dbu_um"])
+    layout_a = load_layout(file_a, LayoutDiffError)
+    layout_b = load_layout(file_b, LayoutDiffError)
+    dbu_equal = layout_a.dbu == layout_b.dbu
+    grid = _comparison_grid(layout_a.dbu, layout_b.dbu)
+    if grid is not None and not dbu_equal:
+        a = _scan(layout_a, file_a, top, (grid.factor_a, grid.dbu_um))
+        b = _scan(layout_b, file_b, top, (grid.factor_b, grid.dbu_um))
+        label_grid_dbu = grid.dbu_um
+    else:
+        a = _scan(layout_a, file_a, top, None)
+        b = _scan(layout_b, file_b, top, None)
+        label_grid_dbu = None
+        if not dbu_equal:
+            _labels_in_micrometres(a)
+            _labels_in_micrometres(b)
     skip_reason = _xor_skip_reason(a, b, grid)
-    label_grid_dbu = None
-    if not dbu_equal:
-        if grid is not None:
-            _scale_labels(a, grid.factor_a)
-            _scale_labels(b, grid.factor_b)
-            label_grid_dbu = grid.dbu_um
-        else:
-            _scale_labels(a, Decimal(str(a["dbu_um"])))
-            _scale_labels(b, Decimal(str(b["dbu_um"])))
 
     keys_a, keys_b = set(a["shapes"]), set(b["shapes"])
     only_a = [{"layer": k[0], "datatype": k[1]} for k in sorted(keys_a - keys_b)]
@@ -348,9 +433,7 @@ def flattened_report(
             truncated = truncated or found[1]
     labels_equal = not label_layers
 
-    bbox_equal = grid is not None and _bbox_tuple(a, grid.factor_a) == _bbox_tuple(
-        b, grid.factor_b
-    )
+    bbox_equal = grid is not None and a["bbox"] == b["bbox"]
     layers_equal = not only_a and not only_b
     equivalent = bbox_equal and layers_equal and labels_equal and different_layers == 0
     truncated = truncated or len(entries) > max_items or len(label_layers) > max_items
