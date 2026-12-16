@@ -6,9 +6,10 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from klayout_tools._layout_diff_placement import GridPlacement, placed_polygon
 from klayout_tools.cli import main
 from klayout_tools.layout_diff import diff_report
-from klayout_tools.layout_diff_flat import _bounds, _comparison_grid, _fits_coordinates
+from klayout_tools.layout_diff_flat import _comparison_grid
 
 
 def _write(layout: kdb.Layout, path: Path) -> str:
@@ -81,11 +82,19 @@ def test_unit_that_is_no_positive_number_offers_no_grid(dbu: float) -> None:
 def test_scaled_extrema_must_fit_the_signed_32_bit_range(
     coordinate: int, factor: int, fits: bool
 ) -> None:
-    assert (
-        _fits_coordinates(_bounds(kdb.Box(coordinate, 0, coordinate, 10), factor))
-        is fits
+    layout = kdb.Layout()
+    shapes = layout.create_cell("TOP").shapes(layout.layer(1, 0))
+    shape = shapes.insert(kdb.Box(0, 0, coordinate, 10))
+    result = placed_polygon(shape, GridPlacement(), factor)
+    assert result is not None
+    polygon, bounds = result
+    assert bounds == (
+        min(0, coordinate * factor),
+        0,
+        max(0, coordinate * factor),
+        10 * factor,
     )
-    assert _fits_coordinates(_bounds(kdb.Box(), factor)) is True  # nothing drawn
+    assert (polygon is not None) is fits
 
 
 @pytest.mark.parametrize("dbu_a, dbu_b", [(0.003, 0.007), (0.007, 0.003)])
@@ -222,6 +231,129 @@ def test_instance_placement_of_shapes_and_labels_rounds_on_the_common_grid(
     assert report["a"]["bbox_um"]["left"] == (0.005 if nested else 0.0025)
     assert report["a"]["bbox_um"]["right"] == (0.010 if nested else 0.0075)
     assert report["layers"][0]["xor_polygon_count"] == 0
+    assert main(["diff", "--flattened", a, b]) == 0
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_magnified_outlines_snap_consistently_at_half_grid(
+    tmp_path: Path, reverse: bool
+) -> None:
+    def placed(dbu: float, step: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        top = layout.create_cell("TOP")
+        child = layout.create_cell("CHILD")
+        child.shapes(layout.layer(1, 0)).insert(kdb.Box(step, 0, 5 * step, 4 * step))
+        child.shapes(layout.layer(1, 10)).insert(kdb.Text("NET", step, 0))
+        child.shapes(layout.layer(2, 0)).insert(
+            kdb.Path([kdb.Point(-5 * step, 0), kdb.Point(-step, 0)], 2 * step, 0, 0)
+        )
+        top.insert(
+            kdb.CellInstArray(child.cell_index(), kdb.ICplxTrans(1.15, 0, False, 0, 0))
+        )
+        return layout
+
+    a = _write(placed(0.001, 5), tmp_path / "a.gds")
+    b = _write(placed(0.0025, 2), tmp_path / "b.gds")
+    if reverse:
+        a, b = b, a
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["bbox"]["equal"] is True
+    assert report["a"]["bbox_um"]["left"] == -0.029
+    assert report["b"]["bbox_um"]["right"] == 0.029
+    assert report["labels"]["equal"] is True
+    assert [layer["xor_polygon_count"] for layer in report["layers"]] == [0, 0]
+    assert [layer["xor_area_dbu2"] for layer in report["layers"]] == [0, 0]
+    assert main(["diff", "--flattened", a, b]) == 0
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("overflow", [False, True])
+def test_placed_labels_keep_subgrid_positions(
+    tmp_path: Path, reverse: bool, overflow: bool
+) -> None:
+    def placed(dbu: float, x: int, far: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        top = layout.create_cell("TOP")
+        child = layout.create_cell("CHILD")
+        child.shapes(layout.layer(1, 10)).insert(kdb.Text("NET", x, 0))
+        top.insert(
+            kdb.CellInstArray(child.cell_index(), kdb.ICplxTrans(0.125, 0, False, 0, 0))
+        )
+        if overflow:
+            top.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, far, round(0.01 / dbu)))
+        return layout
+
+    a = _write(placed(0.001, 1, 2_000_000_000), tmp_path / "a.gds")
+    b = _write(placed(0.0025, 0, 800_000_000), tmp_path / "b.gds")
+    if reverse:
+        a, b = b, a
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["xor_skip_reason"] == ("coordinate_overflow" if overflow else None)
+    assert report["labels"]["equal"] is False
+    (layer,) = report["labels"]["layers"]
+    positions = (0.0, 0.000125) if reverse else (0.000125, 0.0)
+    for side, x in zip(("a", "b"), positions, strict=True):
+        assert layer[f"only_in_{side}"] == [{"text": "NET", "x": x, "y": 0.0}]
+    assert main(["diff", "--flattened", a, b]) == 3
+
+
+def test_nested_mirrored_array_matches_explicit_geometry(tmp_path: Path) -> None:
+    hierarchical = kdb.Layout()
+    hierarchical.dbu = 0.001
+    top = hierarchical.create_cell("TOP")
+    parent = hierarchical.create_cell("PARENT")
+    child = hierarchical.create_cell("CHILD")
+    child.shapes(hierarchical.layer(1, 0)).insert(kdb.Box(0, 0, 5, 5))
+    child.shapes(hierarchical.layer(1, 10)).insert(kdb.Text("NET", 5, 5))
+    parent.insert(
+        kdb.CellInstArray(
+            child.cell_index(),
+            kdb.Trans(kdb.Trans.R90, 5, -5),
+            kdb.Vector(10, 0),
+            kdb.Vector(0, 0),
+            2,
+            1,
+        )
+    )
+    top.insert(
+        kdb.CellInstArray(parent.cell_index(), kdb.ICplxTrans(0.5, 90, True, 20, 5))
+    )
+
+    flat = kdb.Layout()
+    flat.dbu = 0.0025
+    flat_top = flat.create_cell("TOP")
+    for y in (2, 4):
+        flat_top.shapes(flat.layer(1, 0)).insert(kdb.Box(7, y, 8, y + 1))
+        flat_top.shapes(flat.layer(1, 10)).insert(kdb.Text("NET", 8, y))
+    a = _write(hierarchical, tmp_path / "nested.gds")
+    b = _write(flat, tmp_path / "flat.gds")
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["a"]["label_count"] == report["b"]["label_count"] == 2
+    assert report["labels"]["equal"] is True
+    assert report["bbox"]["equal"] is True
+    assert report["layers"][0]["xor_polygon_count"] == 0
+    assert main(["diff", "--flattened", a, b]) == 0
+
+
+def test_rotated_labels_match_at_the_same_unsnapped_position(tmp_path: Path) -> None:
+    def rotated(dbu: float, x: int, y: int, angle: int) -> kdb.Layout:
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        top = layout.create_cell("TOP")
+        child = layout.create_cell("CHILD")
+        child.shapes(layout.layer(1, 10)).insert(kdb.Text("NET", x, y))
+        top.insert(
+            kdb.CellInstArray(child.cell_index(), kdb.ICplxTrans(1, angle, False, 0, 0))
+        )
+        return layout
+
+    # Both anchors lie 5 nm from the origin in the same diagonal direction.
+    a = _write(rotated(0.001, 5, 0, 45), tmp_path / "a.gds")
+    b = _write(rotated(0.0025, 0, 2, 315), tmp_path / "b.gds")
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["labels"]["equal"] is True
     assert main(["diff", "--flattened", a, b]) == 0
 
 

@@ -42,13 +42,19 @@ from fractions import Fraction
 from typing import Any, NamedTuple
 
 from ._layout import load_layout
+from ._layout_diff_placement import (
+    Bounds,
+    Coordinate,
+    fits_coordinates,
+    grid_placement,
+    placed_polygon,
+)
 from .layout_diff import LayoutDiffError
 
 LayerKey = tuple[int, int]
-Bounds = tuple[int, int, int, int]
-#: ``(string, x, y)``: integer grid coordinates, or decimal micrometres if
+#: ``(string, x, y)``: unsnapped grid coordinates, or decimal micrometres if
 #: there is no grid.
-LabelKey = tuple[str, int | Decimal, int | Decimal]
+LabelKey = tuple[str, Coordinate | Decimal, Coordinate | Decimal]
 
 #: The per-layer XOR was skipped: a database unit is not a positive finite
 #: number, so there is no grid to share. Earlier versions reported it for
@@ -58,10 +64,6 @@ XOR_SKIP_NON_INTEGER_RATIO = "non_integer_dbu_ratio"
 #: The per-layer XOR was skipped: a resampled coordinate would not fit the
 #: signed 32-bit range.
 XOR_SKIP_COORDINATE_OVERFLOW = "coordinate_overflow"
-
-#: KLayout stores coordinates, resampled ones included, as signed 32-bit
-#: integers.
-_COORD_MIN, _COORD_MAX = -(2**31), 2**31 - 1
 
 
 class _ComparisonGrid(NamedTuple):
@@ -112,33 +114,10 @@ def _comparison_grid(dbu_a: float, dbu_b: float) -> _ComparisonGrid | None:
     )
 
 
-def _grid_coordinate(coordinate: float, factor: int) -> int:
-    """Scale and round half away from zero, including beyond KLayout's range."""
-    numerator, denominator = coordinate.as_integer_ratio()
-    scaled = numerator * factor
-    rounded = (2 * abs(scaled) + denominator) // (2 * denominator)
-    return -rounded if scaled < 0 else rounded
-
-
-def _bounds(box: Any, factor: int) -> Bounds | None:
-    if box.empty():
-        return None
-    return (
-        _grid_coordinate(box.left, factor),
-        _grid_coordinate(box.bottom, factor),
-        _grid_coordinate(box.right, factor),
-        _grid_coordinate(box.top, factor),
-    )
-
-
 def _union_bounds(a: Bounds | None, b: Bounds | None) -> Bounds | None:
     if a is None or b is None:
         return a if b is None else b
     return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
-
-
-def _fits_coordinates(bounds: Bounds | None) -> bool:
-    return bounds is None or all(_COORD_MIN <= coord <= _COORD_MAX for coord in bounds)
 
 
 def _xor_skip_reason(
@@ -147,7 +126,7 @@ def _xor_skip_reason(
     """Why the per-layer XOR cannot be taken, or ``None`` when it can."""
     if grid is None:
         return XOR_SKIP_NON_INTEGER_RATIO
-    if not (_fits_coordinates(a["bbox"]) and _fits_coordinates(b["bbox"])):
+    if not (fits_coordinates(a["bbox"]) and fits_coordinates(b["bbox"])):
         return XOR_SKIP_COORDINATE_OVERFLOW
     return None
 
@@ -180,33 +159,9 @@ def _native_layer(
         region += kdb.Region(root.begin_shapes_rec(index))
         for text in kdb.Texts(root.begin_shapes_rec(index)).each():
             labels[text.string, text.x, text.y] += 1
-    return region, region.count(), _bounds(region.bbox(), 1), labels
-
-
-def _grid_polygon(outline: Any, factor: int) -> Any:
-    import klayout.db as kdb
-
-    def points(vertices: Any) -> list[Any]:
-        return [
-            kdb.Point(
-                _grid_coordinate(point.x, factor), _grid_coordinate(point.y, factor)
-            )
-            for point in vertices
-        ]
-
-    polygon = kdb.Polygon(points(outline.each_point_hull()))
-    for hole in range(outline.holes()):
-        polygon.insert_hole(points(outline.each_point_hole(hole)))
-    return polygon
-
-
-def _placed_outline(shape: Any, placement: Any) -> Any:
-    if shape.is_path():
-        # Form the outline with the full width and end extensions in double
-        # coordinates. Snap its vertices only after scaling to the common grid.
-        return shape.path.to_dtype(1.0).transformed(placement).polygon()
-    polygon = shape.polygon
-    return polygon.to_dtype(1.0).transformed(placement) if polygon is not None else None
+    box = region.bbox()
+    bounds = None if box.empty() else (box.left, box.bottom, box.right, box.top)
+    return region, region.count(), bounds, labels
 
 
 def _resampled_layer(
@@ -221,28 +176,19 @@ def _resampled_layer(
     for root in roots:
         for item in root.begin_shapes_rec(index).each():
             shape = item.shape()
-            # Converting the iterator transform keeps fractional displacement
-            # from nested instances, in source DBUs, until the final snap.
-            placement = kdb.DCplxTrans(item.trans())
+            placement = grid_placement(item, factor)
             if shape.is_text():
                 text = shape.text
-                point = placement * kdb.DPoint(text.x, text.y)
-                labels[
-                    text.string,
-                    _grid_coordinate(point.x, factor),
-                    _grid_coordinate(point.y, factor),
-                ] += 1
+                x, y = placement.point(text.x * factor, text.y * factor)
+                labels[text.string, x, y] += 1
                 continue
-            outline = _placed_outline(shape, placement)
-            if outline is None:
-                continue
-            count += 1
-            extent = _bounds(outline.bbox(), factor)
-            bounds = _union_bounds(bounds, extent)
-            # Keep bounds in Python integers so an overflow never wraps in
-            # KLayout and the report can still compare and display the bounds.
-            if _fits_coordinates(extent):
-                region.insert(_grid_polygon(outline, factor))
+            drawn = placed_polygon(shape, placement, factor)
+            if drawn is not None:
+                polygon, extent = drawn
+                count += 1
+                bounds = _union_bounds(bounds, extent)
+                if polygon is not None:
+                    region.insert(polygon)
     return region, count, bounds, labels
 
 
@@ -342,10 +288,10 @@ def _label_entry(
     if not only_a and not only_b:
         return None
 
-    def display(value: int | Decimal) -> int | float:
-        if isinstance(value, Decimal):
-            return float(value)
-        return float(value * grid_dbu) if grid_dbu is not None else value
+    def display(value: Coordinate | Decimal) -> int | float:
+        if grid_dbu is not None and not isinstance(value, Decimal):
+            return float(value * grid_dbu)
+        return value if isinstance(value, int) else float(value)
 
     def items(keys: list[LabelKey]) -> list[dict[str, Any]]:
         return [

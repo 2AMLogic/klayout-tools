@@ -148,10 +148,10 @@ The two streams need not share one. `dbu_equal` says whether they do,
 
 - **Same `dbu`** — compared as they are; label `x`/`y` are in database units.
 - **Different `dbu` with a common grid** — both sides are resampled onto the
-  **greatest common grid** of the two units. Path dimensions and instance
-  placements retain fractional coordinates until the outlines and label
-  positions are snapped to the comparison grid. Polygons are merged there
-  before the XOR, and the snapped outlines also supply the bounding boxes.
+  **greatest common grid** of the two units. Path dimensions, polygon vertices
+  and instance offsets are expressed in common-grid units before placement.
+  The placed outlines are snapped once, then used for bounding boxes and
+  merged for XOR. Label comparison retains positions between grid points.
   Each unit is taken as a decimal. The grid is their greatest common divisor,
   computed with exact integer arithmetic. It equals the finer unit when the
   coarser is a whole multiple of it.
@@ -175,15 +175,15 @@ The two streams need not share one. `dbu_equal` says whether they do,
   When they do not, the per-layer XOR is skipped and its fields are
   `null`, and the run is `different` (exit `3`); `xor_skip_reason` is
   `coordinate_overflow`, and the text output says so. The bounding box and
-  the labels are still compared on the grid, which `comparison_dbu_um` names.
+  labels are still compared, including fractional label positions.
 - **No common grid** — only when a `dbu` is not a positive finite number.
   The per-layer XOR is skipped and its fields are `null`, `bbox.equal` is
   `false` and the run is `different` (exit `3`); `xor_skip_reason` is
   `non_integer_dbu_ratio` — the token earlier versions used for every ratio
   that was not a whole number — and the text output says so.
 
-Whenever `dbu_equal` is `false`, label positions are compared as exact grid
-coordinates or as decimals when there is no common grid. The report converts
+Whenever `dbu_equal` is `false`, label comparison uses unsnapped positions in
+common-grid units or decimal micrometres when there is no common grid. The report converts
 differing positions to **micrometres** (`x`/`y` are floats), so distinct
 positions can display the same value. In default mode a differing `dbu` is
 itself a difference.
