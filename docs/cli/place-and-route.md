@@ -4204,7 +4204,7 @@ layout netlist on its own.
 the opt-in omitted, and on the 2 × 2 assembly.
 
 Automated as
-`tests/test_place_and_route.py::test_integration_real_openroad_pdn_extend_to_boundary_sg13g2`,
+`tests/test_place_and_route_pdn_boundary.py::test_integration_real_openroad_pdn_extend_to_boundary_sg13g2`,
 behind the same `_find_real_ihp_pnr_variant()` gate as the other
 `sg13g2_stdcell` integration runs (skipped where `openroad` or the PDK
 install is absent): it runs the tile with the opt-in and without it and
