@@ -48,6 +48,7 @@ from fractions import Fraction
 from typing import Any, NamedTuple
 
 from ._layout import load_layout
+from ._layout_diff_gds_paths import ImplicitCaps, implicit_path_caps
 from ._layout_diff_placement import (
     Bounds,
     Coordinate,
@@ -211,7 +212,7 @@ def _native_layer(
 
 
 def _resampled_layer(
-    roots: list[Any], index: int, factor: int
+    roots: list[Any], index: int, factor: int, caps: dict[Any, ImplicitCaps]
 ) -> tuple[Any, int, Bounds | None, Counter[LabelKey]]:
     import klayout.db as kdb
 
@@ -228,7 +229,9 @@ def _resampled_layer(
                 x, y = placement.settled_point(text.x * factor, text.y * factor)
                 labels[text.string, x, y] += 1
                 continue
-            drawn = placed_polygon(shape, placement, factor)
+            drawn = placed_polygon(
+                shape, placement, factor, caps.get(shape, (False, False))
+            )
             if drawn is not None:
                 polygon, extent = drawn
                 count += 1
@@ -249,12 +252,13 @@ def _scan(
     layer_bboxes: dict[LayerKey, Bounds | None] = {}
     bbox = None
     native_bbox = None
+    caps = implicit_path_caps(layout, path) if resampling is not None else {}
     for key, index in _layer_indexes(layout).items():
         if resampling is None:
             region, count, bounds, counter = _native_layer(roots, index)
         else:
             region, count, bounds, counter = _resampled_layer(
-                roots, index, resampling[0]
+                roots, index, resampling[0], caps
             )
         if counter:
             labels[key] = counter

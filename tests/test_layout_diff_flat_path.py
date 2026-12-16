@@ -1,11 +1,4 @@
-"""A path outline must not depend on how its layout drew it (issue #9953).
-
-KLayout forms a path outline in doubles. Formed in the child's frame, a diagonal
-outline carries rounding that depends on where the path starts, and an exact
-``Fraction`` of that double keeps it, so a vertex on a half-grid boundary snaps
-to either side. The spine and dimensions are placed first, and the rounding
-that remains in the outline is removed before it is snapped.
-"""
+"""A path outline must not depend on how its layout drew it (issue #9953)."""
 
 from fractions import Fraction
 from pathlib import Path
@@ -162,6 +155,100 @@ def test_axis_aligned_path_on_a_half_grid_tie_snaps_as_the_exact_value_does(
     disp: tuple[Fraction, Fraction],
     expected: Bounds,
 ) -> None:
-    """Rounding the outline noise keeps the exact ties the child frame had."""
+    """Placement preserves exact half-grid ties for flat-ended paths."""
     bounds, _ = _placed(spine, width, factor, _placement(scale, angle, mirror, *disp))
     assert bounds == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("cap", ["flush", "round", "square"])
+def test_standard_gds_caps_use_half_the_resampled_width(
+    tmp_path: Path, reverse: bool, cap: str
+) -> None:
+    files = []
+    for name, dbu, length, width in (("a", 0.001, 100, 5), ("b", 0.0025, 40, 2)):
+        file = tmp_path / (f"{name}.gds.gz" if name == "a" else f"{name}.gds")
+        layout = kdb.Layout()
+        layout.dbu = dbu
+        extension = 0 if cap == "flush" else width // 2
+        path = kdb.Path(
+            [kdb.Point(0, 0), kdb.Point(length, 0)],
+            width,
+            extension,
+            extension,
+            cap == "round",
+        )
+        layout.create_cell("TOP").shapes(layout.layer(1, 0)).insert(path)
+        layout.write(str(file))
+        files.append(str(file))
+
+    if reverse:
+        files.reverse()
+    report = diff_report(*files, flattened=True)
+    assert report["bbox"]["equal"] is True
+    assert report["layers"][0]["xor_area_dbu2"] == 0
+    assert main(["diff", "--flattened", *files]) == 0
+
+
+def test_explicit_gds_extension_can_equal_the_rounded_standard_extension(
+    tmp_path: Path,
+) -> None:
+    first, second = tmp_path / "a.gds", tmp_path / "b.gds"
+    a = kdb.Layout()
+    a.dbu = 0.001
+    shapes = a.create_cell("TOP").shapes(a.layer(1, 0))
+    shapes.insert(kdb.Path([kdb.Point(0, 0), kdb.Point(100, 0)], 5, 2, 3))
+    a.write(str(first))
+    # KLayout writes a standard cap when both extensions equal width // 2.
+    # Set the explicit ENDEXTN record to 2 DBU without changing its PATHTYPE.
+    data = first.read_bytes()
+    record = bytes.fromhex("0008310300000003")
+    assert data.count(record) == 1
+    first.write_bytes(data.replace(record, bytes.fromhex("0008310300000002")))
+
+    b = kdb.Layout()
+    b.dbu = 0.0005
+    b.create_cell("TOP").shapes(b.layer(1, 0)).insert(kdb.Box(-4, -5, 204, 5))
+    b.write(str(second))
+    report = diff_report(str(first), str(second), flattened=True)
+    assert report["bbox"]["equal"] is True
+    assert report["layers"][0]["xor_area_dbu2"] == 0
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("other_shape", ["box", "path", "bent"])
+def test_path_snapping_preserves_a_real_half_grid_difference(
+    tmp_path: Path, reverse: bool, other_shape: str
+) -> None:
+    first, second = str(tmp_path / "a.gds"), str(tmp_path / "b.gds")
+    almost = 1.249999999
+    spine = [(5, 10), (25, 10)]
+    if other_shape == "bent":
+        spine.append((25, 30))
+    _instanced_path((0.001, spine, 10, (0, 0), almost)).write(first)
+    b = _instanced_path(
+        (
+            0.0025,
+            [(2, 4), (10, 4)],
+            4,
+            (0, 0),
+            1.25 if other_shape == "path" else almost,
+        )
+    )
+    expected_area = 148 if other_shape == "path" else 0
+    if other_shape != "path":
+        shapes = b.cell("CHILD").shapes(b.layer(1, 0))
+        shapes.clear()
+        if other_shape == "box":
+            shapes.insert(kdb.Box(2, 2, 10, 6))
+        else:
+            hull = [(2, 2), (12, 2), (12, 12), (8, 12), (8, 6), (2, 6)]
+            shapes.insert(kdb.Polygon([kdb.Point(x, y) for x, y in hull]))
+    b.write(second)
+
+    if reverse:
+        first, second = second, first
+    report = diff_report(first, second, flattened=True)
+    assert report["bbox"]["equal"] is (expected_area == 0)
+    assert report["layers"][0]["xor_area_dbu2"] == expected_area
+    assert main(["diff", "--flattened", first, second]) == (3 if expected_area else 0)

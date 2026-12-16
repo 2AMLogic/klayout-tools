@@ -16,6 +16,7 @@ import math
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from functools import lru_cache
+from itertools import pairwise
 from typing import Any, NamedTuple
 
 Coordinate = int | Fraction
@@ -29,10 +30,6 @@ _SERIES_DIGITS = 60
 _COEFFICIENT_PLACES = 40
 _COEFFICIENT_SCALE = 10**_COEFFICIENT_PLACES
 _COORDINATE_SCALE = 10**20
-#: A path outline is formed in doubles, which carry a relative error near 1e-16:
-#: below 2**-21 grid units even at the signed 32-bit limit. A multiple of 2**-20
-#: keeps that noise from deciding a half-grid tie yet leaves every dyadic tie exact.
-_OUTLINE_STEP = 2**20
 
 
 def fits_coordinates(bounds: Bounds | None) -> bool:
@@ -166,66 +163,109 @@ def _snap(value: Coordinate) -> int:
     return -rounded if n < 0 else rounded
 
 
-def _outline_coordinate(value: float) -> Fraction:
-    """A coordinate of a placed path outline with its double noise rounded off."""
-    return Fraction(round(value * _OUTLINE_STEP), _OUTLINE_STEP)
+def _straight_outline(
+    start: tuple[int, int],
+    end: tuple[int, int],
+    half_width: Fraction,
+    begin: Coordinate,
+    extension: Coordinate,
+) -> list[tuple[Coordinate, Coordinate]]:
+    """A straight path with flat ends, in its source frame."""
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    length_squared = dx * dx + dy * dy
+    root = math.isqrt(length_squared)
+    length: Coordinate = root
+    if root * root != length_squared:
+        with localcontext() as context:
+            context.prec = _SERIES_DIGITS
+            length = Fraction(Decimal(length_squared).sqrt())
+    ux, uy = Fraction(dx, length), Fraction(dy, length)
+    nx, ny = -uy * half_width, ux * half_width
+    ax, ay = start[0] - ux * begin, start[1] - uy * begin
+    bx, by = end[0] + ux * extension, end[1] + uy * extension
+    return [
+        (ax + nx, ay + ny),
+        (bx + nx, by + ny),
+        (bx - nx, by - ny),
+        (ax - nx, ay - ny),
+    ]
 
 
-def _placed_path_outline(path: Any, placement: GridPlacement, factor: int) -> Any:
-    """The outline of ``path`` after its spine and dimensions are placed.
-
-    KLayout forms a diagonal outline in doubles, so each vertex carries the
-    rounding of the frame it was formed in. In the child's frame that rounding
-    depends on where the path starts, and the exact ``Fraction`` of the double
-    would keep it. In the common frame, equal placed spines, widths and
-    extensions are equal doubles, so the outline no longer depends on how the
-    layout split its units, origins or cells. The caller rounds the noise that
-    remains in the outline itself with ``_outline_coordinate``.
-    """
+def _placed_path_hull(
+    path: Any, placement: GridPlacement, factor: int, implicit_caps: tuple[bool, bool]
+) -> list[tuple[int, int]]:
+    """Form the outline and snap its vertices once, on the comparison grid."""
     import klayout.db as kdb
 
-    spine = []
-    for point in path.each_point():
-        x, y = placement.settled_point(point.x * factor, point.y * factor)
-        spine.append(kdb.DPoint(float(x), float(y)))
-    scale = placement.scale * factor
-    return kdb.DPath(
-        spine,
-        float(path.width * scale),
-        float(path.bgn_ext * scale),
-        float(path.end_ext * scale),
-        path.round,
-    ).polygon()
+    points = [(p.x, p.y) for p in path.each_point()]
+    if not points:
+        return []
+    half_width = Fraction(path.width, 2)
+    begin = half_width if implicit_caps[0] else path.bgn_ext
+    end = half_width if implicit_caps[1] else path.end_ext
+    if not path.round and len(points) == 2 and points[0] != points[1]:
+        source = _straight_outline(points[0], points[1], half_width, begin, end)
+    elif not path.round and all(
+        ax == bx or ay == by for (ax, ay), (bx, by) in pairwise(points)
+    ):
+        outline = kdb.DPath(
+            [kdb.DPoint(x, y) for x, y in points], path.width, float(begin), float(end)
+        ).polygon()
+        # Orthogonal flat-ended paths have source vertices on the half-DBU
+        # grid. Recover those coordinates before applying the exact placement.
+        source = [
+            (Fraction(round(2 * p.x), 2), Fraction(round(2 * p.y), 2))
+            for p in outline.each_point_hull()
+        ]
+    else:
+        # Form the outline relative to the placed start. Equal placed spines
+        # give equal outlines without losing precision to a large origin.
+        placed = [placement.settled_point(x * factor, y * factor) for x, y in points]
+        ox, oy = placed[0]
+        scale = placement.scale * factor
+        placed_outline = kdb.DPath(
+            [kdb.DPoint(float(x - ox), float(y - oy)) for x, y in placed],
+            float(path.width * scale),
+            float(begin * scale),
+            float(end * scale),
+            path.round,
+        ).polygon()
+        return [
+            (_snap(ox + Fraction(p.x)), _snap(oy + Fraction(p.y)))
+            for p in placed_outline.each_point_hull()
+        ]
+    return [
+        (_snap(x), _snap(y))
+        for x, y in (
+            placement.settled_point(px * factor, py * factor) for px, py in source
+        )
+    ]
 
 
 def placed_polygon(
-    shape: Any, placement: GridPlacement, factor: int
+    shape: Any,
+    placement: GridPlacement,
+    factor: int,
+    implicit_caps: tuple[bool, bool] = (False, False),
 ) -> tuple[Any, Bounds | None] | None:
     """Return the snapped polygon and its bounds; keep just the bounds on overflow."""
     import klayout.db as kdb
 
-    if shape.is_path():
-        outline = _placed_path_outline(shape.path, placement, factor)
-
-        def place(x: Any, y: Any) -> tuple[Coordinate, Coordinate]:
-            return _outline_coordinate(x), _outline_coordinate(y)
-    else:
-        outline = shape.polygon
-
-        def place(x: Any, y: Any) -> tuple[Coordinate, Coordinate]:
-            return placement.settled_point(x * factor, y * factor)
-
-    if outline is None:
-        return None
-
     def snap_ring(vertices: Any) -> list[tuple[int, int]]:
         ring = []
         for vertex in vertices:
-            gx, gy = place(vertex.x, vertex.y)
+            gx, gy = placement.settled_point(vertex.x * factor, vertex.y * factor)
             ring.append((_snap(gx), _snap(gy)))
         return ring
 
-    hull = snap_ring(outline.each_point_hull())
+    if shape.is_path():
+        outline = None
+        hull = _placed_path_hull(shape.path, placement, factor, implicit_caps)
+    else:
+        outline = shape.polygon
+        if outline is None:
+            return None
+        hull = snap_ring(outline.each_point_hull())
     if not hull:
         return kdb.Polygon(), None
     xs, ys = zip(*hull, strict=True)
@@ -233,7 +273,8 @@ def placed_polygon(
     if not fits_coordinates(bounds):
         return None, bounds
     polygon = kdb.Polygon([kdb.Point(x, y) for x, y in hull])
-    for hole in range(outline.holes()):
-        ring = snap_ring(outline.each_point_hole(hole))
-        polygon.insert_hole([kdb.Point(x, y) for x, y in ring])
+    if outline is not None:
+        for hole in range(outline.holes()):
+            ring = snap_ring(outline.each_point_hole(hole))
+            polygon.insert_hole([kdb.Point(x, y) for x, y in ring])
     return polygon, bounds
