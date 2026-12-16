@@ -31,7 +31,7 @@ from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
     """Fully-serial worst case of a deck list: every unit's own ``timeout_s``,
     one after another. The single definition shared by the submit path
-    (``sim_decks._prepare_decks_batch``), the attach path and the
+    (``sim_decks_batch._prepare_decks_batch``), the attach path and the
     ``--batch-set`` preflight (issue #5337), so they cannot drift."""
     return sum(unit["timeout_s"] for unit in units)
 
@@ -218,7 +218,7 @@ def plan_deck_job(
     list in worker form, as :func:`~klayout_tools.sim_decks.plan_deck_units`
     produces it. The one definition the ``--batch-set`` preflight
     (:func:`_preflight_decks_request`) and the submit path
-    (:func:`~klayout_tools.sim_decks._prepare_decks_batch`, issue #8243)
+    (:func:`~klayout_tools.sim_decks_batch._prepare_decks_batch`, issue #8243)
     share, so both refuse the same list; ``quiet`` only silences the stderr
     notices, as the preflight needs. ``request`` is passed through for the
     instance-memory assessment, as :func:`plan_batch_job` takes it.
@@ -452,7 +452,7 @@ def _preflight_decks_request(
 ) -> dict[str, Any]:
     """Ceiling check for a ``decks[]`` member (issue #5337): a deck list is one
     batch job whose bound is the serial worst case of its units, sized exactly
-    as :func:`~klayout_tools.sim_decks._prepare_decks_batch` sizes it, via the
+    as :func:`~klayout_tools.sim_decks_batch._prepare_decks_batch` sizes it, via the
     shared :func:`deck_serial_worst_s`, and runs the same image-support
     assessment the submit path does."""
     import os

@@ -2230,10 +2230,11 @@ made. Things worth knowing:
   submits (`batch_set_preflight_failed`, nothing written).
   The setting applies to new `klt sim` batch submissions, including
   `--submit-only`. A dry run, job status, listing, cancellation, or attach
-  can proceed independently of the setting. A corner-sweep report gives
-  this budget the source `"env"` in `environment.remote.capacity_wait`
-  or the corresponding `fleet[]` entry (see "Three budgets, and the fleet's
-  whole-job ceiling"). See
+  can proceed independently of the setting. A corner-sweep or deck-list
+  report gives this budget the source `"env"` in
+  `environment.remote.capacity_wait` or the corresponding `fleet[]` /
+  `shards[]` entry (see "Three budgets, and the fleet's whole-job ceiling").
+  See
   ["Driving `klt sim` from a block harness"](#driving-klt-sim-from-a-block-harness)
   below for the submit contract a harness builds on.
 
@@ -3040,7 +3041,13 @@ Both use the same variant → family reduction
   same terms: `models.pdk: "gf180mcuC"` → family `gf180mcu`, or
   `models.pdk: "ihp-sg13g2"` → family `sg13g2`. The *variant* name is what
   keeps flowing off-host (`job.json`'s `pdk_variant`), because the executing
-  box resolves the PDK locally exactly as the `local` backend does.
+  box resolves the PDK locally exactly as the `local` backend does. That is
+  the family check only: on `batch`, once the pointer publishes an
+  inventory, the variant itself must be one the image ships
+  ([#3251](https://github.com/2AMLogic/klayout-tools/issues/3251)) -- a
+  family's short name is not a variant, so `models.pdk: "sg13g2"` is refused
+  where the image carries `ihp-sg13g2`, and the refusal lists what it does
+  carry.
 - **A variant whose family has no published image is refused even though it
   resolves locally** — `sky130B` reduces to `sky130`, which is not a
   published key (only `sky130A` is), so it is named rather than silently
@@ -3334,8 +3341,11 @@ In a corner-sweep report, every job the reporting client launched carries
 ([#9729](https://github.com/2AMLogic/klayout-tools/issues/9729)),
 `{requested_s, source, waited_s, attempts}`, so a committed report says
 whether the submit was asked to wait for fleet capacity, for how long, and
-what the waiting cost. Deck-list and command-list submissions also use the
-launch budget. Their reports omit this field.
+what the waiting cost. A deck-list report carries the same object, on its
+one job's `environment.remote` and on each `shards[]` entry of a split run
+([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)). A
+command-list submission also uses the launch budget, but its report omits
+the field.
 
 | Field | Measured |
 |---|---|
@@ -3345,13 +3355,16 @@ launch budget. Their reports omit this field.
 | `attempts` | the re-launches that followed those sleeps |
 
 `waited_s` and `attempts` are `0` when the first launch succeeded, and under
-sharding every `fleet[]` entry reports its own values. A shard that a
+sharding every `fleet[]` entry reports its own values, as every `shards[]`
+entry of a split deck list does. A shard that a
 `--capacity-retries` pass recovers reports the sum over every pass that
 launched its job -- the pass that spent its budget and the one that launched
 -- while the pause between passes counts towards neither. The key is omitted for
 a job this client only collected -- `--attach`, or a shard `--resume`
-re-attaches to -- which has no original provenance, and for a shard that never
-launched; a launch made during `--resume` reports its own values.
+re-attaches to, on a corner request or a deck list alike -- which has no
+original provenance, and for a shard that never launched, a split deck list's
+`shards[]` entries included; a launch made during `--resume` reports its own
+values.
 
 ### Request features and minimum runner version ([#2877](https://github.com/2AMLogic/klayout-tools/issues/2877))
 
@@ -4795,7 +4808,7 @@ directory of the request is left alone.
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its other fields are that earlier run's, verbatim), `false` for a unit that ran. |
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
-| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. A deck-list job killed at the ceiling adds `unit_recovery` — see "Recovering finished decks after a whole-job timeout" below. |
+| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. A `batch` run this client launched also carries the corner report's `capacity_wait` on its `remote`, and on each `remote.shards[]` entry of a split run ([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)); `--attach` omits it. A deck-list job killed at the ceiling adds `unit_recovery` — see "Recovering finished decks after a whole-job timeout" below. |
 | `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
 
 ### Resolving a list report's `outdir` (#9226)
@@ -5357,8 +5370,11 @@ def run_klt_sim(request_path, *, report_out=None, klt="klt", on_stderr=None):
   environment to give new `klt sim` batch submissions a default (see "Capacity
   refusal and `batch_no_capacity`"). Override it in the request with
   `batch.capacity_wait_s` or for one invocation with `--wait-for-capacity`.
-  Corner-sweep reports record the budget and its source in
-  `environment.remote.capacity_wait`, per launched `fleet[]` member when sharded.
+  Corner-sweep and deck-list reports record the budget and its source in
+  `environment.remote.capacity_wait`, per launched `fleet[]` member when a
+  sweep is sharded and per `shards[]` entry when a deck list is split, so
+  the report confirms the wait that applied; one collected with `--attach`
+  does not carry it.
   A capacity refusal starts no instance and computes nothing: the client
   waits it out within the budget, and when the budget runs out the run is
   exit `1` with `error.code: "batch_no_capacity"` (under sharding, the shard
@@ -10328,7 +10344,7 @@ them with the job
 {
   "netlist": "tb.spice",
   "backend": "batch",
-  "models": {"pdk": "sg13g2", "lib": "libs.tech/ngspice/models/cornerMOSlv.lib"},
+  "models": {"pdk": "ihp-sg13g2", "lib": "libs.tech/ngspice/models/cornerMOSlv.lib"},
   "corners": {"process": ["mos_tt", "mos_ss"]},
   "options": {
     "stage_model_inputs": true,
@@ -10337,6 +10353,23 @@ them with the job
 }
 ```
 
+- **`models.pdk` names the variant directory the fleet image carries.** On
+  `batch` the value is matched as written against the variants the published
+  batch-runner image ships
+  ([#3251](https://github.com/2AMLogic/klayout-tools/issues/3251)), so it is
+  the open_pdks directory name, `ihp-sg13g2` above. `sg13g2`, the PDK's short
+  name, is a published *family* and passes the family check, then is refused
+  before any upload or launch, naming what the image carries:
+
+  ```
+  backend 'batch': PDK variant 'sg13g2' is not shipped by the fleet image the batch pointer publishes (it carries: gf180mcuC, gf180mcuD, ihp-sg13g2, sky130A) -- the request was not submitted and no instance was launched; use one of those variants as models.pdk
+  ```
+
+  A `--dry-run` of the request is refused the same way, so it is also how
+  the carried variants are listed; a corner request's `--dry-run` report
+  carries them as `published_runner.images[].pdk_variants`, read from the
+  batch pointer's `pdk.variants` per image. See
+  [which variants an image ships](#gf180mcu-image-variants).
 - **Opt-in, boolean.** Absent or `false` is exactly the behaviour above
   (nothing model-related is uploaded). Any non-boolean value is an
   application error (exit `1`) on every backend. On `local`/`local-parallel`

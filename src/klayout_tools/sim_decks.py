@@ -62,8 +62,9 @@ or image selection) raises before any upload, SSH push, or fleet launch --
 the same "refuse before anything billable" discipline the corner backends
 apply.
 
-``sim.py`` imports this module's entry point; polling, collecting and
-grading one batch job live in :mod:`sim_decks_collect`, imported lazily.
+``sim.py`` imports this module's entry point; submitting a batch job lives
+in :mod:`sim_decks_batch`, and polling, collecting and grading one in
+:mod:`sim_decks_collect`, both imported lazily.
 The shared ``SimError`` comes from ``sim_errors``. Functions import the
 remaining ``sim`` helpers when called. Tests patch ``RemoteLauncher`` and
 the ``remote_transport``/``sim_batch`` call sites by this module's
@@ -87,7 +88,6 @@ from . import (
     ngspice_build,
     remote_transport,
     sim_batch,
-    sim_batch_async,
     sim_batch_plan,
     sim_deck_expand,
     sim_decks_staging,
@@ -96,7 +96,7 @@ from . import (
     sim_xspice_bridge,
 )
 from ._jsonnum import is_int, is_number
-from .remote_launcher import ASSUMED_THREADS_PER_CORNER, RemoteLauncher
+from .remote_launcher import RemoteLauncher
 from .sim_errors import SimError, ensure_outdir, request_options
 from .sim_remote_common import (
     build_remote_environment,
@@ -1617,108 +1617,6 @@ def _synthesized_deck_report(
     }
 
 
-def _prepare_decks_batch(
-    request: dict[str, Any],
-    files: list[sim_staging.StagedFile],
-    worker_request: dict[str, Any],
-    *,
-    dry_run: bool = False,
-) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec, dict[str, Any]]:
-    """Resolve launch config, assess the deck ceiling and build the job spec."""
-    units = worker_request[DECKS_FIELD]
-    serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
-    config = sim_batch.resolve_batch_config(
-        request, corner_count=1, timeout_s=serial_worst_s, for_launch=not dry_run
-    )
-    sim_batch._assess_deck_support(request, config)
-    job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
-    spec = sim_batch.BatchJobSpec(
-        cmd=_deck_batch_command(
-            config.runner_version_check,
-            worker_request,
-            [item.staged_name for item in files if item.label.startswith("model ")],
-        ),
-        tool=sim_batch._batch_job_tool_label(worker_request),
-        pdk_variant=(request.get("models") or {}).get("pdk"),
-        pdk_root=(request.get("models") or {}).get("pdk_root"),
-        cores_per_job=ASSUMED_THREADS_PER_CORNER,
-        timeout_seconds=sim_batch_plan.deck_job_timeout_s(config, serial_worst_s),
-        max_launch_attempts=config.max_launch_attempts,
-        inputs=(
-            *(
-                sim_batch.BatchJobInput(
-                    name=item.staged_name,
-                    label=item.label,
-                    local_path=item.local_path,
-                )
-                for item in files
-            ),
-            sim_batch.BatchJobInput(
-                name=remote_transport.REMOTE_REQUEST_FILENAME,
-                label="request",
-                content=json.dumps(worker_request),
-            ),
-        ),
-    )
-    return config, spec, job_ceiling
-
-
-def _run_decks_batch(
-    request: dict[str, Any],
-    files: list[sim_staging.StagedFile],
-    worker_request: dict[str, Any],
-    *,
-    outdir: str,
-) -> dict[str, Any]:
-    """Submit one deck-list job and collect its report with the request's
-    PDK policy (issue #9399)."""
-    from . import sim_decks_collect
-
-    config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
-    job_id = sim_batch.new_job_id()
-    try:
-        sim_batch.submit_job(config, job_id, spec)
-        sim_batch.launch_job(config, job_id)
-        diagnostic = config.feature_diagnostic
-        report = sim_decks_collect.collect(
-            config,
-            job_id,
-            worker_request,
-            outdir=outdir,
-            prelaunch=diagnostic,
-            policy=request,
-        )
-        report["environment"]["remote"]["job_ceiling"] = job_ceiling
-        return report
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-
-
-def _submit_decks_batch_only(
-    request: dict[str, Any],
-    files: list[sim_staging.StagedFile],
-    worker_request: dict[str, Any],
-    *,
-    artifacts_dir: str | None,
-) -> dict[str, Any]:
-    """``--submit-only`` for a deck list (issue #3958): upload and launch the
-    one deck job and return its identity, ceiling assessment included (#8243).
-    The payload carries the pre-launch ``warn`` feature diagnostic as a
-    top-level ``diagnostics[]`` when there is one (issue #9032)."""
-    try:
-        config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return sim_batch_async.launch_prepared_job(
-        request=request,
-        config=config,
-        spec=spec,
-        unit_count=len(worker_request[DECKS_FIELD]),
-        job_ceiling=job_ceiling,
-        artifacts_dir=artifacts_dir,
-    ) | sim_batch_plan.prelaunch_diagnostics_field(config)
-
-
 # --------------------------------------------------------------------------- #
 # Entry point (wired into run_sim by sim.py)
 # --------------------------------------------------------------------------- #
@@ -1741,6 +1639,7 @@ def _deck_dry_run_report(
 ) -> dict[str, Any]:
     """Report planned deck units after the off-host staging and batch preflight,
     and the pre-launch ``warn`` feature diagnostic, when there is one (#9040)."""
+    from . import sim_decks_batch
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
@@ -1750,7 +1649,7 @@ def _deck_dry_run_report(
         staged, worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, spec, _ = _prepare_decks_batch(
+                config, spec, _ = sim_decks_batch._prepare_decks_batch(
                     request, staged, worker_request, dry_run=True
                 )
                 prelaunch_fields = sim_batch_plan.prelaunch_diagnostics_field(config)
@@ -1790,9 +1689,12 @@ def _run_decks_batch_pending(
     backend: str,
     outdir: str,
     ngspice_binary: str,
+    capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """Submit only the ``pending`` units as one batch job (an empty report
-    when a resume left nothing to run)."""
+    when a resume left nothing to run), or as one job per slice when the
+    split cap cuts them (issue #5378). ``capacity_wait_flag`` reaches every
+    launch's report (issue #9944)."""
     if not pending:
         return _build_deck_report(
             units=[],
@@ -1809,15 +1711,26 @@ def _run_decks_batch_pending(
             entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
         ],
     }
-    from . import sim_decks_split
+    from . import sim_decks_batch, sim_decks_split
 
-    split = sim_decks_split.run_if_split(
-        request, pending_request, pending, request_dir=request_dir, outdir=outdir
-    )
-    if split is not None:
-        return split
+    slices = sim_decks_split.plan_slices(pending_request, pending)
+    if len(slices) > 1:
+        return sim_decks_split.run_split(
+            request,
+            pending_request,
+            slices,
+            request_dir=request_dir,
+            outdir=outdir,
+            capacity_wait_flag=capacity_wait_flag,
+        )
     files, worker_request = stage_deck_job(pending_request, request_dir=request_dir)
-    return _run_decks_batch(pending_request, files, worker_request, outdir=outdir)
+    return sim_decks_batch._run_decks_batch(
+        pending_request,
+        files,
+        worker_request,
+        outdir=outdir,
+        capacity_wait_flag=capacity_wait_flag,
+    )
 
 
 def _run_decks_offhost(
@@ -1835,8 +1748,10 @@ def _run_decks_offhost(
     submit_only: bool,
     attach_job_id: str | None,
     collect_partial: bool = False,
+    capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
+    from . import sim_decks_batch
     from .sim import apply_engine_host
 
     if backend == "remote":
@@ -1847,7 +1762,7 @@ def _run_decks_offhost(
 
         files, worker_request = stage_deck_job(request, request_dir=request_dir)
         sim_decks_split.refuse_submit_only(request, units)
-        return _submit_decks_batch_only(
+        return sim_decks_batch._submit_decks_batch_only(
             request, files, worker_request, artifacts_dir=artifacts_dir
         )
     elif attach_job_id is not None:
@@ -1870,6 +1785,7 @@ def _run_decks_offhost(
             backend=backend,
             outdir=outdir,
             ngspice_binary=ngspice_binary,
+            capacity_wait_flag=capacity_wait_flag,
         )
     if resume:
         from . import sim_decks_resume
@@ -1891,11 +1807,17 @@ def run_deck_request(
     attach_job_id: str | None = None,
     dry_run: bool = False,
     collect_partial: bool = False,
+    capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
     The dispatcher rejects the corner-only hosts, budget, plot, probe and
     diagnostic flags before calling this function. A CLI worker override
     travels to off-host executors in the staged request options.
+
+    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it
+    (issue #9944): the dispatcher has already folded it into
+    ``batch.capacity_wait_s`` (#3564), and it is passed on so a ``batch``
+    report's ``environment.remote.capacity_wait.source`` says ``flag``.
 
     Every unit writes its streams and declared outputs under ``artifacts_dir``,
     which defaults to ``.klt/sim/`` next to the request file.
@@ -1975,6 +1897,7 @@ def run_deck_request(
             submit_only=submit_only,
             attach_job_id=attach_job_id,
             collect_partial=collect_partial,
+            capacity_wait_flag=capacity_wait_flag,
         )
 
         return add_deck_init_hints(report, ngspice_init_lines)
