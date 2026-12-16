@@ -76,8 +76,10 @@ them. Selection also honors `champion.ratificationPaths` / `ratificationPhrases`
    in the workspace's primary checkout; read the PR's tree through
    `./.loom/scripts/pr-worktree.sh <PR>` or `git show` / `git diff` at the
    named head, never `git checkout` / `git switch` / `gh pr checkout` there),
-   for a market review of a public repo the public-sources-only
-   line, and last **Loom's lane output contract** (#15315) — one line saying
+   **Loom's note naming the pinned central rubric and any lookup warning** (#17448:
+   [below](#stale-target-rubric-17448)), for a market review of a public
+   repo the public-sources-only line, and last **Loom's lane output
+   contract** (#15315) — one line saying
    that Loom posts the final message (so no comment and no
    `scripts/ratify-key.sh`), that the review starts at the key's review
    heading, that the template's angle-bracket parts are placeholders, and the
@@ -167,6 +169,8 @@ however the call is named. The lane's reads:
 | a PR's record (head and author) | `ratification.pr_head` | `pr.view-state` |
 | an instruction pin's commit | `ratification.pin_commit` | `git.read-objects` |
 | the target repo's visibility | `ratification.repo_private` | `repo.view` |
+| a rubric's blob SHA — the pinned central one, then the target tree's (#17448) | `ratification.raw` | `git.read-objects` |
+| Git tree entries used to verify a rubric lookup that returned HTTP 404 | `ratification.raw` | `git.read-objects` |
 
 The listing and the two per-PR listings are the shared conditional reader:
 each page is one ETag'd request, an unchanged page answers `304`, and what a
@@ -207,6 +211,7 @@ listing selects nothing and forgets nothing, a shed file list or comment
 history counts the PR unread and settles nothing, a shed head content leaves
 its file unread, a shed pin's commit or instruction file fails that key
 closed as a pin failure (no session, not counted against the attempt cap),
+a shed rubric-blob read leaves the rubric unverified (noted, session run),
 a shed visibility check is treated as public, a shed re-read right before
 a candidate's dispatch withholds that PR's whole dispatch as `post_failed`,
 and a shed re-read right before a marker is posted withholds that key as
@@ -442,6 +447,49 @@ it always did in `ratification-lane status` (one effective, the other
 `loom.ratification.outcome=superseded`. If that count stays material once
 both re-checks are deployed, the next step is a cross-host lease on
 `(repo, PR, head, key)`, not another read.
+
+### Stale target rubric (#17448)
+
+The pinned instructions point at their rubric by a path relative to
+themselves (`See rubric.md`). The session starts in the **target** repo's
+primary checkout, which can still contain a retired
+`ratification/<key>-key/rubric.md` even if the PR removes it.
+
+So before a key's session is launched, Loom compares two Git blobs:
+
+- **the target**: `ratification/<key>-key/rubric.md` in the repo under
+  review, at the exact head under review (the head selection captured, passed
+  to the dispatch beside the PR reference);
+- **the pinned central rubric**: the `rubric.md` the pinned instructions
+  declare — the first relative Markdown link whose file name is `rubric.md`,
+  resolved against the instruction file's directory — in the pin's repo at
+  the pin's commit. When the instructions declare no such link, the
+  `rubric.md` beside them at the pin's commit is the central rubric (the
+  layout the target path mirrors), so the session is still pointed at the
+  pin and never at the target tree.
+
+Every launched session gets the central repository, rubric path and commit
+in its prompt and is told to grade against that source only.
+
+GitHub's Contents API can return HTTP 404 for either a missing path or an
+unreadable commit. On a 404, Loom reads the relevant Git tree entries
+starting from the exact commit and reports absence only when it can verify
+the path is missing.
+
+| Comparison | Daemon log | Additional prompt detail |
+|---|---|---|
+| same blob | — | — |
+| no rubric at the target path (no tree there, or a pointer-only tree) | — | — |
+| different blob | one `WARN` naming both sources | the target path and both blob SHAs |
+| a read failed or the pinned central rubric is missing | one `WARN` naming both sources and the reason | the unverified comparison, target path and reason |
+
+The check is a diagnostic, never a gate: a repo with a retired tree is still
+reviewed while the cleanup is pending, and a failed lookup is logged and
+noted as **unverified** — never taken for absence, and never read as a clean
+tree. Like the checkout guidance, the note carries no review heading, verdict
+label or verdict word, so an echoed prompt cannot supply a review from it.
+The central rubric's content is never injected into the prompt; the session
+reads it from the source the note names.
 
 ## Tick outcome counts
 

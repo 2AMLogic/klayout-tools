@@ -61,6 +61,8 @@ If `<number>` is provided (e.g., `/loom-doctor 123`), fix that PR directly and s
 3. Fix all feedback/CI/conflicts and complete via Step 11 (`forge doctor-handback`).
 4. End with the outcome line from `.loom/docs/targeted-role-invocation.md`: `LOOM_STEP_OUTCOME role=doctor target=<n> class=<verdict|noop|refused|failed> reason=<token>`. Full edge cases: [`doctor-reference.md`](./references/doctor-reference.md#pr-fix-mode).
 
+**Operator cycle grant (`--cycle-grant`, #17447).** Verify the head in the dispatch prompt against the live PR before working. Fix only the operator's supplied scope and retain `loom:blocked`. During Step 11 pass the supplied `--cycle-grant-id <id>` to `forge doctor-handback` so it records the resulting head on the grant receipt. Starting this session spent the grant, including when the pass produces no new head.
+
 ## Work Process
 
 1. **Find work** via `loom-daemon pr-queue --role doctor` ([`doctor-reference.md`](./references/doctor-finding-work.md#finding-work); skip `loom:frozen` / `loom:operator`). Check `verdict-staleness-guard.sh` before claiming a verdict-labeled PR.

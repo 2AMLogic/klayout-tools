@@ -39,6 +39,9 @@ Rationale: `.loom/docs/ratification-hold.md`.
   eligibility rules as `scripts/ratify-key.sh release`. If a key's reviewer is
   an author of the PR or both keys come from one session, the verb answers
   `hold`/`stands` and names the gate in `gate=`. The operator decides.
+  On the recorded handback head of a one-cycle Doctor grant, an eligible EE
+  rejection answers `capped`. Champion retains the ratification park while it
+  changes the verdict labels. The next Doctor pass requires a fresh grant.
   A market `escalate` or `uncompetitive` under an approving ee key stays with
   the operator too. `loom:operator` is never removed.
 - **A daemon older than the handoff cannot apply it (#17032).** The verb
@@ -231,6 +234,19 @@ other_holds_standing() {
 # The hold notice (also the retry notice of a handoff that could not finish,
 # #16715): $1 is an optional extra paragraph shown under the decision line.
 rt_post_hold() {
+  if [ "$RT_ACTION" = capped ]; then
+    ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:ratification-hold -->
+<!-- champion:hold-state head=$RT_HEAD -->
+<!-- champion:ratification-reviews ${RT_REVIEWS:-unknown} -->
+$1
+**Champion: EE rejected the head from the granted Doctor pass**
+
+EE review at \`$RT_HEAD\`: $(rt_key_text "$RT_EE" "$RT_EE_URL"). The PR returns to its rework cap. A further Doctor pass requires a fresh operator grant.
+
+---
+*Automated by Champion role*"
+    return
+  fi
   local decision
   if [ -n "$1" ]; then
     decision="**Decision at this head: handoff to Doctor pending**"
@@ -279,9 +295,11 @@ rt_live_head() { gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid' 2>
 # nothing would retry), and it tells the operator the retry is pending. The
 # next tick re-reads the keys and, at this head, answers `doctor` again.
 rt_retry_hold() { # <why>
+  local handoff='routing it to Doctor'
+  if [ "$RT_ACTION" = capped ]; then handoff='returning it to the rework cap'; fi
   if [ "$RT_RETRY" != true ]; then
     rt_post_hold "<!-- champion:ratification-doctor-pending -->
-**Handoff pending:** the EE key requested changes at this head, but Champion could not finish routing it to Doctor ($1). Nothing was routed; Champion retries on the next tick at this head." \
+**Handoff pending:** the EE key requested changes at this head, but Champion could not finish $handoff ($1). Nothing was routed; Champion retries on the next tick at this head." \
       || {
         echo "#$PR_NUMBER: could not post the retry notice"
         return
@@ -342,6 +360,18 @@ Both reviewer keys approve \`$RT_HEAD\`, so this ratification needs no operator 
 ---
 *Automated by Champion role*"
     [ "$(other_holds_standing)" = false ] && gh pr edit "$PR_NUMBER" --remove-label "loom:blocked" >/dev/null 2>&1 || true
+    ;;
+  capped)
+    # The rejection closes the authorized cycle. Establish the hold before
+    # changing the verdict, including when the key arrived before a notice.
+    if [ "$(rt_live_head)" != "$RT_HEAD" ]; then
+      echo "#$PR_NUMBER: the EE review head changed or could not be verified; retrying next tick"
+    elif { [ "$RT_HELD" = true ] || rt_post_hold ""; } && rt_park; then
+      if [ "$(rt_live_head)" = "$RT_HEAD" ]; then
+        gh pr edit "$PR_NUMBER" --add-label "loom:changes-requested" --remove-label "loom:pr" >/dev/null 2>&1 ||
+          rt_retry_hold "the capped verdict label edit failed"
+      fi
+    fi
     ;;
   doctor)
     # #16715: the EE key rejected this head; Doctor owns the next step. One
