@@ -159,8 +159,13 @@ The two streams need not share one. `dbu_equal` says whether they do,
   Rotations are composed in degrees. To handle angle readback noise, such as
   30° reading as 29.999999999999993°, an angle is rounded to the nearest
   nanodegree only if the change is within a few float steps of the angle
-  or its unit-circle cosine. The half-length component of a 30° rotation
-  and its reflected or complementary angles is exact, including for labels.
+  or its unit-circle cosine. Sines and cosines are computed to 40 decimal
+  places, not as floats, so a rotation with a rational sine or cosine, such
+  as 30° or 60°, is exact. A placed point is rounded to 10⁻²⁰ grid units
+  before it is snapped or compared as a label position. This removes the
+  noise left by composing displacements through cells rotated differently,
+  so equivalent nested placements agree, and it still separates angles
+  that differ by more than the readback noise.
   Each unit is taken as a decimal. The grid is their greatest common divisor,
   computed with exact integer arithmetic. It equals the finer unit when the
   coarser is a whole multiple of it.

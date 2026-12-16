@@ -3,23 +3,29 @@
 KLayout reads a GDS rotation of 30 degrees back as 29.999999999999993, so two
 layouts that split the same placement differently across cells carry different
 float noise. Composing that noise exactly moves a vertex that sits on a
-half-grid boundary to the other side of its rounding.
+half-grid boundary to the other side of its rounding. Displacements composed
+through different rotated frames carry the noise of every ``cos`` and ``sin``
+they pass, so equivalent chains must still agree once they are nested.
 """
 
 import math
+from fractions import Fraction
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
+from klayout_tools._layout_diff_placement import _rotation, _settle
 from klayout_tools.cli import main
 from klayout_tools.layout_diff import diff_report
 
-Placement = tuple[float, float]  # (magnification, angle in degrees)
+#: ``(magnification, angle in degrees[, dx in nm, dy in nm])``. The displacement
+#: is in the parent's frame, as KLayout stores it.
+Placement = tuple[float, ...]
 
 
 def _chain(dbu: float, edge: int, placements: list[Placement]) -> kdb.Layout:
-    """``TOP`` down to ``CHILD``, one zero-displacement instance per placement.
+    """``TOP`` down to ``CHILD``, one instance per placement.
 
     ``CHILD`` has a layer 1/0 box from ``edge`` to ``5 * edge`` and a ``NET``
     label at ``(edge, 0)``; ``edge`` is 5 nm in ``dbu`` units, so the box
@@ -33,12 +39,15 @@ def _chain(dbu: float, edge: int, placements: list[Placement]) -> kdb.Layout:
     child.shapes(layout.layer(1, 0)).insert(kdb.Box(edge, edge, 5 * edge, 5 * edge))
     child.shapes(layout.layer(1, 10)).insert(kdb.Text("NET", edge, 0))
     cells.append(child)
-    for parent, below, (mag, angle) in zip(
-        cells[:-1], cells[1:], placements, strict=True
-    ):
+    unit_nm = dbu * 1000
+    for parent, below, placement in zip(cells[:-1], cells[1:], placements, strict=True):
+        mag, angle, dx_nm, dy_nm = (*placement, 0, 0)[:4]
         parent.insert(
             kdb.CellInstArray(
-                below.cell_index(), kdb.ICplxTrans(mag, angle, False, 0, 0)
+                below.cell_index(),
+                kdb.ICplxTrans(
+                    mag, angle, False, round(dx_nm / unit_nm), round(dy_nm / unit_nm)
+                ),
             )
         )
     return layout
@@ -71,6 +80,24 @@ def _pair(
         ),
         pytest.param(
             [(1.25, 0)], [(1.5, 0), (0.8333333333333334, 0)], id="magnification-split"
+        ),
+        # Three 100 nm displacements 120 degrees apart close on the origin, and
+        # the rotations total 360. Each is taken in a differently rotated
+        # frame, so every cos and sin leaves its own noise in the sum.
+        pytest.param(
+            [(1.25, 0)],
+            [(1, 40), (1, 120, 100, 0), (1, 120, 100, 0), (1.25, 80, 100, 0)],
+            id="displacement-triangle-40",
+        ),
+        pytest.param(
+            [(1.25, 0)],
+            [(1, 7.5), (1, 120, 100, 0), (1, 120, 100, 0), (1.25, 112.5, 100, 0)],
+            id="displacement-triangle-7.5",
+        ),
+        pytest.param(
+            [(1.25, 0)],
+            [(1, 25.7), (1, 120, 100, 0), (1, 120, 100, 0), (1.25, 94.3, 100, 0)],
+            id="displacement-triangle-25.7",
         ),
     ],
 )
@@ -128,6 +155,24 @@ def test_distinct_magnifications_snap_to_different_boxes(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("wrap", [10, 17.5, 33.3, 77])
+def test_nested_rotated_and_translated_labels_agree(
+    tmp_path: Path, reverse: bool, wrap: float
+) -> None:
+    """The 30/330 degree anchors of the next test still meet under any rotation.
+
+    The 5 nm label lands at (4.33, 2.5) nm either way: 330 degrees reflects the
+    vertical projection and the 5 nm translation moves it back. Wrapping both
+    layouts in the same rotation keeps them the same point, but each carries
+    the noise of its own sums of rotated terms.
+    """
+    a, b = _pair(tmp_path, reverse, [(1, wrap), (1, 30)], [(1, wrap), (1, 330, 0, 5)])
+    report = diff_report(a, b, top="TOP", flattened=True)
+    assert report["a"]["label_count"] == report["b"]["label_count"] == 1
+    assert report["labels"]["equal"] is True
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("overflow", [False, True])
 @pytest.mark.parametrize(
     "angle_a, angle_b, offset",
@@ -174,3 +219,35 @@ def test_rotated_and_translated_labels_share_an_anchor(
     )
     assert report["equivalent"] is (not overflow)
     assert main(["diff", "--flattened", a, b]) == (3 if overflow else 0)
+
+
+def test_rotation_coefficients_are_exact_where_the_value_is_rational() -> None:
+    cos30, sin30 = _rotation(Fraction(30))
+    assert sin30 == Fraction(1, 2)
+    assert abs(cos30 * cos30 - Fraction(3, 4)) < Fraction(1, 10**39)
+    assert _rotation(Fraction(60))[0] == Fraction(1, 2)
+    assert _rotation(Fraction(330))[1] == Fraction(-1, 2)
+    cosine, sine = _rotation(Fraction(45))
+    assert cosine == sine
+    assert _rotation(Fraction(90)) == (0, 1)
+    assert _rotation(Fraction(360)) == (1, 0)
+
+
+@pytest.mark.parametrize("degrees", ["1", "7.5", "25.7", "44.999", "89.9", "123.4567"])
+def test_rotation_coefficients_hold_forty_decimal_places(degrees: str) -> None:
+    angle = Fraction(degrees)
+    cosine, sine = _rotation(angle)
+    assert abs(cosine * cosine + sine * sine - 1) < Fraction(1, 10**39)
+    # The coefficients of the next quadrant are these, rotated: no second trig call.
+    assert _rotation(angle + 90) == (-sine, cosine)
+    assert _rotation(angle + 180) == (-cosine, -sine)
+    assert _rotation(angle - 90) == (sine, -cosine)
+
+
+def test_settling_removes_composition_noise_but_not_a_float_step_of_the_angle() -> None:
+    """The quantum sits between ~1e-30 of composed noise and ~1e-16 of a real step."""
+    half = Fraction(25, 2)
+    assert _settle(half + Fraction(1, 10**30)) == half
+    assert _settle(half - Fraction(1, 10**30)) == half
+    assert _settle(half + Fraction(1, 10**16)) != half
+    assert _settle(7) == 7

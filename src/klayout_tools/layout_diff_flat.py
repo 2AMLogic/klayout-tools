@@ -225,7 +225,7 @@ def _resampled_layer(
             placement = grid_placement(item, factor)
             if shape.is_text():
                 text = shape.text
-                x, y = placement.point(text.x * factor, text.y * factor)
+                x, y = placement.settled_point(text.x * factor, text.y * factor)
                 labels[text.string, x, y] += 1
                 continue
             drawn = placed_polygon(shape, placement, factor)
