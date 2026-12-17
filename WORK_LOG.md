@@ -9,8 +9,16 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-17
+
+- **PR #9966**: fix: reduce resistance graphs onto parallel MOS terminals
+- **Issue #9965** (closed): pex: multi-terminal nets of a parallel-m multi-finger layout keep the legacy star under --resistance-network
+
 ### 2026-12-16
 
+- **Issue #3230** (closed): Merge-Risk Hold Digest
+- **PR #9957**: fix: compare flattened diffs on the decimal common database-unit grid
+- **Issue #9953** (closed): klt diff --flattened: extend the common comparison grid to non-integer decimal dbu ratios (0.001 vs 0.0025)
 - **PR #9960**: chore(loom): resync installed Loom to v0.20.144
 - **PR #9958**: fix: skip flattened diff XOR beyond KLayout's boolean limits
 - **Issue #9956** (closed): klt diff --flattened: the XOR hangs or raises on geometry at the int32 coordinate extremes
