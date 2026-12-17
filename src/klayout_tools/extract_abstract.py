@@ -47,6 +47,7 @@ from .decks import ExtractionDeck
 from .extract_abstract_pin_join import (
     LEF_NWELL_BODY_ROLE,
     AbstractPinJoins,
+    OwnConductors,
     _nwell_bound_pin_names,
     _probe_single_abstract_pin_point,
     tied_instances,
@@ -1490,24 +1491,14 @@ def _apply_def_net_name_overrides(
     return renamed, sorted(unresolved)
 
 
-def _abstract_pin_net_score(net: kdb.Net) -> tuple[int, int]:
+def _abstract_pin_net_score(net: kdb.Net, *, declared: bool = False) -> tuple[int, int]:
     """Ranking key for choosing among several nets one pin's candidate
-    access points resolve to (issue #1181): ``(has_name,
-    unnamed_device_evidence)``, compared lexicographically against every
-    other candidate's key, with ties broken by the candidate's own position
-    in :func:`_probe_abstract_pin_net`'s ``points`` list (i.e. by pin-access
-    provenance -- see that function's docstring).
+    access points resolve to. Order by name, then by a landing on the
+    declared conductor, then by device terminals. Ties retain probe order.
 
-    - **Named over unnamed.** By the time :func:`_wire_abstract_cells` runs,
-      ``extract_netlist()`` and (if requested) ``--def-net-names``
-      (:func:`_apply_def_net_name_overrides`) have already assigned every
-      *real*, routed net its name (from a drawn label or an explicit DEF
-      net-name override); a net probed off a LEF pin rectangle with no
-      external routing landing on it is a fresh, disconnected island that
-      never earns a name from either source. A name is therefore strong,
-      already-available evidence of "this is the routed net", independent of
-      whether other terminals on it have been wired into the netlist yet.
-    - **No tiebreak at all between two *named* nets** (``(1, 0)`` for every
+    - **Named over unnamed.** A drawn label or DEF net-name override is
+      evidence of routing, independent of the order in which pins are wired.
+    - **No tiebreak at all between two *named* nets** (``(2, 0)`` for every
       named net -- issue #1366). Both candidates are then already-real,
       externally-routed nets, and nothing about *which of the two is bigger*
       says which one this particular pin's geometry belongs to. Ranking them
@@ -1518,8 +1509,9 @@ def _abstract_pin_net_score(net: kdb.Net) -> tuple[int, int]:
       bound to the ``VDD`` net). Leaving them tied hands the decision to
       candidate order instead, where the pin's own label/first-declared
       ``PORT`` -- its authoritative access point -- comes first.
-    - **Device terminals as the only tiebreak, and only among *unnamed*
-      candidates.** ``net.terminal_count()`` counts the *device* terminals
+    - **Among unnamed nets**, prefer a hit on a pin's declared conductor.
+      A cross-layer hit may be a wire passing over the pin (#9968).
+      For equal landing evidence, ``net.terminal_count()`` counts the *device* terminals
       ``extract_netlist()`` attached to the net before this pass began, so
       it is a fixed property of the layout rather than of how far this pass
       has got: a bare, unrouted single-rectangle island scores 0, while an
@@ -1565,8 +1557,8 @@ def _abstract_pin_net_score(net: kdb.Net) -> tuple[int, int]:
     design is unchanged.
     """
     if net.name:
-        return (1, 0)
-    return (0, net.terminal_count())
+        return (2, 0)
+    return (int(declared), net.terminal_count())
 
 
 def _probe_abstract_pin_net(
@@ -1605,8 +1597,7 @@ def _probe_abstract_pin_net(
     net was hit on a point's own declared layer (not the cross-layer fallback).
 
     :meth:`AbstractPinJoins.record` retains declared-layer hits for the group.
-    Joining an anonymous routed net to a differently named net requires a
-    declared-layer hit on each side (#7561).
+    Joining an anonymous routed net requires a declared-layer hit on each side.
 
     **``points`` order is pin-access provenance, and the tiebreak leans on
     that** (issue #1366). :func:`_resolve_abstract_cell_pins` always lists a
@@ -1619,8 +1610,8 @@ def _probe_abstract_pin_net(
     whenever the scores tie, the earlier (more authoritative) candidate must
     win, and :func:`_abstract_pin_net_score` is deliberately shaped to
     *produce* a tie in the two cases where no evidence distinguishes the
-    candidates -- two named nets, or two unnamed nets carrying the same
-    number of device terminals -- rather than to break it on a "which net is
+    candidates -- two named nets, or two unnamed nets with equal landing
+    and device-terminal evidence -- rather than to break it on a "which net is
     bigger" popularity contest. Before this issue's fix it did break those
     ties, which is what let a supply rail (always the most-connected named
     net) and an already-wired sibling pin's net (a counter this pass itself
@@ -1631,12 +1622,18 @@ def _probe_abstract_pin_net(
     candidates: dict[int, kdb.Net] = {}
     landed: set[int] = set()
     for point, role in points:
-        net, declared = _probe_single_abstract_pin_point(l2n, point, role, probe_layers)
+        net, declared = _probe_single_abstract_pin_point(
+            l2n, point, role, probe_layers, joins.own.get(instance)
+        )
         if net is not None:
             candidates.setdefault(net.cluster_id, net)
             if declared:
                 landed.add(net.cluster_id)
-    winner = max(candidates.values(), key=_abstract_pin_net_score, default=None)
+    winner = max(
+        candidates.values(),
+        key=lambda net: _abstract_pin_net_score(net, declared=net.cluster_id in landed),
+        default=None,
+    )
     if winner is not None:
         joins.record(instance, pin, winner, candidates, landed)
     return winner, winner is not None and winner.cluster_id in landed
@@ -1861,8 +1858,10 @@ def _wire_abstract_cells(
         netlist.add(black_box_circuit)
 
         unbound_pins: set[str] = set()
+        own_conductors = OwnConductors(layout, cell, deck)
         for index, trans in enumerate(transforms):
             instance_name = _sanitize_instance_name(f"{cell.name}_{index}")
+            joins.own[instance_name] = own_conductors.at(trans)
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
             wired.append((subcircuit, pin_ids))
             for pin_name, points in pins:
