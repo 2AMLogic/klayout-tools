@@ -28,6 +28,12 @@ against 0.5 nm), else one both share (0.001 and 0.0025 um meet at 0.0005 um).
 The XOR is skipped when there is no such grid. The default mode treats a
 different ``dbu`` as a difference in itself.
 
+**Integer placements** (issue #9963). Where every instance under the roots
+only translates, turns by a multiple of 90 degrees or mirrors, each shape's
+placement is an integer transform: KLayout's own scan is then as exact as the
+per-shape arithmetic and several times faster, so a layer without a path takes
+it. :mod:`klayout_tools._layout_diff_native` says when a layer cannot.
+
 **Boolean limits** (issue #9956). Before any region boolean runs, each side's
 flattened bounding box is checked as drawn and on the comparison grid. Every
 extreme must lie one unit inside the signed 32-bit range, and no axis may
@@ -49,18 +55,22 @@ from typing import Any, NamedTuple
 
 from ._layout import load_layout
 from ._layout_diff_gds_paths import ImplicitCaps, implicit_path_caps
+from ._layout_diff_native import (
+    exact_placement_layers,
+    native_layer,
+    native_region,
+    region_bounds,
+)
 from ._layout_diff_placement import (
     Bounds,
     Coordinate,
+    LabelKey,
     grid_placement,
     placed_polygon,
 )
 from .layout_diff import LayoutDiffError
 
 LayerKey = tuple[int, int]
-#: ``(string, x, y)``: unsnapped grid coordinates, or decimal micrometres if
-#: there is no grid.
-LabelKey = tuple[str, Coordinate | Decimal, Coordinate | Decimal]
 
 #: The per-layer XOR was skipped: a database unit is not a positive finite
 #: number, so there is no grid to share. Earlier versions reported it for
@@ -184,33 +194,6 @@ def _layer_indexes(layout: Any) -> dict[LayerKey, int]:
     return indexes
 
 
-def _native_region(roots: list[Any], index: int) -> Any:
-    import klayout.db as kdb
-
-    region = kdb.Region()
-    for root in roots:
-        region += kdb.Region(root.begin_shapes_rec(index))
-    return region
-
-
-def _region_bounds(region: Any) -> Bounds | None:
-    box = region.bbox()
-    return None if box.empty() else (box.left, box.bottom, box.right, box.top)
-
-
-def _native_layer(
-    roots: list[Any], index: int
-) -> tuple[Any, int, Bounds | None, Counter[LabelKey]]:
-    import klayout.db as kdb
-
-    region = _native_region(roots, index)
-    labels: Counter[LabelKey] = Counter()
-    for root in roots:
-        for text in kdb.Texts(root.begin_shapes_rec(index)).each():
-            labels[text.string, text.x, text.y] += 1
-    return region, region.count(), _region_bounds(region), labels
-
-
 def _resampled_layer(
     roots: list[Any], index: int, factor: int, caps: dict[Any, ImplicitCaps]
 ) -> tuple[Any, int, Bounds | None, Counter[LabelKey]]:
@@ -241,6 +224,26 @@ def _resampled_layer(
     return region, count, bounds, labels
 
 
+def _layer_on_grid(
+    roots: list[Any],
+    index: int,
+    factor: int,
+    caps: dict[Any, ImplicitCaps],
+    exact: bool,
+) -> tuple[Any, int, Bounds | None, Counter[LabelKey], Bounds | None]:
+    """One layer on the comparison grid, with its bounds as drawn.
+
+    KLayout's own scan unless ``exact`` is set or the scaled bounds would
+    overflow; then the per-shape placement, which scans the layer as drawn
+    again for those bounds.
+    """
+    native = None if exact else native_layer(roots, index, factor)
+    if native is None:
+        region, count, bounds, labels = _resampled_layer(roots, index, factor, caps)
+        return region, count, bounds, labels, region_bounds(native_region(roots, index))
+    return native
+
+
 def _scan(
     layout: Any, path: str, top: str | None, resampling: tuple[int, Fraction] | None
 ) -> dict[str, Any]:
@@ -253,13 +256,16 @@ def _scan(
     bbox = None
     native_bbox = None
     caps = implicit_path_caps(layout, path) if resampling is not None else {}
+    # ``None`` sends every layer to the per-shape placement; same units never need it.
+    exact = set() if resampling is None else exact_placement_layers(layout, roots)
     for key, index in _layer_indexes(layout).items():
-        if resampling is None:
-            region, count, bounds, counter = _native_layer(roots, index)
-        else:
-            region, count, bounds, counter = _resampled_layer(
-                roots, index, resampling[0], caps
-            )
+        region, count, bounds, counter, native_bounds = _layer_on_grid(
+            roots,
+            index,
+            resampling[0] if resampling is not None else 1,
+            caps,
+            exact is None or index in exact,
+        )
         if counter:
             labels[key] = counter
         if count:
@@ -267,9 +273,7 @@ def _scan(
             shapes[key] = count
             layer_bboxes[key] = bounds
             bbox = _union_bounds(bbox, bounds)
-            if resampling is not None:
-                native_bounds = _region_bounds(_native_region(roots, index))
-                native_bbox = _union_bounds(native_bbox, native_bounds)
+            native_bbox = _union_bounds(native_bbox, native_bounds)
     return {
         "file": path,
         # The regions are lazy views over the layout's shapes: the layout must
@@ -280,7 +284,7 @@ def _scan(
         "shapes": shapes,
         "labels": labels,
         "bbox": bbox,
-        "native_bbox": bbox if resampling is None else native_bbox,
+        "native_bbox": native_bbox,
         "layer_bboxes": layer_bboxes,
         "bbox_dbu_um": resampling[1] if resampling is not None else layout.dbu,
     }

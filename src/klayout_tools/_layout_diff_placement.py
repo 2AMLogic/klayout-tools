@@ -21,6 +21,9 @@ from typing import Any, NamedTuple
 
 Coordinate = int | Fraction
 Bounds = tuple[int, int, int, int]
+#: A label of the flattened diff: ``(string, x, y)`` in unsnapped grid
+#: coordinates, or in decimal micrometres when there is no grid.
+LabelKey = tuple[str, Coordinate | Decimal, Coordinate | Decimal]
 
 #: pi to 80 places; the series below are summed at ``_SERIES_DIGITS``.
 _PI = Decimal(
