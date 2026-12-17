@@ -21,6 +21,9 @@ from typing import Any, NamedTuple
 
 Coordinate = int | Fraction
 Bounds = tuple[int, int, int, int]
+#: A label of the flattened diff: ``(string, x, y)`` in unsnapped grid
+#: coordinates, or in decimal micrometres when there is no grid.
+LabelKey = tuple[str, Coordinate | Decimal, Coordinate | Decimal]
 
 #: pi to 80 places; the series below are summed at ``_SERIES_DIGITS``.
 _PI = Decimal(
@@ -142,8 +145,16 @@ def grid_placement(item: Any, factor: int) -> GridPlacement:
     angle = Fraction(0)
     mag: Coordinate = 1
     for element in item.path():
-        step = element.specific_cplx_trans()
-        dx, dy = placement.point(step.disp.x * factor, step.disp.y * factor)
+        instance = element.inst()
+        step = instance.cplx_trans
+        x, y = step.disp.x, step.disp.y
+        if instance.is_regular_array():
+            # specific_cplx_trans() has already combined this member's pitch
+            # and the array origin in signed 32-bit source coordinates.
+            ia, ib = element.ia(), element.ib()
+            x += ia * instance.a.x + ib * instance.b.x
+            y += ia * instance.a.y + ib * instance.b.y
+        dx, dy = placement.point(x * factor, y * factor)
         if step.angle:
             step_angle = _readback_angle(step.angle)
             angle += -step_angle if placement.mirror else step_angle

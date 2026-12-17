@@ -190,6 +190,15 @@ The two streams need not share one. `dbu_equal` says whether they do,
   `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
   grid's units, so `xor_area_um2` is
   `xor_area_dbu2 × comparison_dbu_um²`.
+
+  For instances that translate, turn by a multiple of 90°, or mirror, the
+  diff checks whether the source coordinates of a layer's polygons and labels
+  fit signed 32-bit storage through every placement, including array members.
+  Layers that pass can use KLayout's faster native scan. A layer falls back to
+  per-shape placement if the source range is uncertain, the scaled polygon
+  bounds overflow, or a path needs its outline snapped on the comparison grid.
+  A magnified or finely rotated instance uses per-shape placement throughout
+  the stream. See the [array benchmark](../../benchmarks/flattened-diff/README.md).
 - **No common grid** — only when a `dbu` is not a positive finite number.
   The per-layer XOR is skipped and its fields are `null`, `bbox.equal` is
   `false` and the run is `different` (exit `3`); `xor_skip_reason` is
