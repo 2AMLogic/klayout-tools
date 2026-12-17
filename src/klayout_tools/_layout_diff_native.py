@@ -52,6 +52,9 @@ def native_layer(
             labels[text.string, text.x * factor, text.y * factor] += 1
     drawn = region_bounds(region)
     if factor == 1 or drawn is None:
+        # A lazy region can count placements of a selected root in its parents.
+        if any(not root.is_top() for root in roots):
+            region.flatten()
         return region, region.count(), drawn, labels, drawn
     bounds = (
         drawn[0] * factor,

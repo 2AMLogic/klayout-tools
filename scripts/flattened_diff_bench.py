@@ -68,10 +68,10 @@ def array(dbu: float, side: int) -> kdb.Layout:
 
 
 def merge_base(files: tuple[str, str]) -> int:
-    """The per-layer pipeline before PR #9957, verbatim semantics, as an XOR count.
+    """Reproduce the per-layer geometry pipeline before PR #9957 for timing.
 
-    KLayout scans each side, which turns every instance placement into a
-    polygon; the region is merged and scaled onto the common grid.
+    KLayout scans, merges and scales the regions onto the common grid before
+    counting XOR polygons. This pass omits the label and bounds scans.
     """
     layouts = [load_layout(file, LayoutDiffError) for file in files]
     grid = _comparison_grid(layouts[0].dbu, layouts[1].dbu)

@@ -185,6 +185,21 @@ def test_array_of_squares_is_scanned_by_klayout_not_shape_by_shape(
     assert main(["diff", "--flattened", *files]) == 0
 
 
+@pytest.mark.parametrize("dbu_b", [0.001, 0.0005], ids=["same-unit", "cross-unit"])
+def test_counts_are_scoped_to_the_selected_reused_cell(
+    tmp_path: Path, dbu_b: float
+) -> None:
+    files = [
+        _write(_array(dbu, side=3), tmp_path / f"{i}.gds")
+        for i, dbu in enumerate((0.001, dbu_b))
+    ]
+    report = diff_report(*files, flattened=True, top="UNIT")
+    assert report["equivalent"] is True
+    assert report["a"]["flattened_shapes"] == report["b"]["flattened_shapes"] == 1
+    (layer,) = report["layers"]
+    assert (layer["shapes_a"], layer["shapes_b"]) == (1, 1)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize(
     "drawing, labels",
