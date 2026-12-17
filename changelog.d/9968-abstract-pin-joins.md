@@ -1,0 +1,1 @@
+- Abstract-cell extraction keeps an anonymous route crossing a pin on a different layer separate from the route that lands on the pin (#9968).

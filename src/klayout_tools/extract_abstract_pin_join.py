@@ -110,13 +110,9 @@ def _probe_single_abstract_pin_point(
 class AbstractPinJoins:
     """Remember extracted cluster IDs so no probe refers to an absorbed net.
 
-    Issue #7561: a group also records which of its candidates **landed** on
-    the access point's own declared conductor (the point's role-layer probe
-    hit, versus the cross-layer fallback that takes whatever overlapping
-    conductor is nearby). A join that would absorb an anonymous routed net
-    into a differently named one -- silently shorting a driven signal into
-    a rail -- is only allowed when both sides of the pair carry that
-    landing evidence; otherwise the pair is kept separate and reported.
+    Each group records which candidates landed on an access point's declared
+    conductor. A join involving an anonymous route requires a landing on both
+    sides. A cross-layer probe can hit an unrelated wire over the pad.
     """
 
     def __init__(self) -> None:
@@ -135,9 +131,8 @@ class AbstractPinJoins:
     ) -> None:
         """Remember one pin's candidate nets and which of their probes
         resolved on the access point's own declared conductor (``landed``,
-        a subset of ``candidates``' keys). An empty ``landed`` keeps the
-        pre-#7561 record shape: joins still happen for equally named or
-        mutually anonymous pairs, and mixed pairs are kept separate."""
+        a subset of ``candidates``' keys). With no landings, only pairs
+        sharing an explicit net name can be joined."""
         if len(candidates) > 1:
             self.nets.update(candidates)
             others = [key for key in candidates if key != winner.cluster_id]
@@ -207,14 +202,9 @@ class AbstractPinJoins:
                 if len(names) > 1:
                     conflicts.append(f"{instance}.{pin}: {', '.join(sorted(names))}")
                     continue
-                # One named and one anonymous side (#7561): without a
-                # declared-conductor landing on both sides the anonymous net
-                # is only known to overlap the pin's footprint, which cannot
-                # justify absorbing it into the named net. Decided per pair
-                # before any join mutates the circuit or the parent map, so
-                # a skipped pair leaves no join entry and no indirect path
-                # for a later group to merge through.
-                if bool(root_names) != bool(other_names) and not (
+                # Landing evidence belongs to the pads of this instance,
+                # even if an earlier join changed their net representatives.
+                if root_names.isdisjoint(other_names) and not (
                     keys[0] in landed and key in landed
                 ):
                     unsupported.append(pair)
