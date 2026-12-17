@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-17T10:44:29Z (snapshot; compare against live labels)_
+_Generated: 2026-12-17T13:15:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -51,7 +51,6 @@ Issues currently being built (`loom:building`).
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing
-- **#9968**: extract --abstract-cells: pin-pad join merges an open, undriven net with a driven net (0.10.6.dev130 vs 0.9.2)
 
 ## PRs Awaiting Review
 
@@ -105,7 +104,6 @@ Issues carrying `loom:curated`.
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
 - **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
-- **#9968**: extract --abstract-cells: pin-pad join merges an open, undriven net with a driven net (0.10.6.dev130 vs 0.9.2) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -124,11 +122,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 27 |
 | PRs awaiting review | 8 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 30 |
+| Curated | 29 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
