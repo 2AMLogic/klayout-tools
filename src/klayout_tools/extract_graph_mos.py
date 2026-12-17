@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from .pdk_models import MOS_FLAVOUR_PROPERTY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Sequence
 
     import klayout.db as kdb
 
@@ -167,8 +167,28 @@ def mos_graph_inputs(
     return roles, ports
 
 
+def mos_contact_owners(
+    l2n: kdb.LayoutToNetlist, net: kdb.Net, cuts: kdb.Region, dbu: float
+) -> list[tuple[int, int, str]]:
+    """Owners of one-sided metal0 contacts over physical MOS diffusion."""
+    import klayout.db as kdb
+
+    owners = []
+    for ref in net.each_terminal():
+        if ref.terminal_def().name not in ("S", "D") or not isinstance(
+            ref.device().device_class(), kdb.DeviceClassMOS3Transistor
+        ):
+            continue
+        for index, shape in l2n.shapes_of_terminal(ref).items():
+            if l2n.layer_name(index).startswith(MOS_SD_ROLES):
+                for cut in cuts.overlapping(shape).each():
+                    name = graph_port_name("via", cut.bbox(), dbu)
+                    owners.append((ref.device().id(), ref.terminal_id(), name))
+    return owners
+
+
 def shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[GateShape]:
-    """Physical terminal shapes for nets with more than one MOS gate."""
+    """Physical gate shapes and their extracted card terminals."""
     import klayout.db as kdb
 
     gates = [
@@ -177,9 +197,6 @@ def shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[GateShape]:
         if ref.terminal_def().name == "G"
         and isinstance(ref.device().device_class(), kdb.DeviceClassMOS3Transistor)
     ]
-    if len(gates) < 2:
-        # Single-gate reports expose the individual channel faces.
-        return []
     return [
         (ref, sum(l2n.shapes_of_terminal(ref).values(), kdb.Region())) for ref in gates
     ]
@@ -209,6 +226,37 @@ def gate_face_ports(
             grouped.append((faces, port))
             remaining = remaining - faces
     return ports, remaining
+
+
+def device_ports_for_role(
+    role: str,
+    region: kdb.Region,
+    drawn: kdb.Region | None,
+    gates: Sequence[tuple[kdb.NetTerminalRef | None, kdb.Region]],
+    dbu: float,
+) -> Iterator[DevicePort]:
+    """Attach the poly faces of each shared-net gate to its ideal terminal.
+
+    Other device-body cuts retain one terminal per edge run. Only cuts
+    strictly inside the drawn conductor can be a device interface.
+    """
+    from .extract_resistance_graph import PortInput
+
+    if drawn is None or drawn.is_empty():
+        return
+    cuts = region.merged().edges().inside_part(drawn)
+    if role == "poly" and len(gates) == 1:
+        # Preserve the reported faces of a lone gate, including their owner.
+        ref, gate = gates[0]
+        faces = cuts & gate.edges()
+        for box in edge_boxes(faces):
+            yield PortInput(graph_port_name("device", box, dbu), ((role, box),)), ref
+        cuts = cuts - faces
+    elif role == "poly":
+        gate_ports, cuts = gate_face_ports(cuts, gates, dbu)
+        yield from gate_ports
+    for box in edge_boxes(cuts):
+        yield PortInput(graph_port_name("device", box, dbu), ((role, box),)), None
 
 
 def device_face_port(

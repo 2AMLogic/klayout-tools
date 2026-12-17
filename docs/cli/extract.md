@@ -9424,28 +9424,31 @@ of scope here. `klt extract`'s own netlist always stays on the legacy scalar;
 or more terminals there is no unique scalar, and `klt pex
 --resistance-network` (which sets `run_extract`'s internal
 `emit_resistance_network` — there is deliberately no public `klt extract`
-flag) writes the terminal-equivalent network instead:
-`extract_resistance_network.reduce_terminal_network` Kron-reduces the solved
-`pair_resistance_ohm` matrix onto the net's device terminals (one resistor
-per surviving terminal pair, at most `T(T-1)/2` = 2016 at the 64-terminal
-cap). A grounded DC solve checks every emitted pair against the input matrix
-to 1e-6 relative tolerance. A disconnected network reports
-`pair_resistance_unavailable`. An inaccurate connected reduction reports
-`singular_system`. Both retain the existing fallback model. The emission matches
-each device terminal (position proxy `Device.trans`, the same coarseness
-the star/ladder split uses) to its nearest geometry-derived graph terminal
-one-to-one; a count mismatch, an assignment outside the terminals' own
-spread, or one position cannot decide (two terminals of one device share its
-single position, e.g. a diode-connected MOS) reports `terminal_mismatch` and
-keeps the star, as do an
-`unsupported`/`skipped`/disconnected graph, a `--mom-rlc-resistance-ohm`
-override (`mom_rlc_override`) and a `--parasitic-variant` drop
-(`parasitic_variant`). The net's ground capacitance splits equally across
-its terminal nodes; the additive `resistance_graph.network` block reports
-`written` (`reduced`/`scalar`/`legacy`), `resistor_count` and the
-`fallback_reason`. The mode requires `--resistance-graph`, cannot be
-combined with `--spef` (the SPEF writer models the star/ladder only), and
-is refused under `--engine klayout-runset`.
+flag) can write a terminal-equivalent network. The mapper reserves device
+faces and one-sided diffusion contacts using the extracted card and terminal
+IDs. Several faces or contacts on one terminal share one potential. A
+modeled cut between two conductors remains an edge with its cut resistance.
+Unclaimed one-sided landings on a grouped net are internal nodes. A
+promoted pin on that net needs a unique label site and retains its own node.
+Remaining device terminals use the existing one-to-one placement match.
+For a leg with several owned ports, its `terminals[].graph_terminals` lists
+the full group and `graph_terminal` names its representative.
+Conflicting owners, an unmatched face, a tied placement or a placement
+beyond the graph's span keep the star with `terminal_mismatch`.
+
+The graph report retains the full `pair_resistance_ohm` matrix. Reduction
+applies the terminal ties and selects the retained pairs. For `T` retained
+terminals the network has at most `T(T-1)/2` resistors. A grounded DC solve
+checks the resulting resistors against those pairs to 1e-6 relative
+tolerance. A disconnected graph (`pair_resistance_unavailable`) or
+inaccurate reduction (`singular_system`) keeps the legacy network.
+Ground capacitance splits equally across the emitted nodes. The additive
+`resistance_graph.network` block reports `written`
+(`reduced`/`scalar`/`legacy`), `resistor_count` and `fallback_reason`,
+including `mom_rlc_override` and `parasitic_variant`. PEX aggregates
+those outcomes in its graph coverage counts. The mode requires
+`--resistance-graph`, cannot be combined with `--spef` (the SPEF writer
+models the star/ladder only), and is refused under `--engine klayout-runset`.
 
 **Raising the build caps (`--resistance-graph-max-*`, issue #6964).** A net
 over any builder cap is `graph_too_large` and keeps the legacy scalar -- which

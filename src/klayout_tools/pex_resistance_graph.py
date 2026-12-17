@@ -72,6 +72,7 @@ def _resistance_graph_echo(
     no extra flag."""
     resistance_network = bool((parasitics.get("model") or {}).get("resistance_network"))
     nets = []
+    graph_derived = 0
     for entry in parasitics.get("nets") or []:
         graph = entry.get("resistance_graph") if isinstance(entry, dict) else None
         if not isinstance(graph, dict):
@@ -87,13 +88,19 @@ def _resistance_graph_echo(
             "pair_resistance_ohm": graph.get("pair_resistance_ohm"),
         }
         if resistance_network:
+            network = graph.get("network") or {}
             net_echo["network"] = graph.get("network")
+            graph_derived += network.get("written") in ("reduced", "scalar")
+        else:
+            graph_derived += graph.get("resistance_source") == "graph"
         nets.append(net_echo)
     echo: dict[str, Any] = {"r_cut_ohm": r_cut_ohm}
     if resistance_network:
         echo["resistance_network"] = True
     if caps:
         echo["caps"] = effective_resistance_graph_caps(caps)
+    echo["graph_derived_nets"] = graph_derived
+    echo["legacy_nets"] = len(nets) - graph_derived
     echo["nets"] = nets
     return echo
 

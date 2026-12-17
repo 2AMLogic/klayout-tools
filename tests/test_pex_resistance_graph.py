@@ -125,7 +125,13 @@ def test_run_pex_forwards_the_caps_and_echoes_the_effective_values(
     assert calls[0]["resistance_graph_caps"] == {"max_terminals": 65}
     echo = report["extraction"]["resistance_graph"]
     assert echo["caps"] == {**RESISTANCE_GRAPH_CAP_DEFAULTS, "max_terminals": 65}
-    assert list(echo) == ["r_cut_ohm", "caps", "nets"]
+    assert list(echo) == [
+        "r_cut_ohm",
+        "caps",
+        "graph_derived_nets",
+        "legacy_nets",
+        "nets",
+    ]
     assert list(echo["caps"]) == list(RESISTANCE_GRAPH_CAP_FLAGS)
     (net,) = echo["nets"]
     assert net["resistance_source"] == "graph"
@@ -133,7 +139,7 @@ def test_run_pex_forwards_the_caps_and_echoes_the_effective_values(
 
 def test_run_pex_omits_the_caps_echo_when_no_cap_flag_was_given(tmp_path):
     """With and without the graph flag, a run that names no cap carries no
-    `caps` member -- the echo is byte-identical to the pre-#6964 one."""
+    `caps` member."""
     off, _ = _pex_strapped(tmp_path, "strapped", "off")
     graph, _ = _pex_strapped(
         tmp_path,
@@ -144,7 +150,12 @@ def test_run_pex_omits_the_caps_echo_when_no_cap_flag_was_given(tmp_path):
     )
     assert "resistance_graph" not in off["extraction"]
     assert '"caps"' not in json.dumps(off)
-    assert set(graph["extraction"]["resistance_graph"]) == {"r_cut_ohm", "nets"}
+    assert set(graph["extraction"]["resistance_graph"]) == {
+        "r_cut_ohm",
+        "nets",
+        "graph_derived_nets",
+        "legacy_nets",
+    }
 
 
 def test_run_pex_caps_at_the_defaults_leave_the_netlist_and_nets_unchanged(

@@ -1,0 +1,185 @@
+"""Match graph ports to emitted terminals by geometry and extracted ownership."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+#: Two device-to-graph-terminal distances closer than this (micrometres) are
+#: a tie. Graph terminal names round positions to 1e-4 um
+#: (``extract_parasitics``), so no finer difference is observable.
+_POSITION_TIE_TOL_UM = 1e-4
+
+
+@dataclass(frozen=True)
+class TerminalMapping:
+    """Graph ports held at each device terminal, and the independent pin if present."""
+
+    device_groups: tuple[tuple[int, ...], ...]
+    pin_index: int | None
+
+    @property
+    def graph_indices(self) -> tuple[int, ...]:
+        """Representative graph index for each device leg, in emission order."""
+        return tuple(group[0] for group in self.device_groups)
+
+
+def parse_graph_terminal_position(name: str) -> tuple[float, float] | None:
+    """The ``(x_um, y_um)`` encoded in a ``"<kind>@<x>,<y>"`` terminal name,
+    or ``None`` for a name that does not encode a position."""
+    if "@" not in name:
+        return None
+    try:
+        x_s, y_s = name.rsplit("@", 1)[1].split(",")
+        return (float(x_s), float(y_s))
+    except ValueError:
+        return None
+
+
+def _graph_span(positions: Sequence[tuple[float, float]]) -> float:
+    """The largest pairwise distance among ``positions`` (0.0 for one)."""
+    return max(
+        (
+            math.hypot(ax - bx, ay - by)
+            for i, (ax, ay) in enumerate(positions)
+            for bx, by in positions[i + 1 :]
+        ),
+        default=0.0,
+    )
+
+
+def _has_tied_competitor(
+    candidates: Sequence[tuple[float, int, int]],
+    start: int,
+    graph_of: Mapping[int, list[int]],
+    taken: set[int],
+) -> bool:
+    """Whether the candidate at ``start`` is accepted only because of an
+    index tie-break: a later candidate within :data:`_POSITION_TIE_TOL_UM`
+    of the same distance that shares its device (with a still-free graph
+    terminal) or its graph terminal (with a still-unassigned device)."""
+    distance, device_index, graph_index = candidates[start]
+    for other_distance, other_device, other_graph in candidates[start + 1 :]:
+        if other_distance - distance > _POSITION_TIE_TOL_UM:
+            return False
+        if other_device == device_index and other_graph not in taken:
+            return True
+        if other_graph == graph_index and other_device not in graph_of:
+            return True
+    return False
+
+
+def _owned_groups(
+    assigned: Collection[tuple[int, int]],
+    graph_terminals: Sequence[str],
+    device_count: int,
+) -> dict[int, list[int]] | None:
+    """A port can belong to one card terminal, and a terminal can own several ports."""
+    graph_of: dict[int, list[int]] = {}
+    taken: set[int] = set()
+    for device, port in sorted(set(assigned)):
+        if not (0 <= device < device_count and 0 <= port < len(graph_terminals)):
+            return None
+        if port in taken or graph_terminals[port].startswith("pin:"):
+            return None
+        graph_of.setdefault(device, []).append(port)
+        taken.add(port)
+    return graph_of
+
+
+def map_device_terminals(
+    graph_terminals: Sequence[str],
+    device_positions: Sequence[tuple[float, float]],
+    *,
+    assigned: Collection[tuple[int, int]] = (),
+) -> tuple[TerminalMapping | None, str | None]:
+    """Keep extracted (device index, graph index) pairs fixed and match the
+    remaining terminals by nearest placement. Refuse conflicts, geometric
+    ties, or placements farther away than the full graph's span.
+    """
+    graph_of = _owned_groups(assigned, graph_terminals, len(device_positions))
+    if graph_of is None:
+        return None, "terminal_mismatch"
+    taken = {port for ports in graph_of.values() for port in ports}
+    pins = [i for i, name in enumerate(graph_terminals) if name.startswith("pin:")]
+    if len(pins) > 1:
+        return None, "terminal_mismatch"
+    taken.update(pins)
+    if len(graph_terminals) > len(device_positions):
+        # Extra, unclaimed one-sided landings have no external injection.
+        # Never use proximity to assign several faces to one card.
+        taken.update(
+            i for i, name in enumerate(graph_terminals) if name.startswith("via@")
+        )
+    if not device_positions or len(graph_terminals) - len(taken) != len(
+        device_positions
+    ) - len(graph_of):
+        return None, "terminal_mismatch"
+    positions = [parse_graph_terminal_position(name) for name in graph_terminals]
+    if any(p is None for p in positions):
+        return None, "terminal_mismatch"
+    terminal_positions = [p for p in positions if p is not None]
+    span = _graph_span(terminal_positions)
+    candidates = sorted(
+        (
+            math.hypot(gx - dx, gy - dy),
+            device_index,
+            graph_index,
+        )
+        for device_index, (dx, dy) in enumerate(device_positions)
+        if device_index not in graph_of
+        for graph_index, (gx, gy) in enumerate(terminal_positions)
+        if graph_index not in taken
+    )
+    for position, (distance, device_index, graph_index) in enumerate(candidates):
+        if device_index in graph_of or graph_index in taken:
+            continue
+        if distance > span or _has_tied_competitor(
+            candidates, position, graph_of, taken
+        ):
+            return None, "terminal_mismatch"
+        graph_of[device_index] = [graph_index]
+        taken.add(graph_index)
+    if len(graph_of) != len(device_positions):
+        return None, "terminal_mismatch"
+    return (
+        TerminalMapping(
+            tuple(tuple(graph_of[i]) for i in range(len(device_positions))),
+            next(iter(pins), None),
+        ),
+        None,
+    )
+
+
+def _map_extracted_terminals(
+    graph_terminals: Sequence[str],
+    refs: list[Any],
+    owners: Sequence[tuple[int, int, str]],
+    external_pins: int,
+) -> tuple[TerminalMapping | None, str | None]:
+    from .extract_terminal_topology import _terminal_star_positions_um
+
+    if len(graph_terminals) > len(refs) and external_pins != sum(
+        name.startswith("pin:") for name in graph_terminals
+    ):
+        # Grouping cannot attach an unlocated pin to an arbitrary card.
+        return None, "terminal_mismatch"
+    assigned: set[tuple[int, int]] = set()
+    if owners:
+        ref_indices = {
+            (ref.device().id(), ref.terminal_id()): i for i, ref in enumerate(refs)
+        }
+        port_indices = {name: i for i, name in enumerate(graph_terminals)}
+        try:
+            assigned = {
+                (ref_indices[device, pin], port_indices[name])
+                for device, pin, name in owners
+            }
+        except KeyError:
+            # A face's owner or its port is absent from the emitted net.
+            return None, "terminal_mismatch"
+    return map_device_terminals(
+        graph_terminals, _terminal_star_positions_um(refs), assigned=assigned
+    )
