@@ -191,17 +191,14 @@ The two streams need not share one. `dbu_equal` says whether they do,
   grid's units, so `xor_area_um2` is
   `xor_area_dbu2 × comparison_dbu_um²`.
 
-  The per-shape arithmetic is only needed where an instance magnifies or turns
-  by another angle. A stream whose instances only translate, turn by a
-  multiple of 90° or mirror places every shape by an integer transform, which
-  KLayout's own scan reproduces exactly, so each of its layers without a path
-  is scanned and scaled by KLayout instead. The report is the same and runs
-  several times faster
-  ([benchmark](../../benchmarks/flattened-diff/README.md)). A magnified or
-  finely rotated instance sends the whole stream to the per-shape placement;
-  a path sends its own layer there, because its outline is rounded where it
-  was drawn; and a layer whose scaled bounds would leave the signed 32-bit
-  range takes that route too.
+  For instances that translate, turn by a multiple of 90°, or mirror, the
+  diff checks whether the source coordinates of a layer's polygons and labels
+  fit signed 32-bit storage through every placement, including array members.
+  Layers that pass can use KLayout's faster native scan. A layer falls back to
+  per-shape placement if the source range is uncertain, the scaled polygon
+  bounds overflow, or a path needs its outline snapped on the comparison grid.
+  A magnified or finely rotated instance uses per-shape placement throughout
+  the stream. See the [array benchmark](../../benchmarks/flattened-diff/README.md).
 - **No common grid** — only when a `dbu` is not a positive finite number.
   The per-layer XOR is skipped and its fields are `null`, `bbox.equal` is
   `false` and the run is `different` (exit `3`); `xor_skip_reason` is

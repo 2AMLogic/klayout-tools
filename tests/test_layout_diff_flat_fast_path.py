@@ -8,8 +8,8 @@ with an integer ratio and instances that only translate, turn by a multiple of
 without a path is scanned by KLayout and scaled by the whole-number factor.
 
 A complex instance sends the whole stream to the per-shape placement, a path
-sends its layer there, and so does a layer whose scaled bounds would leave the
-signed 32-bit range. The tests spy on ``_resampled_layer`` to see which route
+sends its layer there, and so does a layer with unsafe source placements or
+scaled polygon bounds. The tests spy on ``_resampled_layer`` to see which route
 a layer took, and compare the two routes on the same files. Recorded timings:
 ``benchmarks/flattened-diff/README.md``.
 """
@@ -27,7 +27,7 @@ import klayout.db as kdb
 import pytest
 
 import klayout_tools.layout_diff_flat as flat
-from klayout_tools._layout_diff_native import exact_placement_layers
+from klayout_tools._layout_diff_native import ExactLayers, exact_placement_layers
 from klayout_tools.cli import main
 from klayout_tools.layout_diff import diff_report
 
@@ -323,6 +323,96 @@ def test_scaled_bounds_beyond_32_bits_fall_back_to_the_exact_placement(
     assert diff_report(*files, flattened=True) == report
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("kind", ["label", "box"])
+def test_source_placement_overflow_on_the_factor_one_side(
+    tmp_path: Path, placed: list[Placed], reverse: bool, kind: str
+) -> None:
+    fine = kdb.Layout()
+    fine.dbu = 0.0005
+    child = fine.create_cell("CHILD")
+    offset = 1_600_000_000
+    shapes = child.shapes(fine.layer(1, 0))
+    coarse = kdb.Layout()
+    coarse.dbu = 0.001
+    other_top = coarse.create_cell("TOP")
+    other = other_top.shapes(coarse.layer(1, 0))
+    child.shapes(fine.layer(2, 0)).insert(kdb.Text("SAFE", 0, 0))
+    other_top.shapes(coarse.layer(2, 0)).insert(kdb.Text("SAFE", offset // 2, 0))
+    if kind == "label":
+        shapes.insert(kdb.Text("PIN", offset, 0))
+        other.insert(kdb.Text("PIN", -(2**30), 0))
+    else:
+        shapes.insert(kdb.Box(offset, 0, offset + 20, 20))
+        other.insert(kdb.Box(0, 0, 10, 10))
+    fine.create_cell("TOP").insert(
+        kdb.CellInstArray(child.cell_index(), kdb.Trans(offset, 0))
+    )
+    files = [
+        _write(fine, tmp_path / "fine.gds"),
+        _write(coarse, tmp_path / "coarse.gds"),
+    ]
+    if reverse:
+        files.reverse()
+    report = diff_report(*files, flattened=True)
+    side, opposite = ("b", "a") if reverse else ("a", "b")
+    assert report["equivalent"] is False
+    if kind == "label":
+        assert report["labels"]["equal"] is False
+        (layer,) = report["labels"]["layers"]
+        assert layer[f"only_in_{side}"] == [{"text": "PIN", "x": 1_600_000, "y": 0}]
+        assert layer[f"only_in_{opposite}"] == [
+            {"text": "PIN", "x": -1_073_741.824, "y": 0}
+        ]
+    else:
+        box = report[side]["bbox_um"]
+        assert (box["left"], box["right"]) == (1_600_000, 1_600_000.01)
+        assert report["xor_skip_reason"] == "boolean_coordinate_range"
+    assert [index for index, _ in placed] == [fine.layer(1, 0)]
+
+
+@pytest.mark.parametrize(
+    "origin, parent_y", [(1_600_000_000, 0), (800_000_000, 800_000_000)]
+)
+def test_array_pitch_and_ancestor_translation_contribute_to_source_range(
+    tmp_path: Path, placed: list[Placed], origin: int, parent_y: int
+) -> None:
+    fine = kdb.Layout()
+    fine.dbu = 0.0005
+    child = fine.create_cell("CHILD")
+    index = fine.layer(1, 0)
+    child.shapes(index).insert(kdb.Text("PIN", 0, 0))
+    mid = fine.create_cell("MID")
+    pitch = 1_000_000_000
+    mid.insert(
+        kdb.CellInstArray(
+            child.cell_index(),
+            kdb.Trans(origin, 0),
+            kdb.Vector(pitch, 0),
+            kdb.Vector(0, 0),
+            2,
+            1,
+        )
+    )
+    top = fine.create_cell("TOP")
+    top.insert(kdb.CellInstArray(mid.cell_index(), kdb.Trans(1, False, 0, parent_y)))
+    top.insert(kdb.CellInstArray(child.cell_index(), kdb.Trans()))
+
+    coarse = kdb.Layout()
+    coarse.dbu = 0.001
+    labels = coarse.create_cell("TOP").shapes(coarse.layer(1, 0))
+    for y in (0, parent_y + origin, parent_y + origin + pitch):
+        labels.insert(kdb.Text("PIN", 0, y // 2))
+    report = diff_report(
+        _write(fine, tmp_path / "array.oas"),
+        _write(coarse, tmp_path / "flat.oas"),
+        flattened=True,
+    )
+    assert report["equivalent"] is True
+    assert report["a"]["label_count"] == report["b"]["label_count"] == 3
+    assert [layer for layer, _ in placed] == [index]
+
+
 def test_cells_outside_the_roots_do_not_decide_the_route() -> None:
     layout = _drawing()
     top = layout.cell("TOP")
@@ -337,18 +427,19 @@ def test_cells_outside_the_roots_do_not_decide_the_route() -> None:
     sibling.shapes(layout.layer(4, 0)).insert(
         kdb.Path([kdb.Point(0, 0), kdb.Point(10, 0)], 2)
     )
-    assert exact_placement_layers(layout, [top]) == set()
+    assert exact_placement_layers(layout, [top]) == ExactLayers(set(), set())
     assert exact_placement_layers(layout, [sibling]) is None
 
     top.shapes(layout.layer(5, 0)).insert(kdb.Path([kdb.Point(0, 0)], 2))
-    assert exact_placement_layers(layout, [top]) == {layout.layer(5, 0)}
+    assert exact_placement_layers(layout, [top]) == ExactLayers(
+        {layout.layer(5, 0)}, set()
+    )
     layout.cell("MID").shapes(layout.layer(6, 0)).insert(
         kdb.Path([kdb.Point(0, 0), kdb.Point(1, 1)], 2)
     )
-    assert exact_placement_layers(layout, [top]) == {
-        layout.layer(5, 0),
-        layout.layer(6, 0),
-    }
+    assert exact_placement_layers(layout, [top]) == ExactLayers(
+        {layout.layer(5, 0), layout.layer(6, 0)}, set()
+    )
 
 
 def test_the_native_scan_is_several_times_faster_than_the_exact_placement(

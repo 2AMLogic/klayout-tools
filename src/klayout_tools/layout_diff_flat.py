@@ -30,9 +30,8 @@ different ``dbu`` as a difference in itself.
 
 **Integer placements** (issue #9963). Where every instance under the roots
 only translates, turns by a multiple of 90 degrees or mirrors, each shape's
-placement is an integer transform: KLayout's own scan is then as exact as the
-per-shape arithmetic and several times faster, so a layer without a path takes
-it. :mod:`klayout_tools._layout_diff_native` says when a layer cannot.
+placement is an integer transform. A path-free layer can use KLayout's faster
+native scan when its placed source coordinates fit signed 32-bit storage.
 
 **Boolean limits** (issue #9956). Before any region boolean runs, each side's
 flattened bounding box is checked as drawn and on the comparison grid. Every
@@ -56,6 +55,7 @@ from typing import Any, NamedTuple
 from ._layout import load_layout
 from ._layout_diff_gds_paths import ImplicitCaps, implicit_path_caps
 from ._layout_diff_native import (
+    ExactLayers,
     exact_placement_layers,
     native_layer,
     native_region,
@@ -229,19 +229,31 @@ def _layer_on_grid(
     index: int,
     factor: int,
     caps: dict[Any, ImplicitCaps],
-    exact: bool,
+    exact: ExactLayers | None,
 ) -> tuple[Any, int, Bounds | None, Counter[LabelKey], Bounds | None]:
-    """One layer on the comparison grid, with its bounds as drawn.
+    """One layer on the comparison grid, with its bounds in source units."""
+    exact_outline = exact is None or index in exact.paths
+    if exact is not None and not exact_outline and index not in exact.wide_coordinates:
+        native = native_layer(roots, index, factor)
+        if native is not None:
+            return native
 
-    KLayout's own scan unless ``exact`` is set or the scaled bounds would
-    overflow; then the per-shape placement, which scans the layer as drawn
-    again for those bounds.
-    """
-    native = None if exact else native_layer(roots, index, factor)
-    if native is None:
-        region, count, bounds, labels = _resampled_layer(roots, index, factor, caps)
-        return region, count, bounds, labels, region_bounds(native_region(roots, index))
-    return native
+    region, count, bounds, labels = _resampled_layer(roots, index, factor, caps)
+    if bounds is None:
+        drawn = None
+    elif exact_outline:
+        # Paths and complex transforms can round differently in source units.
+        # Source bounds only affect the report if the grid permits a boolean.
+        drawn = (
+            region_bounds(native_region(roots, index))
+            if _fits_boolean_limits(bounds)
+            else None
+        )
+    else:
+        # Every placed vertex is an exact multiple of the scale factor.
+        left, bottom, right, top = bounds
+        drawn = left // factor, bottom // factor, right // factor, top // factor
+    return region, count, bounds, labels, drawn
 
 
 def _scan(
@@ -257,14 +269,18 @@ def _scan(
     native_bbox = None
     caps = implicit_path_caps(layout, path) if resampling is not None else {}
     # ``None`` sends every layer to the per-shape placement; same units never need it.
-    exact = set() if resampling is None else exact_placement_layers(layout, roots)
+    exact = (
+        ExactLayers(set(), set())
+        if resampling is None
+        else exact_placement_layers(layout, roots)
+    )
     for key, index in _layer_indexes(layout).items():
         region, count, bounds, counter, native_bounds = _layer_on_grid(
             roots,
             index,
             resampling[0] if resampling is not None else 1,
             caps,
-            exact is None or index in exact,
+            exact,
         )
         if counter:
             labels[key] = counter
