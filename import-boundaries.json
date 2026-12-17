@@ -432,6 +432,7 @@
         "klayout_tools.extract_report_checks",
         "klayout_tools.extract_resistance_graph",
         "klayout_tools.extract_resistance_graph_caps",
+        "klayout_tools.extract_network_mapping",
         "klayout_tools.extract_resistance_network",
         "klayout_tools.extract_resistor_well",
         "klayout_tools.extract_terminal_topology",

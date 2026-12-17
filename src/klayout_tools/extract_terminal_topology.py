@@ -340,10 +340,9 @@ def emit_reduced_network(
     -- no hub, no star legs, no series-summed stub resistance in the
     current path.
 
-    The *middle* device terminal (in ``net.each_terminal()`` order -- the
-    same "one position reuses ``net``" convention the distributed ladder
-    uses) keeps the original net object so a promoted pin stays attached,
-    and doubles as this net's coupling/ground attachment point. The net's
+    An explicitly mapped pin keeps the original net and its own node.
+    Otherwise the middle device terminal keeps the original net, which
+    also serves as the coupling attachment point. The net's
     ground capacitance splits equally across the N terminal nodes (the
     documented first-increment rule; per-node capacitance from the graph
     itself is the roadmap's open question). Returns ``(hub, hub_name,
@@ -353,20 +352,23 @@ def emit_reduced_network(
     is named after ``leg_base``, the node the written deck gives the net
     (issue #9557).
     """
-    terminal_count = len(terminal_refs)
-    mid_index = terminal_count // 2
+    terminal_count = len(terminal_refs) + int(mapping.pin_index is not None)
+    hub_index = (
+        terminal_count - 1 if mapping.pin_index is not None else terminal_count // 2
+    )
     legs = [net] * terminal_count
     leg_names = [entry["net"]] * terminal_count
     leg_uids = [net_uid] * terminal_count
-    leg_of_graph = [0] * terminal_count
+    leg_of_graph = {graph: i for i, graph in enumerate(mapping.graph_indices)}
+    if mapping.pin_index is not None:
+        leg_of_graph[mapping.pin_index] = hub_index
     node_c_farad = entry["capacitance_ff"] * 1e-15 / terminal_count
     device_count = 0
     terminal_reports: list[dict[str, Any]] = []
     for i, term_ref in enumerate(terminal_refs):
         device = term_ref.device()
         terminal_def = term_ref.terminal_def()
-        leg_of_graph[mapping.graph_indices[i]] = i
-        if i != mid_index:
+        if i != hub_index:
             leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
             existing_names.add(leg_name)
             legs[i] = circuit.create_net(leg_name)
@@ -375,18 +377,6 @@ def emit_reduced_network(
             device.disconnect_terminal(terminal_def.id())
             device.connect_terminal(terminal_def.id(), legs[i])
             leg_uids[i] = integ.add_node(spice_safe_net_name(leg_name), origin_id)
-        node_cap = circuit.create_device(cap_class, f"{instance_name}_n{i}")
-        node_cap.connect_terminal("A", legs[i])
-        node_cap.connect_terminal("B", ground)
-        node_cap.set_parameter("C", node_c_farad)
-        device_count += 1
-        integ.add_ground_capacitor(
-            f"{instance_name}_n{i}",
-            leg_uids[i],
-            ground_uid,
-            read_capacitance_ff(node_cap),
-            origin_id,
-        )
         terminal_reports.append(
             {
                 "device": device.expanded_name(),
@@ -396,8 +386,27 @@ def emit_reduced_network(
                 "leg_net": spice_safe_net_name(leg_names[i]),
                 # The geometry-derived graph terminal this leg was matched
                 # to (issue #6899's terminal mapping).
-                "graph_terminal": graph_report["terminals"][mapping.graph_indices[i]],
+                "graph_terminal": graph_report["terminals"][
+                    mapping.device_groups[i][0]
+                ],
             }
+        )
+        if len(mapping.device_groups[i]) > 1:
+            terminal_reports[-1]["graph_terminals"] = [
+                graph_report["terminals"][j] for j in mapping.device_groups[i]
+            ]
+    for i, leg in enumerate(legs):
+        node_cap = circuit.create_device(cap_class, f"{instance_name}_n{i}")
+        node_cap.connect_terminal("A", leg)
+        node_cap.connect_terminal("B", ground)
+        node_cap.set_parameter("C", node_c_farad)
+        device_count += 1
+        integ.add_ground_capacitor(
+            f"{instance_name}_n{i}",
+            leg_uids[i],
+            ground_uid,
+            read_capacitance_ff(node_cap),
+            origin_id,
         )
     emitted = 0.0
     for k, resistor in enumerate(network.resistors):
@@ -416,8 +425,8 @@ def emit_reduced_network(
             origin_id,
         )
     return (
-        legs[mid_index],
-        leg_names[mid_index],
+        legs[hub_index],
+        leg_names[hub_index],
         leg_uids,
         terminal_reports,
         device_count,

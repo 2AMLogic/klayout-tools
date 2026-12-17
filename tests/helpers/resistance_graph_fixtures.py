@@ -103,8 +103,8 @@ def make_sky130_trunk_stub_layout(
 
     ``extra_unattached_terminal`` adds one licon box inside the trunk that
     touches li1 only (no poly under it): a sixth ``via@`` graph terminal
-    with no device behind it, so the one-to-one device-terminal mapping
-    fails and the net must report ``terminal_mismatch`` and keep the star."""
+    with no device behind it. Network reduction leaves the landing open
+    and retains the promoted pin as a separate terminal."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
 

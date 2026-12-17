@@ -1436,7 +1436,7 @@ def _inject_parasitics(
     ``emit_selected_resistance``) writes the Kron-reduced terminal network
     of :func:`klayout_tools.extract_resistance_network` in place of the star
     for every net whose graph solved ``ok`` with three or more terminals
-    and whose device terminals map one-to-one onto its graph terminals; two
+    and whose graph ports can be reduced onto its emitted terminals. Two-
     terminal graph nets keep the ``emit_selected_resistance`` scalar, and
     every other net keeps the star/Gamma-shunt model, reported per net in
     the additive ``resistance_graph.network`` block. Requires
