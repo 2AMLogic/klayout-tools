@@ -63,12 +63,14 @@ ABS="$(git rev-parse --show-toplevel)/.claude/skills/repo/hooks/session-start-ha
 test -f .claude/settings.json              # absent, or present?
 jq -e . .claude/settings.json >/dev/null   # malformed, or genuinely unwired?
 
-# 2a. Our command (either spelling), under every matcher we manage.
+# 2a. Our command in its variable spelling (bare or double-quoted), under every
+#     matcher we manage, with no owned absolute commands left under those matchers.
 jq -e --arg c "$HOOK" --arg abs "$ABS" '
       def is_ours($c): ((.command // "") | (. == $c or . == ("\"" + $c + "\"")));
       (.hooks.SessionStart // []) as $ss |
-      (["startup","resume"] | all(. as $m | $ss | any(.[]?;
-        (.matcher == $m) and ((.hooks // []) | any(.[]?; is_ours($c) or is_ours($abs))))))
+      (["startup","resume"] | all(. as $m |
+        [$ss[]? | select(.matcher == $m) | .hooks[]?] |
+        any(.[]; is_ours($c)) and all(.[]; is_ours($abs) | not)))
     ' .claude/settings.json
 
 # 2b. Only if 2a fails: is a DIFFERENT session-start-handoff.sh already wired?
@@ -102,9 +104,13 @@ sentence here even when compressing:
   theoretical — the test header has the worked example.
 - **Malformed is not repairable by `install.sh`.** That same guard refuses to
   touch invalid JSON and returns having wired nothing.
-- **Both spellings are ours.** `${CLAUDE_PROJECT_DIR}/<rel>` and
-  `<abs repo root>/<rel>` name the same installed script; 2a accepts either and
-  2b excludes both, so an expanded entry is never reported as foreign.
+- **Both spellings are ours, but only the variable spelling is wired.**
+  `${CLAUDE_PROJECT_DIR}/<rel>` and `<abs repo root>/<rel>` name the same
+  installed script, so 2b excludes both and an expanded entry is never reported
+  as foreign. 2a accepts only the variable spelling: an absolute command is
+  shell text, and a checkout name with `$` or a space breaks it, so
+  `install.sh` rewrites an expanded entry to `"${CLAUDE_PROJECT_DIR}/<rel>"`
+  instead of counting it as already wired.
 - **Mirror both predicates.** `install.sh`'s `merge_settings_sessionstart_hook`
   has **two** predicates, not one: 2a is its idempotency test and 2b its
   coexistence branch. `test-handoff-preflight.sh` extracts both jq programs
@@ -128,6 +134,8 @@ sentence here even when compressing:
 
 A **partial** wiring — one matcher but not the other, with no foreign hook — is
 a failure, exactly as the installer treats it as incomplete and finishes it.
+An **absolute** wiring — our command with the repo root already expanded — is a
+failure too, exactly as the installer treats it as not wired and rewrites it.
 
 **On a blocking failure, stop and report which check failed.** They have
 different repairs, and one merged "the hook is broken" sends the operator to
@@ -140,6 +148,7 @@ the wrong one:
 | No `.claude/settings.json` at all | `install.sh` creates and wires one |
 | No wiring at all (2a and 2b both fail) | `install.sh` merges it |
 | Partial wiring, no foreign hook | `install.sh` completes it |
+| Absolute spelling of our command, no foreign hook | `install.sh` rewrites it to the variable spelling |
 | `.claude/settings.json` is not valid JSON | By hand — `install.sh` wires nothing |
 
 `install.sh` in that table means re-running the Repo Skills installer against
