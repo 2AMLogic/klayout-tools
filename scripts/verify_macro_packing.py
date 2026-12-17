@@ -24,7 +24,9 @@ two integers.
 The case manifest (``schema_version`` 1), the placement CSV (header
 ``id,x_nm,y_nm,width_nm,height_nm``: one absolute lower-left corner per row,
 placement by translation alone) and every violation kind are documented in
-``benchmarks/macro-packing/README.md``.
+``benchmarks/macro-packing/README.md``. A footprint may declare further
+rectangles as variants (#9395): a row's ``width_nm``/``height_nm`` then
+select one of its declared shapes, and anything else is rejected.
 
 Result: one flat JSON object on stdout, indented, with a trailing newline
 (the success shape ``docs/json-contract.md`` prescribes; this script owns
@@ -73,12 +75,16 @@ from typing import Any
 
 from macro_packing_case import (  # noqa: F401  (re-exported for the other scripts)
     CSV_COLUMNS,
+    DEFAULT_VARIANT,
     SCHEMA_VERSION,
     Case,
     Footprint,
     InputError,
+    Leaf,
     Placement,
+    Port,
     Rect,
+    Variant,
     load_case,
     load_placement,
 )
@@ -124,11 +130,15 @@ def _check_ids(case: Case, rows: list[Placement]) -> list[dict[str, Any]]:
 
 
 def _check_shape(declared: Footprint, row: Placement) -> dict[str, Any] | None:
-    """Dimension and orientation agreement of one row with its declaration."""
+    """Dimension agreement of one row with a rectangle its footprint declares.
+
+    A row may carry the ``(width, height)`` of any variant the footprint
+    declares (#9395). Sides swapped is a quarter turn only when no variant has
+    that shape; anything else is a resized footprint.
+    """
     expected, placed = (declared.width, declared.height), (row.width, row.height)
-    if placed == expected:
+    if placed == expected or placed in declared.sizes:
         return None
-    # Sides swapped is a quarter turn; anything else is a resized footprint.
     turned = placed == expected[::-1] and declared.width != declared.height
     return _violation(
         "orientation_changed" if turned else "dimension_mismatch",
@@ -136,6 +146,15 @@ def _check_shape(declared: Footprint, row: Placement) -> dict[str, Any] | None:
         declared_nm=list(expected),
         placed_nm=list(placed),
     )
+
+
+def _placed_rect(declared: Footprint, row: Placement) -> Rect:
+    """The rectangle a row places: its variant's, or the default when the row
+    disagrees with every declaration."""
+    placed = (row.width, row.height)
+    if placed == (declared.width, declared.height) or placed in declared.sizes:
+        return Rect(row.x, row.y, row.x + row.width, row.y + row.height)
+    return declared.at(row.x, row.y)
 
 
 def _check_pairs(rects: list[tuple[str, Rect]], clearance: int) -> list[dict[str, Any]]:
@@ -243,7 +262,8 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
 
     Violations come out grouped by check in the order the README lists the
     kinds, each group ordered by footprint ID. The declaration decides every
-    rectangle: a row only supplies the translation.
+    rectangle: a row only supplies the translation and, for a footprint with
+    variants, which declared rectangle it places.
     """
     violations = _check_ids(case, rows)
     placed = {}
@@ -256,7 +276,7 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
         if (problem := _check_shape(case.footprints[footprint_id], row)) is not None
     ]
     rects = sorted(
-        ((i, case.footprints[i].at(row.x, row.y)) for i, row in placed.items()),
+        ((i, _placed_rect(case.footprints[i], row)) for i, row in placed.items()),
         key=lambda item: item[0],
     )
     violations += _check_pairs(rects, case.clearance)
