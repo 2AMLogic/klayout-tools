@@ -34,7 +34,7 @@ def region_bounds(region: Any) -> Bounds | None:
 
 
 def native_layer(
-    roots: list[Any], index: int, factor: int = 1
+    roots: list[Any], index: int, factor: int, *, selected_root: bool
 ) -> tuple[Any, int, Bounds | None, Counter[LabelKey], Bounds | None] | None:
     """One layer as KLayout places it, scaled onto the grid by a whole ``factor``.
 
@@ -52,8 +52,8 @@ def native_layer(
             labels[text.string, text.x * factor, text.y * factor] += 1
     drawn = region_bounds(region)
     if factor == 1 or drawn is None:
-        # A lazy region can count placements of a selected root in its parents.
-        if any(not root.is_top() for root in roots):
+        # A lazy count includes placements of shared cells outside the selected root.
+        if selected_root:
             region.flatten()
         return region, region.count(), drawn, labels, drawn
     bounds = (

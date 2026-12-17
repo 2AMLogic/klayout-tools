@@ -230,11 +230,13 @@ def _layer_on_grid(
     factor: int,
     caps: dict[Any, ImplicitCaps],
     exact: ExactLayers | None,
+    *,
+    selected_root: bool,
 ) -> tuple[Any, int, Bounds | None, Counter[LabelKey], Bounds | None]:
     """One layer on the comparison grid, with its bounds in source units."""
     exact_outline = exact is None or index in exact.paths
     if exact is not None and not exact_outline and index not in exact.wide_coordinates:
-        native = native_layer(roots, index, factor)
+        native = native_layer(roots, index, factor, selected_root=selected_root)
         if native is not None:
             return native
 
@@ -281,6 +283,7 @@ def _scan(
             resampling[0] if resampling is not None else 1,
             caps,
             exact,
+            selected_root=top is not None,
         )
         if counter:
             labels[key] = counter
