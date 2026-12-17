@@ -302,7 +302,10 @@ def _unsupported_landing_layout(path, *, isolated_pad, connected_pad, named):
     layout.write(str(path))
 
 
-def _extract_lef_pads(tmp_path, *, isolated_pad, connected_pad=0, named=True):
+def _extract_lef_pads(
+    tmp_path, *, isolated_pad, connected_pad=0, named=True, layer_map=True
+):
+    """``layer_map=False`` passes no ``--pdk``: the LEF ports get no probe role."""
     root = tmp_path / f"pads-{'iso' if isolated_pad else 'unsupported'}"
     gds = root.with_suffix(".gds")
     _unsupported_landing_layout(
@@ -310,18 +313,20 @@ def _extract_lef_pads(tmp_path, *, isolated_pad, connected_pad=0, named=True):
     )
     lef = tmp_path / "pads.lef"
     lef.write_text(_VNB_LEF, encoding="utf-8")
-    tech = tmp_path / "pdk" / "sky130A" / "libs.tech" / "klayout" / "tech"
-    tech.mkdir(parents=True)
-    (tech / "sky130A.map").write_text(_VNB_MAP_FILE, encoding="utf-8")
+    pdk = {}
+    if layer_map:
+        tech = tmp_path / "pdk" / "sky130A" / "libs.tech" / "klayout" / "tech"
+        tech.mkdir(parents=True)
+        (tech / "sky130A.map").write_text(_VNB_MAP_FILE, encoding="utf-8")
+        pdk = {"pdk_variant": "sky130A", "pdk_root": str(tmp_path / "pdk")}
     return run_extract(
         str(gds),
         "sky130",
         top="TOP",
         abstract_cell_patterns=("PAD_*",),
         abstract_cell_lef_paths=(str(lef),),
-        pdk_variant="sky130A",
-        pdk_root=str(tmp_path / "pdk"),
         output=str(tmp_path / "pads.spice"),
+        **pdk,
     )
 
 
@@ -330,10 +335,17 @@ def _x_line_net(text, instance):
     return net
 
 
+@pytest.mark.parametrize("layer_map", [True, False], ids=["mapped", "no-map"])
 @pytest.mark.parametrize("connected_pad", [0, 1])
-def test_anonymous_route_crossing_a_pin_stays_on_its_own_net(tmp_path, connected_pad):
+def test_anonymous_route_crossing_a_pin_stays_on_its_own_net(
+    tmp_path, connected_pad, layer_map
+):
     report = _extract_lef_pads(
-        tmp_path, isolated_pad=False, connected_pad=connected_pad, named=False
+        tmp_path,
+        isolated_pad=False,
+        connected_pad=connected_pad,
+        named=False,
+        layer_map=layer_map,
     )
     text = Path(report["netlist_path"]).read_text()
     driver = _x_line_net(text, "PAD_DRIVER_0")
@@ -342,6 +354,47 @@ def test_anonymous_route_crossing_a_pin_stays_on_its_own_net(tmp_path, connected
     assert not any("joined routed pads" in entry for entry in report["warnings"])
     assert any(
         "kept separate" in entry and "PAD_DRIVER_0.VNB" in entry
+        for entry in report["warnings"]
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["ports-0-1", "ports-1-0"])
+def test_lef_only_pin_joins_pads_tied_through_poly_without_a_layer_map(
+    tmp_path, reverse
+):
+    """The #9968 review reproduction: the driver's ``IN`` label is gone and a
+    LEF declares the pin on two ``li1`` ports, with no ``--pdk``, so neither
+    access point has a probe role."""
+    gds = tmp_path / "pads.gds"
+    _pad_layout(gds, (None, None))
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    layout.cell("PAD_DRIVER").shapes(layout.layer(67, 5)).clear()
+    layout.write(str(gds))
+    rects = ["RECT -0.200 -0.200 0.200 0.200", "RECT 1.800 -0.200 2.200 0.200"]
+    first, second = rects[::-1] if reverse else rects
+    lef = tmp_path / "pads.lef"
+    lef.write_text(
+        _VNB_LEF.replace("VNB", "IN")
+        .replace("USE GROUND", "USE SIGNAL")
+        .replace(rects[0], "@first@")
+        .replace(rects[1], second)
+        .replace("@first@", first),
+        encoding="utf-8",
+    )
+    report = run_extract(
+        str(gds),
+        "sky130",
+        top="TOP",
+        abstract_cell_patterns=("PAD_*",),
+        abstract_cell_lef_paths=(str(lef),),
+        output=str(tmp_path / "pads.spice"),
+    )
+    text = Path(report["netlist_path"]).read_text()
+    instances = ("PAD_DRIVER_0", "PAD_SINK_0", "PAD_SINK_1")
+    assert len({_x_line_net(text, name) for name in instances}) == 1
+    assert any(
+        "joined routed pads" in entry and "PAD_DRIVER_0.IN" in entry
         for entry in report["warnings"]
     )
 

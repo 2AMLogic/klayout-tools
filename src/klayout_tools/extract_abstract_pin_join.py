@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .decks.extraction import ExtractionDeck
+
+#: ``own(<probe-layer name>, <top-cell dbu point>)``: does the abstracted
+#: instance itself draw conductor on that probe layer under that point?
+OwnConductor = Callable[[str, "kdb.Point"], bool]
 
 
 #: The :func:`_wire_abstract_cells` ``probe_layers`` roles that are **body
@@ -56,19 +63,63 @@ def _nwell_bound_pin_names(
     )
 
 
+class OwnConductors:
+    """Routing conductor one abstracted cell type draws itself (issue #9968).
+
+    A point with no probe role (no PDK layer map, or a LEF layer the map does
+    not name) has no declared conductor to land on, so the probe takes the
+    lowest conductor under it. That hit is landing evidence only when the
+    instance itself draws conductor there on the layer the probe hit: a route
+    lands on that pad, whereas a wire merely crossing the footprint on another
+    layer leaves the cell's own geometry empty. Queried per point through the
+    cell's spatial index, never by flattening the whole cell.
+    """
+
+    def __init__(
+        self, layout: kdb.Layout, cell: kdb.Cell, deck: ExtractionDeck
+    ) -> None:
+        self.cell = cell
+        self.layers = {
+            f"metal{index}": found
+            for index, pair in enumerate(deck.metals)
+            if (found := layout.find_layer(*pair)) is not None
+        }
+
+    def at(self, trans: kdb.ICplxTrans) -> OwnConductor:
+        """The :data:`OwnConductor` test for the instance placed at ``trans``."""
+        import klayout.db as kdb
+
+        inverse = trans.inverted()
+
+        def covers(name: str, point: kdb.Point) -> bool:
+            layer = self.layers.get(name)
+            if layer is None:
+                return False
+            local = inverse * point
+            box = kdb.Box(local.x, local.y, local.x + 1, local.y + 1)
+            shapes = kdb.Region(self.cell.begin_shapes_rec_touching(layer, box))
+            return not shapes.interacting(kdb.Region(box)).is_empty()
+
+        return covers
+
+
 def _probe_single_abstract_pin_point(
     l2n: kdb.LayoutToNetlist,
     point: kdb.Point,
     role: str | None,
     probe_layers: list[tuple[str, kdb.Region]],
+    own: OwnConductor | None = None,
 ) -> tuple[kdb.Net | None, bool]:
-    """Probe one access point and return its net and declared-conductor hit flag.
+    """Probe one access point and return its net and landing flag.
 
     Each point carries its own label or fragment layer (#2142). A macro can
     label the same pin on several layers. Probe the declared layer first.
     A hit there returns ``(net, True)`` and supplies landing evidence for
     :meth:`AbstractPinJoins.record` (#7561). A LEF point has no translated
-    GDS layer. A cross-layer hit returns ``(net, False)``.
+    GDS layer without a PDK layer map; ``role`` is then ``None`` and the first
+    conductor the bottom-up scan finds lands only where ``own`` reports the
+    instance's own conductor on that layer (:class:`OwnConductors`, #9968).
+    Otherwise a cross-layer hit returns ``(net, False)``.
 
     **The cross-layer fallback never reaches ``nwell``/``tap``** unless one
     of them *is* this point's own ``role`` (a ``deck.well_label`` pin) --
@@ -103,7 +154,7 @@ def _probe_single_abstract_pin_point(
             continue
         net = l2n.probe_net(region, point)
         if net is not None:
-            return net, False
+            return net, role is None and own is not None and own(name, point)
     return None, False
 
 
@@ -116,6 +167,8 @@ class AbstractPinJoins:
     """
 
     def __init__(self) -> None:
+        #: Per instance name, the :class:`OwnConductors` test for its probes.
+        self.own: dict[str, OwnConductor] = {}
         self.groups: list[tuple[str, str, list[int], frozenset[int]]] = []
         self.nets: dict[int, kdb.Net] = {}
         self.parents: dict[int, int] = {}

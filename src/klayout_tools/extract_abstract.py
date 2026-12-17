@@ -47,6 +47,7 @@ from .decks import ExtractionDeck
 from .extract_abstract_pin_join import (
     LEF_NWELL_BODY_ROLE,
     AbstractPinJoins,
+    OwnConductors,
     _nwell_bound_pin_names,
     _probe_single_abstract_pin_point,
     tied_instances,
@@ -1621,7 +1622,9 @@ def _probe_abstract_pin_net(
     candidates: dict[int, kdb.Net] = {}
     landed: set[int] = set()
     for point, role in points:
-        net, declared = _probe_single_abstract_pin_point(l2n, point, role, probe_layers)
+        net, declared = _probe_single_abstract_pin_point(
+            l2n, point, role, probe_layers, joins.own.get(instance)
+        )
         if net is not None:
             candidates.setdefault(net.cluster_id, net)
             if declared:
@@ -1855,8 +1858,10 @@ def _wire_abstract_cells(
         netlist.add(black_box_circuit)
 
         unbound_pins: set[str] = set()
+        own_conductors = OwnConductors(layout, cell, deck)
         for index, trans in enumerate(transforms):
             instance_name = _sanitize_instance_name(f"{cell.name}_{index}")
+            joins.own[instance_name] = own_conductors.at(trans)
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
             wired.append((subcircuit, pin_ids))
             for pin_name, points in pins:
