@@ -11,6 +11,9 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-17
 
+- **PR #9961**: Bump Repo Skills 0.27.8 -> 0.29.20
+- **PR #9964**: perf: scan integer placements natively in flattened cross-unit diffs
+- **Issue #9963** (closed): klt diff --flattened: restore a native fast path for integer-ratio cross-DBU comparisons (4x slower since #9953)
 - **PR #9966**: fix: reduce resistance graphs onto parallel MOS terminals
 - **Issue #9965** (closed): pex: multi-terminal nets of a parallel-m multi-finger layout keep the legacy star under --resistance-network
 
