@@ -585,8 +585,9 @@ Issue #5747 likewise adds `fallback_reason` (`string | null`) to each
 `extraction.resistance_graph.nets[]` entry of `klt pex --resistance-graph`:
 `null` when `resistance_source` is `graph`, otherwise the reason the legacy
 scalar was kept (the first diagnostic `code` of an `unsupported` graph, else
-`resistance_source_reason`). Output without the flag is unchanged; no
-`schema_version` bump.
+`resistance_source_reason`). `terminal_mismatch` covers a two-port scalar
+candidate whose ports have the same owner or conflicting ownership. The
+field is opt-in and the `schema_version` stays the same.
 Issue #6964 likewise adds `caps` (`{max_terminals, max_cells, max_nodes,
 max_edges}`, integers) to `extraction.resistance_graph` of `klt pex
 --resistance-graph`: present only when a `--resistance-graph-max-*` flag was
@@ -4200,10 +4201,10 @@ internal to the reduction. The flag adds the following fields.
   two-terminal graph net kept issue #4037's `selected_resistance_ohm`) or
   `legacy`. `fallback_reason` reuses issue #5747's vocabulary
   (`resistance_source_reason`, first `unsupported` diagnostic `code`) and
-  adds `terminal_mismatch` (ownership, pin location or the remaining
-  placement match could not be resolved), `mom_rlc_override` (a
+  uses `terminal_mismatch` when ownership, pin location or the remaining
+  placement match prevents reduction. It also reports `mom_rlc_override` (a
   `--mom-rlc-resistance-ohm` substitution won) and `parasitic_variant` (a
-  `--parasitic-variant` drop kept the star), which it cannot express. A
+  `--parasitic-variant` drop kept the star) for emission-time overrides. A
   written reduced network reproduces the pair resistances between retained
   terminals after applying their ownership ties, within 1e-6 relative tolerance. A disconnected filtered network reports
   `pair_resistance_unavailable`, and an inaccurate connected reduction reports

@@ -9324,6 +9324,9 @@ without the flag — output is byte-identical to a run that never had it):
   it uses a two-database-unit square centered on the anchor. Multiple
   distinct matching label locations or missing conductor geometry leave
   the single-device net on the legacy resistance.
+- When two geometry ports belong to the same card terminal, the graph also
+  adds a uniquely located promoted pin as a separate port. PEX network
+  mode can tie the owned ports and reduce the graph to the card and pin.
 - A contact or via with a side on the conductor's outline attaches along
   that side (Stage 3.D4's end-edge ports). One wholly inside a conductor (a
   strap's contact/via array) attaches by its whole footprint, which becomes
@@ -9391,14 +9394,16 @@ default. The selected value is reported only in the additive
 `selected_resistance_ohm`, with `resistance_source` saying where it came from:
 
 - `"graph"` when the net has **exactly two** entries in `terminals`, `status`
-  is `ok` and `pair_resistance_ohm[0][1]` is a number. "Specified" means those
-  geometry-derived terminals; there is no name-based terminal selector.
-  `resistance_source_reason` is `two_terminal_graph`.
+  is `ok`, `pair_resistance_ohm[0][1]` is a number, and the recorded ownership
+  permits two distinct endpoints. `resistance_source_reason` is
+  `two_terminal_graph`.
 - `"legacy"` otherwise, with `selected_resistance_ohm == legacy_resistance_ohm`
   and the reason one of `graph_status_unsupported`, `graph_status_skipped`
   (fewer than two terminals), `terminal_count_not_two` (three or more terminals:
-  keep the full `pair_resistance_ohm` matrix rather than a unique scalar) or
-  `pair_resistance_unavailable` (disconnected pair). The graph's own
+  keep the full `pair_resistance_ohm` matrix rather than a unique scalar),
+  `terminal_mismatch` (both ports belong to the same card terminal or a port
+  has conflicting owners), or `pair_resistance_unavailable` (disconnected
+  pair). The graph's own
   `diagnostics` still say why the graph was unsupported or disconnected.
 
 A cross-level net whose landing types the deck curates solves on those

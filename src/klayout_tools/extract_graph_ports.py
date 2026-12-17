@@ -9,6 +9,7 @@ which reports its terminal-pair matrix and scalar-selection provenance.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
@@ -21,14 +22,19 @@ from .extract_graph_mos import (
     mos_sd_layers,
     shared_net_gates,
 )
+from .extract_network_mapping import _pair_ownership_mismatch
+from .extract_network_mapping import (
+    _with_selected_resistance as _with_selected_resistance,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     import klayout.db as kdb
 
     from .decks import MOSFlavour, ParasiticsDeck
     from .extract_graph_mos import DevicePort, GraphRole
+    from .extract_network_mapping import PortOwner
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
 
 
@@ -325,7 +331,7 @@ class ResistanceGraphCollector:
             mos_roles, mos_ports = mos_graph_inputs(
                 self._l2n, net, self._sd_layers, contacts, dbu
             )
-            graph, port_owners, metal_only_contacts = _resistance_graph_and_owners(
+            graph, port_owners = _resistance_graph_and_owners(
                 mos_roles + self._roles[net],
                 contacts,
                 vias,
@@ -337,17 +343,10 @@ class ResistanceGraphCollector:
                 gates=shared_net_gates(self._l2n, net),
                 mos_ports=mos_ports,
                 device_count=net.terminal_count(),
+                contact_owners=partial(mos_contact_owners, self._l2n, net, dbu=dbu),
                 caps=self._caps,
             )
             entry["resistance_graph"] = graph
-            if (
-                graph["status"] == "ok"
-                and len(graph["terminals"]) >= 3
-                and not metal_only_contacts.is_empty()
-            ):
-                port_owners.extend(
-                    mos_contact_owners(self._l2n, net, metal_only_contacts, dbu)
-                )
             entry["_network_external_pins"] = (
                 net.pin_count() + net.subcircuit_pin_count()
             )
@@ -359,36 +358,6 @@ def copy_resistance_graph(entry: dict[str, Any], report_net: dict[str, Any]) -> 
     """Carry the opt-in ``resistance_graph`` key onto a report net, if present."""
     if "resistance_graph" in entry:
         report_net["resistance_graph"] = entry["resistance_graph"]
-
-
-def _with_selected_resistance(report: dict[str, Any]) -> dict[str, Any]:
-    """Add the additive scalar-selection provenance (issue #2983).
-
-    The graph result is selected only when the net has exactly two terminals,
-    the solve is ``ok`` and the pair resistance is a number; anything else
-    (``unsupported``, ``skipped``, 3+ terminals, a disconnected pair) keeps
-    the legacy scalar and ``resistance_source_reason`` says why.
-    ``resistance_ohm`` itself is never changed."""
-    terminals = report["terminals"]
-    pair = report["pair_resistance_ohm"]
-    selected: float | None = None
-    if report["status"] != "ok":
-        reason = f"graph_status_{report['status']}"
-    elif len(terminals) != 2:
-        reason = "terminal_count_not_two"
-    else:
-        selected = pair[0][1]
-        reason = (
-            "pair_resistance_unavailable" if selected is None else "two_terminal_graph"
-        )
-    if selected is None:
-        report["selected_resistance_ohm"] = report["legacy_resistance_ohm"]
-        report["resistance_source"] = "legacy"
-    else:
-        report["selected_resistance_ohm"] = selected
-        report["resistance_source"] = "graph"
-    report["resistance_source_reason"] = reason
-    return report
 
 
 def resistance_graph_report(
@@ -411,7 +380,7 @@ def resistance_graph_report(
     An explicit per-cut resistance overrides the deck's nominal value for
     each landing. A landing without either value is unsupported. Explicit
     caps override the corresponding builder defaults (issue #6964)."""
-    report, _, _ = _resistance_graph_and_owners(
+    report, _ = _resistance_graph_and_owners(
         roles,
         contacts,
         vias,
@@ -440,8 +409,9 @@ def _resistance_graph_and_owners(
     gates: Sequence[tuple[kdb.NetTerminalRef | None, kdb.Region]] = (),
     mos_ports: Sequence[DevicePort] = (),
     device_count: int = 1,
+    contact_owners: Callable[[kdb.Region], list[PortOwner]] | None = None,
     caps: Mapping[str, int] | None = None,
-) -> tuple[dict[str, Any], list[tuple[int, int, str]], kdb.Region]:
+) -> tuple[dict[str, Any], list[PortOwner]]:
     from .extract_resistance_graph import (
         RoleInput,
         build_resistance_graph,
@@ -464,16 +434,36 @@ def _resistance_graph_and_owners(
         for port, ref in device_ports
         if ref is not None
     ]
+    # Two geometry ports can both be on the same card terminal. Resolve any
+    # contact claims before deciding whether that pair needs a pin port.
+    two_ports = len(ports) == 2
+    if metal_only_contacts.is_empty():
+        contact_owners = None
+    if two_ports and contact_owners is not None:
+        port_owners.extend(contact_owners(metal_only_contacts))
+    pair_ownership_mismatch = two_ports and _pair_ownership_mismatch(port_owners)
     role_inputs = [
         RoleInput(name, sheet_res, tuple(region.merged().each()))
         for name, sheet_res, region, _drawn in roles
     ]
     lone_face = device_count == len(ports) == 1 and ports[0].name.startswith("device@")
     # A grouped reduction must keep the external pin independent of every card.
-    if lone_face or (len(ports) >= 3 and len(ports) > device_count):
+    if (
+        lone_face
+        or pair_ownership_mismatch
+        or (len(ports) >= 3 and len(ports) > device_count)
+    ):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
     graph = build_resistance_graph(role_inputs, ports, landings, dbu, **(caps or {}))
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
+    # Larger graphs only need contact ownership if they actually solved.
+    if (
+        not two_ports
+        and contact_owners is not None
+        and matrix.status == "ok"
+        and len(matrix.terminals) >= 3
+    ):
+        port_owners.extend(contact_owners(metal_only_contacts))
     # An unsupported graph's matrix just repeats the graph's diagnostics.
     reported = (
         graph.diagnostics
@@ -493,4 +483,6 @@ def _resistance_graph_and_owners(
         "edges": len(graph.edges),
         "diagnostics": diagnostics,
     }
-    return _with_selected_resistance(report), port_owners, metal_only_contacts
+    return _with_selected_resistance(
+        report, pair_ownership_mismatch=pair_ownership_mismatch
+    ), port_owners

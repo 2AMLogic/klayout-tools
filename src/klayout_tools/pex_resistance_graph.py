@@ -39,7 +39,8 @@ def _resistance_graph_fallback_reason(graph: Mapping[str, Any]) -> str | None:
     sorts them by code, so it is deterministic); ``resistance_source_reason``
     alone is only ``graph_status_unsupported`` there. Any other legacy net
     reports ``resistance_source_reason`` (``terminal_count_not_two``,
-    ``graph_status_skipped``, ``pair_resistance_unavailable``)."""
+    ``graph_status_skipped``, ``pair_resistance_unavailable``,
+    ``terminal_mismatch``)."""
     if graph.get("resistance_source") == "graph":
         return None
     if graph.get("status") == "unsupported":

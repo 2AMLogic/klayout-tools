@@ -11,7 +11,7 @@ from klayout_tools.lvs import run_lvs
 from test_extract_resistance_network import _nodal_pair_resistances, _run_pex_trunk
 
 
-def _parallel_fingers(*, split_gates=False):
+def _parallel_fingers(*, split_gates=False, gate_landing=True):
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -33,7 +33,8 @@ def _parallel_fingers(*, split_gates=False):
         rect(66, 20, -500, 1500, 900, 1700)
         rect(66, 20, -500, -300, 900, -100)
         rect(66, 20, -500, -300, -300, 1700)
-        rect(66, 44, -485, 415, -315, 585)  # one-sided landing
+        if gate_landing:
+            rect(66, 44, -485, 415, -315, 585)  # one-sided landing
     else:
         rect(66, 20, 700, 1500, 4900, 1700)  # common gate
     rect(67, 20, 100, -1050, 4400, -750)  # source bus
@@ -138,13 +139,14 @@ def test_parallel_fingers_match_tied_graph_at_spice_cards_and_pin(
         )
 
 
+@pytest.mark.parametrize("gate_landing", [True, False], ids=["landing", "no_landing"])
 def test_gate_faces_share_one_card_terminal_with_independent_pin(
-    tmp_path, built_graphs
+    tmp_path, built_graphs, gate_landing
 ):
     report, path = _run_pex_trunk(
         tmp_path,
         "gate_faces",
-        _parallel_fingers(split_gates=True),
+        _parallel_fingers(split_gates=True, gate_landing=gate_landing),
         resistance_graph=True,
         resistance_network=True,
     )
@@ -158,7 +160,10 @@ def test_gate_faces_share_one_card_terminal_with_independent_pin(
     }
     pin = "pin:G@0.8000,1.5500"
     a, b = "device@0.8000,0.0000", "device@0.8000,1.0000"
-    assert set(result["terminals"]) == {a, b, pin, "via@-0.4000,0.5000"}
+    expected_ports = {a, b, pin}
+    if gate_landing:
+        expected_ports.add("via@-0.4000,0.5000")
+    assert set(result["terminals"]) == expected_ports
     graph = next(g for g in built_graphs if pin in dict(g.terminals))
     reference = terminal_resistance_matrix(graph, ties=[(a, b)])
     i, j = (reference.terminals.index(n) for n in (a, pin))
@@ -169,6 +174,63 @@ def test_gate_faces_share_one_card_terminal_with_independent_pin(
     assert float(resistor[3]) == pytest.approx(
         reference.pair_resistance_ohm[i][j], rel=1e-6
     )
+
+
+def test_two_owned_gate_faces_with_ambiguous_pin_keep_legacy_star(tmp_path):
+    layout = _parallel_fingers(split_gates=True, gate_landing=False)
+    layout.top_cell().shapes(layout.layer(66, 5)).insert(kdb.Text("G", -400, 500))
+    report, path = _run_pex_trunk(
+        tmp_path,
+        "ambiguous_gate",
+        layout,
+        resistance_graph=True,
+        resistance_network=True,
+    )
+    result = next(
+        n for n in report["extraction"]["resistance_graph"]["nets"] if n["net"] == "G"
+    )
+    assert result["resistance_source"] == "legacy"
+    assert result["network"] == {
+        "written": "legacy",
+        "resistor_count": None,
+        "fallback_reason": "terminal_mismatch",
+    }
+    (resistor,) = [c for c in _cards(path) if c[0].startswith("RG_t")]
+    assert float(resistor[3]) == pytest.approx(
+        result["legacy_resistance_ohm"], rel=1e-6
+    )
+
+
+def test_two_owned_source_contacts_keep_independent_pin(tmp_path):
+    layout = _parallel_fingers()
+    top = layout.top_cell()
+    source_bus = kdb.Box(100, -1050, 4400, -750)
+    next(
+        s for s in top.shapes(layout.layer(67, 20)).each() if s.box == source_bus
+    ).delete()
+    labels = top.shapes(layout.layer(67, 5))
+    next(s for s in labels.each() if s.text.string == "S").delete()
+    labels.insert(kdb.Text("S", 250, -900))
+    report, path = _run_pex_trunk(
+        tmp_path,
+        "source_contacts",
+        layout,
+        resistance_graph=True,
+        resistance_network=True,
+    )
+    result = next(
+        n for n in report["extraction"]["resistance_graph"]["nets"] if n["net"] == "S"
+    )
+    assert set(result["terminals"]) == {
+        "via@0.2500,0.2500",
+        "via@0.2500,0.7500",
+        "pin:S@0.2500,-0.9000",
+    }
+    assert result["network"]["written"] == "reduced"
+    cards = _cards(path)
+    source = next(c[3] for c in cards if c[0] == "M$1")
+    (resistor,) = [c for c in cards if c[0].startswith("RS_g")]
+    assert source != "S" and set(resistor[1:3]) == {source, "S"}
 
 
 def test_grouped_net_with_ambiguous_pin_keeps_star(tmp_path):

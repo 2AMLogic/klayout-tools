@@ -1,4 +1,4 @@
-"""Match graph ports to emitted terminals by geometry and extracted ownership."""
+"""Map graph ports to emitted terminals and check eligibility for scalar resistance."""
 
 from __future__ import annotations
 
@@ -11,6 +11,45 @@ from typing import Any
 #: a tie. Graph terminal names round positions to 1e-4 um
 #: (``extract_parasitics``), so no finer difference is observable.
 _POSITION_TIE_TOL_UM = 1e-4
+
+# Extracted device ID, terminal ID, and geometry port name.
+PortOwner = tuple[int, int, str]
+
+
+def _pair_ownership_mismatch(owners: Sequence[PortOwner]) -> bool:
+    """Whether a two-port graph has a grouped terminal or a contested port."""
+    claims = set(owners)
+    claimed_terminals = {(device, terminal) for device, terminal, _ in claims}
+    claimed_ports = {port for _, _, port in claims}
+    return len(claims) > len(claimed_terminals) or len(claims) > len(claimed_ports)
+
+
+def _with_selected_resistance(
+    report: dict[str, Any], *, pair_ownership_mismatch: bool = False
+) -> dict[str, Any]:
+    """Select a solved pair whose ownership permits two distinct endpoints (#2983)."""
+    terminals = report["terminals"]
+    pair = report["pair_resistance_ohm"]
+    selected: float | None = None
+    if report["status"] != "ok":
+        reason = f"graph_status_{report['status']}"
+    elif len(terminals) != 2:
+        reason = "terminal_count_not_two"
+    elif pair_ownership_mismatch:
+        reason = "terminal_mismatch"
+    else:
+        selected = pair[0][1]
+        reason = (
+            "pair_resistance_unavailable" if selected is None else "two_terminal_graph"
+        )
+    if selected is None:
+        report["selected_resistance_ohm"] = report["legacy_resistance_ohm"]
+        report["resistance_source"] = "legacy"
+    else:
+        report["selected_resistance_ohm"] = selected
+        report["resistance_source"] = "graph"
+    report["resistance_source_reason"] = reason
+    return report
 
 
 @dataclass(frozen=True)
@@ -156,7 +195,7 @@ def map_device_terminals(
 def _map_extracted_terminals(
     graph_terminals: Sequence[str],
     refs: list[Any],
-    owners: Sequence[tuple[int, int, str]],
+    owners: Sequence[PortOwner],
     external_pins: int,
 ) -> tuple[TerminalMapping | None, str | None]:
     from .extract_terminal_topology import _terminal_star_positions_um
