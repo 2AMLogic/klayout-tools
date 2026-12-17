@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-17T03:14:12Z (snapshot; compare against live labels)_
+_Generated: 2026-12-17T10:44:29Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#9961**: Bump Repo Skills 0.27.8 -> 0.29.20 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -51,7 +51,7 @@ Issues currently being built (`loom:building`).
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing
-- **#9963**: klt diff --flattened: restore a native fast path for integer-ratio cross-DBU comparisons (4x slower since #9953)
+- **#9968**: extract --abstract-cells: pin-pad join merges an open, undriven net with a driven net (0.10.6.dev130 vs 0.9.2)
 
 ## PRs Awaiting Review
 
@@ -65,13 +65,12 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
 - **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
-- **#9964**: perf: scan integer placements natively in flattened cross-unit diffs
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9961**: Bump Repo Skills 0.27.8 -> 0.29.20 *(held: champion merge-risk hold)*
+_None._
 
 ## Proposed
 
@@ -106,7 +105,7 @@ Issues carrying `loom:curated`.
 - **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
 - **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
-- **#9963**: klt diff --flattened: restore a native fast path for integer-ratio cross-DBU comparisons (4x slower since #9953) *(curated)*
+- **#9968**: extract --abstract-cells: pin-pad join merges an open, undriven net with a driven net (0.10.6.dev130 vs 0.9.2) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -121,14 +120,14 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 27 |
-| PRs awaiting review | 9 |
-| Approved PRs awaiting merge | 1 |
+| PRs awaiting review | 8 |
+| Approved PRs awaiting merge | 0 |
 | Curated | 30 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
