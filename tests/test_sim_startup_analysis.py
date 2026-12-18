@@ -1,0 +1,117 @@
+"""Attribute operating-point fallback failures to the analysis that ran them."""
+
+import pytest
+
+from helpers.subprocess_fakes import _stub_subprocess_run
+from helpers.tool_probes import SKIP_NO_NGSPICE
+from klayout_tools import sim
+from test_sim import _write_request
+from test_sim_transient_startup import _REPORTED_LOG, _TWO_ANALYSIS_STARTUP_ABORT_LOG
+
+pytestmark = pytest.mark.usefixtures(
+    "real_build_identity_git", "bare_name_ngspice_resolution"
+)
+
+
+@pytest.mark.parametrize(
+    "trailer",
+    [
+        "doAnalyses: OP:  Timestep too small; cause unrecorded.\n"
+        "run simulation(s) aborted",
+        "ac simulation(s) aborted",
+        "doAnalyses: DC:  Timestep too small;  v1 = 1: cause unrecorded.",
+        "tf simulation(s) aborted",
+        # Some TF builds exit in the sparse solver before printing the analysis name.
+        "Error: The operating point could not be simulated successfully.\n"
+        "ngspice: spsolve.c:137: spSolve: Assertion failed.",
+    ],
+)
+def test_nontransient_log_does_not_report_a_transient_abort(trailer):
+    timestep, _ = sim.classify_diagnostics(_REPORTED_LOG + trailer)
+    assert timestep["code"] == "timestep_too_small"
+    assert "ngspice aborted the transient" not in timestep["message"]
+    assert "operating point" in timestep["message"]
+
+
+def test_first_failure_in_shared_banner_deck_belongs_to_op():
+    timestep, _ = sim.classify_diagnostics(_TWO_ANALYSIS_STARTUP_ABORT_LOG)
+    assert "for the op analysis" in timestep["message"]
+
+
+def test_partial_log_without_an_analysis_explains_the_operating_point_failure():
+    timestep, _ = sim.classify_diagnostics(_REPORTED_LOG)
+    assert "could not find the initial operating point" in timestep["message"]
+    assert "for a transient this means no result past t = 0" in timestep["message"]
+    assert "ngspice build that ran this deck" in timestep["message"]
+    # `classify_diagnostics` also feeds `op-lint` / `op-sanity` reports, whose
+    # `environment` has no `engine_build`: the message must not name a report key.
+    assert "environment." not in timestep["message"]
+
+
+@pytest.mark.parametrize("index,kind", [(0, "op"), (1, "tran")])
+def test_partial_step_log_uses_the_active_step(index, kind):
+    analysis = {"steps": [{"kind": "op"}, {"kind": "tran"}]}
+    log = f"klt_step_begin {index} unknown1\n" + _REPORTED_LOG
+    timestep, _ = sim.classify_diagnostics(log, analysis=analysis)
+    expected = (
+        "for the op analysis" if kind == "op" else "aborted the transient at startup"
+    )
+    assert expected in timestep["message"]
+
+
+@pytest.mark.parametrize("kind", ["op", "tran"])
+def test_truncated_log_uses_requested_analysis(tmp_path, monkeypatch, kind):
+    (tmp_path / "body.spice").write_text("V1 out 0 1\n")
+    request = _write_request(
+        tmp_path,
+        {
+            "netlist": "body.spice",
+            "analysis": {"kind": kind, "args": "" if kind == "op" else "1p 20p"},
+            "measurements": [{"name": "vout", "expr": "v(out)", "unit": "V"}],
+        },
+    )
+    _stub_subprocess_run(monkeypatch, log_text=_REPORTED_LOG)
+    (corner,) = sim.run_sim(str(request))["corners"]
+    diagnostic = next(
+        d for d in corner["diagnostics"] if d["code"] == "timestep_too_small"
+    )
+    assert ("ngspice aborted the transient at startup" in diagnostic["message"]) == (
+        kind == "tran"
+    )
+
+
+@SKIP_NO_NGSPICE
+def test_failed_op_then_successful_transient(tmp_path):
+    (tmp_path / "body.spice").write_text(
+        "V1 in 0 1\nB1 out 0 V = sqrt(-v(in))\nR1 out 0 1k\n"
+    )
+    request = _write_request(
+        tmp_path,
+        {
+            "netlist": "body.spice",
+            "analysis_steps": [
+                {
+                    "name": "op0",
+                    "analysis": {"kind": "op", "args": ""},
+                    "measurements": [{"name": "vout", "expr": "v(out)", "unit": "V"}],
+                },
+                {
+                    "name": "tran1",
+                    "analysis": {"kind": "tran", "args": "1p 20p"},
+                    "alter": {"V1": -1},
+                    "measurements": [
+                        {"name": "vend", "spice": ".meas tran vend find v(out) at=19p"}
+                    ],
+                },
+            ],
+        },
+    )
+    (corner,) = sim.run_sim(str(request))["corners"]
+    values = {m["name"]: (m["status"], m["value"]) for m in corner["measurements"]}
+    assert values == {"op0.vout": ("error", None), "tran1.vend": ("pass", 1.0)}
+    diagnostic = next(
+        d for d in corner["diagnostics"] if d["code"] == "timestep_too_small"
+    )
+    assert diagnostic["severity"] == "error"
+    assert "for the op analysis" in diagnostic["message"]
+    assert "no result past" not in diagnostic["message"]
