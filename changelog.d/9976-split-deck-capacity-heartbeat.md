@@ -17,8 +17,9 @@
   not a capacity refusal prints neither. The heartbeat is shared with the
   corner path and now throttles on the set of waiting shards instead of their
   number, so under `--max-concurrent-jobs` a shard that starts waiting in the
-  place of one that launched is reported at once rather than up to five
-  minutes later; a run that names no waiter keeps its line as before.
+  place of one that launched is reported on its first refusal. Repeat reports
+  for the same set are at least five minutes apart. A run that names no
+  waiter keeps its line as before.
   Stdout and the report are unchanged: a refused slice is still reported on
   its own decks and the other slices' units are kept. See `docs/cli/sim.md`,
   "Capacity refusal and `batch_no_capacity`".

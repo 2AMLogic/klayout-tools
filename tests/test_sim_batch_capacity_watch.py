@@ -5,18 +5,23 @@ capacity heartbeat's named waiters (issue #9976).
 used to count a retried shard done again and the ``K of M shards pending``
 line went to 0 and then negative. The heartbeat throttled on the *number* of
 waiting shards, so a shard that only replaced a waiter which had launched
-went unreported for up to one interval; it now throttles on the *set* and
+could go unreported until a later retry; it now throttles on the *set* and
 lists each waiter a run named. Split from ``test_sim_batch.py`` (file-size
 ceiling), whose ``test_capacity_watch_*`` tests cover the rest of the class.
-Every test injects ``monotonic``: the 300s heartbeat throttle would otherwise
-hide the later lines.
+The cadence tests inject ``monotonic`` to control the 300s heartbeat throttle.
 """
 
 from __future__ import annotations
 
+import io
 import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from klayout_tools import sim_batch as sb
+from test_sim_batch import _config
 
 _REFUSED = sb.BatchError("refused", code="batch_no_capacity")
 _HEARTBEAT = sb.BATCH_HEARTBEAT_INTERVAL_S
@@ -220,3 +225,39 @@ def test_capacity_watch_forgets_a_named_waiter_once_its_shard_ends():
         _heartbeat("2 of 2", 1, "batch_no_capacity", _waiter(0)),
         _heartbeat("1 of 2", 1, "batch_no_capacity", _waiter(1)),
     ]
+
+
+def test_simultaneous_terminal_refusals_and_heartbeat_print_complete_lines(
+    monkeypatch, tmp_path
+):
+    class SlowStderr(io.StringIO):
+        def write(self, text):
+            size = super().write(text)
+            if text != "\n":
+                # Let another worker run before print writes its newline.
+                time.sleep(0.01)
+            return size
+
+    stderr = SlowStderr()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    config = _config(tmp_path, capacity_wait_s=0)
+    watch = sb._CapacityWatch(3)
+    start = Barrier(3)
+
+    def report(index):
+        start.wait(timeout=10)
+        if index == 2:
+            watch.refused(index, _REFUSED)
+        else:
+            watch.launch_abandoned(index, f"job-{index}", _REFUSED, config)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(report, range(3)))
+
+    expected = [
+        f"klt sim: shard {index} (job-{index}): launch refused [batch_no_capacity] "
+        "-- no capacity wait budget (one attempt); shard left submitted, not launched"
+        for index in range(2)
+    ]
+    expected.append(_heartbeat("3 of 3", 1, "batch_no_capacity"))
+    assert sorted(stderr.getvalue().splitlines()) == sorted(expected)

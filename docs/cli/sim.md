@@ -2193,12 +2193,12 @@ made. Things worth knowing:
   carries the refusal code (e.g. `[batch_concurrency_cap]`), not a
   request-level `error.code` -- its sibling shards' results are kept, the run
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
-  `--resume` to launch. While any shard
-  waits, stderr (never stdout) carries `klt sim: waiting for capacity: K of M
-  shards pending, W waiting on a launch (last refusal: <code>)` whenever the
-  set of waiting shards changes and at least every 5 minutes. A shard that
-  starts waiting in the place of one that launched -- under a cap, the next
-  shard does, and W stays the same -- is reported at once
+  `--resume` to launch. When a launch is refused and will be retried, the
+  client prints `klt sim: waiting for capacity: K of M shards pending, W
+  waiting on a launch (last refusal: <code>)` on stderr if the waiting set
+  has changed since the last report. For an unchanged set, repeat reports are
+  at least five minutes apart. If one shard launches and another starts
+  waiting, the client reports the new waiter immediately even if W stays the same
   ([#9976](https://github.com/2AMLogic/klayout-tools/issues/9976)). For a
   split `decks` request the same line ends by naming each waiting slice with
   its own refusal code and the budget its launch draws on: `... (last

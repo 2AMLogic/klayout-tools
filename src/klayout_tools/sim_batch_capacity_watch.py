@@ -40,11 +40,11 @@ def refusal_reason(exc: BatchError, capacity_wait_s: float) -> str:
     """Why a capacity refusal ended a shard's launch with no retry to follow
     (issue #8558): the budget ran out after waiting, the run's run-wide
     deadline was already spent when the shard started, or no wait was set."""
+    if capacity_wait_s <= 0:
+        return "no capacity wait budget (one attempt)"
     if "exhausted" in str(exc):
         return f"capacity wait budget of {capacity_wait_s:g}s exhausted"
-    if capacity_wait_s > 0:
-        return f"run-wide capacity wait budget of {capacity_wait_s:g}s exhausted"
-    return "no capacity wait budget (one attempt)"
+    return f"run-wide capacity wait budget of {capacity_wait_s:g}s exhausted"
 
 
 class _CapacityWatch:
@@ -266,13 +266,13 @@ class _CapacityWatch:
         stays ``submitted`` in the shard map, so a later ``--resume`` launches
         it, and is no longer waiting: a heartbeat printed after this line
         does not count it."""
+        reason = refusal_reason(exc, config.capacity_wait_s)
         with self._lock:
             self._forget_waiting(index)
-        reason = refusal_reason(exc, config.capacity_wait_s)
-        self._emit(
-            f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}] "
-            f"-- {reason}; shard left submitted, not launched"
-        )
+            self._emit(
+                f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}] "
+                f"-- {reason}; shard left submitted, not launched"
+            )
 
     def per_shard_budget(self, max_concurrent: int | None) -> bool:
         """Whether each shard's ``capacity_wait_s`` starts with its own

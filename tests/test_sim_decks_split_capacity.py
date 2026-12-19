@@ -17,6 +17,8 @@ from collections import defaultdict
 from pathlib import Path
 from threading import Event
 
+import pytest
+
 from helpers.batch_memory_fakes import deck_fleet_read
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
@@ -46,6 +48,7 @@ class _Launcher(_FakeRunner):
     def __init__(self) -> None:
         super().__init__()
         self.refuse = lambda job, attempt: None
+        self.refusal_exit_code = 1
         self.attempts: dict[str, int] = {}
 
     def __call__(self, argv, timeout_s):
@@ -56,7 +59,9 @@ class _Launcher(_FakeRunner):
         attempt = self.attempts.get(job, 0) + 1
         self.attempts[job] = attempt
         message = self.refuse(job, attempt)
-        return fake_completed(returncode=bool(message), stderr=message or "")
+        return fake_completed(
+            returncode=self.refusal_exit_code if message else 0, stderr=message or ""
+        )
 
 
 class _Fleet(_MultiFleet):
@@ -193,8 +198,8 @@ def test_a_wait_that_outlives_its_budget_is_closed_with_one_terminal_line(
     tmp_path, monkeypatch, capsys
 ):
     """The middle slice is refused at t = 0, 30, 90, 210 and 450 s: the second
-    line comes one heartbeat interval after the first, then the one that
-    closes the wait."""
+    heartbeat comes at 450 s, the first retry past the 300 s interval.
+    The terminal refusal at 600 s closes the wait."""
     fleet, clock = _fleet(monkeypatch)
     fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"])
     request = _request(tmp_path, capacity_wait_s=600, max_concurrent_jobs=1)
@@ -222,13 +227,17 @@ def test_a_wait_that_outlives_its_budget_is_closed_with_one_terminal_line(
     assert entry["launched_at"] is None and entry["submitted_at"]
 
 
+@pytest.mark.parametrize(
+    ("message", "exit_code"), [(_NO_CAPACITY, 1), ("spot capacity exhausted", 75)]
+)
 def test_a_refusal_with_no_budget_is_one_attempt_and_says_nothing_was_waited(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, message, exit_code
 ):
     fleet, clock = _fleet(monkeypatch)
-    fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"])
+    fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"], message=message)
+    fleet.launcher.refusal_exit_code = exit_code
 
-    report = _run(tmp_path, _request(tmp_path), max_units_per_job=2)
+    report = _run(tmp_path, _request(tmp_path, capacity_wait_s=0), max_units_per_job=2)
 
     job = _shards(report)[1]["job_id"]
     assert [shard["state"] for shard in _shards(report)] == [
