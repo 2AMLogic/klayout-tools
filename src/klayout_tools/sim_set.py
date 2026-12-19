@@ -173,15 +173,6 @@ def _run_one(
         record(job_id)
         tracker.on_job(job_id)
 
-    observer = JobObserver(
-        path,
-        _on_job,
-        tracker.on_state,
-        tracker.on_failure,
-        tracker.on_awaiting_retry,
-        launch_budget_s=launch_budget_s,
-    )
-
     def run_attempt(capacity_retry: bool) -> dict[str, Any]:
         nonlocal attempt
         if spent := tracker.start_attempt(capacity_retry=capacity_retry):
@@ -189,6 +180,19 @@ def _run_one(
         attempt += 1
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
+        observer = JobObserver(
+            path,
+            _on_job,
+            tracker.on_state,
+            tracker.on_failure,
+            tracker.on_awaiting_retry,
+            launch_budget_s=launch_budget_s,
+            stall_retry_requested=(
+                tracker.stall_retry_requested
+                if launch_budget_s is not None and spent < capacity_retries
+                else None
+            ),
+        )
         with observe_batch_jobs(observer):
             return run(
                 path,

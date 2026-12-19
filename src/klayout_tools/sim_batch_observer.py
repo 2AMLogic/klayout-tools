@@ -34,6 +34,8 @@ class JobObserver:
     on_awaiting_retry: Callable[[str, bool], None] | None = None
     #: Time the set scheduler allows a submitted shard to stay pending.
     launch_budget_s: float | None = None
+    #: Whether a still-pending job's poll should yield to a set-level retry.
+    stall_retry_requested: Callable[[str], bool] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(

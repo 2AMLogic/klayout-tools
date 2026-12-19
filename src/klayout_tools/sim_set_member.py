@@ -261,7 +261,9 @@ def _withdraw_pending(
         try:
             cancel(path, job_id)
         except Exception as cause:
-            raise WithdrawalError(pending[index:], cause) from cause
+            outstanding = pending[index:]
+            tracker.record_failed_withdrawal(outstanding)
+            raise WithdrawalError(outstanding, cause) from cause
         tracker.on_state(job_id, CANCELLED_STATE)
 
 

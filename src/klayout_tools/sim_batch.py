@@ -183,6 +183,7 @@ from .sim_batch_transport import (
 from .sim_batch_unstarted import (
     _check_never_started,
     _format_never_started,  # noqa: F401
+    _pending_poll_interval,
     _report_if_unstarted,
 )
 from .sim_batch_version_remedy import older_client_remedy
@@ -1428,11 +1429,10 @@ def poll_status(
 
     Raises :class:`BatchPollTimeout` once ``config.poll_timeout_s`` elapses
     (the caller reports unrun corners rather than a failed sweep), or once
-    :data:`_BATCH_PROVISION_SLACK_S` passes with no ``status.json`` ever seen
-    (``last_state`` ``None``): a never-launched job must not wait out the
-    possibly hours-long serial budget. Raises :class:`BatchError` on any
-    state outside the documented set (a contract violation, surfaced loudly)
-    and ``batch_job_cancelled`` on a fleet-cancelled job (issue #4351).
+    :data:`_BATCH_PROVISION_SLACK_S` passes without a readable ``status.json``,
+    or when a set's scheduler requests a retry for a stalled job. Raises
+    :class:`BatchError` on unknown states and ``batch_job_cancelled`` on a
+    fleet-cancelled job (issue #4351).
 
     With ``heartbeat=True`` (opt-in; ``klt sim`` sets it, with
     ``progress=False`` so the two stderr streams do not duplicate each other;
@@ -1511,7 +1511,7 @@ def poll_status(
         ):
             _heartbeat(job_id, last_state, elapsed)
             beat_state, beat_at = last_state, elapsed
-        sleep(config.poll_interval_s)
+        sleep(_pending_poll_interval(config.poll_interval_s, job_id, last_state))
 
 
 def collect_outputs(

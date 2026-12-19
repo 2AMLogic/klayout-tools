@@ -11,7 +11,8 @@ import sys
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from .sim_batch_contract import BatchPollTimeout
+from .sim_batch_contract import DEFAULT_POLL_INTERVAL_S, BatchPollTimeout
+from .sim_batch_observer import current_job_observer
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import BatchConfig
@@ -74,6 +75,29 @@ def _report_if_unstarted(
     if due:
         print(_format_never_started(job_id, elapsed), file=sys.stderr)
     return reported or due
+
+
+def _pending_poll_interval(
+    interval_s: float, job_id: str, last_state: str | None
+) -> float:
+    """While a set retry is possible, let a confirmed stall end the poll.
+
+    The poll has just read status, so a job observed running or terminal
+    takes precedence. Keep checking unstarted jobs even when the configured
+    interval is longer than the time the scheduler holds a stalled member.
+    """
+    observer = current_job_observer()
+    if (
+        last_state is not None
+        or observer is None
+        or observer.stall_retry_requested is None
+    ):
+        return interval_s
+    if observer.stall_retry_requested(job_id):
+        raise BatchPollTimeout(
+            f"job {job_id} stayed pending past the batch-set launch budget"
+        )
+    return min(interval_s, DEFAULT_POLL_INTERVAL_S)
 
 
 def unstarted_seconds(

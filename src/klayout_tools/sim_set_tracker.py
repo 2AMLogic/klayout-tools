@@ -44,6 +44,7 @@ class _ShardTracker:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._retries_spent = 0
         self._stall_request: tuple[str, float] | None = None
+        self._withdrawal_failed = False
         self._closed = False
 
     def on_job(self, job_id: str) -> None:
@@ -163,24 +164,47 @@ class _ShardTracker:
         with self._lock:
             if self._closed or self._retries_spent >= limit:
                 return [], None
-            if not refused:
-                if self._stall_request is None or any(
-                    job["last_state"] not in ("pending", "cancelled", "done")
-                    for job in self._jobs.values()
-                ):
-                    return [], None
-                job_id, requested_at = self._stall_request
-                job = self._jobs[job_id]
-                if (
-                    job["last_state"] != "pending"
-                    or job.get("awaiting_retry")
-                    or job["since"] > requested_at
-                ):
-                    return [], None
+            if not refused and not self._retryable_stall():
+                return [], None
             pending = [
                 j for j, job in self._jobs.items() if job["last_state"] == "pending"
             ]
             return pending, self._retries_spent + 1
+
+    def _retryable_stall(self) -> bool:
+        """The original job is still pending and no shard is running (lock held)."""
+        if self._stall_request is None or any(
+            job["last_state"] not in ("pending", "cancelled", "done")
+            for job in self._jobs.values()
+        ):
+            return False
+        job_id, requested_at = self._stall_request
+        job = self._jobs[job_id]
+        return (
+            job["last_state"] == "pending"
+            and not job.get("awaiting_retry")
+            and job["since"] <= requested_at
+        )
+
+    def stall_retry_requested(self, job_id: str) -> bool:
+        """A still-pending poll can yield to the worker handling the stall."""
+        with self._lock:
+            if self._closed or not self._retryable_stall():
+                return False
+            job = self._jobs.get(job_id)
+            return job is not None and job["last_state"] == "pending"
+
+    def record_failed_withdrawal(self, job_ids: list[str]) -> None:
+        """The worker is leaving these jobs pending, with no retry in progress."""
+        with self._lock:
+            self._withdrawal_failed = True
+            for job_id in job_ids:
+                self._jobs[job_id].pop("awaiting_retry", None)
+
+    @property
+    def withdrawal_failed(self) -> bool:
+        with self._lock:
+            return self._withdrawal_failed
 
     def start_attempt(self, *, capacity_retry: bool) -> int:
         """Admit the attempt and return the number of capacity retries started."""

@@ -33,9 +33,8 @@ SET_INTERRUPTED_CODE = "set_interrupted"
 
 #: Issue #9993: how long the set keeps a stalled member for its
 #: ``--capacity-retries`` re-submit before ending it ``not_launched`` as
-#: before. The member's worker takes the request once its ``run`` returns,
-#: which a launch the fleet keeps refusing makes at most one launch attempt
-#: after the budget.
+#: before. The poll can yield early, but a worker blocked in a fleet call
+#: still has a bounded window to return.
 STALL_RETRY_GRACE_S = _BATCH_LAUNCH_TIMEOUT_S
 
 
@@ -258,11 +257,20 @@ class _MemberScheduler:
                     return  # superseded: a replacement worker took this slot
                 self.results[index] = entry
                 self.cond.notify_all()
+                if self.trackers[index].withdrawal_failed:
+                    self._hold_replacement(index)
+                    return
                 # Issue #6278: record this result and take the next member
                 # under one hold of ``cond``, so a concurrent scan never sees
                 # an instant where no live member exists yet this worker is
                 # about to drain ``self.pending``.
                 index = self._next_index()
+
+    def _hold_replacement(self, index: int) -> None:
+        """Put a vacated slot back under the admission gate (holds ``cond``)."""
+        self.abandoned.add(index)
+        self.abandoned_at[index] = time.monotonic()
+        self.replacement_debt += 1
 
     def _spawn(self) -> None:
         """Start a worker on the next pending member, claimed here under
@@ -282,7 +290,7 @@ class _MemberScheduler:
                 return job_id
         return None
 
-    def _admit_replacements(self, budget: float) -> None:
+    def _admit_replacements(self, budget: float | None) -> None:
         """Issue #5849: a replacement member is admitted only while no
         abandoned member still holds a ``pending`` job, so the set's fleet
         footprint matches its thread footprint instead of growing once per
@@ -293,7 +301,9 @@ class _MemberScheduler:
         accepted after the abandonment gets a full window of its own instead
         of inheriting whatever was left of its member's (issue #6324) -- the
         unstarted members become ``not_launched`` entries naming the held job
-        rather than being submitted (caller holds ``cond``).
+        rather than being submitted. With no launch budget, a pending job
+        that the worker could not withdraw holds its slot without a grace wait
+        (caller holds ``cond``).
 
         Issue #6278: that conversion fires only once no live member remains
         (a started member whose result is still ``None``). While one is live,
@@ -306,18 +316,21 @@ class _MemberScheduler:
                 self.replacement_debt -= 1
                 self._spawn()
             return
-        for index in sorted(self.abandoned):
-            abandoned_at = self.abandoned_at.get(index)
-            if abandoned_at is None:
-                continue  # interrupt-abandoned, not scan-abandoned
-            job_id = self.trackers[index].stalled_job(budget, since_floor=abandoned_at)
+        for index, abandoned_at in sorted(self.abandoned_at.items()):
+            tracker = self.trackers[index]
+            job_id = (
+                tracker.pending_job()
+                if budget is None
+                else tracker.stalled_job(budget, since_floor=abandoned_at)
+            )
             if job_id is None:
                 continue  # every held job is still inside its grace window
             if any(self.results[i] is None for i in self.started):
                 return  # a live worker is still draining self.pending (#6278)
+            grace = f" past its {budget:g}s grace window" if budget is not None else ""
             message = (
                 f"batch job {job_id} of abandoned member {index} is still "
-                f"pending past its {budget:g}s grace window; "
+                f"pending{grace}; "
                 "not submitting the remaining members while it holds fleet "
                 f"capacity -- {_pending_job_advice(job_id)}"
             )
@@ -332,6 +345,7 @@ class _MemberScheduler:
         #9993: it is then held for its worker to cancel the stuck job and
         submit again) -- then apply the admission gate (holds ``cond``)."""
         if self.launch_budget is None:
+            self._admit_replacements(None)
             return
         for index in sorted(self.started):
             if self.results[index] is not None:
@@ -357,8 +371,7 @@ class _MemberScheduler:
                 if error:
                     message += f": {error['message']}"
                 self._finish(index, error.get("code") or BATCH_JOB_FAILED_CODE, message)
-            self.abandoned_at[index] = time.monotonic()
-            self.replacement_debt += 1
+            self._hold_replacement(index)
         self._admit_replacements(self.launch_budget)
 
     def _flush_interrupted(self, exc: BaseException) -> None:
