@@ -9,14 +9,15 @@ import json
 import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
 from io import StringIO
 from pathlib import Path
 
+import macro_packing_hierarchy as hierarchy
 import verify_macro_packing as verifier
-from verify_macro_packing import Case, Placement, Rect
+from macro_packing_hierarchy import SearchResult, case_orientations
+from verify_macro_packing import DEFAULT_VARIANT, Case, Placement, Rect
 
 from klayout_tools import gen_compose_compact
 from klayout_tools.gen_compose_base import ORIENTATIONS
@@ -239,23 +240,20 @@ def _restart(
     return _maxrects(case, frame, anchors, order, trial % 3)
 
 
-@dataclass
-class SearchResult:
-    rows: list[Placement]
-    verification: dict | None
-    outcome: str
-    best_trial: int | None = None
-    proof: str | None = None
-
-
 def _validate_search(case: Case, work_limit: int, engine: str) -> None:
     if work_limit < 0:
         raise ValueError("work limit must be nonnegative")
     if engine not in ("maxrects", "pair_exchange"):
         raise ValueError(f"unknown search engine {engine!r}")
     for fp in case.footprints.values():
-        if not set(fp.orientations) <= ORIENTATIONS:
-            raise ValueError(f"{fp.id} declares an unsupported compose orientation")
+        for variant in fp.shapes:
+            if not set(variant.orientations) <= ORIENTATIONS:
+                where = (
+                    fp.id
+                    if variant.name == DEFAULT_VARIANT
+                    else f"{fp.id} variant {variant.name!r}"
+                )
+                raise ValueError(f"{where} declares an unsupported compose orientation")
 
 
 def search(
@@ -267,8 +265,33 @@ def search(
     tie_break: Callable[[list[Placement]], int] | None = None,
     engine: str = "maxrects",
 ) -> SearchResult:
-    """Keep the best verified placement. Trial zero denotes the input seed."""
+    """Keep the best verified placement. Trial zero denotes the input seed.
+
+    Every variant assignment of the case is searched in turn (#9395); a case
+    without variants is one assignment, searched as in Phase 1.
+    """
     _validate_search(case, work_limit, engine)
+    return hierarchy.search(
+        case,
+        seed=seed,
+        work_limit=work_limit,
+        initial=initial,
+        tie_break=tie_break,
+        engine=engine,
+        flat=_search_fixed,
+    )
+
+
+def _search_fixed(
+    case: Case,
+    *,
+    seed: int,
+    work_limit: int,
+    initial: list[Placement] | None = None,
+    tie_break: Callable[[list[Placement]], int] | None = None,
+    engine: str = "maxrects",
+) -> SearchResult:
+    """The Phase 1 search over one fixed rectangle per footprint."""
     area = sum(fp.width * fp.height for fp in case.footprints.values())
     if case.core and area > case.core.area:
         return SearchResult(
@@ -317,36 +340,6 @@ def _exchange(
         _at(case, a.id, b.x, b.y),
         _at(case, b.id, a.x, a.y),
     ]
-
-
-def _coordinate_um(nm: int) -> float:
-    um = nm / NM_PER_UM
-    if Fraction(str(um)) * NM_PER_UM != nm:
-        raise ValueError(f"{nm} nm cannot be replayed exactly as a compose coordinate")
-    return um
-
-
-def case_orientations(case: Case) -> dict[str, str]:
-    """The orientation each footprint is placed at: its first declared choice."""
-    return {i: fp.orientations[0] for i, fp in case.footprints.items()}
-
-
-def explicit(case: Case, rows: list[Placement]) -> dict:
-    # Compose applies the orientation before aligning the actual local bbox.
-    # Its four legal transforms all preserve an axis-aligned rectangle's spans.
-    chosen = case_orientations(case)
-    return {
-        "orientations": {p.id: chosen[p.id] for p in rows},
-        "placement": {
-            "strategy": "explicit",
-            "order": [p.id for p in rows],
-            "target_bbox_um": {
-                p.id: {"x": _coordinate_um(p.x), "y": _coordinate_um(p.y)} for p in rows
-            },
-        }
-        if rows
-        else None,
-    }
 
 
 def placement_csv(rows: list[Placement]) -> str:
@@ -417,6 +410,11 @@ def main() -> None:
     parser.add_argument(
         "--csv", type=Path, help="write the best legal placement as witness CSV"
     )
+    parser.add_argument(
+        "--compose-request",
+        type=Path,
+        help="write a klt gen-compose request replaying the selected variants",
+    )
     args = parser.parse_args()
     try:
         case = verifier.load_case(args.case)
@@ -426,6 +424,10 @@ def main() -> None:
             nets = load_nets(args.pins)
             if any(i not in case.footprints for net in nets for i, _, _ in net):
                 raise ValueError("pin CSV references an unknown footprint")
+            if case.has_variants:
+                raise ValueError(
+                    "pin CSV offsets describe the declared rectangles, not a variant's"
+                )
             scorer = partial(hpwl_nm, nets, orientations=case_orientations(case))
         result = search(
             case,
@@ -435,9 +437,23 @@ def main() -> None:
             tie_break=scorer,
             engine=args.engine,
         )
-        replay = explicit(case, result.rows)
+        plan = result.plan
+        replay = hierarchy.explicit(plan.case if plan else case, result.rows)
         if args.csv:
             args.csv.write_text(placement_csv(result.rows), encoding="utf-8")
+        if args.compose_request:
+            if plan is None:
+                raise ValueError("no legal placement to replay")
+            request = hierarchy.compose_request(
+                case,
+                plan,
+                replay,
+                case_dir=args.case.parent,
+                output=args.compose_request.with_suffix(".gds"),
+            )
+            args.compose_request.write_text(
+                json.dumps(request, indent=2) + "\n", encoding="utf-8"
+            )
         print(
             json.dumps(
                 {
@@ -448,7 +464,11 @@ def main() -> None:
                     "seed": args.seed,
                     "work_limit": args.work_limit,
                     "best_trial": result.best_trial,
+                    "variants": plan.selection if plan else None,
                     **replay,
+                    "pins": (
+                        hierarchy.pin_locations(case, plan, result.rows) if plan else []
+                    ),
                 },
                 indent=2,
             )

@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "case_id": "matched-pair-parent",
+  "units": "nm",
+  "source": {
+    "generator": "make_variants.py",
+    "path": "variants.gds",
+    "sha256": "6d3843906c9f046cfb50f5903af1e434d11935eac5da606e13924209e44739a6"
+  },
+  "core_nm": [0, 0, 100, 100],
+  "regions_nm": {},
+  "clearance_nm": 10,
+  "target": {"open_fraction_max": [1, 2], "comparison": "strict"},
+  "pins": [
+    {"net": "PAIR_A", "block": "pair", "port": "A"},
+    {"net": "PAIR_B", "block": "pair", "port": "B"},
+    {"net": "PAD_IN", "block": "pad", "port": "IN"},
+    {"net": "PAD_OUT", "block": "pad", "port": "OUT"}
+  ],
+  "footprints": {
+    "pad": {
+      "kind": "macro",
+      "width_nm": 80,
+      "height_nm": 20,
+      "orientations": ["rotate_180"],
+      "layout": {"gds_path": "variants.gds", "cell_name": "pad"},
+      "ports": [
+        {
+          "name": "IN",
+          "x_nm": 0,
+          "y_nm": 10,
+          "layer": {"layer": 67, "datatype": 20},
+          "direction_deg": 180
+        },
+        {
+          "name": "OUT",
+          "x_nm": 80,
+          "y_nm": 10,
+          "layer": {"layer": 67, "datatype": 20},
+          "direction_deg": 0
+        }
+      ]
+    },
+    "pair": {
+      "kind": "matched_group",
+      "width_nm": 20,
+      "height_nm": 50,
+      "layout": {"gds_path": "variants.gds", "cell_name": "pair_tall"},
+      "leaves": [
+        {"id": "m1", "rect_nm": [0, 0, 20, 20]},
+        {"id": "m2", "rect_nm": [0, 30, 20, 50]}
+      ],
+      "ports": [
+        {
+          "name": "A",
+          "x_nm": 0,
+          "y_nm": 10,
+          "layer": {"layer": 67, "datatype": 20},
+          "direction_deg": 180
+        },
+        {
+          "name": "B",
+          "x_nm": 20,
+          "y_nm": 40,
+          "layer": {"layer": 67, "datatype": 20},
+          "direction_deg": 0
+        }
+      ],
+      "variants": [
+        {
+          "name": "wide",
+          "width_nm": 50,
+          "height_nm": 20,
+          "orientations": ["mirror_x"],
+          "layout": {"gds_path": "variants.gds", "cell_name": "pair_wide"},
+          "leaves": [
+            {"id": "m1", "rect_nm": [0, 0, 20, 20]},
+            {"id": "m2", "rect_nm": [30, 0, 50, 20]}
+          ],
+          "ports": [
+            {
+              "name": "A",
+              "x_nm": 0,
+              "y_nm": 10,
+              "layer": {"layer": 67, "datatype": 20},
+              "direction_deg": 180
+            },
+            {
+              "name": "B",
+              "x_nm": 50,
+              "y_nm": 10,
+              "layer": {"layer": 67, "datatype": 20},
+              "direction_deg": 0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

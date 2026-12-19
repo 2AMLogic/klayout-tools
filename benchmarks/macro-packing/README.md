@@ -121,7 +121,7 @@ integer conversion limit, the verifier exits `2` with the error code
 | `clearance_nm` | Minimum axis-aligned gap between every pair of footprints and from a reserved region. Equality passes. |
 | `target.open_fraction_max` | Exact `[numerator, denominator]`; never a float, so the verdict stays in integer arithmetic. |
 | `target.comparison` | `"strict"` (default) requires an open fraction below the cap. `"inclusive"` also accepts equality. |
-| `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint. |
+| `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint, and [variants](variants/README.md): further rectangles, each with the layout that realizes it. |
 
 A declared footprint is one axis-aligned rectangle. A complete hard macro --
 a MIM macro included -- is one footprint whatever its internal hierarchy:
@@ -130,13 +130,25 @@ expansion (`src/klayout_tools/economy_leaves.py`) is a heuristic for
 *finding* leaves and cannot tell a hard macro from a wrapper, so it is never
 applied here.
 
+A footprint may also offer [variants](variants/README.md) (#9395): further
+rectangles its author realized, each with a layout reference, allowed
+transforms, pin geometry and leaf occupancy. The parent search then selects
+one variant per child alongside placement, and the same verifier judges the
+result. A footprint without variants is one fixed rectangle, so a matched
+group stays atomic unless its author supplies alternatives. Two further
+optional fields serve the replay of a selection: `pins[]` names the parent's
+top-level pins as `klt gen-compose` `pins[]` does (`{net, block, port}`,
+every port declared by every variant of its block), and `pdk` is the
+`{variant, root}` object the replay request carries.
+
 ## Placement CSV
 
 Use UTF-8 CSV with the header `id,x_nm,y_nm,width_nm,height_nm` and one row
 per footprint giving its absolute lower-left corner in top coordinates.
 Placement is by translation alone. The declaration decides every rectangle,
-and a row's `width_nm` and `height_nm` only have to agree with it. Swapped
-sides are reported as a quarter turn, any other disagreement as a resized footprint.
+and a row's `width_nm` and `height_nm` only have to agree with the footprint's
+own or one of its declared variants. Swapped sides are reported as a quarter
+turn, any other disagreement as a resized footprint.
 
 ## Result
 
@@ -178,8 +190,8 @@ strings:
 | `unknown_footprint` | | A row whose ID the case does not declare. |
 | `duplicate_footprint` | `count` | Several rows for one declared ID; the first is scored. |
 | `missing_footprint` | | A declared ID with no row. |
-| `orientation_changed` | `declared_nm`, `placed_nm` | The row's sides are the declared ones transposed. |
-| `dimension_mismatch` | `declared_nm`, `placed_nm` | Any other `[width, height]` disagreement. |
+| `orientation_changed` | `declared_nm`, `placed_nm` | The row's sides are the declared ones transposed, and no variant has that shape. |
+| `dimension_mismatch` | `declared_nm`, `placed_nm` | Any other `[width, height]` that no declared variant has. |
 | `clearance` | `measured_nm`, `required_nm` | The ID pair is closer than `clearance_nm`. |
 | `core_containment` | `measured_nm`, `required_nm` | Outside the core; `measured_nm` is the smallest margin to a core edge, negative when it escapes, `required_nm` is `0`. |
 | `reserved_region` | `region`, `measured_nm`, `required_nm` | Closer than `clearance_nm` to that reserved region. |
