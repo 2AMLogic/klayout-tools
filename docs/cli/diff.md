@@ -46,7 +46,9 @@ instance transform (displacement, angle, mirror, magnification) and array
 parameters, the database unit, cell names, layer/datatype numbers.
 
 This is the default mode's contract. **`--flattened` is the only mode that
-ignores cell names and hierarchy** — the default never does.
+ignores cell names and hierarchy** — the default never does — and the only
+one that compares across database units (see
+[Database units](#database-units)).
 
 Duplicates count: two identical boxes differ from one. Polygons are compared
 after rotating each contour to start at its smallest point. A rectangular
@@ -133,11 +135,98 @@ every top cell). The run is `equivalent` (exit `0`) only if **all four** agree:
    `(layer, texttype)`, as the multiset of `(string, x, y)` after flattening.
 
 Exit codes are unchanged (`0` equivalent, `3` differ, `1` unreadable file or
-`--top` absent from either stream). A differing `dbu` is `different`; the XOR
-fields are then `null` because an XOR across database units is undefined.
-`--max-items` caps the `layers[]` and per-layer label lists (differing layers
-are listed first); `layer_count`, `different_layer_count` and every
-`*_count` stay exact, and `truncated` says whether anything was cut.
+`--top` absent from either stream). `--max-items` caps the `layers[]` and
+per-layer label lists (differing layers are listed first); `layer_count`,
+`different_layer_count` and every `*_count` stay exact, and `truncated` says
+whether anything was cut.
+
+### Database units
+
+The two streams need not share one. `dbu_equal` says whether they do,
+`comparison_dbu_um` names the grid the comparison was taken on, and
+`xor_skip_reason` says when the per-layer XOR could not be taken:
+
+- **Same `dbu`** — compared as they are; label `x`/`y` are in database units.
+- **Different `dbu` with a common grid** — both sides are resampled onto the
+  **greatest common grid** of the two units. Path dimensions, polygon vertices
+  and instance offsets are expressed in common-grid units before placement.
+  The placed outlines are snapped once, then used for bounding boxes and
+  merged for XOR. Label comparison retains positions between grid points.
+  Instance magnifications are composed as fractions. A simple ratio such as
+  1/3 is used if it converts back to the exact magnification read by KLayout.
+  Otherwise the full readback decimal is used. A magnification just below
+  1.25 can therefore snap a box to a different grid point than 1.25.
+  Rotations are composed in degrees. To handle angle readback noise, such as
+  30° reading as 29.999999999999993°, an angle is rounded to the nearest
+  nanodegree only if the change is within a few float steps of the angle
+  or its unit-circle cosine. Sines and cosines are computed to 40 decimal
+  places, not as floats, so a rotation with a rational sine or cosine, such
+  as 30° or 60°, is exact. A placed point is rounded to 10⁻²⁰ grid units
+  before it is snapped or compared as a label position. This removes the
+  noise left by composing displacements through cells rotated differently,
+  so equivalent nested placements agree, and it still separates angles
+  that differ by more than the readback noise.
+  For GDS round and square caps with implicit extensions, each extension
+  is half the path width on the comparison grid. Explicit extensions
+  retain their drawn lengths. Path corners are formed by intersecting the
+  offset edges before placement and snapping. A corner at exactly half a
+  grid unit rounds away from zero in either direction along the path.
+  For example, a corner at (2.5, 15) snaps to (3, 15).
+  Each unit is taken as a decimal. The grid is their greatest common divisor,
+  computed with exact integer arithmetic. It equals the finer unit when the
+  coarser is a whole multiple of it.
+
+  | `dbu` pair (µm)  | `comparison_dbu_um` | scale factors |
+  | ---------------- | ------------------- | ------------- |
+  | 0.001 and 0.0005 | 0.0005              | 2 and 1       |
+  | 0.001 and 0.0025 | 0.0005              | 2 and 5       |
+  | 0.003 and 0.007  | 0.001               | 3 and 7       |
+
+  The ratio need not be a whole number, or even a decimal that ends (7/3).
+  A unit's 15-significant-digit decimal is used only if it maps to the same
+  float or its immediate neighbour. This handles GDS round-trip noise such
+  as 0.025 reading back as 0.024999999999999998. Larger differences retain
+  the full precision of the readback value. Equal micron geometry is
+  `equivalent` (exit `0`) with `dbu_equal: false`. `xor_area_dbu2` is in the
+  grid's units, so `xor_area_um2` is
+  `xor_area_dbu2 × comparison_dbu_um²`.
+
+  For instances that translate, turn by a multiple of 90°, or mirror, the
+  diff checks whether the source coordinates of a layer's polygons and labels
+  fit signed 32-bit storage through every placement, including array members.
+  Layers that pass can use KLayout's faster native scan. A layer falls back to
+  per-shape placement if the source range is uncertain, the scaled polygon
+  bounds overflow, or a path needs its outline snapped on the comparison grid.
+  A magnified or finely rotated instance uses per-shape placement throughout
+  the stream. See the [array benchmark](../../benchmarks/flattened-diff/README.md).
+- **No common grid** — only when a `dbu` is not a positive finite number.
+  The per-layer XOR is skipped and its fields are `null`, `bbox.equal` is
+  `false` and the run is `different` (exit `3`); `xor_skip_reason` is
+  `non_integer_dbu_ratio` — the token earlier versions used for every ratio
+  that was not a whole number — and the text output says so.
+
+Whenever `dbu_equal` is `false`, label comparison uses unsnapped positions in
+common-grid units or decimal micrometres when there is no common grid. The
+report converts differing positions to **micrometres** (`x`/`y` are floats),
+so distinct positions can display the same value. In default mode a
+differing `dbu` is itself a difference.
+
+### Coordinate limits
+
+To avoid stalls and errors in KLayout's region booleans, the command checks
+each input's flattened bounding box as drawn and checks the snapped outline
+bounds on the comparison grid. It accepts coordinates from `-(2^31 - 1)` to
+`2^31 - 2` grid units and spans up to `2^31 - 1` units on either axis. The
+combined extent of both inputs must also fit that span on each layer/datatype
+on the comparison grid. Outlines that would overflow signed 32-bit storage
+contribute their bounds without being inserted into a region. All range
+checks run before any region is merged.
+
+Geometry beyond either limit skips the XOR for the whole report: the run is
+`different` (exit `3`), `xor_skip_reason` is `boolean_coordinate_range`, every
+layer's `xor_polygon_count` / `xor_area_dbu2` / `xor_area_um2` is `null`, and
+the text output reports the skip even when the `dbu` values match. The drawn
+layer set, the labels and the bounding box are compared as usual.
 
 ```json
 {
@@ -151,6 +240,8 @@ are listed first); `layer_count`, `different_layer_count` and every
         "label_count": 0},
   "b": {"...": "same shape as a"},
   "dbu_equal": true,
+  "comparison_dbu_um": 0.001,
+  "xor_skip_reason": null,
   "drawn_layers": {"equal": true, "only_in_a": [], "only_in_b": []},
   "bbox": {"equal": true},
   "layer_count": 1,
@@ -165,7 +256,7 @@ are listed first); `layer_count`, `different_layer_count` and every
 }
 ```
 
-`xor_area_um2` is `xor_area_dbu2 × dbu²`; `shapes_a`/`shapes_b` are the
-flattened polygon-bearing shape counts before merging. A flattened-compare is
-not the signoff geometry digest either: `klt stats --geometry-digest` is
-hierarchy-sensitive, so it differs across a cell rename.
+`xor_area_um2` is `xor_area_dbu2 × comparison_dbu_um²`; `shapes_a`/`shapes_b`
+are the flattened polygon-bearing shape counts before merging. A
+flattened-compare is not the signoff geometry digest either: `klt stats
+--geometry-digest` is hierarchy-sensitive, so it differs across a cell rename.

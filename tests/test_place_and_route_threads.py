@@ -72,6 +72,7 @@ def test_every_invocation_and_actual_count(
 def test_legacy_resume_hash():
     assert (
         stage_input_hash(
+            stage="floorplan",
             previous_hash=None,
             request={"seed": 1, "target_stage": "route"},
             script_lines=["read_db foo.odb"],

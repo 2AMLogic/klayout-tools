@@ -107,6 +107,7 @@ _REQUEST_FIELD_DESTS = {
             "fail_on_unmodelled",
             "parasitic_variants",
             "parasitics_top_cell_only",
+            "parasitics_delay",
             "resistance_graph",
             "resistance_graph_r_cut",
             "resistance_graph_max_terminals",
@@ -252,6 +253,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "fail_on_unmodelled": _bool("fail_on_unmodelled"),
             "parasitic_variants": _str_list("parasitic_variants"),
             "parasitics_top_cell_only": _bool("parasitics_top_cell_only"),
+            "parasitics_delay": _str_list("parasitics_delay"),
             "resistance_graph": _bool("resistance_graph"),
             "resistance_graph_r_cut": _number("resistance_graph_r_cut"),
             **{

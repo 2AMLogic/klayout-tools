@@ -17,10 +17,10 @@ orchestrator so the canary tests can patch them on ``extract_parasitics``:
 - the capacitor read-back, passed in as ``EmitContext.read_capacitance_ff``.
 
 This module is a leaf. Its import chain is ``extract_base ->
-extract_terminal_topology -> extract_parasitic_body -> this module`` (plus
-``extract_abstract`` for instance-name sanitizing), and it never imports
-``extract`` or ``extract_parasitics`` (``tests/test_extract_base_imports.py``
-pins that). Like the rest of the
+extract_terminal_topology -> extract_parasitic_body -> extract_star_gate_poly
+-> this module`` (plus ``extract_abstract`` for instance-name sanitizing), and
+it never imports ``extract`` or ``extract_parasitics``
+(``tests/test_extract_base_imports.py`` pins that). Like the rest of the
 parasitics subsystem it is a **private implementation module, not part of
 the public API**.
 """
@@ -33,22 +33,28 @@ from typing import Any
 
 from .extract_abstract import _sanitize_instance_name
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
-from .extract_parasitic_body import body_adjusted_star_weights
+from .extract_star_gate_poly import star_leg_resistances
 from .extract_terminal_topology import (
+    _deck_net_names,
     _tag_slice_origin,
-    _terminal_star_positions_um,
     _unique_net_name,
     emit_reduced_network,
 )
+from .extract_top_cell_pins import circuit_spice_aliases
 
 
 @dataclass
 class EmitContext:
     """State shared by every emitter for one ``_inject_parasitics`` call.
 
-    ``existing_names`` is the unescaped collision-avoidance namespace that
-    fresh leg/hub nodes are minted into. It is mutated as nodes are created.
-    ``integ`` is the run's
+    ``identity_name`` gives a net's unescaped identity spelling (it is
+    ``_net_identity_name``, which lives one import level up). Both minting
+    namespaces are derived from it once, over the circuit's nets in order,
+    before anything is minted: ``existing_names``, the collision-avoidance
+    namespace that fresh leg/hub nodes are minted into (mutated as nodes are
+    created), and ``deck_names``, each net's name in the written deck, write-time
+    aliases included (issue #9557; ``safe_spice_names`` is ``--safe-spice-names``,
+    which aliases every duplicate). ``integ`` is the run's
     :class:`klayout_tools.parasitic_integrity.IntegrityRecordBuilder`.
     """
 
@@ -59,9 +65,32 @@ class EmitContext:
     ground: Any
     ground_uid: int
     integ: Any
-    existing_names: set[str]
+    identity_name: Callable[[Any], str]
     record_slice_topology: bool
     read_capacitance_ff: Callable[[Any], float]
+    safe_spice_names: bool = False
+    existing_names: set[str] = field(init=False)
+    deck_names: dict[int, str] = field(init=False)
+
+    def __post_init__(self) -> None:
+        named = [
+            (net.cluster_id, self.identity_name(net)) for net in self.circuit.each_net()
+        ]
+        self.existing_names = {name for _, name in named}
+        aliases = circuit_spice_aliases(
+            self.circuit, all_duplicates=self.safe_spice_names
+        )
+        self.deck_names = _deck_net_names(
+            [(net_id, aliases.get(net_id, name)) for net_id, name in named]
+        )
+
+    def leg_base(self, net_id: int, label: str) -> str:
+        """What a leg net of the net ``net_id`` is named after: ``label``, its
+        bare layout spelling, unless the written deck spells the net
+        otherwise -- ``NAME$1`` on the second of two nets labelled ``NAME``
+        (issue #9557). Its legs are then ``NAME$1__t<i>`` instead of
+        colliding with the first net's ``NAME__t<i>``."""
+        return self.deck_names.get(net_id, label)
 
     def mint_node(
         self, base: str, origin_id: int, suffix: str = "__par"
@@ -163,6 +192,9 @@ def emit_distributed_ladder(
     docstring.
     """
     entry, net, origin_id = site.entry, site.net, site.origin_id
+    # The legs descend from the node the deck gives this net, not from the
+    # bare label two same-named nets share (issue #9557).
+    leg_base = ctx.leg_base(origin_id, entry["net"])
     mid_index = len(order) // 2
     legs: list[Any] = [net] * len(order)
     leg_names: list[str] = [entry["net"]] * len(order)
@@ -185,7 +217,7 @@ def emit_distributed_ladder(
         if position != mid_index:
             # The middle position is already connected to `net`.
             leg_names[position], legs[position], leg_uids[position] = ctx.mint_node(
-                entry["net"], origin_id, suffix=f"__t{terminal_index}"
+                leg_base, origin_id, suffix=f"__t{terminal_index}"
             )
             device.disconnect_terminal(terminal_def.id())
             device.connect_terminal(terminal_def.id(), legs[position])
@@ -262,6 +294,7 @@ def emit_reduced_branch(
             site.origin_id,
             ctx.record_slice_topology,
             read_capacitance_ff=ctx.read_capacitance_ff,
+            leg_base=ctx.leg_base(site.origin_id, site.entry["net"]),
         )
     )
     return NetEmission(
@@ -282,7 +315,8 @@ def emit_star_topology(
 ) -> NetEmission:
     """Star topology (issue #592). The net itself is the hub, and every
     device terminal moves to a fresh leg net with a series resistor back to
-    the hub. The resistor is the net's total R times the terminal's weight.
+    the hub. The resistor is the net's total R times the terminal's weight
+    (dead-end gate poly on the gate legs only, issue #9918).
 
     Terminals in ``hub_only`` stay on the hub with no leg or resistor. These
     are all terminals under ``drop-r`` (issue #3056) and the body-class
@@ -290,11 +324,11 @@ def emit_star_topology(
     """
     entry, net, origin_id = site.entry, site.net, site.origin_id
     emission = NetEmission(net, entry["net"], site.net_uid, site.r_total_ohm)
-    weights = body_adjusted_star_weights(
-        _terminal_star_positions_um(site.terminal_refs), hub_only
+    leg_ohms = star_leg_resistances(
+        site.r_total_ohm, entry, site.terminal_refs, hub_only
     )
-    for i, (term_ref, weight) in enumerate(
-        zip(site.terminal_refs, weights, strict=True)
+    for i, (term_ref, leg_r_ohm) in enumerate(
+        zip(site.terminal_refs, leg_ohms, strict=True)
     ):
         if i in hub_only:
             emission.terminal_reports.append(
@@ -307,14 +341,14 @@ def emit_star_topology(
             )
             continue
         leg_name, leg, leg_uid = ctx.mint_node(
-            entry["net"], origin_id, suffix=f"__t{i}"
+            ctx.leg_base(origin_id, entry["net"]), origin_id, suffix=f"__t{i}"
         )
         device = term_ref.device()
         terminal_def = term_ref.terminal_def()
         device.disconnect_terminal(terminal_def.id())
         device.connect_terminal(terminal_def.id(), leg)
 
-        leg_r_ohm = max(site.r_total_ohm * weight, _MIN_PARASITIC_R_OHM)
+        leg_r_ohm = max(leg_r_ohm, _MIN_PARASITIC_R_OHM)
         ctx.add_resistor(
             f"{site.instance_name}_t{i}",
             leg,
@@ -406,15 +440,32 @@ def emit_lumped_ground_branch(
         emission.c_count = 1
 
 
+def _next_instance_name(counts: dict[str, int], net_name: str) -> str:
+    """A unique device instance base name for an entry on ``net_name``
+    (issue #765). Two entries can share a ``net`` string, so the first keeps
+    the sanitized name and each later one gets a ``_dup<n>`` suffix."""
+    base = _sanitize_instance_name(net_name)
+    dup_count = counts.get(base, 0)
+    counts[base] = dup_count + 1
+    return base if dup_count == 0 else f"{base}_dup{dup_count}"
+
+
 def emit_coupling_capacitors(
     ctx: EmitContext,
     coupled_pairs: list[dict[str, Any]] | tuple[()],
-    hub_by_net: dict[str, Any],
-    hub_uid_by_net: dict[str, int],
+    hub_by_net: dict[int, Any],
+    hub_uid_by_net: dict[int, int],
 ) -> tuple[float, int]:
     """One two-terminal ``cc_*`` capacitor per coupled net pair, written
     between the two nets' **hub** nodes (issue #760). Returns
     ``(total_cc_ff, cc_count)``.
+
+    The hubs are looked up by the pair's ``net_a_id``/``net_b_id`` (issue
+    #9516), so two nets sharing a label each get their own capacitors. A
+    pair whose ``cc_<net_a>_<net_b>`` name an earlier pair already took --
+    two pairs between the same two *names* -- gets ``_dup<n>`` appended, the
+    per-net instance-name convention of issue #765, so every capacitor
+    reaches the netlist under its own name.
 
     A pair naming a net with no hub is skipped rather than raised. That
     should not happen, because a net with coupling geometry always reaches
@@ -424,12 +475,15 @@ def emit_coupling_capacitors(
     """
     total_cc_ff = 0.0
     cc_count = 0
+    name_counts: dict[str, int] = {}
     for pair in coupled_pairs:
-        hub_a = hub_by_net.get(pair["net_a"])
-        hub_b = hub_by_net.get(pair["net_b"])
+        hub_a = hub_by_net.get(pair["net_a_id"])
+        hub_b = hub_by_net.get(pair["net_b_id"])
         if hub_a is None or hub_b is None:
             continue
-        name = "cc_" + _sanitize_instance_name(f"{pair['net_a']}_{pair['net_b']}")
+        name = "cc_" + _next_instance_name(
+            name_counts, f"{pair['net_a']}_{pair['net_b']}"
+        )
         cc_dev = ctx.circuit.create_device(ctx.cap_class, name)
         cc_dev.connect_terminal("A", hub_a)
         cc_dev.connect_terminal("B", hub_b)
@@ -438,8 +492,8 @@ def emit_coupling_capacitors(
         cc_count += 1
         ctx.integ.add_coupling_capacitor(
             name,
-            hub_uid_by_net[pair["net_a"]],
-            hub_uid_by_net[pair["net_b"]],
+            hub_uid_by_net[pair["net_a_id"]],
+            hub_uid_by_net[pair["net_b_id"]],
             pair["capacitance_ff"],
         )
     return total_cc_ff, cc_count

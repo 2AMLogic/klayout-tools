@@ -26,9 +26,24 @@
 
 set -o pipefail
 
-# Determine main repo root via git-common-dir (works from worktrees)
-MAIN_ROOT="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)" || \
-MAIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd 2>/dev/null || echo ".")"
+# Determine main repo root via git-common-dir (works from worktrees). The
+# substitution is emptiness-tested BEFORE the `cd` (#7761): `cd "/.."` on an
+# empty one SUCCEEDS and answers `/`, which would swallow the fallback below.
+# Outside a git checkout the root is the project root from lib/repo-root.sh —
+# $LOOM_PROJECT_ROOT, else the cwd — never this hook's own location. In a
+# linked install .loom/hooks is a symlink into the Loom payload; run from its
+# physical path, a location-derived root would inject the payload's context and
+# log under the payload (#16397, #16420). Best-effort source: with the lib
+# absent the cwd stands in.
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
+if [[ -f "$SCRIPT_DIR/../scripts/lib/repo-root.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/../scripts/lib/repo-root.sh" 2>/dev/null || true
+fi
+COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)" || COMMON_DIR=""
+MAIN_ROOT=""
+[[ -n "$COMMON_DIR" ]] && MAIN_ROOT="$(CDPATH='' cd -- "$COMMON_DIR/.." 2>/dev/null && pwd)"
+[[ -n "$MAIN_ROOT" ]] || MAIN_ROOT="$(_find_repo_root 2>/dev/null || echo ".")"
 
 HOOK_ERROR_LOG="${MAIN_ROOT}/.loom/logs/hook-errors.log"
 

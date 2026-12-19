@@ -12,7 +12,8 @@ import klayout.db as kdb
 import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
-from klayout_tools import gen_cap_vpp, pdk
+from helpers.stream_reader_warnings import OFF_GRID_AREF_WARNING, write_warning_stream
+from klayout_tools import gen, gen_cap_vpp, pdk
 from klayout_tools.cli import main
 from klayout_tools.gen import GenError, generate, list_generators
 
@@ -147,3 +148,32 @@ def test_cli_error_envelope_no_traceback(pdk_root, tmp_path, capsys):
     assert code != 0
     assert "Traceback" not in captured.out + captured.err
     assert json.loads(captured.err or captured.out)["error"]["command"] == "gen"
+
+
+def test_pcell_read_keeps_reader_warnings_off_stdout(tmp_path, capfd):
+    """The PCell's own GDS read warns on stderr only (issue #9539): a library
+    the GDS reader warns about used to put its ``Warning:`` lines on stdout,
+    ahead of the ``--format json`` envelope. ``produce_impl`` is driven the way
+    ``gen._produce`` drives it (the PCell library, then a variant), which
+    keeps the request path's other reads of the same stream out of the
+    capture; the two resulting instances of ``CHILD``'s box show the PCell
+    produced from the stream."""
+    path = write_warning_stream(tmp_path / "off_grid.gds")
+    library = gen._pcell_library()
+    declaration = library.layout().pcell_declaration("cap_vpp_array")
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    values = {
+        "pdk_cell": "CHILD",
+        "num": 2,
+        "pitch_um": 0.0,
+        "vpp_gds_path": str(path),
+    }
+    variant = layout.add_pcell_variant(library, declaration.id(), values)
+    top = layout.create_cell("cap_vpp_array_0")
+    top.insert(kdb.CellInstArray(variant, kdb.Trans()))
+
+    assert sum(1 for _ in top.begin_shapes_rec(layout.layer(10, 0))) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert f"Warning: {OFF_GRID_AREF_WARNING}" in captured.err

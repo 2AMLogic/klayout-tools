@@ -1,6 +1,8 @@
 """``request.latch_map`` polarity guard (issue #9215): ``latch_map`` is a 1:1
-pin substitution with no enable inversion, so an entry naming a latch of the
-other polarity must be refused when the resolved liberty declares it."""
+pin substitution, so an entry naming a latch of the other polarity must be
+refused when the resolved liberty declares it -- unless the entry opts into
+``invert_enable`` (issue #9411), which inserts a ``$_NOT_`` on the enable and
+so requires a cell of the *opposite* polarity."""
 
 from __future__ import annotations
 
@@ -84,8 +86,12 @@ _GF180_ENTRY = {
 }
 
 
-def _entry(cell, enable="E"):
-    return {"cell": cell, "enable": enable, "data": "D", "q": "Q"}
+def _entry(cell, enable="E", **extra):
+    return {"cell": cell, "enable": enable, "data": "D", "q": "Q", **extra}
+
+
+def _inverted(cell, enable="E"):
+    return _entry(cell, enable, invert_enable=True)
 
 
 @pytest.fixture
@@ -276,16 +282,16 @@ def _real_liberty(variant: tuple[str, str], library: str, corner: str) -> str:
     )
 
 
-def _run_in(tmp_path, monkeypatch, library, latch_map):
-    """``run_synthesize`` on the clock-gate RTL against ``library``'s default
-    corner, with ``latch_map``."""
+def _run_in(tmp_path, monkeypatch, library, latch_map, rtl=_CLOCK_GATE_RTL):
+    """``run_synthesize`` on ``rtl`` (the clock-gate RTL by default) against
+    ``library``'s default corner, with ``latch_map``."""
     root, variant = {
         "sky130_fd_sc_hd": _REAL_SKY130_VARIANT,
         _GF180_LIBRARY: _REAL_GF180_7T5V0_VARIANT,
     }[library]
     monkeypatch.setenv("PDK_ROOT", root)
     monkeypatch.setenv("PDK", variant)
-    (tmp_path / "clk_gate.v").write_text(_CLOCK_GATE_RTL)
+    (tmp_path / "clk_gate.v").write_text(rtl)
     request = {
         "sources": ["clk_gate.v"],
         "hdl_toplevel": "clk_gate",

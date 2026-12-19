@@ -24,13 +24,12 @@ One shape, three verbs
 
 The entry shape is deliberately **one concept documented once**, not three
 independently-invented schemas (issue #2635's own acceptance criteria).
-Every verb accepts these fields with identical names and semantics:
+The three verbs share these fields:
 
 ``cell``
-    Optional. The macro's cell/master name. Cross-checked against the
-    ``MACRO`` name the ``lef`` itself declares, and derived from it when
-    omitted -- so a typo is a request error rather than a silent
-    "macro you declared is not the macro you supplied".
+    Optional netlist module name, defaulting to the LEF's ``MACRO`` name (also
+    when ``null``, #9351). STA and place-and-route bind a differently named LEF
+    master to this module in the run directory. Synthesis requires equal names.
 ``lef``
     **Required** -- except in ``klt synthesize``, which alone accepts an
     entry that omits it (issue #5612) when ``verilog_blackbox`` is given: the
@@ -90,18 +89,20 @@ import os
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote_to_bytes
 
 from klayout_tools._macros_blackbox import (
     _LIB_FIELD_ALIASES,
     missing_lef_master_hint,  # noqa: F401 -- re-exported; macro_spec callers
     validate_blackbox_entry,
 )
-from klayout_tools._paths import resolve_relative
-from klayout_tools.lef_header import read_lef_header
+from klayout_tools.lef_header import lef_bus_bounds, lef_bus_pin, read_lef_header
 from klayout_tools.macro_blackbox import (
     check_blackbox_declares_cell,
     resolve_lefless_identity,
 )
+from klayout_tools.pdk_root_token import PdkRootSource, pdk_request_path_parts
+from klayout_tools.request_paths import resolve_request_path
 
 #: The reserved ``macros[].lib`` key meaning "use this liberty for any
 #: corner with no exact entry of its own". Spelled as a corner name rather
@@ -130,10 +131,6 @@ _LEF_DIRECTION_TO_VERILOG = {
 #: trailing space is part of the token), never silently rewritten.
 _SIMPLE_VERILOG_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\Z")
 
-#: A LEF bus-bit pin name (``A[3]``) under LEF's default ``BUSBITCHARS``
-#: (``[]``): the bus base and the bit index.
-_LEF_BUS_BIT_RE = re.compile(r"(?P<base>.+)\[(?P<index>\d+)\]\Z")
-
 #: Yosys's counterpart diagnostic: a module instantiated but never read.
 #: Yosys prefixes a public identifier with a backslash in diagnostics
 #: (``\\sram_8x8``), which this strips so the hint names the cell the way a
@@ -145,11 +142,21 @@ _YOSYS_UNDECLARED_MODULE_RE = re.compile(
 )
 
 
-def resolve_macro_path(value: str, request_dir: str) -> str:
-    """``value`` as an absolute path, resolved against ``request_dir`` when
-    relative -- the same "relative to the request file's own directory"
-    convention every other path field in every ``klt`` request uses."""
-    return os.path.abspath(resolve_relative(value, request_dir))
+def resolve_macro_path(
+    value: str,
+    request_dir: str,
+    *,
+    pdk_root: PdkRootSource = None,
+    error_cls: type[Exception] = ValueError,
+    field: str = "request.macros",
+) -> str:
+    """Resolve a literal local file URI or expand a request path."""
+    if value.startswith("file:///"):
+        return os.path.abspath(
+            os.fsdecode(unquote_to_bytes(value.removeprefix("file://")))
+        )
+    path, base = pdk_request_path_parts(value, request_dir, pdk_root)
+    return os.path.abspath(resolve_request_path(path, base, error_cls, field))
 
 
 def _require_non_empty_string(
@@ -166,24 +173,15 @@ def resolve_macro_lef(
     label: str,
     request_dir: str,
     error_cls: type[Exception],
+    pdk_root: PdkRootSource = None,
 ) -> tuple[str, dict[str, Any]]:
-    """``(absolute lef path, the single ``MACRO`` record it declares)``.
-
-    ``label`` is the request-field path to name in any error (e.g.
-    ``"request.macros[0]"``), so one helper serves three verbs without
-    inventing three message dialects.
-
-    Requires **exactly one** ``MACRO`` per file, the same invariant
-    ``place_and_route.py``'s own macro validation has enforced since issue
-    #438: a per-entry ``lef`` naming a multi-macro library would leave
-    ``cell`` ambiguous, and the cell-name cross-check below is the thing
-    that makes a typo'd ``cell`` a request error rather than a mis-wired
-    run.
-    """
+    """``(absolute lef path, single MACRO record)``; requires exactly one MACRO."""
     lef = _require_non_empty_string(
         entry.get("lef"), label=f"{label}.lef", error_cls=error_cls
     )
-    lef_path = resolve_macro_path(lef, request_dir)
+    lef_path = resolve_macro_path(
+        lef, request_dir, pdk_root=pdk_root, error_cls=error_cls, field=f"{label}.lef"
+    )
     if not os.path.isfile(lef_path):
         raise error_cls(f"{label}.lef not found: {lef}")
     macro_cells = read_lef_header(lef_path)["macros"]
@@ -201,25 +199,23 @@ def resolve_macro_cell_name(
     label: str,
     lef_cell_name: str,
     error_cls: type[Exception],
+    allow_lef_binding: bool = False,
 ) -> str:
-    """The macro's cell/master name: ``entry["cell"]`` when given (and then
-    required to match the ``MACRO`` name the LEF itself declares), else the
-    LEF's own name.
-
-    The cross-check is the point: a ``cell`` that disagrees with its own
-    ``lef`` is always a mistake, and catching it here costs nothing compared
-    with discovering it as an ``ORD-2013`` several stages into a real run.
-    """
+    """Resolve the netlist name. Physical flows can bind the LEF to an alias."""
     cell = entry.get("cell")
     if cell is None:
         return lef_cell_name
     if not isinstance(cell, str) or not cell:
         raise error_cls(f"{label}.cell must be a non-empty string when given")
-    if cell != lef_cell_name:
+    if cell == lef_cell_name:
+        return cell
+    if not allow_lef_binding:
         raise error_cls(
             f"{label}.cell '{cell}' does not match the MACRO name its own lef "
             f"declares ('{lef_cell_name}')"
         )
+    if not cell.isprintable() or re.search(r'[\s#;"]', cell):
+        raise error_cls(f"{label}.cell must be a single LEF identifier")
     return cell
 
 
@@ -230,17 +226,21 @@ def resolve_optional_macro_file(
     label: str,
     request_dir: str,
     error_cls: type[Exception],
+    pdk_root: PdkRootSource = None,
 ) -> str | None:
-    """One optional path field (``gds``, ``verilog_blackbox``) as an
-    absolute path, or ``None`` when omitted. A field that is present but
-    unusable (wrong type, empty, missing file) is always an error -- never
-    silently treated as omitted."""
+    """Resolve optional path field (``gds`` / ``verilog_blackbox``) or ``None``."""
     value = entry.get(key)
     if value is None:
         return None
     if not isinstance(value, str) or not value:
         raise error_cls(f"{label}.{key} must be a non-empty string when given")
-    path = resolve_macro_path(value, request_dir)
+    path = resolve_macro_path(
+        value,
+        request_dir,
+        pdk_root=pdk_root,
+        error_cls=error_cls,
+        field=f"{label}.{key}",
+    )
     if not os.path.isfile(path):
         raise error_cls(f"{label}.{key} not found: {value}")
     return path
@@ -252,14 +252,9 @@ def resolve_macro_lib(
     label: str,
     request_dir: str,
     error_cls: type[Exception],
+    pdk_root: PdkRootSource = None,
 ) -> dict[str, str] | None:
-    """The macro's per-corner liberty map as ``{corner: absolute path}``, or
-    ``None`` when neither ``lib`` nor ``liberty`` is given.
-
-    Accepts either spelling (see this module's docstring) but never both in
-    the same entry -- two names for one field is a documentation choice, two
-    *values* for one field is a precedence puzzle with no right answer.
-    """
+    """Per-corner ``{corner: abs path}`` map for ``lib``/``liberty``, or ``None``."""
     present = [name for name in _LIB_FIELD_ALIASES if entry.get(name) is not None]
     if len(present) > 1:
         raise error_cls(
@@ -286,7 +281,13 @@ def resolve_macro_lib(
             raise error_cls(f"{label}.{field} keys must be non-empty corner names")
         if not isinstance(lib, str) or not lib:
             raise error_cls(f"{label}.{field}['{corner}'] must be a non-empty string")
-        lib_path = resolve_macro_path(lib, request_dir)
+        lib_path = resolve_macro_path(
+            lib,
+            request_dir,
+            pdk_root=pdk_root,
+            error_cls=error_cls,
+            field=f"{label}.{field}['{corner}']",
+        )
         if not os.path.isfile(lib_path):
             raise error_cls(f"{label}.{field}['{corner}'] not found: {lib}")
         resolved[corner] = lib_path
@@ -337,43 +338,15 @@ def validate_macros(
     field: str = "request.macros",
     allow_blackbox: bool = False,
     allow_missing_lef: bool = False,
+    allow_lef_binding: bool = False,
+    pdk_root: PdkRootSource = None,
 ) -> list[dict[str, Any]]:
-    """Validate the shared, placement-free ``request.macros`` array that
-    ``klt synthesize`` and ``klt sta`` accept, returning one normalized
-    entry per macro::
+    """Validate placement-free ``request.macros`` entries for synthesize and STA.
 
-        {"cell": str, "lef": abs | None, "lib": {corner: abs} | None,
-         "gds": abs | None, "verilog_blackbox": abs | None,
-         "width_um": float | None, "height_um": float | None}
-
-    Returns ``[]`` when the field is omitted or ``None`` -- purely additive,
-    so every request written before this field existed behaves exactly as
-    it did.
-
-    ``allow_missing_lef`` (default ``False``; only ``klt synthesize`` passes
-    ``True``, issue #5612) lets an entry omit ``lef`` when it gives a
-    ``verilog_blackbox``: ``lef`` is then ``None`` and ``width_um`` /
-    ``height_um`` / ``pins`` are ``None`` / ``None`` / ``[]``. A ``lef`` that is
-    present but unusable is still an error.
-
-    ``allow_blackbox`` (issue #5707, only ``klt sta`` in ``verilog`` mode
-    passes it) additionally accepts an entry carrying ``cell`` and **neither**
-    ``lef`` **nor** ``lib``: an explicit, opt-in declaration that the master
-    is an untimed black box with no physical view. It normalizes to
-    ``{"cell": str, "lef": None, "lib": None, "gds": None,
-    "verilog_blackbox": None, "blackbox": True, ...}``; every other entry
-    carries ``"blackbox": False``. An entry with ``lib`` but no ``lef`` stays
-    an error (a liberty without a physical view is not a black box), and so
-    does ``gds``/``verilog_blackbox`` on a LEF-less entry. Without the flag a
-    missing ``lef`` is the same request error it always was, so an
-    accidentally forgotten LEF is still loud.
-
-    ``cell`` values must be unique: two entries for one master would make
-    "which liberty is this cell's" ambiguous, and the duplicate is always a
-    copy-paste slip rather than a design intent. (``klt place-and-route``
-    additionally allows several *instances* of the same master; its own
-    validator enforces uniqueness over ``instance`` instead -- see
-    ``place_and_route.py``.)
+    Returns ``[]`` when omitted/``None``. ``allow_missing_lef`` (synthesize,
+    #5612) allows omitting ``lef`` with ``verilog_blackbox``; ``allow_blackbox``
+    (STA verilog mode, #5707) allows ``cell``-only untimed entries. ``pdk_root``
+    expands leading ``$PDK_ROOT``/``${PDK_ROOT}`` tokens; ``cell`` must be unique.
     """
     if macros is None:
         return []
@@ -396,6 +369,7 @@ def validate_macros(
             label=label,
             request_dir=request_dir,
             error_cls=error_cls,
+            pdk_root=pdk_root,
         )
         lef_path: str | None
         macro_record: dict[str, Any]
@@ -406,12 +380,17 @@ def validate_macros(
             )
         else:
             lef_path, macro_record = resolve_macro_lef(
-                entry, label=label, request_dir=request_dir, error_cls=error_cls
+                entry,
+                label=label,
+                request_dir=request_dir,
+                error_cls=error_cls,
+                pdk_root=pdk_root,
             )
             cell = resolve_macro_cell_name(
                 entry,
                 label=label,
                 lef_cell_name=macro_record["name"],
+                allow_lef_binding=allow_lef_binding,
                 error_cls=error_cls,
             )
             if blackbox is not None:
@@ -422,11 +401,13 @@ def validate_macros(
             {
                 "cell": cell,
                 "lef": lef_path,
+                "lef_master": macro_record.get("name"),
                 "lib": resolve_macro_lib(
                     entry,
                     label=label,
                     request_dir=request_dir,
                     error_cls=error_cls,
+                    pdk_root=pdk_root,
                 ),
                 "gds": resolve_optional_macro_file(
                     entry,
@@ -434,6 +415,7 @@ def validate_macros(
                     label=label,
                     request_dir=request_dir,
                     error_cls=error_cls,
+                    pdk_root=pdk_root,
                 ),
                 "verilog_blackbox": blackbox,
                 "width_um": macro_record.get("width_um"),
@@ -478,7 +460,7 @@ def macros_response(
     return [
         {
             "cell": macro["cell"],
-            "lef": encode(macro["lef"]),
+            "lef": encode(macro.get("source_lef", macro["lef"])),
             "lib": (
                 None
                 if macro["lib"] is None
@@ -516,17 +498,16 @@ def _blackbox_ports(
     for pin in macro.get("pins") or []:
         name = pin["name"]
         direction = _LEF_DIRECTION_TO_VERILOG.get(pin.get("direction") or "", "inout")
-        match = _LEF_BUS_BIT_RE.match(name)
-        if match is None:
+        bit = lef_bus_pin(name)
+        if bit is None:
             scalar_names.add(name)
             ports.append((name, direction, ""))
             continue
-        base = match.group("base")
+        base, index = bit
         bits = buses.setdefault(base, {})
         if base not in slots:
             slots[base] = len(ports)
             ports.append((base, direction, ""))
-        index = int(match.group("index"))
         if index in bits:
             raise error_cls(
                 f"macro '{cell}': LEF pin '{name}' is declared more than once"
@@ -538,13 +519,14 @@ def _blackbox_ports(
                 f"macro '{cell}': LEF pin '{base}' is both a scalar pin and the "
                 f"base of bus pins '{base}[n]'; cannot generate a blackbox port"
             )
-        low, high = min(bits), max(bits)
-        if len(bits) != high - low + 1:
+        bounds = lef_bus_bounds(bits.keys())
+        if bounds is None:
             raise error_cls(
                 f"macro '{cell}': LEF bus '{base}' has non-contiguous bits "
                 f"{sorted(bits)}; supply the macro's verilog_blackbox or lib "
                 "instead of a LEF-derived stub"
             )
+        high, low = bounds
         directions = set(bits.values())
         if len(directions) != 1:
             raise error_cls(

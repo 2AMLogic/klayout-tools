@@ -6,7 +6,10 @@ of the producing host's working tree. The predicate lives in
 `klayout_tools._git_tracked`; its module-contract tests (git unavailable,
 the `ls-files` budget) live in `tests/test_git_tracked.py`. Lives beside
 `tests/test_signoff.py` rather than in it (that file is at its
-size-ratchet ceiling), reusing its envelope fixtures.
+size-ratchet ceiling), reusing its envelope fixtures. An input *outside* the
+graded checkout is the other half of the contract (issue #9327, which
+superseded this file's "another checkout's scratch is `null`" test):
+`tests/test_signoff_input_checkout_basis.py`.
 """
 
 from __future__ import annotations
@@ -20,7 +23,6 @@ import pytest
 from klayout_tools.signoff import build_tier_report, input_set_digest
 from test_signoff import (
     _ANCHORED_ARTIFACTS,
-    DRC_CLEAN_ENVELOPE,
     GENERIC_PASS_ENVELOPE,
     GENERIC_PASS_ENVELOPE_WITH_PROVENANCE,
     PEX_PASS_ENVELOPE,
@@ -281,30 +283,6 @@ def test_gitless_copy_with_repo_root_keeps_filesystem_presence(tmp_path):
     item = _item(over_copy, 1)
     assert item["status"] == "met"
     assert item["citation"]["input_verified"] is True
-
-
-def test_absolute_path_into_another_checkouts_scratch_is_null(tmp_path):
-    """A pre-#2659 absolute echo pointing at gitignored scratch of a
-    *different* real checkout: dropped by that checkout's own index, so
-    `null` here -- not `true` by mere presence."""
-    other = _git_checkout(tmp_path, name="other")
-    scratch = other / "scratch"
-    scratch.mkdir()
-    artifact = scratch / "block.gds"
-    artifact.write_bytes(b"GDS-OTHER")
-    envelope = {
-        **DRC_CLEAN_ENVELOPE,
-        "file": str(artifact),
-        "provenance": {
-            **DRC_CLEAN_ENVELOPE["provenance"],
-            "input": {"content_hash": _hash_of(artifact), "role": "layout"},
-        },
-    }
-    drc_path = _write(tmp_path, "drc.json", envelope)
-
-    result = build_tier_report(_manifest(evidence={"3": drc_path}))
-
-    assert _item(result, 3)["citation"]["input_verified"] is None
 
 
 def test_pex_schematic_inputs_gitignored_are_unverifiable_not_verified(tmp_path):

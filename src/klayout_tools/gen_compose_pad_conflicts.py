@@ -13,6 +13,8 @@ sizing policy:
 * ``_pad_is_intermediate`` -- whether a drop's own ``terminal_landing_layers``
   marking classifies one of its landings as a minimal-ladder intermediate
   (issue #6058);
+* ``_pad_is_port_terminal`` -- whether a landing is the terminal pad on the
+  endpoint's own port layer, the other landing the mode sizes (issue #9526);
 * ``_pad_conflict_escape_note`` -- the named fix, per the pad's policy;
 * ``_conductive_contact_message`` -- the #7024/#7221 shared-edge or
   shared-corner short between a candidate and an accepted net;
@@ -80,6 +82,25 @@ def _pad_is_intermediate(
     """
     terminal_layers = (drop or {}).get("terminal_landing_layers")
     return terminal_layers is not None and pad_layer not in terminal_layers
+
+
+def _pad_is_port_terminal(
+    drop: dict[str, Any] | None, pad_layer: tuple[int, int]
+) -> bool:
+    """Whether ``drop`` draws ``pad_layer`` as the terminal pad on its own
+    endpoint's port layer (issue #9526).
+
+    ``True`` only when the drop carries the ``port_layer`` marking
+    (:func:`.gen_compose_landing_pads._marked_via_drop_entry` records which
+    of an endpoint's two terminal planes is the port's own layer) and
+    ``pad_layer`` is it. A drop without the marking (a caller-built drop,
+    or a well tap's diffusion tie) never matches -- that pad keeps today's
+    terminal sizing. Mutually exclusive with
+    :func:`_pad_is_intermediate` for any drop the router built: the port
+    layer is one of the ladder's terminal planes.
+    """
+    port_layer = (drop or {}).get("port_layer")
+    return port_layer is not None and port_layer == pad_layer
 
 
 def _conductive_contact_message(
@@ -315,8 +336,18 @@ def _pad_conflict_escape_note(side_for_pair: Any, drop: dict[str, Any], pad_laye
     together with the mode -- so for that pad the only fixes left are a
     wider pitch or another plane. A mode-off intermediate pad, conversely,
     can gain clearance just by enabling the mode.
+
+    Issue #9526: the mode sizes the terminal pad on the endpoint's own port
+    layer too, so under the mode that pad is likewise already at its floor.
+    With the mode off it keeps the generic note below, unchanged.
     """
     minimal_mode = getattr(side_for_pair, "minimal_ladder", False)
+    if minimal_mode and _pad_is_port_terminal(drop, pad_layer):
+        return (
+            "this pad on the port's own layer is already at its "
+            "routing.minimal_ladder (issue #9526) deck floor -- widen the "
+            "pitch, or land one of the two nets on another plane"
+        )
     if minimal_mode and _pad_is_intermediate(drop, pad_layer):
         return (
             "this pad is already at its routing.minimal_ladder (issue #6058) "

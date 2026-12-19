@@ -3,7 +3,8 @@ the ``klayout-runset`` LVS engine (issue #6903).
 
 Split into its own module because :mod:`klayout_tools.lvs_runset` sits at
 its file-size ratchet ceiling (774 lines) and may not grow; this module
-holds the two issue-#6903 additions:
+holds the two issue-#6903 additions, and the issue-#9438 disclosure that
+explains the pin rows those findings sit beside:
 
 - **Strict top-port findings, made first-class (part B).** A PDK runset's
   strict top-port check (IHP sg13g2's ``flag_missing_ports``, on by that
@@ -63,6 +64,18 @@ from a mirrored spiral -- identical terminal order, identical names,
 identical strict-port findings -- so they necessarily carry the same named
 limit; electrically the two are the same report, and the label-ordered
 normalisation proposed in #6914 resolves both identically.
+
+- **Zero layout pins: the runset's text layers, named (issue #9438).** When
+  the compared top's layout side extracts no pin while its reference
+  declares some, the report's ``warnings`` channel names the cause -- the
+  text layers the runset's deck reads and the layout's labels outside them
+  -- so the ``port.name_mismatch`` rows (or, on an otherwise-failing pair,
+  their absence) are self-explaining. :func:`top_pin_coverage` (in
+  :mod:`klayout_tools.lvs_runset_findings`) reads the top pair's pin counts
+  and :func:`augment_verdict` folds the disclosure in; the text-layer and
+  label reading lives in :mod:`klayout_tools.lvs_runset_label_layers`.
+  ``status`` and ``mismatches[]`` are never touched -- a ``--check --rerun``
+  must not read a disclosure as drift.
 """
 
 from __future__ import annotations
@@ -71,6 +84,7 @@ import re
 from typing import Any
 
 from .lvs_mismatch import _mismatch, _sort_key
+from .lvs_runset_findings import top_pin_coverage
 
 #: Issue #6903: the runset's strict top-port check found a top-level port
 #: whose layout net name disagrees with its reference net name.
@@ -303,15 +317,30 @@ def known_limitation_mismatches(
     return out
 
 
-def augment_verdict(verdict: dict[str, Any], lvsdb_path: str) -> None:
+def augment_verdict(
+    verdict: dict[str, Any],
+    lvsdb_path: str,
+    layout_path: str | None = None,
+    deck_file: str | None = None,
+    top: str | None = None,
+) -> None:
     """Fold both issue-#6903 additions into a ``read_lvsdb_verdict``
     result, in place: append the strict top-port findings as
     :data:`CATEGORY_PORT_NAME_MISMATCH` entries (``status`` becomes
     ``"mismatch"`` while any error-severity one stands) and the mirrored
     ``inductor2`` known-limitation warnings for the final status. The
     database is re-read as text here because the API consumed by the
-    verdict does not expose the cross-reference's log messages."""
+    verdict does not expose the cross-reference's log messages.
+
+    Issue #9438: ``verdict["warnings"]`` is set here too once the database
+    reads -- ``[]``, or the one zero-layout-pin disclosure when the compared
+    top (``top``, read from the cross-reference) extracted no pin while its
+    reference declares some and ``layout_path`` / ``deck_file`` name the
+    stream and deck to read the text layers from. The disclosure never
+    touches ``status`` or ``mismatches``; an unreadable database still
+    leaves the verdict untouched."""
     from .lvs_runset import STATUS_MISMATCH
+    from .lvs_runset_label_layers import layout_pin_disclosure
 
     try:
         with open(lvsdb_path, encoding="utf-8", errors="replace") as handle:
@@ -322,6 +351,7 @@ def augment_verdict(verdict: dict[str, Any], lvsdb_path: str) -> None:
     verdict["mismatches"].extend(port_mismatch_mismatches(findings))
     if any(f["severity"] == "error" for f in findings):
         verdict["status"] = STATUS_MISMATCH
+    coverage = None
     owned = _read_xref(lvsdb_path)
     if owned is not None:
         verdict["mismatches"].extend(
@@ -329,8 +359,17 @@ def augment_verdict(verdict: dict[str, Any], lvsdb_path: str) -> None:
                 collect_inductor_rows(owned[0]), findings, verdict["status"]
             )
         )
+        coverage = top_pin_coverage(owned[0], verdict.get("top"))
     verdict["mismatches"].sort(key=_sort_key)
     verdict["runset_xref_log"] = xref_log_entries(text)
+    disclosure = (
+        layout_pin_disclosure(
+            coverage, deck_file=deck_file, layout_path=layout_path, top=top
+        )
+        if layout_path and deck_file
+        else None
+    )
+    verdict["warnings"] = [disclosure] if disclosure else []
 
 
 def _read_xref(lvsdb_path: str) -> tuple[Any, Any] | None:

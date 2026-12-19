@@ -175,6 +175,14 @@ def _spef_rc_lines(
     return cap_lines, res_lines
 
 
+def _net_key(entry: Mapping[str, Any]) -> Any:
+    """What a net's ``*D_NET`` block and its ``coupled[]`` entries resolve
+    by: the net's ``net_id``, unique per net *object* so two same-labelled
+    islands stay apart (issue #9516), falling back to the display ``net``
+    name for a report that carries no id (the writer's pre-#9516 input)."""
+    return entry.get("net_id", entry["net"])
+
+
 def _plan_coupling_and_hubs(
     parasitics_report: Mapping[str, Any],
     *,
@@ -182,48 +190,52 @@ def _plan_coupling_and_hubs(
     port_name_set: Container[str],
     name_counts: Mapping[str, int],
     renamed_ports: Container[str],
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
+) -> tuple[dict[Any, list[dict[str, Any]]], dict[Any, str]]:
     """Work out the whole-file plan every ``*D_NET`` block shares.
 
-    ``coupling_by_net`` holds, per net, the coupling cards to emit in its own
-    block: exactly one per distinct pair (issue #760's ``coupled[]``), since
-    ``coupled[]`` reports every pair from *both* endpoints
+    ``coupling_by_net`` holds, per net (keyed by :func:`_net_key`), the
+    coupling cards to emit in its own block: exactly one per distinct pair
+    (issue #760's ``coupled[]``), since ``coupled[]`` reports every pair
+    from *both* endpoints
     (``docs/cli/extract.md``'s "Vertical-overlap coupling capacitance"
     section) -- deduplicated by an order-independent key and attached to
-    whichever net's block is written first.
+    whichever net's block is written first. The key is the pair of net ids,
+    so two same-labelled islands each carry only their own couplings
+    (issue #9516).
 
     ``hub_by_net_name`` maps every net to the hub *node* a coupling partner
     must reference (issue #961 defect 2) -- the SPEF-legal identifier
     :func:`_plan_net_nodes` plans for that entry's own block, never a bare
-    net name. First occurrence wins for a duplicated name, the same
-    tolerance the writer's other duplicate-name handling applies."""
-    coupling_by_net: dict[str, list[dict[str, Any]]] = {}
-    hub_by_net_name: dict[str, str] = {}
-    seen_pairs: set[tuple[str, str]] = set()
+    net name. Each net *object* has its own entry; a report without
+    ``net_id``s keeps the first-occurrence-wins tolerance the writer's other
+    duplicate-name handling applies."""
+    coupling_by_net: dict[Any, list[dict[str, Any]]] = {}
+    hub_by_net_name: dict[Any, str] = {}
+    seen_pairs: set[frozenset[Any]] = set()
     for entry in parasitics_report["nets"]:
-        this_net = entry["net"]
-        if this_net not in hub_by_net_name:
+        this_key = _net_key(entry)
+        if this_key not in hub_by_net_name:
             _, hub_node, _ = _plan_net_nodes(
                 entry,
-                _net_spef(def_net_spellings, this_net),
+                _net_spef(def_net_spellings, entry["net"]),
                 port_name_set=port_name_set,
                 name_counts=name_counts,
                 renamed_ports=renamed_ports,
             )
-            hub_by_net_name[this_net] = hub_node
+            hub_by_net_name[this_key] = hub_node
         for coupled in entry.get("coupled", []):
-            pair_key = tuple(sorted((this_net, coupled["net"])))
+            pair_key = frozenset((this_key, _net_key(coupled)))
             if pair_key in seen_pairs:
                 continue
             seen_pairs.add(pair_key)
-            coupling_by_net.setdefault(this_net, []).append(coupled)
+            coupling_by_net.setdefault(this_key, []).append(coupled)
     return coupling_by_net, hub_by_net_name
 
 
 def _coupling_cap_lines(
     own_coupling: Sequence[Mapping[str, Any]],
     hub_node: str,
-    hub_by_net_name: Mapping[str, str],
+    hub_by_net_name: Mapping[Any, str],
     def_net_spellings: Mapping[str, str],
     first_idx: int,
 ) -> list[str]:
@@ -233,7 +245,7 @@ def _coupling_cap_lines(
     lines: list[str] = []
     for idx, coupled in enumerate(own_coupling, start=first_idx):
         coupled_hub_node = hub_by_net_name.get(
-            coupled["net"], _net_spef(def_net_spellings, coupled["net"])
+            _net_key(coupled), _net_spef(def_net_spellings, coupled["net"])
         )
         lines.append(
             f"{idx} {hub_node} {coupled_hub_node} {coupled['capacitance_ff']:.6f}"
@@ -262,7 +274,7 @@ def _spef_d_net_block(
     conn_lines: list[str],
     instance_pins: Sequence[tuple[str, str]],
     own_coupling: Sequence[Mapping[str, Any]],
-    hub_by_net_name: Mapping[str, str],
+    hub_by_net_name: Mapping[Any, str],
     def_net_spellings: Mapping[str, str],
 ) -> list[str]:
     """Format one ``*D_NET`` block through its ``*END``: the ``*CONN``

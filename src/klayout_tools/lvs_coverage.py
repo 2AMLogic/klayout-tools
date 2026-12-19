@@ -89,9 +89,13 @@ def _implausible_dimensions(
     """Flag implausible-scale W/L on individual devices in the original
     hierarchy."""
     # KLayout and the custom MoM reader both expose W/L in micrometres.
-    # Cache parameter IDs once per class for large transistor netlists.
+    # Cache parameter IDs once per class for large transistor netlists,
+    # keyed on the class name: a copied `DeviceClass` (a `Netlist.dup()`
+    # clone, the extractor's) reports an indeterminate `id()`, so two
+    # classes of one netlist can share one and the later would overwrite
+    # the earlier's entry (issue #9470). Names are unique per netlist.
     parameters = {
-        dc.id(): [
+        dc.name: [
             (p.name, p.id()) for p in dc.parameter_definitions() if p.name in ("W", "L")
         ]
         for dc in netlist.each_device_class()
@@ -104,7 +108,7 @@ def _implausible_dimensions(
             dc = device.device_class()
             dimensions = {
                 name: value
-                for name, index in parameters[dc.id()]
+                for name, index in parameters[dc.name]
                 if (value := device.parameter(index)) >= _IMPLAUSIBLE_DIMENSION_UM
             }
             if dimensions:

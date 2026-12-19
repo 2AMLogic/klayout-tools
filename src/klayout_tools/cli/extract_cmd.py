@@ -57,6 +57,7 @@ from ..extract import (
 from ..extract_runset import DEFAULT_ENGINE, RUNSET_ENGINE, parse_device_params
 from ..extract_runset_flags import refuse_batch_for_runset_engine
 from . import _request_document as reqdoc
+from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request
 from ._parsing import (
     parse_deck_options,
@@ -66,7 +67,7 @@ from ._parsing import (
     parse_probes,
     parse_resistance_graph_caps,
 )
-from .extract_text import _print_text
+from .extract_text import _print_text, emit_scoped_report
 from .output import (
     EXIT_USAGE_ERROR,
     emit_error,
@@ -122,25 +123,18 @@ def _parse_declared_pins(raw: str | None) -> frozenset[str] | None:
 
 
 def _parse_pin_source_cells(raw: str | None) -> frozenset[str] | None:
-    """Parse the ``--pin-source-cells`` flag's comma-separated value (issue
-    #1513) into a ``frozenset`` of cell names, or ``None`` when the flag was
-    omitted entirely (skips the probe-based declared-pin reconciliation).
+    """``--pin-source-cells`` (issue #1513) as a ``frozenset`` of cell names,
+    or ``None`` when the flag was omitted entirely (skips the probe-based
+    declared-pin reconciliation) -- this command's :class:`ExtractError`
+    binding of the shared :func:`.._declared_pin_parsing.parse_pin_source_cells`
+    helper ``klt pex`` shares (issue #9556).
 
     Mirrors :func:`_parse_declared_pins`'s own comma-separated convention
     and blank-token rejection -- these are cell *names* rather than net
     names, but the "flag given with nothing usable in it" mistake is the
     same shape either way.
     """
-    if raw is None:
-        return None
-    names = frozenset(name.strip() for name in raw.split(",") if name.strip())
-    if not names:
-        raise ExtractError(
-            "--pin-source-cells was given but contains no non-empty name "
-            f"(got {raw!r}) -- pass a comma-separated list of cell names, "
-            "e.g. --pin-source-cells routing__interconnect_top"
-        )
-    return names
+    return parse_pin_source_cells(raw, ExtractError)
 
 
 def _parse_hierarchical_cells(raw: str | None) -> tuple[str, ...]:
@@ -246,18 +240,14 @@ def _parse_def_net_connections(
 
 
 def _parse_def_pins(raw: str | None) -> frozenset[str] | None:
-    """Parse the ``--def-pins`` flag's DEF path (issue #1390) into the
+    """``--def-pins`` (issue #1390) -- a routed DEF path -- as the
     ``run_extract``/``def_pins`` declared-port-name set, or ``None`` when the
-    flag was omitted entirely.
-
-    Reuses ``place_and_route.def_pin_names`` -- the exact same DEF ``PINS``-
-    section scan ``klt place-and-route``'s own internal SPEF pipeline
-    already relies on (issue #961) -- imported locally so a plain ``klt
-    extract`` run (the overwhelming majority of invocations, which never
-    touch this flag) never pays ``place_and_route.py``'s own import cost.
+    flag was omitted entirely -- this command's :class:`ExtractError` binding
+    of the shared :func:`.._declared_pin_parsing.parse_def_pins` helper
+    ``klt pex`` shares (issue #9556).
 
     Raises :class:`ExtractError` when the given path carries no parseable
-    DEF ``PINS`` section: unlike ``def_net_instance_pins`` (whose ``{}``
+    DEF ``PINS`` section: unlike ``def_net_instance_pins`` (whose ``{}`
     "absence is not proof of zero" default is safe because every lookup
     site tolerates it), a caller passing ``--def-pins`` has explicitly
     asked for its declared-pin-set reconciliation to run -- silently
@@ -265,19 +255,7 @@ def _parse_def_pins(raw: str | None) -> frozenset[str] | None:
     intended subset, the exact silent-zero-pins failure mode issue #1385
     already treats as a hard warning elsewhere in this module.
     """
-    if raw is None:
-        return None
-    from ..place_and_route import def_pin_names
-
-    names = def_pin_names(raw)
-    if names is None:
-        raise ExtractError(
-            f"--def-pins {raw!r} has no parseable DEF `PINS` section -- pass "
-            "the routed DEF `klt place-and-route` wrote for this layout "
-            "(its own response.def_path), or use --pins to declare pin "
-            "names by hand instead"
-        )
-    return names
+    return parse_def_pins(raw, ExtractError)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -428,11 +406,11 @@ def run(args: argparse.Namespace) -> int:
             # injection time. `None` when the flag was never given,
             # unchanged from every call site that predates it.
             parasitic_variants=args.parasitic_variants,
-            # `--parasitics-top-cell-only` (issue #1704): additionally
-            # splits each net's ground R/C into a top-cell-drawn/instance-
-            # drawn share. `False` when the flag was never given, unchanged
-            # from every call site that predates it.
+            # `--parasitics-top-cell-only` (issue #1704) splits each net's ground
+            # R/C into a top-cell/instance share; `--parasitics-delay` (issue
+            # #9674) adds a report-only Elmore delay. Unset: `False` / `None`.
             parasitics_top_cell_only=args.parasitics_top_cell_only,
+            parasitics_delay=args.parasitics_delay,
             # `--resistance-graph` (issue #2982): additive opt-in
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
@@ -528,7 +506,7 @@ def run(args: argparse.Namespace) -> int:
     if (rc := fail_on_unmodelled_exit(report, args)) is not None:  # issue #5388
         return rc
 
-    emit_success(report, args.format, _print_text)
+    emit_scoped_report(report, args.file, args.format)  # issue #9595
     return EXIT_OK
 
 

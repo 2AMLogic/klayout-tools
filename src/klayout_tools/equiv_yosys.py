@@ -214,16 +214,36 @@ def _side_prep_lines(
         lines.append(
             read_verilog_line(path, side.get("defines") or {}, side.get("parameters"))
         )
+    # Issue #9652: modules the sources leave undefined, loaded after them and
+    # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
+    # its `--verify-equivalence` gate elaborates the design it just synthesized.
+    # A library cell the RTL names resolves from the liberty as real logic
+    # (`liberty`'s own reading, so both sides expand it identically);
+    # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
+    # would reject as a re-definition. A macro stays an opaque `-lib` module.
+    if side.get("liberty_fallback"):
+        lines.append(
+            f"read_liberty -ignore_miss_func -ignore_redef {side['liberty_fallback']}"
+        )
+    lines += [f"read_verilog -lib {path}" for path in side.get("blackbox_verilog", ())]
+    lines += [f"read_liberty -lib {path}" for path in side.get("blackbox_liberty", ())]
     # Issue #3466: optional top-level parameter overrides.
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
-    lines += [
-        "proc",
-        *(["memory_map"] if extra_opt else []),  # #5369: equiv_make rejects $mem
-        "opt_clean",
-        f"hierarchy -check -top {side['top']}",
-        "flatten",
-        "opt_clean",
-    ]
+    hierarchy = f"hierarchy -check -top {side['top']}"
+    if extra_opt:
+        # Module-qualified overrides defer elaboration. Materialize the design
+        # before lowering processes and memories for equiv_make.
+        lines += [hierarchy, "proc", "memory_map", "opt_clean"]
+    else:
+        # Issue #9770: elaborate before lowering. A module-qualified override
+        # (#4698) reads the RTL with `-defer`, so modules stay abstract until
+        # `hierarchy`; a `proc` that runs first lowers nothing, Yosys then
+        # skips the still-unlowered top ("Ignoring module top because it
+        # contains processes"), and `miter -equiv` emits a constant-`1`
+        # assertion -- a vacuous "equivalent" that also hides every `$dff`
+        # from the sequential-scope guard in `_write_script`.
+        lines += [hierarchy, "proc", "opt_clean"]
+    lines += ["flatten", "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
     if label == "gate" and port_map:
@@ -247,7 +267,7 @@ def _write_script(
     """Generate the ``.ys`` equivalence-check script.
 
     The recipe (canonical, from the Yosys manual's own equivalence-checking
-    worked example): read + ``proc`` + flatten each side into a single
+    worked example): read + ``hierarchy`` + ``proc`` + flatten each side into a single
     module under its own design *stash* namespace (so both sides may
     legally share a top-level module name, e.g. both called ``top``);
     reject either side if it contains sequential cells (combinational-only

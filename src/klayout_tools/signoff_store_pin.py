@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from ._git_tracked import is_untracked_working_tree_file
@@ -256,6 +257,27 @@ def _checkout_root(spec: Mapping[str, Any]) -> str | None:
     if spec.get("kind") != "file" or not file or file.startswith(f"{URI_SCHEME}:"):
         return None
     return repo_root_for(os.path.realpath(file))
+
+
+def _graded_checkout_root(
+    spec: Mapping[str, Any], repo_root: str | Path | None
+) -> str | None:
+    """The one checkout whose git index speaks for an **input artifact**
+    (issue #9327 -- the rule #9292 set for yield samples): the explicit
+    ``repo_root`` (``klt signoff --repo-root``, issue #2878) when given, else
+    :func:`_checkout_root`, so the two cannot drift. A candidate outside it
+    -- a legacy absolute host path from the producing run (issue #2340) --
+    is asked of no index, whatever repository sits above it on the grading
+    host, so a fresh clone and a developer box render alike. ``None`` when
+    the entry has no checkout to name; the predicate then discovers one from
+    the candidate itself, as before.
+
+    An explicit root is made a real path -- the shape ``find_repo_root``
+    returns and :func:`~._git_tracked.is_untracked_working_tree_file`
+    compares against."""
+    if repo_root is not None:
+        return os.path.realpath(repo_root)
+    return _checkout_root(spec)
 
 
 def _companion_candidates(path: str, spec: dict[str, Any]) -> list[str]:

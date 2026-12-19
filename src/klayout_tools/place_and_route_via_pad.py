@@ -64,6 +64,7 @@ from typing import Any
 from .pdk_families import pdk_variant_family
 from .place_and_route_def_drcfill import scan_def_drcfill
 from .place_and_route_via_enclosure import repair_m1_v1_enclosures
+from .place_and_route_via_tip import _report as _tip_report
 from .place_and_route_via_tip import check_via_pad_tips
 from .place_and_route_via_tip_repair import (
     repair_m1_landing_pairs,
@@ -85,6 +86,9 @@ _CUT_LEF_LAYERS = ("V1", "V2", "V3")
 #: the rule does).
 _CUT_ENCLOSURE_UM = 0.005
 _VIA_PREFIX = "VIA_"
+
+# Bound the placement work in the trim and its follow-on repair and tip checks.
+_MAX_VIA_PLACEMENTS = 100_000
 
 
 def _report(status: str, reason: str | None = None) -> dict[str, Any]:
@@ -110,6 +114,22 @@ def _wire_region(
     return kdb.Region(it).merged()
 
 
+def _via_placement_count(layout: Any, top_cell: Any) -> int:
+    """Count top-level via placements without expanding instance arrays."""
+    via_indices = {
+        cell.cell_index()
+        for cell in layout.each_cell()
+        if cell.name.startswith(_VIA_PREFIX)
+    }
+    if not via_indices:
+        return 0
+    return sum(
+        inst.cell_inst.size()
+        for inst in top_cell.each_inst()
+        if inst.cell_index in via_indices
+    )
+
+
 def _top_level_placements(top_cell: Any, via: Any) -> list[Any]:
     """Placements of ``via`` in the top cell; empty when it is also nested in
     another cell (conservative: the caller then leaves its pads alone)."""
@@ -122,8 +142,20 @@ def _top_level_placements(top_cell: Any, via: Any) -> list[Any]:
     return placements
 
 
+def _nearby_wire(kdb: Any, wire_shapes: Any, placed_pad: Any) -> Any:
+    """Fetch merged wire polygons whose bounding boxes touch the placed pad."""
+    return kdb.Region(
+        [shape.polygon for shape in wire_shapes.each_touching(placed_pad.bbox())]
+    )
+
+
 def _shrunk_pad(
-    kdb: Any, pad: Any, cuts: Any, enclosure: int, placements: list[Any], wire: Any
+    kdb: Any,
+    pad: Any,
+    cuts: Any,
+    enclosure: int,
+    placements: list[Any],
+    wire_shapes: Any,
 ) -> Any:
     """``pad`` cut back to the via cut(s) it lands grown by ``enclosure``, or
     ``None`` when that is not a strict, connectivity-preserving reduction."""
@@ -137,7 +169,9 @@ def _shrunk_pad(
     if shrunk.is_empty() or (single - shrunk).is_empty():
         return None
     for t in placements:
-        if not single.transformed(t).interacting(wire).is_empty() and (
+        placed = single.transformed(t)
+        wire = _nearby_wire(kdb, wire_shapes, placed)
+        if not placed.interacting(wire).is_empty() and (
             shrunk.transformed(t).interacting(wire).is_empty()
         ):
             return None
@@ -148,7 +182,7 @@ def _split_pads(
     kdb: Any,
     pads: Any,
     placements: list[Any],
-    wire: Any,
+    wire_shapes: Any,
     cuts: Any = None,
     enclosure: int = 0,
 ) -> tuple[Any, int, int]:
@@ -160,10 +194,14 @@ def _split_pads(
     shrunk_count = 0
     for pad in pads.each():
         single = kdb.Region(pad)
-        if all((single.transformed(t) - wire).is_empty() for t in placements):
+        placed_pads = (single.transformed(t) for t in placements)
+        if all(
+            (placed - _nearby_wire(kdb, wire_shapes, placed)).is_empty()
+            for placed in placed_pads
+        ):
             trimmed += 1
             continue
-        shrunk = _shrunk_pad(kdb, pad, cuts, enclosure, placements, wire)
+        shrunk = _shrunk_pad(kdb, pad, cuts, enclosure, placements, wire_shapes)
         if shrunk is None:
             keep.insert(pad)
         else:
@@ -200,7 +238,10 @@ def _trim_one_layer(
     """Trim every via cell's pads on one routing layer, editing the cells in
     place and recording in ``touched`` which were edited (so the caller counts
     a cell once however many of its layers it edits)."""
-    wire = _wire_region(kdb, top_cell, metal_index, via_indices)
+    # Index the existing merged geometry once. Each placement then needs only
+    # the polygons near its pad, including wire that merely touches its edge.
+    wire_shapes = kdb.Shapes()
+    wire_shapes.insert(_wire_region(kdb, top_cell, metal_index, via_indices))
     counts = {"pads_trimmed": 0, "pads_shrunk": 0, "pads_left": 0}
     for via in via_cells:
         pads = kdb.Region(via.shapes(metal_index)).merged()
@@ -211,7 +252,7 @@ def _trim_one_layer(
             counts["pads_left"] += pads.count()
             continue
         keep, trimmed, shrunk = _split_pads(
-            kdb, pads, placements[index], wire, cuts[index], enclosure
+            kdb, pads, placements[index], wire_shapes, cuts[index], enclosure
         )
         counts["pads_trimmed"] += trimmed
         counts["pads_shrunk"] += shrunk
@@ -388,6 +429,9 @@ def trim_via_pads(
     geometry that is actually written -- which is also why it must run after,
     never before, the trim.
 
+    Above the top-level via placement cap, the trim and tip check both
+    report a skip and the layout is left untouched.
+
     ``tip_check`` also carries ``router_fill_scan`` (issue #6100): the DEF
     scan's own ``status``/``reason``/``unresolved`` whenever it was attempted,
     ``None`` when it was not -- no ``def_path`` was handed in, or the PDK
@@ -397,6 +441,23 @@ def trim_via_pads(
     every item"; with it, the zero is interpretable, the way
     ``min_area_repair`` keeps a ``"skipped"`` pass distinct from a clean one.
     """
+    is_asap7 = pdk_variant_family(variant) == _ASAP7_FAMILY
+    if is_asap7 and any(
+        (layer := lef_to_gds.get(name)) is not None
+        and layout.find_layer(*layer) is not None
+        for name in _PAD_LEF_LAYERS
+    ):
+        placement_count = _via_placement_count(layout, top_cell)
+        if placement_count > _MAX_VIA_PLACEMENTS:
+            reason = (
+                f"top-level via placement count {placement_count} exceeds "
+                f"cap {_MAX_VIA_PLACEMENTS}"
+            )
+            report = _report("skipped", reason)
+            report["tip_check"] = _tip_report("skipped", reason)
+            report["tip_check"]["router_fill_scan"] = None
+            return report
+
     report = _trim(
         kdb,
         layout=layout,
@@ -404,7 +465,7 @@ def trim_via_pads(
         variant=variant,
         lef_to_gds=lef_to_gds,
     )
-    if pdk_variant_family(variant) == _ASAP7_FAMILY:
+    if is_asap7:
         _repair_placed_m1(kdb, layout, top_cell, lef_to_gds, report)
     drcfill_regions, drcfill_scan = _drcfill_regions(
         kdb, variant=variant, def_path=def_path, dbu_um=layout.dbu

@@ -179,3 +179,88 @@ def test_case_variant_slack_rows_preserve_coverage(check, marker, malformed):
                 result["worst_pin"],
                 result["worst_slack_ns"],
             ) == ("checked", 1, pin, slack)
+
+
+_SLACK_CLASSES = [
+    ("min_pulse_width", electrical._MIN_PULSE_BEGIN, electrical._MIN_PULSE_END),
+    ("min_period", electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END),
+]
+_SLACK_DIAGNOSTIC_KEYS = {
+    "readable_violation_count",
+    "unparsed_row_count",
+    "unparsed_sample",
+}
+_SLACK_CLEAN = [
+    "ff1/CLK (low) 0.08338 0.00782 -0.07557 (VIOLATED)",
+    "ff2/CLK (high) 0.05872 0.03645 -0.02227 (VIOLATED)",
+]
+#: Corrupted the way issue #9589's max-slew rows were: a spliced tail, a
+#: duplicated fragment, a malformed number (matches the row pattern but is not
+#: a float, which used to raise ``ValueError`` from the parser), and a value
+#: that overflows to infinity.
+_SLACK_BAD = [
+    "ff3/CLK (low) 0.08338 0.00782 -0.07557 (VIOLATED) (VIOLATED)",
+    "ff4/CLK 0.08338 0.00782 -0.07557 (VIOLATED)D)",
+    "ff5/CLK 0.08338 0.00782 -0..07557 (VIOLATED)",
+    "ff6/CLK 0.08338 0..00782 -0.07557 (VIOLATED)",
+    "ff7/CLK 0.08338 0.00782 -1e999 (VIOLATED)",
+]
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+def test_slack_unparsed_rows_stay_unsupported_with_diagnostics_issue_9589(
+    key, begin, end
+):
+    body = "\n".join(
+        [_SLACK_CLEAN[0], *_SLACK_BAD, _SLACK_CLEAN[1], "KLT_ELECTRICAL_OK"]
+    )
+    result = post_route_sta._electrical_checks_block(
+        _slack_block(begin, end, body), has_spef=True
+    )[key]
+    assert result == {
+        "coverage": "unsupported",
+        "limit_source": "liberty",
+        "unit": "ns",
+        "violation_count": None,
+        "worst_slack_ns": None,
+        "worst_pin": None,
+        "readable_violation_count": 2,
+        "unparsed_row_count": 5,
+        "unparsed_sample": _SLACK_BAD,
+    }
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+def test_slack_unparsed_sample_is_bounded_issue_9589(key, begin, end):
+    bad = [f"ff{i}/CLK garbled {i} (VIOLATED)" for i in range(9)]
+    bad[0] = "x" * 1000 + " (VIOLATED)"
+    body = "\n".join([*bad, "KLT_ELECTRICAL_OK"])
+    result = post_route_sta._electrical_checks_block(
+        _slack_block(begin, end, body), has_spef=False
+    )[key]
+    assert result["readable_violation_count"] == 0  # every row unreadable
+    assert result["unparsed_row_count"] == 9
+    assert len(result["unparsed_sample"]) == electrical._UNPARSED_SAMPLE_ROWS == 5
+    assert result["unparsed_sample"][1:] == bad[1:5]
+    assert len(result["unparsed_sample"][0]) == electrical._UNPARSED_ROW_CHARS
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+def test_slack_diagnostics_absent_unless_rows_were_unreadable_issue_9589(
+    key, begin, end
+):
+    cases = {
+        "checked_zero": ("checked", "KLT_ELECTRICAL_OK"),
+        "checked_rows": ("checked", "\n".join([*_SLACK_CLEAN, "KLT_ELECTRICAL_OK"])),
+        "catch_fired": ("unsupported", "KLT_ELECTRICAL_UNSUPPORTED"),
+        "no_sentinel": ("unsupported", _SLACK_CLEAN[0]),
+    }
+    for name, (coverage, body) in cases.items():
+        result = post_route_sta._electrical_checks_block(
+            _slack_block(begin, end, body), has_spef=False
+        )[key]
+        assert result["coverage"] == coverage, name
+        assert not (_SLACK_DIAGNOSTIC_KEYS & set(result)), name
+    not_run = post_route_sta._electrical_checks_block("", False)[key]
+    assert not_run["coverage"] == "not_run"
+    assert not (_SLACK_DIAGNOSTIC_KEYS & set(not_run))

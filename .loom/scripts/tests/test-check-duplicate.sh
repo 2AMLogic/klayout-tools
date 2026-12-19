@@ -91,7 +91,7 @@ STUB
 chmod +x "$STUB_DIR/loom-daemon"
 
 # --- Stub git on PATH ---
-#   git remote get-url origin -> "https://github.com/owner/repo.git" (or fail
+#   git [-C dir] remote get-url origin -> "https://github.com/owner/repo.git" (or fail
 #                                 if $STUB_DIR/git-remote-fail exists). check-
 #                                 duplicate.sh's get_repo_nwo() (#4659) resolves
 #                                 "owner/repo" from this LOCAL read -- no `gh
@@ -106,7 +106,12 @@ export REAL_GIT_BIN
 cat > "$STUB_DIR/git" <<'STUB'
 #!/usr/bin/env bash
 STUB_DIR_FROM_ENV="${LOOM_TEST_STUB_DIR:?stub git: LOOM_TEST_STUB_DIR not set}"
-if [[ "$1" == "remote" && "$2" == "get-url" && "$3" == "origin" ]]; then
+# Match both `git remote get-url origin` and `git -C <dir> remote get-url origin`
+# (the daemon helper uses the latter). Delegated calls below keep the original
+# "$@", so any `-C <dir>` is preserved for the real git.
+ARGS=("$@")
+if [[ "${ARGS[0]:-}" == "-C" ]]; then ARGS=("${ARGS[@]:2}"); fi
+if [[ "${ARGS[0]:-}" == "remote" && "${ARGS[1]:-}" == "get-url" && "${ARGS[2]:-}" == "origin" ]]; then
   if [[ -f "$STUB_DIR_FROM_ENV/git-remote-fail" ]]; then
     echo "stub git: No such remote 'origin'" >&2
     exit 1

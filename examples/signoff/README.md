@@ -179,6 +179,11 @@ genuine, clean run against the built-in `sky130` deck, not a manufacturable
 current mirror. `layout.spice` is likewise hand-written, standing in for
 `klt extract` output.
 
+In `lvs.json`, the `net_correspondence` rows for `VIN`, `VOUT`, and
+`VSS` name `CURRENT_MIRROR` as both the `layout_circuit` and the
+`reference_circuit`. Both inputs are SPICE netlists, so they supply no
+geometry and the `layout_anchor` and `reference_anchor` fields are `null`.
+
 That is the same trade `examples/drc/` and `examples/size/` make. A worked
 example only needs to exercise the contract shape — here, the manifest
 schema, the evidence-entry forms, the staleness pin, and the `MET`/`UNMET`

@@ -28,6 +28,14 @@ _STAGES = 5
 #: The schematic's names for the chain's four internal nodes, in signal order.
 _REFERENCE_NODES = ("N1", "N2", "N3", "N4")
 
+#: Issue #9342's motivating shape: this many sibling inverters whose output
+#: nets all carry the one label ``y``, so every one extracts as ``y`` (the
+#: #1540 collision) and the SPICE writer disambiguates them as ``y``,
+#: ``y$1``, ... only at write time. The schematic names them ``IN<i>``/``OUT<i>``
+#: per sibling.
+_SIBLINGS = 6
+_SIBLING_OUTPUTS = tuple(f"OUT{i}" for i in range(_SIBLINGS))
+
 
 def _draw_inverter(
     draw: Callable[[int, int, kdb.Box], None],
@@ -100,6 +108,29 @@ def write_gds(layout: kdb.Layout, path: Path) -> str:
     return str(path)
 
 
+def make_siblings() -> kdb.Layout:
+    """``_SIBLINGS`` independent inverters in a row, each gate labelled
+    ``IN<i>`` and each drain labelled ``y``: six distinct nets that all
+    extract under the one name ``y`` -- the sibling-collision shape of
+    #1540, and the case a display name alone cannot resolve (#9342)."""
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+
+    def draw(layer: int, datatype: int, box: kdb.Box) -> None:
+        top.shapes(layout.layer(layer, datatype)).insert(box)
+
+    def label(layer: int, datatype: int, text: str, x: int, y: int) -> None:
+        top.shapes(layout.layer(layer, datatype)).insert(
+            kdb.Text(text, kdb.Trans(x, y))
+        )
+
+    for index in range(_SIBLINGS):
+        x0 = index * _PITCH_NM
+        _draw_inverter(draw, label, x0, index, f"IN{index}")
+        label(67, 5, "y", x0 + 1800, 1800)  # on the drain strip, mid-height
+    return layout
+
+
 def _stage_output(nets: Mapping[str, str]) -> str:
     """An NMOS's drain, read as "the terminal that is not its VGND supply" --
     the orientation-independent spelling, so a rotated layout reads the same."""
@@ -161,6 +192,44 @@ def device_cards(netlist_path: str) -> list[str]:
         for line in Path(netlist_path).read_text().splitlines()
         if not line.startswith("* device instance")
     ]
+
+
+def sibling_reference(extract_report: Mapping, path: Path) -> str:
+    """The siblings' written netlist with each stage's output token replaced
+    by the schematic's ``OUT<i>`` -- the reference ``klt lvs`` compares
+    against. The writer tells the six ``y`` nets apart as ``y``, ``y$1``, ...
+    only here, so the token of stage ``i`` is read off its own devices: the
+    drain of the n-device whose gate is ``IN<i>``."""
+    text = Path(extract_report["netlist_path"]).read_text()
+    cards = text.replace("\n+", " ").splitlines()
+    schematic_name = {}
+    for card in cards:
+        if card.startswith("M") and " nfet " in card:
+            drain, gate = card.split()[1:3]
+            schematic_name[drain] = f"OUT{gate.removeprefix('IN')}"
+    assert sorted(schematic_name.values()) == sorted(_SIBLING_OUTPUTS), schematic_name
+    lines = [
+        line
+        if line.startswith("*")
+        else " ".join(schematic_name.get(token, token) for token in line.split(" "))
+        for line in text.splitlines()
+    ]
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def sibling_outputs(devices: list[dict]) -> dict[str, str]:
+    """``{input net: the output net of the inverter it drives}`` -- which
+    name each sibling's output carries, read off the n-device's own gate and
+    its non-supply terminal rather than trusted to position or to the shared
+    name."""
+    return {
+        device["nets"]["g"]: device["nets"]["d"]
+        if device["nets"]["s"].startswith("VGND")
+        else device["nets"]["s"]
+        for device in devices
+        if device["class"] == "nfet"
+    }
 
 
 def subckt_ports(cards: list[str]) -> list[str]:

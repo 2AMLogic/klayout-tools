@@ -25,7 +25,10 @@ SPAWN_CODEX="$(cd "$SCRIPT_DIR/.." && pwd)/spawn-codex.sh"
 # once here. Every case that needs one sets it on its own run_* / env line, and
 # the per-case `env -u` lists below stay as belt and braces. LOOM_DAEMON_BIN is
 # the caller's managed/probed daemon, never this suite's subject.
-unset LOOM_ROLE LOOM_MODEL LOOM_CODEX_AUTH_MODE_CHECK LOOM_RUNTIME LOOM_DAEMON_BIN
+# LOOM_PICK_JOURNAL is a dispatched caller's own step journal: the relay cases
+# below would drain — and remove — that real file, so each names its own
+# (#17083).
+unset LOOM_ROLE LOOM_MODEL LOOM_CODEX_AUTH_MODE_CHECK LOOM_RUNTIME LOOM_DAEMON_BIN LOOM_PICK_JOURNAL
 
 # THIS checkout's build, up front, or nothing (#10662): the boundary below is
 # the real `loom-daemon session-exec posture`, and spawn-codex.sh execs it.
@@ -65,6 +68,20 @@ assert_not_contains() {
         echo -e "  ${RED}FAIL${NC}: $msg"
         echo "    Expected NOT to contain: '$needle'"
         echo "    Actual: '$haystack'"
+    fi
+}
+
+assert_eq() {
+    local want="$1" got="$2" msg="$3"
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ "$got" == "$want" ]]; then
+        TESTS_PASSED=$((TESTS_PASSED + 1))
+        echo -e "  ${GREEN}PASS${NC}: $msg"
+    else
+        TESTS_FAILED=$((TESTS_FAILED + 1))
+        echo -e "  ${RED}FAIL${NC}: $msg"
+        echo "    Expected: '$want'"
+        echo "    Actual:   '$got'"
     fi
 }
 
@@ -336,6 +353,159 @@ out="$(host_refusal 'exec sleep 30')"
 assert_contains "probe abandoned (trigger=probe-deadline" "$out" "a wedged docker makes host abandon the probe"
 assert_not_contains "LOOM_SESSION_REFUSAL" "$out" "…which is NOT announced as SESSION_DOWN: the container may be running"
 assert_contains "rc=78" "$out" "…and refuses with 78 as it always did"
+
+# --- #17083: the pick journal crosses the container boundary ------------------
+# A session container cannot reach the host's LOOM_PICK_JOURNAL file (no
+# session image mounts the host's temp directory; a private-clone seat holds
+# no host path at all), so every journal write made inside one — a Judge's
+# `forge verdict-labels --sha` — was lost and the step ended as the line-only
+# `judge_step_v1 / reviewed`: 0 of 4,014 Codex Judge verdicts reached
+# judge_v1 in the week to 2026-12-06. The transport gives the container its
+# own copy of the file and appends the copy to the host's once the run has
+# exited. The REAL `session-exec host` runs below against a `docker` that IS
+# the container.
+JOURNAL_DOCKER_DIR="$TMPROOT/journal-docker"
+JOURNAL_LOG="$TMPROOT/journal-docker.log"
+JOURNAL_ROOT="$TMPROOT/journal-container-root"
+JOURNAL_HOST_DIR="$TMPROOT/journal-host"
+mkdir -p "$JOURNAL_DOCKER_DIR" "$JOURNAL_ROOT" "$JOURNAL_HOST_DIR"
+cat > "$JOURNAL_DOCKER_DIR/docker" <<'JOURNALDOCKER'
+#!/usr/bin/env bash
+# A session container's double for the pick-journal relay (#17083). It answers
+# the inspect ($JOURNAL_MOUNTS_JSON), records every `--env` the execs carry
+# and every exec itself in $JOURNAL_LOG, and answers the worker with its own
+# acknowledgement — after journaling $JOURNAL_LINES into the copy it was
+# given, as an in-container `forge verdict-labels` would. The transport's two
+# relay execs run against the container's own root, $JOURNAL_ROOT, so its
+# /tmp is never the host's. With JOURNAL_FAIL=1 they fail like a wedged
+# engine's.
+[[ "${1:-}" == inspect ]] && { printf '[{"State":{"Running":true},"Mounts":%s}]\n' "$JOURNAL_MOUNTS_JSON"; exit 0; }
+[[ "${1:-}" == exec ]] || exit 125
+shift
+journal=""
+while [[ "${1:-}" == -* ]]; do
+    case "$1" in
+        -i) shift;;
+        --workdir) shift 2;;
+        --env)
+            if [[ "$2" == *=* ]]; then value="${2#*=}"; else value="${!2:-<unset>}"; fi
+            printf 'env %s=%s\n' "${2%%=*}" "$value" >> "$JOURNAL_LOG"
+            [[ "${2%%=*}" == LOOM_PICK_JOURNAL ]] && journal="$value"
+            shift 2;;
+        *) shift 2;;
+    esac
+done
+shift   # the container
+printf 'exec %s\n' "$*" >> "$JOURNAL_LOG"
+case "$*" in
+    "loom-daemon session-exec protocol") echo loom-session-exec-v1; exit 0;;
+    "/bin/mkdir -p /tmp/loom-pick-journal")
+        [[ "${JOURNAL_FAIL:-}" != 1 ]] || { echo "simulated engine failure" >&2; exit 125; }
+        mkdir -p "$JOURNAL_ROOT/tmp/loom-pick-journal"; exit $?;;
+    "/bin/sh -c "*" loom-pick-journal /tmp/loom-pick-journal/"*)
+        [[ "${JOURNAL_FAIL:-}" != 1 ]] || { echo "simulated engine failure" >&2; exit 125; }
+        exec /bin/sh -c "$3" "$4" "$JOURNAL_ROOT$5";;
+    "loom-daemon session-exec worker --id "*" -- true")
+        [[ "$journal" == /tmp/loom-pick-journal/* && -n "${JOURNAL_LINES:-}" ]] && printf '%s\n' "$JOURNAL_LINES" >> "$JOURNAL_ROOT$journal"
+        printf '\036loom-session-clean:%s\037' "$5" >&2
+        exit 0;;
+esac
+echo "unsupported exec: $*" >&2
+exit 125
+JOURNALDOCKER
+chmod +x "$JOURNAL_DOCKER_DIR/docker"
+
+# journal_host <mounts json> [session-exec host args...]: the real
+# `session-exec host` for a `true` run, against the container double; its
+# stderr, then "rc=".
+journal_host() {
+    local mounts="$1" err rc
+    shift
+    rc=0
+    err="$(PATH="$JOURNAL_DOCKER_DIR:$PATH" JOURNAL_LOG="$JOURNAL_LOG" JOURNAL_ROOT="$JOURNAL_ROOT" \
+        JOURNAL_LINES="${JOURNAL_LINES:-}" JOURNAL_MOUNTS_JSON="$mounts" \
+        "$LOOM_DAEMON_SELF_BIN" session-exec host --container loom-codex-session-acct \
+        --workdir "$WS" "$@" -- true 2>&1 >/dev/null)" || rc=$?
+    printf 'rc=%s\n%s\n' "$rc" "$err"
+}
+
+JOURNAL_LINE1='{"kind":"reviewed","at":"2026-12-06T21:00:00Z","number":17083,"head_sha":"aaa111"}'
+JOURNAL_LINE2='{"kind":"applied","at":"2026-12-06T21:00:01Z","number":17083,"is_pr":true,"action":"approved","by":"verdict-labels","head_sha":"aaa111"}'
+JOURNAL_HOST="$JOURNAL_HOST_DIR/step-judge-17083-1.jsonl"
+JOURNAL_COPY="/tmp/loom-pick-journal/step-judge-17083-1.jsonl"
+# The container binds the workspace at path parity (as `session start` does)
+# and nothing else; with JOURNAL_PARITY=1 it also binds the host's journal
+# directory at its own path.
+JOURNAL_MOUNTS_WS="[{\"Type\":\"bind\",\"Source\":\"$WS\",\"Destination\":\"$WS\",\"RW\":true}"
+journal_mounts() {
+    if [[ "${1:-}" == parity ]]; then
+        printf '%s,{"Type":"bind","Source":"%s","Destination":"%s","RW":true}]' \
+            "$JOURNAL_MOUNTS_WS" "$JOURNAL_HOST_DIR" "$JOURNAL_HOST_DIR"
+    else
+        printf '%s]' "$JOURNAL_MOUNTS_WS"
+    fi
+}
+journal_at() { awk '/^exec \/bin\/mkdir/{print "mkdir"} /^exec loom-daemon session-exec worker/{print "worker"} /^exec \/bin\/sh -c/{print "read-back"}' "$JOURNAL_LOG" | tr '\n' ' '; }
+
+# The Codex adapter's launch names the host's file explicitly.
+: > "$JOURNAL_LOG"
+JOURNAL_LINES="$JOURNAL_LINE1"$'\n'"$JOURNAL_LINE2"
+out="$(journal_host "$(journal_mounts)" --env "LOOM_PICK_JOURNAL=$JOURNAL_HOST")"
+assert_contains "rc=0" "$out" "a dispatch carrying a pick journal exits as the run did (#17083)"
+assert_eq "$JOURNAL_LINE1"$'\n'"$JOURNAL_LINE2" "$(cat "$JOURNAL_HOST" 2>/dev/null)" \
+    "the writes the session journaled inside the container are in the host's file, in order, once the dispatch returns (#17083)"
+assert_contains "env LOOM_PICK_JOURNAL=$JOURNAL_COPY" "$(cat "$JOURNAL_LOG")" \
+    "the session is pointed at the container's own copy of the journal, by the host file's name (#17083)"
+assert_not_contains "$JOURNAL_HOST" "$(cat "$JOURNAL_LOG")" \
+    "…and the host's path never reaches the container (#17083)"
+assert_eq "mkdir worker read-back " "$(journal_at)" \
+    "the copy's directory is created before the run, and the copy is read back after it (#17083)"
+assert_eq "" "$(ls "$JOURNAL_ROOT/tmp/loom-pick-journal" 2>/dev/null)" \
+    "the container's copy is dropped once read (#17083)"
+assert_not_contains "pick journal" "$out" "…with nothing to report on stderr (#17083)"
+
+# A launch that names no journal — no exporter, a run-job exec — is untouched.
+: > "$JOURNAL_LOG"
+JOURNAL_LINES=""
+out="$(journal_host "$(journal_mounts)")"
+assert_contains "rc=0" "$out" "a dispatch naming no pick journal dispatches as before (#17083)"
+assert_not_contains "mkdir" "$(cat "$JOURNAL_LOG")" "…with no relay exec before the run (#17083)"
+assert_not_contains "/bin/sh" "$(cat "$JOURNAL_LOG")" "…and no read-back after it (#17083)"
+assert_not_contains "LOOM_PICK_JOURNAL" "$(cat "$JOURNAL_LOG")" "…and no journal invented for the session (#17083)"
+
+# Only what the container cannot reach is relayed: bound at its own path
+# inside, the host's file is written directly, as before.
+: > "$JOURNAL_LOG"
+out="$(journal_host "$(journal_mounts parity)" --env "LOOM_PICK_JOURNAL=$JOURNAL_HOST")"
+assert_contains "rc=0" "$out" "a container that binds the host's journal directory dispatches as before (#17083)"
+assert_contains "env LOOM_PICK_JOURNAL=$JOURNAL_HOST" "$(cat "$JOURNAL_LOG")" \
+    "…and is left the host's path, which it can write itself (#17083)"
+assert_not_contains "mkdir" "$(cat "$JOURNAL_LOG")" "…with no relay exec (#17083)"
+
+# A seat forwards the journal by name: docker copies it from the `docker`
+# child's environment, where the transport sets the copy's path.
+rm -f "$JOURNAL_HOST"
+: > "$JOURNAL_LOG"
+JOURNAL_LINES="$JOURNAL_LINE2"
+out="$(LOOM_PICK_JOURNAL="$JOURNAL_HOST" journal_host "$(journal_mounts)" --env LOOM_PICK_JOURNAL)"
+assert_contains "rc=0" "$out" "a seat's by-name journal dispatches as the run did (#17083)"
+assert_contains "env LOOM_PICK_JOURNAL=$JOURNAL_COPY" "$(cat "$JOURNAL_LOG")" \
+    "a bare name resolves, inside the container, to the copy (#17083)"
+assert_eq "$JOURNAL_LINE2" "$(cat "$JOURNAL_HOST" 2>/dev/null)" \
+    "…and the seat's writes land in the host's file (#17083)"
+
+# A journal failure never changes what the caller prints or runs: a wedged
+# engine on both relay execs is named on stderr, and the run's exit stands.
+rm -f "$JOURNAL_HOST"
+: > "$JOURNAL_LOG"
+JOURNAL_LINES="$JOURNAL_LINE2"
+out="$(JOURNAL_FAIL=1 journal_host "$(journal_mounts)" --env "LOOM_PICK_JOURNAL=$JOURNAL_HOST")"
+assert_contains "rc=0" "$out" "a failed relay never changes the run's exit (#17083)"
+assert_contains "pick journal directory not created in loom-codex-session-acct (docker exec exited 125: simulated engine failure)" "$out" \
+    "…and a directory that could not be created is named, with docker's own line (#17083)"
+assert_contains "pick journal not relayed from loom-codex-session-acct (docker exec exited 125: simulated engine failure)" "$out" \
+    "…as is a copy that could not be read back (#17083)"
+assert_eq "" "$(cat "$JOURNAL_HOST" 2>/dev/null)" "…and nothing is invented for the host's file (#17083)"
 
 # Escape hatch: keep the requested Codex sandbox (needs a userns-capable profile).
 out="$(session_run "$(state true "$HOST_LABEL")" env LOOM_CODEX_CONTAINER_SANDBOX=codex bash "$SPAWN_CODEX" -p "hi" --dangerously-skip-permissions)"

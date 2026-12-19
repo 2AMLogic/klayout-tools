@@ -10,7 +10,7 @@ from klayout_tools.extract_report import (
     _case_collision_warnings,
     detect_case_colliding_net_names,
 )
-from klayout_tools.lvs_mismatch import _annotate_case_collision_merges
+from klayout_tools.lvs_net_merge_split import _annotate_case_collision_merges
 
 
 def test_detects_case_only_difference():

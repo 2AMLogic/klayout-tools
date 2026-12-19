@@ -35,31 +35,11 @@ else
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
-# Find the repository root by looking for .loom directory
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        # Check if this is a worktree by looking for .git file
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            local main_repo
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then
-                echo "$main_repo"
-                return 0
-            fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
+# shellcheck source=../scripts/lib/repo-root.sh
+source "$SCRIPT_DIR/../scripts/lib/repo-root.sh"
 
-REPO_ROOT=$(find_repo_root)
+# Find the repository root by looking for .loom directory
+REPO_ROOT="$(_find_workspace_root_from || true)"
 if [[ -z "$REPO_ROOT" ]]; then
     echo "Error: Not in a Loom workspace (.loom directory not found)" >&2
     echo "Run 'loom help' or initialize Loom in this repository" >&2

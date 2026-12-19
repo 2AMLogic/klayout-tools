@@ -19,7 +19,9 @@ the missing report-vs-environment check.
 binary-engine contract of ``docs/cli/drc.md`` (issue #5660):
 
 - A report carrying ``provenance.klayout_module_version`` is
-  *binary-backed* (``klt drc --engine klayout``): ``klayout_version`` is the
+  *binary-backed* (``klt drc --engine klayout``, and since issue #9670 the
+  ``klayout-runset`` engine of ``klt lvs``/``klt extract``):
+  ``klayout_version`` is the
   standalone application's own ``-v``, ``klayout_module_version`` the pip
   wheel. Comparing ``klayout_version`` with the running wheel rejects the
   very environment that wrote the report and accepts one in which both

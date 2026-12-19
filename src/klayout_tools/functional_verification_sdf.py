@@ -53,7 +53,7 @@ from .functional_verification_base import (
     DEFAULT_SDF_CORNER,
     DEFAULT_SDF_ENTRIES,
     SDF_ANNOTATE_MODULE,
-    SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS,
+    SDF_BENIGN_DIAGNOSTIC_CLASSES,
     SDF_CORNERS,
     SDF_DIAGNOSTIC_LINE_RE,
     SDF_DIAGNOSTIC_MARKERS,
@@ -948,19 +948,16 @@ def _sdf_cell_delay_spans(
 
 
 def _sdf_cell_entry_removals(
-    text: str, cell_start: int, droppable: Callable[[str], bool]
+    text: str, syntax: str, cell_start: int, droppable: Callable[[str], bool]
 ) -> tuple[list[tuple[int, int]], int]:
-    """``([spans to cut], how many entries that accounts for)`` for one
-    ``(CELL ...)`` block -- the per-cell half of every counted-exemption drop
-    pass in this module (issue #2285's alias-port drop and issue #2363's
-    physical-only-destination drop both route through here), including the
-    structural cleanup.
+    """Return the removal spans and entry count for one ``(CELL ...)``.
 
-    ``droppable`` is the only thing that differs between the passes: it is
-    handed one delay entry's full text and returns whether that entry is to
-    be removed. Everything else -- clause walking, counting, and the emptied-
-    clause cleanup Icarus's own parser forces -- is identical for both, so it
-    lives here once rather than being copied per pass.
+    The counted-exemption passes share clause walking and cleanup here
+    (#2285, #2363). Each pass supplies its own ``droppable`` predicate.
+
+    Scan ``syntax`` for clause boundaries, using its offsets to pass the
+    original delay entries from ``text`` to ``droppable``. A syntax mask
+    lets the scanner ignore comments and literals that contain parentheses.
 
     The returned spans are not always the entry spans themselves: emptying a
     delay-type clause returns *that clause's* span instead (Icarus rejects a
@@ -972,7 +969,7 @@ def _sdf_cell_entry_removals(
     ``Invalid DELAYFILE format``. The count is always the number of
     *entries* dropped, however they were cut.
     """
-    spans = _sdf_cell_delay_spans(text, cell_start)
+    spans = _sdf_cell_delay_spans(syntax, cell_start)
     if spans is None:
         return [], 0
     delay_span, type_spans = spans
@@ -981,7 +978,7 @@ def _sdf_cell_entry_removals(
     emptied_type_spans: list[tuple[int, int]] = []
     dropped = 0
     for type_start, type_end in type_spans:
-        entry_spans = _sdf_top_level_clauses(text, type_start + 1, type_end - 1)
+        entry_spans = _sdf_top_level_clauses(syntax, type_start + 1, type_end - 1)
         doomed = [
             (start, end) for start, end in entry_spans if droppable(text[start:end])
         ]
@@ -1106,13 +1103,16 @@ def _drop_sdf_interconnect_entries(
     """
     removed_spans: list[tuple[int, int]] = []
     dropped = 0
-    pattern = (
-        r'\(CELL\s*\(CELLTYPE\s+"[^"]+"\s*\)\s*\(INSTANCE\s*\)'
-        if top_only
-        else r"\(CELL\b"
-    )
-    for cell_match in re.finditer(pattern, text):
-        spans, count = _sdf_cell_entry_removals(text, cell_match.start(), droppable)
+    if top_only:
+        syntax = _sdf_syntax(text)
+        pattern = r'\(\s*CELL\s*\(\s*CELLTYPE\s+"[^"]+"\s*\)\s*\(\s*INSTANCE\s*\)'
+    else:
+        syntax = text
+        pattern = r"\(CELL\b"
+    for cell_match in re.finditer(pattern, syntax):
+        spans, count = _sdf_cell_entry_removals(
+            text, syntax, cell_match.start(), droppable
+        )
         removed_spans.extend(spans)
         dropped += count
 
@@ -1611,7 +1611,7 @@ _VERILOG_SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 #: A bare ``IOPATH`` entry's two port specs: an optionally edge-qualified
 #: input port and the output port.
 _SDF_IOPATH_HEAD_RE = re.compile(
-    r"\(IOPATH\s+(?:\(\s*(?:posedge|negedge)\s+(?P<edge_src>[^()\s]+)\s*\)"
+    r"\(\s*IOPATH\s+(?:\(\s*(?:posedge|negedge)\s+(?P<edge_src>[^()\s]+)\s*\)"
     r"|(?P<src>[^()\s]+))\s+(?P<dst>[^()\s]+)"
 )
 
@@ -1776,7 +1776,7 @@ def _drop_sdf_iopath_arcs(
             arcs.add((celltype or "", *arc))
             return True
 
-        spans, count = _sdf_cell_entry_removals(text, cell.start(), droppable)
+        spans, count = _sdf_cell_entry_removals(text, text, cell.start(), droppable)
         removed_spans.extend(spans)
         dropped += count
     if not dropped:
@@ -2315,14 +2315,15 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     `vvp` exits ``0`` in every SDF failure mode (spike §3.3).
 
     The second element counts diagnostics that matched
-    :data:`SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS` and were therefore excluded from
-    ``actionable`` -- a real ``write_sdf`` emits ``TIMINGCHECK`` sections
-    Icarus does not implement, and a gate that rejected them would reject
-    every real post-route SDF. Counting them, rather than silently discarding
-    them the way this function did before issue #1102, is what lets a caller
-    distinguish a scan with no observed benign diagnostic from one that
-    observed dropped TIMINGCHECKs -- both otherwise report ``annotated: true``
-    identically. These counts do not establish complete annotation coverage.
+    :data:`SDF_BENIGN_DIAGNOSTIC_CLASSES` and were therefore excluded from
+    ``actionable``, under the class each maps to: a real ``write_sdf`` emits
+    ``TIMINGCHECK`` sections Icarus does not implement, and under ``-sdf-warn``
+    it prints ``COND not supported.`` for each ``iopath_cond_unsupported``
+    entry (issue #9917); rejecting the former would reject every real
+    post-route SDF. Counting them rather than silently discarding them (as
+    this function did before issue #1102) lets a caller tell a scan that
+    observed dropped TIMINGCHECKs from one that did not, though both report
+    ``annotated: true``; the counts establish no coverage themselves.
 
     A marker-bearing line is classified at all only once it matches
     :data:`SDF_DIAGNOSTIC_LINE_RE` -- the ``SDF WARNING:``/``SDF ERROR:``
@@ -2392,15 +2393,14 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
                 continue
             benign_class = next(
                 (
-                    benign
-                    for benign in SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS
-                    if benign in stripped
+                    klass
+                    for marker, klass in SDF_BENIGN_DIAGNOSTIC_CLASSES.items()
+                    if marker in stripped
                 ),
                 None,
             )
             if benign_class is not None:
-                key = benign_class.lower()
-                dropped[key] = dropped.get(key, 0) + 1
+                dropped[benign_class] = dropped.get(benign_class, 0) + 1
                 continue
             actionable.append(stripped)
     return actionable, dropped

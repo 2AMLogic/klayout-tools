@@ -214,16 +214,17 @@ from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from .env_provenance import find_repo_root
 from .env_provenance import repo_relative_path as repo_relative_path
+from .env_provenance_repo import checkout_roots
 from .functional_verification_base import (  # noqa: F401 - public re-exports
     DEFAULT_SDF_CORNER,
     DEFAULT_SDF_ENTRIES,
     SDF_ALIAS_PORT_DROPPED_CLASS,
     SDF_ANNOTATE_MODULE,
-    SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS,
+    SDF_BENIGN_DIAGNOSTIC_CLASSES,
     SDF_BUILD_ARGS,
     SDF_BUS_BIT_MODPATH_DROPPED_CLASS,
+    SDF_COND_UNSUPPORTED_DROPPED_CLASS,
     SDF_CORNERS,
     SDF_DIAGNOSTIC_LINE_RE,
     SDF_DIAGNOSTIC_MARKERS,
@@ -1743,8 +1744,8 @@ def run_functional_verification(
     request_doc, request_dir = load_request_arg(request, base_dir=base_dir)
     output_dir = _resolve_output_dir(request_dir, output_dir)
     # Issue #6762: every `{path, scope}` envelope in the report is relative to
-    # the *request's* repo, never the cwd's, so one run yields one report.
-    repo_root = find_repo_root(request_dir)
+    # the *request's* repo, never the cwd's, so one run yields one report (#9510).
+    repo_root, out_root = checkout_roots(request_dir)
 
     engine = _resolve_engine(request_doc)
 
@@ -1800,29 +1801,26 @@ def run_functional_verification(
 
     # Add feature-specific flags first so the caller's build args compose last.
     build_args: list[str] = []
-    # The Verilog toplevel actually passed to `-s`/cocotb's `hdl_toplevel`
-    # for this build+test -- the real DUT unless `options.sdf` swaps in the
-    # generated wrapper (issue #1056).
+    # The Verilog toplevel passed to `-s`/cocotb's `hdl_toplevel`: the real DUT
+    # unless `options.sdf` swaps in the generated wrapper (issue #1056).
     build_hdl_toplevel = hdl_toplevel
     # `environment.sdf.dropped` classes decided *before* the run, by
-    # `prepare_sdf_annotation`'s SDF-text normalization passes, rather than by
-    # the post-run transcript scan (issue #2285). Merged with the scan's own
-    # counts once the run is over.
+    # `prepare_sdf_annotation`'s SDF-text normalization passes rather than the
+    # post-run transcript scan (issue #2285); merged with the scan's own counts.
     sdf_pre_dropped_counts: dict[str, int] = {}
     # Per-class dropped cell arcs, for a class that names them (issue #2885).
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]] = {}
-    # Instances renamed by issue #2897's escaped-divider rewrite, reported
-    # as `environment.sdf.renamed` (absent when empty).
+    # Escaped-divider instance renames (issue #2897), reported as `sdf.renamed`.
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
     # What `$sdf_annotate` actually reads (normalized/split copies).
     sdf_paths: list[str] = []
+    sdf_vvp_args: list[str] = []  # after the compiled design: #9917's -sdf-warn
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
-        # The engine version is probed here, on the SDF branch only, so a
-        # monkeypatch of this module's `_engine_version` still takes effect;
-        # `prepare_sdf_annotation` receives the resolved value.
+        # Probed on the SDF branch only, so a monkeypatch of `_engine_version`
+        # still takes effect; `prepare_sdf_annotation` receives the value.
         prepared = prepare_sdf_annotation(
             sdf,
             engine_version=_engine_version(engine),
@@ -1838,6 +1836,7 @@ def run_functional_verification(
         build_hdl_toplevel = prepared.build_hdl_toplevel
         build_args += prepared.build_args
         sdf_paths = prepared.sdf_paths
+        sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
@@ -1888,6 +1887,7 @@ def run_functional_verification(
                 build_log=build_log,
                 test_log=test_log,
                 sdf=sdf,
+                sdf_vvp_args=sdf_vvp_args,
                 sdf_pre_dropped_counts=sdf_pre_dropped_counts,
                 sdf_pre_dropped_arcs=sdf_pre_dropped_arcs,
                 sdf_renamed=sdf_renamed,
@@ -1921,7 +1921,7 @@ def run_functional_verification(
     )
     run_specs = _initial_state_run_specs(
         initial_state,
-        plusargs,
+        [*sdf_vvp_args, *plusargs],
         engine=engine,
         output_dir=output_dir,
         results_xml=results_xml,
@@ -1964,7 +1964,7 @@ def run_functional_verification(
             engine=engine,
             module=module,
             build_log=build_log,
-            repo_root=repo_root,
+            repo_root=out_root,
         )
     )
     run_inputs.normalize_failure_messages(tests, request_dir)
@@ -1977,7 +1977,7 @@ def run_functional_verification(
             test_dir=output_dir,
             build_dir=build_dir,
             info_path=coverage_info_path,
-            repo_root=repo_root,
+            repo_root=out_root,
         )
 
     # Resolve a requested waveform after the run verdict and coverage are known.
@@ -2006,11 +2006,11 @@ def run_functional_verification(
                 "engine_version": _engine_version(engine),
                 "tools": tools,
                 "cocotb_version": _cocotb_version(),
-                "results_xml": _hashed_path_envelope(results_xml, repo_root=repo_root),
+                "results_xml": _hashed_path_envelope(results_xml, repo_root=out_root),
                 # Additive (issue #3013): the simulator/cocotb console and build
                 # transcripts, named by path (never inlined) like `results_xml`.
-                "test_log": _hashed_path_envelope(test_log, repo_root=repo_root),
-                "build_log": _hashed_path_envelope(build_log, repo_root=repo_root),
+                "test_log": _hashed_path_envelope(test_log, repo_root=out_root),
+                "build_log": _hashed_path_envelope(build_log, repo_root=out_root),
                 "random_seed": _extract_random_seed_property(results_xml),
                 # Retyped (issue #5784) to [{source, defines}]; `[]` when absent.
                 "source_defines": _source_defines_envelope(source_defines, repo_root),

@@ -5,7 +5,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.mom import MomError, run_mom, write_touchstone_s2p
+from klayout_tools.mom import MomError, _stackup_boxes, run_mom, write_touchstone_s2p
 
 
 def test_write_touchstone_s2p_known_good_output():
@@ -160,3 +160,49 @@ def test_repeated_conductor_requires_consistent_conductivity(tmp_path):
 
     with pytest.raises(MomError, match="conductor 'wire' has conflicting conductivity"):
         run_mom(str(gds), str(spec))
+
+
+def test_stackup_reads_exact_outlines_in_top_cell_coordinates():
+    layout = kdb.Layout()
+    layout.dbu = 0.5
+    top = layout.create_cell("TOP")
+    child = layout.create_cell("WINDINGS")
+    top.insert(kdb.CellInstArray(child.cell_index(), kdb.Trans(20, 40)))
+
+    ring = kdb.Polygon(kdb.Box(0, 0, 20, 20))
+    ring.insert_hole(kdb.Box(4, 4, 8, 8))
+    child.shapes(layout.layer(1, 0)).insert(ring)
+    path = kdb.Path([kdb.Point(0, 0), kdb.Point(20, 0)], 4, 4, 6)
+    child.shapes(layout.layer(2, 0)).insert(path)
+    child.shapes(layout.layer(3, 0)).insert(kdb.Box(0, 0, 20, 20))
+
+    spec = {
+        "stackup": [
+            {"layer": "1/0", "conductor": "ring", "z0_um": 1, "z1_um": 2},
+            {"layer": "2/0", "conductor": "path", "z0_um": 3, "z1_um": 4},
+            {"layer": "3/0", "conductor": "box", "z0_um": 5, "z1_um": 6},
+        ]
+    }
+    _, _, outlines, _ = _stackup_boxes(layout, top, spec, "stackup.json")
+
+    (ring_outline,) = outlines["ring"]
+    assert (ring_outline["z0_um"], ring_outline["z1_um"]) == (1, 2)
+    assert {tuple(point) for point in ring_outline["points_um"]} == {
+        (10, 20),
+        (10, 30),
+        (20, 30),
+        (20, 20),
+    }
+    (hole,) = ring_outline["holes_um"]
+    assert {tuple(point) for point in hole} == {(12, 22), (12, 24), (14, 24), (14, 22)}
+
+    (path_outline,) = outlines["path"]
+    assert (path_outline["z0_um"], path_outline["z1_um"]) == (3, 4)
+    assert path_outline["holes_um"] == []
+    assert {tuple(point) for point in path_outline["points_um"]} == {
+        (8, 19),
+        (8, 21),
+        (23, 21),
+        (23, 19),
+    }
+    assert outlines["box"] == []

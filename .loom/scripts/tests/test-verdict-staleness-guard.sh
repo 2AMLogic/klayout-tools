@@ -1668,6 +1668,27 @@ v_case 291 "$V_COMMIT,${W_LABEL_JUDGE/loom-fleet-dispatch/Loom-Fleet-Dispatch}";
 run_guard 291
 assert_eq "12" "$RC" "(w2) label actor matches the marker author case-insensitively -> STALE"
 
+# (w2b) the mirror of (w2): now it is the MARKER's login that is mixed-case and
+# the label actor's that is lower — so the compare must lower-case BOTH sides,
+# not only the actor's. Trusted through its MEMBER association (the fleet-App
+# pattern in the trust stub is case-sensitive).
+reset_state
+pr_json 296 "$SHA_B" "loom:changes-requested"
+{ echo "["; authored_verdict_comment "2026-11-01T10:00:00Z" "$SHA_A" "changes-requested" "Operator-One" "MEMBER"; echo "]"; } > "$STUB_DIR/comments-296.json"
+printf '[%s]' "$V_COMMIT,${V_LABEL_OP/operator1/operator-one}" > "$STUB_DIR/timeline-296.json"; echo write > "$STUB_DIR/perm-operator-one"
+run_guard 296 --clear
+assert_eq "12/STALE/1" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(w2b) mixed-case marker author vs lower-case label actor -> same identity, not a send-back: STALE"
+
+# (w2c) the same mixed-case marker author, but a genuinely different login on
+# the label -> still a send-back.
+reset_state
+pr_json 297 "$SHA_B" "loom:changes-requested"
+{ echo "["; authored_verdict_comment "2026-11-01T10:00:00Z" "$SHA_A" "changes-requested" "Operator-One" "MEMBER"; echo "]"; } > "$STUB_DIR/comments-297.json"
+printf '[%s]' "$V_COMMIT,$V_LABEL_OP" > "$STUB_DIR/timeline-297.json"; echo write > "$STUB_DIR/perm-operator1"
+run_guard 297 --clear
+assert_eq "0/FRESH/0" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(w2c) mixed-case marker author, different label actor -> send-back: FRESH"
+assert_eq "" "$WRITES$COMMENTS_POSTED$DAEMON" "(w2c) nothing cleared or written"
+
 # (w3) an explicit hold still suppresses the clear on the new STALE path.
 v_case 292 "$V_COMMIT,$W_LABEL_JUDGE"; echo write > "$STUB_DIR/perm-$FLEET_LOGIN"
 pr_json 292 "$SHA_B" "loom:changes-requested" "loom:blocked"

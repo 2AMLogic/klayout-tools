@@ -73,9 +73,9 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Two levels up from either layout this ships in: defaults/scripts/<this> or
-# the installed .loom/scripts/<this> — both are exactly repo-root/X/scripts/.
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 
 if [[ -t 2 ]]; then
     RED='\033[0;31m'; BLUE='\033[0;34m'; NC='\033[0m'

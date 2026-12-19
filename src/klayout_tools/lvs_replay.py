@@ -17,9 +17,9 @@ from typing import Any
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
+from .lvs_portable import explicit_pdk_root, portable_lvs_replay
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
-from .place_and_route_portable import portable_response
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -176,8 +176,9 @@ def rerun_with_conversion_paths(
     run: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Resolve portable gate-level conversion inputs and compare in the
-    report's path convention, anchored to the repository that holds the report.
-    The reconstructed request is private to this rerun."""
+    report's path convention, anchored to the repository that holds the
+    report: the same walk, given the same artifacts directory, as the original
+    run's (issue #9514). The reconstructed request is private to this rerun."""
     ref = request["reference"]
     root = ref.get("pdk_root")
     files = ref.get("pin_order_files", [])
@@ -191,7 +192,7 @@ def rerun_with_conversion_paths(
     if any(is_pdk_root_token(path) for path in paths):
         resolved_variant = variant or get_path(committed, ("provenance", "pdk", "name"))
         try:
-            install = find_pdk(variant=resolved_variant)
+            install = find_pdk(variant=resolved_variant, root=explicit_pdk_root(root))
             pdk_root = install["root"]
             ref["pdk"] = install["variant"]
         except PdkNotFoundError as exc:
@@ -212,8 +213,9 @@ def rerun_with_conversion_paths(
         # Keep the original request echo. The selected library variant is
         # independently recorded and compared in provenance.pdk.name.
         fresh["reference_conversion"]["pdk"] = variant
-    return portable_response(
+    return portable_lvs_replay(
         fresh,
+        committed,
         request_dir=os.path.dirname(os.path.abspath(report_path)),
         pdk_root=pdk_root,
     )
@@ -229,14 +231,20 @@ def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
     A recorded pair list is passed through as given (shallow-copied), so a
     malformed committed entry is rejected by the hint parser on replay rather
     than silently becoming a valid one. The other ``request.hints`` entries
-    (``equivalent_pins``, ``short_nets``, ``layout_short_nets``) are not
-    echoed and stay best-effort. The ``options.derive_net_anchors`` pairs
+    (``equivalent_pins``, ``layout_short_nets``) are not echoed and stay
+    best-effort. Issue #9731: the ``klayout-runset`` engine echoes the
+    request's ``hints`` verbatim (its ``short_nets.nets`` groups) as a
+    top-level ``hints`` field, which is replayed here as given. The
+    ``options.derive_net_anchors`` pairs
     (issue #9146) are not declarations and are not replayed here: they live
     in ``derived_net_anchors``, name nets of one extraction, and are derived
     again by the opt-in that :func:`_derive_net_anchors_replay_options`
     re-asserts.
     """
     hints: dict[str, Any] = {}
+    echoed = committed.get("hints")
+    if isinstance(echoed, dict) and echoed:
+        hints.update(echoed)
     applied = committed.get("constant_nets_applied")
     if isinstance(applied, dict) and applied:
         hints["constant_nets"] = dict(applied)

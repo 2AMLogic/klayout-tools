@@ -91,23 +91,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo "."
 
 # Resolve the consuming repo's root, so CANONICAL_GUARD (below) points at the
 # right `.claude/skills/repo/hooks/...` regardless of WHERE this dispatcher
-# itself lives:
+# itself lives. One rule, in lib/repo-root.sh (#16397):
 #
-#   - Legacy/project-level wiring: SCRIPT_DIR is <repo>/.loom/hooks (the
-#     settings entry resolves to the main worktree's copy even from a linked
-#     worktree), so ../../ is the repo root. This is the historical behavior,
-#     preserved byte-for-byte when LOOM_PROJECT_ROOT is unset.
-#   - Machine-level wiring (Epic #3835 Phase 5, #4262): this file runs from
-#     the shared checkout (SCRIPT_DIR is <checkout>/defaults/hooks), where
-#     SCRIPT_DIR-relative resolution would point outside the consuming repo
-#     entirely. The user-scope command wrapper (provision-hooks.sh) resolves
-#     the worktree-aware repo root BEFORE exec'ing this dispatcher and passes
-#     it via LOOM_PROJECT_ROOT, so that root is preferred when set.
+#   - $LOOM_PROJECT_ROOT, when the hook wiring resolved it. Both wirings pass
+#     it: the project-level settings.json entry / hook-wiring.sh, and the
+#     user-scope wrapper (provision-hooks.sh, Epic #3835 Phase 5, #4262) that
+#     runs this dispatcher from the shared checkout for a consuming repo.
+#   - else the cwd's git root.
 #
-# VENDORED_GUARD is always a SCRIPT_DIR-relative sibling — correct in both
-# layouts, since guard-destructive-generic.sh ships alongside this dispatcher
-# either way.
-CANONICAL_ROOT="${LOOM_PROJECT_ROOT:-$SCRIPT_DIR/../..}"
+# Never SCRIPT_DIR/../..: that is the repo root only for a project-level
+# copy-mode install — the shared checkout for machine-level wiring, and the
+# Loom payload for a linked install. With no root at all (not a git checkout,
+# no env), the cwd is the best remaining guess for the consuming repo.
+#
+# VENDORED_GUARD is always a SCRIPT_DIR-relative sibling — correct in every
+# layout, since guard-destructive-generic.sh ships alongside this dispatcher.
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../scripts/lib/repo-root.sh" 2>/dev/null || true
+CANONICAL_ROOT="$(_find_guard_root 2>/dev/null || echo "${LOOM_PROJECT_ROOT:-$PWD}")"
 CANONICAL_GUARD="$CANONICAL_ROOT/.claude/skills/repo/hooks/guard-destructive.sh"
 # Vendored copy of the canonical guard, shipped by Loom for standalone repos.
 VENDORED_GUARD="$SCRIPT_DIR/guard-destructive-generic.sh"

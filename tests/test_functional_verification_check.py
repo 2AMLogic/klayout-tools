@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from klayout_tools import functional_verification as fv
+from klayout_tools._digest import legacy_combined_content_hash
 from klayout_tools.cli import main
 from test_functional_verification import (
     _RESULTS_XML_WITH_SKIP,
@@ -81,11 +82,23 @@ def rtl(tmp_path, monkeypatch, capsys):
     return request, report
 
 
-def test_rtl_round_trip_and_drift(rtl, tmp_path, capsys):
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
+def test_rtl_round_trip_and_drift(rtl, tmp_path, capsys, legacy):
     request, report = rtl
+    original = json.loads(report.read_text())
+    if legacy:
+        sources = [
+            str(tmp_path / name) for name in json.loads(request.read_text())["sources"]
+        ]
+        digest = legacy_combined_content_hash(sources)
+        assert (
+            digest is not None
+            and digest != original["provenance"]["input"]["content_hash"]
+        )
+        original["provenance"]["input"]["content_hash"] = digest
+        report.write_text(json.dumps(original))
     assert _check(request, report, capsys, 0, "--outdir", tmp_path / "unused") == {}
     assert not (tmp_path / "unused").exists()
-    original = json.loads(report.read_text())
     source = tmp_path / "util.v"
     source.write_bytes(b"// new RTL")
     drift = _check(request, report, capsys, 3)

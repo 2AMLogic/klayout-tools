@@ -137,9 +137,12 @@ def test_four_port_minimal_routes_both_and_passes_the_full_deck(pdk_root, tmp_pa
     assert report["unrouted_nets"] == []
     assert all(net["routed"] for net in report["nets"])
     # Readback: the met1 intermediate pads are the 0.32um floor squares
-    # (upper edge y = 1.160um), the terminal li1/met2 pads stay 0.42um, and
-    # the neighbour's straight met1 trace (lower edge y = 1.330um) clears
-    # them by 0.170um against met1.space.1's 0.140um.
+    # (upper edge y = 1.160um) and the route-layer met2 terminal pads stay
+    # 0.42um, while the li1 pads -- the terminal pads on the ports' own
+    # layer, which the mode sizes too since #9526 -- are their 0.17um floor
+    # squares inside the fixture's own 0.42um li1 squares. The
+    # neighbour's straight met1 trace (lower edge y = 1.330um) clears the
+    # met1 pads by 0.170um against met1.space.1's 0.140um.
     layout = kdb.Layout()
     layout.read(str(output))
     top = layout.cell("result")
@@ -157,7 +160,7 @@ def test_four_port_minimal_routes_both_and_passes_the_full_deck(pdk_root, tmp_pa
     for x_um in (1.000, 5.000):
         li1_box = shapes_at(_LI1, x_um, 1.000)[0].bbox()
         met2_box = shapes_at(_MET2, x_um, 1.000)[0].bbox()
-        assert (li1_box.right - li1_box.left) * dbu == pytest.approx(0.42)
+        assert (li1_box.right - li1_box.left) * dbu == pytest.approx(0.17)
         assert (met2_box.right - met2_box.left) * dbu == pytest.approx(0.42)
         met1_shapes = [
             shape
@@ -197,10 +200,16 @@ def test_four_port_omitted_and_false_compose_identical_gds(pdk_root, tmp_path):
 
 
 def test_same_pair_is_terminal_one_net_and_intermediate_another(pdk_root, tmp_path):
-    """(met1, via1) terminal for one net's single-hop drop, intermediate for
-    another net's ladder, in one minimal-ladder request: each draws its own
-    size from the same pair key."""
-    # x: met1 pad at (1.0, 1.0) (single via1 hop up to a met2 backbone);
+    """(met1, via1) route-side terminal for one net's single-hop drop,
+    intermediate for another net's ladder, in one minimal-ladder request:
+    each draws its own size from the same pair key.
+
+    Net x routes on metal2, so the terminal pad the mode leaves at the
+    baseline is its met1 landing (#9526 sizes only the port-layer terminal
+    pad); x's other landing, on x2's own met2 layer, takes the port-layer
+    floor from the same request."""
+    # x: met2 pad at (1.0, 3.0) (port x2, one via1 hop down to a met1
+    # backbone; x1 itself sits on met1 and takes no drop);
     # y: li1 pads at (5.0, 1.0)/(7.0, 1.0) (li1->met1->met2 ladder) -- the
     # ladder's met1 pads sit far from x's, so neither conflicts.
     pins_path = _write_square_pads_gds(
@@ -256,6 +265,7 @@ def test_same_pair_is_terminal_one_net_and_intermediate_another(pdk_root, tmp_pa
                     {"block": "p", "port": "x1"},
                     {"block": "p", "port": "x2"},
                 ],
+                "layer_role": "metal2",
             },
             {
                 "net": "y",
@@ -283,14 +293,22 @@ def test_same_pair_is_terminal_one_net_and_intermediate_another(pdk_root, tmp_pa
         return [
             shape.bbox()
             for shape in top.shapes(out.layer(*layer)).each()
-            if shape.bbox().left <= x_um / dbu <= shape.bbox().right
+            if shape.is_box()
+            and shape.bbox().left <= x_um / dbu <= shape.bbox().right
             and shape.bbox().bottom <= y_um / dbu <= shape.bbox().top
         ]
 
-    # x's met1 pad is the terminal side of its single via1 hop: 0.42um.
-    x_met1 = boxes_containing(_MET1, 1.000, 1.000)
-    assert x_met1, "no met1 pad at x1"
+    # x's met1 pad is the route-side terminal of its single via1 hop: the
+    # 0.42um baseline, which the mode never shrinks.
+    x_met1 = boxes_containing(_MET1, 1.000, 3.000)
+    assert x_met1, "no met1 pad at x2"
     assert (x_met1[0].right - x_met1[0].left) * dbu == pytest.approx(0.42)
+    # x's other landing is the terminal pad on x2's own layer: the
+    # port-layer floor for (met2, via1), met2.enclosing_adjacent.via.1's
+    # 0.32um, where the mode off drew the 0.42um baseline.
+    x_met2 = boxes_containing(_MET2, 1.000, 3.000)
+    assert x_met2, "no met2 pad at x2"
+    assert (x_met2[0].right - x_met2[0].left) * dbu == pytest.approx(0.32)
     # y's met1 pads are intermediate: the two concentric squares merge to
     # the 0.32um adjacent-edge floor, not the 0.42um baseline.
     for x_um in (5.000, 7.000):

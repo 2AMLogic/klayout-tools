@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import json
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools.cli import main
-from klayout_tools.pex import _resistance_graph_echo
-from test_pex import _STRAP_GDS, _pex_strapped
+from klayout_tools.cli.pex_text import _print_text
+from klayout_tools.pex import _resistance_graph_echo, run_pex
+from test_pex import _SKIP_NO_NGSPICE, _STRAP_GDS, _pex_strapped
+from test_pex_multi_top import _make_two_top_resistor_layout, _two_top_request
 
 
 def test_resistance_graph_echo_carries_terminals_and_pair_matrix():
@@ -60,6 +63,7 @@ def test_resistance_graph_echo_carries_terminals_and_pair_matrix():
     }
     echo = _resistance_graph_echo(parasitics, 0.5)
     assert echo["r_cut_ohm"] == 0.5
+    assert (echo["graph_derived_nets"], echo["legacy_nets"]) == (0, 2)
     tree, via_net = echo["nets"]
     assert tree["terminals"] == ["device@0,0", "device@2,0", "device@4,0"]
     assert tree["pair_resistance_ohm"] == [
@@ -123,3 +127,49 @@ def test_cli_pex_resistance_graph_json_echoes_graph_fields(tmp_path, capsys):
     assert net["resistance_source"] == "graph"
     assert len(net["terminals"]) == 2
     assert net["pair_resistance_ohm"][0][1] == net["selected_resistance_ohm"]
+
+
+@_SKIP_NO_NGSPICE
+@pytest.mark.parametrize("network", [False, True])
+def test_mixed_coverage_per_top_and_combined(tmp_path, capsys, network):
+    layout = _make_two_top_resistor_layout()
+    # RESA's first head has a pin and two open landings on its long li1 lead.
+    a = layout.cell("RESA")
+    a.shapes(layout.layer(67, 20)).insert(kdb.Box(-2100, 200, 1500, 800))
+    for x in (-2000, 500):
+        a.shapes(layout.layer(67, 44)).insert(kdb.Box(x, 450, x + 170, 620))
+    # RESB's RC pin has two possible label sites and keeps its legacy R.
+    layout.cell("RESB").shapes(layout.layer(67, 5)).insert(kdb.Text("RC", 1750, 500))
+    gds = tmp_path / "both.gds"
+    layout.write(str(gds))
+    report = run_pex(
+        str(gds),
+        [str(_two_top_request(tmp_path))],
+        "sky130",
+        top=["RESA", "RESB"],
+        output=str(tmp_path / "both.spice"),
+        artifacts_dir=str(tmp_path / "art"),
+        backend="local",
+        resistance_graph=True,
+        resistance_network=network,
+    )
+    combined, first, second = [
+        r["extraction"]["resistance_graph"] for r in [report, *report["tops"]]
+    ]
+    assert combined["nets"] == first["nets"] + second["nets"]
+    assert first["nets"][0]["resistance_source"] == "legacy"
+    if network:
+        assert [n["network"]["written"] for n in combined["nets"]] == [
+            "reduced",
+            "scalar",
+            "legacy",
+            "scalar",
+        ]
+    counts = [
+        (g["graph_derived_nets"], g["legacy_nets"]) for g in (combined, first, second)
+    ]
+    assert counts == ([(3, 1), (2, 0), (1, 1)] if network else [(2, 2), (1, 1), (1, 1)])
+    _print_text(report)
+    out = capsys.readouterr().out
+    for derived, legacy in counts:
+        assert f"graph_nets={derived}/{derived + legacy}  legacy_nets={legacy}" in out

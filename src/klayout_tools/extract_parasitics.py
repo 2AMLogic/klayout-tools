@@ -93,6 +93,7 @@ from .extract_parasitics_emit import (
     EmitContext,
     NetEmission,
     NetSite,
+    _next_instance_name,
     emit_coupling_capacitors,
     emit_distributed_ladder,
     emit_gamma_shunt,
@@ -100,7 +101,10 @@ from .extract_parasitics_emit import (
     emit_reduced_branch,
     emit_star_topology,
 )
+from .extract_parasitics_roles import _build_non_metal_roles
+from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
+from .extract_star_gate_poly import poly_dominance_fields
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -142,8 +146,10 @@ if TYPE_CHECKING:
 #: two klt versions can tell "tool bumped, model unchanged" from "model
 #: changed". ``1`` is the 0.6.0-and-earlier model (series-R squares counted
 #: per merged net); ``2`` is 0.7.0's (squares counted per conductor fragment,
-#: #2392).
-PARASITICS_MODEL_REVISION = 2
+#: #2392); ``3`` keys coupling by net id, so overlap between two nets that
+#: share a label is a coupling capacitor rather than ground capacitance
+#: (#9516); ``4`` gives a mixed net's dead-end gate poly to its MOS gate legs (#9918).
+PARASITICS_MODEL_REVISION = 4
 
 
 def _drawn_region(
@@ -418,6 +424,8 @@ class _GroundMeasurements:
     net_role_r_ohm: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_role_c_ff: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_metal_r_ohm: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
+    # Dead-end share of a mixed net's poly R (issue #9918), only for nets measured.
+    net_poly_dead_end_ohm: dict[kdb.Net, float] = field(default_factory=dict)
     # `--parasitics-top-cell-only` (issue #1704): each net's top-cell-drawn
     # share of its ground R/C. Both stay empty when the flag is off, so a
     # lookup misses rather than reporting a computed `0.0`.
@@ -426,68 +434,6 @@ class _GroundMeasurements:
 
     def __post_init__(self) -> None:
         self.metal_regions = [dict() for _ in range(self.num_metals)]
-
-
-def _build_non_metal_roles(
-    deck: ExtractionDeck, layer_index: dict[str, int], parasitics_deck: ParasiticsDeck
-) -> list[tuple[str, Any, list[int], list[int]]]:
-    """``(role name, LayerRC, [include indices], [subtract indices])`` for
-    every non-metal role that has both a coefficient set and at least one
-    present layer -- ``diffusion`` then ``poly``, neither when the deck
-    curates no such coefficient. The subtract list is empty except for the
-    poly role, which removes the transistor gate regions. Metal roles are
-    handled separately in :func:`_measure_metal_roles` since they participate
-    in the vertical-overlap coupling pass.
-
-    Every declared MOS flavour's own SD/gate registrations (issue #1111,
-    ``layer_index[f"nfet_sd_{flavour}"]`` etc. -- see ``_extract_netlist``'s
-    own registration loop) are folded in alongside the default ``nfet_sd``/
-    ``pfet_sd``/``nfet_gate``/``pfet_gate`` indices, so a flavoured
-    transistor's own diffusion/gate geometry is measured (or excluded from
-    the poly role) exactly like an unflavoured one -- neither role would
-    otherwise "see" it at all, silently under-measuring a net that happens
-    to carry a flavoured device."""
-    flavour_sd_indices: list[int] = []
-    flavour_gate_indices: list[int] = []
-    for flavour in deck.mos_flavours:
-        flavour_sd_indices.append(layer_index[f"nfet_sd_{flavour.flavour}"])
-        flavour_sd_indices.append(layer_index[f"pfet_sd_{flavour.flavour}"])
-        flavour_gate_indices.append(layer_index[f"nfet_gate_{flavour.flavour}"])
-        flavour_gate_indices.append(layer_index[f"pfet_gate_{flavour.flavour}"])
-
-    # Each tuple's leading `str` is the role name reported in a net's
-    # `by_layer[]` breakdown (issue #1701) -- `"diffusion"`/`"poly"`, matching
-    # the `ParasiticsDeck` field name the coefficient came from.
-    non_metal_roles: list[tuple[str, Any, list[int], list[int]]] = []
-    if parasitics_deck.diffusion is not None:
-        non_metal_roles.append(
-            (
-                "diffusion",
-                parasitics_deck.diffusion,
-                [layer_index["nfet_sd"], layer_index["pfet_sd"], *flavour_sd_indices],
-                [],
-            )
-        )
-    if parasitics_deck.poly is not None:
-        # Exclude the transistor gate regions from the poly role (issue #226):
-        # gate poly sits over the channel (not the substrate these coefficients
-        # describe) and its capacitance is already in the device model, so the
-        # nfet/pfet gate shapes are subtracted from the net's poly shapes before
-        # measuring. These registrations back the device connectivity too and
-        # are left untouched -- only the parasitic measurement subtracts them.
-        non_metal_roles.append(
-            (
-                "poly",
-                parasitics_deck.poly,
-                [layer_index["poly"]],
-                [
-                    layer_index["nfet_gate"],
-                    layer_index["pfet_gate"],
-                    *flavour_gate_indices,
-                ],
-            )
-        )
-    return non_metal_roles
 
 
 def _select_parasitic_nets(
@@ -624,9 +570,21 @@ def _measure_non_metal_roles(
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
         role_drawn = drawn.get(role_name)
+        frag_sq: list[float] = []
         role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
-            role_region, dbu, port_region=net_contacts, drawn_region=role_drawn
+            role_region,
+            dbu,
+            port_region=net_contacts,
+            drawn_region=role_drawn,
+            fragment_squares=frag_sq,
         )
+        if role_name == "poly" and subtract:  # dead-end gate poly, issue #9918
+            dead_ohm = poly_dead_end_ohm(
+                l2n, net, dbu, layer_rc.sheet_res_ohm_sq, role_region, role_r_ohm,
+                frag_sq, subtract, net_contacts, role_drawn,
+            )  # fmt: skip
+            if dead_ohm is not None:
+                state.net_poly_dead_end_ohm[net] = dead_ohm
         graph_collector.add_role(
             net, role_name, layer_rc.sheet_res_ohm_sq, role_region, role_drawn
         )
@@ -991,13 +949,17 @@ def _compute_parasitics(
       sum-equals-total invariant it satisfies.
       ``resistance_ohm_top_cell``/``capacitance_ff_top_cell`` (issue #1704)
       are ``None`` unless ``parasitics_top_cell_only`` was given.
-    - Coupled-pair list (sorted by ``(net_a, net_b)`` for deterministic
-      output): ``{"net_a", "net_b", "capacitance_ff", "levels",
-      "lateral_levels"}`` for every distinct net pair with non-zero
-      vertical-overlap and/or (critical-net-scoped) lateral coupling --
-      **one entry per pair**, even when both kinds contribute, so
-      :func:`_inject_parasitics`'s "one two-terminal `C` card per pair"
-      invariant holds regardless of how many geometry passes fed it.
+    - Coupled-pair list (sorted by ``(net_a, net_b, net_a_id, net_b_id)``
+      for deterministic output): ``{"net_a", "net_b", "net_a_id",
+      "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` for every
+      distinct net pair with non-zero vertical-overlap and/or
+      (critical-net-scoped) lateral coupling -- **one entry per pair**, even
+      when both kinds contribute, so :func:`_inject_parasitics`'s "one
+      two-terminal `C` card per pair" invariant holds regardless of how many
+      geometry passes fed it. ``net_a``/``net_b`` are the nets' identity
+      names ordered by name and ``net_a_id``/``net_b_id`` their ``net_id``s
+      in the same order; the pair *is* its two ``net_id``s, so two distinct
+      nets sharing one label are two entries (issue #9516).
       ``capacitance_ff`` is the pair's total coupling capacitance (vertical
       plus lateral, summed across every contributing level/level-pair);
       ``levels`` is the sorted list of ``[lower_metal_index,
@@ -1022,31 +984,23 @@ def _compute_parasitics(
     must resolve each entry back to the exact net object this function
     measured -- keys on ``net_id`` instead.
 
-    **Pairs are keyed by SPICE-safe net *name*, not by net object**, matching
-    the node the coupling ``C`` card actually lands on:
-    :func:`_inject_parasitics` hangs each pair between two **per-name** hubs
-    (its ``hub_by_net`` map is keyed on ``entry["net"]``), so when several
+    **Pairs are keyed by ``net_id``, not by net name** (issue #9516, which
+    replaced the name-keyed model): :func:`_inject_parasitics` hangs each
+    pair between its two nets' own **hubs**, resolved by id, so when several
     genuinely distinct net objects share one layout label -- the ``gcd``
     corpus block has 105 separate, un-strapped ``VGND`` rail islands and 88
-    ``VPWR`` ones -- every pair naming that label resolves to a single
-    (last-registered) island's hub. Two consequences, both deliberate:
-    overlap between two same-named nets is **skipped entirely** (its charge
-    stays on ground) because both of its terminals would resolve to that one
-    same hub, making the "coupling capacitor" a self-loop that would inflate
-    the reported total while contributing nothing electrically; and overlap
-    between two *different* names accumulates into one pair however many net
-    objects on each side contributed, matching the one hub per name the card
-    attaches to.
-
-    That name-keying is *this* pass's own aggregation choice, not something
-    forced on it from downstream. Since issue #765 the ground entries above
-    resolve by ``net_id``, and KLayout's ``NetlistSpiceWriter`` renames
+    ``VPWR`` ones -- every pair naming that label is a capacitor between
+    the exact two islands that overlap. That matches what the written
+    netlist already does: KLayout's ``NetlistSpiceWriter`` renames
     duplicates when it writes them (two nets both labelled ``VGND`` are
-    written as the distinct nodes ``VGND`` and ``VGND$1``) -- so neither the
-    injection step nor the emitted netlist collapses same-labelled islands
-    into one node. Coupling is therefore modelled one level coarser than the
-    per-net ground terms; a per-net-object coupling model is a named
-    follow-on.
+    written as the distinct nodes ``VGND`` and ``VGND$1``), so a same-named
+    pair is a capacitor between two distinct nodes, never the self-loop the
+    name-keyed model had to skip. Each same-labelled net therefore carries
+    only its own ``coupled[]`` entries, and the device name of a pair whose
+    two names collide with another pair's gets a ``_dup<n>`` suffix (issue
+    #765's convention) so every capacitor reaches the netlist under its own
+    name. A layout without a repeated label lists exactly the pairs, values
+    and cards the name-keyed model did.
     """
     if circuit is None:
         return [], []
@@ -1076,6 +1030,7 @@ def _compute_parasitics(
         dbu,
         state.metal_regions,
         {net: _net_identity_name(net) for net in nets},
+        net_ids={net: net.cluster_id for net in nets},
         critical_nets=critical_nets,
         capacitor_top_regions=capacitor_top_regions,
     )
@@ -1265,6 +1220,10 @@ def _build_ground_entries(
                 ),
             }
         )
+        if net in state.net_poly_dead_end_ohm:
+            results[-1]["poly_dead_end_ohm"] = round(
+                state.net_poly_dead_end_ohm[net], 4
+            )
         graph_collector.attach(results[-1], net, dbu)
 
     results.sort(key=lambda entry: (entry["net"], entry["net_id"]))
@@ -1455,6 +1414,7 @@ def _inject_parasitics(
     substrate_tie_ohms: float | None = None,
     emit_selected_resistance: bool = False,
     emit_resistance_network: bool = False,
+    safe_spice_names: bool = False,
 ) -> dict[str, Any]:
     """Inject a star-topology parasitic RC per net (or a distributed
     multi-segment ladder for a caller-declared subset, see below), plus one
@@ -1476,7 +1436,7 @@ def _inject_parasitics(
     ``emit_selected_resistance``) writes the Kron-reduced terminal network
     of :func:`klayout_tools.extract_resistance_network` in place of the star
     for every net whose graph solved ``ok`` with three or more terminals
-    and whose device terminals map one-to-one onto its graph terminals; two
+    and whose graph ports can be reduced onto its emitted terminals. Two-
     terminal graph nets keep the ``emit_selected_resistance`` scalar, and
     every other net keeps the star/Gamma-shunt model, reported per net in
     the additive ``resistance_graph.network`` block. Requires
@@ -1515,10 +1475,10 @@ def _inject_parasitics(
     distributed across its terminals by
     :func:`~klayout_tools.extract_terminal_topology._terminal_star_weights` -- a
     terminal farther from the net's other connections gets more of the total, and the
-    weights always sum to ``1.0`` so a net's leg resistances sum back to its total. A
-    net with no device terminal at all (real geometry with nothing electrically
-    attached) falls back to exactly the pre-#592 Gamma-shunt: one resistor from the net
-    to a fresh internal node, with the capacitor on that node.
+    weights always sum to ``1.0`` so a net's legs sum back to its total; on a net that
+    mixes MOS gates with non-gate terminals the dead-end gate poly sits on the gate legs
+    (issue #9918). A net with no device terminal falls back to the pre-#592 Gamma-shunt:
+    one resistor from the net to a fresh internal node, the capacitor on that node.
 
     **Distributed (multi-segment) RC ladder (``--distributed-rc``, issue
     #977, Epic #709 Phase 2b):** for a ``parasitic_nets`` entry named in
@@ -1566,11 +1526,14 @@ def _inject_parasitics(
     between the two nets' **hub** nodes (not the raw net objects -- a net
     with device terminals moved its own connectivity onto leg nets, so the
     hub is the correct attachment point for anything that used to sit on the
-    net itself). A pair naming a net absent from ``parasitic_nets`` (should
-    not happen in practice: any net with coupling geometry has non-zero raw
-    ground-eligible area by construction, see :func:`_compute_parasitics`) is
-    silently skipped rather than raising, matching this function's existing
-    tolerance for an unresolvable net name.
+    net itself). Each side's hub is looked up by the pair's ``net_a_id`` /
+    ``net_b_id`` (issue #9516), and a pair whose ``cc_<a>_<b>`` name an
+    earlier pair of same-named nets took gets ``_dup<n>`` appended. A pair
+    naming a ``net_id`` absent from ``parasitic_nets`` (should not happen in
+    practice: any net with coupling geometry has non-zero raw
+    ground-eligible area by construction, see :func:`_compute_parasitics`)
+    is silently skipped rather than raising, matching this function's
+    existing tolerance for an unresolvable net name.
 
     This is purely additive from the perspective of the schematic-equivalent
     view built *before* this call (`devices[]`/`nets[]`, see `run_extract`):
@@ -1587,21 +1550,21 @@ def _inject_parasitics(
     ``NetlistSpiceWriter`` emits bare ``R``/``C`` cards with no trailing model
     token (simulator-safe).
 
-    Resolved by ``net_id`` (``Net.cluster_id``), not by name (issue #765):
-    two genuinely distinct nets can carry the identical layout label (e.g.
-    separate un-strapped ``VGND`` islands nothing straps together), and
-    ``net.expanded_name()`` collides across them while ``cluster_id`` does
-    not -- see :func:`_compute_parasitics`'s docstring. Resolving by name
-    used a last-write-wins dict, so every same-named entry silently
-    resolved to whichever net object happened to be inserted last: the
-    first such entry moved that net's terminals onto legs, and every
-    other same-named entry found no terminals left, fell through to the
-    Gamma-shunt fallback, and emitted a device instance name derived from
-    the same (colliding) net string -- duplicate SPICE instance names, and
-    R/C computed for one island silently attached to a different island's
-    terminals. A per-entry ``instance_name`` counter below keeps device
-    instance names unique even now that every entry resolves to its own,
-    correct net object.
+    Resolved by ``net_id`` (``Net.cluster_id``), not by name (issue #765): two genuinely
+    distinct nets can carry the identical layout label (e.g. separate un-strapped
+    ``VGND`` islands nothing straps together), and ``net.expanded_name()`` collides
+    across them while ``cluster_id`` does not -- see :func:`_compute_parasitics`'s
+    docstring. Resolving by name used a last-write-wins dict, so every same-named entry
+    silently resolved to whichever net object happened to be inserted last: the first
+    entry moved that net's terminals onto legs, and every other same-named entry found
+    no terminals left, fell through to the Gamma-shunt fallback, and emitted a device
+    instance name derived from the same (colliding) net string -- duplicate SPICE
+    instance names, and R/C computed for one island silently attached to a different
+    island's terminals. A per-entry ``instance_name`` counter below keeps device
+    instance names unique even now that every entry resolves to its own, correct net
+    object. A leg is named after the node the written deck gives its own net (issue
+    #9557: ``VGND$1__t0`` on the second of two ``VGND`` islands; ``safe_spice_names``
+    is ``--safe-spice-names``, which aliases every duplicate), so legs stay distinct.
 
     ``record_slice_topology`` (issue #2245) additionally tags every node this
     function creates -- and every original net it splits -- with
@@ -1634,11 +1597,9 @@ def _inject_parasitics(
     # spelling (`spice_safe_net_name`, issue #1162) so integrity details
     # name nodes exactly as the rest of the report does.
     integ = IntegrityRecordBuilder()
-    # Nets are keyed by `cluster_id`, not by name (issue #765): it is unique
-    # per net *object*, while two distinct nets can share a layout label.
-    # `existing_names` is the unescaped collision-avoidance namespace fresh
-    # leg/hub nets are minted into (issues #696/#1162, see
-    # `_net_identity_name`'s docstring).
+    # Nets are keyed by `cluster_id`, not by name (issue #765): it is unique per net
+    # *object*, while two distinct nets can share a layout label. `EmitContext` derives
+    # the minting namespaces: collision avoidance (#696/#1162), deck names (#9557).
     ctx = EmitContext(
         circuit,
         res_class,
@@ -1647,12 +1608,13 @@ def _inject_parasitics(
         ground,
         integ.add_node(spice_safe_net_name(ground.name), GROUND_OWNER),
         integ,
-        {_net_identity_name(net) for net in circuit.each_net()},
+        _net_identity_name,
         record_slice_topology,
         # Looked up here, at call time, so the corrupted-capacitor canary's
         # monkeypatch of this module's `_emitted_capacitance_ff` reaches
         # every capacitor emitter (issue #8384).
         _emitted_capacitance_ff,
+        safe_spice_names,
     )
     nets_by_id = {net.cluster_id: net for net in circuit.each_net()}
     options = _NetOptions(
@@ -1740,17 +1702,17 @@ class _InjectionTotals:
     """Running report state :func:`_inject_parasitics` accumulates across
     its nets, in ``parasitic_nets`` order.
 
-    ``hub_uid_by_net`` is keyed by display name to mirror ``hub_by_net``
-    exactly. With two same-named nets (issue #765), a coupling cap's
-    integrity endpoint resolves to the last hub, as its netlist endpoint
-    does. ``c_count`` is the actual capacitor *device* count (issue #977):
-    one per lumped net, ``N`` per distributed net.
+    ``hub_by_net``/``hub_uid_by_net`` are keyed by ``net_id`` (issue
+    #9516), so with two same-named nets (issue #765) each keeps its own
+    hub and a coupling cap's integrity endpoint is the same hub its
+    netlist endpoint is. ``c_count`` is the actual capacitor *device* count
+    (issue #977): one per lumped net, ``N`` per distributed net.
     """
 
-    coupled_by_net: dict[str, list[dict[str, Any]]]
+    coupled_by_net: dict[int, list[dict[str, Any]]]
     report_nets: list[dict[str, Any]] = field(default_factory=list)
-    hub_by_net: dict[str, Any] = field(default_factory=dict)
-    hub_uid_by_net: dict[str, int] = field(default_factory=dict)
+    hub_by_net: dict[int, Any] = field(default_factory=dict)
+    hub_uid_by_net: dict[int, int] = field(default_factory=dict)
     total_r: float = 0.0
     total_c_ff: float = 0.0
     r_count: int = 0
@@ -1761,20 +1723,25 @@ class _InjectionTotals:
 
 def _build_coupled_by_net(
     coupled_pairs: list[dict[str, Any]],
-) -> dict[str, list[dict[str, Any]]]:
+) -> dict[int, list[dict[str, Any]]]:
     """The per-net ``coupled[]`` view of ``coupled_pairs`` (issue #760). Each
-    pair is listed under both of its nets, and each net's counterparts are
-    sorted by name. Names stay in the unescaped identity spelling (issue
-    #1162) and are escaped only when the report entry is built."""
-    coupled_by_net: dict[str, list[dict[str, Any]]] = {}
+    pair is listed under both of its nets, keyed by ``net_id`` so that two
+    nets sharing a label each list only their own pairs (issue #9516), and
+    each net's counterparts are sorted by ``(name, net_id)``. Names stay in
+    the unescaped identity spelling (issue #1162) and are escaped only when
+    the report entry is built."""
+    coupled_by_net: dict[int, list[dict[str, Any]]] = {}
     for pair in coupled_pairs:
-        for this_net, other_net in (
-            (pair["net_a"], pair["net_b"]),
-            (pair["net_b"], pair["net_a"]),
+        for this_id, other_id, other_name in (
+            (pair["net_a_id"], pair["net_b_id"], pair["net_b"]),
+            (pair["net_b_id"], pair["net_a_id"], pair["net_a"]),
         ):
-            coupled_by_net.setdefault(this_net, []).append(
+            coupled_by_net.setdefault(this_id, []).append(
                 {
-                    "net": other_net,
+                    "net": other_name,
+                    # Additive field (issue #9516): the counterpart's own
+                    # `net_id`, which tells same-labelled islands apart.
+                    "net_id": other_id,
                     "capacitance_ff": pair["capacitance_ff"],
                     "levels": pair["levels"],
                     # Additive field (issue #976): same-layer levels that
@@ -1784,18 +1751,8 @@ def _build_coupled_by_net(
                 }
             )
     for entries in coupled_by_net.values():
-        entries.sort(key=lambda entry: entry["net"])
+        entries.sort(key=lambda entry: (entry["net"], entry["net_id"]))
     return coupled_by_net
-
-
-def _next_instance_name(counts: dict[str, int], net_name: str) -> str:
-    """A unique device instance base name for an entry on ``net_name``
-    (issue #765). Two entries can share a ``net`` string, so the first keeps
-    the sanitized name and each later one gets a ``_dup<n>`` suffix."""
-    base = _sanitize_instance_name(net_name)
-    dup_count = counts.get(base, 0)
-    counts[base] = dup_count + 1
-    return base if dup_count == 0 else f"{base}_dup{dup_count}"
 
 
 def _emit_single_net_parasitics(
@@ -1804,15 +1761,12 @@ def _emit_single_net_parasitics(
     net: kdb.Net,
     instance_name: str,
     options: _NetOptions,
-) -> tuple[NetEmission, bool, bool]:
-    """Emit one ``parasitic_nets`` entry's network and return
-    ``(emission, drop_r, drop_c)``.
-
-    The model is chosen in this order: the distributed ladder, then the
-    ``--resistance-network`` reduced network, then the star, then the
-    Gamma-shunt fallback. A lumped net then gets its ground capacitor.
-    ``_distributed_rc_segments`` is looked up here so the corrupted-ladder
-    canary can patch it on this module.
+) -> tuple[NetEmission, bool, bool, dict[str, Any]]:
+    """Emit one ``parasitic_nets`` entry's network as ``(emission, drop_r,
+    drop_c, dominance)``: the distributed ladder, the ``--resistance-network``
+    reduced network, the star or the Gamma-shunt fallback, in that order; a
+    lumped net then gets its ground capacitor. ``_distributed_rc_segments`` is
+    looked up here for the ladder canary; ``dominance`` is #9918's keywords.
     """
     # The original net this entry's whole chain descends from (issue #2245).
     origin_id = int(entry["net_id"])
@@ -1847,11 +1801,21 @@ def _emit_single_net_parasitics(
         variant_dropped_c=drop_c,
         emit_selected_resistance=options.emit_selected_resistance,
     )
-    if (
+    ladder = (
         options.distributed_rc_nets is not None
         and net_escaped in options.distributed_rc_nets
         and len(site.terminal_refs) >= 2
-    ):
+    )
+    # The census is of the legs this net emits: a star leaves its `hub_only`
+    # terminals on the hub with no leg; the ladder has no such terminals.
+    dominance = poly_dominance_fields(
+        entry.get("by_layer"),
+        site.terminal_refs,
+        entry.get("poly_dead_end_ohm"),
+        frozenset() if ladder else hub_only,
+    )
+    tail = (drop_r, drop_c, dominance)
+    if ladder:
         return (
             emit_distributed_ladder(
                 ctx,
@@ -1862,11 +1826,10 @@ def _emit_single_net_parasitics(
                     entry["capacitance_ff"],
                 ),
             ),
-            drop_r,
-            drop_c,
+            *tail,
         )
     if network is not None:
-        return emit_reduced_branch(ctx, site, network, mapping), drop_r, drop_c
+        return emit_reduced_branch(ctx, site, network, mapping), *tail
     if site.terminal_refs:
         emission = emit_star_topology(ctx, site, hub_only)
     else:
@@ -1878,7 +1841,7 @@ def _emit_single_net_parasitics(
         drop_c=drop_c,
         mom_rlc_inductor=options.mom_rlc_inductor,
     )
-    return emission, drop_r, drop_c
+    return emission, *tail
 
 
 def _record_injected_net(
@@ -1888,16 +1851,18 @@ def _record_injected_net(
     emission: NetEmission,
     drop_r: bool,
     drop_c: bool,
+    dominance: dict[str, Any],
 ) -> None:
-    """Fold one emitted net into ``acc``. This tags and maps its hub, adds
-    to the totals, declares its topology to the integrity record (issue
-    #2764), and appends its ``parasitics.nets[]`` report entry."""
+    """Fold one emitted net into ``acc``: hub tag and map, the totals, the
+    integrity declaration (issues #2764 and #9918) and the report entry."""
     origin_id = int(entry["net_id"])
     # The hub is the net's coupling/ground-capacitor attachment point, and
     # the node a sliced sub-circuit promotes to a pin (issue #2245).
     _tag_slice_hub(emission.hub, origin_id, ctx.record_slice_topology)
-    acc.hub_by_net[entry["net"]] = emission.hub
-    acc.hub_uid_by_net[entry["net"]] = emission.hub_uid
+    # Keyed by `net_id` (issue #9516): two nets can share a name, and each
+    # coupling capacitor must land on the hub of the exact net that overlaps.
+    acc.hub_by_net[origin_id] = emission.hub
+    acc.hub_uid_by_net[origin_id] = emission.hub_uid
     # `--parasitic-variant` (issue #3056): what this net's network actually
     # carries. Both are no-ops on the distributed and reduced paths.
     r_dropped = drop_r and emission.rc_model == "lumped"
@@ -1918,6 +1883,7 @@ def _record_injected_net(
         tuple(emission.leg_uids),
         emitted_c_ff,
         network_dropped=r_dropped and c_dropped,
+        **dominance,
     )
     acc.report_nets.append(
         {
@@ -1952,7 +1918,7 @@ def _record_injected_net(
             "pin_order": emission.pin_order,
             "coupled": [
                 {**c, "net": spice_safe_net_name(c["net"])}
-                for c in acc.coupled_by_net.get(entry["net"], [])
+                for c in acc.coupled_by_net.get(origin_id, [])
             ],
         }
     )

@@ -38,12 +38,17 @@ the other OpenROAD's ``pdngen``), so the fix is the same one PR #2075
 already shipped on the analog side for ``klt gen-compose``'s via-drop
 landing pads (``gen_compose_layer_rules._landing_pad_side_um_for_pair``):
 resolve the **landing layer's own** ``*.area.*`` rule out of the resolved
-PDK family's curated deck -- the *same* ``DrcRule`` set ``klt drc`` judges
-the geometry with, never a private hard-coded threshold -- and floor the
-drawn metal against it. The difference is that ``gen-compose`` authors its
-landing pads itself and can simply draw them bigger, whereas the digital
-flow receives finished geometry: here the floor is applied afterwards, by
-extending a violating merged polygon with an abutting patch.
+PDK family's deck -- the *same* rules ``klt drc`` judges the geometry with,
+never a private hard-coded threshold -- and floor the drawn metal against
+it. Where that deck is a curated rule table the rules are read straight
+from it; where it is a KLayout script (ASAP7) they come from a transcription
+of the script a test holds to it (issue #9447). Either way
+:mod:`place_and_route_min_area_limits` owns the lookup; this module only
+consumes its per-layer area, width and spacing floors. The difference is
+that ``gen-compose`` authors its landing pads itself and can simply draw
+them bigger, whereas the digital flow receives finished geometry: here the
+floor is applied afterwards, by extending a violating merged polygon with
+an abutting patch.
 
 Safety posture
 --------------
@@ -83,8 +88,11 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .decks import UnknownDeckError, get_deck, get_nominal_dbu
-from .pdk_families import pdk_variant_family
+from .place_and_route_min_area_limits import (
+    no_area_rule_reason,
+    plain_layer_limits,
+    unresolved_reason,
+)
 
 #: How many ``unrepaired`` entries the report names individually before it
 #: stops listing them. The counts (``remaining``, and each rule's own
@@ -99,53 +107,6 @@ _MAX_REPORTED_UNREPAIRED = 20
 #: candidate is safety-checked anyway, so this is a stable tie-break rather
 #: than a routing-aware heuristic.
 _GROWTH_DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
-
-
-def _plain_layer_limits(
-    variant: str,
-) -> tuple[dict[tuple[int, int], dict[str, Any]], float] | None:
-    """``({(layer, datatype): {"area": (min_dbu2, rule_id), "width":
-    min_dbu, "space": min_dbu}}, nominal_dbu_um)`` for every layer in
-    ``variant``'s resolved family deck that carries a **plain**
-    minimum-area rule, or ``None`` when the family's deck cannot be
-    resolved at all.
-
-    Mirrors ``gen_compose_routing._min_area_um2_for_layer`` /
-    ``min_width_um_for_layer`` (issues #2072 / #1501) -- same deck, same
-    ``other_layer``/``derived_layer`` filters, same "largest matching
-    threshold wins" rule -- but collects **every** layer in one pass and
-    carries the width/spacing floors alongside, because this pass needs the
-    whole set up front and needs all three limits per layer to size a patch
-    safely. ``derived_layer`` rules are excluded deliberately: a layer's
-    ``*.holes_area.*`` sibling checks the area of an interior *void* of the
-    merged region, which drawing more metal can never satisfy.
-
-    An unresolvable family degrades this pass to a no-op rather than
-    raising, exactly like both helpers it mirrors.
-    """
-    try:
-        family = pdk_variant_family(variant)
-        deck_rules = get_deck(family)
-        nominal_dbu_um = get_nominal_dbu(family)
-    except UnknownDeckError:
-        return None
-
-    limits: dict[tuple[int, int], dict[str, Any]] = {}
-    for rule in deck_rules:
-        if rule.other_layer is not None or rule.derived_layer is not None:
-            continue
-        entry = limits.setdefault(rule.layer, {"area": None, "width": 0, "space": 0})
-        if rule.check == "area" and rule.area_min_dbu2 is not None:
-            if entry["area"] is None or rule.area_min_dbu2 > entry["area"][0]:
-                entry["area"] = (rule.area_min_dbu2, rule.id)
-        elif rule.check == "width":
-            entry["width"] = max(entry["width"], rule.threshold_dbu)
-        elif rule.check == "space":
-            entry["space"] = max(entry["space"], rule.threshold_dbu)
-    return (
-        {layer: entry for layer, entry in limits.items() if entry["area"] is not None},
-        nominal_dbu_um,
-    )
 
 
 def _side_contacts(
@@ -373,8 +334,10 @@ def repair_min_area(
     the layers the router, the PDN and the tech LEF's via cells draw on.
     Standard-cell internals on non-routing layers are the foundry's
     geometry, already signed off, and are never touched. The scope narrows
-    further to layers the resolved family's curated deck actually carries a
-    plain ``*.area.*`` rule for.
+    further to layers the resolved family's deck actually carries a plain
+    ``*.area.*`` rule for -- read from a curated rule table, or from the
+    transcription of a KLayout-script deck such as ASAP7's
+    (:mod:`place_and_route_min_area_limits`).
 
     Returns
 
@@ -423,21 +386,15 @@ def repair_min_area(
         )
         return report
 
-    resolved = _plain_layer_limits(variant)
+    resolved = plain_layer_limits(variant)
     if resolved is None:
-        report["reason"] = (
-            f"PDK variant '{variant}' resolves to no curated deck, so no "
-            "minimum-area rule is available to floor routed metal against"
-        )
+        report["reason"] = unresolved_reason(variant)
         return report
     limits, nominal_dbu_um = resolved
 
     checked = sorted(set(limits) & set(routing_layers))
     if not checked:
-        report["reason"] = (
-            f"the curated deck for PDK variant '{variant}' carries no plain "
-            "minimum-area rule on any routed-net layer"
-        )
+        report["reason"] = no_area_rule_reason(variant)
         return report
 
     dbu_scale = nominal_dbu_um / layout.dbu

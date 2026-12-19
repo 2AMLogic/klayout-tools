@@ -138,7 +138,6 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
-from ._spice_text import fold_spice_continuations
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
@@ -146,11 +145,8 @@ from .decks import (
     get_extraction_deck,
 )
 from .evidence_canonicalize import rerun_result_for
-from .extract import (
-    ExtractError,
-    apply_resistor_fixed_offset_corrections,
-    extract_netlist_from_layout,
-)
+from .extract import ExtractError, extract_netlist_from_layout
+from .extract_net_locations import LayoutNetLocations
 from .extract_netlist_write import write_spice_netlist
 from .extract_progress import StageTimer, active_timer, stage
 from .lvs_abstract_cells import (
@@ -219,6 +215,7 @@ from .lvs_base import (  # noqa: F401 -- shared vocabulary re-exported by lvs
     RULE_POWER_UNEXPECTED_PIN_NET,
     STATUS_INCONCLUSIVE,
     LvsError,
+    _force_mismatch_on,
     find_device_class,
 )
 from .lvs_body import (
@@ -235,7 +232,6 @@ from .lvs_combine import (
     _parse_combine_devices_max_attempts,  # noqa: F401
     _purge_emptied_nets,
     _resolve_combine_devices_per_circuit_targets,  # noqa: F401
-    _series_fold_offset_absorbed_warnings,
     _unmatched_combine_devices_per_circuit_warnings,  # noqa: F401
     _validate_combine_device_classes,
 )
@@ -243,6 +239,7 @@ from .lvs_combine_lineage import FoldLineage
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
+from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
 from .lvs_device_class_pairs import device_class_pairs_option
 from .lvs_finfet import (
@@ -276,15 +273,15 @@ from .lvs_gate_level_prune import (
     _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
+from .lvs_ignore_devices import ignore_devices_replay
 from .lvs_include_closure import (
     closure_check_result,
-    closure_rerun_excludes,
-    has_layout_netlist_closure,
+    has_netlist_closure,
+    netlist_closures_rerun_excludes,
 )
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
-    _annotate_case_collision_merges,
     _apply_tolerance_snaps,  # noqa: F401
     _build_mismatches,  # noqa: F401
     _build_net_correspondence,  # noqa: F401
@@ -309,11 +306,14 @@ from .lvs_net_identity import (
     _subcircuit_parent_name,  # noqa: F401
     _subcircuit_ref_name,  # noqa: F401
 )
+from .lvs_net_merge_split import (
+    _annotate_case_collision_merges,
+    net_location_rerun_excludes,
+)
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
 from .lvs_netgen_sources import (
     pin_order_rerun_excludes,
-    pin_order_source_checks,
     source_route_replay_options,
 )
 from .lvs_pin_anchors import (
@@ -332,10 +332,12 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
+from .lvs_pin_order_check import pin_order_source_checks
 from .lvs_placeholder_values import (  # noqa: F401 -- re-exported for lvs callers
     _apply_reference_placeholder_values,
     _resistor_value_classes,
 )
+from .lvs_portable import lvs_artifacts_dir, portable_lvs_response
 from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
     _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
@@ -363,6 +365,11 @@ from .lvs_replay import (
     rerun_with_conversion_paths,
 )
 from .lvs_report import assemble_lvs_report
+from .lvs_resistor_offset import (
+    apply_layout_resistor_offset,
+    apply_resistor_fixed_offset_option,
+    post_combine_resistor_offset,
+)
 from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
@@ -384,10 +391,13 @@ from .netlist_capacitor_recovery import (
     parse_capacitor_class_comments,
     resistor_classes_for_deck,
 )
-from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
-from .netlist_normalize_scan import read_subckt_headers, recovery_subckt_names
+from .netlist_inductor_recovery import inductor_classes_for_deck
+from .netlist_normalize_scan import (
+    read_spice_text,
+    read_subckt_headers,
+    recovery_subckt_names,
+)
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
-from .place_and_route_portable import portable_response
 from .verilog_netlist import (
     VerilogNetlistError as VerilogNetlistError,
 )
@@ -1050,8 +1060,8 @@ def run_lvs(
     #2659, ``schema_version`` ``2``), built from the *resolved* layout path
     this run actually hashed into ``provenance.input.content_hash`` --
     ``scope: "repo"`` with a path relative to the repo the **layout** sits
-    in (:func:`~klayout_tools.env_provenance.repo_root_for`),
-    ``{"path": null, "scope": "external"}`` when it sits in none -- no
+    in (:func:`~klayout_tools.env_provenance.find_checkout_root`),
+    ``{"path": null, "scope": "external"}`` when none holds it or git excludes it -- no
     longer the request's own verbatim ``layout.file``/``layout.netlist``
     echo, which was anchored to whatever directory the producing run used
     and so could be re-verified only there: a committed `klt lvs` envelope
@@ -1226,6 +1236,11 @@ def run_lvs(
     See :func:`~klayout_tools.lvs_combine._parse_combine_devices_per_circuit` and
     :func:`_combine_circuit_devices_safely`.
 
+    ``options.apply_resistor_fixed_offset`` (issue #9923, default ``True``)
+    switches that resistor ``fixed_offset_ohm`` correction off while keeping
+    everything else ``layout.deck`` drives, so written ``R`` values compare as
+    they stand; see :mod:`klayout_tools.lvs_resistor_offset`.
+
     ``options.compare_parameters`` (issue #1928) scopes which device-class
     parameters take part in the compare at all: ``{<device-class name>:
     [<parameter name>, ...]}``. Every other parameter that class declares is
@@ -1295,7 +1310,10 @@ def run_lvs(
     :func:`_parse_anchor_top_level_pins`, :func:`_anchor_top_level_pins_enabled`
     and :func:`_apply_top_level_pin_anchors`.
     """
+    from .lvs_run_options import _validate_portable_paths, _validate_request_fields
+
     loaded, request_dir = load_request_arg(request)
+    _validate_request_fields(loaded)
     request = loaded
 
     engine = request.get("engine", "klayout")
@@ -1305,11 +1323,9 @@ def run_lvs(
         )
     _merge_deck_flags(loaded, engine, deck_file, deck_vars)
     _merge_layout_deck(loaded, deck)
+
     portable_paths = _validate_portable_paths(loaded.get("portable_paths"))
-    # Issue #5610: the request key is validated even when the CLI flag won,
-    # so a malformed value stays visible; the flag (a `store_true`, so it can
-    # only raise the value to `True`) takes precedence over the request
-    # field.
+    # Issue #5610: validate the request value even when the CLI flag wins.
     request_omit_mismatches = _validate_omit_mismatches(loaded.get("omit_mismatches"))
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
 
@@ -1368,6 +1384,10 @@ def run_lvs(
         subcircuit_wired_pins,
         layout_declared_cell_pins,
         layout_placeholder_classes,
+        layout_net_locations,
+        layout_ignored_device_cells,
+        layout_ignore_devices_warnings,
+        layout_deck_missing_warnings,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1430,6 +1450,7 @@ def run_lvs(
             reference_deck_name=reference_spec.get("deck"),
             combine_lineage=combine_lineage,
             layout_placeholder_classes=layout_placeholder_classes,
+            layout_net_locations=layout_net_locations,
         )
     else:
         (
@@ -1514,7 +1535,13 @@ def run_lvs(
         geometry_warnings=comparison.geometry_warnings,
         flatten_warnings=flatten_warnings,
         power_only_pruning_warnings=power_only_pruning_warnings,
-        precompare_findings=family_findings + layout_dimensions + ref_stage.dimensions,
+        precompare_findings=(
+            family_findings
+            + layout_dimensions
+            + ref_stage.dimensions
+            + layout_ignore_devices_warnings
+            + layout_deck_missing_warnings  # issue #9923
+        ),
         gate_level_port_alias_warnings=gate_level_port_alias_warnings,
         reference_gate_level_case_folds=ref_stage.reference_gate_level_case_folds,
         layout_pin_renames=layout_pin_renames,
@@ -1548,6 +1575,7 @@ def run_lvs(
         layout_input_role=layout_input_role,
         layout_circuit=layout_circuit,
         layout_abstracted_cells=layout_abstracted_cells,
+        layout_ignored_device_cells=layout_ignored_device_cells,
         layout_pin_options_echo=layout_pin_options_echo,
         reference_circuit=reference_circuit,
         reference_form=ref_stage.reference_form,
@@ -1576,19 +1604,6 @@ def run_lvs(
     )
 
 
-def _validate_portable_paths(value: Any) -> bool:
-    """Optional ``request.portable_paths`` (issue #3798, mirroring
-    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
-    the response to a committable form (see
-    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
-    ``False``: the default response is unchanged."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise LvsError("request.portable_paths must be a boolean")
-    return value
-
-
 def _run_runset_response(
     request: dict[str, Any],
     request_dir: str,
@@ -1611,10 +1626,10 @@ def _finish_response(
     pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """Apply the opt-in ``portable_paths`` rewrite to the returned report
-    only (the compare itself ran on the real paths); no-op when not
-    requested."""
+    only (the compare itself ran on the real paths), each path measured
+    against the request's checkout; no-op when not requested."""
     if portable:
-        return portable_response(report, request_dir=request_dir, pdk_root=pdk_root)
+        return portable_lvs_response(report, request_dir=request_dir, pdk_root=pdk_root)
     return report
 
 
@@ -1628,20 +1643,23 @@ def check_lvs_report(
     *,
     layout_path: str | None = None,
     reference_path: str | None = None,
+    pin_order_files: Mapping[int, str] | None = None,
+    skip_external_pin_order: bool = False,
 ) -> dict[str, Any]:
     """Verify a committed ``klt lvs --format json`` report without re-running
     the compare engine (``klt lvs --check``, issue #1106).
 
     Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
     ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``
-    or ``provenance.runset``, and ``environment.layout_netlist_closure`` (#8424,
-    :func:`~klayout_tools.lvs_include_closure.closure_check_result`).
-    ``--layout`` (#2699) and ``--reference`` (#5845) override recorded paths.
-    Raises :class:`LvsError` for a missing/unparseable report; ``advisories``
-    (#1373) carries informational version skew without affecting ``status``.
+    or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
+    ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
+    override or waive recorded inputs. Raises :class:`LvsError` for a missing or
+    unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
     """
     committed = _load_committed_report(report_path, LvsError)
-    pin_checks, skipped = pin_order_source_checks(committed, report_path)
+    pin_checks, skipped = pin_order_source_checks(
+        committed, report_path, pin_order_files, skip_external_pin_order
+    )
     checks = [
         input_hash_check(
             "environment.layout_sha256",
@@ -1689,7 +1707,8 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = closure_check_result(committed, report_path, checks, layout_path, skipped)
+    overrides = layout_path, reference_path
+    result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -1711,9 +1730,9 @@ def _reconstruct_runset_request(
     reference: str | None = None,
 ) -> dict[str, Any]:
     """Issue #2849: replay a ``klayout-runset`` report from its own echo
-    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``;
-    a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the same
-    standalone ``klayout``. Both supplied paths override their echoed values."""
+    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``/``hints``
+    (#9731); a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the
+    same standalone ``klayout``. Both supplied paths override their echoed values."""
     layout_spec = _layout_abstraction_replay(committed)
     layout_spec["file"] = layout or committed.get("layout")
     if committed.get("top"):
@@ -1737,7 +1756,7 @@ def _reconstruct_runset_request(
     # (same helper as `_reconstruct_lvs_request`; the runset's `options`
     # echo carries no compaction knob, so without this a flagged runset
     # report reruns uncompacted and reports its own blanked list as drift).
-    request.update(_omit_mismatches_replay(committed))
+    request.update(_omit_mismatches_replay(committed) | _hints_replay(committed))
     return request
 
 
@@ -1817,7 +1836,7 @@ def _reconstruct_lvs_request(
 
     layout_spec: dict[str, Any] = {"top": top} if top else {}
     if has_deck:
-        layout_key = "netlist" if has_layout_netlist_closure(committed) else "file"
+        layout_key = "netlist" if has_netlist_closure(committed) else "file"
         layout_spec[layout_key] = layout
         layout_spec["deck"] = deck["name"]
         # Issue #2394: replay only the options the *caller* pinned, not the
@@ -1834,6 +1853,7 @@ def _reconstruct_lvs_request(
         layout_spec.update(_layout_connectivity_replay(committed))
         # Issue #2853: replay the cell-level black-box abstraction too.
         layout_spec.update(_layout_abstraction_replay(committed))
+        layout_spec.update(ignore_devices_replay(committed))
         # Issue #8203: replay the applied pin restrictions the same way.
         layout_spec.update(_layout_pin_options_replay(committed))
     else:
@@ -1930,6 +1950,9 @@ def _reconstruct_lvs_request(
     # boolean flag loop); a malformed recorded value stays malformed so the
     # parser rejects it rather than it becoming an unrelated valid budget.
     options.update(_combine_devices_max_attempts_replay_options(echoed))
+    options.update(
+        apply_resistor_fixed_offset_option(echoed.get("apply_resistor_fixed_offset"))
+    )
     # Issue #9361: re-assert the declared device-class pairs verbatim; a
     # report without the key replays without them.
     options.update(device_class_pairs_option(echoed.get("device_class_pairs")))
@@ -2050,19 +2073,16 @@ def rerun_lvs_report(
     :data:`klayout_tools._report_verify.VOLATILE_PROVENANCE_PATHS`
     (``provenance.klt_version``/``klayout_version``/``pdk.version`` --
     ``pdk`` is always ``null`` for LVS, so only the first two ever apply)
-    plus ``environment.extracted_netlist`` (issue #1223: populated only
-    under ``options.keep_extracted: true``, anchored to the original
-    request document's directory and never re-asserted by reconstruction,
+    plus ``environment.extracted_netlist`` (issue #1223: written only under
+    ``options.keep_extracted: true`` and never re-asserted by reconstruction,
     so a fresh rerun reports it ``null`` -- false drift, not real) plus
     ``environment.netgen_binary`` (issue #2373: a host-local absolute path
-    that legitimately differs between the committing and verifying hosts;
-    the comparator's semantic identity stays diffed via the not-excluded
-    ``environment.engine_version``). ``status:
-    "drifted"`` names every other changed field, including a changed
-    ``status``/``mismatch_count``/``mismatches`` (the LVS-outcome-changed
-    case) as well as changed ``environment.layout_sha256``/
-    ``reference_sha256`` (the input-moved case ``--check`` also catches,
-    redundantly but harmlessly: a rerun re-hashes anyway).
+    that legitimately differs between hosts; the comparator's identity stays
+    diffed via the not-excluded ``environment.engine_version``). ``status:
+    "drifted"`` names every other changed field: the LVS outcome
+    (``status``/``mismatch_count``/``mismatches``) or an input
+    (``environment.layout_sha256``/``reference_sha256`` -- the moved-input
+    case ``--check`` also catches, redundantly but harmlessly).
 
     Additionally excludes request-echo fields issue #1205 added
     (``reference_top``, ``options``) that the *committed* report predates:
@@ -2073,9 +2093,8 @@ def rerun_lvs_report(
     ``details`` issue #9208 added to ``mismatches[]``
     (:func:`~klayout_tools.lvs_replay._combine_lineage_rerun_excludes`).
 
-    ``layout_path`` (issue #2699, ``--layout``) / ``reference_path``
-    (issue #5845, ``--reference``) override the recorded layout/reference
-    unconditionally -- how to rerun an external-scope or mis-anchored input.
+    ``layout_path`` (#2699, ``--layout``) / ``reference_path`` (#5845, ``--reference``)
+    override the recorded inputs unconditionally -- for an external or mis-anchored one.
 
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested
@@ -2111,8 +2130,8 @@ def rerun_lvs_report(
     )
     exclude = (
         passthrough_rerun_excludes(committed)
-        | closure_rerun_excludes(committed)
-        | pin_order_rerun_excludes(committed)
+        | netlist_closures_rerun_excludes(committed)
+        | pin_order_rerun_excludes(committed, fresh, (layout, reference))
         | legacy_stock_mode_excludes(committed, fresh)
     )
     if isinstance(committed.get("reference"), str) and not isinstance(
@@ -2133,6 +2152,7 @@ def rerun_lvs_report(
             "ignored_layers",
             "warnings",
             "pin_set_difference",
+            "top_cell_pins",  # Legacy Netgen requests replay with an explicit opt-out.
             "mismatches_omitted",
             "sg13g2_passive_pairing",
         )
@@ -2151,7 +2171,10 @@ def rerun_lvs_report(
     ):
         if not isinstance(committed_options, dict) or option not in committed_options:
             exclude.add(("options", option))
-    exclude.update(_combine_lineage_rerun_excludes(committed, fresh))
+    exclude.update(
+        _combine_lineage_rerun_excludes(committed, fresh),
+        net_location_rerun_excludes(committed, fresh),
+    )
     return rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
@@ -2294,67 +2317,6 @@ def _label_layers_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"label_layers": dict(echoed)}
 
 
-def _bare_resistor_x_card_name(
-    tokens: list[str], classes: Mapping[str, str]
-) -> str | None:
-    """``"<name> (<class>)"`` when ``tokens`` is a ``klt extract`` resistor
-    ``X`` card (``X<name> <net> <net> <net> <model> r=...``) naming one of
-    ``classes``; otherwise ``None``."""
-    if not tokens or tokens[0][0] not in "xX":
-        return None
-    # The model is the last token before the first `k=v` parameter.
-    first_param = next((i for i, tok in enumerate(tokens) if "=" in tok), len(tokens))
-    if first_param != 5:
-        return None
-    model = tokens[first_param - 1].upper()
-    if model not in classes:
-        return None
-    if not any(tok.lower().startswith("r=") for tok in tokens[first_param:]):
-        return None
-    return f"{tokens[0]} ({classes[model]})"
-
-
-def _reject_bare_deck_x_cards(
-    netlist_text: str,
-    netlist_path: str,
-    reference_deck_name: str | None,
-    layout_deck_name: str | None,
-) -> None:
-    """Reject writer-shaped device calls that need the reference deck to recover.
-    Leave an unresolvable reference deck to reference-side validation.
-    """
-    if layout_deck_name or not reference_deck_name:
-        return
-    try:
-        deck = get_extraction_deck(reference_deck_name)
-    except (UnknownExtractionDeckError, InvalidDeckOptionError):
-        return
-    cards = fold_spice_continuations(netlist_text.splitlines())
-    resistors = resistor_classes_for_deck(deck)
-    resistor_hits = [
-        name
-        for line in cards
-        if (name := _bare_resistor_x_card_name(line.split(), resistors))
-    ]
-    inductor_hits = bare_inductor_x_cards(
-        cards, netlist_text, netlist_path, inductor_classes_for_deck(deck)
-    )
-    offending = resistor_hits + inductor_hits
-    if offending:
-        kinds = " and ".join(
-            k
-            for k, hits in (("resistor", resistor_hits), ("inductor", inductor_hits))
-            if hits
-        )
-        raise LvsError(
-            f"layout netlist '{netlist_path}' contains {kinds} X card(s) "
-            f"{', '.join(offending)} that need `layout.deck` to be read as "
-            f"{kinds} devices; without it they are read as undefined "
-            "subcircuits and the compare reports a spurious mismatch. Add "
-            f'`layout.deck` (e.g. "deck": "{reference_deck_name}").'
-        )
-
-
 def _resolve_layout(
     layout_spec: dict[str, Any],
     request_dir: str,
@@ -2370,6 +2332,12 @@ def _resolve_layout(
     coverage: dict[str, Any] | None = None,
     *,
     join_same_named_nets: bool = False,
+    net_locations: LayoutNetLocations | None = None,
+    engine: str = "klayout",
+    ignore_devices_in_cells: tuple[str, ...] = (),
+    ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    apply_resistor_fixed_offset: bool = True,
+    deck_missing_findings_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2473,6 +2441,13 @@ def _resolve_layout(
     default way
     already carries a per-primitive offset that cannot be selectively un-summed
     after the series fold.
+
+    ``apply_resistor_fixed_offset`` (issue #9923, default ``True``): ``False``
+    defers the head term here like ``combine_devices`` does, and
+    :mod:`klayout_tools.lvs_resistor_offset` then skips the post-combine
+    half. ``deck_missing_findings_out`` (same issue), like
+    ``ignored_device_cells_out``, is an optional output collector for the
+    ``device.deck_missing`` warnings (:mod:`klayout_tools.lvs_deck_x_cards`).
     """
     import klayout.db as kdb
 
@@ -2493,47 +2468,19 @@ def _resolve_layout(
         if not deck_name:
             raise LvsError("request.layout.deck is required when layout.file is given")
 
-        # Issues #291/#514/#1513/#2854: the four pin restrictions, parsed
-        # in one place so the response can echo what was applied (#8203).
-        pin_options = parse_layout_pin_options(layout_spec)
+        pin_options = parse_layout_pin_options(layout_spec, engine=engine)
         # Issue #4347: stderr stage/heartbeat narration for the (possibly
         # minutes-long) inline extraction, `klt extract`'s own mechanism.
         progress_scope = contextlib.ExitStack()
         progress_scope.enter_context(active_timer(StageTimer(progress=progress)))
         progress_scope.enter_context(stage("extract_layout"))
         try:
-            # Black-box regions affect connectivity as in klt extract. The 7th
-            # return (dummy_devices_dropped, #295) is a report-only count
-            # surfaced by `klt extract`; the compare only cares that dummy
-            # gates never became devices, which the suppression already
-            # guarantees. The 8th (unmodelled_poly, #324) and 9th
-            # (voltage_domain_warnings, #552) returns are likewise report-only
-            # structured views of `klt extract`'s own warnings, not surfaced
-            # in `klt lvs`'s response; for the 9th, the compare is unaffected
-            # by which voltage-domain model a MOS device happens to bind to.
-            # The 10th return (abstracted_cells, #620) is `klt extract
-            # --abstract-cells`'s own report; `klt lvs` forwards
-            # `request.layout.abstract_cells` (issue #2853) and echoes this
-            # report as the response's `abstracted_cells` (an empty list
-            # when no abstraction was requested). The 11th return (dead_metal,
-            # #676) is always `[]`: routing on no net cannot change the compare,
-            # so `detect_dead_metal=False` skips that pass (#8453). The
-            # 12th return (mom_crosscheck, #798) is `klt extract
-            # --mom-net`'s own report; `klt lvs` never passes that flag (LVS
-            # is topological, parasitics-free), so it is always `None` here.
-            # The 13th return preserves original labels for supply-
-            # fragmentation findings, including a supply label joined
-            # with another alias on the same physical net. The 14th return
-            # (device_instance_paths, #1666) likewise feeds `klt extract`'s
-            # own `devices[].instance_path`; `klt lvs` compares by device
-            # class/parameter equivalence, not by originating GDS-level
-            # instance, so it has no use here either. The 15th return
-            # (def_pin_promotion, #2473) reports how a `def_pins` declared
-            # port set landed; `klt lvs` does not surface it (the
-            # `layout.def_pins` echo is the DEF path itself). The 17th return
-            # (pin_renames, #2854) carries `layout.rename_declared_pins`'s
-            # own report; its error-severity findings become
-            # `pin.declared_short` mismatches[] entries in `run_lvs`.
+            # Inline extraction mirrors `klt extract`; LVS uses `netlist`,
+            # `top_cell_name`, `_abstracted_cells` (#2853),
+            # `_net_label_positions` (supply fragmentation), and
+            # `_pin_renames` (`pin.declared_short`, #2854). `detect_dead_metal`
+            # is disabled (#8453) and `ignored_device_cells_out` (#9874)
+            # receives dropped-device counts per matched cell.
             (
                 netlist,
                 top_cell_name,
@@ -2574,8 +2521,11 @@ def _resolve_layout(
                 # over-counting the fixed offset once per primitive instead
                 # of once per logical device. `run_lvs` applies it itself,
                 # once, right after combining (see the `combine_devices`
-                # block below).
-                apply_resistor_fixed_offset=not combine_devices,
+                # block below). Issue #9923: `apply_resistor_fixed_offset: false`
+                # leaves the head term out here, and nothing adds it back later.
+                apply_resistor_fixed_offset=(
+                    not combine_devices and apply_resistor_fixed_offset
+                ),
                 # Issue #600: `request.layout.deck_options` -- selects a
                 # caller-visible flavour of a shared-geometry device family
                 # (e.g. gf180mcu's `poly_res`), mirroring `klt extract
@@ -2609,6 +2559,9 @@ def _resolve_layout(
                 def_net_names=def_net_names,
                 def_pins=def_pins,
                 detect_dead_metal=False,
+                net_locations=net_locations,
+                ignore_devices_in_cells=ignore_devices_in_cells,
+                ignored_device_cells_out=ignored_device_cells_out,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
@@ -2618,7 +2571,7 @@ def _resolve_layout(
         extracted_netlist_path: str | None = None
         if keep_extracted:
             extracted_netlist_path = os.path.join(
-                request_dir, ".klt", "lvs", f"{top_cell_name}.spice"
+                lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
             )
             os.makedirs(os.path.dirname(extracted_netlist_path), exist_ok=True)
             writer = kdb.NetlistSpiceWriter()
@@ -2653,8 +2606,7 @@ def _resolve_layout(
     # KLayout's own generic capacitor class exactly as before whenever the
     # recovery comment is missing or malformed.
     try:
-        with open(layout_netlist_path, encoding="utf-8", errors="replace") as handle:
-            layout_netlist_text = handle.read()
+        layout_netlist_text = read_spice_text(layout_netlist_path)
     except OSError as exc:
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
@@ -2673,6 +2625,13 @@ def _resolve_layout(
             reference_deck_name,
             layout_spec.get("deck"),
         )
+        # Issue #9923: with no deck on either side, say why the X cards degrade.
+        if deck_missing_findings_out is not None:
+            deck_missing_findings_out.extend(
+                deck_missing_x_card_findings(
+                    layout_netlist_text, layout_netlist_path, layout_spec.get("deck")
+                )
+            )
         # run_lvs validates layout.deck and its options after X-card recovery.
         custom_device_classes: dict[str, str] = {}
         resistor_classes: dict[str, str] = {}
@@ -2762,11 +2721,12 @@ def read_reference_netlist(
     reader silently degrade the netlist into the confusing
     ``net.merged``/``topology`` cascade this issue describes.
 
-    ``form="subckt-call"`` converts the file from the simulation form to the
-    plain-element form first (see
-    :mod:`klayout_tools.netlist_normalize`), resolving device names through the
-    curated :mod:`klayout_tools.pdk_models` table (via ``deck`` and/or
-    ``device_map``), then reads the converted text.
+    ``form="subckt-call"`` converts the file -- and, with it, every file its
+    ``.include`` lines reach (issue #9542) -- from the simulation form to the
+    plain-element form first (see :mod:`klayout_tools.netlist_normalize`
+    and :mod:`~klayout_tools.netlist_normalize_includes`), resolving device
+    names through the curated :mod:`klayout_tools.pdk_models` table (via
+    ``deck`` and/or ``device_map``), then reads the converted text.
 
     ``placeholder_value_classes`` (issue #1907) is an optional *output*
     collector, populated only for ``form="subckt-call"``: the converter's own
@@ -2844,11 +2804,8 @@ def read_reference_netlist(
     """
     import klayout.db as kdb
 
-    from .netlist_normalize import (
-        NormalizeError,
-        convert_reference_netlist,
-        detect_subckt_call_devices,
-    )
+    from .netlist_normalize import NormalizeError, detect_subckt_call_devices
+    from .netlist_normalize_includes import convert_subckt_call_closure, discard_scratch
 
     text = _read_reference_text(path, prepared=gate_level_converted)
     text, read_path, tmp_path = prepare_reference_text(
@@ -2858,24 +2815,25 @@ def read_reference_netlist(
     read_text = text
 
     converted: str | None = None
+    scratch_dir: str | None = None
     if form == "subckt-call":
         try:
-            conversion = convert_reference_netlist(
+            closure = convert_subckt_call_closure(
                 text,
+                path,
                 deck=deck,
                 device_map=device_map,
                 resistor_value_classes=resistor_value_classes,
                 deck_options=deck_options,
                 mos_flavour_classes=mos_flavour_classes,
+                placeholder_value_classes=placeholder_value_classes,
             )
         except NormalizeError as exc:
             raise LvsError(
                 f"could not convert subckt-call reference netlist "
                 f"'{path}' to plain-element form: {exc}"
             ) from exc
-        converted = conversion.text
-        if placeholder_value_classes is not None:
-            placeholder_value_classes.update(conversion.placeholder_value_classes)
+        converted, scratch_dir = closure.text, closure.scratch_dir
     elif form == "gate-level-verilog":
         converted = gate_level_converted
         if converted is None:
@@ -2976,6 +2934,7 @@ def read_reference_netlist(
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 os.remove(tmp_path)
+        discard_scratch(scratch_dir)
     return netlist
 
 
@@ -3425,7 +3384,7 @@ def _select_resolve_and_combine(
         # netlist-wide, not just to `layout_combined_circuits`: the deferral
         # it reverses (#585) was applied once to the whole pre-extracted
         # netlist, so uncombined circuits still need the offset added once.
-        apply_resistor_fixed_offset_corrections(layout_netlist, layout_deck)
+        apply_layout_resistor_offset(layout_netlist, layout_deck, opts)
 
     combine_warnings: list[dict[str, Any]] = []
     combine_incomplete = False
@@ -3560,15 +3519,14 @@ def _select_resolve_and_combine(
             # reference never receives this layout-deck-specific correction.
             # Unlike the net purge above, still applied after a symmetric degrade
             # (issue #1370): deferred extraction wrote raw body `R`, which is wrong
-            # until the offset is added.
-            apply_resistor_fixed_offset_corrections(layout_netlist, layout_deck)
-            # Issue #3017: disclose the (N-1) head/end terms the fold above
-            # absorbed (a no-op after a symmetric degrade).
+            # until the offset is added. Skipped, fold disclosure included, when
+            # `options.apply_resistor_fixed_offset` is false (issue #9923).
             combine_warnings.extend(
-                _series_fold_offset_absorbed_warnings(
+                post_combine_resistor_offset(
                     layout_snapshot,
                     layout_netlist,
                     layout_deck,
+                    opts,
                     combine_incomplete=combine_incomplete,
                 )
             )
@@ -4192,13 +4150,6 @@ def _unresolved_reference_subckt_calls(
                 )
             )
     return findings
-
-
-def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
-    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
-    unchanged (issue #2952's verdict override, factored out so the caller
-    adds no branch)."""
-    return "mismatch" if findings else status
 
 
 # --------------------------------------------------------------------------- #

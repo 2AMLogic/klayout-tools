@@ -17,9 +17,10 @@ rather than inside each function.
 Every resolver here reads only ``request.batch`` (plus, for
 :func:`_resolve_max_job_seconds`, the ``$KLT_BATCH_MAX_JOB_SECONDS``
 environment variable and the ``batch-fleet.env`` beside the provision
-script, which are host config) and raises
-:class:`~klayout_tools.sim.SimError` before any S3 write, never warns,
-never touches the network -- which is what makes
+script, and for :func:`_resolve_capacity_wait_env`, the
+``$KLT_BATCH_CAPACITY_WAIT_S`` environment variable, which are host config)
+and raises :class:`~klayout_tools.sim.SimError` before any S3 write, never
+warns, never touches the network -- which is what makes
 :func:`_validate_batch_request_knobs` safe to call twice: once on the dry
 run, before the host-dependent resolution, and again inside
 :mod:`klayout_tools.sim_batch.resolve_batch_config`.
@@ -85,13 +86,21 @@ def _read_fleet_config(provision_script: str) -> dict[str, str]:
     return values
 
 
-def _resolve_image_profile(batch_spec: dict[str, Any]) -> str:
-    """An omitted selector preserves the fleet's default PDK-based image selection."""
-    value = batch_spec.get("image_profile", "sim")
-    if not isinstance(value, str) or value not in SIM_IMAGE_PROFILES:
+def _resolve_image_profile(
+    batch_spec: dict[str, Any], profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES
+) -> str | None:
+    """An omitted selector takes ``profiles[0]`` -- for ``klt sim`` the
+    fleet's default PDK-based image selection. ``profiles`` is the calling
+    verb's vocabulary (issue #9421); anything outside it, ``sim``/``simlong``
+    included, is refused before any S3 write. ``None`` is a verb whose
+    ``job.json`` names no profile: nothing to resolve."""
+    if not profiles:
+        return None
+    value = batch_spec.get("image_profile", profiles[0])
+    if not isinstance(value, str) or value not in profiles:
         raise SimError(
             "request.batch.image_profile must be one of "
-            f"{', '.join(SIM_IMAGE_PROFILES)} (got {value!r})",
+            f"{', '.join(profiles)} (got {value!r})",
             code=BATCH_IMAGE_PROFILE_CODE,
         )
     return value
@@ -216,6 +225,10 @@ def resolve_capacity_wait_s(batch_spec: dict[str, Any]) -> float:
     A ``bool`` is refused even though it is an ``int`` subclass: ``true``
     reading as "wait one second" is never what a request author meant.
 
+    Request only: the environment default below is layered on by
+    :meth:`klayout_tools.sim_batch_capacity.CapacityWait.resolve`, and other
+    verbs' launches resolve their flag through this function unchanged.
+
     Moved from :mod:`klayout_tools.sim_batch` (issue #6437) so its size
     ratchet stays green; re-imported there under the same name. Unchanged
     by the move apart from the module-level ``SimError`` import and the
@@ -231,15 +244,62 @@ def resolve_capacity_wait_s(batch_spec: dict[str, Any]) -> float:
     return float(value)
 
 
+#: Default for ``batch.capacity_wait_s``, for ``klt sim`` launches only
+#: (issue #9930): a harness that drives ``klt sim`` from many repositories
+#: sets the wait once per environment instead of passing
+#: ``--wait-for-capacity`` everywhere. Host config like ``MAX_JOB_SECONDS_ENV``,
+#: with no fleet-config counterpart: after it comes the ``0`` default.
+CAPACITY_WAIT_ENV = "KLT_BATCH_CAPACITY_WAIT_S"
+
+
+def _resolve_capacity_wait_env() -> float | None:
+    """``$KLT_BATCH_CAPACITY_WAIT_S``: the environment's default capacity-wait
+    budget for ``klt sim`` batch launches (issue #9930).
+
+    ``None`` when the variable is unset or blank. A set value must be a
+    finite, non-negative number of seconds, else
+    :class:`~klayout_tools.sim.SimError` naming the variable, raised before
+    any S3 write and never a silent fall-through to ``0``. Only the value
+    that gets *selected* is validated: :meth:`CapacityWait.resolve
+    <klayout_tools.sim_batch_capacity.CapacityWait.resolve>` reads the
+    variable only when neither the flag nor the request field gave a budget,
+    as :func:`_resolve_max_job_seconds` skips a lower-priority source. The dry
+    run reads it through the same path and, as for any host config, plans on
+    past a malformed value."""
+    raw = os.environ.get(CAPACITY_WAIT_ENV)
+    if raw is None or not raw.strip():
+        return None
+    value: Any = raw
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        pass
+    if not is_finite_number(value) or value < 0:
+        raise SimError(
+            f"${CAPACITY_WAIT_ENV} must be a non-negative number of seconds "
+            f"(got {raw!r})"
+        )
+    return float(value)
+
+
+#: Default for ``request.batch.capacity_retries`` (issue #9725): the extra
+#: passes a sharded run makes over its capacity-refused shards. On unless the
+#: request opts out with ``0``: a refusal often comes from the run's own
+#: earlier shards holding the shared vCPU budget, which frees as they finish
+#: -- the condition a retry pass waits for.
+DEFAULT_CAPACITY_RETRIES = 3
+
+
 def resolve_capacity_retries(batch_spec: dict[str, Any]) -> int:
     """The ``--capacity-retries`` value for a sharded request (issue #5567):
-    a non-negative integer (default ``0``, off), else
+    a non-negative integer (default :data:`DEFAULT_CAPACITY_RETRIES`, on
+    since issue #9725; ``0`` is off), else
     :class:`~klayout_tools.sim.SimError`. A ``bool`` is refused.
 
     Moved from :mod:`klayout_tools.sim_batch` (issue #6437) so its size
     ratchet stays green; re-imported there under the same name. Unchanged
     by the move apart from the module-level ``SimError`` import."""
-    value = batch_spec.get("capacity_retries", 0)
+    value = batch_spec.get("capacity_retries", DEFAULT_CAPACITY_RETRIES)
     if not is_int(value) or value < 0:
         raise SimError(f"--capacity-retries must be >= 0 (got {value!r})")
     return value

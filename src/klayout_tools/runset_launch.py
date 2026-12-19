@@ -9,7 +9,7 @@ from typing import Any
 
 from . import klayout_app
 from ._paths import resolve_tool_binary
-from ._provenance import sha256_file
+from ._provenance import build_provenance, sha256_file
 from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
 
 _ERROR_LINE_RE = re.compile(r"^\s*ERROR\b", re.IGNORECASE)
@@ -153,3 +153,22 @@ def application_version(binary: str) -> str | None:
     is ``None``, stdout and stderr are both scanned, and every dotted
     component is kept."""
     return klayout_app.klayout_app_version(binary)
+
+
+def runset_provenance(
+    input_path: str, application_version: str | None
+) -> dict[str, Any]:
+    """The shared ``provenance`` block of a ``klayout-runset`` report (issue
+    #9670). The runset runs under the standalone application, so
+    ``klayout_version`` is that application's own ``-v`` -- the one
+    ``application_version`` the caller probed once and also records as
+    ``provenance.runset.klayout_application_version`` -- and the pip wheel
+    moves to ``klayout_module_version``: the rule ``klt drc --engine klayout``
+    follows since #5660, so one report never names two KLayouts. ``None`` (a
+    failed probe) stays ``null``; the wheel is never passed off as the engine.
+    """
+    return build_provenance(
+        input_path=input_path,
+        klayout_version_override=application_version,
+        klayout_version_override_active=True,
+    )

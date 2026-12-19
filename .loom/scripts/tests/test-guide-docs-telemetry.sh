@@ -23,10 +23,9 @@
 #   7. `docs-guide-lock.sh age` — the phase-duration proxy source — reports
 #      0 (no error) when unheld, a live in-progress lock's age, and errors
 #      (exit 1) when the lock is not held.
-#   8. Static wiring: guide.md's create_docs_pr() calls both
-#      `docs-guide-lock.sh age` and `guide-docs-telemetry.sh record` on the
-#      success path, and does so BEFORE releasing the lock (so `age` still
-#      reports this tick's elapsed time).
+#   8. Static wiring: Step 5 (`loom-daemon guide create-docs-pr` since
+#      #15851) is documented to record the telemetry and release the lock;
+#      the record/`age`/release ORDER is asserted in the verb's Rust tests.
 #
 # Hermetic: throwaway git repo under mktemp -d, no forge/network calls.
 
@@ -38,7 +37,7 @@ REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 TELEMETRY_SH="$SCRIPTS_DIR/guide-docs-telemetry.sh"
 LOCK_SH="$SCRIPTS_DIR/docs-guide-lock.sh"
-GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
@@ -294,31 +293,21 @@ fi
 (cd "$SANDBOX_REPO" && "$LOCK_SH" release >/dev/null 2>&1)
 
 # --- Test 10: guide.md wiring -------------------------------------------------
+# The record call and the lock `age` read it takes its duration from are the
+# Step 5 verb's since #15851; guide.md documents both, and the ORDER (after
+# gh pr create so the record carries the PR number, before the lock is
+# released so `age` still reports this tick) is proven where the code is.
 echo ""
-echo "Test 10: guide.md's create_docs_pr() emits telemetry before releasing the lock"
+echo "Test 10: Step 5 records telemetry through guide-docs-telemetry.sh (#6136, #15851)"
 
-assert_grep 'guide-docs-telemetry\.sh record' "$GUIDE_MD" \
-    "create_docs_pr() calls guide-docs-telemetry.sh record"
-assert_grep 'docs-guide-lock\.sh age' "$GUIDE_MD" \
-    "create_docs_pr() reads docs-guide-lock.sh age for the duration proxy"
-
-RECORD_LINE="$(grep -n 'guide-docs-telemetry\.sh record' "$GUIDE_MD" | head -1 | cut -d: -f1)"
-# The success-path release (the one following `gh pr create`, not Step 1's or
-# the "no changes"/cross-host-recheck early releases) — find the LAST release
-# call site in the file, which is create_docs_pr()'s final one.
-FINAL_RELEASE_LINE="$(grep -n 'docs-guide-lock\.sh release' "$GUIDE_MD" | tail -1 | cut -d: -f1)"
-if [[ -n "$RECORD_LINE" && -n "$FINAL_RELEASE_LINE" && "$RECORD_LINE" -lt "$FINAL_RELEASE_LINE" ]]; then
-    pass "telemetry is recorded BEFORE the lock is released (line $RECORD_LINE < $FINAL_RELEASE_LINE)"
-else
-    fail "expected the telemetry record call (line ${RECORD_LINE:-?}) before the final lock release (line ${FINAL_RELEASE_LINE:-?})"
-fi
-
-CREATE_LINE="$(grep -n '&& gh pr create' "$GUIDE_MD" | head -1 | cut -d: -f1)"
-if [[ -n "$CREATE_LINE" && -n "$RECORD_LINE" && "$CREATE_LINE" -lt "$RECORD_LINE" ]]; then
-    pass "telemetry is recorded AFTER gh pr create (line $CREATE_LINE < $RECORD_LINE), so it can carry the PR number"
-else
-    fail "expected the telemetry record call (line ${RECORD_LINE:-?}) after gh pr create (line ${CREATE_LINE:-?})"
-fi
+assert_grep "Records the doc-maintenance telemetry \(#6136\)" "$GUIDE_MD" \
+    "guide.md documents that the Step 5 verb records the doc-maintenance telemetry"
+assert_grep "releases the docs-guide lock" "$GUIDE_MD" \
+    "guide.md documents that the verb releases the lock after it"
+retired "Test 10's line-order greps (the record call after gh pr create and before the final lock release; the docs-guide-lock.sh age read)" \
+    "a successful Step 5 records the telemetry after gh pr create, so the record carries the PR number, and before the lock is released, so the phase's lock-hold age is still readable" \
+    "neither call is a line of guide.md any more; both are steps of the verb, which reads the age and passes it as --duration-sec" \
+    "a_tick_with_a_delta_commits_rechecks_pushes_and_opens_the_pr_with_the_rendered_body (guide_docs_pr_tests.rs) asserts the record carries --pr <N> --duration-sec 42 --files <changed> and precedes lock:release in one shared call log; test-guide-work-plan-receipt.sh Test 3b-b asserts the same order through the real binary"
 
 # --- Test: host_id comes from `loom-daemon host-id`, not the hostname (#10023)
 echo ""

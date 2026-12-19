@@ -202,11 +202,14 @@ def test_stubbed_macro_without_lib_leaves_the_spef_script_byte_identical(
     ) == without.read_text(encoding="utf-8")
 
 
-def test_stubbed_macro_liberty_is_resolved_once_for_the_whole_run(
+def test_stubbed_macro_liberty_is_resolved_once_for_the_nominal_corner(
     tmp_path, monkeypatch
 ):
     """`place_and_route.py` hands the SPEF session the `macro_liberty_paths`
-    it already resolved for the stage scripts; nothing resolves them again."""
+    it already resolved for the stage scripts; the SPEF session resolves
+    nothing again. The post-route sweep resolves each swept corner on its own
+    (issue #9340), so it is switched off here (`pdk.sweep_corners: []`): what
+    is counted is the nominal resolution alone."""
     _write_macro_lef(tmp_path / "analog_block.lef")
     _write_macro_lib(tmp_path / "analog_tt.lib")
     resolutions: list[tuple[str, str | None]] = []
@@ -220,6 +223,11 @@ def test_stubbed_macro_liberty_is_resolved_once_for_the_whole_run(
     _run_with_spef(
         tmp_path,
         monkeypatch,
+        pdk={
+            "cell_library": "sky130_fd_sc_hd",
+            "corner": "tt_025C_1v80",
+            "sweep_corners": [],
+        },
         macros=[
             {
                 "instance": "u_analog",

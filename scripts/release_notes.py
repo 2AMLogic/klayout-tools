@@ -25,9 +25,12 @@ The notes are:
 
 GitHub caps a release body at 125,000 characters, so the combined section is
 cut at a line boundary to keep the whole note under ``--max-chars`` (default
-120,000); when cut, an italicised truncation note says so. Every note ends
-with the same footer the 2026-11-15 backfill used: a link to ``CHANGELOG.md``
-at the tag and the PyPI version page.
+120,000); when cut, an italicised truncation note names where the cut content
+lives: ``CHANGELOG.md``, plus the tag's ``changelog.d/`` tree when fragments
+were appended (they are not folded into ``CHANGELOG.md``, so a reader sent
+there would not find them; issue #8322). Every note ends with the same footer
+the 2026-11-15 backfill used: a link to ``CHANGELOG.md`` at the tag and the
+PyPI version page.
 
 Usage::
 
@@ -36,10 +39,11 @@ Usage::
                          [--previous-tag TAG | --no-fragments]
 
 ``X.Y.Z`` is the bare version (no ``v``); ``--repo`` defaults to this
-repository and only shapes the CHANGELOG link. ``--previous-tag`` defaults to
-the newest ``v*`` tag older than ``X.Y.Z`` in the git repository containing
-the changelog; pass ``--no-fragments`` (or run outside a git repository) to
-skip fragment collection.
+repository and shapes the links to ``CHANGELOG.md`` and ``changelog.d/`` at
+the tag. ``--previous-tag`` defaults to the newest ``v*`` tag older than
+``X.Y.Z`` in the git repository containing the changelog; pass
+``--no-fragments`` (or run outside a git repository) to skip fragment
+collection.
 
 Exit codes: 0 ok; 2 bad input (bad version, no such section, empty notes,
 absurd ``--max-chars``).
@@ -61,6 +65,10 @@ DEFAULT_REPO = "2AMLogic/klayout-tools"
 # headroom for the footer markup.
 DEFAULT_MAX_CHARS = 120_000
 
+# Ends a cut body that carries no fragments: the cut content is the CHANGELOG
+# section, which the tag's CHANGELOG.md still holds. Fragments are not folded
+# into CHANGELOG.md, so with fragments the note also points at changelog.d/
+# (_truncation_note, issue #8322).
 TRUNCATION_NOTE = "\n\n_(truncated: the full section is in CHANGELOG.md)_\n"
 
 # The words of an availability note are separated by spaces/tabs or by one
@@ -76,6 +84,25 @@ _NOTE_PLACEHOLDER_RE = re.compile(
 
 class NotesError(Exception):
     """Input the script cannot act on (maps to exit code 2)."""
+
+
+def _truncation_note(version: str, repo: str, has_fragments: bool) -> str:
+    """The note ending a cut body, naming where the cut content lives.
+
+    A cut always drops the tail of the body, which is where the appended
+    fragments sit, and they are not folded into ``CHANGELOG.md`` (issue
+    #5005): so when any were appended the note also points at the tag's
+    ``changelog.d/`` tree (issue #8322). Without fragments it is
+    :data:`TRUNCATION_NOTE`.
+    """
+    if not has_fragments:
+        return TRUNCATION_NOTE
+    tag = f"v{version}"
+    return (
+        "\n\n_(truncated: the full section is in CHANGELOG.md; the"
+        f" changelog.d/ fragments are in the [changelog.d/ tree at {tag}]"
+        f"(https://github.com/{repo}/tree/{tag}/changelog.d))_\n"
+    )
 
 
 def _footer(version: str, repo: str) -> str:
@@ -220,13 +247,14 @@ def build_notes(
     footer = _footer(version, repo)
     if len(body) + len(footer) <= max_chars:
         return body + footer
-    budget = max_chars - len(footer) - len(TRUNCATION_NOTE)
+    note = _truncation_note(version, repo, has_fragments=bool(fragments))
+    budget = max_chars - len(footer) - len(note)
     if budget < 1:
         raise NotesError(f"max_chars={max_chars} leaves no room for any notes")
     cut = body.rfind("\n", 0, budget)
     if cut < 1:  # one line longer than the budget: hard-cut, still bounded
         cut = budget
-    return body[:cut].rstrip() + TRUNCATION_NOTE + footer
+    return body[:cut].rstrip() + note + footer
 
 
 def _repo_root_for(changelog: Path) -> Path | None:
@@ -252,7 +280,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--repo",
         default=DEFAULT_REPO,
-        help="OWNER/NAME for the CHANGELOG-at-tag link (default: %(default)s)",
+        help="OWNER/NAME for the links to CHANGELOG.md and changelog.d/ at the"
+        " tag (default: %(default)s)",
     )
     parser.add_argument(
         "--max-chars",

@@ -202,14 +202,15 @@ def _run_real_spef_pass(
     lef_layers=None,
     with_macro=True,
     pdk_info=None,
+    cell_lef=None,
 ):
     """`_post_route_spef_metrics` over the macro fixture with the **real**
     `run_extract` (recorded, not stubbed); only the OpenSTA session that
     turns the SPEF into an SDF is stubbed. Returns the arguments the pass
     gave `run_extract`, its report, the pass's `spef_sta` block and the
     written SPEF text. ``layout``/``def_text``/``lef_layers`` swap in another
-    fixture, ``with_macro=False`` abstracts nothing, and
-    ``pdk_info`` is the caller's PDK."""
+    fixture. ``with_macro=False`` omits the hard macro from the request,
+    ``cell_lef`` supplies the standard cells, and ``pdk_info`` is the caller's PDK."""
     gds_path = tmp_path / "TOP.gds"
     if layout is None:
         layout = _make_routed_macro_layout(macro_pin_labels=pin_labels)
@@ -251,6 +252,7 @@ def _run_real_spef_pass(
         if with_macro
         else [],
         pdk_info=pdk_info,
+        cell_lef=cell_lef,
     )
 
     ((kwargs, extraction),) = extractions
@@ -449,11 +451,16 @@ def test_live_sdf_carries_the_top_level_port_and_macro_pin_interconnects(
         checkpoint_in=str(checkpoint),
         write_sdf=True,
         macros=[{"cell_name": "macro_block", "lef": str(macro_lef)}],
+        cell_lef=lefs["cell_lef"],
     )
 
     # The SDF below was written from the abstracted extraction's SPEF, and
-    # that SPEF annotated every net of the linked design.
-    assert [cell["cell"] for cell in abstracted] == ["macro_block"]
+    # that SPEF annotated every net of the linked design. The inverter is
+    # abstracted too, from the real sky130 library LEF (issue #9324).
+    assert [cell["cell"] for cell in abstracted] == [
+        "macro_block",
+        "sky130_fd_sc_hd__inv_1",
+    ]
     assert spef_sta["annotation_complete"], spef_sta["annotation_warning"]
     assert spef_sta["design_nets_annotated"] == spef_sta["design_nets_total"] == 3
 

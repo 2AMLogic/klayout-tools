@@ -844,12 +844,12 @@ def _extract_with_parasitics(
     def_net_names: bool = False,
     declared_pins: frozenset[str] | None = None,
     join_same_named_nets: bool = False,
+    ignore_devices: tuple[tuple[str, ...], list[dict[str, Any]] | None] = ((), None),
     **parasitics_options: Any,
 ) -> tuple[
     kdb.Netlist, list[str], tuple[list[dict[str, Any]], list[dict[str, Any]]] | None
 ]:
-    """:func:`extract_finfet_netlist` plus, when ``parasitics_deck`` is given,
-    the ``(ground_nets, coupled_pairs)`` pair ``_compute_parasitics`` returns."""
+    """:func:`extract_finfet_netlist` plus parasitics when given."""
     import klayout.db as kdb
 
     from .extract import (
@@ -858,6 +858,7 @@ def _extract_with_parasitics(
         _promote_orphan_named_nets,
         _purge_preserving_named_nets,
     )
+    from .extract_ignore_devices import drop_ignored_cell_devices
 
     check_dbu(layout, deck, deck_name)
     l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, top_cell, []))
@@ -877,6 +878,9 @@ def _extract_with_parasitics(
     )
     _extract_connected_netlist(l2n, join_same_named_nets)
     netlist = l2n.netlist()
+    drop_ignored_cell_devices(
+        layout, top_cell, deck, netlist.circuit_by_name(top_cell.name), *ignore_devices
+    )
     pin_warnings: list[str] = []
     if def_net_names:
         # Planar-path ordering: after `extract_netlist`, before pins/purge.
@@ -987,24 +991,15 @@ def extract_netlist_tuple(
         def_net_names=bool(options.get("def_net_names", False)),
         declared_pins=options.get("declared_pins"),
         join_same_named_nets=options.get("join_same_named_nets", False),
+        ignore_devices=(
+            options.get("ignore_devices_in_cells", ()),
+            options.get("ignored_device_cells_out"),
+        ),
         **parasitics_options,
     )
-    return (
-        netlist,
-        warnings,
-        parasitic_nets,
-        [],
-        0,
-        [],
-        [],
-        [],
-        None,
-        {},
-        {},
-        None,
-        None,
-        None,
-    )
+    head = (netlist, warnings, parasitic_nets)
+    tail: tuple[Any, ...] = ([], 0, [], [], [], None, {}, {}, None, None, None)
+    return head + tail
 
 
 # --------------------------------------------------------------------------- #

@@ -29,7 +29,7 @@ _NON_DRC = {
         "gf180mcu_unmodeled",
         "gf180mcu_untranscribed",
     },
-    "sg13g2": {"sg13g2_inductor", "sg13g2_unmodeled"},
+    "sg13g2": {"sg13g2_inductor", "sg13g2_parasitics", "sg13g2_unmodeled"},
     "sky130": {"sky130_lvt"},
 }
 

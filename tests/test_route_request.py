@@ -133,6 +133,14 @@ def test_position_pin_bad_layer_is_a_route_error(tmp_path, layer):
         parse_request(_request(pins=_pair(_position_pin(layer=layer))), str(tmp_path))
 
 
+def test_position_pin_layer_unknown_field_is_a_route_error(tmp_path):
+    layer = {"layer": 68, "datatype": 20, "bogus": 1}
+    with pytest.raises(
+        RouteError, match=r"pins\[0\]\.layer has unknown field\(s\): bogus"
+    ):
+        parse_request(_request(pins=_pair(_position_pin(layer=layer))), str(tmp_path))
+
+
 @pytest.mark.parametrize(
     "bad", [10**400, -(10**400), float("inf"), float("nan"), None, "1.0", True]
 )

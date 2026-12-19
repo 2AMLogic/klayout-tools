@@ -47,10 +47,12 @@ from .decks import ExtractionDeck
 from .extract_abstract_pin_join import (
     LEF_NWELL_BODY_ROLE,
     AbstractPinJoins,
+    OwnConductors,
     _nwell_bound_pin_names,
     _probe_single_abstract_pin_point,
     tied_instances,
 )
+from .extract_abstract_pin_source import CellLabels, FileLabels, resolution_source
 from .extract_spef import ExtractError
 from .extract_warnings import (
     _collapsed_abstract_pin_warning as _collapsed_abstract_pin_warning,
@@ -1142,7 +1144,7 @@ def _merge_lef_pins(
 
 def _local_pin_candidate_points(
     layout: kdb.Layout, cell: kdb.Cell, deck: ExtractionDeck
-) -> dict[str, list[tuple[kdb.Point, str]]]:
+) -> CellLabels:
     """Return local access points with the layer role used by abstract extraction."""
     return {
         name: [(point, f"metal{index}") for point, index in points]
@@ -1150,7 +1152,7 @@ def _local_pin_candidate_points(
     }
 
 
-def in_cell_pin_labels(layout, cell, deck) -> dict[str, list[tuple[kdb.Point, str]]]:
+def in_cell_pin_labels(layout, cell, deck) -> CellLabels:
     """Locate the pin labels drawn directly on this cell, with their conductor roles."""
     import klayout.db as kdb
 
@@ -1162,7 +1164,7 @@ def in_cell_pin_labels(layout, cell, deck) -> dict[str, list[tuple[kdb.Point, st
         (layer, f"metal{index}") for index, layer in enumerate(deck.metal_labels)
     ]
 
-    in_cell: dict[str, list[tuple[kdb.Point, str]]] = {}
+    in_cell: CellLabels = {}
     for layer, role in label_roles:
         if layer is None:
             continue
@@ -1183,8 +1185,9 @@ def _resolve_abstract_cell_pins(
     cell: kdb.Cell,
     deck: ExtractionDeck,
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
-    local_candidates: dict[str, list[tuple[kdb.Point, str]]] | None = None,
+    local_candidates: CellLabels | None = None,
     lef_layer_roles: dict[str, str] | None = None,
+    from_file: CellLabels | None = None,
 ) -> tuple[
     list[tuple[str, list[tuple[kdb.Point, str | None]]]],
     str | None,
@@ -1195,10 +1198,9 @@ def _resolve_abstract_cell_pins(
     """Resolve one abstracted cell type's pins (issue #620).
 
     Returns ``(pins, resolution_source, lef_path, warnings, lef_merged)``
-    where ``pins`` is
-    ``[(pin name, [(access point in **cell-local dbu**, probe layer role or
-    ``None``), ...]), ...]`` sorted by pin name (the stable ``.subckt`` pin
-    order).
+    where ``pins`` is ``[(pin name, [(access point in **cell-local dbu**,
+    probe layer role or ``None``), ...]), ...]`` sorted by pin name (the
+    stable ``.subckt`` pin order).
 
     **The probe-layer role is per access *point*, not per pin** (issue
     #2142). A hard macro routinely labels one port on more than one
@@ -1234,14 +1236,17 @@ def _resolve_abstract_cell_pins(
     regardless of whether it is the one the design actually routes.
     ``resolution_source`` is:
 
-    - ``"in_cell_labels"`` -- only text directly on the cell's deck label
+    - ``"in_cell_labels"`` -- text directly on the cell's deck label
       layers (``metal_labels[i]``/``well_label``/``poly_label``) belongs to
-      its interface. Read ``cell.shapes`` to exclude nested cells' labels
-      and keep each point's layer role for probing.
-      A matching LEF macro supplies missing pins such as sky130's
-      ``VNB`` substrate pin (#3749). Labels win for equivalent bus bits
-      such as ``DATA<0>`` and ``DATA[0]`` (#6843). When pins are appended,
-      ``lef_path`` names the LEF and ``lef_merged`` lists their names.
+      its interface, read off ``cell.shapes`` to exclude nested cells'
+      labels and keep each point's layer role for probing. A matching LEF
+      macro supplies missing pins such as sky130's ``VNB`` substrate pin
+      (#3749); labels win for equivalent bus bits such as ``DATA<0>`` and
+      ``DATA[0]`` (#6843); when pins are appended, ``lef_path`` names the
+      LEF and ``lef_merged`` lists their names.
+    - ``"request"``/``"in_cell_labels+request"`` -- that path when the
+      request drew all of the labels, or some beside the cell's own (issue
+      #9929); ``from_file`` tells them apart -- :func:`resolution_source`.
     - ``"lef_abstract"`` -- no such label, but a ``--abstract-cell-lef`` LEF
       declares a ``MACRO`` of this cell's name with ``PORT`` geometry. Each
       port's bounding-box centre is the access point, read directly as
@@ -1263,36 +1268,33 @@ def _resolve_abstract_cell_pins(
       instead, never against ``nwell``/``tap`` (see
       :data:`_BODY_IDENTITY_PROBE_ROLES`).
     - ``None`` -- neither source resolved anything; the caller turns this
-      into an :class:`ExtractError` when the cell type actually has
-      instances.
+      into an :class:`ExtractError` when the cell type has instances.
 
-    When a LEF pin has no readable PORT geometry, it is omitted.
-    On both the LEF-only and label-merge paths, ``warnings`` names each
-    such pin if the macro resolves (#624). The unresolved path returns
-    an empty list.
+    When a LEF pin has no readable PORT geometry it is omitted, and on the
+    LEF-only and label-merge paths ``warnings`` names each such pin if the
+    macro resolves (#624). The unresolved path returns an empty list.
 
     ``local_candidates`` (issue #1183) is
     :func:`_local_pin_candidate_points`'s ``{<pin name>: [(<extra local
-    point>, <role>), ...]}`` result, computed by the caller *before* this
-    cell type's
-    device-recognition geometry was erased for abstraction -- ``None`` (the
-    default) or an empty dict behaves exactly as before this issue's fix.
-    Only consulted on the ``"in_cell_labels"`` path (a ``"lef_abstract"``
-    pin's points come from an external LEF file, not this cell's own
-    drawing, so there is no matching pre-erasure geometry to have computed
-    this from): each named pin's extra points are appended to its label-only
-    point list, deduplicated, so :func:`_probe_abstract_pin_net` can probe
-    every candidate exactly as it already does for a multi-rectangle LEF pin
-    (#1181/#1182) and pick whichever one actually lands on routed geometry.
+    point>, <role>), ...]}`` result, computed by the caller *before* this cell
+    type's device-recognition geometry was erased for abstraction -- ``None``
+    (the default) or an empty dict behaves exactly as before this issue's fix.
+    Only consulted on the ``"in_cell_labels"`` path (a ``"lef_abstract"`` pin's
+    points come from an external LEF file, not this cell's own drawing, so
+    there is no matching pre-erasure geometry to have computed this from):
+    each named pin's extra points are appended to its label-only point list,
+    deduplicated, so :func:`_probe_abstract_pin_net` can probe every candidate
+    exactly as it already does for a multi-rectangle LEF pin (#1181/#1182) and
+    pick whichever one actually lands on routed geometry.
 
-    ``lef_layer_roles`` maps lower-cased LEF layer names to deck metal
-    roles (#2658, :func:`lef_layer_probe_roles`). It applies to both
-    LEF-only and merged pins. A missing mapping leaves the point's role
-    unset for bottom-up probing.
+    ``lef_layer_roles`` maps lower-cased LEF layer names to deck metal roles
+    (#2658, :func:`lef_layer_probe_roles`) for LEF-only and merged pins alike;
+    a missing mapping leaves the point's role unset for bottom-up probing.
     """
 
     in_cell = in_cell_pin_labels(layout, cell, deck)
     if in_cell:
+        source = resolution_source(in_cell, from_file)
         for name, points in in_cell.items():
             for extra_point in (local_candidates or {}).get(name, []):
                 if extra_point not in points:
@@ -1304,7 +1306,7 @@ def _resolve_abstract_cell_pins(
             layout, cell, lef_macros, lef_layer_roles, in_cell, pins
         )
         pins.sort(key=lambda entry: entry[0])
-        return pins, "in_cell_labels", merged_lef_path, merge_warnings, lef_merged
+        return pins, source, merged_lef_path, merge_warnings, lef_merged
 
     entry = lef_macros.get(cell.name)
     if entry is not None:
@@ -1489,24 +1491,14 @@ def _apply_def_net_name_overrides(
     return renamed, sorted(unresolved)
 
 
-def _abstract_pin_net_score(net: kdb.Net) -> tuple[int, int]:
+def _abstract_pin_net_score(net: kdb.Net, *, declared: bool = False) -> tuple[int, int]:
     """Ranking key for choosing among several nets one pin's candidate
-    access points resolve to (issue #1181): ``(has_name,
-    unnamed_device_evidence)``, compared lexicographically against every
-    other candidate's key, with ties broken by the candidate's own position
-    in :func:`_probe_abstract_pin_net`'s ``points`` list (i.e. by pin-access
-    provenance -- see that function's docstring).
+    access points resolve to. Order by name, then by a landing on the
+    declared conductor, then by device terminals. Ties retain probe order.
 
-    - **Named over unnamed.** By the time :func:`_wire_abstract_cells` runs,
-      ``extract_netlist()`` and (if requested) ``--def-net-names``
-      (:func:`_apply_def_net_name_overrides`) have already assigned every
-      *real*, routed net its name (from a drawn label or an explicit DEF
-      net-name override); a net probed off a LEF pin rectangle with no
-      external routing landing on it is a fresh, disconnected island that
-      never earns a name from either source. A name is therefore strong,
-      already-available evidence of "this is the routed net", independent of
-      whether other terminals on it have been wired into the netlist yet.
-    - **No tiebreak at all between two *named* nets** (``(1, 0)`` for every
+    - **Named over unnamed.** A drawn label or DEF net-name override is
+      evidence of routing, independent of the order in which pins are wired.
+    - **No tiebreak at all between two *named* nets** (``(2, 0)`` for every
       named net -- issue #1366). Both candidates are then already-real,
       externally-routed nets, and nothing about *which of the two is bigger*
       says which one this particular pin's geometry belongs to. Ranking them
@@ -1517,8 +1509,9 @@ def _abstract_pin_net_score(net: kdb.Net) -> tuple[int, int]:
       bound to the ``VDD`` net). Leaving them tied hands the decision to
       candidate order instead, where the pin's own label/first-declared
       ``PORT`` -- its authoritative access point -- comes first.
-    - **Device terminals as the only tiebreak, and only among *unnamed*
-      candidates.** ``net.terminal_count()`` counts the *device* terminals
+    - **Among unnamed nets**, prefer a hit on a pin's declared conductor.
+      A cross-layer hit may be a wire passing over the pin (#9968).
+      For equal landing evidence, ``net.terminal_count()`` counts the *device* terminals
       ``extract_netlist()`` attached to the net before this pass began, so
       it is a fixed property of the layout rather than of how far this pass
       has got: a bare, unrouted single-rectangle island scores 0, while an
@@ -1564,8 +1557,8 @@ def _abstract_pin_net_score(net: kdb.Net) -> tuple[int, int]:
     design is unchanged.
     """
     if net.name:
-        return (1, 0)
-    return (0, net.terminal_count())
+        return (2, 0)
+    return (int(declared), net.terminal_count())
 
 
 def _probe_abstract_pin_net(
@@ -1604,8 +1597,7 @@ def _probe_abstract_pin_net(
     net was hit on a point's own declared layer (not the cross-layer fallback).
 
     :meth:`AbstractPinJoins.record` retains declared-layer hits for the group.
-    Joining an anonymous routed net to a differently named net requires a
-    declared-layer hit on each side (#7561).
+    Joining an anonymous routed net requires a declared-layer hit on each side.
 
     **``points`` order is pin-access provenance, and the tiebreak leans on
     that** (issue #1366). :func:`_resolve_abstract_cell_pins` always lists a
@@ -1618,8 +1610,8 @@ def _probe_abstract_pin_net(
     whenever the scores tie, the earlier (more authoritative) candidate must
     win, and :func:`_abstract_pin_net_score` is deliberately shaped to
     *produce* a tie in the two cases where no evidence distinguishes the
-    candidates -- two named nets, or two unnamed nets carrying the same
-    number of device terminals -- rather than to break it on a "which net is
+    candidates -- two named nets, or two unnamed nets with equal landing
+    and device-terminal evidence -- rather than to break it on a "which net is
     bigger" popularity contest. Before this issue's fix it did break those
     ties, which is what let a supply rail (always the most-connected named
     net) and an already-wired sibling pin's net (a counter this pass itself
@@ -1630,12 +1622,18 @@ def _probe_abstract_pin_net(
     candidates: dict[int, kdb.Net] = {}
     landed: set[int] = set()
     for point, role in points:
-        net, declared = _probe_single_abstract_pin_point(l2n, point, role, probe_layers)
+        net, declared = _probe_single_abstract_pin_point(
+            l2n, point, role, probe_layers, joins.own.get(instance)
+        )
         if net is not None:
             candidates.setdefault(net.cluster_id, net)
             if declared:
                 landed.add(net.cluster_id)
-    winner = max(candidates.values(), key=_abstract_pin_net_score, default=None)
+    winner = max(
+        candidates.values(),
+        key=lambda net: _abstract_pin_net_score(net, declared=net.cluster_id in landed),
+        default=None,
+    )
     if winner is not None:
         joins.record(instance, pin, winner, candidates, landed)
     return winner, winner is not None and winner.cluster_id in landed
@@ -1688,11 +1686,10 @@ def _wire_abstract_cells(
     instances: list[tuple[int, kdb.ICplxTrans]],
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
     probe_layers: list[tuple[str, kdb.Region]],
-    local_candidates_by_cell: (
-        dict[int, dict[str, list[tuple[kdb.Point, str]]]] | None
-    ) = None,
+    local_candidates_by_cell: dict[int, CellLabels] | None = None,
     global_net_ports_by_cell: dict[int, int] | None = None,
     lef_layer_roles: dict[str, str] | None = None,
+    file_labels_by_cell: FileLabels | None = None,
     def_probes: dict[str, list[tuple[int, kdb.Point]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[kdb.Net]]:
     """Wire every ``--abstract-cells``-matched instance into ``netlist`` as a
@@ -1760,9 +1757,8 @@ def _wire_abstract_cells(
     ``local_candidates_by_cell`` (issue #1183) is ``{<cell index>:
     <_local_pin_candidate_points() result>}`` for every matched cell type,
     computed by the caller *before* :func:`_erase_abstracted_cell_geometry`
-    ran -- ``None`` (the default) disables the extra-candidate lookup
-    entirely, matching this function's pre-#1183 behaviour exactly. Passed
-    straight through to :func:`_resolve_abstract_cell_pins` per cell type.
+    ran and passed straight through to :func:`_resolve_abstract_cell_pins`;
+    ``None`` (the default) disables the extra-candidate lookup entirely.
 
     ``global_net_ports_by_cell`` (issue #1911) is ``{<cell index>:
     <_abstract_cell_global_net_ports() result>}``, likewise computed by the
@@ -1775,15 +1771,15 @@ def _wire_abstract_cells(
     the cell, the unresolved port count, and the resolved pin count. Purely
     additive: ``None`` (the default) or a zero entry warns about nothing,
     and the dropped port's *effect* on net naming elsewhere in the design is
-    fixed separately, in
-    :func:`_abstract_cell_body_identity_cover`.
+    fixed separately, in :func:`_abstract_cell_body_identity_cover`.
 
     ``lef_layer_roles`` (issue #2658) is :func:`lef_layer_probe_roles`'s
     result for the active PDK, passed straight through to
     :func:`_resolve_abstract_cell_pins` so a ``--abstract-cell-lef`` port
     box is probed on the metal its own LEF ``LAYER`` names before any
     bottom-up fallback. ``None`` (the default) or an empty dict is this
-    function's pre-#2658 behaviour exactly.
+    function's pre-#2658 behaviour exactly. ``file_labels_by_cell`` (issue
+    #9929) is each type's labels as the file carried them, for the pin source.
     """
     import klayout.db as kdb
 
@@ -1802,8 +1798,9 @@ def _wire_abstract_cells(
     for cell_index, transforms in grouped.items():
         cell = layout.cell(cell_index)
         local_candidates = (local_candidates_by_cell or {}).get(cell_index)
+        from_file = (file_labels_by_cell or {}).get(cell_index)
         pins, source, lef_path, pin_warnings, lef_merged = _resolve_abstract_cell_pins(
-            layout, cell, deck, lef_macros, local_candidates, lef_layer_roles
+            layout, cell, deck, lef_macros, local_candidates, lef_layer_roles, from_file
         )
         warnings.extend(pin_warnings)
         if source is None:
@@ -1861,8 +1858,10 @@ def _wire_abstract_cells(
         netlist.add(black_box_circuit)
 
         unbound_pins: set[str] = set()
+        own_conductors = OwnConductors(layout, cell, deck)
         for index, trans in enumerate(transforms):
             instance_name = _sanitize_instance_name(f"{cell.name}_{index}")
+            joins.own[instance_name] = own_conductors.at(trans)
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
             wired.append((subcircuit, pin_ids))
             for pin_name, points in pins:

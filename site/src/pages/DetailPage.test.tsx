@@ -28,6 +28,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DetailPage } from "./DetailPage";
+import { App } from "@/App";
 import type { Layout, LayoutSignals } from "@/data/types";
 
 vi.mock("@/components/layout/GdsCanvas", () => ({
@@ -478,5 +479,70 @@ describe("DetailPage Renders section (issue #942)", () => {
     render(<DetailPage layout={makeLayout({ renders: undefined })} />);
 
     expect(screen.getByText("No renders yet.")).toBeInTheDocument();
+  });
+});
+
+describe("DetailPage shared chrome & 3D FieldViewer", () => {
+  it("wraps detail routes in shared Header and Footer via App", () => {
+    render(
+      <App
+        data={{
+          page: "detail",
+          layout: makeLayout(),
+          footer: {
+            repoUrl: "https://github.com/2AMLogic/klayout-tools",
+            buildSha: "abc1234",
+            buildUrl: "https://github.com/2AMLogic/klayout-tools/commit/abc1234",
+            year: 2026,
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("navigation", { name: "Sections" })).toBeInTheDocument();
+    expect(screen.getByText("abc1234")).toBeInTheDocument();
+  });
+
+  it("mounts the 3D Electrostatic Field section when em_export_file is present", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        schema_version: 1,
+        mesh: {
+          vertices: [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 0],
+          ],
+          cells: [[0, 1, 2]],
+        },
+        frames: [{ label: "D2 1V", scalar: [0, 0.5, 1] }],
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <DetailPage
+        layout={makeLayout({
+          slug: "sky130-bandgap",
+          name: "Sky130 Bandgap",
+          em_export_file: "sky130-bandgap.em-export.json",
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByRole("region", { name: "3D Electrostatic Field" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByTestId("field-viewer")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/blocks/sky130-bandgap/sky130-bandgap.em-export.json",
+      expect.anything(),
+    );
+
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 });

@@ -387,7 +387,7 @@ _NUM_TOKEN_RE = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[a-zA-Z]*")
 ParamScopes = dict[str, dict[str, str]]
 
 
-class _Unresolved(Exception):
+class UnresolvedExpression(Exception):
     """An expression names a symbol it cannot resolve, or uses syntax outside
     the restricted evaluator; ``symbol`` is the offending name/token."""
 
@@ -433,7 +433,7 @@ class _ExprEvaluator:
         value = self._sum()
         self._skip()
         if self.pos != len(self.text):
-            raise _Unresolved(self.text[self.pos :])
+            raise UnresolvedExpression(self.text[self.pos :])
         return value
 
     def _skip(self) -> None:
@@ -460,7 +460,7 @@ class _ExprEvaluator:
             self.pos += 1
             rhs = self._unary()
             if op == "/" and rhs == 0:
-                raise _Unresolved("/0")
+                raise UnresolvedExpression("/0")
             value = value * rhs if op == "*" else value / rhs
         return value
 
@@ -478,7 +478,7 @@ class _ExprEvaluator:
             self.pos += 1
             value = self._sum()
             if self._peek() != ")":
-                raise _Unresolved("(")
+                raise UnresolvedExpression("(")
             self.pos += 1
             return value
         number = _NUM_TOKEN_RE.match(self.text, self.pos)
@@ -486,30 +486,30 @@ class _ExprEvaluator:
             self.pos = number.end()
             match = spice_number.NUMBER_RE.match(number.group(0))
             if match is None:
-                raise _Unresolved(number.group(0))
+                raise UnresolvedExpression(number.group(0))
             suffix = match.group(2)
             if suffix or "e" in match.group(1).lower():
                 self.scaled = True
             return float(match.group(1)) * spice_number.suffix_scale(suffix)
         ident = _IDENT_RE.match(self.text, self.pos)
         if ident is None:
-            raise _Unresolved(self.text[self.pos : self.pos + 1] or "<end>")
+            raise UnresolvedExpression(self.text[self.pos : self.pos + 1] or "<end>")
         self.pos = ident.end()
         if self._peek() == "(":
-            raise _Unresolved(f"{ident.group(0)}(...)")
+            raise UnresolvedExpression(f"{ident.group(0)}(...)")
         value, scaled = self.lookup(ident.group(0))
         self.scaled = self.scaled or scaled
         return value
 
 
-def _resolve_value(
+def resolve_value(
     raw: str,
     chain: list[dict[str, str]],
     active: tuple[str, ...] = (),
 ) -> tuple[float, bool]:
     """Evaluate ``raw`` (``'a*b'``, ``{a+b}``, ``lacc``) looking each name up
     in ``chain`` (first dict that defines it wins). Returns
-    ``(value, scaled)``; raises :class:`_Unresolved`."""
+    ``(value, scaled)``; raises :class:`UnresolvedExpression`."""
     text = raw.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         text = text[1:-1]
@@ -519,11 +519,11 @@ def _resolve_value(
     def lookup(name: str) -> tuple[float, bool]:
         key = name.lower()
         if key in active:
-            raise _Unresolved(name)
+            raise UnresolvedExpression(name)
         for candidate in chain:
             if key in candidate:
-                return _resolve_value(candidate[key], chain, (*active, key))
-        raise _Unresolved(name)
+                return resolve_value(candidate[key], chain, (*active, key))
+        raise UnresolvedExpression(name)
 
     evaluator = _ExprEvaluator(text, lookup)
     return evaluator.parse(), evaluator.scaled
@@ -547,8 +547,8 @@ def _resolve_params(
             out[key] = raw
             continue
         try:
-            value, scaled = _resolve_value(raw, chain)
-        except _Unresolved:
+            value, scaled = resolve_value(raw, chain)
+        except UnresolvedExpression:
             out[key] = raw
             continue
         if scaled:
@@ -591,10 +591,10 @@ def _record_call_overrides(
             continue
         try:
             same = (
-                _resolve_value(value, [scopes.get(current, {}), scopes[""]])[0]
-                == _resolve_value(callee_scope[key], [callee_scope, scopes[""]])[0]
+                resolve_value(value, [scopes.get(current, {}), scopes[""]])[0]
+                == resolve_value(callee_scope[key], [callee_scope, scopes[""]])[0]
             )
-        except _Unresolved:
+        except UnresolvedExpression:
             same = value.strip().lower() == callee_scope[key].strip().lower()
         if not same:
             overrides.setdefault(callee, {}).setdefault(key, (tokens[0], value))

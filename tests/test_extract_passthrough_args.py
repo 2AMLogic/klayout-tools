@@ -1,11 +1,11 @@
 """Parity of the ``klt extract`` options ``klt pex`` forwards (issue #8406).
 
-The 27 options ``klt pex`` passes through to ``klt extract`` declare their
+The 30 options ``klt pex`` passes through to ``klt extract`` declare their
 argparse attributes once, in
 :mod:`klayout_tools.cli._extract_passthrough_args`. These tests pin that
 contract from the outside:
 
-* the membership of the 27 is a literal list here, NOT the dynamic
+* the membership of the 30 is a literal list here, NOT the dynamic
   intersection of the two parsers, so deleting or renaming one registration on
   only one verb fails instead of silently shrinking the shared set;
 * every other flag both verbs spell the same is classified explicitly, so a new
@@ -33,6 +33,9 @@ PEX_PASSTHROUGH_FLAGS = frozenset(
         "--deck-option",
         "--pins",
         "--rename-declared-pins",
+        "--top-cell-pins",
+        "--def-pins",
+        "--pin-source-cells",
         "--label-layer",
         "--device-model",
         "--critical-net",
@@ -123,8 +126,8 @@ def _signature(action: argparse.Action) -> tuple[object, ...]:
     return (type(action), *(getattr(action, name) for name in ATTRIBUTES))
 
 
-def test_pinned_set_has_27_flags() -> None:
-    assert len(PEX_PASSTHROUGH_FLAGS) == 27
+def test_pinned_set_has_30_flags() -> None:
+    assert len(PEX_PASSTHROUGH_FLAGS) == 30
 
 
 def test_spec_holds_exactly_the_pinned_set() -> None:

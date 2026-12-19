@@ -1,6 +1,7 @@
 """Cause text for ngspice diagnostics: fatal-error cause lines (issues #4623,
 #4924), the continuation block under an ``Error on line N`` header (issue
-#7032), the netlist title-line cause (issue #5433), the ``measurement``
+#7032), the cause under an ``Error in netlist line no. N`` location (issue
+#9463), the netlist title-line cause (issue #5433), the ``measurement``
 suffix for a ``.meas`` reason (issues #2925, #5415) and the benign
 measure-substitute exemption for a completed run (issue #6401).
 
@@ -197,14 +198,30 @@ def _error_on_line_context(log_text: str, start: int) -> list[str]:
     return context
 
 
-def _with_netlist_error_cause(message: str, log_text: str, start: int) -> str:
-    """Append the next log line to an ``Error in netlist line no. N`` message.
+def _is_abort_boundary(line: str) -> bool:
+    """Whether ``line`` is an abort trailer, an interruption notice or another
+    error location header -- the end of the block a location line opens."""
+    lowered = line.lower()
+    return (
+        "fatal error in ngspice" in lowered
+        or "simulation interrupted" in lowered
+        or bool(_ERROR_ON_LINE_RE.match(line) or _NETLIST_LINE_ERROR_RE.match(line))
+    )
 
-    ngspice puts the cause (``Undefined parameter [expr]``) on the line after
-    the location. An ``Error on line N`` message instead gains its bounded
-    continuation block plus any earlier cause lines
-    (:func:`_error_on_line_context`, :func:`_with_fatal_error_cause`). Any
-    other message is returned unchanged.
+
+def _with_netlist_error_cause(message: str, log_text: str, start: int) -> str:
+    """Append the cause of an ``Error in netlist line no. N`` abort to its
+    location line.
+
+    ngspice-47 puts the cause (``Undefined parameter [expr]``) on the first
+    *non-blank* line after the location, separating the two with a blank line,
+    and never echoes the offending card itself -- only its line numbers are
+    reported (verified against a real log, issue #9463). The read therefore
+    skips blank lines and stops at the abort trailer, an interruption notice
+    or a further location header, none of which is this abort's cause. An
+    ``Error on line N`` message instead gains its bounded continuation block
+    plus any earlier cause lines (:func:`_error_on_line_context`,
+    :func:`_with_fatal_error_cause`). Any other message is returned unchanged.
     """
     if "fatal error in ngspice" in message.lower():
         return _with_fatal_error_cause(message, log_text)
@@ -217,9 +234,13 @@ def _with_netlist_error_cause(message: str, log_text: str, start: int) -> str:
         )
     if not message.lower().startswith("error in netlist line no."):
         return message
-    following = log_text[start:].splitlines()[1:2]
-    if following and following[0].strip():
-        return f"{message} {following[0].strip()}"
+    for line in log_text[start:].splitlines()[1:]:
+        text = line.strip()
+        if not text:
+            continue
+        if _is_abort_boundary(line):
+            break
+        return f"{message} {text}"
     return message
 
 

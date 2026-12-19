@@ -38,7 +38,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/../../.." && pwd)"
 
 # Prefer the installed copies (a Loom-installed consumer repo has no defaults/
 # directory at all), fall back to defaults/ for Loom's own source tree — the
@@ -261,6 +261,35 @@ assert_eq "extract: a read is not a write"     ""          "$(targets_of 'grep -
 assert_eq "extract: running an installed script is not a write" "" \
     "$(targets_of './.loom/scripts/worktree.sh 7995')"
 
+# For cp/mv/install, `-t DIR` makes DIR the destination and every operand a
+# source (#16849). `rsync -t` is `--times`, so rsync keeps the last-operand rule.
+assert_eq "extract: cp -t DIR names the option's directory, not a source" \
+    ".loom/hooks " "$(targets_of 'cp -t .loom/hooks /tmp/g.sh')"
+assert_eq "extract: cp --target-directory DIR" \
+    ".loom/hooks " "$(targets_of 'cp --target-directory .loom/hooks /tmp/g.sh')"
+assert_eq "extract: cp --target-directory=DIR" \
+    ".loom/hooks " "$(targets_of 'cp --target-directory=.loom/hooks /tmp/g.sh')"
+assert_eq "extract: cp -tDIR (attached form)" \
+    ".loom/hooks " "$(targets_of 'cp -t.loom/hooks /tmp/g.sh')"
+assert_eq "extract: mv -t DIR" \
+    ".loom/hooks " "$(targets_of 'mv -t .loom/hooks /tmp/a.sh /tmp/b.sh')"
+assert_eq "extract: install -t DIR" \
+    ".loom/bin/ " "$(targets_of 'install -m 755 -t .loom/bin/ /tmp/loom')"
+assert_eq "extract: cp -t DIR: a managed SOURCE is not a target" \
+    "/tmp/dir " "$(targets_of 'cp -t /tmp/dir .loom/hooks/g.sh')"
+assert_eq "extract: cp -t DIR: only the directory is named, never a source" \
+    ".loom/hooks/ " "$(targets_of 'cp -r -t .loom/hooks/ /tmp/a.sh /tmp/b.sh /tmp/c.sh')"
+assert_eq "extract: cp -t DIR with no visible operand (xargs) still names DIR" \
+    ".loom/hooks " "$(targets_of 'xargs cp -t .loom/hooks')"
+assert_eq "extract: rsync -t is --times, so the last operand stays the destination" \
+    ".loom/hooks/x/ " "$(targets_of 'rsync -t src .loom/hooks/x/')"
+assert_eq "extract: an operand after -- that is spelled -t is a source" \
+    "/tmp/out " "$(targets_of 'cp -- -t .loom/hooks/g.sh /tmp/out')"
+assert_eq "extract: a -t directory does not leak into the next simple command" \
+    ".loom/hooks /tmp/c.sh " "$(targets_of 'cp -t .loom/hooks /tmp/a.sh; cp /tmp/b.sh /tmp/c.sh')"
+assert_eq "extract: -St is a suffix option, not a target directory" \
+    "src " "$(targets_of 'cp -St .loom/hooks/x.sh src')"
+
 # ==========================================================================
 # STEP 2a — Edit/Write matcher (guard-worktree-paths.sh)
 # ==========================================================================
@@ -375,6 +404,16 @@ assert_allow "consumer repo: RUNNING an installed script -> allow" \
     "$(run_bash_hook "$CONSUMER" "./.loom/scripts/worktree.sh 42")"
 assert_allow "consumer repo: cp FROM the installed tree to /tmp -> allow" \
     "$(run_bash_hook "$CONSUMER" "cp .loom/hooks/guard-destructive.sh /tmp/backup.sh")"
+assert_deny "consumer repo: cp -t INTO .loom/hooks/ -> deny (#16849)" \
+    "$(run_bash_hook "$CONSUMER" "cp -t .loom/hooks /tmp/g.sh")"
+assert_deny "consumer repo: cp --target-directory=… INTO .loom/hooks/ -> deny (#16849)" \
+    "$(run_bash_hook "$CONSUMER" "cp --target-directory=.loom/hooks /tmp/g.sh")"
+assert_deny "consumer repo: mv -t INTO .claude/commands/loom/ -> deny (#16849)" \
+    "$(run_bash_hook "$CONSUMER" "mv -t .claude/commands/loom /tmp/x.md")"
+assert_deny "consumer repo: install -t INTO .loom/bin/ -> deny (#16849)" \
+    "$(run_bash_hook "$CONSUMER" "install -m 755 -t .loom/bin /tmp/loom")"
+assert_allow "consumer repo: cp -t FROM the installed tree to /tmp -> allow (#16849)" \
+    "$(run_bash_hook "$CONSUMER" "cp -t /tmp/backup .loom/hooks/guard-destructive.sh")"
 assert_allow "consumer repo: writing an ordinary source file -> allow" \
     "$(run_bash_hook "$CONSUMER" "echo x > src/main.rs")"
 

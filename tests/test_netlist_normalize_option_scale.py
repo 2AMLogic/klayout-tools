@@ -11,6 +11,7 @@ import json
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import _option_scale
 from klayout_tools.lvs import run_lvs
 from klayout_tools.netlist_normalize import (
     NormalizeError,
@@ -431,6 +432,19 @@ def test_the_directive_does_not_leak_into_a_later_conversion():
     assert _UNSCALED_NFET in _converted(_nfet())
     with pytest.raises(NormalizeError, match="ambiguous"):
         _converted(_nfet(geometry="w=0.42 l=0.15"), deck=None)
+
+
+def test_a_conversion_takes_the_bound_netlist_scale_unless_it_declares_its_own():
+    """Issue #9542: a netlist split over ``.include`` files is one netlist, so
+    the caller converting each file binds the scale the whole closure
+    declared. A file that declares its own keeps that one, and the bound
+    scale ends with the block."""
+    with _option_scale.netlist_scale(1e-6):
+        assert _SCALED_NFET in _converted(_nfet())
+        out = _converted(_nfet(scale="1u")).splitlines()
+    assert out[0].startswith("* ")
+    assert _SCALED_NFET in out
+    assert _UNSCALED_NFET in _converted(_nfet())
 
 
 # --------------------------------------------------------------------------- #

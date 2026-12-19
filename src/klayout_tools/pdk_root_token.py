@@ -13,8 +13,9 @@ The ``--check``/``--rerun`` consumers expand the token again on the verifying
 host (:func:`klayout_tools._report_verify.resolve_committed_path`), against the
 roots the caller knows first and then the host's own: ``$PDK_ROOT`` when set,
 then the install ``klayout_tools.pdk.find_pdk`` resolves for the variant the
-token's first path segment names (a store install reached without
-``$PDK_ROOT``). PDK resolution is the one shared concern ``docs/ARCHITECTURE.md``
+token's path names (a store install reached without ``$PDK_ROOT``) -- the
+first segment that names one, which on a version-manager store is not the
+first of all. PDK resolution is the one shared concern ``docs/ARCHITECTURE.md``
 carves out of verb self-containment, which is why this module sits in the
 ``pdk`` group rather than beside any one verb's report assembly.
 """
@@ -22,10 +23,12 @@ carves out of verb self-containment, which is why this module sits in the
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 PDK_ROOT_TOKEN = "$PDK_ROOT"
+_PDK_ROOT_BRACED_TOKEN = "${PDK_ROOT}"
+PdkRootSource = str | Callable[[], str | None] | None
 
 
 def path_under_root(path: str, root: str) -> str | None:
@@ -115,19 +118,75 @@ def resolve_pdk_root_token(value: Any, pdk_roots: Iterable[str]) -> Any:
 def host_pdk_roots(token: str) -> list[str]:
     """The install roots this host offers for ``token`` (a ``$PDK_ROOT/``
     path): ``$PDK_ROOT`` when set, then the root ``find_pdk`` resolves for the
-    variant its first path segment names -- ``sky130A`` in
-    ``$PDK_ROOT/sky130A/libs.tech/...``. A flat install's ``$PDK_ROOT/libs.tech/
-    ...`` names no variant, so only the environment can place it."""
+    variant the token's path names. The segments before the variant's own
+    ``libs.tech``/``libs.ref`` are tried in order and the first that resolves
+    wins: ``sky130A`` in ``$PDK_ROOT/sky130A/libs.tech/...``, or the fifth of
+    a version-manager store's ``$PDK_ROOT/ciel/sky130/versions/<rev>/sky130A/
+    libs.ref/...`` (issue #9543), whose leading segments name the manager,
+    the family and the revision. A flat install's ``$PDK_ROOT/libs.tech/...``
+    names no variant, so only the environment can place it."""
     roots = []
     env_root = os.environ.get("PDK_ROOT")
     if env_root:
         roots.append(os.path.abspath(os.path.expanduser(env_root)))
     segments = token.removeprefix(PDK_ROOT_TOKEN).removeprefix("/").split("/")
-    if len(segments) > 1 and segments[0] != "libs.tech":
+    if len(segments) > 1:
         from . import pdk
 
-        try:
-            roots.append(pdk.find_pdk(variant=segments[0])["root"])
-        except pdk.PdkNotFoundError:
-            pass
+        leading = []
+        for segment in segments:
+            if segment in ("libs.tech", "libs.ref"):
+                break
+            leading.append(segment)
+        for variant in leading:
+            try:
+                roots.append(pdk.find_pdk(variant=variant)["root"])
+            except pdk.PdkNotFoundError:
+                continue
+            break
     return roots
+
+
+def pdk_request_path_parts(
+    value: str, request_dir: str, pdk_root: PdkRootSource
+) -> tuple[str, str]:
+    """Return the request text to expand and its literal base directory."""
+    token, separator, suffix = value.partition("/")
+    if token in (PDK_ROOT_TOKEN, _PDK_ROOT_BRACED_TOKEN):
+        root = pdk_root() if callable(pdk_root) else pdk_root
+        if root:
+            # Keep the suffix relative, even if it begins with another slash,
+            # a tilde, or a variable expanding to an absolute path.
+            return "." + separator + suffix, os.path.join(request_dir, root)
+    return value, request_dir
+
+
+def lazy_pdk_root_for_cell_library(
+    cell_library: str,
+    error_cls: type[Exception],
+    *,
+    variant: str | None = None,
+    root: str | None = None,
+) -> Callable[[], str]:
+    """Return a cached resolver for the PDK install root serving ``cell_library``.
+
+    Applies the same ``find_pdk`` + ``default_variant_shipping`` selection as
+    liberty resolution, deferred until invoked so requests without ``$PDK_ROOT``
+    tokens do not trigger early PDK discovery.
+    """
+    resolved: str | None = None
+
+    def _resolve() -> str:
+        nonlocal resolved
+        if resolved is None:
+            from . import pdk, pdk_cells
+
+            try:
+                info = pdk.find_pdk(variant=variant, root=root)
+            except pdk.PdkNotFoundError as exc:
+                raise error_cls(str(exc)) from exc
+            info = pdk_cells.default_variant_shipping(cell_library, info, variant, root)
+            resolved = info["root"]
+        return resolved
+
+    return _resolve

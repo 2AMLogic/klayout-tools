@@ -27,7 +27,8 @@ forge, not by Loom's cadence.
    present, verdict current, no reviewing claim, no human hold, no contradicting
    label. Any fact that cannot be determined, an unreachable grant store, and a
    forge error all conclude `Failure`. A required check that fails, errors or
-   never reports blocks the merge, so outages block rather than allow merges.
+   never reports blocks the merge. If a withdrawal fails after a success, the
+   earlier status can still satisfy the rule until it is superseded.
 3. **External changes need no Loom cooperation.** A human removing a label,
    adding a hold or force-pushing changes the live facts the check reads.
 4. **Loom-owned transitions revoke first.** `revoke_then_dequeue` revokes the
@@ -102,11 +103,8 @@ an assumption, which the Phase C live pilot must confirm. A group-discovery
 read that wrongly returns no groups counts as "withdrawn", so discovery must
 fail closed (an `Err`), never return an empty list on error.
 
-**Not wired yet:** the GitHub adapters (group discovery from
-`gh-readonly-queue/<base>/pr-<N>-<sha>` refs plus queue order, and the
-commit-status write), the `merge_group` workflow or daemon pass that runs
-`group_check` and posts its status, and switching `revoke_for_transition` and
-`reconcile_pr` from `revoke_then_dequeue` to `revoke_refail_dequeue`.
+Phases B5 and B6 below describe the GitHub adapters, revocation wiring and
+the queue-mode daemon pass that publishes the group verdict.
 
 ## Phase B2 (#10256): lifecycle, delivered dormant
 
@@ -143,9 +141,8 @@ a queue-mode PR merged directly, bypassing the authorization protocol.
 
 The grant store is PR comments. That survives a daemon restart, but it is
 not tamper-proof: a trusted author who deletes or edits a revoke comment
-brings the grant back. The `merge_group` check workflow is an optional template
-(`defaults/optional/github-workflows/merge-group-check.yml`); the B4
-group protocol is wired through `group-check`. `judge.md` is not wired either:
+brings the grant back. The B4 group protocol is wired through the daemon's
+group pass (below). `judge.md` is not wired either:
 review claims and revocations reach the queue through `forge
 disable-auto-merge`, the claim-reconciliation revoke, and the live
 `loom/merge-authorization` check. The post-check-pass window above is
@@ -163,22 +160,68 @@ Phase C qualification (`merge-queue-ci.md`).
 `loom/merge-authorization` commit status: it finds the live group for the
 commit, reads the ruleset's other required contexts (newest run per name,
 `success`/`neutral`/`skipped` only, truncated listings are errors), evaluates
-every member, and posts `success`/`pending`/`failure`. Exit 0 = success posted,
-1 = failure, 6 = pending, 3 = nothing confirmed posted; every non-zero exit
-leaves the context unsatisfied, so the merge stays blocked. A commit that is
-not a live group posts `failure`; a group-discovery outage posts nothing. The
-daemon tick also evaluates every live group (queue mode only) so a group does
-not wait on a workflow; that pass is an accelerator, not the enforcement.
-Run `group-check` from a `merge_group` workflow with `statuses: write`
-(Phase C, `merge-queue-ci.md`). The installable template is
-`defaults/optional/github-workflows/merge-group-check.yml`; this repository's
-installed, dormant copy is `.github/workflows/merge-group-check.yml`.
+every member, and reports the status on that SHA. Exit 0 confirms `success`.
+Exit 1 confirms `failure` and exit 6 confirms `pending`, both of which block
+the merge. Exit 3 means Loom could not confirm the status. A missing first
+publication leaves the required context pending. After an earlier success on
+the same SHA, an unconfirmed withdrawal can leave the group mergeable.
+A commit outside the live groups receives `failure` if the write succeeds.
+A group-discovery outage skips the write. In queue mode, the daemon's
+`tick_groups` pass evaluates every live group and publishes through the
+trusted writer App or its enrolled broker.
 
 `loom/merge-authorization` is an authorization context, separate from test
 success: it is a commit status (not a CI job) that turns `success` only while
 every PR head in the group still has a live Judge/Champion grant and the
 required CI checks are green, and `failure` on revocation or head change. Test
 success is the separate `CI Result` context; both must be required.
+
+## Publisher and source binding (#16590)
+
+Only the daemon's trusted writer publishes `loom/merge-authorization`, and the
+ruleset accepts it only from that writer. A merge group runs the workflow
+files of its own commit, so a queued PR could otherwise edit a workflow,
+give it `statuses: write`, and post `success` for its own group without a
+grant. Reading `.loom/` from the protected branch fixes only the policy
+input; it does not change who may write the status. The correction is
+two-fold. The effective rule is checked by `merge-group-ci eligibility`.
+The operator verifies isolation of the publisher and trusted comment issuers before cutover
+([merge-queue-ci](merge-queue-ci.md)):
+
+| Concern | Where it lives | What a queued PR can change |
+|---|---|---|
+| Policy | `.loom/config.json` of the daemon's protected base checkout (`champion.mergeMode`, trusted commenters, `forge.mergeQueue.statusCommand`) | Nothing: the group commit is never checked out for policy |
+| Verdict | `group_check` reads the grant and Judge verdict using the target checkout's comment policy, alongside the live group, CI and member facts | Cutover requires evidence that candidate workflows cannot act as a trusted grant or verdict issuer |
+| Commit receiving the status | The live group's head SHA, read from the queue; it identifies the group and nothing else | Nothing: an unknown SHA is not a live group and posts `failure` |
+| Writer credential and posting authority | The isolated daemon or enrolled broker | Cutover requires evidence that candidate workflows can neither mint this App's tokens nor request a status through the broker |
+| Enforcement | The branch ruleset's `required_status_checks` entry for the context, bound to the writer's App | Nothing: a ruleset is a protected setting |
+
+The binding is the `integration_id` of the context's ruleset entry: the
+GitHub App ID whose status alone satisfies the rule. A same-name status from
+any other source, a GitHub Actions run included, leaves the expected check
+unsatisfied. An entry with no `integration_id` accepts any source and fails
+eligibility (`AUTHORIZATION_SOURCE_UNBOUND`), as does one bound to another
+App (`AUTHORIZATION_SOURCE_MISMATCH`) or one whose expected App cannot be
+determined (`AUTHORIZATION_SOURCE_UNKNOWN`). A workflow that still runs
+`forge merge-queue group-check` from Actions with `statuses: write` fails it
+too (`ACTIONS_AUTHORIZATION_PUBLISHER`): the shipped
+`merge-group-check.yml` files publish nothing and hold no write permission.
+
+With green CI, a missing or revoked grant calls for a `failure` status.
+A failed first publication leaves the required context pending. A failed
+withdrawal can leave an earlier success effective on the same group SHA.
+Check the dequeue result and the writer's status before treating that group
+as withdrawn. For a direct write, the daemon checks the returned context
+and state and resolves the creator's App ID against the configured writer.
+An unattributed response leaves the write unconfirmed on both group and PR heads.
+
+Under `forge.mergeQueue.statusCommand` the broker's own credential is the
+publisher. Record the App ID verified with the broker operator as a positive
+integer in `forge.mergeQueue.statusCommandAppId` in the registered target's
+configuration. Live eligibility compares it with the effective rules.
+Omitting the ID keeps the existing broker route but reports
+`AUTHORIZATION_SOURCE_UNKNOWN` for a bound rule. An explicitly invalid ID
+refuses the route before Loom probes the broker or requests a status write.
 
 ## External status poster (`forge.mergeQueue.statusCommand`, #12679)
 

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import sim_mismatch_gate
-from ._jsonnum import is_finite_number
+from ._jsonnum import is_finite_number, is_int
 from .pdk_families import pdk_variant_family
 from .sim_errors import SimError
 from .sim_mismatch_scan import SIGMA_SUFFIX, _section_sigma_params
@@ -337,3 +337,129 @@ def unreached_families(
         "families": sorted(unreached),
         "sections": sorted(unreached.values()),
     }
+
+
+#: ``diagnostics[].code`` for a mismatch sweep whose samples show no spread
+#: at all (issue #9441).
+NO_SPREAD_CODE = "mc_no_spread"
+
+#: Trusted samples a population needs before its ``stddev`` says anything:
+#: below this it is ``null`` (undefined, never faked as ``0``), so it is
+#: neither evidence of spread nor of its absence.
+NO_SPREAD_MIN_SAMPLES = 2
+
+
+def _population_spread(block: Any) -> bool | None:
+    """Whether one statistics block (the pooled one or a ``by_corner[]``
+    row) spreads: ``True``/``False`` once its ``stddev`` is defined over at
+    least :data:`NO_SPREAD_MIN_SAMPLES` trusted samples, else ``None``."""
+    if not isinstance(block, dict):
+        return None
+    n = block.get("n")
+    if not is_int(n) or n < NO_SPREAD_MIN_SAMPLES:
+        return None
+    stddev = block.get("stddev")
+    if not is_finite_number(stddev):
+        return None
+    return stddev != 0
+
+
+def flat_measurements(measurements: list[dict[str, Any]]) -> list[str]:
+    """Names of the ``measurements[]`` entries whose every population with a
+    defined ``stddev`` is exactly flat (and at least one is defined), in
+    rollup order. Entries without a ``monte_carlo`` block are skipped.
+
+    The populations are the ``by_corner[]`` rows, each its own draw; the
+    pooled block is judged only when there are none. With a PVT matrix the
+    pooled block is the union across corners, so corner-to-corner spread
+    makes it nonzero even when every corner's own population is flat, and
+    it must not overrule them (see ``sim_monte_carlo_rollup``)."""
+    flat: list[str] = []
+    for entry in measurements:
+        stats = entry.get("monte_carlo")
+        if not isinstance(stats, dict):
+            continue
+        populations = stats.get("by_corner") or [stats]
+        spread = [_population_spread(block) for block in populations]
+        if any(s is True for s in spread) or not any(s is False for s in spread):
+            continue
+        flat.append(str(entry.get("name")))
+    return flat
+
+
+def no_spread(
+    monte_carlo_info: dict[str, Any] | None,
+    measurements: list[dict[str, Any]],
+    pdk: Any = None,
+) -> dict[str, Any] | None:
+    """The ``mc_no_spread`` warning, or ``None``.
+
+    Fires when ``monte_carlo.vary`` includes mismatch and a measurement's
+    samples are all identical -- the shape of a deck whose per-instance
+    mismatch is gated by a model-level switch left at its off default
+    (gf180mcu's ``sw_stat_mismatch=0``), where ``family_mismatch[].active``
+    still reads ``true`` and the status ``pass``, yet a reported sigma of
+    ``0`` means "nothing varied", not "the circuit is matched". A Monte
+    Carlo floor of ``0`` passes every qualification check, so the report
+    says so. Warning only: it never changes a status, and it judges the
+    observed spread alone -- a ``mismatch_scale`` the request already
+    declared is named as applied, not suggested as the remedy.
+    """
+    if not monte_carlo_info or monte_carlo_info.get("vary") not in ("mismatch", "both"):
+        return None
+    flat = flat_measurements(measurements)
+    if not flat:
+        return None
+    family = pdk_variant_family(pdk) if pdk else None
+    switch = sim_mismatch_gate.MISMATCH_SWITCH.get(family or "")
+    scale = monte_carlo_info.get("mismatch_scale")
+    lead = (
+        f"monte_carlo.vary {monte_carlo_info['vary']!r} sampled identical values "
+        f"for every trusted sample of: {', '.join(flat)}. Their stddev is 0 "
+        "because nothing varied, not because the circuit is matched -- a "
+        "Monte Carlo floor of 0 passes every check."
+    )
+    if switch is None:
+        tail = (
+            f"No model-level mismatch switch is known for models.pdk {pdk!r} "
+            f"(family {family!r}), so klt cannot say whether the deck's "
+            "per-instance mismatch was enabled; see docs/cli/sim.md's "
+            "'Known-good mismatch mechanisms'."
+        )
+    elif scale is not None:
+        tail = (
+            f"monte_carlo.mismatch_scale={scale:g} was applied to the "
+            f"model-level mismatch switch {switch}, so the netlist may "
+            "instantiate no device whose per-instance mismatch it varies."
+        )
+    else:
+        tail = (
+            "This request did not set the model-level mismatch switch "
+            f"{switch}; if the deck's own default leaves it off, no "
+            "per-instance mismatch was sampled. Declare "
+            "monte_carlo.mismatch_scale: 1 to set it (nominal sigma), or "
+            "confirm the netlist instantiates a device family it varies."
+        )
+    return {
+        "code": NO_SPREAD_CODE,
+        "severity": "warning",
+        "message": f"{lead} {tail}",
+        "measurements": flat,
+        "mismatch_switch": switch,
+    }
+
+
+def attach_no_spread(
+    report: dict[str, Any],
+    monte_carlo_info: dict[str, Any] | None,
+    models: dict[str, Any] | None = None,
+) -> None:
+    """Append :func:`no_spread`' warning to ``report["diagnostics"]`` when
+    there is one, judged over ``report["measurements"]``; ``models`` is the
+    request's ``models`` block, whose ``pdk`` names the switch exactly as
+    :func:`resolve` reads it (the ``attach_unreached_families`` pattern)."""
+    diagnostic = no_spread(
+        monte_carlo_info, report.get("measurements") or [], (models or {}).get("pdk")
+    )
+    if diagnostic:
+        report.setdefault("diagnostics", []).append(diagnostic)

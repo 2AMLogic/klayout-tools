@@ -45,21 +45,33 @@ def _entries(document: dict[str, Any], key: str) -> list[dict[str, Any]]:
     ]
 
 
+def _usable(data: dict[str, Any]) -> bool:
+    """Whether ``data`` names a run's observations well enough to carry them
+    into a later round."""
+    if type(data.get("observed_rounds")) is not int or data["observed_rounds"] < 1:
+        return False
+    if not isinstance(data.get("jobs"), list) or not isinstance(
+        data.get("from_start"), bool
+    ):
+        return False
+    return not data["from_start"] or type(data.get("declared_hosts")) is int
+
+
 def _previous(path: Path, fingerprint: str, digest: str) -> dict[str, Any]:
     data = _read(path)
     if (data.get("fingerprint"), data.get("request_sha256")) != (fingerprint, digest):
         return {}
+    # `--resume` only reuses a history that is still open.
     if data.get("schema_version") != 1 or data.get("closed") is not False:
         return {}
-    if type(data.get("observed_rounds")) is not int or data["observed_rounds"] < 1:
-        return {}
-    if not isinstance(data.get("jobs"), list) or not isinstance(
-        data.get("from_start"), bool
-    ):
-        return {}
-    if data["from_start"] and type(data.get("declared_hosts")) is not int:
-        return {}
-    return data
+    return data if _usable(data) else {}
+
+
+def _carried(record: Any) -> dict[str, Any]:
+    """The observations a completion record stored (``RunHistory.carried``):
+    ``{}`` when it stored none -- a record predating that (issue #9356) or
+    one whose fields cannot be read -- so the record is reused as before."""
+    return record if isinstance(record, dict) and _usable(record) else {}
 
 
 def _map(root: Path, fingerprint: str, request: dict[str, Any]) -> list[dict[str, Any]]:
@@ -155,6 +167,17 @@ class RunHistory:
             },
         )
 
+    def carried(self) -> dict[str, Any]:
+        """This run's observations as its completion record stores them
+        (issue #9356): what :meth:`write` says about the run rather than the
+        file, for a ``--resume`` that re-reports the record to carry forward."""
+        return {
+            "declared_hosts": self.declared_hosts,
+            "observed_rounds": self.rounds,
+            "from_start": self.from_start,
+            "jobs": list(self.jobs.values()),
+        }
+
 
 def begin(
     artifacts_dir: str,
@@ -164,7 +187,14 @@ def begin(
     resume: bool,
     reused: bool,
     attach: str | None,
+    record: dict[str, Any] | None = None,
 ) -> RunHistory | None:
+    """Open the run's history for one invocation. ``record`` is the completion
+    record's stored observations when this invocation re-reports that record
+    (every unit reused locally, nothing harvested or dispatched, issue #9356):
+    the run is the one the record completes, so its observations carry
+    forward -- from the history file when it is still open, else from the
+    record -- and the invocation observes nothing, so it is no round."""
     batch = request.get("batch")
     split = isinstance(batch, dict) and (
         batch.get("max_units_per_job") or batch.get("job_ceiling_check") == "split"
@@ -177,6 +207,8 @@ def begin(
     root = Path(artifacts_dir)
     digest = sim_batch_shards.receipt_request_sha256(request)
     prior = _previous(root / _FILENAME, fingerprint, digest) if resume else {}
+    if not prior and record is not None:
+        prior = _carried(record)
     entries = _map(root, fingerprint, request)
     if hosts == 1 and not (split or prior or (resume and entries)):
         return None
@@ -188,7 +220,9 @@ def begin(
         digest,
         prior.get("declared_hosts", None if legacy else hosts),
         prior.get("from_start", not legacy),
-        prior.get("observed_rounds", 0) + 1,
+        prior["observed_rounds"]
+        if record is not None and prior
+        else prior.get("observed_rounds", 0) + 1,
         {},
         set() if resume else {row["job_id"] for row in entries},
     )

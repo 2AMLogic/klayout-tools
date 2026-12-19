@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from ._touching_region_index import index_for
 from .pdk_models import equivalent_rectangle_um
 
 if TYPE_CHECKING:
@@ -197,14 +198,26 @@ def _fragment_port_points_um(
     a role with no drawn-layer counterpart), in which case it simply
     contributes no points and the fragment falls back to the whole-fragment
     fit.
+
+    Both sources are the net-wide and the layout-wide regions. Each is cut
+    down to the polygons touching the fragment's bbox first (issue #9372):
+    a whole-region boolean per fragment made this lookup, with
+    :func:`_fragment_port_groups_um`, 84% of a ~30 min extraction, and the
+    neighbourhood gives the same answer because nothing else can reach the
+    fragment.
     """
     points: list[tuple[float, float]] = []
+    box = fragment.bbox()
     if port_region is not None and not port_region.is_empty():
-        for polygon in (port_region & fragment).merged().each():
+        for polygon in (
+            (index_for(port_region).touching(box) & fragment).merged().each()
+        ):
             centre = polygon.bbox().center()
             points.append((centre.x * dbu, centre.y * dbu))
     if drawn_region is not None and not drawn_region.is_empty():
-        for edge in fragment.edges().inside_part(drawn_region).each():
+        for edge in (
+            fragment.edges().inside_part(index_for(drawn_region).touching(box)).each()
+        ):
             points.append(
                 (
                     0.5 * (edge.p1.x + edge.p2.x) * dbu,
@@ -246,20 +259,31 @@ def _fragment_port_groups_um(
     terminal from twenty separate terminals; the groups can, which is what
     :func:`_opposed_interface_squares` needs to measure across the gap
     *between* two interfaces rather than along the span *of* one.
+
+    Like :func:`_fragment_port_points_um`, each source is cut down to the
+    polygons touching the fragment's bbox before the boolean (issue #9372).
     """
     groups: list[list[tuple[float, float]]] = []
+    box = fragment.bbox()
     for port_region in port_regions:
         if port_region is None or port_region.is_empty():
             continue
         landings = [
             (polygon.bbox().center().x * dbu, polygon.bbox().center().y * dbu)
-            for polygon in (port_region & fragment).merged().each()
+            for polygon in (index_for(port_region).touching(box) & fragment)
+            .merged()
+            .each()
         ]
         if landings:
             groups.append(landings)
     if drawn_region is not None and not drawn_region.is_empty():
         cut: list[tuple[float, float]] = []
-        for edge in fragment.edges().inside_part(drawn_region).merged().each():
+        for edge in (
+            fragment.edges()
+            .inside_part(index_for(drawn_region).touching(box))
+            .merged()
+            .each()
+        ):
             cut.append((edge.p1.x * dbu, edge.p1.y * dbu))
             cut.append((edge.p2.x * dbu, edge.p2.y * dbu))
         if cut:
@@ -365,6 +389,7 @@ def _region_n_squares(
     dbu: float,
     port_region: kdb.Region | Sequence[kdb.Region] | None = None,
     drawn_region: kdb.Region | None = None,
+    fragment_squares: list[float] | None = None,
 ) -> float:
     """Square count of a net's conductor on one role -- the net-level entry
     point every lumped-R call site in this module uses (issue #2359).
@@ -409,6 +434,9 @@ def _region_n_squares(
     Fragments that are genuinely in *parallel* are still charged in series --
     an acknowledged limitation this split does not address, see
     ``docs/design/extract-fidelity-roadmap.md`` Stage 3.
+
+    ``fragment_squares``, when given, receives each fragment's own count in
+    ``region.merged()`` order (``0.0`` for a skipped one), issue #9918.
     """
     import klayout.db as kdb
 
@@ -428,6 +456,8 @@ def _region_n_squares(
         area_um2 = fragment.area() * dbu * dbu
         perim_um = fragment.perimeter() * dbu
         if area_um2 <= 0.0 or perim_um <= 0.0:
+            if fragment_squares is not None:
+                fragment_squares.append(0.0)
             continue
         squares = _n_squares(area_um2, perim_um)
         # Two opposing interface rows (issue #7028) fix the axis outright;
@@ -447,5 +477,7 @@ def _region_n_squares(
             )
         if directed is not None:
             squares = min(squares, directed)
+        if fragment_squares is not None:
+            fragment_squares.append(squares)
         total += squares
     return total

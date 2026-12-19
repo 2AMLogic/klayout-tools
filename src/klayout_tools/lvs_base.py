@@ -121,9 +121,12 @@ CATEGORY_DEVICE_COMBINE_PARAMETER_CORRECTED = "device.combine_parameter_correcte
 #: Issue #3017: `options.combine_devices` folded a pure series chain of N>1
 #: resistor primitives of a class whose deck row has a nonzero
 #: `fixed_offset_ohm`, and the deferred correction (#559) charged that offset
-#: once for the folded device -- so `(N-1) * fixed_offset_ohm` the drawn
-#: chain physically carries was absorbed by the fold. Always `severity:
-#: "warning"`. See `_series_fold_offset_absorbed_warnings`.
+#: once for the folded device -- which, on a netlist extracted with the
+#: correction deferred, leaves the `(N-1) * fixed_offset_ohm` the drawn chain
+#: physically carries uncharged (issue #9923 names the default-extracted
+#: reading too; not emitted with `options.apply_resistor_fixed_offset: false`).
+#: Always `severity: "warning"`. See
+#: `lvs_resistor_offset._series_fold_offset_absorbed_warnings`.
 CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED = "device.series_fold_offset_absorbed"
 CATEGORY_PIN_UNMATCHED = "pin.unmatched"
 #: Issue #9194: a top-level pin name both sides declare sits, on the layout
@@ -134,6 +137,9 @@ CATEGORY_PIN_UNMATCHED = "pin.unmatched"
 #: circuits after the compare and reports the open pin itself; a pin whose net
 #: touched a subcircuit pin before `options.flatten_layout` inlined it is not
 #: reported where the reference pin is wired that same way (issue #9246).
+#: Reported whether or not `options.anchor_top_level_pins` ran: under it the
+#: pin's refused anchor is a `hints.rejected` entry beside this one, carrying
+#: `details.pin_open: true` (issue #9928).
 #: Always `severity: "error"`: `net` names both pin nets and `details.pin`
 #: names the pin, and `status` is forced to `"mismatch"`. `"engine":
 #: "klayout"` only. See `_open_top_level_pin_findings`.
@@ -203,7 +209,9 @@ CATEGORY_TOPOLOGY_REFERENCE_PORT_ALIAS_JOINED = "topology.reference_port_alias_j
 #: interchangeable with its neighbour and compares clean. See
 #: `_apply_top_level_pin_anchors`; a pin pairing the comparer *refuses* is
 #: reported as `hints.rejected` (carrying `details.anchored_top_level_pin`),
-#: exactly as a hand-written `hints.same_nets` entry would be.
+#: exactly as a hand-written `hints.same_nets` entry would be -- plus
+#: `details.pin_open: true` where that pin is open on the layout side, which
+#: the `pin.open` entry beside it diagnoses (issue #9928).
 CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED = "topology.top_level_pins_anchored"
 CATEGORY_TOPOLOGY_NET_ANCHORS_DERIVED = "topology.net_anchors_derived"
 DERIVED_NET_ANCHOR_METHOD = "connectivity_refinement"
@@ -435,6 +443,13 @@ def find_device_class(netlist: Any, name: str) -> Any:
         if candidate.name.lower() == lowered:
             return candidate
     return None
+
+
+def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
+    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
+    unchanged (issue #2952's verdict override, factored out so the caller
+    adds no branch)."""
+    return "mismatch" if findings else status
 
 
 def same_device_class(

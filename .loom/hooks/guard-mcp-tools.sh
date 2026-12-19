@@ -57,7 +57,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo "."
 ROOT="${LOOM_PROJECT_ROOT:-}"
 if [[ -z "$ROOT" ]]; then
     GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)" || GIT_COMMON_DIR=""
-    [[ -n "$GIT_COMMON_DIR" ]] && ROOT="$(cd "$GIT_COMMON_DIR/.." 2>/dev/null && pwd)"
+    [[ -n "$GIT_COMMON_DIR" ]] && ROOT="$(CDPATH='' cd -- "$GIT_COMMON_DIR/.." 2>/dev/null && pwd)"
 fi
 [[ -n "$ROOT" ]] || ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
 

@@ -27,6 +27,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from ._spice_text import strip_spice_inline_comment
 from .lvs_base import LvsError
 from .netlist_normalize import quote_spice_includes, tokenize
 
@@ -156,7 +157,9 @@ def _refuse_unsupported_policy(
 def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
     """Why ``engine`` refuses a ``"short"`` entry of ``policy`` (issue #9316).
 
-    The runset's own reader owns the parse, so klt cannot join nets in it.
+    The runset's own reader owns the parse, so a removed card cannot join
+    nets in it; a caller can still join them in the reference text (issue
+    #9731).
     """
     letters = ", ".join(
         repr(key) for key in SOURCE_CARD_LETTERS if policy.get(key) == "short"
@@ -165,23 +168,22 @@ def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
         'request.reference.source_cards: "short" is not supported for '
         f"{letters} by engine '{engine}' -- the two nets are joined in the "
         "reference netlist klt parses itself, and on this engine the runset's "
-        "own reader owns that parse; when the nodes must be joined, have the "
-        "schematic flow export an LVS reference that represents that "
+        "own reader owns that parse; when the nodes must be joined, name them "
+        "in hints.short_nets.nets on this engine, have the schematic flow "
+        "export an LVS reference that represents that "
         "connectivity, or use engine 'klayout' (see docs/cli/lvs.md, "
         '"klayout-runset")'
     )
 
 
-def _logical_line(lines: Sequence[str], start: int) -> tuple[int, str]:
-    """``(index past the card, card text)`` for the logical line that begins
-    at ``lines[start]``: every following ``+`` continuation is folded onto it
-    with a single space, the way :func:`fold_spice_continuations` does."""
+def _logical_line(lines: Sequence[str], start: int, strip: bool) -> tuple[int, str]:
+    """The card's end index and folded text, folded as
+    :func:`fold_spice_continuations` does; ``strip`` drops each line's comment."""
     end = start + 1
     while end < len(lines) and lines[end].strip().startswith("+"):
         end += 1
-    return end, " ".join(
-        [lines[start].strip(), *(lines[i].strip()[1:] for i in range(start + 1, end))]
-    )
+    parts = [lines[start].strip(), *(ln.strip()[1:] for ln in lines[start + 1 : end])]
+    return end, " ".join(map(strip_spice_inline_comment, parts) if strip else parts)
 
 
 def _track_scope(scope: list[str], card: str) -> None:
@@ -202,8 +204,13 @@ def _take_source_card(
     path: str,
     records: list[SourceCard],
 ) -> bool:
-    """Record ``card`` in ``records`` when its element letter is selected."""
+    """Record ``card`` in ``records`` when its element letter is selected.
+
+    A line :func:`tokenize` reads as no tokens -- a full-line ``$`` comment
+    (issue #9747) -- names no element: nothing is recorded."""
     tokens = tokenize(card)
+    if not tokens:
+        return False
     letter = tokens[0][0].upper()
     if letter not in policy:
         return False
@@ -234,19 +241,21 @@ def strip_source_cards(
 
     Lexical, like the other reference pre-passes: a non-comment, non-directive
     line is an element card named by its first letter (KLayout's own reading
-    -- it reports ``e`` for a line whose ``.ends`` lost its dot), a ``+`` line
-    continues the card above it, and ``.subckt``/``.ends`` track the circuit
-    that owns each card. A removed card's every physical line becomes an
-    empty line, so each surviving card keeps the line number the reader
-    reports for it. Only this text is filtered: a selected card inside a file
-    an ``.include`` pulls in is not seen here.
+    -- it reports ``e`` for a line whose ``.ends`` lost its dot), a full-line
+    ``$`` or ``;`` comment is no card and stays where it was written (issue
+    #9747), a ``+`` line continues the card above it, and ``.subckt``/``.ends``
+    track the circuit that owns each card. A removed card's every physical
+    line becomes an empty line, so each surviving card keeps the line number
+    the reader reports for it. Only this text is filtered: a selected card
+    inside a file an ``.include`` pulls in is not seen here.
     """
     lines = text.split("\n")
     records: list[SourceCard] = []
     scope: list[str] = []
     start = 0
     while start < len(lines):
-        end, card = _logical_line(lines, start)
+        selected = lines[start].strip()[:1].upper() in policy
+        end, card = _logical_line(lines, start, selected)
         first = card[:1]
         if first == ".":
             _track_scope(scope, card)

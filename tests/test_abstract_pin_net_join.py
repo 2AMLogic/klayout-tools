@@ -124,6 +124,12 @@ def test_identical_def_names_join(tmp_path):
     assert any("joined" in entry for entry in warnings)
 
 
+def test_anonymous_trees_join_through_contacted_poly(tmp_path):
+    pins, warnings = _extract(tmp_path, (None, None))
+    assert len(pins) == 3 and len(set(pins)) == 1
+    assert any("joined routed pads" in entry for entry in warnings)
+
+
 def test_unrouted_pad_has_nothing_to_join(tmp_path):
     pins, warnings = _extract(tmp_path, (None, "ROUTED"), sinks={1})
     assert pins == ["ROUTED"] * 2
@@ -213,17 +219,21 @@ def test_joiner_joins_a_mixed_pair_when_both_sides_landed():
     assert "u1.VNB" in entry and "VGND" in entry
 
 
-def test_joiner_cannot_merge_a_skipped_pair_through_a_shared_candidate():
+@pytest.mark.parametrize("landed", [set(), {2, 3}])
+def test_joiner_cannot_merge_a_skipped_pair_through_a_shared_candidate(landed):
     rail = _FakeNet(1, "VGND", 0)
     left = _FakeNet(2, "", 0)
     right = _FakeNet(3, "", 0)
     joins = AbstractPinJoins()
     joins.record("u1", "VNB", rail, {1: rail, 2: left})
-    joins.record("u2", "VNB", left, {2: left, 3: right})
+    joins.record("u2", "VNB", left, {2: left, 3: right}, landed)
     joins.record("u3", "VNB", rail, {1: rail, 3: right})
     circuit = Mock()
     warnings = joins.apply(circuit)
-    circuit.join_nets.assert_called_once_with(left, right)
+    if landed:
+        circuit.join_nets.assert_called_once_with(left, right)
+    else:
+        circuit.join_nets.assert_not_called()
     assert not any(
         "joined routed pads" in entry and "VGND" in entry for entry in warnings
     )
@@ -260,18 +270,12 @@ NAME    met1/LABEL,met1/LEFPIN   68  5
 """
 
 
-def _unsupported_landing_layout(path, *, isolated_pad):
-    """Two met1 route trees over a LEF-only ``VNB`` pin whose second PORT
-    point has no conductor of its own (#7561).
+def _unsupported_landing_layout(path, *, isolated_pad, connected_pad, named):
+    """Two met1 route trees over the two li1 PORTs of a LEF-only VNB pin.
 
-    The driver draws no label, no poly jumper and no contacts, so the pin
-    resolves from the LEF's two ``li1`` rectangles. Only the first point has
-    an ``li1`` pad (and via) beneath it; the second misses its declared
-    conductor, and the cross-layer fallback finds the *overlying met1 tree*
-    instead -- an unrelated routed signal, not a pad of this pin. With
-    ``isolated_pad`` the second point's own ``li1`` pad is restored (still
-    via-less), so the role probe answers with the pad's isolated island and
-    the tree is never a candidate.
+    Only ``connected_pad`` has a via to its route. The other PORT has either
+    a bare pad (``isolated_pad``) or an empty footprint where a cross-layer
+    probe can pick up the overlying met1 route (#7561, #9968).
     """
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
@@ -282,45 +286,117 @@ def _unsupported_landing_layout(path, *, isolated_pad):
     sink.shapes(li).insert(kdb.Box(-200, -200, 200, 200))
     sink.shapes(li_text).insert(kdb.Text("S", kdb.Trans(0, 0)))
     top.insert(kdb.CellInstArray(driver.cell_index(), kdb.Trans()))
-    driver.shapes(li).insert(kdb.Box(-200, -200, 200, 200))
-    if isolated_pad:
-        driver.shapes(li).insert(kdb.Box(1800, -200, 2200, 200))
-    for index, name in enumerate(("VGND", None)):
+    for index in range(2):
         x = index * 2000
+        if index == connected_pad or isolated_pad:
+            driver.shapes(li).insert(kdb.Box(x - 200, -200, x + 200, 200))
         top.insert(kdb.CellInstArray(sink.cell_index(), kdb.Trans(x, 3000)))
         top.shapes(via).insert(kdb.Box(x - 100, 2900, x + 100, 3100))
-        if index == 0:
+        if index == connected_pad:
             top.shapes(via).insert(kdb.Box(x - 100, -100, x + 100, 100))
+            if named:
+                top.shapes(layout.layer(68, 5)).insert(
+                    kdb.Text("VGND", kdb.Trans(x, 1000))
+                )
         top.shapes(metal).insert(kdb.Box(x - 150, -150, x + 150, 3150))
-        if name:
-            top.shapes(layout.layer(68, 5)).insert(kdb.Text(name, kdb.Trans(x, 1000)))
     layout.write(str(path))
 
 
-def _extract_lef_pads(tmp_path, *, isolated_pad):
+def _extract_lef_pads(
+    tmp_path, *, isolated_pad, connected_pad=0, named=True, layer_map=True
+):
+    """``layer_map=False`` passes no ``--pdk``: the LEF ports get no probe role."""
     root = tmp_path / f"pads-{'iso' if isolated_pad else 'unsupported'}"
     gds = root.with_suffix(".gds")
-    _unsupported_landing_layout(gds, isolated_pad=isolated_pad)
+    _unsupported_landing_layout(
+        gds, isolated_pad=isolated_pad, connected_pad=connected_pad, named=named
+    )
     lef = tmp_path / "pads.lef"
     lef.write_text(_VNB_LEF, encoding="utf-8")
-    tech = tmp_path / "pdk" / "sky130A" / "libs.tech" / "klayout" / "tech"
-    tech.mkdir(parents=True)
-    (tech / "sky130A.map").write_text(_VNB_MAP_FILE, encoding="utf-8")
+    pdk = {}
+    if layer_map:
+        tech = tmp_path / "pdk" / "sky130A" / "libs.tech" / "klayout" / "tech"
+        tech.mkdir(parents=True)
+        (tech / "sky130A.map").write_text(_VNB_MAP_FILE, encoding="utf-8")
+        pdk = {"pdk_variant": "sky130A", "pdk_root": str(tmp_path / "pdk")}
     return run_extract(
         str(gds),
         "sky130",
         top="TOP",
         abstract_cell_patterns=("PAD_*",),
         abstract_cell_lef_paths=(str(lef),),
-        pdk_variant="sky130A",
-        pdk_root=str(tmp_path / "pdk"),
         output=str(tmp_path / "pads.spice"),
+        **pdk,
     )
 
 
 def _x_line_net(text, instance):
     (net,) = re.findall(rf"(?m)^X{instance} (\S+) PAD_", text)
     return net
+
+
+@pytest.mark.parametrize("layer_map", [True, False], ids=["mapped", "no-map"])
+@pytest.mark.parametrize("connected_pad", [0, 1])
+def test_anonymous_route_crossing_a_pin_stays_on_its_own_net(
+    tmp_path, connected_pad, layer_map
+):
+    report = _extract_lef_pads(
+        tmp_path,
+        isolated_pad=False,
+        connected_pad=connected_pad,
+        named=False,
+        layer_map=layer_map,
+    )
+    text = Path(report["netlist_path"]).read_text()
+    driver = _x_line_net(text, "PAD_DRIVER_0")
+    assert _x_line_net(text, f"PAD_SINK_{connected_pad}") == driver
+    assert _x_line_net(text, f"PAD_SINK_{1 - connected_pad}") != driver
+    assert not any("joined routed pads" in entry for entry in report["warnings"])
+    assert any(
+        "kept separate" in entry and "PAD_DRIVER_0.VNB" in entry
+        for entry in report["warnings"]
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["ports-0-1", "ports-1-0"])
+def test_lef_only_pin_joins_pads_tied_through_poly_without_a_layer_map(
+    tmp_path, reverse
+):
+    """The #9968 review reproduction: the driver's ``IN`` label is gone and a
+    LEF declares the pin on two ``li1`` ports, with no ``--pdk``, so neither
+    access point has a probe role."""
+    gds = tmp_path / "pads.gds"
+    _pad_layout(gds, (None, None))
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    layout.cell("PAD_DRIVER").shapes(layout.layer(67, 5)).clear()
+    layout.write(str(gds))
+    rects = ["RECT -0.200 -0.200 0.200 0.200", "RECT 1.800 -0.200 2.200 0.200"]
+    first, second = rects[::-1] if reverse else rects
+    lef = tmp_path / "pads.lef"
+    lef.write_text(
+        _VNB_LEF.replace("VNB", "IN")
+        .replace("USE GROUND", "USE SIGNAL")
+        .replace(rects[0], "@first@")
+        .replace(rects[1], second)
+        .replace("@first@", first),
+        encoding="utf-8",
+    )
+    report = run_extract(
+        str(gds),
+        "sky130",
+        top="TOP",
+        abstract_cell_patterns=("PAD_*",),
+        abstract_cell_lef_paths=(str(lef),),
+        output=str(tmp_path / "pads.spice"),
+    )
+    text = Path(report["netlist_path"]).read_text()
+    instances = ("PAD_DRIVER_0", "PAD_SINK_0", "PAD_SINK_1")
+    assert len({_x_line_net(text, name) for name in instances}) == 1
+    assert any(
+        "joined routed pads" in entry and "PAD_DRIVER_0.IN" in entry
+        for entry in report["warnings"]
+    )
 
 
 def test_unsupported_landing_keeps_anonymous_signal_net_out_of_the_rail(tmp_path):

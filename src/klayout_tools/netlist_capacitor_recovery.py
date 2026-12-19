@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from .extract_base import MOM_FEED_TOKENS
 from .extract_passive_regions import mom_capacitor_device_class
+from .lvs_resistor_bends import attach_reference_bend_parameters
 from .netlist_class_registry import shared_device_class as _shared_device_class
 from .netlist_inductor_recovery import recover_inductor_x_card
 from .netlist_resistor_recovery import (
@@ -322,6 +323,20 @@ def _recover_bare_capacitor_c_card(
     return True
 
 
+def _attach_bend_parameters(
+    circuit: kdb.Circuit, name: str, params: Mapping[str, Any]
+) -> None:
+    """Issue #9428: carry a resistor card's ``b=``/``ps=`` onto the device
+    the reader just created for it (see :mod:`klayout_tools.lvs_resistor_bends`).
+    The name lookup is a linear scan, so it runs only for a card that states
+    one of the two."""
+    if "B" not in params and "PS" not in params:
+        return
+    device = circuit.device_by_name(name)
+    if device is not None:
+        attach_reference_bend_parameters(circuit.netlist(), device, params)
+
+
 def _recover_x_card(
     circuit: kdb.Circuit,
     name: str,
@@ -344,6 +359,42 @@ def _recover_x_card(
             circuit, name, model, nets, inductor_lookup, registry
         )
     )
+
+
+def x_card_recovery_raises(
+    model: str,
+    net_count: int,
+    params: Mapping[str, Any],
+    *,
+    custom_device_classes: Mapping[str, str] | None = None,
+    resistor_classes: Mapping[str, str] | None = None,
+    inductor_classes: Mapping[str, str] | None = None,
+) -> bool:
+    """Whether the delegate :func:`make_capacitor_class_recovery_reader`
+    builds raises on this ``X`` card (issue #9923): a stated parameter reaches
+    it as written, so an expression or ``.param`` reference (``r={value}``)
+    arrives as a name or ``None``, and the first one it must turn into a
+    number fails. Which ones those are differs per class, so run its recovery
+    on a scratch circuit rather than restate the rules. The lookups are the
+    factory's keywords; a card none claims is declined (``False``)."""
+    import klayout.db as kdb
+
+    netlist = kdb.Netlist()  # owns the circuit: keep it alive until done
+    circuit = kdb.Circuit()
+    circuit.name = "SCRATCH"
+    netlist.add(circuit)
+    nets = [circuit.create_net() for _ in range(net_count)]
+    lookups = (
+        dict(custom_device_classes or {}),
+        dict(resistor_classes or {}),
+        dict(inductor_classes or {}),
+    )
+    try:
+        if _recover_x_card(circuit, "X", model, nets, dict(params), lookups, {}):
+            _attach_bend_parameters(circuit, "X", params)
+    except (TypeError, ValueError, RuntimeError):
+        return True
+    return False
 
 
 def make_capacitor_class_recovery_reader(
@@ -430,9 +481,13 @@ def make_capacitor_class_recovery_reader(
                 if _recover_x_card(
                     circuit, name, model, nets, params, lookups, class_registry
                 ):
+                    _attach_bend_parameters(circuit, name, params)
                     return True
-            return super().element(
+            handled = super().element(
                 circuit, element_type, name, model, value, nets, params
             )
+            if element_type == "R":
+                _attach_bend_parameters(circuit, name, params)
+            return handled
 
     return kdb.NetlistSpiceReader(_CapacitorClassRecoveringDelegate())

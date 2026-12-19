@@ -29,7 +29,7 @@ import subprocess as subprocess
 import tempfile
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 from ._drc_gf180_3lm import prelude_files
 from ._layout import load_layout, select_top_cells
 from ._provenance import build_provenance
@@ -444,7 +444,7 @@ def run_drc_klayout_engine(
         # Issue #2659: same `{path, scope}` normalization the curated engine's
         # own response builder applies -- see `env_provenance.repo_relative_path`.
         "file": env_provenance.repo_relative_path(
-            path, repo_root=env_provenance.repo_root_for(path)
+            path, repo_root=env_provenance_repo.checkout_root_for(path)
         ),
         "deck": tokenise_pdk_path(deck_file, deck_root),
         "engine": "klayout",

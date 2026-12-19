@@ -76,33 +76,32 @@ class ResistorDevice:
     Geometry (all fields are ``(layer, datatype)`` pairs, matching the
     layout's own GDS numbering):
 
-    - ``body`` -- the drawn conductor layer (``poly``, ``active``, or a
-      member of ``metals``). Extraction subtracts the recognised segment
-      from its connectivity region to separate the terminals.
-    - ``marker`` -- the resistor-ID layer. The default topology takes the
-      segment from ``body & marker``. The remaining conductor provides the
-      terminal heads, as in sky130's ``poly.not(poly_res)`` and gf180mcu's
-      ``poly2.not(res_mk)`` KLayout LVS derivations.
+    - ``body`` -- the drawn conductor layer (``poly``, ``active``, or a member of
+      ``metals``). Extraction subtracts the recognised segment from its connectivity
+      region to separate the terminals.
+    - ``marker`` -- the resistor-ID layer. The default topology takes the segment from
+      ``body & marker``. The remaining conductor provides the terminal heads, as in
+      sky130's ``poly.not(poly_res)`` and gf180mcu's ``poly2.not(res_mk)`` KLayout LVS
+      derivations.
     - ``requires`` -- layers that must all cover the segment. For example,
       gf180mcu uses ``Pplus`` and ``SAB`` to distinguish its 350 ohm/sq
       unsalicided p+ poly resistor from the 7.3 ohm/sq salicided device.
-    - ``excludes`` -- layers subtracted from the segment, e.g. sky130
-      ``rpm`` and ``urpm`` for higher-sheet-resistance flavours. Excluded
-      segments remain ordinary conductor.
+    - ``excludes`` -- layers subtracted from the segment, e.g. sky130 ``rpm`` and
+      ``urpm`` for higher-sheet-resistance flavours. Excluded segments remain ordinary
+      conductor.
     - ``terminal`` -- optional deck conductor layer for the terminal heads.
       Defaults to ``body``.
-    - ``terminal_enclosure_um`` (#5889) -- minimum terminal-conductor
-      enclosure required by the PDK, in micrometres. With a positive value,
-      extraction severs the band flanks that would join the two heads and
-      retains the leads through the band. The default ``0.0`` applies no
-      enclosure correction. See ``docs/cli/extract.md``, "Drawn resistors".
+    - ``terminal_enclosure_um`` (#5889) -- minimum terminal-conductor enclosure required
+      by the PDK, in micrometres. With a positive value, extraction severs the band
+      flanks that would join the two heads and retains the leads through the band. The
+      default ``0.0`` applies no enclosure correction. See ``docs/cli/extract.md``,
+      "Drawn resistors".
 
-    ``sheet_rho_ohm_sq`` is the device's sheet resistance in ohms per
-    square; KLayout computes ``R = L / W * sheet_rho`` from the recognised
-    segment's own geometry -- exactly the role ``area_cap_f_um2`` plays for
-    a capacitor device (#512). Every deck that sets it must cite the
-    PDK/DRM source it came from inline, the same way the DRC decks cite
-    rule ids.
+    ``sheet_rho_ohm_sq`` is the device's sheet resistance in ohms per square; KLayout
+    computes ``R = L / W * sheet_rho`` from the recognised segment's own geometry --
+    exactly the role ``area_cap_f_um2`` plays for a capacitor device (#512). Every deck
+    that sets it must cite the PDK/DRM source it came from inline, the same way the DRC
+    decks cite rule ids.
 
     ``fixed_offset_ohm`` (issue #518) is an optional per-instance resistance
     added to ``L / W * sheet_rho_ohm_sq``, for a PDK model that puts a
@@ -114,33 +113,30 @@ class ResistorDevice:
     (issue #521), like ``CapacitorDevice.perim_cap_f_um``. ``0.0`` (default)
     leaves ``R = L / W * sheet_rho_ohm_sq`` unchanged.
 
-    ``end_term_ohm_um``/``width_offset_um`` (issue #2652) are two more
-    optional coefficients covering a composite PDK resistor model
-    ``fixed_offset_ohm`` cannot express: IHP's sg13g2 ``rsil``/``rppd``/
-    ``rhigh`` poly resistors (``libs.tech/xschem/sg13g2_pr/<flavour>.sym``'s
-    ``value=`` attribute) are each ``end_term / w + body_coeff * l / (w +-
-    lwd)`` -- an end/contact term that, unlike ``res_high_po``'s constant
-    ``rhead``, scales as **1/w** rather than being independent of width, plus
-    a body term whose denominator is the drawn width adjusted by a fixed
-    lithography bias (``lwd``), not the raw drawn width. Neither is
-    expressible as a width-independent additive constant, so they are
-    separate coefficients rather than folding into ``fixed_offset_ohm``:
+    ``end_term_ohm_um``/``width_offset_um`` (issue #2652) are two more optional
+    coefficients covering a composite PDK resistor model ``fixed_offset_ohm`` cannot
+    express: IHP's sg13g2 ``rsil``/``rppd``/ ``rhigh`` poly resistors
+    (``libs.tech/xschem/sg13g2_pr/<flavour>.sym``'s ``value=`` attribute) are each
+    ``end_term / w + body_coeff * l / (w +- lwd)`` -- an end/contact term that, unlike
+    ``res_high_po``'s constant ``rhead``, scales as **1/w** rather than being
+    independent of width, plus a body term whose denominator is the drawn width adjusted
+    by a fixed lithography bias (``lwd``), not the raw drawn width. Neither is
+    expressible as a width-independent additive constant, so they are separate
+    coefficients rather than folding into ``fixed_offset_ohm``:
 
     - ``end_term_ohm_um`` is an ohm-micrometre coefficient: ``R`` gains
-      ``end_term_ohm_um / W`` (``W`` in micrometres like every KLayout
-      device geometry parameter). PDK coefficients are typically quoted in
-      ohm-*metres* against ``w`` in metres (sg13g2 rppd's ``70.0e-6 / w``);
-      the conversion is a clean factor of 1e6 (``70.0e-6`` ohm*m == ``70.0``
-      ohm*um), so entries transcribe the PDK coefficient directly.
-    - ``width_offset_um`` shifts the body term's denominator from ``W`` to
-      ``W + width_offset_um`` (micrometres, so a PDK ``lwd`` quoted in metres
-      is converted the same way): since the already-computed ``R = L / W *
-      sheet_rho_ohm_sq`` is linear in ``L``, rescaling it by ``W / (W +
-      width_offset_um)`` reproduces ``L / (W + width_offset_um) *
-      sheet_rho_ohm_sq`` without needing to read ``L`` back separately. A
-      negative value (sg13g2 rhigh's ``w - 0.04e-6``) narrows the effective
-      width the same way a positive one (rppd's/rsil's ``w + lwd``) widens
-      it.
+      ``end_term_ohm_um / W`` (``W`` in micrometres like every KLayout device geometry
+      parameter). PDK coefficients are typically quoted in ohm-*metres* against ``w`` in
+      metres (sg13g2 rppd's ``70.0e-6 / w``); the conversion is a clean factor of 1e6
+      (``70.0e-6`` ohm*m == ``70.0`` ohm*um), so entries transcribe the PDK coefficient
+      directly.
+    - ``width_offset_um`` shifts the body term's denominator from ``W`` to ``W +
+      width_offset_um`` (micrometres, so a PDK ``lwd`` quoted in metres is converted the
+      same way): since the already-computed ``R = L / W * sheet_rho_ohm_sq`` is linear
+      in ``L``, rescaling it by ``W / (W + width_offset_um)`` reproduces ``L / (W +
+      width_offset_um) * sheet_rho_ohm_sq`` without needing to read ``L`` back
+      separately. A negative value (sg13g2 rhigh's ``w - 0.04e-6``) narrows the
+      effective width the same way a positive one (rppd's/rsil's ``w + lwd``) widens it.
 
     Both are applied in the same post-extraction correction
     (``extract_device_corrections.py``'s ``apply_resistor_fixed_offset_corrections``),
@@ -156,44 +152,41 @@ class ResistorDevice:
     - ``"overlap"`` (the default, every deck entry before this field
       existed) -- the marker lies *on* the body conductor and the segment is
       ``body & marker``, as described above.
-    - ``"abutting_heads"`` -- the PDK draws the resistive body on the
-      ``marker`` layer itself and the ``body`` layer is only the two contact
-      heads, which *abut* (zero overlap) the marker. IHP sg13g2's
-      ``rsil``/``rppd``/``rhigh`` PCells draw ``polyres`` (128/0) as the whole
-      resistive body and ``GatPoly`` (5/0) only as the two head pads at either
-      end, so ``body & marker`` is empty there. The segment is then
-      ``marker & requires - excludes`` (mirroring upstream
-      ``res_derivations.lvs``'s ``polyres & extblock ...``), kept only
-      where it touches the ``terminal`` (default ``body``) conductor in **two
-      or more** separate head regions -- a body with a missing head, or one
-      separated from its heads by a gap, is not a resistor. The terminals
-      are the touching heads (``terminal`` minus the segment), which
-      KLayout's native extractor attaches directly to the abutting body
-      edge; the segment is still cut out of the ``body`` conductor, so a
-      layout that *does* overlap (a continuous bar marked by ``polyres``)
-      keeps extracting as before.
+    - ``"abutting_heads"`` -- the PDK draws the resistive body on the ``marker`` layer
+      itself and the ``body`` layer is only the two contact heads, which *abut* (zero
+      overlap) the marker. IHP sg13g2's ``rsil``/``rppd``/``rhigh`` PCells draw
+      ``polyres`` (128/0) as the whole resistive body and ``GatPoly`` (5/0) only as the
+      two head pads at either end, so ``body & marker`` is empty there. The segment is
+      then ``marker & requires - excludes`` (mirroring upstream
+      ``res_derivations.lvs``'s ``polyres & extblock ...``), kept only where it touches
+      the ``terminal`` (default ``body``) conductor in **two or more** separate head
+      regions -- a body with a missing head, or one separated from its heads by a gap,
+      is not a resistor. The terminals are the touching heads (``terminal`` minus the
+      segment), which KLayout's native extractor attaches directly to the abutting body
+      edge; the segment is still cut out of the ``body`` conductor, so a layout that
+      *does* overlap (a continuous bar marked by ``polyres``) keeps extracting as
+      before.
 
-    ``anode_marker`` (issue #4312) declares a **split-terminal** resistor: two
-    terminals carved from one conductor shape by marker layers (the gf180mcu
-    eFuse). ``requires`` is then the scope; a shape missing its segment, anode
-    or cathode stays ordinary conductor. See ``extract_split_terminal``.
+    ``anode_marker`` (issue #4312) declares a **split-terminal** resistor: two terminals
+    carved from one conductor shape by marker layers (the gf180mcu eFuse). ``requires``
+    is then the scope; a shape missing its segment, anode or cathode stays ordinary
+    conductor. See ``extract_split_terminal``.
 
-    ``name`` is the extracted device-class name (``devices[].class`` and the
-    model token on the written ``R`` card; a consumer supplies a matching
-    ``.model``, as it already must for the ``nfet``/``pfet`` ``M`` cards).
+    ``name`` is the extracted device-class name (``devices[].class`` and the model token
+    on the written ``R`` card; a consumer supplies a matching ``.model``, as it already
+    must for the ``nfet``/``pfet`` ``M`` cards).
 
-    ``bulk_to_substrate`` selects ``DeviceExtractorResistorWithBulk`` (a
-    third ``W`` terminal tied to the deck's ``substrate_net`` global)
-    instead of the plain two-terminal ``DeviceExtractorResistor``, for a
-    device whose PDK LVS deck models a bulk terminal (e.g. gf180mcu's
-    ``ppolyf_u``, extracted upstream with ``'W' => sub``). It shares the NMOS
-    body's ``W`` terminal region: with a distinct ``tap`` layer (issue #490) a
-    contacted substrate-tie ring names the bulk net, else the synthesized
-    ``substrate_net`` global is used.
+    ``bulk_to_substrate`` selects ``DeviceExtractorResistorWithBulk`` (a third ``W``
+    terminal tied to the deck's ``substrate_net`` global) instead of the plain
+    two-terminal ``DeviceExtractorResistor``, for a device whose PDK LVS deck models a
+    bulk terminal (e.g. gf180mcu's ``ppolyf_u``, extracted upstream with ``'W' =>
+    sub``). It shares the NMOS body's ``W`` terminal region: with a distinct ``tap``
+    layer (issue #490) a contacted substrate-tie ring names the bulk net, else the
+    synthesized ``substrate_net`` global is used.
 
-    ``well`` (issue #8355, a :class:`ResistorWell`) classifies each whole
-    body against a well layer: outside, fully inside (``W`` on the well
-    conductor) or crossing (no device). See ``extraction_resistor_well``.
+    ``well`` (issue #8355, a :class:`ResistorWell`) classifies each whole body against a
+    well layer: outside, fully inside (``W`` on the well conductor) or crossing (no
+    device). See ``extraction_resistor_well``.
 
     ``flavour_option``/``flavours`` (issue #595) declare an optional,
     caller-selectable **sheet-rho flavour set** for a resistor family whose
@@ -226,10 +219,13 @@ class ResistorDevice:
     ``deck_options`` key no entry declares is itself an
     :class:`InvalidDeckOptionError`, not a silent no-op.
 
-    ``ignored_parameters`` (issue #4312): parameters the PDK's own LVS deck
-    leaves out of its compare (``ignore_parameter``), the eFuse's ``R``. ``klt
-    lvs`` excludes them by default and discloses it; naming the class in
-    ``options.compare_parameters`` compares it as asked.
+    ``ignored_parameters`` (issue #4312): parameters the PDK's own LVS deck leaves out
+    of its compare (``ignore_parameter``), the eFuse's ``R``. ``klt lvs`` excludes them
+    by default and discloses it; naming the class in ``options.compare_parameters``
+    compares it as asked.
+
+    ``bend_kappa`` (issue #9428) declares the IHP folded-resistor bend model
+    (``None``: none); see ``extract_resistor_bends`` for the formula.
 
     ``provenance`` (issue #868) cites the upstream PDK-LVS-deck source this
     entry's ``sheet_rho_ohm_sq`` (and ``fixed_offset_ohm``) came from, as
@@ -256,9 +252,12 @@ class ResistorDevice:
     anode_marker: tuple[int, int] | None = None
     ignored_parameters: tuple[str, ...] = ()
     well: ResistorWell | None = None
+    bend_kappa: float | None = None
 
     def __post_init__(self) -> None:
         check_resistor_well(self)
+        if self.bend_kappa is not None and self.bend_kappa <= 0.0:
+            raise ValueError(f"ResistorDevice {self.name!r}: bend_kappa must be > 0")
         if self.topology not in RESISTOR_TOPOLOGIES:
             raise ValueError(
                 f"ResistorDevice '{self.name}': unknown topology "

@@ -28,6 +28,7 @@ from .sim_batch_shards import load_resume_shard_map
 UNRUN_BATCH_CODES = frozenset(
     {
         "lost_shard",
+        "batch_launch_credentials",
         "batch_job_failed",
         "batch_job_timeout",
         "batch_poll_timeout",
@@ -63,16 +64,26 @@ def _record_batch_checkpoint(
     Issue #3367: `_run_batch` collects a shard's reports in one
     ``report.json``, so there is nothing to record incrementally; record the
     returned set after dispatch. A corner that never ran (``lost_shard``,
-    ``batch_job_failed``, ``batch_job_timeout``, ``batch_poll_timeout``,
-    ``batch_job_interrupted``) is left out and stays outstanding for the next
-    ``--resume``; one that ran and genuinely errored is recorded as locally.
-    A no-op without a checkpoint or off ``batch``.
+    ``batch_launch_credentials``, ``batch_job_failed``, ``batch_job_timeout``,
+    ``batch_poll_timeout``, ``batch_job_interrupted``) is left out and stays
+    outstanding for the next ``--resume``; one that ran and genuinely errored
+    is recorded as locally. A no-op without a checkpoint or off ``batch``.
+
+    The ran corners go into the checkpoint through one `record_many` call
+    (issue #9507): the whole set is in hand, and each per-corner `record`
+    would rewrite every record so far, which made a large `--resume`
+    campaign quadratic in its unit count.
     """
     if checkpoint is None or backend != "batch":
         return
-    for corner in corners_new:
-        if not _is_unrun_batch_corner(corner):
-            checkpoint.record(corner["corner_id"], corner, engine_version)
+    checkpoint.record_many(
+        [
+            (corner["corner_id"], corner)
+            for corner in corners_new
+            if not _is_unrun_batch_corner(corner)
+        ],
+        engine_version,
+    )
 
 
 def _entry_index(entry: dict[str, Any]) -> int:

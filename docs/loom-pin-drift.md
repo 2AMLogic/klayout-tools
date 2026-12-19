@@ -81,7 +81,7 @@ not rewrite: it never regenerates either root file (it only deletes a
 leftover Loom version header from `CLAUDE.md`), and `docs/` is not a
 Loom-installed surface. The installed Builder prompt is resynced, so the same
 guidance added there would not survive. That is the rule in its
-[Never fix an installed Loom file in place (consumer repos)](../.loom/roles/builder.md#never-fix-an-installed-loom-file-in-place-consumer-repos)
+[Never fix an installed Loom file in place (consumer repos)](../.loom/roles/builder-worktree.md#never-fix-an-installed-loom-file-in-place-consumer-repos)
 section: upstream the change to Loom, or pin the file. The matching change to
 the Builder prompt belongs upstream, not in the installed copy.
 

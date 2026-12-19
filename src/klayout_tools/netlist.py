@@ -123,6 +123,7 @@ from .netlist_pdk import (
     _pdk_root_consistent,
     _pdk_xschem_env,
     _rcfile_pdk_root,
+    _with_writable_home,
     unestablished_variant_warning,
 )
 from .netlist_port_order import sibling_symbol as _sibling_symbol
@@ -306,6 +307,7 @@ def run_netlist(
         started_at = time.time()
         # Netlist_pdk (size split); snapshot pre-dates the symbol-path merge.
         xschem_env, exported_pdk_env = _pdk_xschem_env(pdk_block, resolved_symbol_path)
+        xschem_env = _with_writable_home(xschem_env, work_dir)
         exit_status, stdout, stderr, duration_s = _launch_xschem(
             argv, timeout_s, xschem_env
         )

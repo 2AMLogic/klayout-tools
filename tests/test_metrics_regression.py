@@ -105,7 +105,11 @@ def build_5t_ota_metrics(tmp_path: Path, pdk_root: Path) -> dict[str, float | in
                     ],
                 },
             ],
-            "routing": {"layer_role": "metal", "width_um": 0.17},
+            # `VOUT` runs on met1 (`metal2`, via-dropped to each li1 pin), not
+            # li1 (`metal`): on li1 the straight run from `diffpair.Q1_1_D`
+            # to `mirror.M1_1_S` crosses Q2's two li1 columns and shorts its
+            # drain and source onto `VOUT` (#9625).
+            "routing": {"layer_role": "metal2", "width_um": 0.17},
             "options": {"cell_name": "ota_top_0", "output": str(output)},
         }
     )

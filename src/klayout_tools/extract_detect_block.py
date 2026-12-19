@@ -19,7 +19,8 @@ This stage owns the fixed-value capacitor findings and reads the remaining
 findings from the report and warning helpers. The two case-fold refusals
 live beside the detection they share, and both run at the writer:
 :func:`refuse_case_equivalent_nodes` on the deck's node spellings, then
-:func:`refuse_case_fold_cards` on the layout's own names for a parasitic deck.
+:func:`refuse_case_fold_cards` on the names the parasitic cards take for a
+parasitic deck.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import string
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from .extract_abstract import _sanitize_instance_name
 from .extract_report_checks import (
     _case_collision_warnings,
     _describe_device_recognition_only_layers,
@@ -274,30 +276,44 @@ def refuse_case_equivalent_nodes(circuits: Iterable[Iterable[str]]) -> None:
 
 
 def refuse_case_fold_cards(nets: Iterable[Mapping[str, Any]]) -> None:
-    """Refuse a persistent flat ``--parasitics`` SPICE write whose nets differ
-    only by ASCII case in the layout (issue #7091).
+    """Refuse a persistent flat ``--parasitics`` SPICE write whose parasitic
+    card names differ only by ASCII case (issue #7091, #9359).
 
     The deck's *nodes* are spelled apart (otherwise
     :func:`refuse_case_equivalent_nodes` has already refused on them), but
     every parasitic card is named after its net's own layout name with each
-    unsafe character replaced by ``_``: the merged ``A,B`` and a literal
-    ``a|b`` are written ``A|B`` and ``a\\x7cb`` as nodes, yet their cards
-    ``RA_B_t0`` / ``Ra_b_t0`` and ``CA_B`` / ``Ca_b`` are duplicate devices
-    to ngspice. ``nets`` is the pre-injection ``nets[]`` (one row per
-    distinct net, so labels repeated on one net are a single name such as
-    ``A|B``); every net is compared, whichever nets the RC selection covers.
-    ngspice folds only ASCII, so ``ß`` beside ``SS`` is not a collision.
+    unsafe character replaced by ``_`` (:func:`_sanitize_instance_name`):
+    the merged ``A,B`` and a literal ``a|b`` are written ``A|B`` and
+    ``a\\x7cb`` as nodes, yet their cards ``RA_B_t0`` / ``Ra_b_t0`` and
+    ``CA_B`` / ``Ca_b`` are duplicate devices to ngspice -- and so is a
+    literal ``a_b`` beside that merged ``A,B``, whose layout names never
+    meet (issue #9359). So the names compared are the card names the writer
+    gives the nets, not the layout names. ``nets`` is the pre-injection
+    ``nets[]`` (one row per distinct net, so labels repeated on one net are
+    a single name such as ``A|B``); every net is compared, whichever nets
+    the RC selection covers. ngspice folds only ASCII, so ``ß`` beside
+    ``SS`` is not a collision, and names that become one card name are not
+    either: the writer keeps those cards apart with a ``_dup<n>`` suffix.
     Raises :class:`ExtractError` before the writer opens the output.
     """
-    groups = _ascii_case_groups(net["name"] for net in nets)
+    names_by_card: dict[str, set[str]] = {}
+    for net in nets:
+        card = _sanitize_instance_name(net["name"])
+        names_by_card.setdefault(card, set()).add(net["name"])
+    groups = _ascii_case_groups(names_by_card)
     if not groups:
         return
+    net_groups = [
+        sorted({name for card in group for name in names_by_card[card]})
+        for group in groups
+    ]
     raise ExtractError(
-        f"--parasitics: nets {_named_groups(groups)} differ only by case -- "
-        "their nodes are spelled apart in the deck, but a case-insensitive "
-        "SPICE reader (ngspice, `klt lvs`) would reject the parasitic cards "
-        "named after them as duplicate devices, so no netlist was written; "
-        "relabel one net of each group or use --no-netlist for the report only"
+        f"--parasitics: nets {_named_groups(net_groups)} become parasitic "
+        f"card names {_named_groups(groups)} that differ only by case -- the "
+        "nodes are spelled apart in the deck, but a case-insensitive SPICE "
+        "reader (ngspice, `klt lvs`) would reject the parasitic cards named "
+        "after them as duplicate devices, so no netlist was written; relabel "
+        "one net of each group or use --no-netlist for the report only"
     )
 
 

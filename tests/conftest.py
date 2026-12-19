@@ -30,12 +30,13 @@ from types import SimpleNamespace
 import pytest
 
 import klayout_tools
-from klayout_tools import _paths as paths_module
 from klayout_tools import (
+    _openroad_io,
     _version_scheme,
     sim_batch_image,
     sim_batch_runner_version,
 )
+from klayout_tools import _paths as paths_module
 
 
 @pytest.fixture(scope="session")
@@ -96,6 +97,25 @@ def bare_name_ngspice_resolution(monkeypatch):
     monkeypatch.setattr(paths_module.shutil, "which", fake_which)
 
 
+@pytest.fixture
+def transient_visibility_retry(monkeypatch):
+    """The live ingest-canary cases re-read a visibility `gh api` refused
+    with a transient failure instead of failing the leg (issues #9723,
+    #9728): ``ingest_canary_helpers.retry_transient_visibility`` wraps
+    ``repo_visibility`` -- up to three reads, 0.25 s and 0.5 s apart -- for
+    ``(HTTP 503)`` / ``(HTTP 504)`` and the one recorded exit-1 decoder
+    failure. ``scripts/ingest-canary.py``'s own gate stays single-read: the
+    retry exists only where a test asks for it.
+
+    Opt in per test, by parameter or ``pytest.mark.usefixtures``.
+    """
+    from ingest_canary_helpers import ic, retry_transient_visibility
+
+    monkeypatch.setattr(
+        ic, "repo_visibility", retry_transient_visibility(ic.repo_visibility)
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_host_sim_backend_default(monkeypatch):
     """Keep the suite hermetic on fleet hosts that set ``KLT_SIM_BACKEND``.
@@ -121,6 +141,16 @@ def _no_host_sim_backend_default(monkeypatch):
     # keeps xschem off itself sets KLT_NETLIST_BACKEND=batch, and a local
     # netlist test must never submit a real batch job.
     monkeypatch.delenv("KLT_NETLIST_BACKEND", raising=False)
+    # And for `klt sim`'s capacity-wait default (issue #9930): a fleet host
+    # may set KLT_BATCH_CAPACITY_WAIT_S so its harnesses wait out refusals,
+    # and a test that counts a refused launch's attempts must not inherit a
+    # retry budget. The tests about the variable set it themselves.
+    monkeypatch.delenv("KLT_BATCH_CAPACITY_WAIT_S", raising=False)
+    # A worker that has its own `openroad` on PATH must not leak its build
+    # string into the error text of a failed run (issue #9763): the formatter
+    # probes `openroad -version`, so the tests that pin that text would
+    # otherwise depend on the host. The tests about the clause set their own.
+    monkeypatch.setattr(_openroad_io, "openroad_version", lambda: None)
 
 
 # --- dirty-tree tripwire (issue #3204) ---------------------------------------

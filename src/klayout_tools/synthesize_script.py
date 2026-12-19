@@ -12,7 +12,7 @@ from __future__ import annotations
 import functools
 import os
 
-from . import env_provenance, synthesize_abc
+from . import env_provenance, env_provenance_repo, synthesize_abc
 from ._verilog_params import chparam_lines, read_verilog_line
 from .synthesize_abc_timing import AbcStatsCapture
 
@@ -24,13 +24,17 @@ def _script_path_text(path: str, *, repo_root: str | None) -> str:
     original cwd-independence invariant exactly for those cases; ``path``
     rewritten relative to ``repo_root`` (POSIX separators) when it does, via
     the same :func:`~klayout_tools.env_provenance.repo_relative_path` this
-    module's own response fields use -- one normalizer, not two. A caller
-    embedding any relative-form path this way must run the script with
-    ``cwd=repo_root``; see :func:`_write_script`'s own docstring.
+    module's own response fields use -- one normalizer, not two -- on the
+    plain root (:func:`~klayout_tools.env_provenance_repo.plain_root`): a path
+    git excludes is still relativised, since the script must not change. A
+    caller embedding any relative-form path this way must run the script
+    with ``cwd=repo_root``; see :func:`_write_script`'s own docstring.
     """
     if repo_root is None:
         return path
-    normalized = env_provenance.repo_relative_path(path, repo_root=repo_root)
+    normalized = env_provenance.repo_relative_path(
+        path, repo_root=env_provenance_repo.plain_root(repo_root)
+    )
     if normalized["scope"] == "repo":
         return normalized["path"]
     return path

@@ -60,14 +60,14 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve the installed path first (consumer repos, and Loom's own dogfooded
 # checkout), falling back to the defaults/ source-tree path (a bare source
 # checkout with no .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -231,8 +231,9 @@ FIX="$TMPROOT/fixtures"
 #         mid-review (no loom:pr) — excluded by #14785's ruling: the native
 #         OPEN_PR leg refuses it regardless of review stage.
 #   #7103 held approved partial PR (#8005, loom:pr + loom:operator).
-#   #7104 parent-branch partial PR (#8006 on feature/issue-7104).
-#   #7105 issue-branch PR with no closing directive (#8007, branch-only).
+#   #7104 parent-branch partial PR (#8006) with changes requested and a Doctor claim.
+#   #7105 issue-branch PR with no closing directive (#8007, branch-only), plus
+#         a second linked PR (#8013) with changes requested and no Doctor claim.
 #   #7106 draft partial PR (#8008, "Contributes to #7106").
 #   #7107 bare-mention control (#8009 mentions it without a phrase).
 #   #7108 epic-parent control (#8010 says "Part of Epic #7108" — a parent
@@ -265,13 +266,14 @@ cat > "$FIX/pr-.json" <<'JSON'
   {"number":8003,"title":"Chore PR closing nothing","state":"open","labels":[{"name":"loom:pr"}],"closingIssuesReferences":[],"body":""},
   {"number":8004,"title":"Multi-close PR","state":"open","labels":[{"name":"loom:pr"}],"closingIssuesReferences":[{"number":42},{"number":7}],"body":"Closes #42 and fixes #7. Part of #7101"},
   {"number":8005,"title":"Held approved partial PR for #7103","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:operator"}],"closingIssuesReferences":[],"body":"Part of #7103"},
-  {"number":8006,"title":"Parent-branch partial PR for #7104","state":"open","labels":[],"closingIssuesReferences":[],"isCrossRepository":false,"headRefName":"feature/issue-7104","body":"Part of #7104"},
+  {"number":8006,"title":"Parent-branch partial PR for #7104","state":"open","labels":[{"name":"loom:changes-requested"},{"name":"loom:treating"}],"closingIssuesReferences":[],"isCrossRepository":false,"headRefName":"feature/issue-7104","body":"Part of #7104"},
   {"number":8007,"title":"Issue-branch PR with no directive","state":"open","labels":[],"closingIssuesReferences":[],"isCrossRepository":false,"headRefName":"feature/issue-7105","body":""},
   {"number":8008,"title":"Draft partial PR for #7106","state":"open","labels":[],"isDraft":true,"closingIssuesReferences":[],"body":"Contributes to #7106"},
   {"number":8009,"title":"Bare-mention PR","state":"open","labels":[],"closingIssuesReferences":[],"body":"Also see #7107 for context"},
   {"number":8010,"title":"Epic-phase PR","state":"open","labels":[],"closingIssuesReferences":[],"body":"Part of Epic #7108. Depends on #4"},
   {"number":8011,"title":"Foreign-repo reference PR","state":"open","labels":[],"closingIssuesReferences":[],"body":"Contributes to example-org/tool-repo#7109"},
-  {"number":8012,"title":"Closed PR that once closed #7110","state":"closed","labels":[],"closingIssuesReferences":[],"body":"Closes #7110"}
+  {"number":8012,"title":"Closed PR that once closed #7110","state":"closed","labels":[],"closingIssuesReferences":[],"body":"Closes #7110"},
+  {"number":8013,"title":"Partial PR awaiting fixes for #7105","state":"open","labels":[{"name":"loom:changes-requested"}],"closingIssuesReferences":[],"body":"Part of #7105"}
 ]
 JSON
 
@@ -322,8 +324,8 @@ fi
 echo ""
 echo "Test 3: the listing shows each excluded issue with its PR and stage"
 
-expect_bullet() { # issue expected-suffix-regex description
-    if grep -qF -- "- **#$1**: $2" <<<"$OPENPR_BODY"; then
+expect_bullet() { # issue expected-row description
+    if grep -Fxq -- "- **#$1**: $2" <<<"$OPENPR_BODY"; then
         pass "$3"
     else
         fail "$3 — expected '- **#$1**: $2', section body: $(tr '\n' '|' <<<"$OPENPR_BODY")"
@@ -336,10 +338,10 @@ expect_bullet 7102 "Issue with a linked PR still under review — open PR #8002 
     "#7102 (the reversed mid-review case) lists PR #8002 with stage 'in review'"
 expect_bullet 7103 "Issue with a held approved partial PR — open PR #8005 (held)" \
     "#7103 lists the held approved partial PR with stage 'held'"
-expect_bullet 7104 "Issue with a parent-branch partial PR — open PR #8006 (unlabeled)" \
-    "#7104 lists the parent-branch partial PR"
-expect_bullet 7105 "Issue with an issue-branch PR and no directive — open PR #8007 (unlabeled)" \
-    "#7105 lists the branch-only PR with no closing directive"
+expect_bullet 7104 "Issue with a parent-branch partial PR — open PR #8006 (fix in progress)" \
+    "#7104 shows the Doctor claim ahead of changes requested"
+expect_bullet 7105 "Issue with an issue-branch PR and no directive — open PRs #8007 (unlabeled), #8013 (changes requested)" \
+    "#7105 distinguishes the unlabeled PR from the PR awaiting fixes"
 expect_bullet 7106 "Issue with a draft partial PR — open PR #8008 (draft)" \
     "#7106 lists the draft PR with stage 'draft'"
 

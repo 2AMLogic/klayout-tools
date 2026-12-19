@@ -30,7 +30,8 @@ from ._geode import (
 )
 from ._jsonnum import is_finite_number
 from ._paths import load_request_json
-from .env_provenance import find_repo_root
+from .env_provenance import find_checkout_root
+from .env_provenance_repo import output_root
 
 SCHEMA_VERSION = 1
 
@@ -378,7 +379,8 @@ def run_em(request_path: str) -> dict[str, Any]:
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764: every artifact envelope is relative to the *request's*
     # repo, never the cwd's, so one request yields one committed report.
-    repo_root = find_repo_root(request_dir)
+    # Artifacts are outputs: they follow the request's directory (#9460).
+    repo_root = output_root(find_checkout_root(request_dir))
     options = request["_options"]
     mode = request.get("solve_mode", SOLVE_MODE)
     thermal = mode in THERMAL_MODES

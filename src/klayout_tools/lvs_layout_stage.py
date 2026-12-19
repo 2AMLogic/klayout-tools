@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_NETLIST
+from .extract_net_locations import LayoutNetLocations
 from .lvs import (
     _reachable_circuits,
     _resolve_layout,
@@ -28,7 +29,8 @@ from .lvs_combine import (
 from .lvs_coverage import _implausible_dimensions
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
-from .lvs_flatten import root_selected_circuit
+from .lvs_flatten import resolved_keep, root_selected_circuit
+from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
 from .lvs_mos_options import split_layout_mos_flavours
@@ -79,6 +81,17 @@ class _LayoutStage(NamedTuple):
     #: classes (`{}` for every other layout shape), excluded from the compare
     #: by the engine branches.
     layout_placeholder_classes: dict[str, str]
+    #: Issue #9502: the inline extraction's net-shape handle -- it keeps that
+    #: extraction's `LayoutToNetlist` alive so the `net.merged`/`net.split`
+    #: entries can read layout locations back after the compare; `None` for
+    #: the pre-extracted `layout.netlist` shape, which reads no layout.
+    layout_net_locations: LayoutNetLocations | None
+    layout_ignored_device_cells: list[dict[str, Any]]
+    ignore_devices_warnings: list[dict[str, Any]]
+    #: Issue #9923: the `device.deck_missing` warnings for a pre-extracted
+    #: netlist read without a `layout.deck` whose `X` cards a curated deck
+    #: would recover (`[]` for every other request).
+    deck_missing_warnings: list[dict[str, Any]]
 
 
 def _resolve_layout_stage(
@@ -95,6 +108,13 @@ def _resolve_layout_stage(
     findings, per-circuit combine, FinFET bulk policy and the optional
     `flatten_layout`. Returns the locals later stages read; the warning lists
     are created here and appended to later (collect-early/append-late)."""
+    # Issue #9502: the handle the inline extraction keeps its
+    # `LayoutToNetlist` in for the compare's `net.merged`/`net.split`
+    # locations; there is no layout to read back for the `layout.netlist`
+    # shape, so it never gets one.
+    net_locations = None if "netlist" in layout_spec else LayoutNetLocations()
+    ignored_device_cells: list[dict[str, Any]] = []
+    deck_missing_warnings: list[dict[str, Any]] = []
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -125,6 +145,15 @@ def _resolve_layout_stage(
         progress,
         coverage,
         join_same_named_nets=opts.join_same_named_nets,
+        net_locations=net_locations,
+        engine=opts.engine,
+        ignore_devices_in_cells=opts.ignore_devices_in_cells,
+        ignored_device_cells_out=ignored_device_cells,
+        apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
+        deck_missing_findings_out=deck_missing_warnings,
+    )
+    ignored_warnings = ignore_devices_warnings(
+        opts.ignore_devices_in_cells, ignored_device_cells
     )
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
@@ -324,6 +353,10 @@ def _resolve_layout_stage(
         subcircuit_wired_pins,
         layout_declared_cell_pins,
         layout_placeholder_classes,
+        net_locations,
+        ignored_device_cells,
+        ignored_warnings,
+        deck_missing_warnings,
     )
 
 
@@ -385,9 +418,13 @@ def _stack_normalise(
         warning = _flatten_netlist_safely(
             reference_netlist,
             "reference",
-            keep=opts.flatten_reference
-            if isinstance(opts.flatten_reference, list)
-            else None,
+            # Issue #9935: the same keep-list the reference stage resolves.
+            keep=resolved_keep(
+                opts.flatten_reference,
+                reference_netlist,
+                layout_netlist,
+                reference_spec.get("form") == "gate-level-verilog",
+            ),
         )
         if warning is not None:
             flatten_warnings.append(warning)

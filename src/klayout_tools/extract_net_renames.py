@@ -1,14 +1,10 @@
-"""Post-extraction net-rename passes and their report prose (issue #9334).
+"""Post-extraction net renaming from an LVS correspondence (issue #9334).
 
-Two passes rename nets after ``klt extract`` has built its netlist and before
+This pass renames nets after ``klt extract`` has built its netlist and before
 anything reads a net name, so ``nets[]``, the parasitics passes, the SPEF
-writer and the written netlist all see one spelling:
-
-- the hierarchical-name rewrite's ``warnings[]`` prose (issue #2145; moved
-  here verbatim from ``extract.py`` when the file-size ratchet needed room
-  for the second pass -- ``_rewrite_dotted_net_names`` itself, which tests
-  import from ``klayout_tools.extract``, stays there);
-- reference net names from a verified LVS correspondence (issue #9334).
+writer and the written netlist all see one spelling. (The hierarchical-name
+rewrite's ``warnings[]`` prose, issue #2145, lives in
+``extract_dotted_rename_warnings``.)
 
 ``klt extract`` names an unlabelled net after the labels and devices around
 it, and KLayout's own ``$N`` placeholder otherwise; neither spelling is a
@@ -24,11 +20,18 @@ non-match verdict -- is an :class:`ExtractError` with a documented ``code``,
 never a partial or guessed rename: the silent mis-wiring this issue exists
 to end was caused by exactly such a stale input applying without complaint.
 
-One limitation is structural. ``net_correspondence[]`` identifies a layout
-net by display name only, and several distinct nets can share one (every
-sibling copy of an instanced sub-circuit's ``y`` pin, for instance), so the
-rows cannot say which of them a reference name belongs to. Such a name is
-refused (:data:`LVS_NET_AMBIGUOUS`) rather than guessed; distinct labels, or
+A valid report that renames nothing is the one case that would still pass
+silently, so it does not (issue #9371): the run succeeds, and
+:func:`lvs_net_names_warnings` turns its zero ``renamed_count`` into one
+``warnings[]`` entry naming the ``unapplied`` tallies.
+
+Several nets can share one display name -- every sibling copy of an
+instanced sub-circuit's ``y`` pin (issue #1540). A row names one of them by
+its ``layout_structural_id``, the attachment list ``klt lvs`` read off the
+net itself (issue #9342), and the pass renames the sibling wired that way.
+Where that leaves the pairing open -- no identity in the report, siblings
+wired identically, a net with no device terminal -- the name is refused
+(:data:`LVS_NET_AMBIGUOUS`) rather than guessed; distinct labels, or
 ``--def-net-names``, give the layout side unique names first.
 """
 
@@ -41,7 +44,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._digest import sha256_file
-from .extract_base import SPICE_HIERARCHY_SEPARATOR, ExtractError, spice_safe_net_name
+from .extract_base import (
+    SPICE_HIERARCHY_SEPARATOR,
+    ExtractError,
+    net_attachment_id,
+    spice_safe_net_name,
+)
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -189,8 +197,10 @@ def apply_lvs_net_names(
     and the written netlist -- then sees one spelling.
 
     **Which nets are renamed.** Only nets of the top circuit, and only those
-    whose ``layout`` name is borne by exactly one of its nets. ``klt
-    extract`` is flat, so the top circuit is where the design's nets are;
+    whose ``layout`` name is borne by exactly one of its nets -- or, when
+    several bear it, the one whose attachment list is the row's
+    ``layout_structural_id`` (issue #9342; see :func:`_same_named_net`).
+    ``klt extract`` is flat, so the top circuit is where the design's nets are;
     the pin-only stub circuits ``--abstract-cells`` leaves behind keep their
     own (physical) pin names, and a row naming only such a net is counted
     under ``unapplied.other_circuit``. A row with no reference name (a
@@ -201,19 +211,20 @@ def apply_lvs_net_names(
 
     **Refused, never guessed.** A ``layout`` name that matches no net of any
     circuit (:data:`LVS_NET_UNKNOWN`), one borne by several top-circuit nets
-    or paired with two different reference names
-    (:data:`LVS_NET_AMBIGUOUS`), and a rename that would put two nets under
-    one name -- one reference name for two layout nets, a reference name a
-    net that keeps its name already has, or one carrying ngspice's hierarchy
-    separator (issue #2145) (:data:`LVS_NET_CONFLICT`) -- all raise before
-    any net is touched. Names are resolved before any is written, so a
-    swap-shaped correspondence (``OUT -> Y`` beside ``$2 -> OUT``) applies
-    cleanly rather than colliding with a name that is about to move.
+    that the row's identity does not single out, or one *net* paired with two
+    different reference names (:data:`LVS_NET_AMBIGUOUS`), and a rename that
+    would put two nets under one name -- one reference name for two layout
+    nets, a reference name a net that keeps its name already has, or one
+    carrying ngspice's hierarchy separator (issue #2145)
+    (:data:`LVS_NET_CONFLICT`) -- all raise before any net is touched. Names
+    are resolved before any is written, so a swap-shaped correspondence
+    (``OUT -> Y`` beside ``$2 -> OUT``) applies cleanly rather than colliding
+    with a name that is about to move.
 
     ``out`` receives ``{"renamed_count", "renamed_sample", "unapplied",
     "report_sha256"}``: the count, up to :data:`LVS_NET_NAMES_SAMPLE`
-    ``{"from", "to"}`` entries sorted by ``from``, the per-reason tally of
-    rows that named no top-circuit net, and the report's digest.
+    ``{"from", "to"}`` entries sorted by ``from`` then ``to``, the per-reason
+    tally of rows that named no top-circuit net, and the report's digest.
     """
     if source is None:
         return
@@ -225,8 +236,8 @@ def apply_lvs_net_names(
     renames = _checked_renames(top_bearers, targets, top_name)
     renamed: list[dict[str, str]] = []
     renamed_names: set[str] = set()
-    for layout, reference in sorted(renames.items()):
-        top_bearers[layout][0].name = reference
+    for net, (layout, reference) in sorted(renames.items(), key=lambda item: item[1]):
+        net.name = reference
         renamed.append({"from": layout, "to": reference})
         renamed_names.add(reference)
     _rename_pins(netlist.circuit_by_name(top_name), renamed_names)
@@ -241,13 +252,53 @@ def apply_lvs_net_names(
         )
 
 
+def lvs_net_names_warnings(out: Mapping[str, Any] | None) -> list[str]:
+    """Zero or one ``warnings[]`` entry for a finished
+    :func:`apply_lvs_net_names` pass, read off the block it left in ``out``
+    (issue #9371).
+
+    The pass fails closed on every report that is *wrong* -- an unknown,
+    ambiguous or conflicting row raises before any net is touched -- but a
+    valid match whose correspondence simply renames nothing (an empty
+    ``net_correspondence``, rows that were all guessed or had no reference
+    name, or names the layout already bears) is a successful run, and
+    ``renamed_count: 0`` in the response was its only trace. A flow that
+    opted in precisely to stop depending on ``$N`` spellings then proceeded
+    on ``$N`` names with nothing to show for it, so the call site says so in
+    ``warnings``, naming the ``unapplied`` tallies -- the never-a-silent-no-op
+    shape ``--def-net-names`` already has.
+
+    Returns a list -- empty unless ``out`` is a block whose ``renamed_count``
+    is ``0``: a positive count warns nothing even with unapplied rows, and an
+    empty or ``None`` block (the flag was not given, or no block was
+    requested) is silent, so the unflagged output stays byte-identical -- so
+    the call site in :func:`~klayout_tools.extract._extract_netlist` stays a
+    single unconditional ``warnings.extend(...)``.
+    """
+    if out is None or out.get("renamed_count") != 0:
+        return []
+    unapplied = out["unapplied"]
+    return [
+        "--net-names-from-lvs: no net was renamed -- the matched LVS report's "
+        "net_correspondence renames nothing in this extraction (unapplied rows: "
+        f"no_reference {unapplied['no_reference']}, "
+        f"heuristic {unapplied['heuristic']}, "
+        f"other_circuit {unapplied['other_circuit']}; every other row's "
+        "reference name already equals its layout name) -- net names are unchanged"
+    ]
+
+
 def _index_net_names(
     netlist: kdb.Netlist, top_name: str
 ) -> tuple[dict[str, list[kdb.Net]], set[str]]:
     """``({report spelling: the top circuit's nets so named}, {every report
     spelling borne by a net of any other circuit})`` -- the index the rows
     are resolved against, in the same ``spice_safe_net_name`` spelling ``klt
-    lvs`` writes them in."""
+    lvs`` writes them in. ``kdb`` returns a fresh ``Net`` wrapper per
+    enumeration, so this is the pass's **only** walk of the circuit's nets:
+    every net it renames, and every key its targets are keyed on, is one of
+    the wrappers stored here.
+    """
     top_bearers: dict[str, list[kdb.Net]] = {}
     other_circuit_names: set[str] = set()
     for circuit in netlist.each_circuit():
@@ -286,11 +337,13 @@ def _resolve_targets(
     rows: Sequence[Mapping[str, Any]],
     top_name: str,
     unapplied: dict[str, int],
-) -> dict[str, str]:
-    """``{layout name: reference name}`` for every top-circuit net the rows
-    cover (a row whose two names are equal included -- it renames nothing,
-    but still pins its net to that name for the conflict check)."""
-    targets: dict[str, str] = {}
+) -> dict[kdb.Net, str]:
+    """``{net: reference name}`` for every top-circuit net the rows cover (a
+    row whose two names are equal included -- it renames nothing, but still
+    pins its net to that name for the conflict check). A row finds its net by
+    its ``layout`` name while one net bears it, and by the row's
+    ``layout_structural_id`` once several do (issue #9342)."""
+    targets: dict[kdb.Net, str] = {}
     for row in rows:
         layout, reference = row["layout"], row["reference"]
         if layout is None or reference is None:
@@ -312,17 +365,10 @@ def _resolve_targets(
                 "--label-layer); no net was renamed",
                 code=LVS_NET_UNKNOWN,
             )
-        if len(bearers) > 1:
-            raise ExtractError(
-                f"--net-names-from-lvs: {len(bearers)} nets of {top_name!r} are "
-                f"named {layout!r}, so net_correspondence cannot say which one "
-                f"is reference net {reference!r} (its rows carry no per-net "
-                "identity for same-named nets) -- give those nets distinct "
-                "labels, or rerun both commands with --def-net-names; no net "
-                "was renamed",
-                code=LVS_NET_AMBIGUOUS,
-            )
-        previous = targets.setdefault(layout, reference)
+        net = (
+            bearers[0] if len(bearers) == 1 else _same_named_net(bearers, row, top_name)
+        )
+        previous = targets.setdefault(net, reference)
         if previous != reference:
             raise ExtractError(
                 f"--net-names-from-lvs: net_correspondence pairs layout net "
@@ -333,23 +379,65 @@ def _resolve_targets(
     return targets
 
 
+def _same_named_net(
+    bearers: Sequence[kdb.Net], row: Mapping[str, Any], top_name: str
+) -> kdb.Net:
+    """The one net among the same-named ``bearers`` that ``row`` names: the
+    one whose attachment list (:func:`net_attachment_id`) is the row's
+    ``layout_structural_id``. Refused (:data:`LVS_NET_AMBIGUOUS`) when that
+    identity is missing -- a report older than issue #9342 -- matches none
+    of them, or is shared by all of them: nothing then tells them apart."""
+    identity = row.get("layout_structural_id")
+    if identity is None:
+        why = (
+            "the row carries no structural identity to tell them apart -- rerun "
+            "klt lvs for a report that carries layout_structural_id, give those "
+            "nets distinct labels, or rerun both commands with --def-net-names"
+        )
+    else:
+        matches = [net for net in bearers if net_attachment_id(net) == identity]
+        if len(matches) == 1:
+            return matches[0]
+        why = (
+            f"{len(matches)} of them share structural identity {identity!r} -- "
+            "the nets are wired alike; give them distinct labels, or rerun both "
+            "commands with --def-net-names"
+            if matches
+            else f"none of them has structural identity {identity!r} -- the LVS "
+            "report describes a different layout or was produced with different "
+            "net-naming options"
+        )
+    raise ExtractError(
+        f"--net-names-from-lvs: {len(bearers)} nets of {top_name!r} are named "
+        f"{row['layout']!r}, so net_correspondence cannot say which one is "
+        f"reference net {row['reference']!r} ({why}); no net was renamed",
+        code=LVS_NET_AMBIGUOUS,
+    )
+
+
 def _checked_renames(
     top_bearers: Mapping[str, Sequence[kdb.Net]],
-    targets: Mapping[str, str],
+    targets: Mapping[kdb.Net, str],
     top_name: str,
-) -> dict[str, str]:
-    """``targets`` minus the renames that change nothing, after refusing
-    every rename that would leave two nets of the top circuit sharing a name."""
-    renames = {
-        layout: reference
-        for layout, reference in targets.items()
-        if layout != reference
-    }
+) -> dict[kdb.Net, tuple[str, str]]:
+    """``{net: (layout name, reference name)}`` for ``targets`` minus the
+    renames that change nothing, after refusing every rename that would
+    leave two nets of the top circuit sharing a name."""
+    renames: dict[kdb.Net, tuple[str, str]] = {}
+    for net, reference in targets.items():
+        layout = spice_safe_net_name(net.expanded_name())
+        if layout != reference:
+            renames[net] = (layout, reference)
     # A name being vacated is free for another net to take, so only the
     # names of nets that are *not* renamed stay occupied.
-    occupied = set(top_bearers) - set(renames)
-    claimed: dict[str, str] = {}
-    for layout, reference in sorted(renames.items()):
+    occupied = {
+        spice_safe_net_name(net.expanded_name())
+        for bearers in top_bearers.values()
+        for net in bearers
+        if net not in renames
+    }
+    claimed: dict[str, kdb.Net] = {}
+    for net, (layout, reference) in sorted(renames.items(), key=lambda item: item[1]):
         if SPICE_HIERARCHY_SEPARATOR in reference:
             raise ExtractError(
                 f"--net-names-from-lvs: reference net {reference!r} contains "
@@ -358,12 +446,19 @@ def _checked_renames(
                 "was renamed",
                 code=LVS_NET_CONFLICT,
             )
-        first = claimed.setdefault(reference, layout)
-        if first != layout:
+        first = claimed.setdefault(reference, net)
+        if first is not net:
+            # Same display name on both sides of the arrow: add the identity.
+            twins = (
+                f" ({net_attachment_id(first)!r} and {net_attachment_id(net)!r})"
+                if renames[first][0] == layout
+                else ""
+            )
             raise ExtractError(
                 f"--net-names-from-lvs: reference net {reference!r} is paired "
-                f"with two layout nets of {top_name!r}, {first!r} and "
-                f"{layout!r} -- two nets cannot take one name; no net was renamed",
+                f"with two layout nets of {top_name!r}, {renames[first][0]!r} and "
+                f"{layout!r}{twins} -- two nets cannot take one name; no net "
+                "was renamed",
                 code=LVS_NET_CONFLICT,
             )
         if reference in occupied:
@@ -376,66 +471,3 @@ def _checked_renames(
                 code=LVS_NET_CONFLICT,
             )
     return renames
-
-
-def _dotted_rename_display(name: str) -> str:
-    """:func:`spice_safe_net_name`'s reporting spelling with its ``.`` ->
-    ``_`` rewrite (issue #2145) deliberately *left out* -- the only correct
-    way to show the "before" side of a :func:`_rewrite_dotted_net_names`
-    rename in a ``warnings[]`` message.
-
-    Passing the pre-rename name through ``spice_safe_net_name`` itself would
-    apply the very rewrite the message is reporting, printing a useless
-    ``X_y -> X_y``; printing the raw ``Net.expanded_name()`` instead would
-    show a comma-joined (``X.y,Z``) or bare-``$`` spelling that appears in no
-    other artifact. This keeps the other two rewrites so both sides of the
-    arrow read in the same namespace as ``nets[].name``.
-    """
-    shown = name.replace(",", "|")
-    return "\\" + shown if shown.startswith("$") else shown
-
-
-#: How many `before -> after` examples a `_dotted_rename_warnings` entry
-#: spells out before collapsing the rest into a `+<n> more` tail -- the same
-#: "show a handful, count the rest" shape `--def-net-names`' own unresolved
-#: -name warning already uses.
-_DOTTED_RENAME_WARNING_EXAMPLES = 5
-
-
-def _dotted_rename_warnings(renames: list[tuple[str, str, str]]) -> list[str]:
-    """Zero or one ``warnings[]`` entry disclosing what
-    :func:`_rewrite_dotted_net_names` renamed (issue #2145).
-
-    Returns a list (empty when nothing was renamed, which is the usual case)
-    so the call site in :func:`_extract_netlist` stays a single unconditional
-    ``warnings.extend(...)`` rather than another branch in an already very
-    long function.
-
-    The rename is deliberately loud rather than silent: a caller holding a
-    net name from *outside* this run -- a DEF, a schematic, a previous
-    report, a hand-written ``--critical-net`` argument -- needs to know its
-    dotted spelling no longer appears in any artifact.
-    """
-    if not renames:
-        return []
-    shown = renames[:_DOTTED_RENAME_WARNING_EXAMPLES]
-    examples = ", ".join(
-        f"{_dotted_rename_display(before)} -> {spice_safe_net_name(after)}"
-        for _circuit, before, after in shown
-    )
-    more = len(renames) - len(shown)
-    count_phrase = (
-        "1 net carried a hierarchical name"
-        if len(renames) == 1
-        else f"{len(renames)} nets carried hierarchical names"
-    )
-    verb = "was" if len(renames) == 1 else "were"
-    return [
-        f"{count_phrase} containing '.' (ngspice's own hierarchy separator, "
-        f"which makes the node unaddressable by its written name) and "
-        f"{verb} renamed with '_' instead ({examples}"
-        + (f", +{more} more" if more > 0 else "")
-        + ") -- nets[], the written netlist, the SPEF and any `klt lvs` "
-        "output all use the renamed spelling, and so must "
-        "--critical-net/--distributed-rc/--mom-net/--mom-rlc-net"
-    ]

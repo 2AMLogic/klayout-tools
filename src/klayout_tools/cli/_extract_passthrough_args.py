@@ -10,6 +10,12 @@ Deliberately NOT here: ``--top``, ``--timeout-s`` and ``--backend``, which
 both verbs spell the same but declare differently on purpose, and pex's own
 ``--tie-net`` / ``--resistance-network``. ``tests/test_extract_passthrough_args.py``
 pins the membership.
+
+``--top-cell-pins`` / ``--def-pins`` / ``--pin-source-cells`` (issue #9556)
+are the three controls that decide *which net a promoted pin is*, beside the
+``--pins`` / ``--rename-declared-pins`` pair that decide its name. Their
+*values* are parsed by :mod:`klayout_tools.cli._declared_pin_parsing`, which
+both verbs bind to their own error class.
 """
 
 from __future__ import annotations
@@ -31,6 +37,17 @@ SHARED_EXTRACT_ARGS: dict[str, dict[str, Any]] = {
         "dest": "rename_declared_pins",
         "action": "store_true",
         "default": False,
+    },
+    "--top-cell-pins": {
+        "dest": "top_cell_pins",
+        "action": "store_true",
+        "default": False,
+    },
+    "--def-pins": {"dest": "def_pins", "default": None, "metavar": "PATH"},
+    "--pin-source-cells": {
+        "dest": "pin_source_cells",
+        "default": None,
+        "metavar": "CELL[,CELL...]",
     },
     "--label-layer": {
         "dest": "label_layers",

@@ -26,9 +26,13 @@ drops the directive from it: KLayout 0.30.14's own reader applies
 ``.option scale`` too, and would otherwise scale every size twice.
 
 The directive is read from the netlist's own text, wherever in it the line
-appears. One inside an ``.include``d or ``.lib`` file is not seen. A value
-that is not a positive SPICE number, or two declarations that disagree, is
-a :class:`~klayout_tools.netlist_normalize.NormalizeError` -- never ignored.
+appears. One inside a ``.lib`` file is not seen. For a netlist split over
+``.include`` files the caller that converts each file
+(:func:`~klayout_tools.netlist_normalize_includes.convert_subckt_call_closure`)
+reads the directive from the whole closure and binds the one scale with
+:func:`netlist_scale`; a file's own declaration still wins. A value that is
+not a positive SPICE number, or two declarations that disagree, is a
+:class:`~klayout_tools.netlist_normalize.NormalizeError` -- never ignored.
 """
 
 from __future__ import annotations
@@ -187,9 +191,28 @@ def plain_card(line: str) -> str:
 
 
 @contextmanager
+def netlist_scale(scale: float | None) -> Iterator[None]:
+    """Hold ``scale`` as the netlist's own for the block: a file converted
+    inside it that declares no ``.option scale`` takes it (issue #9542).
+
+    A netlist split over ``.include`` files is one netlist, and KLayout's
+    reader applies the directive to every file of it, so
+    :func:`~klayout_tools.netlist_normalize_includes.convert_subckt_call_closure`
+    reads the declaration from the whole closure and binds the one scale
+    here before converting each file. ``None`` binds no scale."""
+    token = _SCALE.set(scale)
+    try:
+        yield
+    finally:
+        _SCALE.reset(token)
+
+
+@contextmanager
 def bound(lines: Iterable[str]) -> Iterator[None]:
-    """Hold the scale ``lines`` declare for the block (``None`` for none)."""
-    token = _SCALE.set(declared(lines))
+    """Hold the scale ``lines`` declare for the block -- or the netlist's
+    (:func:`netlist_scale`) when they declare none; ``None`` for no scale."""
+    own = declared(lines)
+    token = _SCALE.set(own if own is not None else _SCALE.get())
     try:
         yield
     finally:

@@ -30,7 +30,7 @@ from klayout_tools import remote_launcher as rl
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
-from klayout_tools.cli.sim_job_text import _print_job_status_text
+from klayout_tools.cli.sim_job_text import print_job_status_text
 from klayout_tools.pex_sim_evidence import project_testbench_sides
 from klayout_tools.sim_batch_worker_engine_build import portable_batch_report
 from klayout_tools.sim_errors import SimError
@@ -282,7 +282,7 @@ def test_job_status_text_reports_the_region_not_the_zone(tmp_path, monkeypatch, 
     _, _, request = _batch_repo(tmp_path)
     _fake_s3_batch(tmp_path, monkeypatch, _status_document("running"))
 
-    _print_job_status_text(sba.read_job_status(request, _JOB_ID))
+    print_job_status_text(sba.read_job_status(request, _JOB_ID))
 
     out = capsys.readouterr().out
     assert "instance: c7i.4xlarge (spot, us-east-1)" in out

@@ -44,9 +44,9 @@ and carries no runtime, provider, profile or token usage — see
 
 | Field | Source | Absent when |
 |---|---|---|
-| `runtime` / `provider` / `profile` | the `# LOOM_LAUNCH {…}` line `worker_spawn::run` writes into the launch's own log | the spawn wrote no launch record — i.e. Claude and the legacy script adapters |
+| `runtime` / `provider` / `profile` | the `# LOOM_LAUNCH {…}` line `worker_spawn::run` writes into the launch's own log — for a role tick, the one in the tick's own invocation, never the per-role log's last (Issue #16307) | the spawn wrote no launch record — i.e. Claude and the legacy script adapters |
 | `tokens_by_model` (Claude) | `~/.claude/projects/<slug>/*.jsonl` | unchanged from before |
-| `tokens_by_model` (OpenCode) | `~/.loom/opt/opencode-<ver>/xdg/data/opencode/opencode.db`, table `session` | no matching session in the directory set + window |
+| `tokens_by_model` (OpenCode) | `~/.loom/opt/opencode-<ver>/xdg/data/opencode/opencode.db`, table `session` | no session the launch's own ids name (a role tick is read no other way, Issue #16307); for a sweep or a step without ids, no matching session in the directory set + window |
 | `tokens_by_model` (Kimi) | `$KIMI_CODE_HOME/session_index.jsonl` → each session's `agents/<agentId>/wire.jsonl`, records `usage.record` + `llm.request` | no matching session in the directory set + window, or every matched record was counter-free |
 
 **Never a fabricated default.** An unattributed launch omits all three labels
@@ -73,18 +73,30 @@ never a panic.
 
 ### Which sessions count as yours
 
-Sessions are attributed by `session.directory` (exact match against a
-caller-supplied set) plus the caller's wall-clock window:
+A sweep's and a step's sessions are attributed by `session.directory` (exact
+match against a caller-supplied set) plus the caller's wall-clock window. A
+role tick's are not — see its bullet:
 
 - **A sweep**: the workspace root *and* that issue's own worktree — a sibling
   issue's worktree is excluded, so two concurrent sweeps in one workspace never
   fold each other in (the window alone cannot separate them).
-- **A role tick**: the workspace root alone; a tick never gets a worktree —
-  unless its own output names session ids (#16148), which then key the read
-  exactly as a step's do: the runner reads back the bytes the tick appended
-  to the per-role log after its own header (the Codex banner, #14664; the
-  OpenCode `sessionID`s), so a session that ran under another directory is
-  still the tick's.
+- **A role tick**: never by directory + window (Issue #16307). The OpenCode
+  store is host-wide and the key is not the tick's: another role's OpenCode
+  tick, or a sweep phase, running at the same workspace root in the same
+  window would land its model and tokens on this tick's usage span — which is
+  how a claude/sonnet Champion tick came to report `opencode / glm-5.4 /
+  gemini-carbon`, 116,868 tokens it never spent. A tick is read only through
+  the session ids its own output names (#16148), which key the read exactly
+  as a step's do: the runner reads back the bytes the tick appended to the
+  per-role log after its own header (the Codex banner, #14664; the OpenCode
+  `sessionID`s), so a session that ran under another directory is still the
+  tick's. An OpenCode tick that named no id reports `no_session_id` — or
+  `no_model_session`, below — and no usage span. The tick's `runtime` /
+  `provider` / `profile` labels and its usage source are read off those same
+  bytes, the invocation's own `# LOOM_LAUNCH` record and
+  `# LOOM_RUNTIME_RESOLVED` marker — never the per-role log's last record,
+  which a Claude or Codex tick (it writes none) would otherwise inherit from
+  an earlier native tick of the same role.
 - **A step** (#14048): the exact session ids the step's own log names, when it
   names any — OpenCode's event stream carries `sessionID` on every event and
   Codex prints a `session id: <uuid>` banner, both captured in the step's
@@ -227,7 +239,11 @@ and its `pi-ai` dependency (no fleet host had a captured run to survey):
 Each dispatch is selected by the caller's window over each message's own
 timestamp; each row keeps the exact session `id` from the stream's `session`
 header. Verify or backfill with `loom-daemon pi-usage --directory <root> --issue
-<N> [--messages] [--json]` (or `--role <role>`).
+<N> [--messages] [--json]` (or `--role <role>`). A step-dispatched session's own
+log (the "Pi step" source above) is read with `--role <step-role> --step <item>`
+— `--role builder --step 16164` reads `step-builder-16164.log` — where
+`<step-role>` is one of `curator`, `champion_promote`, `builder`, `judge`,
+`doctor`, `champion_merge` (#16265).
 
 **`tap_usage` reads the same shape (#8934).** It used to look for the counters on
 the `message_end` event itself rather than at `message.usage`, so a real Pi run

@@ -84,21 +84,37 @@ def _assert_hubs_address_the_written_deck(report: dict[str, Any]) -> None:
     each leg -- or, for a net with no device terminal, the net's own
     ``spice_name`` -- to that hub. A distributed ladder carries one segment
     card per ``segments[]`` and one ground capacitor per leg. Read off the
-    deck's own cards, never off the report."""
+    deck's own cards, never off the report.
+
+    A leg is reported in the label's own spelling, so under
+    ``--safe-spice-names`` it goes through the report's ``nets`` rename map
+    first: a repeated label's leaf carries the deck's ``$<n>``, which that
+    pass renames (issue #9557)."""
     cards = _deck_rc_cards(_deck_text(report))
     resistors = [(a, b) for inst, a, b in cards if inst[:1] == "R"]
     capacitors = [(a, b) for inst, a, b in cards if inst[:1] == "C"]
+    renamed = (report.get("safe_spice_names") or {}).get("nets", {})
+
+    def deck_node(name: str) -> str:
+        return renamed.get(name, name)
+
     for entry in report["parasitics"]["nets"]:
         hub = entry["hub_net"]
         if entry["rc_model"] == "distributed":
-            segments = [(s["net_a"], s["net_b"]) for s in entry["segments"]]
+            segments = [
+                (deck_node(s["net_a"]), deck_node(s["net_b"]))
+                for s in entry["segments"]
+            ]
             assert segments and all(seg in resistors for seg in segments), segments
             assert all(
-                (t["leg_net"], "vsubs") in capacitors for t in entry["terminals"]
+                (deck_node(t["leg_net"]), "vsubs") in capacitors
+                for t in entry["terminals"]
             )
             assert hub in {node for seg in segments for node in seg}
             continue
-        ends = [t["leg_net"] for t in entry["terminals"]] or [entry["spice_name"]]
+        ends = [deck_node(t["leg_net"]) for t in entry["terminals"]] or [
+            entry["spice_name"]
+        ]
         for end in ends:
             assert (end, hub) in resistors or (hub, end) in resistors, (end, hub)
         assert (hub, "vsubs") in capacitors, hub

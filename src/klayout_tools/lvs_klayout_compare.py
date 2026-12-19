@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .lvs_combine_ids import drop_renewed_device_class_mismatches
 from .lvs_comparer_setup import _setup_comparer
 from .lvs_device_class_pairs import (
     device_class_pair_disclosures,
@@ -17,11 +18,13 @@ from .lvs_device_class_pairs import (
     resolve_device_class_pairs,
 )
 from .lvs_placeholder_values import _apply_layout_placeholder_values
+from .lvs_resistor_bends import enable_bend_parameter_comparison
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks.extraction import ExtractionDeck
+    from .extract_net_locations import LayoutNetLocations
     from .lvs import _ConstantNetBinding
     from .lvs_derived_anchors import _DerivedAnchors
     from .lvs_pin_anchors import _TopLevelPinAnchor
@@ -73,8 +76,15 @@ def _run_klayout_compare(
     reference_deck_name: str | None,
     combine_lineage: Any = None,
     layout_placeholder_classes: Mapping[str, str] | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> _CompareResult:
-    """Apply the request hooks, compare the circuits and classify mismatches."""
+    """Apply the request hooks, compare the circuits and classify mismatches.
+
+    ``layout_net_locations`` (issue #9502) is the inline extraction's
+    net-shape handle, handed to the classification so its ``net.merged``/
+    ``net.split`` entries can say where in the layout they are; ``None``
+    for every layout shape but an inline ``layout.file``.
+    """
     from . import lvs
     from .lvs_derived_anchors import derived_anchor_warnings
     from .lvs_passive_pairing import curated_pairing
@@ -148,6 +158,11 @@ def _run_klayout_compare(
     # report-side recovery of a device pair the comparer never made (issue
     # #282) reads, so it pairs classes exactly as the comparer just did.
     equivalent_classes = equivalent_class_names(class_pairs)
+
+    # Issue #9428: a reference resistor card that states `b=`/`ps=` puts the
+    # folded-body measurements in the compare for that class -- before the
+    # scopes below, so an explicit `compare_parameters` still wins.
+    enable_bend_parameter_comparison(layout_netlist, reference_netlist)
 
     # Issues #1928, #4312: same placement rationale -- `enable_parameter` has
     # to run before the comparer is built, after `combine_devices()`. The
@@ -307,6 +322,9 @@ def _run_klayout_compare(
         compare_context=compare_context,
         device_class_pairs=class_pairs,
     )
+    # Issue #9451: a device class rebuilt before combining leaves its emptied
+    # original in the netlist; it is not a class the layout extracted.
+    drop_renewed_device_class_mismatches(logger)
 
     mismatches = lvs._build_mismatches(
         logger,
@@ -322,6 +340,7 @@ def _run_klayout_compare(
         excluded_parameters=excluded_parameters,
         combine_lineage=combine_lineage,
         equivalent_classes=equivalent_classes,
+        layout_net_locations=layout_net_locations,
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.
@@ -359,7 +378,7 @@ def _run_klayout_compare(
     # follows.
     netgen_binary = None
     net_correspondence = lvs._build_net_correspondence(
-        logger, reference.supply_universe
+        logger, reference.supply_universe, layout_net_locations
     )
     counts = {
         "nets": {

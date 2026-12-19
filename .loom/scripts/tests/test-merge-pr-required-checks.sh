@@ -62,8 +62,11 @@ else
     fail "gate runs before the forge merge call" "call=$call_line merge=$merge_line"
 fi
 assert_contains "$(grep -- '--allow-red-required)' "$MERGE_PR_SRC")" 'ALLOW_RED_REQUIRED+=("$2")' "--allow-red-required is repeatable (appends)"
+assert_contains "$(grep -- '--allow-missing-required)' "$MERGE_PR_SRC")" 'ALLOW_MISSING_REQUIRED+=("$2")' "--allow-missing-required is repeatable (appends)"
 assert_contains "$(sed -n '1,/^set -euo pipefail/p' "$MERGE_PR_SRC")" "--allow-red-required <context>" "flag documented in the merge-pr.sh header"
+assert_contains "$(sed -n '1,/^set -euo pipefail/p' "$MERGE_PR_SRC")" "--allow-missing-required <context>" "--allow-missing-required documented in the merge-pr.sh header"
 assert_contains "$(cat "$HELPERS_DIR/../docs/merge-pr-exit-code-exceptions.md")" "--allow-red-required <context>" "flag documented in merge-pr-exit-code-exceptions.md"
+assert_contains "$(cat "$HELPERS_DIR/../docs/merge-pr-exit-code-exceptions.md")" "--allow-missing-required <context>" "--allow-missing-required documented in merge-pr-exit-code-exceptions.md"
 
 # --- Fake native binary ---
 make_stub() {
@@ -78,7 +81,9 @@ make_stub() {
             pending)  echo "echo 'LOOM-REQUIRED-CHECKS-HOLD required status-check context(s) not concluded green on head deadbeef: \`GitHub Bypass Check\` (in_progress) (#10688).'; exit 3" ;;
             broken)   echo "echo 'LOOM-REQUIRED-CHECKS-UNREADABLE ruleset lookup failed: HTTP 502'; exit 2" ;;
             bypassed) echo "echo 'LOOM-REQUIRED-CHECKS-BYPASSED PR #7: red required context(s) \`A\` (failure) overridden by --allow-red-required (#10688).'" ;;
+            bypassed_missing) echo "echo 'LOOM-REQUIRED-CHECKS-BYPASSED PR #7: missing/pending required context(s) \`A\` (not reported) overridden by --allow-missing-required (#17273).'" ;;
             old)      echo "echo \"error: unrecognized subcommand 'required-checks'\" >&2; exit 2" ;;
+            old_flag) echo "echo \"error: unexpected argument '--allow-missing-required' found\" >&2; exit 2" ;;
         esac
     } > "$path"
     chmod +x "$path"
@@ -88,7 +93,7 @@ make_stub() {
 forge_merge_pr() { echo "$*" >> "$WORK/merge-called"; }
 
 PR_NUMBER=7; PR_HEAD_SHA=deadbeef; REPO_NWO=o/r; FORGE_TYPE=github; DRY_RUN=false
-PR_JSON='{"base":{"ref":"main"}}'; MERGE_PRECONDITION_SHA=deadbeef; ALLOW_RED_REQUIRED=()
+PR_JSON='{"base":{"ref":"main"}}'; MERGE_PRECONDITION_SHA=deadbeef; ALLOW_RED_REQUIRED=(); ALLOW_MISSING_REQUIRED=()
 LAST_OUT=""; LAST_RC=0
 run_guard() {
     rm -f "$WORK/merge-called"
@@ -131,6 +136,19 @@ assert_merged "BYPASSED"
 assert_contains "$LAST_OUT" "overridden by --allow-red-required" "override is announced, not silent"
 assert_contains "$(cat "$WORK/argv-bypassed")" "--allow-red-required A --allow-red-required Lint / ubuntu (1)" "every named context forwarded, one flag each"
 ALLOW_RED_REQUIRED=()
+
+ALLOW_MISSING_REQUIRED=("A" "Lint / ubuntu (1)")
+LOOM_DAEMON_BIN="$(make_stub bypassed_missing)" run_guard
+assert_eq 0 "$LAST_RC" "--allow-missing-required override -> passes"
+assert_merged "BYPASSED missing"
+assert_contains "$LAST_OUT" "overridden by --allow-missing-required" "missing override is announced, not silent"
+assert_contains "$(cat "$WORK/argv-bypassed_missing")" "--allow-missing-required A --allow-missing-required Lint / ubuntu (1)" "every named missing context forwarded, one flag each"
+
+LOOM_DAEMON_BIN="$(make_stub old_flag)" run_guard
+assert_eq 1 "$LAST_RC" "--allow-missing-required against older daemon lacking the flag -> fails closed (exit 1)"
+assert_not_merged "older daemon rejecting --allow-missing-required"
+assert_contains "$LAST_OUT" "--allow-missing-required" "refusal names --allow-missing-required"
+ALLOW_MISSING_REQUIRED=()
 
 LOOM_DAEMON_BIN="$(make_stub old)" run_guard
 assert_eq 0 "$LAST_RC" "daemon predating the verb -> fail-open (branch protection stays the guard)"
@@ -263,8 +281,54 @@ if [[ -n "$REAL" ]]; then
     real_wired "{\"required\":[\"CI Result\",\"Absent\"],\"check_runs\":$RUNS}"
     assert_eq 5 "$LAST_RC" "real: missing required context -> HOLD exit 5"
     assert_contains "$LAST_OUT" "\`Absent\` (not reported)" "real: hold names the missing context"
+
+    ALLOW_RED_REQUIRED=("Absent")
+    real_wired "{\"required\":[\"CI Result\",\"Absent\"],\"check_runs\":$RUNS}"
+    assert_eq 5 "$LAST_RC" "real: --allow-red-required never overrides a missing context"
+    assert_not_merged "real: allow-red on missing"
+    ALLOW_RED_REQUIRED=()
+
+    ALLOW_MISSING_REQUIRED=("Absent")
+    real_wired "{\"required\":[\"CI Result\",\"Absent\"],\"check_runs\":$RUNS}"
+    assert_eq 0 "$LAST_RC" "real: --allow-missing-required on missing context -> merges"
+    assert_merged "real: missing overridden"
+    assert_contains "$LAST_OUT" "overridden by --allow-missing-required" "real: missing override announced"
+
+    real_wired "{\"required\":[\"CI Result\",\"Absent\",\"AlsoAbsent\"],\"check_runs\":$RUNS}"
+    assert_eq 5 "$LAST_RC" "real: overriding one missing context does not admit another missing one"
+    assert_not_merged "real: second missing context"
+    assert_contains "$LAST_OUT" "\`AlsoAbsent\` (not reported)" "real: hold names the un-overridden missing context"
+    assert_not_contains "$LAST_OUT" "\`Absent\` (not reported)" "real: hold omits the overridden missing context"
+    ALLOW_MISSING_REQUIRED=()
+
+    ALLOW_MISSING_REQUIRED=("GitHub Bypass Check")
+    real_wired "{\"required\":[\"CI Result\",\"GitHub Bypass Check\"],\"check_runs\":$RUNS}"
+    assert_eq 1 "$LAST_RC" "real: --allow-missing-required never overrides a red context"
+    assert_not_merged "real: allow-missing on red"
+    ALLOW_MISSING_REQUIRED=()
+
+    ALLOW_RED_REQUIRED=("GitHub Bypass Check")
+    ALLOW_MISSING_REQUIRED=("Absent")
+    real_wired "{\"required\":[\"CI Result\",\"GitHub Bypass Check\",\"Absent\"],\"check_runs\":$RUNS}"
+    assert_eq 0 "$LAST_RC" "real: --allow-red-required and --allow-missing-required compose cleanly"
+    assert_merged "real: composed overrides"
+    assert_contains "$LAST_OUT" "--allow-red-required" "real: composed output names --allow-red-required"
+    assert_contains "$LAST_OUT" "--allow-missing-required" "real: composed output names --allow-missing-required"
+    real_wired "{\"required\":[\"CI Result\",\"GitHub Bypass Check\",\"Other Gate\",\"Absent\"],\"check_runs\":$RUNS}"
+    assert_eq 1 "$LAST_RC" "real: composed overrides still refuse an unnamed red context"
+    assert_not_merged "real: composed unnamed red"
+    real_wired "{\"required\":[\"CI Result\",\"GitHub Bypass Check\",\"Absent\",\"AlsoAbsent\"],\"check_runs\":$RUNS}"
+    assert_eq 5 "$LAST_RC" "real: composed overrides still hold an unnamed missing context"
+    assert_not_merged "real: composed unnamed missing"
+    ALLOW_RED_REQUIRED=(); ALLOW_MISSING_REQUIRED=()
+
     real_wired '{"required":["ext/ci"],"check_runs":[],"statuses":{"total_count":1,"statuses":[{"context":"ext/ci","state":"pending"}]}}'
     assert_eq 5 "$LAST_RC" "real: pending commit status -> HOLD exit 5"
+    ALLOW_MISSING_REQUIRED=("ext/ci")
+    real_wired '{"required":["ext/ci"],"check_runs":[],"statuses":{"total_count":1,"statuses":[{"context":"ext/ci","state":"pending"}]}}'
+    assert_eq 0 "$LAST_RC" "real: --allow-missing-required overrides pending commit status -> merges"
+    assert_merged "real: pending status overridden"
+    ALLOW_MISSING_REQUIRED=()
     real_wired '{"required":["ext/ci"],"check_runs":[],"statuses":{"total_count":1,"statuses":[{"context":"ext/ci","state":"success"}]}}'
     assert_eq 0 "$LAST_RC" "real: green commit status -> merges"
     real_wired '{"required":["ext/ci"],"check_runs":[],"statuses":{"total_count":3,"statuses":[]}}'

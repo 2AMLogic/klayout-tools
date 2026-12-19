@@ -311,7 +311,7 @@ for sub in "worktree-check --help" "worktree-cleanup 101" "worktree-lock acquire
            "worktree-link --repo-root" "worktree-submodules --repo-root"; do
     assert_has "$T/tools.log" "$sub" "(1) ran on the installed helper: $sub"
 done
-assert_has "$T/tools.log" "forge check-claim 101 --force-claim" "(1) the fresh-branch claim probe ran"
+assert_has "$T/tools.log" "forge check-claim 101 --attended-claim" "(1) the fresh-branch claim probe ran"
 wt --json 101
 assert_eq 0 "$RC" "(1) re-running against the existing worktree exits 0"
 assert_pure_json "$T/out" "(1) reuse"
@@ -381,7 +381,7 @@ source "$TEST_DIR/lib/write-scope-fixture.sh"
 write_scope_register "$CO" acme/widget
 assert_eq "https://github.com/acme/widget.git" "$(git -C "$CO" remote get-url origin)" "(3) the checkout now has a forge-shaped origin"
 
-# 3a. a blocked claim: the issue is CLOSED, a leg --force-claim never overrides
+# 3a. a blocked claim: the issue is CLOSED, a leg the claim probe never overrides
 printf 'closed\n' > "$FORGE/issue-state"
 wt LOOM_MODE=session --json 201
 assert_eq 1 "$RC" "(3a) a blocked claim refuses the create"
@@ -389,7 +389,7 @@ assert_has "$T/out" "CLOSED" "(3a) the guard's reason token reaches the caller"
 [[ ! -e "$CO/.loom/worktrees/issue-201/.git" ]] && pass "(3a) no worktree" || fail "(3a) a worktree was created"
 git -C "$CO" show-ref --verify --quiet refs/heads/feature/issue-201 && fail "(3a) a branch was created" || pass "(3a) no branch"
 assert_eq 0 "$(posts)" "(3a) a refused create publishes no lease"
-assert_has "$T/tools.log" "forge check-claim 201 --force-claim" "(3a) the probe ran through the installed loom-tools"
+assert_has "$T/tools.log" "forge check-claim 201 --attended-claim" "(3a) the probe ran through the installed loom-tools"
 
 # 3b. a clear claim creates, and the attended lease is published once
 printf 'open\n' > "$FORGE/issue-state"

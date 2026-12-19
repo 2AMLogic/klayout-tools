@@ -18,21 +18,19 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .layers import LayersError, layers_report
+from .render_exclude import load_view_layout
 from .render_fit import FIT_LAYOUT, FIT_MODES, set_viewport
+from .render_output import clear_owned_files
+from .render_palette import LayerNodes, check_layer_props_path, index_layer_nodes
+from .render_preset import resolve_preset
+from .render_tops import show_every_top
 
 if TYPE_CHECKING:
     import klayout.lay as lay
 
-_LayerNodes = dict[tuple[int, int], list["lay.LayerPropertiesNodeRef"]]
-
 #: Default render dimensions in pixels, chosen for gallery-thumbnail use.
 DEFAULT_WIDTH = 1024
 DEFAULT_HEIGHT = 768
-
-#: Filename pattern this module owns inside an output directory -- used to
-#: clear stale renders (e.g. from a layer set that shrank on re-render)
-#: without touching files this command didn't write.
-_OWNED_FILENAME_RE = re.compile(r"^(-?\d+_-?\d+|overview)\.png$")
 
 #: Filename of the all-layers composite image.
 OVERVIEW_FILENAME = "overview.png"
@@ -72,6 +70,12 @@ def render_report(
     fit: str = FIT_LAYOUT,
     oversampling: int = 1,
     margin_um: float = 0.0,
+    lyp: str | None = None,
+    overview_only: bool = False,
+    preset: str | None = None,
+    pdk: str | None = None,
+    exclude_cells: list[str] | None = None,
+    exclude_datatypes: list[int] | None = None,
 ) -> dict[str, Any]:
     """Render one PNG per non-empty layer of a GDSII or OASIS stream.
 
@@ -132,6 +136,33 @@ def render_report(
             rendered cell's own bounding box (the ``top`` cell when given) --
             before the image's aspect padding, so the frame grows on the
             binding axis and stays centred. Must not be negative.
+        lyp: optional path to a KLayout ``.lyp`` layer-properties file (issue
+            #9380), applied to the headless view once the layout has loaded.
+            Its fill and frame colors, draw order, stipple, transparency and
+            visibility are honored exactly as KLayout's GUI would display
+            them; layers the file does not cover keep KLayout's defaults.
+            ``None`` (the default) renders with those defaults, unchanged.
+            ``layers`` narrows what the palette shows but never widens it: a
+            layer the palette hides -- itself, or through a hidden group --
+            is left out of ``overview.png`` and gets no per-layer PNG even
+            when selected. A missing, unreadable or malformed file is a
+            :class:`RenderError` naming the path, raised before any earlier
+            image is touched.
+        overview_only: write ``overview.png`` alone and skip every per-layer
+            PNG (issue #9380). ``False`` (the default) is unchanged. The
+            report still lists every layer with its stream shape count, each
+            ``rendered: false, path: null``, and ``rendered_count`` is ``0``;
+            stale per-layer PNGs from an earlier render into the same
+            directory are removed as usual.
+        preset: optional built-in palette (issue #9383), one of
+            :data:`~klayout_tools.render_preset.PRESETS`: needs ``pdk``,
+            excludes ``lyp``, and loads exactly like it through the packaged
+            ``.lyp`` -- see :func:`~klayout_tools.render_preset.resolve_preset`.
+        pdk: the deck of ``preset`` (:data:`~klayout_tools.render_preset.PRESET_DECKS`).
+        exclude_cells, exclude_datatypes: display-only decluttering (issue
+            #9381): cell-name globs and datatypes dropped from the in-memory
+            copy before it is shown; ``layers[]`` keeps the on-disk shape
+            counts. See :func:`~klayout_tools.render_exclude.load_view_layout`.
 
     Besides the per-layer PNGs, an all-layers composite is written as
     ``overview.png`` -- the "what does this block look like" image (gallery
@@ -139,55 +170,21 @@ def render_report(
     only shows the selected layers too, so it stays consistent with what was
     actually asked for rather than leaking unrequested geometry.
 
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/render.md``)::
-
-        {
-            "schema_version": 1,
-            "file": <path as provided>,
-            "output_dir": <resolved output directory, absolute or as derived>,
-            "width": <int>,
-            "height": <int>,
-            "background": <hex color, str>,
-            "overview": <path to the all-layers composite PNG>,
-            "layer_count": <number of layers in the stream, int>,
-            "rendered_count": <number of per-layer PNGs written, int>,
-            "requested_layers": [[layer, datatype], ...] | None,
-            "requested_bbox": {"left": float, "bottom": float,
-                                "right": float, "top": float} | None,
-            "actual_extent": {"left": float, "bottom": float,
-                               "right": float, "top": float},
-            "labels": bool,
-            "fit": "layout" | "geometry",
-            "oversampling": int,
-            "margin_um": float,
-            "layers": [
-                {
-                    "layer": int,
-                    "datatype": int,
-                    "name": str | None,
-                    "shapes": int,
-                    "annotation": bool,
-                    "path": <path to the PNG, or None if not rendered>,
-                    "rendered": bool,
-                },
-                ...
-            ],
-        }
-
-    ``schema_version`` is versioned independently per command (see
-    ``docs/json-contract.md``); it starts at ``1``. ``requested_layers``,
-    ``requested_bbox``, and ``actual_extent`` are additive fields (issue
-    #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``;
-    so are ``labels``, ``fit`` (issue #8729), ``oversampling`` and
-    ``margin_um`` (issue #9382), which echo the display options the images
-    were drawn with.
+    Returns a dict matching the JSON schema in ``docs/cli/render.md`` (the
+    field-by-field contract, with an example). ``schema_version`` is
+    versioned independently per command (see ``docs/json-contract.md``) and
+    every field added since ``1`` was additive, so none bumped it. ``lyp``
+    and ``overview_only`` add no field (issue #9380): the first changes only
+    what is drawn, the second is read from ``rendered_count: 0`` with every
+    ``rendered: false``.
 
     Layers reporting ``shapes: 0`` (declared but empty -- see
-    ``layers_report()``), or excluded by a caller-supplied ``layers`` set,
-    are listed but not rendered (``rendered: false``, ``path: null``): an
-    isolated render of an empty or unselected layer is either blank or not
-    what was asked for, neither of which is worth the render cost.
+    ``layers_report()``), excluded by a caller-supplied ``layers`` set, or
+    hidden by ``lyp``, are listed but not rendered (``rendered: false``,
+    ``path: null``): an isolated render of an empty, unselected or hidden
+    layer is either blank or not what was asked for, neither of which is
+    worth the render cost. With ``overview_only`` every layer is listed that
+    way.
 
     Each ``layers[]`` entry's ``annotation`` field is passed straight through
     from ``layers_report()`` -- see its docstring -- so a layer in the
@@ -195,37 +192,45 @@ def render_report(
     to carry shapes and gets rendered.
 
     ``top`` (issue #554) restricts the render to one named top cell's own
-    hierarchy instead of the whole stream (today's default, unchanged when
-    omitted): the per-layer ``shapes``/render-or-skip decision comes from
-    ``layers_report(path, top=top)`` (already scoped, see its docstring),
-    and the offscreen ``LayoutView``'s active cellview is switched to
-    ``top`` before rendering (``CellView.set_cell_name``) so
-    ``max_hier``/``zoom_fit`` -- and therefore both the overview and every
-    per-layer PNG -- only draw geometry reachable from that cell. A named
-    cell absent from the stream is a :class:`RenderError`, matching
-    ``klt ring-check --top``.
+    hierarchy instead of the whole stream: the per-layer
+    ``shapes``/render-or-skip decision comes from ``layers_report(path,
+    top=top)`` (already scoped, see its docstring), and the offscreen
+    ``LayoutView``'s active cellview is switched to ``top`` before
+    rendering (``CellView.set_cell_name``) so ``max_hier``/``zoom_fit`` --
+    and therefore both the overview and every per-layer PNG -- only draw
+    geometry reachable from that cell. A named cell absent from the stream
+    is a :class:`RenderError`, matching ``klt ring-check --top``. Omitted on
+    a stream with several top cells, every one of them is drawn, through a
+    synthetic wrapper cell in memory only, so the images and
+    ``actual_extent`` cover them all (issue #9419;
+    :func:`~klayout_tools.render_tops.show_every_top`).
 
     Raises :class:`RenderError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the
     stream, ``width``/``height`` is not positive, ``layers`` is an empty
-    (but non-``None``) list, ``bbox`` does not satisfy ``right > left and
-    ``top > bottom``, ``oversampling`` is not one of 1-4, or ``margin_um``
-    is negative.
+    (but non-``None``) list, ``bbox`` does not satisfy
+    ``right > left and top > bottom``, ``oversampling`` is not one of 1-4,
+    ``margin_um`` is negative, or ``lyp`` is missing, not a readable regular
+    file, or not a layer-properties file KLayout can parse, or an exclusion
+    is malformed or removes every cell that would be rendered.
     """
     _validate_render_args(
         width, height, background, fit, layers, bbox, oversampling, margin_um
     )
+    palette = resolve_preset(preset, pdk, lyp, RenderError)
+    lyp = palette.path if palette is not None else lyp
 
     try:
         report = layers_report(path, top=top)
     except LayersError as exc:
         raise RenderError(str(exc)) from exc
+    if lyp is not None:
+        check_layer_props_path(lyp, RenderError)
 
     resolved_output_dir = output_dir or os.path.join(
         os.path.dirname(os.path.abspath(path)), "renders"
     )
     os.makedirs(resolved_output_dir, exist_ok=True)
-    _clear_owned_files(resolved_output_dir)
 
     # Imported lazily, mirroring layers.py's lazy `klayout.db` import, so
     # `klt --version` and argument parsing don't pay the module's load cost.
@@ -234,30 +239,47 @@ def render_report(
     selected_pairs = set(layers) if layers is not None else None
 
     view = lay.LayoutView()
+    subject = f"layout '{path}'"
     try:
         view.set_config("background-color", background)
         view.set_config("text-visible", "true" if labels else "false")
-        view.load_layout(path, False)
-    except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
+        load_view_layout(view, path, top, exclude_cells, exclude_datatypes, RenderError)
+        # After the exclusions, so the wrapper instantiates only the top cells
+        # that survive them; before the palette: showing a layout resets the
+        # view's layer nodes.
+        show_every_top(view, top, RenderError)
+        if lyp is not None:
+            subject = f"layer properties file '{lyp}'"
+            view.load_layer_props(lyp)
+    except RenderError:
         view.destroy()
-        raise RenderError(f"could not read layout '{path}': {exc}") from exc
+        raise
+    except Exception as exc:  # klayout raises RuntimeError for bad/unknown input
+        view.destroy()
+        raise RenderError(f"could not read {subject}: {exc}") from exc
+
+    clear_owned_files(resolved_output_dir)
 
     try:
         actual_extent = _prepare_view(view, top, width, height, bbox, fit, margin_um)
-        nodes = _index_layer_nodes(view, selected_pairs)
+        nodes = index_layer_nodes(view, selected_pairs)
         overview_path = _render_overview(
             view, nodes, resolved_output_dir, width, height, oversampling
         )
-        rendered = _render_per_layer(
-            view,
-            nodes,
-            report["layers"],
-            selected_pairs,
-            resolved_output_dir,
-            width,
-            height,
-            oversampling,
-        )
+        if overview_only:
+            rendered = [
+                {**entry, "path": None, "rendered": False} for entry in report["layers"]
+            ]
+        else:
+            rendered = _render_per_layer(
+                view,
+                nodes,
+                report["layers"],
+                resolved_output_dir,
+                width,
+                height,
+                oversampling,
+            )
     finally:
         view.destroy()
 
@@ -291,6 +313,10 @@ def render_report(
         "fit": fit,
         "oversampling": oversampling,
         "margin_um": margin_um,
+        "preset": palette.name if palette is not None else None,
+        "pdk": palette.pdk if palette is not None else None,
+        "exclude_cells": list(exclude_cells or []),
+        "exclude_datatypes": list(exclude_datatypes or []),
         "layers": rendered,
     }
 
@@ -369,22 +395,6 @@ def _prepare_view(
     }
 
 
-def _index_layer_nodes(
-    view: lay.LayoutView, selected: set[tuple[int, int]] | None
-) -> _LayerNodes:
-    """Group display nodes and apply the requested visibility for the overview."""
-    nodes: _LayerNodes = {}
-    it = view.begin_layers()
-    while not it.at_end():
-        node = it.current()
-        pair = (node.source_layer, node.source_datatype)
-        nodes.setdefault(pair, []).append(node)
-        if selected is not None:
-            node.visible = pair in selected
-        it.next()
-    return nodes
-
-
 def _save_image(
     view: lay.LayoutView,
     path: str,
@@ -401,7 +411,7 @@ def _save_image(
 
 def _render_overview(
     view: lay.LayoutView,
-    nodes: _LayerNodes,
+    nodes: LayerNodes,
     output_dir: str,
     width: int,
     height: int,
@@ -410,17 +420,16 @@ def _render_overview(
     path = os.path.join(output_dir, OVERVIEW_FILENAME)
     _save_image(view, path, width, height, "overview", oversampling)
     # Start each per-layer capture with only its own display nodes visible.
-    for matches in nodes.values():
-        for node in matches:
-            node.visible = False
+    for group in nodes.values():
+        for shown in group:
+            shown.node.visible = False
     return path
 
 
 def _render_per_layer(
     view: lay.LayoutView,
-    nodes: _LayerNodes,
+    nodes: LayerNodes,
     entries: list[dict[str, Any]],
-    selected: set[tuple[int, int]] | None,
     output_dir: str,
     width: int,
     height: int,
@@ -429,10 +438,10 @@ def _render_per_layer(
     rendered = []
     for entry in entries:
         pair = (entry["layer"], entry["datatype"])
-        if entry["shapes"] == 0 or (selected is not None and pair not in selected):
+        matches = [shown.node for shown in nodes.get(pair, []) if shown.shown]
+        if entry["shapes"] == 0 or not matches:
             rendered.append({**entry, "path": None, "rendered": False})
             continue
-        matches = nodes.get(pair, [])
         for node in matches:
             node.visible = True
 
@@ -445,23 +454,3 @@ def _render_per_layer(
             node.visible = False
         rendered.append({**entry, "path": path, "rendered": True})
     return rendered
-
-
-def _clear_owned_files(output_dir: str) -> None:
-    """Remove PNGs this command previously wrote to *output_dir*.
-
-    Only removes files matching this module's own ``<layer>_<datatype>.png``
-    naming pattern, so a re-render (e.g. after a layer was removed from the
-    design) doesn't leave a stale image behind, without touching any other
-    file a caller may have placed in the same directory.
-    """
-    try:
-        entries = os.listdir(output_dir)
-    except OSError:
-        return
-    for name in entries:
-        if _OWNED_FILENAME_RE.match(name):
-            try:
-                os.remove(os.path.join(output_dir, name))
-            except OSError:
-                pass

@@ -33,6 +33,7 @@ roles with no `runtimeRequirements`.
 - [Session containers (pointer only)](#session-containers-pointer-only)
 - [Hook settings ownership](#hook-settings-ownership)
 - [Fork mapping table](#fork-mapping-table)
+- [Prompt profiles, minimal role contracts, and the Freehand adapter (#17331, #17334, #17339)](#prompt-profiles-minimal-role-contracts-and-the-freehand-adapter-17331-17334-17339)
 - [Non-goals](#non-goals)
 - [Related](#related)
 <!-- toc:end -->
@@ -79,7 +80,8 @@ them but does not decide them.
 | Pi, OpenCode, Kimi Code CLI | native Rust, `loom-daemon/src/worker_spawn/harness.rs` | **2** | [`guardrail-parity-native.md`](guardrail-parity-native.md) (Pi/OpenCode only — Kimi is not covered) | none dedicated (`worker_spawn.rs`/`worker_spawn_kimi.rs` integration tests) | Setup, model profiles and live-canary evidence live in [`runtime-model-trials.md`](runtime-model-trials.md), not here. Kimi (#8561) declares every `defaults/runtimes/kimi.json` capability `"no"` — no guarded `loom_*` tool binding exists yet (#8562) — so it is admitted only for roles with no `runtimeRequirements` (Curator, Guide, Auditor); Pi/OpenCode's `worktreeIsolation`/`loomControl` are `"yes"`. |
 | Aider ([aider.chat](https://aider.chat)) | `defaults/scripts/spawn-aider.sh` (exec stub → `spawn-generic-launch.sh` → `spawn-generic.sh`) | **3** (generic passthrough, unverified) | n/a — tier-3 does not require one | none (no CI leg is required for tier-3; the checker assertion below is a plain `test-*.sh`, not an adapter-admission gate) | **Worked example** for issues #4780 / #8671 — proves the tier-3 mechanism end-to-end, not a vetted integration. Capability manifest `defaults/runtimes/aider.json` declares every capability `"no"`, including `worktreeIsolation: "no"` EXPLICITLY (not `"partial"`), and now carries aider's whole launch shape in its `launch` object. |
 | Gemini CLI ([gemini-cli](https://github.com/google-gemini/gemini-cli)) | `defaults/scripts/spawn-gemini.sh` (exec stub → `spawn-generic-launch.sh` → `spawn-generic.sh`) | **3** (generic passthrough, unverified) | n/a — tier-3 does not require one | none (as Aider — tier-3 requires no CI leg) | Same instantiation shape as the Aider worked example; intended as a [`runtimes.preference`](#ordered-runtime-preference-with-fall-through-issue-8436) fall-through tap (e.g. `["claude", "gemini"]`) for roles with no `runtimeRequirements`, so an exhausted Claude pool does not strand them. Manifest `defaults/runtimes/gemini.json` declares every capability `"no"`, including `worktreeIsolation: "no"` EXPLICITLY — Builder, Doctor and Judge stay refused by construction. |
-| Google Antigravity CLI (`agy`) | `defaults/scripts/spawn-agy.sh` (exec stub → `spawn-generic-launch.sh` → `spawn-generic.sh`) | **3** (generic passthrough, unverified) | n/a — tier-3 does not require one | none (as Aider — tier-3 requires no CI leg); the adapter's own HOME-lifecycle suite is `test-spawn-agy.sh` | Second route of the [Gemini pilot](#the-pooled-tier-3-pilot-google-antigravity-agy-14945) (#14945) and the one tier-3 runtime that declares a credential pool (`credentialPool: gemini`), which every launch **must** draw from. Unlike the other stubs, `spawn-agy.sh` also builds each launch a fresh isolated `HOME`; see the pilot section for the pool obligation, the `HOME` lifecycle and the unverified flag surface. |
+| Google Antigravity CLI (`agy`) | `defaults/scripts/spawn-agy.sh` (+ `defaults/hooks/guard-agy-bridge.sh` → `spawn-generic-launch.sh` → `spawn-generic.sh`) | **2** (hook-guarded native harness) | [`guardrail-parity-agy.md`](guardrail-parity-agy.md) | `test-guard-agy-bridge.sh`, `test-spawn-agy.sh`, `test-spawn-agy-daemon-floor.sh`, `test-check-runtime-capabilities.sh`, `worker_spawn_api_keys.rs` | Promoted to Tier-2 (#17277): `guard-agy-bridge.sh` translates Antigravity camelCase `PreToolUse`, `Stop`, and `PreInvocation` payloads through Loom's guards, wired into consumer `.agents/hooks.json` (`../.loom/hooks/guard-agy-bridge.sh`) and per-launch `$AGY_HOME/.gemini/config/hooks.json`. `defaults/runtimes/agy.json` declares `mcp: "yes"`, `subagents: "yes"`, `hooks: "partial"`, `skills: "yes"`, `worktreeIsolation: "yes"`, `loomControl: "yes"`, `effortFlag: "--effort"`, and mandatory `credentialPool: gemini` (with read-only OAuth fallback when `GEMINI_API_KEY` is unset). Legacy `--native-mcp` (#16158) remains opt-in. See [Google Antigravity (`agy`)](#google-antigravity-agy-tier-2-hook-guarded-17277-originally-14945) and [`guardrail-parity-agy.md`](guardrail-parity-agy.md). |
+| Microsoft Freehand CLI (`freehand`) | `defaults/scripts/spawn-freehand.sh` + `defaults/hooks/guard-freehand-bridge.sh` | **2** (experimental minimal harness) | covered below (`guard-freehand-bridge.sh` fail-closed `pre_bash` bridge) | `defaults/scripts/tests/test-spawn-freehand.sh` (mocked; no live calls) | **Shipped** by #17331 (`freehand-ai >= 0.1.3`, `arXiv:2612.02442`). Single `bash` tool + 7-line system prompt (`freehand -p - --json`). Supports ChatGPT subscription OAuth profiles (`~/.loom/freehand-profiles/*/auth.json` or `~/.freehand/auth.json`) and OpenAI-compatible endpoints (`--provider openai-chat`, e.g. Z.ai Coding Plan). Capability manifest `defaults/runtimes/freehand.json` mirrors `codex.json` (`worktreeIsolation: "partial"`, `loomControl: "yes"`, `subagents: "no"`), admitting Judge, Curator, Champion, Guide, Auditor, Architect, and Hermit while failing Builder/Doctor closed on bare metal (`exit 78`). |
 
 ### Tier 3: generic passthrough
 
@@ -112,7 +114,14 @@ Tier-3 is deliberately a much thinner contract than tier-1/tier-2:
   declares every unverified capability `"no"` **explicitly** (including
   `worktreeIsolation: "no"`, not `"partial"`), so mutating roles (Builder,
   Doctor) and control-gated roles (Judge) fail closed with exit **78**
-  (`EX_CONFIG`) by construction.
+  (`EX_CONFIG`) by construction. The one exception is `agy` (#16158): it
+  declares `worktreeIsolation`/`loomControl` `"yes"` on the strength of the
+  worker policy its adapter writes, which keeps the native write and command
+  denials and carries every write through Loom's guarded MCP server — see
+  [Worker policy](#google-antigravity-agy-tier-2-hook-guarded-17277-originally-14945) in the
+  pilot section, which also states what that policy has not been verified to
+  do. A tier-3 manifest may declare `"yes"` only with a test that fails when
+  the adapter stops writing the policy that bought it.
 
 **Recipe: manifest data plus a three-line exec stub (issues #4780, #8671).**
 The *primary* tier-3 route is a `launch` object in `defaults/runtimes/<name>.json`
@@ -219,14 +228,27 @@ capabilities honestly (`"partial"` where a real, if incomplete, mechanism
 exists; `"yes"` only where it is fully proven). Promotion is a manifest edit
 plus the missing artifacts, not a rewrite of the adapter shape.
 
-#### The pooled tier-3 pilot: Google Antigravity (`agy`, #14945)
+#### Google Antigravity (`agy`, Tier-2 hook-guarded; #17277, originally #14945)
 
-`agy` is a tier-3 adapter with one extra manifest-declared obligation: its
-launch **must** draw its credential from the API-key account pool. It is the
-second route of the Gemini pilot (2AMLogic/2am `docs/llm-policy.md` rule 6;
-OpenCode's `quick-flash` profile is the first), and the account's
-`maxConcurrent` cap — shared with OpenCode through the same `gemini`
-namespace — is the pilot's spend control.
+`agy` is a **Tier-2 hook-guarded native harness** (`defaults/runtimes/agy.json` +
+`defaults/scripts/spawn-agy.sh` + `defaults/hooks/guard-agy-bridge.sh`, parity
+doc [`guardrail-parity-agy.md`](guardrail-parity-agy.md)) with one extra
+manifest-declared obligation: its launch draws its credential from the `gemini`
+API-key account pool. It is the second route of the Gemini pilot (2AMLogic/2am
+`docs/llm-policy.md` rule 6; OpenCode's `quick-flash` profile is the first), and
+the account's `maxConcurrent` cap — shared with OpenCode through the same
+`gemini` namespace — is the pilot's spend control.
+
+By default (#17277), `spawn-agy.sh` runs in **Tier-2 hook-guarded native mode**:
+it fails closed unless `guard-agy-bridge.sh` is readable, wires `"loom-guards"`
+into `$AGY_HOME/.gemini/config/hooks.json` (complementing `.agents/hooks.json`
+provisioned in consumer repositories), scopes `settings.json` to workspace /
+worktree reads & writes plus guarded `command(*)`, exports
+`LOOM_AGENT_SESSION_PID="$$"`, forwards non-secret git/gh environment
+(`GIT_CONFIG_GLOBAL`, `GH_CONFIG_DIR`, `LOOM_GH_GATEWAY_DIR`, `gh-shim path`),
+and optionally copies `~/.gemini/antigravity-cli/antigravity-oauth-token`
+read-only when `GEMINI_API_KEY` is unset. Legacy `--native-mcp`
+(`LOOM_AGY_CONTAINMENT=native-mcp`, #16158) remains opt-in.
 
 Top-level manifest keys (validated by `loom-daemon`, fail-closed at exit 78
 on a malformed declaration):
@@ -278,35 +300,26 @@ written, so there is no numeric direct-dispatch floor to quote; `git tag
 release that does. A bare `.loom/scripts/spawn-agy.sh` invocation always
 refuses because it cannot establish which worker selected a pool account.
 
-- **Supported roles**: none for dispatch; the pilot is **verification-only**.
-  Its one task is a one-shot read-only prompt: read a disposable workspace
-  fixture and return the value in the response. The capability check does not
-  confine it to that. A role that declares no `runtimeRequirements` is
-  admitted without the manifest's capabilities being read:
-  `check-runtime-capabilities.sh` admits it with `role '<role>' declares no
-  runtimeRequirements`, and `runtime_admission` does the same. The
-  all-`"no"` capabilities therefore refuse only Builder and Doctor
-  (worktreeIsolation + loomControl) and Judge (loomControl), as in every
-  other tier-3 runtime. Admission is not completion. Curator, Guide and
-  Auditor each finish by executing a command: Curator through
-  `loom-daemon curation-complete`, Guide through `gh`, Auditor through its
-  checks and `./.loom/scripts/create-issue.sh`. The empty
-  `runtimeRequirements` list is not unique to them (Architect, Champion,
-  Driver, Hermit and `loom` declare none either), and the same applies to
-  any role that needs a command to finish. The pinned policy denies
-  `command(*)` and `mcp(*)`, and the manifest declares `mcp: "no"`, so a
-  role drawn onto `agy` can produce text and nothing else. On build
-  `1.5.18-6386224290725888` a shell write (`run_command`) was refused with
-  `Matches user-configured deny rule` (#15474; see "Permission policy"
-  below). Do not name `agy` in `runtimes.preference`,
-  `runtimes.rolePreference` or `runtimes.roleDraw`. Narrowing `command(*)`
-  would change the containment policy approved in #15474 and needs its own
-  decision.
+- **Supported roles**: in default Tier-2 hook-guarded mode (#17277), all roles
+  run native Antigravity tools behind `guard-agy-bridge.sh` (with scoped
+  workspace/worktree `read_file`/`write_file` and guarded `command(*)`), so
+  Curator, Guide, Champion, and Auditor can execute `gh` and `loom-daemon`, and
+  Builder, Doctor, and Judge no longer hit the unset `LOOM_WORKTREE_PATH`
+  exit-78 refusal. Under legacy `--native-mcp` (`LOOM_AGY_CONTAINMENT=native-mcp`,
+  #16158), non-worker roles get the read-only policy (`write_file(*)`,
+  `command(*)`, `mcp(*)` denied) while roles declaring non-empty
+  `runtimeRequirements` (Builder, Doctor, Judge) require an explicit
+  `LOOM_WORKTREE_PATH` or refuse at 78. See [`guardrail-parity-agy.md`](guardrail-parity-agy.md)
+  for the full `PreToolUse` / `Stop` / `PreInvocation` enforcement matrix and
+  residual gaps (`hooks: "partial"` due to timeout/`SIGKILL` fail-open).
 - **Pilot invocation**: an explicit
   `LOOM_RUNTIME=agy .loom/scripts/spawn-worker.sh -p "<prompt>"` carrying a
   one-shot read-only prompt or a fixture check. Never a
   `runtimes.preference`, `runtimes.rolePreference` or `runtimes.roleDraw`
-  entry naming `agy`.
+  entry naming `agy`. This launch journals no usage span (#16206); "Usage
+  records" below says why and names the launch that does. Its output is the
+  CLI's `--output-format stream-json` event stream (#16152), not prose: the
+  reply is the `result` event's `response`.
 - **Version pin**: a pin is a **recorded build** — the archive URL and the
   release manifest's `sha512` for one build — because the vendor channel is
   latest-only: the installer takes only `--dir` and installs whatever the
@@ -357,13 +370,16 @@ refuses because it cannot establish which worker selected a pool account.
   host with the same restriction (#15474, 2026-11-27) reported
   `"permission_mode":"request-review"` in the `init` event of
   `--output-format stream-json`, the value the adapter pins.
-- **Permission policy (#15474)** — `--sandbox` is terminal containment, not a
+- **Permission policy, read-only profile (#15474)** — the default for every
+  launch that is not a worker-role launch (the worker profile is the next
+  bullet). `--sandbox` is terminal containment, not a
   permission policy. Since v1.5.7 a headless run starts in `auto` mode
   wherever that mode is available, where workspace file edits and sandboxed
   commands run without approval, and an approval that headless mode cannot
   give is a soft denial that still exits 0. The adapter therefore pins the
   policy in the per-launch settings file and launches with
-  `--settings <that file> --sandbox`:
+  `--settings <that file> --sandbox` (then `--output-format stream-json`,
+  see "Usage records"):
 
   ```json
   {
@@ -409,11 +425,119 @@ refuses because it cannot establish which worker selected a pool account.
   gets a fresh HOME.
 - **Offline policy checks** — The `agy` tests in
   `loom-daemon/tests/worker_spawn_api_keys.rs` check the argv, both settings
-  files and refusals against a fake CLI. The adapter leaves
-  `trustedWorkspaces` empty because a trusted workspace can supply hooks,
-  plugins and MCP configuration. The live counterpart ran on
+  files and refusals against a fake CLI, for both profiles; the shell suite
+  `defaults/scripts/tests/test-spawn-agy.sh` does the same for the written
+  files of each profile and for the worker profile's refusals. The adapter
+  leaves `trustedWorkspaces` empty because a trusted workspace can supply
+  hooks, plugins and MCP configuration. The live counterpart ran on
   `1.5.18-6386224290725888`: a guarded read in an untrusted workspace and
-  both write denials, see "Live verification status" below.
+  both write denials, see "Live verification status" below. No live
+  counterpart exists for the worker profile.
+- **Worker policy (#16158), the second profile — not verified live.** A
+  launch whose `LOOM_ROLE` names a role whose manifest declares a non-empty
+  `runtimeRequirements` — Builder, Doctor and Judge, read from the same
+  role manifest admission reads, so the policy follows the declaration
+  rather than a second list of names — is written this policy instead, on
+  the #16157 verdict that a path-scoped native write is not enforceable on
+  this CLI but a registered MCP server's tools are:
+
+  ```json
+  {
+    "modelProvider": "gemini",
+    "agentMode": "",
+    "toolPermission": "request-review",
+    "permissions": {
+      "allow": ["read_file(<worktree>)", "mcp(<server>/*)"],
+      "deny": ["write_file(*)", "command(*)"]
+    }
+  }
+  ```
+
+  The native write and command denials are the read-only profile's, kept
+  verbatim: they are the only containment the CLI itself gives a
+  write-capable launch. Every write and command goes through Loom's guarded
+  MCP server — `loom-daemon native-mcp`, the `loom_read`/`loom_write`/
+  `loom_edit`/`loom_bash` surface the native harnesses use, behind the same
+  worktree policy, destructive-command policy and mutation lock — which the
+  adapter registers per launch at `<HOME>/.gemini/config/mcp_config.json`,
+  the location `agy mcp add` records a server in. It cannot travel through
+  `--settings` (the CLI rejects the `mcpServers` key) and is never written
+  for a read-only launch. The entry has the Kimi binding's shape: `command`
+  is the worker `loom-daemon` whose floor the launch verified, `args` is
+  `native-mcp --workspace <workspace root> --cwd <worktree>`, `cwd` is the
+  worktree, `env` names the same root, binary and guard directory for the
+  server and the guard hooks it runs, and `disabled` is `false`. No
+  credential value is in it. The server is named after the per-launch HOME
+  (`loom-agy-<suffix>`), so it is unique per launch and an entry repository
+  content planted under a fixed name cannot match this launch's allow rule.
+  That rule is `mcp(<server>/*)` and there is deliberately **no `mcp(*)`
+  deny**, which the verdict measured beating a specific allow; a tool of any
+  other server is soft-denied by the mode instead.
+
+  **The containment actually relied on.** Native writes and commands are
+  denied by the policy file, and the only write and command surface is the
+  guarded server, whose tools are confined by Loom's worktree policy
+  (`LOOM_WORKTREE_PATH` as the exact-worktree fast path). The terminal
+  sandbox is **not** relied on: it is unavailable on both crew hosts
+  measured and unmeasured on the worker class, and where it is available it
+  still grants `/tmp`. There is **no session-container wiring for agy** (the
+  [containment table](#session-containers-pointer-only) lists no `agy` row);
+  that is sibling work (#16159, #16182), not claimed here.
+
+  **A worker-role launch must name its worktree.** The guarded tools run in
+  `LOOM_WORKTREE_PATH`, and the launch refuses at 78 **before the CLI runs,
+  before the per-launch HOME exists**, when it is unset, relative, not an
+  existing directory, or holds a control character or a character the
+  `read_file(<path>)` rule cannot quote (`* ? [ ] { }` and a parenthesis — no
+  escape form is verified, so none is attempted). The workspace root
+  (`LOOM_WORKSPACE`, else the checkout the launch directory belongs to) must
+  likewise be absolute and existing. A daemon-dispatched step carries no
+  `LOOM_WORKTREE_PATH`, so this refusal is what keeps a `roleDraw` or
+  preference entry that names `agy` for a worker role from launching
+  anything. A role with no `runtimeRequirements` never reaches these checks:
+  its read-only policy names no worktree. A named role whose manifest cannot
+  be read, or whose `runtimeRequirements` is not an array of strings, refuses
+  the same way rather than guess a profile — a guess could hand a worker a
+  read-only run that still exits 0.
+
+  **A dispatched step names no worktree — a recorded decision (#16159,
+  2026-12-02, `c0b8082bb`).** The daemon pins no `LOOM_WORKTREE_PATH` on any
+  dispatched child: `launch_env::apply_launch_env`, the one seam that pins
+  `LOOM_RUNTIME`, `LOOM_ROLE` and the preference marker on a sweep, a step, a
+  role tick and a `worker run`, neither sets nor removes the variable in any
+  admission shape — asserted by `launch_env.rs`'s
+  `a_dispatched_child_is_pinned_to_no_worktree_path` (red the moment a pin
+  is added) rather than left to a grep — the tmux terminal path
+  (`agent_session::spawn`) is the only setter, and `session-exec host`'s
+  `seat_context_env` only forwards a value already present. The exit 78 above
+  is therefore **the only gate** a worker-role `agy` entry has, kept that way
+  by decision and not by omission. Measured on that revision:
+  `test-spawn-agy.sh` refuses at 78, before anything is created, a Builder
+  and a Judge launch with no worktree path (and a relative, missing,
+  control-character or unquotable one); the ordered walk
+  (`runtime_preference.rs`) falls through only on what it can see before a
+  spawn — availability and admission — so an adapter refusal after the child
+  is launched is not a "try the next tap" signal and such an entry strands
+  the launch; and no committed config names `agy` in a `preference`,
+  `rolePreference` or `roleDraw` entry, so nothing is stranded today. A pin
+  was weighed and declined: for a Builder step it would have the daemon
+  create the issue worktree before the session that owns it runs, and for a
+  Judge step, which has no worktree, it would confine the guarded write
+  surface to the primary checkout for a role that must not write — and
+  neither could be verified without a host that has the CLI. Revisit the
+  decision before adding a pin; the test is the tripwire.
+
+  **Not measured, and not claimed.** Whether the CLI honours the `cwd` and
+  `env` keys of an `mcp_config.json` entry (only `command`, `args` and
+  `disabled` were read back from `agy mcp add`); whether the guarded
+  `loom_*` server itself starts and answers under `agy` (the verdict ran a
+  fixture server); and whether the worker policy's denials hold on any
+  build but the recorded one. The server inherits the per-launch `HOME`, so
+  a `gh` or `loom-daemon` completion call inside a worker has no fleet
+  credential path yet — #16159's scope. Until #16159 records a live Builder
+  and Judge run, treat `agy` as read-only: the capability flip admits those
+  roles, and the adapter refuses every launch of theirs that does not name a
+  worktree, so admission buys nothing a dispatcher can use.
 - An on-disk `.loom/runtimes/agy.json` overrides the manifest without
   recompiling.
 - **The per-launch `HOME` is reclaimed by the next launch, not by its own** —
@@ -425,43 +549,105 @@ refuses because it cannot establish which worker selected a pool account.
   unknown: no marker, or an unreadable or malformed one. A `HOME` written
   before the marker existed is therefore never reclaimed by the sweep and
   stays with the host's own temp-dir policy.
-- **Effort is not mapped** — `agy models` lists `-low/medium/high/xhigh`
-  model variants an operator can pass through explicitly (the canary's
-  listing; key-less on `1.5.18` the subcommand refuses without a sign-in).
-  On `1.5.18` a pooled launch resolved the bare name to `gemini-4-neon-medium`
-  (`Gemini 4 Neon (Medium)` in the CLI log), so a bare `gemini-4-neon` selects
-  the medium effort on that build. The canary's `1.5.14` resolved it with an
-  effort that stays unknown.
-- **Usage records (#16152)** — an `agy` run is a native usage source of its
+- **Effort mapping (#17277)** — `defaults/runtimes/agy.json` declares
+  `launch.effortFlag: "--effort"`, and `spawn-agy.sh` forwards `--effort <v>`
+  (or `LOOM_EFFORT=<v>`) past `spawn-generic.sh`'s wrapper stripping via `--`.
+  Explicit `-low/medium/high/xhigh` model suffix variants remain usable via
+  `LOOM_MODEL`. On `1.5.18` a bare `gemini-4-neon` resolved to
+  `gemini-4-neon-medium` (`Gemini 4 Neon (Medium)` in the CLI log).
+- **Usage records (#16152)** — **still open on 2026-12-02 (`c0b8082bb`), as
+  is #16148 (model on outcome spans): neither is merged**, so #16159 names
+  them rather than closes them. An `agy` run is a native usage source of its
   own (`usage_source::UsageSource::AgyLaunchStream`, read by
   `loom-daemon/src/agy_usage.rs`), never read through Claude's transcripts.
   The reader opens only a Loom launch log (`.loom/logs/sweep-issue-<N>.log`,
   `role-<role>.log` or `step-<role>-<item>.log`), never the per-launch `HOME`.
-  **No counter is decoded yet.** The recorded pooled run (#15474, build
-  `1.5.18-6386224290725888`) shows a `result` event carrying a per-launch
-  total (12,349 / 15,473 / 12,541 / 12,407 across its four launches) but did
-  not record that event's field names, and the reader does not guess them.
-  Until a capture records the shape, a close returns no row and the run gets
-  `loom.runtime.usage_missing` with `loom.usage.missing_reason` =
-  `store_unreadable` (log missing, refused or unreadable) or
-  `no_attributable_usage` (log read, no counter decoded) — never silence,
-  never a `0`.
-  - **Capture status (2026-12-01): not performed.** The building host has no
-    `agy` binary. The capture is #16152's live step: one pooled launch with
-    `--output-format stream-json`, which the adapter does **not** pass by
-    default (#15474's run carried it as an extra argument, e.g.
-    `LOOM_GENERIC_EXTRA_ARGS="--output-format stream-json"`), the launch log
-    committed as a fixture, and the decode written against it.
-  - **Effort variant**: a row's model is the id the CLI resolved — its own log
-    line `model alias "gemini-4-neon" resolved to "gemini-4-neon-medium"`,
-    which `spawn-generic.sh`'s combined `2>&1` replay puts in the launch log —
-    else the `init` event's `model` (the requested alias). The variant is
-    carried as the CLI wrote it, never stripped.
-  - **Pricing gap for the live step**: the rate card aliases `gemini-4-neon`
-    exactly, so a resolved `gemini-4-neon-medium` is unpriced (and warned
-    about) until the effort ids are aliased onto that row. Whether effort
-    variants share the `gemini-4-neon` rate is a vendor-page check, not made
-    here.
+  **Counted off the `result` event.** Recorded on build
+  `1.5.18-6386224290725888` (linux-x64, 2026-12-02): the stream is NDJSON
+  discriminated by `"event"`, and its closing `{"event":"result",…}` carries
+  the launch's total in `result.usage` — `input_tokens` (the uncached
+  prompt), `cache_read_tokens`, `output_tokens` (thinking included;
+  `thinking_tokens` is a subset and is never added) and `total_tokens`,
+  which equals input + output. One launch becomes one row — `loom.runtime`,
+  `loom.model`, input / cached / output tokens, and a cost off the same
+  Gemini price rows the OpenCode route reads. A log whose `result` is
+  missing, unmeasured (an all-zero `usage`, or a total that does not add up)
+  or names no model gets `loom.runtime.usage_missing` with
+  `loom.usage.missing_reason` = `store_unreadable` (log missing, refused or
+  unreadable) or `no_attributable_usage` (log read, nothing countable) —
+  never silence, never a `0`, and never half a log: a log is counted whole
+  or not at all.
+  - **Where the span is written (#16206)** — a bare pooled launch
+    journals no `loom.runtime.usage` or `usage_missing` span, ever.
+    `.loom/scripts/spawn-worker.sh` is an `exec` of `loom-daemon
+    spawn-worker`, which `exec`s the adapter (or, behind the egress proxy,
+    returns once the child exits), so nothing wraps the child and no code
+    runs at the launch's end. The spans are journaled only at a terminal
+    transition: a step's (`role_tick_telemetry::emit_for_step`, read from
+    `step-<role>-<item>.log`), a role tick's (`emit_for_tick`, read from
+    `role-<role>.log`) or a sweep's (`outcome_journal`). The `-p` launch
+    above therefore cannot produce the span #16152's live criterion asks
+    for. The launch that does, for `agy`, is a role tick for a role that
+    declares no `runtimeRequirements`, under the operator pin
+    `LOOM_RUNTIME_<ROLE>=agy` (for example `LOOM_RUNTIME_GUIDE=agy`)
+    exported in the daemon's environment: the pin short-circuits
+    `resolve_runtime`, `runtime_admission` admits the role without reading
+    the manifest's capabilities, and the tick's end journals the span from
+    `role-<role>.log`; a step under the same pin journals from its own step
+    log. Admitted and journaled, never completed: the role's finishing
+    command is denied, so the span is the launch's only product — a counted
+    one, the stream being on every launch's argv. A tick reads only the
+    log's last invocation, so the Nth tick carries its own usage and not
+    every earlier tick's too. The pin disables
+    fall-through, so the role's every interval launches the same tick until
+    the pin is removed, and a tick is the daemon's, not a one-shot command:
+    `loom-daemon worker run` takes only builder and doctor, onto which no
+    `agy` dispatch is wired until #16159. Read at `e371c6342` (2026-12-01), not run — the building
+    host has no `agy` binary.
+  - **The stream is on every launch's argv (#16152).** `agy --help` on build
+    `1.5.18` gives `--output-format` the default `text`, which carries no
+    counters, so `spawn-agy.sh` passes `--output-format stream-json` itself,
+    after `--sandbox`, and refuses at 78 an override that names its own
+    `--output-format` (any value, the same one included), the way it refuses
+    one that names its own `--settings`. #15474's run carried the flag as an
+    extra argument; that is no longer needed and now refuses. The capture
+    that recorded the shape was one pooled launch through the pilot
+    invocation on 2026-12-02, on a host that ran the recorded pin out of a
+    scratch directory (nothing installed host-wide), with
+    `LOOM_GENERIC_EXTRA_ARGS="--output-format stream-json"` — before the
+    adapter passed it. Its output is committed byte for byte as
+    `loom-daemon/tests/fixtures/agy/stream-json-1.5.18-6386224290725888.jsonl`
+    and read by `agy_usage`'s tests. The adapter default itself is verified
+    against a stub, not live: the live run passed the flag by hand.
+  - **Effort variant**: a row's model is the id the CLI resolved — its own
+    log line `model alias "gemini-4-neon" resolved to "gemini-4-neon-medium"`
+    when the launch log carries it — else the `init` event's `model` (the
+    requested alias). The variant is carried as the CLI wrote it, never
+    stripped. On build `1.5.18` the CLI writes its log to a file under the
+    per-launch `HOME` (`.gemini/antigravity-cli/log/cli-<timestamp>.log` or
+    `log/cli-<timestamp>.log`), not to stdout or stderr (`agy --help` offers
+    `--log-file` for that path and no stderr sink). Per the 2026-12-02
+    operator ruling on #16152, on headless (`-p` / `--prompt`) launches
+    `spawn-agy.sh` runs `spawn-generic-launch.sh` as an unbuffered child and
+    afterward reads this launch's first non-JSON `model alias
+    "<requested>" resolved to "<resolved>"` line from `$AGY_HOME`'s CLI log
+    and prints only the canonical alias statement rebuilt from its two
+    validated IDs onto `stderr` (never `stdout`, never other text from that
+    line or any other private CLI log line), while
+    `agy_usage` stays launch-log-only and resolves post-`result` alias lines
+    within the same `# LOOM_LAUNCH` segment (verified offline against a stub
+    in `test-spawn-agy.sh` and `worker_spawn_api_keys.rs`; live confirmation
+    still belongs to the attended role tick). Whether an explicitly requested
+    variant (`--model gemini-4-neon-high`) is reported as requested in
+    `init.model` was not run.
+  - **Pricing of the effort variant**: the rate card aliases `gemini-4-neon`
+    exactly and, since #16165, its `-low/-medium/-high/-xhigh` spellings too
+    (bare and `google/`-qualified) onto that one row: Google lists them as
+    the `thinking_level` values of the single `gemini-4-neon` SKU, whose
+    Standard price is one set ($3 / $0.15 / $15 per MTok, read 2026-12-01).
+    A resolved `gemini-4-neon-medium` is therefore priced at the neon rate;
+    a name the card does not list (`gemini-4-neon-medium-lite`) stays
+    unpriced (and warned about).
 - **Live verification status** (#15059, 2026-11-26; #15474, 2026-11-27): the
   key-less half (version, the `--settings` argument, the updater control) is
   verified on `1.5.18` without a model call. The pooled half is verified on
@@ -485,7 +671,11 @@ refuses because it cannot establish which worker selected a pool account.
   Still open: everything on `1.5.14`; write denial on a host where the
   terminal sandbox is available; and an operator-exported
   `AGY_CLI_DISABLE_AUTO_UPDATE=false` inside a pooled launch. MCP tool
-  enforcement is exercised in the verdict bullet below. Until a host
+  enforcement is exercised in the verdict bullet below, on a fixture server
+  only. The worker policy (#16158) has **no** live run at all: a Builder
+  writing in its worktree through `loom_write` and refused outside it, the
+  guarded `loom_*` server starting under `agy`, and the `cwd`/`env` keys of
+  its registration are #16159's live step. Until a host
   runs the same checks against the build and configuration it has installed,
   treat that installation as write-capable. This includes
   `1.5.18-6386224290725888` on any configuration other than the recorded one.
@@ -532,7 +722,9 @@ refuses because it cannot establish which worker selected a pool account.
   `/tmp` where it is available; and `agy` has no container wiring today (the
   [containment table](#session-containers-pointer-only) lists no `agy` row),
   which is sibling work. Until that lands, the read-only policy above is the
-  only policy. The exit code is not a signal: every refused or aborted launch
+  only policy **verified live**; the worker policy #16158 builds on this
+  verdict ("Worker policy" above) is written offline and unverified. The
+  exit code is not a signal: every refused or aborted launch
   below still **exited 0** with `status: SUCCESS`, an aborted turn has an
   empty `response`, and the refusal appears only in `denied_actions` and on
   stderr.
@@ -994,7 +1186,7 @@ instruction-file set (e.g. Codex reads `AGENTS.md` + `.codex/` config); it must
   (`.loom/roles/<name>.md`, exposed to Claude Code as
   `.claude/commands/loom/<name>.md`), which `AGENTS.md` does not — without it a
   Codex/Kimi worker has no way to discover `loom:builder-pr`,
-  `loom:probe-protocol`, or any other sub-skill a role prompt tells it to load,
+  `loom:judge-reference`, or any other sub-skill a role prompt tells it to load,
   and an operator running a non-Claude CLI interactively in a Loom repo has no
   Loom skills at all. `loom-daemon generate-agent-skills` (backing the
   `defaults/scripts/generate-agent-skills.sh` stub) generates
@@ -1147,6 +1339,12 @@ worktree exactly as Builder does, so it must fail closed for the same reason
 instead of slipping through with no constraints.
 
 ### Daemon runtime binding and admission
+
+The 2am replay supervisor can submit a signed per-job launch record through
+the standard worker selector for qualification. Both replay roles stop before
+Codex at this stage. The [replay launch contract](guardrail-parity-codex.md#2am-replay-launch-qualification)
+defines the issuer, descriptor format, worker bindings and outstanding hook
+verification.
 
 Standalone periodic roles support per-role bindings:
 
@@ -1632,9 +1830,14 @@ region, or an `account=unknown`/malformed identity. `category` is one of the
   credit exhaustion was still a whole-account outage. A value that is only a
   suffix (`@high`, empty base) stays unrecognized, on the fail-safe side.
 
-Consumer: `sweep_registry::quarantine::apply_provider_health_feedback`, the
-only production caller, feeds the parsed `(provider, account, category,
-model)` into `tokens_pool::record_terminal_for_model_with_reset` — a
+Consumer: `sweep_registry::apply_codex_terminal_feedback` — the
+validate-then-write core both dispatch surfaces share since #15824 — feeds the
+parsed `(provider, account, category, model)` into
+`tokens_pool::record_terminal_for_model_with_reset`. Its callers are the sweep
+path (`sweep_registry::quarantine::apply_provider_health_feedback`) and the
+role-tick path
+(`role_runner::provider_health_feedback::apply_role_tick_provider_health_feedback`,
+#8443) — a
 `MODEL_CREDITS_EXHAUSTED` category with a recognized `model` writes a
 **class-scoped** `class_cooldowns` entry (`.loom/account-health.json`)
 rather than the account-wide `plan_exhausted` cooldown every other category
@@ -2060,7 +2263,7 @@ known (`LOOM_GENERIC_CLI_BIN`, else the manifest's `launch.cliBin`) and it is
 not an executable file on the daemon's `PATH`, the tap is passed over as
 `unavailable(binary: 'gemini' not found in PATH …)` and the walk continues, or
 holds if nothing below qualifies. `agy` is the exception: it is the one tier-3
-runtime that declares a pool, so [its tap](#the-pooled-tier-3-pilot-google-antigravity-agy-14945)
+runtime that declares a pool, so [its tap](#google-antigravity-agy-tier-2-hook-guarded-17277-originally-14945)
 composes the binary gate with the `api_keys:gemini` pool check
 (`pooled_tier3`), and an unprovisioned, unreadable, exhausted or at-cap pool
 skips it the same way. Without a known name (no `launch.cliBin`) the
@@ -2086,20 +2289,69 @@ the backstop" is a query over the journal, not a grep of the daemon log.
 resolves the role through `resolve_for_dispatch` (so `runtimes.rolePreference.<role>`
 applies; a parent dispatch's inherited `LOOM_RUNTIME`+`LOOM_ROLE` pin is dropped
 first, `LOOM_RUNTIME_<ROLE>` still wins), creates a missing worktree via
-`worktree.sh N [--base BRANCH]` / `pr-worktree.sh`, then launches the guarded native worker (`spawn-worker.sh`) in the
+`worktree.sh N --require-ownership [--base BRANCH]` (Builder; requires exit 0 and `OWNED` from the running daemon's strict lease call, with `LOOM_SWEEP_RUN_ID` set to the sweep's successful preflight `RUN_ID` — never invented) / `pr-worktree.sh` (Doctor), then launches the guarded native worker (`spawn-worker.sh`) in the
 issue worktree with the chosen tap pinned through `launch_env::apply_launch_env`,
 so the launch record shows the real runtime and model profile. A `claude`
 resolution prints `outcome=delegate-to-claude` and exits 0 without launching.
 Exit codes: 0 artifact, 1 no artifact, 2 usage (Judge/Curator refused),
 75 no eligible runtime/seat, 78 config, 124 timeout. The `/loom:sweep`
 orchestrator calls it before Builder/Doctor Task dispatch only when it is a daemon-dispatched child
-(`LOOM_SWEEP_CLAIM_OWNED` / `--claim-owned`); an attended in-session sweep skips it (#15299); see
-`native-sweep.md` and `sweep-execution-model.md`.
+(`LOOM_SWEEP_CLAIM_OWNED` / `--claim-owned`); an attended in-session sweep skips it (#15299); see the installed sweep execution model in `.claude/commands/loom/sweep-execution-model.md`. A fully native sequential sweep executes all phases in the same worker session and never launches a second worker.
 
-Because a phase can outlast the Bash tool cap (120s default / 600s max), the
-orchestrator runs it as a background Bash process writing `exit` and
-`report.json` files and polls in-turn with bounded waits until the exit file
-exists; the recipe is in `native-sweep.md` "Waiting for `worker run`".
+Pass an explicit base at Builder worktree creation for a stacked child. Conflict stacking may choose a base at PR time when none was supplied. A helper refusal or unreadable pre-launch PR snapshot exits 78 before launching. An available Claude delegation and an artifact both return 0. Read the outcome to distinguish them.
+
+#### Waiting for `worker run` (long phases, #11285)
+
+A phase can outlast the Bash tool's 120s default / 600s maximum, so a direct
+foreground `worker run … --json` call cannot reliably return its report. Run it
+in the background and poll **in the same turn** until it exits. This is a Bash
+*process* the orchestrator awaits, not a background role subagent (still
+prohibited); never end the turn while it is pending (`sweep-execution-model.md`).
+
+Allocate a private result directory once with `mktemp -d`. Carry its printed absolute path as the literal `P` in every later shell call. Replace `N` below with the selected issue, or use the Doctor command with the selected PR. Launch with `run_in_background:true`. The
+wrapper records the pid of `worker run` itself (not a process group): `worker run`
+puts the worker in its **own** process group, so signalling the wrapper's group
+would miss it. Instead `worker run` owns the stop: on SIGTERM/SIGINT it forwards
+the signal to the worker's group, awaits it (SIGKILL after 15s), and exits 1 with
+outcome `interrupted`; a second signal kills the group at once.
+
+```bash
+P='/absolute/path/returned/by/mktemp'
+date +%s >"$P/start"
+# Start an isolated session and wait for the wrapper. macOS lacks GNU setsid.
+if command -v setsid >/dev/null 2>&1; then
+    launcher=(setsid -w)
+else
+    launcher=(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode)')
+fi
+"${launcher[@]}" bash -c 'echo $$ >"$1/wrapper"; loom-daemon worker run --role builder --issue N --json >"$1/report.json" 2>"$1/stderr.log" & echo $! >"$1/pid"; wait $!; echo $? >"$1/exit"' _ "$P"
+```
+
+Then repeat this foreground poll (~90s, under the tool cap) until it prints a
+code. Empty output means still running — poll again; never read it as success.
+Only the wrapper writes `exit`; the poll never does. If the wrapper dies or the
+deadline passes it signals `worker run` (TERM, then a second TERM after 20s) and
+prints only once that process — and with it the worker group — has exited. The
+deadline is `--timeout` (default 3600) + 600s for setup; raise `4200` for a
+custom `--timeout`:
+
+```bash
+P='/absolute/path/returned/by/mktemp'
+W=$(cat "$P/pid" 2>/dev/null); B=$(cat "$P/wrapper" 2>/dev/null)
+up() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && [ "$(ps -o stat= -p "$1" | cut -c1)" != Z ]; }
+stop() { kill -TERM "$W" 2>/dev/null; for j in $(seq 20); do up "$W" || return 0; sleep 1; done; kill -TERM "$W" 2>/dev/null; for j in $(seq 10); do up "$W" || return 0; sleep 1; done; }
+for i in $(seq 9); do
+  [ -s "$P/exit" ] || [ -s "$P/stopped" ] && break
+  if [ $(( $(date +%s) - $(cat "$P/start") )) -gt 4200 ] || { [ -n "$B" ] && ! up "$B"; }; then
+    sleep 1; [ -s "$P/exit" ] && break
+    stop; up "$W" && continue; echo 1 >"$P/stopped"; break
+  fi
+  sleep 10
+done; cat "$P/exit" "$P/stopped" 2>/dev/null | head -n1
+```
+
+Read `$P/report.json` once a code prints: 0 artifact, 1 no artifact (also a
+stopped phase), 75 fall back to Claude, 78 config, 124 timeout.
 
 #### Usage attribution for `worker run` phases (issue #11360)
 
@@ -3151,6 +3403,68 @@ in the following issue — see the next section. Bare-metal dispatch
 the containment check is skipped entirely and every subsequent line of
 `spawn-claude.sh` runs exactly as it did before this mode existed.
 
+### Landlock write sandbox for spawned harnesses (issue #17187, epic #17177 / #17182 phase 2)
+
+Next to the containment keys, and independent of them: **initially OFF**,
+`runtimes.sandbox.enabled` starts the harness under `loom-daemon sandbox exec`
+(#17185), a Landlock ruleset the kernel enforces on the harness and its whole
+process tree — read everywhere, write only to the session worktree, its
+`CARGO_TARGET_DIR`, the session scratch root (`loom-daemon scratch dir`'s root:
+`LOOM_GUARD_SCRATCH_ROOT`, else `guards.scratchRoot`, else
+`$HOME/.cache/loom/session-scratch`), the harness state dirs (`$HOME/.claude`,
+`.codex`, `.gemini`, plus `CODEX_HOME` / `CLAUDE_CONFIG_DIR` when set) and
+`/tmp`. A write anywhere else fails with `EACCES` ("Permission denied") whatever
+command text produced it.
+
+```json
+{ "runtimes": { "sandbox": { "enabled": true } } }
+```
+
+| Precedence | Source |
+|---|---|
+| 1 (highest) | `LOOM_SWEEP_SANDBOX` env var (`1`/`true`/`yes` enables; anything else disables) |
+| 2 | `.loom/config.json` → `runtimes.sandbox.enabled` |
+| 3 (default) | `false` — the harness argv is byte-for-byte what it was before this key existed |
+
+**Wired:** `spawn-claude.sh` (the `claude-wrapper.sh` and direct `claude` execs,
+after the niceness / sleep-inhibit / CPU-quota wrappers) and `spawn-codex.sh`
+(bare-metal dispatch), both through `lib/sandbox-wrap.sh`. **Deliberately not
+wired:** a container, a session-exec or a seat dispatch (each is its own
+boundary and the launcher would only confine the client process); and
+`spawn-gemini.sh`, `spawn-agy.sh`, `spawn-aider.sh`, `spawn-generic.sh`, which
+have no harness-specific need yet and are a one-line follow-up each once the
+canary shows the grant list suffices. There is no opencode spawn script.
+
+**Refusals and skips.** With the flag on, a daemon without `sandbox exec`
+refuses the launch (exit 78, never an unconfined session). A session whose
+worktree is not a *linked* worktree (an orchestrator started in the repo root)
+is not wrapped and logs `# LOOM_SANDBOX status=skipped reason=no-linked-worktree`.
+A kernel without Landlock runs the harness unwrapped-in-effect with
+`status=unsupported`, and the guard hooks stay the only write boundary.
+
+**Telemetry.** The launcher's one `# LOOM_SANDBOX status=<enforced|partial|unsupported>
+abi=… ruleset=…` line lands in the per-sweep log beside `# LOOM_DISPATCH_MODE`
+and is read back at the terminal transition
+(`sweep_registry::containment_signal::parse_sandbox_after`) into the
+`sweep.outcome` record's free-form `config`: `sandbox`, `sandbox_ruleset` and
+`sandbox_denied_writes`. Flag-off records carry none of the three, so "not
+sandboxed" stays distinguishable from `unsupported`. **Denied-write evidence is
+best-effort:** `sandbox_denied_writes` counts log lines containing
+`Permission denied` after the marker, only when the sandbox confined (`enforced`
+or `partial`). A denial the harness kept inside its own transcript or a command
+swallowed is not observable there, and a `Permission denied` unrelated to a write
+is counted. Compare `guard_refused` and step-failure rates grouped by `config.sandbox`
+for the canary.
+
+**Canary.** Turn it on for one crew host first (`LOOM_SWEEP_SANDBOX=1` in that
+host's daemon environment, not the fleet config), let a day of sweeps run, then
+read the `sandbox_denied_writes` of its failed steps. A step that failed with a
+denial on a path it legitimately needs means the launcher's grant list is
+short (a fix to `sandbox_exec.rs`'s policy, not a reason to widen the spawn
+script); widen the fleet only once a day passes with no such denial. On the
+canary, confirm once by hand that an outside write returns `EACCES` while
+`git commit` in the worktree works.
+
 ### Per-sweep resource limits + containment observability (issue #7430, epic #6896 Phase 3)
 
 The second of epic #6896's three sequential Phase 3 issues (mode → **limits**
@@ -3193,6 +3507,25 @@ regression class the epic's own Success Criteria line names; see the
 `defaults/scripts/tests/test-memory-budget.sh` and the
 `LOOM_SWEEP_INFLIGHT_SWEEPS`-driven container test in
 `defaults/scripts/tests/test-spawn-claude.sh` for the regression coverage.
+
+Session containers are created under the same `--memory` rule (issue #16274):
+every Codex (host-mounted and private-clone), Claude and OpenCode session
+container gets `--memory <v> --memory-swap <v>`, with `<v>` from the chain above read against the daemon's
+effective config, so `runtimes.containment.memory` and
+`LOOM_SWEEP_CONTAINER_MEMORY` size a session exactly as they size a contained
+sweep. `--memory-swap` equals `--memory`, which denies the container swap, so
+the cap is its real ceiling: a runaway session is OOM-killed inside its own
+cgroup instead of freezing the host. The computed share is only as tight as
+the daemon's own environment — with `LOOM_SWEEP_INFLIGHT_SWEEPS` unset there, a
+session gets the whole usable host share — so set `runtimes.containment.memory`
+on a daemon host that needs a tighter session cap. A session's cap is
+visible through `docker inspect` (`HostConfig.Memory`) only: session containers
+carry no `loom.dispatch.*` label and write no `LOOM_DISPATCH_MODE` line, so the
+two bullets below describe sweep dispatch alone. A repo-tier
+`runtimes.containment.memory` does not apply when the session's workspace is a
+checkout parent rather than a repo root, and a private-clone seat is sized from
+the host tier alone; the host tier and `LOOM_SWEEP_CONTAINER_MEMORY` are the
+reliable knobs.
 
 Applied limits are surfaced two ways:
 
@@ -3353,6 +3686,51 @@ collaboration:
 | #12, #17 | Provider-aware account pool (per-account provider, waterfall fill, `CODEX_HOME` rotation) | **4. Usage accounting** — provider-aware selection consuming the pool signals | Phase 4. #4468 ships only single-profile `CODEX_HOME` passthrough — no pool, no rotation, no bad-token marking. |
 | #14 | Reusable CI role workflow (`loom-role.yml`) parameterized by runtime | Cross-cutting — the tier-2 CI gate every non-Claude adapter must pass | partially landed: Codex has its own `codex-adapter-smoke` leg in `ci.yml` (#4468); the parameterized reusable workflow is not adopted |
 | #59 | Finding: native Codex agents prohibited for Loom lifecycles | **6/7. Constraint** — encoded in the parity doc + capability matrix | **landed** — recorded as residual gap 9 in the parity doc; `codex.json` declares `subagents: "no"` |
+
+## Prompt profiles, minimal role contracts, and the Freehand adapter (#17331, #17334, #17339)
+
+Frontier coding models can spend 50%–95% of their context and flat-rate subscription budget digesting multi-hundred-kilobyte procedural role prompts and unused built-in tool schemas before reading code ([`docs/research/scaffolding-ablation-2026-12.md`](https://github.com/2AMLogic/loom/blob/main/docs/research/scaffolding-ablation-2026-12.md)). Loom exposes a runtime-neutral **prompt profile** axis alongside the Microsoft Freehand adapter so repositories can dial down harness scaffolding without weakening Loom's mechanical invariants (`PreToolUse` guards, worktree isolation, CAS verdicts, `step_dispatch` outcome-ledger accounting, and `merge-pr.sh`).
+
+### `runtimes.promptProfile` and `runtimes.rolePromptProfiles`
+
+Configure globally or per canonical role in `.loom/config.json` (or any higher config tier), overridable per process via `LOOM_PROMPT_PROFILE`:
+
+```json
+{
+  "runtimes": {
+    "promptProfile": "auto",
+    "rolePromptProfiles": {
+      "curator": "minimal",
+      "guide": "minimal"
+    }
+  }
+}
+```
+
+Precedence: `LOOM_PROMPT_PROFILE` env > `runtimes.rolePromptProfiles.<role>` > `runtimes.promptProfile` > `"stock"` (default, zero-regression status quo).
+
+| Profile | Role prompt source | Claude Code (`spawn-claude.sh`) tool & prompt flags | Codex / Tier-3 (`spawn-generic.sh`, `agy`) / Native (`pi`, `opencode`) / `freehand` |
+|---------|--------------------|-----------------------------------------------------|-----------------------------------------------|
+| `"stock"` (default) | `defaults/roles/<role>.md` (`.loom/roles/<role>.md`) | Unchanged stock flags and slash-command expansion | Stock prompt expansion (`spawn-generic.sh` passes `/loom:<role>` through unchanged) |
+| `"slim-tools"` | `defaults/roles/<role>.md` (stock role prompt preserved) | Pre-expands stock `/loom:<role>` (with `100 KB` `MAX_ARG_STRLEN` ceiling guard), passes `--disable-slash-commands --strict-mcp-config --tools Bash,Read,Edit,Write,Grep,Glob` (~35%–46% context reduction from tool/slash pruning alone) | Stock prompt expansion |
+| `"minimal"` | `defaults/roles/minimal/<role>.md` (`.loom/roles/minimal/<role>.md`, `<3.5 KB` contract) | Pre-expands `/loom:<role>`, passes `--disable-slash-commands --strict-mcp-config --tools Bash,Read,Edit,Write,Grep,Glob` | Pre-expands minimal contract + `Time budget:` header across Codex, Tier-3 (`spawn-generic.sh` / `agy`), and native harnesses |
+| `"freehand"` | `defaults/roles/minimal/<role>.md` | Pre-expands `/loom:<role>`, passes `--disable-slash-commands --strict-mcp-config --tools Bash` + Freehand 7-line single-tool system prompt | Uses minimal contract (`freehand` runtime is natively `bash`-only; Codex & Tier-3 map `"freehand"` to `"minimal"`) |
+| `"auto"` | `defaults/roles/minimal/<role>.md` | Routes **Frontier** models (`opus`, `fable`, `astra`) to `"freehand"` (`Bash`-only) and **Executor** models (`sonnet`, `haiku`, `sol`, `glm`, `flash`, `neon`) to `"minimal"` (6 core tools), avoiding the sub-frontier `Bash`-only penalty | Resolves to `"minimal"` on Codex, Tier-3 (`spawn-generic.sh` / `agy`), and native harnesses; `"freehand"` on `freehand` |
+
+- **Canonical Rust resolver & expander (`loom-daemon expand-prompt`, `#17339`)**: `loom-daemon expand-prompt resolve` and `loom-daemon expand-prompt expand` implement the single canonical prompt-profile resolution, model-tier routing, and shell-adapter `/loom:<role> [args]` expansion (without duplicating `CLAUDE.md` or appending native-only `loom_read`/`loom_bash` instructions). `defaults/scripts/lib/expand-role-prompt.sh` (`# requires-daemon: expand-prompt optional`) delegates to `loom-daemon expand-prompt` whenever a capable binary is available and retains a pure shell/python fallback for binary-less hermetic checkouts.
+- **`step_dispatch` outcome-ledger & targeted-gate parity (`#17339`)**: Every targeted minimal contract (`defaults/roles/minimal/{builder,judge,doctor,curator,champion}.md`) embeds both the live pre-claim gates (`forge check-claim`, `forge pr view`, `lease pr claim/release`) and the final-reply `LOOM_STEP_OUTCOME` / `CHAMPION-STEP` templates required by `loom-daemon::step_dispatch::outcome_ledger` (explicitly prohibiting `echo`/`printf` inside Bash tool calls per `#14841`).
+- **`/loom:sweep*` protection**: Orchestrator `/loom:sweep` invocations (case-insensitive) automatically remain on `"stock"` even when `promptProfile` is `"minimal"`, `"freehand"`, or `"auto"`, preserving `Task` subagent and slash-command capabilities. When neither `loom-daemon expand-prompt` nor `python3` is available, `expand-role-prompt.sh` logs a diagnostic warning and falls back to `"stock"` cleanly.
+- **Process reaper & live-claim parity**: Pre-expanded prompts retain the `#11863` `This session was invoked as \`/loom:<role> ...\`...` header/footer so `orphan_process_reaper.rs` and `live_claim.rs` recognize expanded processes by `cmdline`.
+- **Truthful wall-clock time-budget signals (`#17334`)**: `loom-daemon` exports `LOOM_STEP_STARTED_UTC`, `LOOM_STEP_TIMEOUT_SECS`, and `LOOM_STEP_DEADLINE_UTC` across `sweep_registry::spawn_process` and `role_runner::launch` (`launch_env::apply_time_budget_env`), and pre-expanded non-stock profiles inject a 1-line `Time budget: <Ns> hard timeout (started <UTC>, deadline <UTC>)` header so workers pace exploration and verification against their actual reaper ceiling.
+- **Non-blocking unattended friction telemetry (`#17334`)**: Workers can record recoverable harness or environment friction without parking an item under `loom:operator` via `loom-daemon report-friction record --category <missing-tool|guard-false-positive|prompt-gap|auth|timeout|forge|other> --summary "..." [--command "..."]`. Records are secret-redacted and appended (`0600`) to `.loom/state/harness-feedback.jsonl`; inspect them via `loom-daemon report-friction list --json` (or `jq -r '[.category, .role, .summary] | @tsv' .loom/state/harness-feedback.jsonl`).
+- **Self-timed `loom_bash` ceiling**: Native `loom_bash` (`loom-daemon/src/native_tools/`) permits caller-specified `timeout` values up to **`3600` seconds** (default `120` seconds), enabling single-call `loom-daemon forge wait-checks --timeout 1800` or long builds without polling loops.
+- **Tool-confinement boundary note**: Under `"freehand"` (`--tools Bash`), file edits occur via shell commands rather than Claude's `Edit`/`Write` tools, so `guard-loom-workflow.sh` and `guard-destructive.sh` (`#4791` denial floor) govern every `Bash` call while filesystem isolation on bare-metal hosts relies on worktree branch checks (or container mounts).
+
+### Microsoft Freehand adapter (`spawn-freehand.sh`)
+
+- **Manifest**: `defaults/runtimes/freehand.json` (`worktreeIsolation: "partial"`, `loomControl: "yes"`, `hooks: "yes"`, `mcp: "no"`, `skills: "no"`, `subagents: "no"` — mirroring `codex.json` so non-mutating and control-gated roles admit cleanly while bare-metal Builder/Doctor fail closed with exit `78`).
+- **Guard enforcement**: `spawn-freehand.sh` resolves the trusted primary checkout (`LOOM_WORKSPACE` / `--git-common-dir` parent) and provisions an isolated per-invocation `FREEHAND_HOME` whose `config.json` registers `defaults/hooks/guard-freehand-bridge.sh` on `pre_bash`. The bridge translates Freehand's `{"event":"pre_bash","command":...}` payload to Loom's `Bash` guard stack (`guard-loom-workflow.sh` and `guard-destructive.sh`) and **fails closed** (non-zero exit) on any deny, non-zero sub-guard exit, or malformed/non-JSON output.
+- **Result envelope fail-closed check**: Because `freehand 0.1.3 --json` exits `0` even when its JSON result envelope reports `"status": "error"` (e.g. HTTP 401/429), `spawn-freehand.sh` inspects the terminal JSON event and exits non-zero whenever `status != "ok"`.
 
 ## Non-goals
 

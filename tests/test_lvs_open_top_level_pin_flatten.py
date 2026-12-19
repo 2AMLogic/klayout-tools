@@ -51,7 +51,6 @@ def _rule(layout, reference, wired_before_flatten=None) -> list[dict]:
         layout.circuit_by_name("TOP"),
         reference.circuit_by_name("TOP"),
         "match",
-        [],
         subcircuit_wired_before_flatten=wired_before_flatten,
     )
 
@@ -168,7 +167,7 @@ def test_the_adapter_applies_the_rule_to_the_compare_for_the_klayout_engine():
 
     findings = _open_pin_findings("klayout", compare, *circuits, None)
 
-    assert findings == _open_top_level_pin_findings(*circuits, "match", [])
+    assert findings == _open_top_level_pin_findings(*circuits, "match")
     assert [entry["details"] for entry in findings] == [{"pin": "IN"}]
     assert _open_pin_findings("klayout", compare, *circuits, {"IN"}) == []
 
@@ -406,10 +405,9 @@ def test_the_names_are_read_before_the_flatten_the_stage_defers(tmp_path):
         layout_top,
         reference_top,
         "mismatch",
-        [],
         subcircuit_wired_before_flatten=layout_stage.subcircuit_wired_pins,
     )
 
     assert spared == []
-    (entry,) = _open_top_level_pin_findings(layout_top, reference_top, "mismatch", [])
+    (entry,) = _open_top_level_pin_findings(layout_top, reference_top, "mismatch")
     assert entry["details"] == {"pin": "BUS"}

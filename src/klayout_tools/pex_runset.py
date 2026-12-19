@@ -69,17 +69,17 @@ class PexRunset:
 
 @dataclass(frozen=True)
 class PexExtractOptions:
-    """The 24 ``klt pex`` extraction options every internal helper threads
+    """The 27 ``klt pex`` extraction options every internal helper threads
     toward ``run_extract`` (issue #7818).
 
     Before this bundle each of the internal signatures between
     :func:`klayout_tools.pex.run_pex` /
     :func:`klayout_tools.pex_dry_run.run_pex_dry_run` and ``run_extract``
-    re-declared all 24 verbatim, so one new ``klt pex`` extraction flag meant
-    five identical signature edits. The public entry points keep their flat
-    keyword signatures and construct this bundle once; every field default is
-    the ``None``/``False`` a caller passed before the flag existed, so the
-    ``run_extract`` calls these feed are unchanged."""
+    re-declared all of them verbatim, so one new ``klt pex`` extraction flag
+    meant five identical signature edits. The public entry points keep their
+    flat keyword signatures and construct this bundle once; every field
+    default is the ``None``/``False`` a caller passed before the flag
+    existed, so the ``run_extract`` calls these feed are unchanged."""
 
     top: str | None = None
     pdk_variant: str | None = None
@@ -88,6 +88,9 @@ class PexExtractOptions:
     declared_pins: frozenset[str] | None = None
     rename_declared_pins: bool = False
     tie_declared_pins: bool = False
+    top_cell_pins_only: bool = False
+    def_pins: frozenset[str] | None = None
+    pin_source_cells: frozenset[str] | None = None
     label_layers: Mapping[str, tuple[int, int] | None] | None = None
     device_models: Mapping[str, str] | None = None
     critical_nets: Sequence[str] | None = None
@@ -108,14 +111,18 @@ class PexExtractOptions:
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
-        ``klt pex`` always makes: the 24 fields plus the two derived emission
+        ``klt pex`` always makes: the 27 fields plus the two derived emission
         switches, exactly as the pre-bundle call passed them -- ``None``/
         ``False`` whenever the flags were never given (issues #1558, #2854,
-        #2686, #4037), ``emit_selected_resistance`` tracking
+        #2686, #4037, #9556), ``emit_selected_resistance`` tracking
         ``--resistance-graph`` and ``emit_resistance_network`` tracking
         ``--resistance-network`` (issue #6899; the runset shapes are refused
         by name in :func:`refuse_unsupported` before a runset run reaches
-        here)."""
+        here).
+
+        The three pin-promotion controls (issue #9556) ride along into a
+        plain runset leg too, where ``run_extract``'s own refusal table
+        names each one it cannot honour."""
         return {
             "top": self.top,
             "pdk_variant": self.pdk_variant,
@@ -124,6 +131,9 @@ class PexExtractOptions:
             "declared_pins": self.declared_pins,
             "rename_declared_pins": self.rename_declared_pins,
             "tie_declared_pins": self.tie_declared_pins,
+            "top_cell_pins_only": self.top_cell_pins_only,
+            "def_pins": self.def_pins,
+            "pin_source_cells": self.pin_source_cells,
             "label_layers": self.label_layers,
             "device_models": self.device_models,
             "critical_nets": self.critical_nets,
@@ -145,11 +155,17 @@ class PexExtractOptions:
         }
 
     def device_only_kwargs(self) -> dict[str, Any]:
-        """The 9-field subset the parasitic-free device-only leg
+        """The 12-field subset the parasitic-free device-only leg
         (:func:`klayout_tools.pex._extract_device_only_leg`, issue #3298)
         can serve: the parasitics-only options (``critical_nets``,
         ``distributed_rc``, ``mom_rlc_*``) are not passed, as ``run_extract``
-        rejects them without parasitics."""
+        rejects them without parasitics.
+
+        The three pin-promotion controls (issue #9556) are among the fields
+        served: that leg is the testbench's DUT on another run, so it has to
+        declare the same interface as the parasitic one -- an over-promoted
+        device-only ``.SUBCKT`` would fail to bind exactly as the parasitic
+        one did before the controls were forwarded."""
         from .decks.parasitics import device_deck_options
 
         return {
@@ -160,9 +176,34 @@ class PexExtractOptions:
             "declared_pins": self.declared_pins,
             "rename_declared_pins": self.rename_declared_pins,
             "tie_declared_pins": self.tie_declared_pins,
+            "top_cell_pins_only": self.top_cell_pins_only,
+            "def_pins": self.def_pins,
+            "pin_source_cells": self.pin_source_cells,
             "label_layers": self.label_layers,
             "device_models": self.device_models,
         }
+
+
+def pin_control_fields(options: PexExtractOptions) -> dict[str, Any]:
+    """The echo of the three pin-promotion controls (issue #9556):
+    ``top_cell_pins`` (``true``), ``def_pins`` and ``pin_source_cells`` (the
+    effective name sets, sorted) -- one key per control **given**, so a run
+    with none of them reports ``{}`` and its envelope is byte-identical to
+    one produced before the flags existed.
+
+    A graded run merges this into its ``extraction`` object (the top-level
+    one and each ``tops[]`` entry's) and a dry run into its report; every
+    top of a multi-top run is given the same options, so one echo describes
+    them all.
+    """
+    fields: dict[str, Any] = {}
+    if options.top_cell_pins_only:
+        fields["top_cell_pins"] = True
+    if options.def_pins is not None:
+        fields["def_pins"] = sorted(options.def_pins)
+    if options.pin_source_cells is not None:
+        fields["pin_source_cells"] = sorted(options.pin_source_cells)
+    return fields
 
 
 #: The all-defaults bundle (B008: a module-level singleton, so it can serve

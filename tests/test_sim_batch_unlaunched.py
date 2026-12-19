@@ -18,11 +18,13 @@ from klayout_tools.cli.sim_cmd import _exit_code_for
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
     _CLIENT_VERSION,
+    FAKE_BUCKET,
     _batch_request,
     _FakeRunner,
     _identity,
     _install_fake_batch_transport,
     _pin_client_version,
+    _provision_script,
     _run,
     _shard_resume_fixture,
     _sim_report,
@@ -35,7 +37,9 @@ from test_sim_batch import (
 
 def _capacity_refused_fleet(tmp_path, monkeypatch):
     """`_shard_resume_fixture` whose second shard's launch is refused for
-    capacity (`batch_no_capacity`): shard 0 runs, shard 1 stays unlaunched."""
+    capacity (`batch_no_capacity`): shard 0 runs, shard 1 stays unlaunched.
+    The request opts out of the default capacity retries (#9725), so the
+    refusal ends the shard."""
     _, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
     real_launch = sb.launch_job
     seen: list[str] = []
@@ -46,8 +50,23 @@ def _capacity_refused_fleet(tmp_path, monkeypatch):
         seen.append(job_id)
         return real_launch(config, job_id, **kwargs)
 
+    def refusing_fleet(**overrides):
+        overrides.setdefault(
+            "request",
+            {
+                "netlist": "body.spice",
+                "batch": {
+                    "bucket": FAKE_BUCKET,
+                    "provision_script_path": str(_provision_script(tmp_path)),
+                    "poll_interval_s": 0.0,
+                    "capacity_retries": 0,
+                },
+            },
+        )
+        return fleet(**overrides)
+
     monkeypatch.setattr(sb, "launch_job", _launch)
-    return fleet, manifest_path
+    return refusing_fleet, manifest_path
 
 
 def test_unlaunched_shards_are_a_machine_readable_resumable_signal(
@@ -135,6 +154,8 @@ def _split_report(tmp_path, monkeypatch, *, shards=2, shard_size=2, refused_inde
         },
     )
     request["batch"]["max_units_per_job"] = shard_size
+    if refused_index is not None:
+        request["batch"]["capacity_retries"] = 0  # the refusal ends the shard
     report = _run(_write_request(tmp_path, request), tmp_path)
     return report, report["environment"]["remote"]
 

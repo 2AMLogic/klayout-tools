@@ -65,18 +65,32 @@ def _fmt(value, spec: str = ".6g") -> str:
     return "-" if value is None else format(value, spec)
 
 
+#: How a ``met`` verdict reads in the text report -- for the measurement and
+#: for each corner of a per-corner ``target_sigma`` gate (issue #9408).
+_MET_TEXT = {True: "met", False: "NOT met", None: "not evaluable"}
+
+
 def _print_qualification(m: dict) -> None:
     """Print the issue-#2873 ``sigma_target`` / ``converged_n`` lines for one
-    measurement (each only when present)."""
+    measurement (each only when present), followed by one line per corner
+    when the sigma target was judged per corner (issue #9408)."""
     st = m.get("sigma_target")
     if st is not None:
-        met = {True: "met", False: "NOT met", None: "not evaluable"}[st["met"]]
+        corners = st.get("corners") or []
         print(
             f"  sigma target: k={_fmt(st['k'])} "
             f"sigma_to_spec={_fmt(st['sigma_to_spec'], '.4f')} "
-            f"lower_bound={_fmt(st['lower_bound'], '.4f')} -> {met}"
-            + (f" ({st['reason']})" if st.get("reason") else "")
+            f"lower_bound={_fmt(st['lower_bound'], '.4f')} -> {_MET_TEXT[st['met']]}"
+            + (" (pooled figures; verdict per corner)" if corners else "")
+            + (f" ({st['reason']})" if st.get("reason") and not corners else "")
         )
+        for c in corners:
+            print(
+                f"    corner {c['corner']}: n={c['n']} "
+                f"sigma_to_spec={_fmt(c['sigma_to_spec'], '.4f')} "
+                f"lower_bound={_fmt(c['lower_bound'], '.4f')} -> {_MET_TEXT[c['met']]}"
+                + (f" ({c['reason']})" if c.get("reason") else "")
+            )
     cn = m.get("converged_n")
     if cn is not None:
         print(

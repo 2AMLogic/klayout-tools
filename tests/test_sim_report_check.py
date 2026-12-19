@@ -356,7 +356,7 @@ def test_cli_check_text_renders_skipped(tree, capsys):
     )
     assert main(["sim", "--check", report, "--format", "text"]) == 3
     out = capsys.readouterr().out
-    assert "[SKIPPED]" in out
+    assert out.count("[SKIPPED]") == 1
     assert "env_var" in out
 
 

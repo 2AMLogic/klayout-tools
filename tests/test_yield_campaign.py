@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.subprocess_fakes import _stub_subprocess_run as _shared_stub_subprocess_run
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import sim, yield_campaign
@@ -99,15 +100,10 @@ def _stub_ngspice_discovery(monkeypatch) -> None:
 
 
 def _stub_subprocess_run(monkeypatch, *, log_text: str) -> None:
+    # The shared stub hands every non-ngspice command (e.g. `run_sim`'s
+    # `git check-ignore` checkout probe, #9454) to the real `subprocess.run`.
     _stub_ngspice_discovery(monkeypatch)
-
-    def fake_run(cmd, capture_output, text, timeout, cwd=None):
-        log_path = cmd[cmd.index("-o") + 1]
-        with open(log_path, "w", encoding="utf-8") as handle:
-            handle.write(log_text)
-        return fake_completed("** ngspice-99\n")
-
-    monkeypatch.setattr(sim.subprocess, "run", fake_run)
+    _shared_stub_subprocess_run(monkeypatch, log_text=log_text)
 
 
 # --------------------------------------------------------------------------- #
@@ -877,8 +873,12 @@ def _stub_subprocess_run_per_sample(monkeypatch, *, values: list[str]) -> None:
     implausible draws."""
     _stub_ngspice_discovery(monkeypatch)
     calls = {"n": 0}
+    real_run = sim.subprocess.run
 
-    def fake_run(cmd, capture_output, text, timeout, cwd=None):
+    def fake_run(cmd, capture_output, text, timeout, cwd=None, env=None, **kw):
+        if "-o" not in cmd:  # not ngspice: the `git` probe (#9454), as #5512
+            kw.update(capture_output=capture_output, text=text, timeout=timeout)
+            return real_run(cmd, cwd=cwd, env=env, **kw)
         log_path = cmd[cmd.index("-o") + 1]
         value = values[calls["n"] % len(values)]
         calls["n"] += 1

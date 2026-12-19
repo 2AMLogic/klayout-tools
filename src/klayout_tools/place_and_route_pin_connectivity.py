@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from klayout_tools._c_stdout import read_layout
 from klayout_tools._layout import region
 from klayout_tools.decks import (
     ExtractionDeck,
@@ -14,6 +15,7 @@ from klayout_tools.decks import (
 from klayout_tools.extract_abstract import indexed_pin_candidate_points
 from klayout_tools.extract_spef import DefName, DefNetConnections, def_net_instance_pins
 from klayout_tools.lef_header import read_lef_header
+from klayout_tools.place_and_route_post_route import post_route_step
 from klayout_tools.place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,
@@ -42,7 +44,7 @@ class _Stream:
         import klayout.db as kdb
 
         self.layout = kdb.Layout()
-        self.layout.read(path)
+        read_layout(self.layout, path)
         top = self.layout.cell(top_name)
         if top is None:
             raise ValueError(f"top cell {top_name} is absent from the stream")
@@ -189,10 +191,17 @@ def _measure(
     return result
 
 
+@post_route_step("pin_connectivity_audit")  # issue #9493: names an unexpected failure
 def audit_pin_connectivity(
     def_path: str, gds_path: str, top: str, deck_name: str | None, cell_lef: str
 ) -> dict:
-    """Return confirmed opens and evidence gaps separately."""
+    """Return confirmed opens and evidence gaps separately.
+
+    The ``except`` below is the only deliberate swallow in the post-route
+    block: the failures it names become ``status: "unchecked"`` plus a
+    ``reason`` in the report. Anything else raised here is a defect and
+    escapes as a ``post-route step 'pin_connectivity_audit'`` error.
+    """
     try:
         if deck_name is None:
             raise ValueError("no conductor extraction deck for this cell library")

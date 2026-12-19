@@ -54,17 +54,15 @@
 # provisioning path and exits 1 (there is no Python fallback any more — the
 # Python modules these subcommands replaced were deleted in #4275).
 
-# Find the repository root from a starting directory.
+# The project-root resolver. `_lsh_find_repo_root` is a thin delegate to
+# lib/repo-root.sh so the rule lives in ONE place (#16397): $LOOM_PROJECT_ROOT,
+# else the cwd's git root — never derived from the stub's own location, which
+# in a linked install is the Loom payload, not the caller's repo.
+# shellcheck source=repo-root.sh
+source "$(dirname "${BASH_SOURCE[0]}")/repo-root.sh"
+
 _lsh_find_repo_root() {
-    local dir="${1:-$(pwd)}"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    return 1
+    _find_repo_root
 }
 
 # LOOM_SCRIPT_HELPER_MISSING_RC — the exit code used when no loom-daemon can be
@@ -84,9 +82,8 @@ loom_exec_script_helper() {
     # ${BASH_SOURCE[1]:-$0} hardens the caller-frame lookup the same way
     # run_loom_tool did (#3680): every call site is a bash-shebang'd script, so
     # BASH_SOURCE is populated, but the bare bashism would break if that changed.
-    local script_dir repo_root bin tools
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[1]:-$0}")" && pwd)"
-    repo_root="$(_lsh_find_repo_root "$script_dir")" || repo_root=""
+    local repo_root bin tools
+    repo_root="$(_lsh_find_repo_root)" || repo_root=""
 
     # LOOM_DAEMON_SELF_BIN: which binary IMPLEMENTS this stub, as distinct from
     # LOOM_DAEMON_BIN, which means "the loom-daemon binary a script should

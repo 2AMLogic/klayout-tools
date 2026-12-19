@@ -36,7 +36,13 @@ from ..extract import ExtractError
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputDirLockedError, OutputLockError
 from ..pex import PexError, run_pex
+from ..pex_device_delta import (
+    DEVICE_EQUIVALENCE_CODE,
+    DeviceEquivalenceError,
+    parse_device_equivalence,
+)
 from ..pex_dry_run import run_pex_dry_run
+from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
     parse_deck_options,
     parse_declared_pins,
@@ -84,6 +90,8 @@ _REQUEST_PATH_FIELDS = (
     "pdk_root",
     "reference_netlist",
     "deck_file",
+    # `--def-pins` (issue #9556): a DEF path, re-read on a bare `--attach`.
+    "def_pins",
 )
 
 
@@ -211,6 +219,12 @@ def run(args: argparse.Namespace) -> int:
         # clean exit-1 error envelope rather than a traceback.
         deck_options = parse_deck_options(args.deck_options, PexError)
         declared_pins = parse_declared_pins(args.pins, PexError)
+        # `--pin-source-cells` / `--def-pins` (issue #9556): the same shared
+        # parsers `klt extract` uses (`cli/_declared_pin_parsing.py`), bound
+        # to `PexError` -- a blank cell list or a DEF with no `PINS` section
+        # is this command's clean exit-1 error envelope.
+        pin_source_cells = parse_pin_source_cells(args.pin_source_cells, PexError)
+        def_pins = parse_def_pins(args.def_pins, PexError)
         # `--label-layer` (issue #2686): the same shared parser `klt extract
         # --label-layer` uses (issue #2656), bound to `PexError`. Role names
         # are validated by the deck during extraction, not here.
@@ -220,6 +234,19 @@ def run(args: argparse.Namespace) -> int:
         tie_nets = parse_tie_nets(args.tie_nets, PexError)
         # `--device-model` (issue #4234): shared parser, bound to `PexError`.
         device_models = parse_device_models(args.device_models, PexError)
+        # `--device-equivalence` (issue #9409): a usage error a command
+        # detects itself, past the parser, so the documented envelope is
+        # owed with exit 2 (docs/json-contract.md) -- before either entry
+        # point reads a file.
+        try:
+            device_equivalence = parse_device_equivalence(args.device_equivalence)
+        except DeviceEquivalenceError as exc:
+            return _fail(
+                args,
+                str(exc),
+                code=DEVICE_EQUIVALENCE_CODE,
+                exit_code=EXIT_USAGE_ERROR,
+            )
         # `--measure-command` (issue #2478): one shell-quoted string on the
         # command line, an argv *list* everywhere below -- `shlex.split`
         # here is the only place the string form exists. The command is
@@ -268,6 +295,13 @@ def run(args: argparse.Namespace) -> int:
             rename_declared_pins=args.rename_declared_pins,
             # `--tie-declared-pins` (issue #4383), passed to `klt extract`.
             tie_declared_pins=args.tie_declared_pins,
+            # `--top-cell-pins` / `--def-pins` / `--pin-source-cells`
+            # (issue #9556): the controls that decide *which net a promoted
+            # pin is*, passed to `klt extract`. `False`/`None`/`None` when
+            # never given, unchanged from every call site that predates them.
+            top_cell_pins_only=args.top_cell_pins,
+            def_pins=def_pins,
+            pin_source_cells=pin_source_cells,
             # `--label-layer` (issue #2686): which GDS purpose extraction
             # reads net/pin name text from, per label role, passed straight
             # through to `klt extract --label-layer`. `None` when the flag
@@ -334,6 +368,10 @@ def run(args: argparse.Namespace) -> int:
             # that predates it.
             flatten_schematic=args.flatten_schematic,
             schematic_top=args.schematic_top,
+            # `--device-equivalence` (issue #9409): `{model: expression}`,
+            # `None` when the flag was never given, which is the exact
+            # `run_pex` call every site that predates it makes.
+            device_equivalence=device_equivalence,
             # `--device-only-leg` (issue #3298): a parasitic-free third leg
             # splitting `delta[]` into representation and parasitic parts.
             # `False` when the flag was never given.

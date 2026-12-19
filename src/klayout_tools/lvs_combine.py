@@ -1,9 +1,11 @@
 """``options.combine_devices`` subsystem of ``klt lvs`` (issue #3711).
 
 Option parsing, the KLayout-internal-error-tolerant ``combine_devices()``
-wrapper, the parameter-conservation/correction helpers, series-fold
-disclosure, and the netlist flatten/purge helpers. Split out of ``lvs.py``
-(the same decomposition as ``lvs_power.py``/``lvs_mismatch.py``).
+wrapper, the parameter-conservation/correction helpers, and the netlist
+flatten/purge helpers. Split out of ``lvs.py`` (the same decomposition as
+``lvs_power.py``/``lvs_mismatch.py``). The series-fold offset disclosure
+issue #3017 added lives in ``lvs_resistor_offset.py`` beside the correction
+it discloses (issue #9923).
 """
 
 from __future__ import annotations
@@ -26,7 +28,6 @@ from .lvs_base import (
     CATEGORY_COMBINE_DEVICES_PER_CIRCUIT_UNMATCHED,
     CATEGORY_DEVICE_COMBINE_INCOMPLETE,
     CATEGORY_DEVICE_COMBINE_PARAMETER_CORRECTED,
-    CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED,
     CATEGORY_TOPOLOGY_FLATTENED,
     LvsError,
 )
@@ -36,8 +37,9 @@ from .lvs_combine_cross_class import (
     _cross_class_rejection,
     _device_class_membership,
 )
-from .lvs_combine_origin import carry_origin
+from .lvs_combine_ids import _disarm_device_class_id_collisions
 from .lvs_mismatch import _mismatch
+from .lvs_net_identity import NULL_NET_IDENTITY
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -391,6 +393,10 @@ def _combine_circuit_devices_safely(
             circuit = candidate.circuit_by_name(name)
             if circuit is None:  # pragma: no cover -- defensive, shouldn't happen
                 break
+            # Issue #9451: `Circuit.combine_devices()` runs the netlist's
+            # class passes, so it needs the same guard as the whole-netlist
+            # path, on whichever copy this attempt combines.
+            _disarm_device_class_id_collisions(candidate)
             try:
                 circuit.combine_devices()
             except RuntimeError as exc:
@@ -550,12 +556,11 @@ def _combine_failure_identifiers(
         if terminal_name:
             net = _net_for_terminal_or_none(device, terminal_name)
             if net is not None:
-                # Issue #5833: pre-compare finding -- ids null (none recorded yet).
+                # Issue #5833/#9342/#9810: pre-compare finding -- all null.
                 net_field = {
                     side: net.expanded_name(),
                     other: None,
-                    "layout_id": None,
-                    "reference_id": None,
+                    **NULL_NET_IDENTITY,
                 }
     elif circuit is not None and terminal_name:
         class_names = _device_classes_declaring_terminal(circuit, terminal_name)
@@ -633,95 +638,6 @@ def _device_class_net_signatures(
             key = (circuit.name, tuple(sorted(nets)))
             signatures.setdefault(key, set()).add(device_class.name)
     return signatures
-
-
-def _move_devices_to_class(
-    netlist: kdb.Netlist, from_class_name: str, to_class: Any
-) -> None:
-    """Re-create every device of the class named ``from_class_name`` on
-    ``to_class`` -- same circuit, name, parameters and terminal nets -- and
-    drop the original (see :func:`_renew_conflicting_device_classes`)."""
-    for circuit in netlist.each_circuit():
-        for device in list(circuit.each_device()):
-            old_class = device.device_class()
-            if old_class.name != from_class_name:
-                continue
-            replacement = circuit.create_device(to_class, device.name)
-            carry_origin(device, replacement)  # issue #9208: keep the retained name
-            for terminal in old_class.terminal_definitions():
-                net = _net_for_terminal_or_none(device, terminal.name)
-                if net is not None:
-                    replacement.connect_terminal(terminal.name, net)
-            for parameter in old_class.parameter_definitions():
-                replacement.set_parameter(
-                    parameter.name, device.parameter(parameter.name)
-                )
-            circuit.remove_device(device)
-
-
-def _renew_conflicting_device_classes(
-    netlist: kdb.Netlist, signatures: Mapping[tuple[Any, ...], set[str]]
-) -> int:
-    """Rebuild, in place, all but one of the device classes that have devices
-    on the very same nets (the multi-class entries of ``signatures``), on
-    freshly constructed device classes. Returns how many were rebuilt.
-
-    ``Netlist.combine_devices()`` tells device classes apart by an internal
-    ``tl::UniqueId`` that a *copied* class (the device extractors' classes,
-    and every ``Netlist.dup()`` clone) carries uninitialised, so two such
-    classes can compare equal and one class's devices get folded into the
-    other's survivor (issue #3019, see :func:`_cross_class_folds`). That is
-    heap-state dependent -- resampling on further copies does not reliably
-    cure it -- whereas a class built by its Python constructor always gets a
-    properly initialised, unique id. With at most one original class left per
-    conflicting set, every pair has a fresh member and cannot be confused.
-
-    Each rebuilt class takes over its devices (same circuit, name, parameters
-    and terminal nets) under the original name; the emptied original is
-    renamed out of the way rather than removed (``Netlist.remove`` refuses
-    classes of a copied netlist), and the comparer reports it like any other
-    device class that has no devices. Only KLayout's built-in class types can
-    be rebuilt; any other class is left alone and
-    :func:`_cross_class_folds` still guards the result.
-    """
-    import klayout.db as kdb_module
-
-    renewable = (
-        kdb_module.DeviceClassBJT3Transistor,
-        kdb_module.DeviceClassBJT4Transistor,
-        kdb_module.DeviceClassCapacitor,
-        kdb_module.DeviceClassCapacitorWithBulk,
-        kdb_module.DeviceClassDiode,
-        kdb_module.DeviceClassInductor,
-        kdb_module.DeviceClassMOS3Transistor,
-        kdb_module.DeviceClassMOS4Transistor,
-        kdb_module.DeviceClassResistor,
-        kdb_module.DeviceClassResistorWithBulk,
-    )
-    conflicting = sorted(
-        {name for names in signatures.values() if len(names) > 1 for name in names}
-    )
-    taken = {device_class.name for device_class in netlist.each_device_class()}
-    renewed = 0
-    for old_class in list(netlist.each_device_class()):
-        # The first conflicting class stays as it is (see above).
-        if old_class.name not in conflicting[1:]:
-            continue
-        if type(old_class) not in renewable:
-            continue
-        name = old_class.name
-        retired_name = f"{name}__renewed"
-        while retired_name in taken:
-            retired_name += "_"
-        taken.add(retired_name)
-        old_class.name = retired_name
-        new_class = type(old_class)()
-        new_class.name = name
-        new_class.description = old_class.description
-        netlist.add(new_class)
-        _move_devices_to_class(netlist, retired_name, new_class)
-        renewed += 1
-    return renewed
 
 
 def _combine_devices_safely(
@@ -847,9 +763,9 @@ def _combine_devices_safely(
     # Issue #2374: captured before attempt 0 mutates `netlist`, so every retry
     # below copies the pristine pre-combine state.
     pre_combine_signatures = _device_class_net_signatures(netlist)
-    # Issue #3019: classes with devices on the same nets must not be identity
-    # copies -- rebuild all but one, before the snapshot so retries start from them.
-    _renew_conflicting_device_classes(netlist, pre_combine_signatures)
+    # Issues #3019/#9451: no combination pass may act on another class's
+    # devices, so this runs before the snapshot and again on every copy.
+    _disarm_device_class_id_collisions(netlist)
     snapshot = netlist.dup() if max_attempts > 1 else None
     last_error = ""
     cross_class_fold = False
@@ -860,10 +776,8 @@ def _combine_devices_safely(
         candidate = netlist if attempt == 0 or snapshot is None else snapshot.dup()
         if candidate is not netlist:
             # A `Netlist.dup()` clone carries copied (uninitialised) class
-            # identities again -- see `_renew_conflicting_device_classes`.
-            _renew_conflicting_device_classes(
-                candidate, _device_class_net_signatures(candidate)
-            )
+            # identities again -- see `lvs_combine_ids`.
+            _disarm_device_class_id_collisions(candidate)
         if device_classes is not None:
             _restrict_device_combination(candidate, device_classes)
         if lineage is not None:
@@ -1300,146 +1214,6 @@ def _correct_combine_parameters(
         side,
         details={"corrected": corrected},
     )
-
-
-def _series_chain_lengths(pre_circuit: Any, class_name: str, interior: set[str]):
-    """Map ``(net_a, net_b)`` (sorted expanded net names) to the lengths of
-    every pure series chain of ``class_name`` devices in `pre_circuit`
-    running between those two non-interior nets through `interior` nets
-    only (a lone device between two non-interior nets is a chain of 1)."""
-    edges: dict[str, list[tuple[Any, str]]] = {}
-    for device in pre_circuit.each_device():
-        if device.device_class().name != class_name:
-            continue
-        net_a, net_b = device.net_for_terminal(0), device.net_for_terminal(1)
-        if net_a is None or net_b is None:
-            continue
-        name_a, name_b = net_a.expanded_name(), net_b.expanded_name()
-        edges.setdefault(name_a, []).append((device, name_b))
-        edges.setdefault(name_b, []).append((device, name_a))
-
-    chains: dict[tuple[str, str], list[int]] = {}
-    for start, incident in edges.items():
-        if start in interior:
-            continue
-        for first_device, first_next in incident:
-            length, previous, here = 1, first_device, first_next
-            while here in interior:
-                onward = [e for e in edges.get(here, []) if e[0] is not previous]
-                if len(onward) != 1:
-                    break  # a branch or dead end, not a pure series chain
-                previous, here = onward[0]
-                length += 1
-            else:
-                key = (min(start, here), max(start, here))
-                # Each chain is walked from both ends; keep one direction.
-                if start <= here:
-                    chains.setdefault(key, []).append(length)
-    return chains
-
-
-def _resistor_head_term_ohm(device: Any, fixed_offset: float, end_term: float) -> float:
-    """``fixed_offset_ohm + end_term_ohm_um / W`` for one resistor `device`
-    (the head term the #559 correction charges once; ``end_term_ohm_um`` is
-    skipped when the class has no usable ``W``, as the correction does)."""
-    width = device.parameter("W") if end_term else None
-    return fixed_offset + (end_term / width if width else 0.0)
-
-
-def _series_fold_offset_absorbed_warnings(
-    pre_combine_netlist: Any,
-    netlist: Any,
-    deck: Any,
-    *,
-    combine_incomplete: bool = False,
-) -> list[dict[str, Any]]:
-    """One ``severity: "warning"``
-    :data:`CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED` entry per post-combine
-    resistor that is a fold of N>1 series primitives of a class with a
-    nonzero ``fixed_offset_ohm`` (issue #3017).
-
-    The deferred correction (#559, ``apply_resistor_fixed_offset_corrections``)
-    charges the offset once per surviving device, so the fold absorbs
-    ``(N-1) * fixed_offset_ohm`` the drawn chain physically carries. N is
-    derived from `pre_combine_netlist` topology: the survivor's two end nets
-    are walked back through the nets the fold emptied. Only a **pure series
-    chain** is reported -- when more than one chain (or a parallel primitive)
-    joins the same two end nets, N cannot be attributed to the survivor, so no
-    entry is emitted rather than a guessed one.
-
-    Call after the correction ran, so ``fraction_of_r`` uses the final ``R``.
-    Returns ``[]`` when `combine_incomplete` (a symmetric degrade folded
-    nothing).
-    """
-
-    offsets = {
-        resistor.name.lower(): (resistor.fixed_offset_ohm, resistor.end_term_ohm_um)
-        for resistor in deck.resistors
-        if resistor.fixed_offset_ohm or resistor.end_term_ohm_um
-    }
-    if combine_incomplete or not offsets:
-        return []
-
-    warnings: list[dict[str, Any]] = []
-    for circuit in netlist.each_circuit():
-        pre_circuit = pre_combine_netlist.circuit_by_name(circuit.name)
-        if pre_circuit is None:
-            continue
-        post_nets = {net.expanded_name() for net in circuit.each_net()}
-        interior = {net.expanded_name() for net in pre_circuit.each_net()} - post_nets
-        if not interior:
-            continue
-        chain_cache: dict[str, Any] = {}
-        for device in circuit.each_device():
-            device_class = device.device_class()
-            terms = offsets.get(device_class.name.lower())
-            if terms is None:
-                continue
-            fixed_offset, end_term = terms
-            offset = _resistor_head_term_ohm(device, fixed_offset, end_term)
-            net_a, net_b = device.net_for_terminal(0), device.net_for_terminal(1)
-            if net_a is None or net_b is None:
-                continue
-            if device_class.name not in chain_cache:
-                chain_cache[device_class.name] = _series_chain_lengths(
-                    pre_circuit, device_class.name, interior
-                )
-            name_a, name_b = net_a.expanded_name(), net_b.expanded_name()
-            key = (min(name_a, name_b), max(name_a, name_b))
-            lengths = chain_cache[device_class.name].get(key, [])
-            if len(lengths) != 1 or lengths[0] < 2:
-                continue
-            folded = lengths[0]
-            absorbed = (folded - 1) * offset
-            r_final = device.parameter("R")
-            fraction = absorbed / r_final if r_final else None
-            warnings.append(
-                _mismatch(
-                    CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED,
-                    "warning",
-                    f"options.combine_devices folded {folded} series "
-                    f"{device_class.name} primitives in circuit "
-                    f"{circuit.name!r} into one device ({device.name or '<unnamed>'}) "
-                    f"and charged the head term ({offset!r} ohm: fixed_offset_ohm "
-                    f"+ end_term_ohm_um / W) once, so {absorbed!r} ohm "
-                    "((N-1) * head term) the drawn chain "
-                    "physically carries was not charged to the compare "
-                    "(see docs/cli/lvs.md, "
-                    "'device.series_fold_offset_absorbed')",
-                    "layout",
-                    details={
-                        "circuit": circuit.name,
-                        "device": device.name or None,
-                        "class": device_class.name,
-                        "folded_primitives": folded,
-                        "fixed_offset_ohm": fixed_offset,
-                        "end_term_ohm": offset - fixed_offset,
-                        "absorbed_offset_ohm": absorbed,
-                        "fraction_of_r": fraction,
-                    },
-                )
-            )
-    return warnings
 
 
 def _flatten_netlist_safely(

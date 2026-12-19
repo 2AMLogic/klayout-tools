@@ -164,7 +164,7 @@ def test_other_batch_verbs_keep_their_fleet_ceiling(request_on_fleet):
         corner_count=1,
         timeout_s=4000,
         check_runner=False,
-        sim_image_profiles=False,
+        image_profiles=None,
     )
     assert config.max_job_seconds == 3600
     assert "image_profile" not in json.loads(uploaded_job(config))

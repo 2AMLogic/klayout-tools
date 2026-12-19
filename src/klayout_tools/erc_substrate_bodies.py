@@ -13,6 +13,11 @@ well can no longer capture that well's own taps (``wells``), and the union
 records *which* tap polygon welded a net to a body (``joins`` evidence).
 A tap of a tie that lands on another net's rail is recorded too (issue
 #9117): under the net it reached, with ``declared_net`` naming the mismatch.
+
+The same rule governs the tie graph itself (issue #9659): :func:`_drawn_wells`
+is the one definition of those wells, and :func:`_register_tie_graph` keeps a
+``well_boxes`` assertion from registering the diffusion inside them as its
+conductor, so a drawn well's own source/drain strip cannot weld two nets.
 """
 
 from __future__ import annotations
@@ -30,6 +35,63 @@ def _is_drawn_well(tie: dict[str, Any]) -> bool:
     return bool(
         tie["well_layer"] and not tie["well_boxes"] and not tie["well_complement_of"]
     )
+
+
+def _drawn_wells(tie_layers: list[dict[str, Any]]) -> Any:
+    """Every drawn-well tie's well region, as one region (issue #5745): a tap
+    inside it taps that well, never the substrate, whatever a substrate
+    assertion asserts over the same area.
+
+    One definition for both consumers -- the body-merge pass
+    (:func:`_assign_bodies`) and the tie-graph registration
+    (:func:`_register_tie_graph`, issue #9659) -- so the two can never
+    disagree about where a well is. Every drawn-well tie counts, graded or
+    degenerate, in whatever order the spec declares it."""
+    import klayout.db as kdb
+
+    wells = kdb.Region()
+    for tie in tie_layers:
+        if _is_drawn_well(tie):
+            wells += tie["well_region"]
+    return wells
+
+
+def _register_tie_graph(
+    l2n: Any, regions: dict[str, Any], tie_layers: list[dict[str, Any]]
+) -> None:
+    """Register every tie's tap conductor in the tie extraction graph, in
+    declaration order, and record on each tie's entry the ``tap_index`` and
+    ``connect_target_disjoint`` that :func:`_register_tie_join` returns.
+
+    Deferred until every tie's ``well_region`` exists (issue #9659): a
+    substrate tie may be declared before the drawn-well tie whose well its
+    assertion reaches over, and the wells are only all known once every tie
+    has been measured.
+
+    A ``well_boxes`` assertion registers only the tap sites *outside* every
+    drawn well. The tie graph has no device recognition, so the diffusion
+    strip of a transistor inside a drawn well -- which one gate crosses -- is
+    a single conductor there: registered, it shorts its own two terminals (a
+    supply rail and an internal node) and welds the supplies together, a
+    false substrate ``erc.supply_short`` that also hides the
+    ``erc.missing_tie`` of a severed supply drop. Those sites tap the well,
+    not the substrate (issue #5745), so they were never this tie's to claim.
+    The stored ``tap_region`` is left whole: the degeneracy grading and the
+    "no tap drawn inside the well" finding still read what the tie declared.
+
+    Only the ``well_boxes`` form narrows. ``well_complement_of`` already
+    excludes the wells it names, and a drawn-well tie keeps its own sites.
+    """
+    from .erc_ties import _register_tie_join
+
+    wells = _drawn_wells(tie_layers)
+    for tie in tie_layers:
+        sites = tie["tap_region"]
+        if tie["well_boxes"] and not wells.is_empty():
+            sites = (sites - wells).merged()
+        tie["tap_index"], tie["connect_target_disjoint"] = _register_tie_join(
+            l2n, regions, tie, sites
+        )
 
 
 def _drawn_well_bodies(tie: dict[str, Any]) -> list[tuple[tuple[str, str], Any]]:

@@ -250,8 +250,11 @@ def _min_enclosing_adjacent_margin_um_for_layer(
     every side -- a centered square's four margins are equal, so the rule
     fires (two adjacent edges both under it) unless the margin clears the
     threshold outright. Used by :func:`_intermediate_landing_pad_floor_um`
-    (issue #6058) to floor a minimal-ladder intermediate pad; terminal
-    pads never shrink below the fixed baseline, so they never need it.
+    (issue #6058) to floor a minimal-ladder intermediate pad and by
+    :func:`.gen_compose_ladder_floors._port_landing_pad_floor_um` (issue
+    #9526) to floor the mode's port-layer terminal pad; the route-layer
+    terminal pad never shrinks below the fixed baseline, so it never
+    needs it.
     """
     if layer is None or other_layer is None:
         return None

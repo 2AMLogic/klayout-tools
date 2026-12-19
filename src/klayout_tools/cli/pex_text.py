@@ -166,6 +166,38 @@ def _print_instance_params_not_carried(uncarried: dict[str, list[str]] | None) -
     print(f"instance_params_not_carried: {listed}")
 
 
+def _print_device_delta(entries: list[dict] | None) -> None:
+    """One ``device_delta:`` line per entry (issue #9409), nothing when the
+    field is ``null`` (no reference netlist) or ``[]`` (every shared
+    parameter value agrees): the model, the parameter -- or, for a
+    ``--device-equivalence`` model, its expression -- the verdict, and each
+    side's values, as written for a parameter and as evaluated for an
+    expression (``-`` where a card's parameters could not evaluate it)."""
+    for entry in entries or ():
+        values = []
+        for side in ("reference", "extracted"):
+            listed = ", ".join(
+                "-"
+                if value is None
+                else value
+                if isinstance(value, str)
+                else f"{value:g}"
+                for value in entry[side]
+            )
+            values.append(f"{side}=[{listed}]")
+        print(
+            f"device_delta: {entry['model']}.{entry['parameter']}  "
+            f"[{entry['status']}]  " + "  ".join(values)
+        )
+
+
+def _graph_counts(graph: dict) -> str:
+    return (
+        f"graph_nets={graph['graph_derived_nets']}/{len(graph['nets'])}  "
+        f"legacy_nets={graph['legacy_nets']}"
+    )
+
+
 def _print_tops(tops: list | None) -> None:
     """The text report's ``tops:`` section (issue #5494) -- nothing at all on
     a single-top run, where ``tops`` is ``null``.
@@ -187,6 +219,8 @@ def _print_tops(tops: list | None) -> None:
             f"nets={extraction['net_count']}  "
             f"body_bias={entry['body_bias']['status']}"
         )
+        if graph := extraction.get("resistance_graph"):
+            print(f"    {_graph_counts(graph)}")
         for field in ("pin_count_mismatch", "flat_dut_mismatch", "pin_order_mismatch"):
             if entry[field] is not None:
                 print(f"    {field}: {entry[field]['detail']}")
@@ -237,13 +271,7 @@ def _print_text(report: dict) -> None:
     # Additive (issue #4037): only printed when --resistance-graph was given.
     resistance_graph = extraction.get("resistance_graph")
     if resistance_graph is not None:
-        graph_nets = [
-            n for n in resistance_graph["nets"] if n["resistance_source"] == "graph"
-        ]
-        print(
-            f"resistance_graph: on  graph_nets={len(graph_nets)}/"
-            f"{len(resistance_graph['nets'])}"
-        )
+        print(f"resistance_graph: on  {_graph_counts(resistance_graph)}")
     # Additive (issue #988): only printed when --mom-rlc-net was given.
     mom_rlc_override = extraction.get("mom_rlc_override")
     if mom_rlc_override is not None:
@@ -272,6 +300,9 @@ def _print_text(report: dict) -> None:
     # Additive (issue #8196): only printed when the reference sets call-site
     # parameters the extracted cards of a shared model do not carry.
     _print_instance_params_not_carried(report.get("instance_params_not_carried"))
+    # Additive (issue #9409): only printed when a shared parameter's value
+    # differs or cannot be evaluated, or for a `--device-equivalence` model.
+    _print_device_delta(report.get("device_delta"))
 
     testbenches = report["testbenches"]
     if testbenches:

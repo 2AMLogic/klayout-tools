@@ -1,5 +1,6 @@
 """Per-kind ``detail`` excerpt builders for :mod:`.signoff`'s checks
-(issues #2839, #4859; split out for the #2766 per-file size ratchet)."""
+(issues #2839, #4859; split out for the #2766 per-file size ratchet), and
+the citation fragments quoted off an envelope or its evidence entry."""
 
 from __future__ import annotations
 
@@ -16,6 +17,16 @@ def _drc_rule_selection_detail(envelope: Mapping[str, Any]) -> dict[str, Any]:
     if "rule_selection" not in envelope:
         return {}
     return {"rule_selection": envelope.get("rule_selection")}
+
+
+def _citation_pointer(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The RFC 6901 ``pointer`` the evidence entry carried, as a citation
+    fragment (issue #5815) -- ``{}`` (a no-op update) when it named none, so
+    a citation of *part* of a composite document is distinguishable in the
+    JSON from a whole-envelope citation of the same file. Moved here
+    unchanged from :mod:`.signoff` (issue #9549) for its size ceiling."""
+    pointer = spec.get("pointer")
+    return {"pointer": pointer} if pointer is not None else {}
 
 
 def _erc_detail(envelope: dict[str, Any]) -> dict[str, Any]:

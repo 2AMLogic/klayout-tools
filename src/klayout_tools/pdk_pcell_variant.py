@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from . import gf180mcu_ldmos
 from .pdk_output_dbu import resolve_output_dbu
 from .pdk_pcell_checks import check_pcell_variant
+from .pdk_pcell_params import resolve_pcell_params
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import klayout.db as kdb
@@ -127,7 +128,6 @@ def produce_pdk_pcell(
     from .pdk_pcell import (  # lazy: that module imports this one
         PdkPCellError,
         _apply_tkinter_workaround,
-        _resolve_pcell_params,
     )
 
     handle = entry["handle"]
@@ -147,9 +147,7 @@ def produce_pdk_pcell(
             "(see `klt gen --list-pdk-pcells`)"
         )
 
-    values = _resolve_pcell_params(
-        entry["library"], pcell_name, declaration, raw_params
-    )
+    values = resolve_pcell_params(entry["library"], pcell_name, declaration, raw_params)
 
     layout = kdb.Layout()
     layout.dbu = resolve_output_dbu(pdk_info) or _FALLBACK_DBU_UM

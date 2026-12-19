@@ -111,8 +111,12 @@ def test_a_single_escaped_label_names_the_deck_node_in_the_report(tmp_path, para
         ["_EN__t0", "_EN__t1"] if parasitics else ["_EN", "_EN"]
     )
     assert all(SAFE_RE.fullmatch(token) for token in _name_tokens(text))
+    # With legs, the second ``Y`` island's leg is named after the deck's
+    # ``Y$1`` (issue #9557) and follows that net's rename too.
     assert report["safe_spice_names"]["nets"] == {"Y$1": "Y_1", "!EN": "_EN"} | (
-        {"!EN__t0": "_EN__t0", "!EN__t1": "_EN__t1"} if parasitics else {}
+        {"!EN__t0": "_EN__t0", "!EN__t1": "_EN__t1", "Y$1__t0": "Y_1__t0"}
+        if parasitics
+        else {}
     )
 
 

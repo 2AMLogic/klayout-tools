@@ -346,24 +346,24 @@ def test_pex_resistance_network_trunk_fixture(tmp_path):
     assert "resistance_network" in (report["extraction"]["model"] or {})
 
 
-def test_pex_resistance_network_terminal_mismatch_keeps_star(tmp_path):
-    """A graph terminal with no device behind it fails the one-to-one
-    mapping: the net keeps the star and reports ``terminal_mismatch``."""
+def test_pex_resistance_network_eliminates_open_landing(tmp_path):
+    """The extra licon draws no terminal current. The promoted pin keeps its node."""
     report, out = _run_pex_trunk(
         tmp_path,
-        "mismatch",
+        "extra_landing",
         make_sky130_trunk_stub_layout(extra_unattached_terminal=True),
         resistance_graph=True,
         resistance_graph_r_cut_ohm=0.0,
         resistance_network=True,
     )
     nets = {n["net"]: n for n in report["extraction"]["resistance_graph"]["nets"]}
-    assert nets["NT"]["network"] == {
-        "written": "legacy",
-        "resistor_count": None,
-        "fallback_reason": "terminal_mismatch",
-    }
-    assert not _trunk_network_cards(out)
+    trunk = nets["NT"]
+    assert trunk["network"]["written"] == "reduced"
+    assert "via@3.0000,2.2850" in trunk["terminals"]
+    cards = _trunk_network_cards(out)
+    assert trunk["network"]["resistor_count"] == len(cards)
+    nodes = {node for a, b, _ in cards.values() for node in (a, b)}
+    assert nodes == {"NT", *(f"NT__t{i}" for i in range(5))}
 
 
 def test_pex_resistance_network_mom_rlc_override_wins(tmp_path):
@@ -468,7 +468,9 @@ def test_resistance_graph_echo_carries_network_block():
     echo = _resistance_graph_echo(parasitics, 0.0)
     assert echo["resistance_network"] is True
     assert echo["nets"][0]["network"]["written"] == "reduced"
+    assert (echo["graph_derived_nets"], echo["legacy_nets"]) == (1, 0)
     plain = _resistance_graph_echo({"nets": parasitics["nets"]}, None)
+    assert (plain["graph_derived_nets"], plain["legacy_nets"]) == (0, 1)
     assert "resistance_network" not in plain
     assert "network" not in plain["nets"][0]
     assert json.dumps(echo["nets"][0])  # JSON-clean

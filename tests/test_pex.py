@@ -7192,7 +7192,6 @@ def test_attach_removes_sharded_leg_maps_only_after_full_success(
         ({"attach": "m.json", "backend": "local"}, "requires backend 'batch'"),
         ({"submit_only": True, "resume": True}, "--resume"),
         ({"submit_only": True, "extract_only": True}, "--extract-only"),
-        ({"submit_only": True, "device_only_leg": True}, "--device-only-leg"),
         ({"submit_only": True, "measure_command": ["x"]}, "--measure-command"),
     ],
 )

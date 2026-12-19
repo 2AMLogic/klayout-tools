@@ -10,12 +10,14 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import sim_batch_receipt
+from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
 )
 from .sim_batch_runner_version import newly_launched_version_refusal
+from .sim_batch_transport import BATCH_LAUNCH_CREDENTIALS_CODE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -148,21 +150,24 @@ def _launch_attached_if_unlaunched(
     notify: Callable[[str], None],
     admit_dispatch: Callable[[], None] | None = None,
     launch_kwargs: dict[str, Any] | None = None,
-) -> str | None:
+) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
     #3896), but only while the fleet has published no ``status.json`` -- one
     that exists means a launch already happened, and a second would
-    double-bill. Returns the launch timestamp, or ``None`` when no launch was
-    needed."""
+    double-bill. Returns the launch timestamp and what the launch waited
+    through for capacity (issue #9729), or ``(None, None)`` when no launch
+    was needed."""
     from .sim_batch import _read_status, _run_subprocess, launch_job
 
     run = runner if runner is not None else _run_subprocess
     if _read_status(config, job_id, run) is not None:
         notify("launched")
-        return None
+        return None, None
     if admit_dispatch is not None:
         admit_dispatch()
-    launch_job(config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {}))
+    observed = launch_job(
+        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
+    )
     launched_at = now()
     notify("launched")
     sys.stderr.write(
@@ -170,7 +175,7 @@ def _launch_attached_if_unlaunched(
         "launched; launched it\n"
     )
     sys.stderr.flush()
-    return launched_at
+    return launched_at, observed
 
 
 def _try_reattach_job(
@@ -184,9 +189,8 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. A client interrupt is never swallowed, and a poll-budget
-    overrun is returned as is -- that job may still be running, so
-    resubmitting would bill it twice.
+    past its grace. Client interrupts and credential failures propagate.
+    A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
     (``"that shard"`` for a fleet shard, ``"the request"`` for the single-job
@@ -197,6 +201,8 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
+        if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
+            raise
         print(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc}); "
             f"submitting {resubmit_what} again",

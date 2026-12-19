@@ -7,6 +7,11 @@ verbatim warning and refusal messages (part of the JSON contract,
 verb's own error class and no-fallback suffix, and that
 ``sim_batch.assess_job_ceiling`` is looked up on the module at call time, so
 ``monkeypatch.setattr(sim_batch, ...)`` reaches it as before.
+
+``enforce`` (issue #9787) is ``klt drc``'s opt-in: an over-ceiling bound is
+refused whatever check mode the request resolved to -- DRC accepts no
+``batch.job_ceiling_check`` key, so a verb that only refused under ``enforce``
+would still submit -- and the assessment reports the check that was applied.
 """
 
 from __future__ import annotations
@@ -54,7 +59,14 @@ VERBS = {
 }
 
 
-def _check(verb: str, config, timeout_s: float, assessment: dict, monkeypatch):
+def _check(
+    verb: str,
+    config,
+    timeout_s: float,
+    assessment: dict,
+    monkeypatch,
+    enforce: bool = False,
+):
     err_cls, timeout_flag, no_fallback, _ = VERBS[verb]
     calls: list[dict] = []
 
@@ -70,6 +82,7 @@ def _check(verb: str, config, timeout_s: float, assessment: dict, monkeypatch):
         timeout_flag=timeout_flag,
         err_cls=err_cls,
         no_fallback=no_fallback,
+        enforce=enforce,
     )
     assert calls == [
         {"unit_count": 1, "per_unit_timeout_s": timeout_s, "config": config}
@@ -104,6 +117,31 @@ def test_over_the_ceiling_under_enforce_is_refused_verbatim(verb, capsys, monkey
     assert str(err.value) == (
         f"backend 'batch' refused before submission: {VERBS[verb][3]} {VERBS[verb][2]}"
     )
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("check", sim_batch.JOB_CEILING_CHECK_MODES)
+@pytest.mark.parametrize("verb", sorted(VERBS))
+def test_enforce_refuses_over_the_ceiling_whatever_the_check_mode(
+    verb, capsys, monkeypatch, check
+):
+    err_cls = VERBS[verb][0]
+    with pytest.raises(err_cls) as err:
+        _check(verb, None, 110.0, {**OVER, "check": check}, monkeypatch, enforce=True)
+    assert err.value.code == sim_batch.BATCH_JOB_CEILING_CODE
+    assert str(err.value) == (
+        f"backend 'batch' refused before submission: {VERBS[verb][3]} {VERBS[verb][2]}"
+    )
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("verb", sorted(VERBS))
+def test_enforce_within_the_ceiling_reports_the_applied_check(
+    verb, capsys, monkeypatch
+):
+    assessment = _check(verb, None, 110.0, WITHIN, monkeypatch, enforce=True)
+    assert assessment == {**WITHIN, "check": "enforce"}
+    assert WITHIN["check"] == "warn"
     assert capsys.readouterr().err == ""
 
 

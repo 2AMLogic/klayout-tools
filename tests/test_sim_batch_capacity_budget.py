@@ -12,13 +12,15 @@ is named on stderr, and the end-of-run summary counts the shards that never
 launched.
 
 Fakes come from ``test_sim_batch``; the launch-aware runner and the ``_fleet``
-helper from ``test_sim_batch_capacity_retry``.
+helper from ``test_sim_batch_capacity_retry``. Also the capacity wait a shard
+reports (issue #9729): the budget as configured, never its remaining share.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -26,6 +28,7 @@ import test_sim_batch_capacity_retry as retry_tests
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_capacity import CapacityWait
 from test_sim_batch import (
     FAKE_BUCKET,
     _config,
@@ -168,6 +171,24 @@ def test_the_budget_clock_is_per_shard_only_when_the_cap_queues_shards(
     clock.now = 700.0  # the run-wide deadline is spent
     assert fleet.shard_config().capacity_wait_s == (600.0 if per_shard else 0.0)
     assert fleet.budget_spent.is_set() is (not per_shard)
+
+
+def test_a_shards_launch_budget_never_rewrites_the_configured_one(
+    tmp_path, monkeypatch
+):
+    # Issue #9729: an uncapped shard launched 250 s into the run may wait only
+    # the 350 s left, but the capacity wait it reports is the configured 600 s.
+    clock = _FakeClock()
+    fleet, _ = _fleet_run(
+        tmp_path, monkeypatch, clock, hosts=3, max_concurrent=None, wait_s=600
+    )
+    fleet.config = replace(fleet.config, capacity_wait=CapacityWait(600.0, "flag"))
+
+    clock.now = 250.0
+    shard_config = fleet.shard_config()
+
+    assert shard_config.capacity_wait_s == 350.0
+    assert shard_config.capacity_wait == CapacityWait(600.0, "flag")
 
 
 @pytest.mark.parametrize("max_concurrent", [1, None])
@@ -348,7 +369,12 @@ def test_a_run_that_leaves_a_shard_unlaunched_exits_non_zero_naming_the_shard(
     _write_body(tmp_path)
     path = _sharded_set_request(tmp_path, "req.json")
 
-    assert main(["sim", path, "--format", "json"]) == EXIT_CORNER_ERRORED
+    # ``--capacity-retries 0`` keeps the refusal final; the default (#9725)
+    # would recover the shard in a retry pass.
+    assert (
+        main(["sim", path, "--capacity-retries", "0", "--format", "json"])
+        == EXIT_CORNER_ERRORED
+    )
 
     captured = capsys.readouterr()
     report = json.loads(captured.out)
@@ -395,6 +421,7 @@ def _resume_two_launched_shards(tmp_path, monkeypatch, *, expire_shard_1, refuse
             "provision_script_path": str(_provision_script(tmp_path)),
             "poll_interval_s": 0.0,
             "max_concurrent_jobs": 1,
+            "capacity_retries": 0,  # a refused replacement stays unlaunched
         },
     }
     _, _, environment = fleet(resume=True, request=request)

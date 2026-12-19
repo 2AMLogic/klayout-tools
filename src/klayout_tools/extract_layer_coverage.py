@@ -70,3 +70,38 @@ def capture_layout_coverage(
         warnings=warnings,
         substrate_net=deck.substrate_net,
     )
+
+
+def _unread_stream_layers(
+    layout: kdb.Layout, deck: ExtractionDeck
+) -> list[tuple[int, tuple[int, int]]]:
+    """Every ``(layer_index, (layer, datatype))`` present in ``layout`` that
+    is a **different purpose of a GDS layer number this deck does read** --
+    the candidate set :func:`_unpromoted_def_pin_geometry` tests a label's
+    position against (issue #2473).
+
+    Not simply "everything in ``run_extract``'s stream-side
+    ``ignored_layers``", deliberately. A real DEF->GDS merge always carries
+    at least one full-die marker polygon that the connectivity graph also
+    never reads -- open_pdks' own ``sky130A.map`` ends with ``DIEAREA ALL
+    235 4``, so ``235/4`` covers the whole die and therefore sits under
+    *every* pin label. Reporting it would attach a second, misleading
+    ``(layer, datatype)`` to the very scenario this check exists for.
+
+    Restricting to another datatype of a layer number already in
+    :attr:`ExtractionDeck.connectivity_layers` is exactly the mechanism
+    being diagnosed: the port rectangle lands on its own layer's LEF
+    ``PIN``/``LEFPIN`` *purpose* instead of its conductor purpose (sky130's
+    ``li1``: ``67/16`` rather than ``67/20``, both layer ``67``; the same
+    holds for ``met1``..``met5`` at ``68/16``..``72/16``). A die outline,
+    an ``areaid``, or any other marker on a layer number the deck has no
+    conductor on is excluded by construction."""
+    connectivity = deck.connectivity_layers
+    read_layer_numbers = {layer for layer, _datatype in connectivity}
+    unread: list[tuple[int, tuple[int, int]]] = []
+    for layer_index in layout.layer_indexes():
+        info = layout.get_info(layer_index)
+        pair = (info.layer, info.datatype)
+        if pair not in connectivity and info.layer in read_layer_numbers:
+            unread.append((layer_index, pair))
+    return unread

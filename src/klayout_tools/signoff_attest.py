@@ -6,9 +6,9 @@ declares, and emits the artifact-anchored ``"generic"`` envelope that
 ``klt signoff --manifest`` already knows how to bind (issue #2718 --
 :data:`~klayout_tools.signoff._ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE`,
 :func:`~klayout_tools.signoff._generic_item_binding_refusal`,
-:func:`~klayout_tools.signoff._generic_artifact_binding`). No second envelope
-format: the output *is* a generic envelope, graded by the existing manifest
-path with no special bypass.
+:func:`~klayout_tools.signoff_evidence_pin.generic_artifact_binding`). No
+second envelope format: the output *is* a generic envelope, graded by the
+existing manifest path with no special bypass.
 
 Why it exists. Before this module a block that wanted an honest ``met`` on
 items 1/9/10 had to hand-write the inventory, a hash-computing generator, a

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+from typing import TypeGuard
 
 from .netlist_block import space_separate_subckt_ports, uncomment_xschem_wrapper
 from .netlist_block_wrapper import DeckScope
@@ -98,6 +99,35 @@ def _wrap_implicit_top(text: str, layout_top: str) -> tuple[str, bool]:
     return "\n".join(assembled), True
 
 
+def _wrapper_selected(
+    name: str | None, layout_top: str | None, ref_top: str | None, defined: set[str]
+) -> TypeGuard[str]:
+    """Whether :func:`prepare_reference_top` promotes the wrapper ``name``."""
+    return (
+        name is not None
+        and name.upper() not in defined
+        and _selector_matches_wrapper(ref_top, name, layout_top, defined)
+    )
+
+
+def promoted_wrapper_name(
+    text: str, *, layout_top: str | None, ref_top: str | None
+) -> str | None:
+    """The name of the complete xschem ``**.subckt`` wrapper
+    :func:`prepare_reference_top` promotes for these selectors, else ``None``.
+
+    Issue #9731: a text pre-pass that runs before top handling asks this to
+    treat the wrapper's ports as declared interface nets exactly when the
+    prepared reference will have them.
+    """
+    name = uncomment_xschem_wrapper(text, require_complete=True)[1]
+    return (
+        name
+        if _wrapper_selected(name, layout_top, ref_top, defined_subckt_names(text))
+        else None
+    )
+
+
 def prepare_reference_top(
     text: str, *, layout_top: str | None, ref_top: str | None
 ) -> tuple[str, str | None, str | None, bool]:
@@ -107,11 +137,7 @@ def prepare_reference_top(
     """
     defined = defined_subckt_names(text)
     promoted, wrapper_name, _, _ = uncomment_xschem_wrapper(text, require_complete=True)
-    if (
-        wrapper_name is not None
-        and wrapper_name.upper() not in defined
-        and _selector_matches_wrapper(ref_top, wrapper_name, layout_top, defined)
-    ):
+    if _wrapper_selected(wrapper_name, layout_top, ref_top, defined):
         promoted = _space_promoted_header_ports(text, promoted)
         source_top = wrapper_name.upper() if ref_top is None else ref_top
         return promoted, wrapper_name, source_top, True

@@ -264,7 +264,7 @@ gh pr view "$PR_NUMBER" --comments
 | Same defect **re-litigated**, comparison **ambiguous**, only one rejection exists, or the chain is no longer converging | **Keep parked** | Comment the *specific* human judgment needed, guarded by a `<!-- champion:capped-pr-parked:<latest-rejection-comment-id> -->` marker (id copied verbatim, never a head SHA; informational — suppression never matches its spelling); suppression is a single key-spelling-tolerant episode check — skip when any park marker is at or after the latest rejection's edit time, so an edited rejection starts a fresh episode and gets a fresh verdict, and skip on any park marker at all when the thread holds no Judge rejection (`none` key, #13880) — keeping the 10-minute cron from re-posting per tick; change no labels |
 | The **approach** (not the implementation) is the problem — repeated design rejections, superseded premise | **Recommend closing, route to the operator** | Comment with `<!-- champion:capped-pr-close-recommended -->` and add `loom:operator` (keeping `loom:blocked`); **do not close the PR** — Champion routes, the human decides |
 
-**Rationale**: This is the *same* forward-progress mechanism as the sweep's in-sweep distinct-defect grace cycle (`sweep.md` → "Doctor-cycle cap"), applied at a different decision point — periodically, post-mortem, with the complete history rather than the dying sweep's local context. There is **no hard grant cap**: repeat grants are allowed as long as each new rejection shows fresh progress, because the anti-thrash guarantee comes from re-applying the test every round, not from a counter. Nor is there a double-grant path: a PR only reaches `loom:blocked` after the sweep-side single-use exception was consumed or was not applicable.
+**Rationale**: This is the *same* forward-progress mechanism as the sweep's in-sweep distinct-defect grace cycle ([Doctor-cycle cap](sweep-execution-model.md#doctor-cycle-cap-sweepmax_doctor_cycles-issue-3668)), applied at a different decision point — periodically, post-mortem, with the complete history rather than the dying sweep's local context. There is **no hard grant cap**: repeat grants are allowed as long as each new rejection shows fresh progress, because the anti-thrash guarantee comes from re-applying the test every round, not from a counter. Nor is there a double-grant path: a PR only reaches `loom:blocked` after the sweep-side single-use exception was consumed or was not applicable.
 
 **Entry guards**: the label pair alone is not proof of a cap block. Skip PRs also carrying `loom:operator`, keep parked any PR whose history shows no cap block (fewer than two Judge rejections, no `doctor cycle exhausted` line), and never grant over an explicit human hold (`hold until` / `wait until` / `defer` / `not before` / `do not start` phrasing — the sweep's explicit-hold convention).
 
@@ -555,7 +555,21 @@ monotonically-growing held-PR backlog documented in #6848.
 contents at the PR head SHA) holds any file that carries a privilege and
 covers any file that does not, whatever it is called. `forbiddenDiffPatterns`
 still catches a PR that adds a privilege. Example list for `ci-steps`:
-`["secrets\\.(?!GITHUB_TOKEN\\b)", "secrets:\\s*inherit", "^\\s*environment:", ":\\s*write\\b", "write-all", "id-token", "pull_request_target", "workflow_run", "^\\s*release:", "types:.*released", "wrangler\\s+deploy", "npm\\s+publish", "gh\\s+release"]`.
+`["secrets\\.(?!GITHUB_TOKEN\\b)", "secrets:\\s*inherit", "^\\s*environment:", ":\\s*write\\b", "write-all", "id-token", "pull_request_target", "\\bworkflow_run\\b", "^\\s*release:", "types:.*released", "wrangler\\s+deploy", "npm\\s+publish", "gh\\s+release"]`.
+The `workflow_run` entry is word-bounded (#16412): the privileged thing is
+the `workflow_run` *event*, not the Actions API's plural `.workflow_runs[]`
+response field, which a read-only job may list under `actions: read`. A bare
+`workflow_run` regex matches that field and produced the six kicad-tools holds
+in #16412, each on one untouched jq line. JSON doubles the backslash; in the
+shell array it is `'\bworkflow_run\b'`. **Where the default matcher is supplied**:
+the built-in CI-workflow check uses `PRIVILEGED_CONTENT_PATTERNS` from
+`defaults/.claude/commands/loom/champion-pr-merge.md`.
+`./.loom/scripts/resync-installed.sh` updates that check in the installed
+`.claude/commands/loom/`. A standing-authorization class uses the example
+regexes only if its configuration supplies them in `privilegedContentPatterns`.
+An omitted or empty list supplies no regexes. A repository that copied the
+bare `workflow_run` pattern must update its own configuration to use the
+word-bounded pattern.
 For a class that covers only GitHub workflow YAML, set `"checkWorkflowWriteAll": true`
 to check `write-all` at workflow and job scope instead of matching that text
 in a test name or command. Keep exactly one literal `write-all` pattern as
@@ -704,54 +718,7 @@ schema, the matcher, and the condition vocabulary.
 
 ### Edge Case 14: Follow-on Issue Creation
 
-**Scenario**: Merged PR contains TODOs, FIXMEs, deferred scope sections, or review comments suggesting future work.
-
-**Handling**:
-```bash
-# After merge, scan for follow-on indicators
-# Stage 1: Extract TODO/FIXME from diff with file:line attribution
-TODOS=$(gh pr diff "$PR_NUMBER" | awk '...')  # See champion-pr-merge.md
-
-# Stage 2: Parse PR body for follow-on sections
-FOLLOWON=$(echo "$PR_BODY" | sed -n '/^## Follow-on/,/^## /p')
-
-# Stage 3: Parse review comments for deferred suggestions
-NOTES=$(gh api repos/.../pulls/$PR_NUMBER/comments --jq '...')
-
-# Stage 4: Apply threshold logic
-# - 1+ critical (FIXME/HACK/XXX) -> always create
-# - Explicit follow-on section -> always create
-# - 3+ TODOs -> create consolidated
-# - Otherwise -> skip (too noisy)
-
-# Stage 5: Duplicate detection
-EXISTING=$(gh issue list --search "Follow-on from PR #$PR_NUMBER" --limit 500)
-
-# Stage 6: Create issue with proper linking
-./.loom/scripts/create-issue.sh --title "Follow-on: Work identified in PR #$PR_NUMBER" --label "$LABEL"
-```
-
-**Decision**: **Create follow-on issue if thresholds met** - captures future work.
-
-**Rationale**: Prevents valuable context about follow-on work from being lost when PRs merge. TODOs in code, deferred scope items, and review suggestions become trackable issues.
-
-**Threshold Logic**:
-
-| Indicator | Threshold | Action |
-|-----------|-----------|--------|
-| Critical patterns (FIXME, HACK, XXX) | 1+ | Always create |
-| Explicit follow-on section | Any | Always create |
-| Standard TODOs | 3+ | Create consolidated |
-| Below threshold | < 3 TODOs, no sections | Skip |
-
-**Follow-on Issue Labeling**: Follow-on issues are created with the `loom:triage` label (Curator admission first, #11820).
-
-**Edge Cases Within Follow-on**:
-
-1. **PR with no original issue**: Use PR title instead of issue title for context
-2. **TODO without colon**: Pattern requires `TODO:` not just `TODO` to avoid false positives
-3. **Multi-line TODOs**: Only first line captured, truncated at 200 chars
-4. **Duplicate follow-on issue exists**: Search before creation, skip if found
+Use Step 5.5 in `.claude/commands/loom/champion-pr-merge.md` after merge. For example, three TODOs added as parser fixtures are example inputs. When the linked issue is complete, leave them in the PR. For a demonstrated failure that persists on the merged revision, Step 5.5 checks existing coverage and uses `create-issue.sh` to file uncovered work in triage.
 
 ---
 
@@ -772,7 +739,7 @@ EXISTING=$(gh issue list --search "Follow-on from PR #$PR_NUMBER" --limit 500)
 | Test-only changes | Allow | Standard criteria apply |
 | Human holds PR (removes `loom:pr`) | Skip | Not a merge candidate without `loom:pr` |
 | Multiple linked issues | Allow | Verify all closed (each is gated independently by the out-of-band AC gate below) |
-| Linked issue's AC names a live-source / real-run / over-time step, with no `loom:ac-verified` marker at the merged head | **Merge, but hold the issue's close** (#6883) | `classify-ac-verification.sh` exit `12`/`13`/`1` → reopen if GitHub auto-closed, comment quoting the unmet criterion verbatim (idempotent `<!-- champion:ac-hold pr=<N> sha=<head> -->`), add `loom:operator`. Exits `0`/`10`/`11` close exactly as before — a body with no AC checklist is a byte-for-byte no-op |
+| Linked issue's AC names a live-source / real-run / over-time step, with no `loom:ac-verified` marker at the merged head | **Merge, but hold the issue's close** (#6883) | The daemon holds on `classify-ac-verification.sh` exit `12`/`13` only, notice first: comment quoting the unmet criterion verbatim (idempotent `<!-- champion:ac-hold pr=<N> sha=<head> -->`), then reopen if GitHub auto-closed, then add `loom:operator`; a notice that cannot be posted holds nothing — issue left as found, retried next tick (#17154). Exit `1` is no verdict: issue left as found, WARNING recorded, retried next tick — never held. Exits `0`/`10`/`11` close exactly as before — a body with no AC checklist is a byte-for-byte no-op |
 | Mixed-state CI | Fail on `fail`/`cancel` | `pending` defers; `skipping` is OK |
 | Unknown critical file | Miss | Needs pattern update |
 | Critical file matched (no version-only carve-out) | **Durable hold, not a retry** (#6879) | Comment once behind `<!-- champion:critical-file-hold -->`, add `loom:blocked` (#11861), keep `loom:pr`; releases when a later push matches no pattern (removes `loom:blocked`, posts `<!-- champion:critical-file-hold-cleared -->`) or when the operator hand-removes it at the held head (#9016; a new head re-arms); `loom:auto-merge-ok` does not release it |
@@ -784,7 +751,7 @@ EXISTING=$(gh issue list --search "Follow-on from PR #$PR_NUMBER" --limit 500)
 | PR matches an operator-declared standing authorization class (`champion.standingAuthorizations`, #6850) and every stated condition holds | Allow | The `merge-risk` criterion passes without the four-axis judgment; runs after the sticky-hold precheck and docs-only fast path, orthogonal to `loom:auto-merge-ok`; no config present = unchanged behavior |
 | API rate limit | Error | Comment and continue |
 | Multiple approvals | Allow | Label is source of truth |
-| Follow-on indicators found | Create | If thresholds met |
+| Follow-on indicators found | Inspect | File verified, uncovered work under Step 5.5 |
 
 ---
 

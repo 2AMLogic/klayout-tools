@@ -52,7 +52,15 @@
               "properties": {
                 "job_id": { "type": "string" },
                 "last_state": { "type": "string" },
-                "interrupted_observations": { "type": "integer", "minimum": 0 }
+                "interrupted_observations": { "type": "integer", "minimum": 0 },
+                "error": {
+                  "type": "object",
+                  "required": ["message", "code"],
+                  "properties": {
+                    "message": { "type": "string" },
+                    "code": { "type": ["string", "null"] }
+                  }
+                }
               }
             }
           },

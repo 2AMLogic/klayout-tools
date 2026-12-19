@@ -333,4 +333,10 @@ export interface Layout {
    * "Schematic" section. See `LayoutSchematic`.
    */
   schematic?: LayoutSchematic;
+  /**
+   * Optional per-block 3D FEM/electrostatic coupling export filename
+   * (`<slug>.em-export.json`, relative to `blocks/<slug>/output/`), detected
+   * at build time by `loadLayouts.ts` and staged by `copy-renders.mjs`.
+   */
+  em_export_file?: string;
 }

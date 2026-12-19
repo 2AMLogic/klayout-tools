@@ -324,7 +324,15 @@ def merged_runset_extract(
     Options requiring a richer parasitic model are refused by name here,
     from the same table as ``klt extract``, apart from the options
     the merged route supports. The curated leg selects port names and the
-    geometric correspondence binds their physical clusters to runset nodes."""
+    geometric correspondence binds their physical clusters to runset nodes.
+
+    The three pin-promotion controls ``--top-cell-pins`` / ``--def-pins`` /
+    ``--pin-source-cells`` (issue #9556) are refused too: a merged leg's top
+    ports are the runset's own, or the ``--pins`` set
+    :func:`~klayout_tools.pex_merged_pins.bind_declared_ports` binds by
+    correspondence. A control applied to the curated side would change which
+    curated nets are pins without changing the ports the leg declares, so
+    accepting it would be the silent drop refusal exists to prevent."""
     from . import extract_runset
     from .extract_preflight import require_declared_set_for_rename
 
@@ -337,6 +345,9 @@ def merged_runset_extract(
             "pdk_root": options.pdk_root,
             "deck_options": options.deck_options,
             "tie_declared_pins": options.tie_declared_pins,
+            "top_cell_pins_only": options.top_cell_pins_only,
+            "def_pins": options.def_pins,
+            "pin_source_cells": options.pin_source_cells,
             "critical_nets": options.critical_nets,
             "critical_net_patterns": options.critical_net_patterns,
             "critical_net_all": options.critical_net_all,

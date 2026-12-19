@@ -12,6 +12,7 @@ import pytest
 
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import _openroad_engine as engine
+from klayout_tools import _openroad_process as process
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -217,7 +218,7 @@ def test_timeout_keeps_partial_byte_streams_without_adding_timeout(
             return self.returncode
 
         def communicate(self, timeout=None):
-            assert timeout is None
+            assert timeout == process._WAIT_INTERVAL_S  # a runner's deadline follows
             raise subprocess.TimeoutExpired(
                 self.argv, 2, output=b"partial out\n", stderr=b"partial err\n"
             )

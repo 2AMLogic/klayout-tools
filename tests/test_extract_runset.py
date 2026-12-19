@@ -260,6 +260,7 @@ def test_no_netlist_writes_nothing(tmp_path, fake_klayout):
 
 
 def test_provenance_runset_block(tmp_path, fake_klayout):
+    (tmp_path / ".git").mkdir()
     gds, deck = _inputs(tmp_path)
     report = run_extract(
         gds,
@@ -270,7 +271,7 @@ def test_provenance_runset_block(tmp_path, fake_klayout):
         deck_vars={"run_mode": "flat"},
     )
     runset = report["provenance"]["runset"]
-    assert runset["deck_file"] == deck
+    assert runset["deck_file"] == {"scope": "repo", "path": "pdk.lvs"}
     assert runset["deck_vars"] == {"run_mode": "flat"}
     assert runset["content_hash"].startswith("sha256:")
     assert runset["klayout_application_version"] == "0.30.12"

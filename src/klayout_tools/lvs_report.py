@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING, Any
 
 from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_device_class_pairs import device_class_pairs_option
-from .lvs_netgen_sources import (
-    tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
-)
+from .lvs_ignore_devices import ignore_devices_echo
+from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_replay import _same_nets_echo
+from .lvs_resistor_offset import apply_resistor_fixed_offset_option
 
 if TYPE_CHECKING:
     from .lvs_gate_level_preparation import _GateLevelPreparation
@@ -50,6 +50,7 @@ def assemble_lvs_report(
     layout_input_role: Any,
     layout_circuit: Any,
     layout_abstracted_cells: Any,
+    layout_ignored_device_cells: Any = (),
     layout_pin_options_echo: dict[str, Any] | None = None,
     reference_circuit: Any,
     reference_form: Any,
@@ -104,7 +105,7 @@ def assemble_lvs_report(
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
-    from .lvs_include_closure import closure_environment
+    from .lvs_include_closure import closure_environment, reference_closure
     from .lvs_label_coverage import pin_set_difference
     from .verilog_module_names import reference_module_names
 
@@ -178,6 +179,15 @@ def assemble_lvs_report(
         resolve_deck_options=True,
         include_klayout_version_mismatch=True,
     )
+    # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
+    # field by git's verdict on that path (a `.git`-less copy of a checkout
+    # under an unrelated repository reports `external`); `common_repo_root`
+    # still picks the one root per report (#5631).
+    repo_root = common_repo_root(
+        [layout_hash_source, reference_netlist_path],
+        find_repo_root=env_provenance.find_checkout_root,
+    )
+    pdk_root = (reference_pdk_info or {}).get("root")
     if reference_pin_order_sources:
         # Issue #2693: *which* pin-order sources this compare's cell pin
         # orders came from -- one record per file read, in read order. A
@@ -186,15 +196,11 @@ def assemble_lvs_report(
         # instantiated SRAM macro), so `provenance.pdk` alone cannot answer
         # "where did this cell's pin order come from". Omitted entirely for
         # every other `reference.form`, which reads no pin-order source at
-        # all -- never a spuriously present empty list.
-        provenance["pin_order_sources"] = _tokenise_pdk_pin_order_sources(
-            reference_pin_order_sources, (reference_pdk_info or {}).get("root")
+        # all -- never a spuriously present empty list. Issue #9778: paths in
+        # the `$PDK_ROOT`/repo-relative spelling, like `reference_conversion`.
+        provenance["pin_order_sources"] = portable_pin_order_sources(
+            reference_pin_order_sources, pdk_root, repo_root
         )
-
-    repo_root = common_repo_root(
-        [layout_hash_source, reference_netlist_path],
-        find_repo_root=env_provenance.find_repo_root,
-    )
     report = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,
@@ -218,14 +224,11 @@ def assemble_lvs_report(
         # options. Absent when not requested (byte-identical reports).
         **({"def_net_names": True} if opts.def_net_names else {}),
         **({"def_pins": opts.def_pins_echo} if opts.def_pins_echo is not None else {}),
-        # Issue #2853: the applied `layout.abstract_cells`/
-        # `abstract_cell_lef` black-box abstraction and its per-cell report
-        # -- see `_layout_abstraction_echo`. Absent when no abstraction was
-        # requested, so those reports stay byte-identical to before.
+        # Issues #2853/#9874: abstraction and ignored-device-cell echoes.
         **_layout_abstraction_echo(opts.layout_abstraction, layout_abstracted_cells),
-        # Issue #8203: the applied `layout.top_cell_pins`/`declared_pins`/
-        # `pin_source_cells`/`rename_declared_pins` pin restrictions. Absent
-        # when none was requested, so those reports stay byte-identical.
+        **ignore_devices_echo(
+            opts.ignore_devices_in_cells, layout_ignored_device_cells
+        ),
         **(layout_pin_options_echo or {}),
         # Issue #8306: the applied `layout.form` conversion context, for replay.
         **opts.layout_conversion_echo,
@@ -253,7 +256,7 @@ def assemble_lvs_report(
         **_reference_conversion_echo(
             reference_form,
             reference_spec,
-            reference_pin_order_files,
+            portable_pin_order_files(reference_pin_order_files, pdk_root, repo_root),
             source_cards=opts.source_cards,
         ),
         # Issue #589: the effective `options.parameter_tolerance`, echoed so a
@@ -342,6 +345,7 @@ def assemble_lvs_report(
             # Issue #8191: the effective boolean (`false` when omitted). The
             # applied normalisations are disclosed in `mismatches[]`.
             "normalize_stacks": opts.normalize_stacks,
+            **apply_resistor_fixed_offset_option(opts.apply_resistor_fixed_offset),
             **({"derive_net_anchors": True} if opts.derive_net_anchors else {}),
         },
         # Issue #1998: every `hints.equivalent_pins` grouping actually passed
@@ -472,6 +476,7 @@ def assemble_lvs_report(
                 if prepared_reference is not None
                 else sha256_file(reference_netlist_path)
             ),
+            **reference_closure(reference_netlist_path, reference_form, repo_root),
             "extracted_netlist": extracted_netlist_path,
             **(
                 prepared_reference.module_names
@@ -491,5 +496,5 @@ def assemble_lvs_report(
         report,
         portable=portable_paths,
         request_dir=request_dir,
-        pdk_root=(reference_pdk_info or {}).get("root"),
+        pdk_root=pdk_root,
     )

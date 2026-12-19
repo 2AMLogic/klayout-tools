@@ -37,9 +37,10 @@
 #      ever checked out in the dedicated worktree
 #   3. Writes a `.loom-managed` sentinel so merge-pr.sh / loom-clean will
 #      remove the worktree on PR merge
-#   4. Runs the primary checkout's `.loom/hooks/post-worktree.sh` provisioning
-#      hook once from the worktree after each successful create or refresh
-#      (#15045), so review checkouts get the same project setup the Builder's
+#   4. Runs the primary checkout's `post-worktree.sh` provisioning hook
+#      (`.loom-project/hooks/`, else the legacy `.loom/hooks/`) once from the
+#      worktree after each successful create or refresh (#15045), so review
+#      checkouts get the same project setup the Builder's
 #      worktrees get (#926) — e.g. an editable-install repo re-points its
 #      environment at the PR's code instead of the main checkout's
 #
@@ -101,7 +102,8 @@ instead. If the primary clone holds the branch, pr-<PR_NUMBER> is created
 detached at the PR head sha instead (review only; the output says so).
 
 After each successful create or refresh (not a failed refresh), runs the
-primary checkout's executable .loom/hooks/post-worktree.sh from the worktree
+primary checkout's executable post-worktree.sh (.loom-project/hooks/, else the
+legacy .loom/hooks/, #16396) from the worktree
 with <worktree path> <branch> <PR number> (#15045); a missing hook is skipped
 and a failing one only warns on stderr.
 
@@ -260,8 +262,19 @@ link_mcp_json() {
 # absent or non-executable hook is skipped silently; a failing hook only warns
 # (on stderr — callers capture stdout, whose last line must stay the worktree
 # path, so hook output is routed to stderr) and the checkout stays usable.
+#
+# The hook resolves from the consumer-owned `.loom-project/hooks/` first and
+# the legacy `.loom/hooks/` second, the same order as worktree.sh (#16396):
+# `.loom/hooks/` is a directory a linked install replaces with a read-only
+# symlink, so it can no longer be where a repo keeps its own hook.
 run_post_worktree_hook() {
-    local hook="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+    local hook="$REPO_ROOT/.loom-project/hooks/post-worktree.sh"
+    if [[ -x "$hook" && -e "$REPO_ROOT/.loom/hooks/post-worktree.sh" ]]; then
+        print_warning "Both .loom-project/hooks/post-worktree.sh and .loom/hooks/post-worktree.sh exist; running the .loom-project/ copy. Remove the .loom/hooks/ copy once you have confirmed which one is right." >&2
+    fi
+    if [[ ! -x "$hook" ]]; then
+        hook="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+    fi
     [[ -x "$hook" ]] || return 0
     local branch="${HEAD_BRANCH:-}"
     if [[ -z "$branch" ]]; then

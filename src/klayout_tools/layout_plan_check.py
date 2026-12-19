@@ -36,6 +36,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ._c_stdout import read_layout
 from .layout_plan import LayoutPlanError, validate_layout_plan_document
 
 SCHEMA_VERSION = 1
@@ -71,7 +72,7 @@ def _load_group_bboxes(
 
     layout = kdb.Layout()
     try:
-        layout.read(gds_path)
+        read_layout(layout, gds_path)
     except Exception as exc:  # pya raises RuntimeError for unreadable streams
         raise LayoutPlanCheckError(
             f"could not read layout '{gds_path}': {exc}"

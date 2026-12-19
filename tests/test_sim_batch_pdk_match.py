@@ -300,13 +300,13 @@ def test_require_pdk_match_checks_every_sharded_member(tmp_path, monkeypatch):
     assert corners[1]["diagnostics"][0]["code"] == "pdk_stamp_mismatch"
 
 
-@pytest.mark.parametrize("kind", ["decks", "commands"])
-def test_pdk_gate_refuses_non_corner_requests(kind, tmp_path):
-    entries = [{"id": "one", "deck": "one.sp"}] if kind == "decks" else []
+def test_pdk_gate_refuses_command_list_requests(tmp_path):
+    # A deck-list request takes the gate too (issue #9399): it is the
+    # dispatcher that keeps it on batch, refusing any other backend.
     path = _write_request(
-        tmp_path, {kind: entries, "options": {"require_pdk_match": True}}
+        tmp_path, {"commands": [], "options": {"require_pdk_match": True}}
     )
-    with pytest.raises(sim.SimError, match="only to batch corner requests"):
+    with pytest.raises(sim.SimError, match="only to batch corner and deck-list"):
         sim.run_sim(str(path))
 
 

@@ -28,7 +28,7 @@ extract_parasitic_body -> extract_parasitics_emit -> extract_parasitics``.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
@@ -115,6 +115,42 @@ def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> st
     while f"{base}{suffix}{counter}" in existing:
         counter += 1
     return f"{base}{suffix}{counter}"
+
+
+def _deck_net_names(named: Iterable[tuple[int, str]]) -> dict[int, str]:
+    """``{net_id: the node name the written deck gives that net}`` for
+    ``named`` -- each net's id and the name it is written under (its identity
+    name, or its write-time alias), in circuit order (issue #9557).
+
+    ``NetlistSpiceWriter`` hands every net ``tl::unique_name`` of its name
+    over the names it has already given out, so a label drawn on several
+    disconnected nets is written ``NAME``, ``NAME$1``, ``NAME$2``, ... The
+    suffix exists only in the deck: in the circuit every one of those nets is
+    still ``NAME``, so a leg minted from the bare label could not be told
+    apart. This is the writer's own rule, its bitwise search for the next
+    free ``$<n>`` included (a drawn ``NAME$1`` label takes part in the
+    numbering); ``tests/test_pex_device_only_split_label.py`` keeps the two
+    in step by comparing against a live writer run. A net the deck renames
+    through a write-time alias (``spice_net_aliases``) is passed under that
+    alias: the caller puts it in ``named`` in place of the identity name.
+    """
+    taken: set[str] = set()
+    deck_names: dict[int, str] = {}
+    for net_id, name in named:
+        deck_name = name
+        if deck_name in taken:
+            # The writer's search: keep every high bit whose candidate is
+            # already taken and drop the rest -- `t` for a run of taken
+            # suffixes ``1..t``, so the next free one is ``t + 1``.
+            index = 0
+            for bit in range(30, -1, -1):
+                index |= 1 << bit
+                if f"{name}${index}" not in taken:
+                    index &= ~(1 << bit)
+            deck_name = f"{name}${index + 1}"
+        taken.add(deck_name)
+        deck_names[net_id] = deck_name
+    return deck_names
 
 
 def _terminal_star_positions_um(terminal_refs: list[Any]) -> list[tuple[float, float]]:
@@ -296,6 +332,7 @@ def emit_reduced_network(
     record_slice_topology: bool,
     *,
     read_capacitance_ff: Callable[[Any], float],
+    leg_base: str,
 ) -> tuple[Any, str, list[int], list[dict[str, Any]], int, float]:
     """Emit one net's Kron-reduced terminal network (issue #6899; the Stage
     3 netlist step of ``docs/design/extract-fidelity-roadmap.md`` 3.D3):
@@ -303,32 +340,36 @@ def emit_reduced_network(
     -- no hub, no star legs, no series-summed stub resistance in the
     current path.
 
-    The *middle* device terminal (in ``net.each_terminal()`` order -- the
-    same "one position reuses ``net``" convention the distributed ladder
-    uses) keeps the original net object so a promoted pin stays attached,
-    and doubles as this net's coupling/ground attachment point. The net's
+    An explicitly mapped pin keeps the original net and its own node.
+    Otherwise the middle device terminal keeps the original net, which
+    also serves as the coupling attachment point. The net's
     ground capacitance splits equally across the N terminal nodes (the
     documented first-increment rule; per-node capacitance from the graph
     itself is the roadmap's open question). Returns ``(hub, hub_name,
     leg_uids, terminal_reports, device_count, emitted_r_ohm)``.
     ``read_capacitance_ff`` reads each node capacitor's value back for the
-    integrity record (see :func:`_emitted_capacitance_ff`).
+    integrity record (see :func:`_emitted_capacitance_ff`). Each fresh leg
+    is named after ``leg_base``, the node the written deck gives the net
+    (issue #9557).
     """
-    terminal_count = len(terminal_refs)
-    mid_index = terminal_count // 2
+    terminal_count = len(terminal_refs) + int(mapping.pin_index is not None)
+    hub_index = (
+        terminal_count - 1 if mapping.pin_index is not None else terminal_count // 2
+    )
     legs = [net] * terminal_count
     leg_names = [entry["net"]] * terminal_count
     leg_uids = [net_uid] * terminal_count
-    leg_of_graph = [0] * terminal_count
+    leg_of_graph = {graph: i for i, graph in enumerate(mapping.graph_indices)}
+    if mapping.pin_index is not None:
+        leg_of_graph[mapping.pin_index] = hub_index
     node_c_farad = entry["capacitance_ff"] * 1e-15 / terminal_count
     device_count = 0
     terminal_reports: list[dict[str, Any]] = []
     for i, term_ref in enumerate(terminal_refs):
         device = term_ref.device()
         terminal_def = term_ref.terminal_def()
-        leg_of_graph[mapping.graph_indices[i]] = i
-        if i != mid_index:
-            leg_name = _unique_net_name(entry["net"], existing_names, suffix=f"__t{i}")
+        if i != hub_index:
+            leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
             existing_names.add(leg_name)
             legs[i] = circuit.create_net(leg_name)
             leg_names[i] = leg_name
@@ -336,18 +377,6 @@ def emit_reduced_network(
             device.disconnect_terminal(terminal_def.id())
             device.connect_terminal(terminal_def.id(), legs[i])
             leg_uids[i] = integ.add_node(spice_safe_net_name(leg_name), origin_id)
-        node_cap = circuit.create_device(cap_class, f"{instance_name}_n{i}")
-        node_cap.connect_terminal("A", legs[i])
-        node_cap.connect_terminal("B", ground)
-        node_cap.set_parameter("C", node_c_farad)
-        device_count += 1
-        integ.add_ground_capacitor(
-            f"{instance_name}_n{i}",
-            leg_uids[i],
-            ground_uid,
-            read_capacitance_ff(node_cap),
-            origin_id,
-        )
         terminal_reports.append(
             {
                 "device": device.expanded_name(),
@@ -357,8 +386,27 @@ def emit_reduced_network(
                 "leg_net": spice_safe_net_name(leg_names[i]),
                 # The geometry-derived graph terminal this leg was matched
                 # to (issue #6899's terminal mapping).
-                "graph_terminal": graph_report["terminals"][mapping.graph_indices[i]],
+                "graph_terminal": graph_report["terminals"][
+                    mapping.device_groups[i][0]
+                ],
             }
+        )
+        if len(mapping.device_groups[i]) > 1:
+            terminal_reports[-1]["graph_terminals"] = [
+                graph_report["terminals"][j] for j in mapping.device_groups[i]
+            ]
+    for i, leg in enumerate(legs):
+        node_cap = circuit.create_device(cap_class, f"{instance_name}_n{i}")
+        node_cap.connect_terminal("A", leg)
+        node_cap.connect_terminal("B", ground)
+        node_cap.set_parameter("C", node_c_farad)
+        device_count += 1
+        integ.add_ground_capacitor(
+            f"{instance_name}_n{i}",
+            leg_uids[i],
+            ground_uid,
+            read_capacitance_ff(node_cap),
+            origin_id,
         )
     emitted = 0.0
     for k, resistor in enumerate(network.resistors):
@@ -377,8 +425,8 @@ def emit_reduced_network(
             origin_id,
         )
     return (
-        legs[mid_index],
-        leg_names[mid_index],
+        legs[hub_index],
+        leg_names[hub_index],
         leg_uids,
         terminal_reports,
         device_count,

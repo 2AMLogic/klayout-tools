@@ -1370,10 +1370,11 @@ say on this cell are `SB.1`/`SB.2` (SAB width and space), `SB.4`,
 gf180mcu` reports `clean` on the same cells. (`generic` still reports
 `PRES.1`/`PRES.5`/`PRES.6`/`PP.9`, which are not salicide-block rules, and
 every flavour the deck's die-level density rules, as any bare cell does.)
-sky130 and sg13g2 output is unchanged.
+sky130 output is unchanged; sg13g2's `SalBlock` follows rules of its own,
+described under the sg13g2 flavour table below.
 
-| `flavor` | sg13g2 device class | Sheet ρ | Masks drawn over each body |
-| -------- | ------------------- | ------- | -------------------------- |
+| `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
+| -------- | ------------------- | ------- | -------------------- |
 | `"generic"` (default), or `"rsil"` (issue #5288) | `rsil` | 7 Ω/□ | `EXTBlock` `(111, 0)` + `Res` `(24, 0)` |
 | `"rppd"` | `rppd` | 260 Ω/□ | `EXTBlock` + `pSD` `(14, 0)` + `SalBlock` `(28, 0)` |
 | `"rhigh"` | `rhigh` | 1360 Ω/□ | `EXTBlock` + `pSD` + `nSD` `(7, 0)` + `SalBlock` |
@@ -1383,16 +1384,40 @@ excludes `pSD`/`SalBlock`/`nSD` and `rppd` excludes `nSD`, so drawing exactly
 one flavour's `requires` set can only ever extract as that flavour. Flavour
 names are per-family: requesting a sky130-only name (`"high"`/`"xhigh"`) on
 gf180mcu or sg13g2 — or an sg13g2-only name on sky130 — raises a clear error
-listing the flavours that family does expose. As with the marker, no curated
-*DRC* deck checks these masks, so they never affect `klt drc` status.
+listing the flavours that family does expose.
 
-sg13cmos5l (issue #1462) exposes the identical three classes with the
-identical mask sets, transcribed byte-for-byte from `sg13g2`'s own table
-(cmos5l's resistor LVS rules are themselves symlinks into the pinned sibling
-`ihp-sg13g2` checkout) — with one difference: this family's lowest-sheet-rho
-class is reachable by *either* `"generic"` (the cross-family default every
-other family uses) or `"rsil"` (its own literal device-class name), both
-resolving to the identical `EXTBlock` + `Res` mask set.
+The masks do not all sit over the body alone (issue #9799). The PDK's
+`sg13g2_maximal.drc` measures each resistor as `GatPoly | PolyRes` — end heads
+*and* body — so `EXTBlock`, `pSD` and `nSD` cover the whole unit, heads
+included, at no less than `0.18` µm enclosure (`Rsil.e`, `Rppd.b`/`Rppd.d`,
+`Rhi.c`/`Rhi.e`, `pSD.n`), with `nSD` identical to `pSD` (`Rhi.b`); adjacent
+units' masks abut and merge. `SalBlock` stays on the body, `0.20` µm past its
+long edges (`Sal.c`), and each end contact sits *exactly* `0.20` µm from the
+`SalBlock` end — `Sal.e` is the minimum and `Rppd.c`/`Rhi.d` the maximum — so
+the `rppd`/`rhigh` end heads are `0.56` µm long (the PDK's fixed `0.16` µm
+contact plus `0.20` µm either side) rather than `0.42` µm. The body, the
+`PolyRes` marker and so the extracted `L`/`R` are unchanged, and `generic`
+keeps its `0.42` µm head and only gains the `EXTBlock` enclosure. Against the
+PDK's own decks (`klt drc --engine klayout`, IHP-Open-PDK `0.3.0`, KLayout
+`0.30.12`, run 2026-12-11) a `4.0` × `1.0` µm stripe of each flavour reports no
+violation on the main deck and on `sg13g2_maximal.drc`; before the change the
+maximal deck reported `Rsil.e` ×2 (`generic`), `Rppd.b`/`pSD.n` ×4 each and
+`Sal.c`/`Sal.e` ×2 each (`rppd`), and `Rhi.c`/`Sal.c`/`Sal.e` ×2 each
+(`rhigh`). A `0.5` µm-wide body, a three-unit row, a folded 2 × 2 array with
+dummies and `series=true` are clean there too, and `klt drc --deck sg13g2`
+stays `clean`. `Rppd.c`/`Rhi.d` only see the contacts once the masks reach the
+heads, so the old geometry never exercised them. A cell's `bbox_um` now
+includes the mask halo (with the default spacing it starts at `-0.25`, `-0.20`
+µm), as for sky130's precision flavours.
+
+SG13CMOS5L supports the same three resistor classes and mask enclosures.
+`"generic"` and `"rsil"` both select the silicided resistor with `EXTBlock`
+and `RES`. Its 0.42 µm heads center a 0.16 µm square contact 0.13 µm from
+`RES`, clearing the 0.12 µm minimum (`Rsil.b`). The `rppd` and `rhigh`
+heads are 0.56 µm long, placing the same square cut exactly 0.20 µm from
+`SalBlock`. For a single 4.0 × 1.0 µm stripe with no dummies, all three
+flavors report zero violations on `sg13cmos5l_maximal.drc` (IHP-Open-PDK
+`f7bca326`, KLayout 0.30.12, flat mode).
 
 `metal_level` (issue #1639, default `0`) switches this generator entirely off
 the poly-body path above: `1`..`5` on sky130 instead draws that level's
@@ -2768,9 +2793,11 @@ it as an exclusion, so an ESD-flagged diode would not extract as `diode_*`.
 Ports are `ANODE`/`CATHODE` on `li1`.
 
 **gf180mcu** draws the `diode_mk` (115/5) mark over the junction and one
-`Dualgate` (55/0) box over the whole cell. The deck recognises only the two
-6V (`Dualgate`) flavours, so *without `Dualgate` the diode extracts as no
-device at all*; the 3.3V and deep-nwell (`_dn`) flavours are not drawn.
+`Dualgate` (55/0) box over the whole cell, which is what makes it the 6V
+flavour. The deck also recognises the 3.3V flavours, so *without `Dualgate`
+the diode extracts as `diode_nd2ps_03v3` / `diode_pd2nw_03v3`* rather than as
+no device; the generator draws only the 6V flavour, and the deep-nwell
+(`_dn`) flavours are not drawn.
 `Nwell` is drawn for `p_nwell` only, and never `DNWELL`, `Poly2`, `RES_MK` or
 `DRC_BJT` (the deck's exclusions). Ports are `ANODE`/`CATHODE` on `Metal1`.
 `Dualgate` and `Nwell` margins beyond the diffusion (0.4 µm and 0.6 µm) are
@@ -3347,7 +3374,7 @@ are told apart when a package still fails to load.
         {
           "name": "Via",
           "params": [
-            { "name": "w", "type": "double", "default": 1.0, "description": "Width (um)", "hidden": false, "settable": true }
+            { "name": "w", "type": "double", "default": 1.0, "description": "Width (um)", "hidden": false, "settable": true, "choices": [] }
           ]
         }
       ]
@@ -3392,6 +3419,13 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
 - `params[].default` — the vendor's default, rendered as JSON. A `layer`
   default becomes KLayout's own `"<layer>/<datatype>"` string (e.g. `"67/20"`),
   which is exactly the spelling `--params` accepts back.
+- `params[].choices` — the values the vendor declaration offers for this
+  parameter (KLayout's `choice_values()`), rendered as JSON; `[]` when it
+  offers none. A `list` parameter with a non-empty `choices` is a **choice
+  parameter**: `--params` selects a choice by passing that value itself, in
+  the spelling `choices` lists it (`"volt": "6V"`), and accepts nothing else
+  for it — see [Choice parameters](#choice-parameters). For every other type
+  `choices` is reported for information only; the type check is unchanged.
 - `unavailable[].reason` — distinguishes three causes, never the same generic
   import-error text:
   - a genuinely **missing third-party PyPI dependency** (issue #1535,
@@ -3461,6 +3495,43 @@ plus one additive `pdk_pcell` object:
   the vendor's default, resolved by KLayout itself — klt never restates a
   vendor default.
 
+### Choice parameters
+
+A vendor `list` parameter whose `--list-pdk-pcells` entry carries a non-empty
+`choices` is a **choice parameter**. gf180mcu declares several this way —
+`volt` and `bulk` on `nfet`/`pfet`, `volt` on the `cap_nmos_*` cells,
+`res_type` on the resistors — as a `TypeList` plus `add_choice(...)`, and its
+`produce_impl` compares the parameter against a choice value
+(`if self.volt == "6V"`). KLayout forwards such a parameter to the vendor
+unchecked, so `--params` selects a choice by passing **that value itself**:
+
+```json
+{ "volt": "6V" }
+```
+
+Anything else is an application error (exit `1`) naming the parameter and
+listing its choices, and no GDS is written: the array a `list` parameter
+otherwise takes (`{"volt": ["6V"]}`), a value that is not a choice
+(`{"volt": "9V"}`), or a value of another JSON type. The array is refused
+rather than forwarded because the vendor would receive a list that equals
+none of its choices and would silently draw its **default-choice** device —
+a 6 V `nfet` requested as `{"volt": ["6V"]}` came back with geometry
+identical to the no-`volt` default, no `Dualgate` marker and
+`"warnings": []` (issue #9390). A `list` parameter whose `choices` is `[]`
+still takes a JSON array unchanged.
+
+A request is matched against each choice **as `choices` lists it**, and a match
+hands the vendor **its own declared value**, not your spelling of it:
+
+- a choice that is not a JSON value is listed as a string and requested by that
+  string — a layer choice `LayerInfo(9, 1)` is listed `"9/1"`, requested
+  `{"mode": "9/1"}`, and the vendor receives the `LayerInfo`. A request for any
+  *other* choice of that parameter is unaffected by it;
+- numbers match by value and arrive in the declared type — `{"count": 5.0}`
+  selects the declared integer `5` and the vendor receives the integer `5`;
+- a JSON boolean is never a number, at any depth — `true` does not select the
+  choice `1`, and `[true]` does not select `[1]`.
+
 ```bash
 # What does this PDK ship, and what do those cells take?
 $ klt gen --list-pdk-pcells --pdk ihp-sg13g2 --format json
@@ -3526,6 +3597,14 @@ with no mode flag; a generator name alongside `--pdk-pcell`): under
 `1` (issue #2029). Only argparse's usage errors — a bad `--format` value,
 two mode flags at once — stay plain text in both formats, per the carve-out
 in [`docs/json-contract.md`](../json-contract.md).
+
+KLayout's stream reader also writes `Warning: ...` lines to file descriptor
+1 when it warns about a PDK library — the `sg13g2` HBT library behind
+`bjt_array`, the fixed-cell library behind `cap_vpp_array` and `pdk_cell`.
+`klt gen` forwards them to **stderr** for the duration of the read (issue
+#9539): they are diagnostics, not errors — the report on stdout and the
+exit code are unchanged, and under `--format text` the same lines are on
+stderr.
 
 ## Worked example
 

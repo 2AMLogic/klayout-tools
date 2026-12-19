@@ -14,12 +14,11 @@ the real run's helpers so error messages match, names unverified stages in
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from . import env_provenance, pex_async
+from . import env_provenance, env_provenance_repo, pex_async
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
 from .decks.parasitics import (
     InvalidDeckOptionError,
@@ -40,13 +39,14 @@ from .pex import (
     _resolve_testbench_body,
     _validate_measure_mode,
 )
+from .pex_device_delta import require_device_equivalence
 from .pex_multi_top import _require_subckt_per_top
 from .pex_multi_top_flags import resolve_tops
 from .pex_resistance_graph import (
     _reject_resistance_graph_with_distributed_rc,
     _reject_resistance_network_without_graph,
 )
-from .pex_runset import PexExtractOptions
+from .pex_runset import PexExtractOptions, pin_control_fields
 from .sim import SimError, run_sim
 
 #: Codes a dry run always reports in ``not_checked[]`` -- what no amount of
@@ -58,8 +58,8 @@ ALWAYS_NOT_CHECKED = (
     # label roles a deck reads are actually present in the layout.
     "extraction",
     # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch / instance_params_not_carried -- all compare the
-    # extracted netlist's own text.
+    # model_mismatch / instance_params_not_carried / device_delta -- all
+    # compare the extracted netlist's own text.
     "netlist_diagnostics",
     # The extracted-side `klt sim` staging, which runs against a DUT-swapped
     # request pointing at a netlist that does not exist yet.
@@ -161,7 +161,7 @@ def _extraction_preflight(
             deck_options=device_options,
             label_layers=options.label_layers,
             refuse_options={
-                "--top-cell-pins": False,
+                "--top-cell-pins": options.top_cell_pins_only,
                 "--abstract-cells": False,
                 "--abstract-cell-lef": False,
                 "--mom-net": False,
@@ -173,8 +173,8 @@ def _extraction_preflight(
                     net_selectors is not None
                     and bool(net_selectors.parasitics_patterns)
                 ),
-                "--def-pins": False,
-                "--pin-source-cells": False,
+                "--def-pins": options.def_pins is not None,
+                "--pin-source-cells": options.pin_source_cells is not None,
                 "--rename-declared-pins": options.rename_declared_pins,
                 "--tie-declared-pins": options.tie_declared_pins,
                 "--subcircuit": False,
@@ -184,12 +184,12 @@ def _extraction_preflight(
             },
         )
         require_declared_set_for_rename(
-            options.rename_declared_pins, options.declared_pins, None
+            options.rename_declared_pins, options.declared_pins, options.def_pins
         )
         require_declared_set_for_rename(
             options.tie_declared_pins,
             options.declared_pins,
-            None,
+            options.def_pins,
             flag="--tie-declared-pins",
         )
     except ExtractError as exc:
@@ -254,6 +254,9 @@ def run_pex_dry_run(
     declared_pins: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
     tie_declared_pins: bool = False,
+    top_cell_pins_only: bool = False,
+    def_pins: frozenset[str] | None = None,
+    pin_source_cells: frozenset[str] | None = None,
     label_layers: Mapping[str, tuple[int, int] | None] | None = None,
     tie_nets: Sequence[tuple[str, str]] | None = None,
     device_models: Mapping[str, str] | None = None,
@@ -277,6 +280,7 @@ def run_pex_dry_run(
     measure_timeout_s: float | None = None,
     flatten_schematic: bool = False,
     schematic_top: str | None = None,
+    device_equivalence: Mapping[str, str] | None = None,
     device_only_leg: bool = False,
     extract_only: bool = False,
     submit_only: bool = False,
@@ -291,6 +295,10 @@ def run_pex_dry_run(
     with the message the non-dry invocation gives for the same input,
     because the same helpers raise it.
     """
+    # Issue #9409: `--device-equivalence` compiles with no netlist in hand,
+    # so a malformed expression is refused here exactly as `run_pex` refuses
+    # it -- first, before any other check, as there.
+    require_device_equivalence(device_equivalence)
     # `klt sim --dry-run` refuses the same pair (`sim.py`'s `dry_run and
     # (submit_only or attach_job_id is not None)`): both are about dispatching
     # or collecting real jobs, which is exactly what a dry run does not do.
@@ -311,7 +319,6 @@ def run_pex_dry_run(
         resume=resume,
         measure_command=measure_command,
         extract_only=extract_only,
-        device_only_leg=device_only_leg,
     )
     pex_async.validate_capacity_wait(capacity_wait_s, backend)
     command = _validate_measure_mode(
@@ -344,12 +351,15 @@ def run_pex_dry_run(
     )
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
 
-    repo_root = env_provenance.find_repo_root(
-        os.path.dirname(os.path.abspath(layout_path))
-    )
+    # The full run's own root choice for every `{path, scope}` field echoed
+    # below (`layout`/`reference_netlist`, each testbench's `request` and
+    # `schematic_netlist`): anchored on the layout's directory, with git's
+    # per-path verdict -- a path the repository excludes is `external`
+    # (#9457).
+    repo_root = env_provenance_repo.checkout_root_for(layout_path)
 
-    requests, _ = _load_testbench_requests(testbench_paths, timeout_s)
-    # Issue #7818: the 24 extraction options `_extraction_preflight` reads,
+    requests, _, _ = _load_testbench_requests(testbench_paths, timeout_s)
+    # Issue #7818: the 27 extraction options `_extraction_preflight` reads,
     # bundled once -- the flat keyword signature above is the public
     # contract and stays unchanged.
     options = PexExtractOptions(
@@ -360,6 +370,9 @@ def run_pex_dry_run(
         declared_pins=declared_pins,
         rename_declared_pins=rename_declared_pins,
         tie_declared_pins=tie_declared_pins,
+        top_cell_pins_only=top_cell_pins_only,
+        def_pins=def_pins,
+        pin_source_cells=pin_source_cells,
         label_layers=label_layers,
         device_models=device_models,
         critical_nets=critical_nets,
@@ -446,6 +459,8 @@ def run_pex_dry_run(
         "tops": tops_block,
         "deck_options": _resolved_deck_options(deck_name, deck_options),
         "declared_pins": sorted(declared_pins) if declared_pins else None,
+        # Issue #9556: one key per pin-promotion control given, none otherwise.
+        **pin_control_fields(options),
         # `--extract-only` measures nothing at all, so it plans no leg.
         "legs": [] if extract_only else _legs(device_only_leg),
         "reference_netlist": env_provenance.repo_relative_path(

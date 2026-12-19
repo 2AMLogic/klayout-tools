@@ -700,9 +700,9 @@ def _run_size_impl(
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #1274: `environment.models_lib` is normalised against this one
     # repo root, resolved once from the request file's own location -- the
-    # same "walk up from the input" default `env_provenance.find_repo_root`
-    # uses for its own caller, and the same convention `sim.py` follows.
-    repo_root = env_provenance.find_repo_root(request_dir)
+    # request's checkout, with git's per-path verdict (#9510), the same
+    # convention `sim.py` follows.
+    repo_root = env_provenance.find_checkout_root(request_dir)
 
     engine = request.get("engine", "ngspice")
     if engine not in SUPPORTED_ENGINES:

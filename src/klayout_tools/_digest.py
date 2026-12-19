@@ -1,7 +1,7 @@
 """SHA-256 digest helpers shared by the verbs' provenance envelopes.
 
 Re-exported from :mod:`klayout_tools._provenance`, which stays the public
-home of these names.
+home of these names. Report checks use the legacy digest helpers here.
 """
 
 from __future__ import annotations
@@ -119,3 +119,43 @@ def content_hash_required(path: str) -> str:
 def content_hash_bytes(data: bytes) -> str:
     """The ``sha256:``-prefixed digest of in-memory ``data``."""
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def legacy_combined_content_hash(
+    paths: list[str], *, current_hash: str | None = None
+) -> str | None:
+    """:func:`klayout_tools._provenance.combined_content_hash` as every release
+    through 0.10.0 recorded it: the *paths* sorted, the per-file digests
+    concatenated in that order (issue #9738).
+
+    #9036 replaced that with sorting the digests themselves, which moved the
+    value for any source set whose digests did not already sort in path
+    order. This is that older algorithm, kept only so a ``--check`` can
+    verify a report recorded before the change: the same bytes under the same
+    path order give the same digest, so a match still proves the sources are
+    unchanged. Never record it -- it moves with a checkout's layout (issue
+    #9036). ``None`` if any file cannot be hashed. When supplied, the current
+    hash must also match these same bytes, which may have changed since a rerun.
+    """
+    if not all(paths):
+        return None
+    digests = []
+    for path in sorted(paths):
+        digest = sha256_file(path)
+        if digest is None:
+            return None
+        digests.append(digest)
+    if current_hash is not None and current_hash != content_hash_bytes(
+        "".join(sorted(digests)).encode()
+    ):
+        return None
+    return content_hash_bytes("".join(digests).encode())
+
+
+def matches_legacy_source_hash(
+    paths: list[str], recorded: str | None, current: str | None
+) -> bool:
+    """Check a mismatched multi-source pin against the path-ordered digest."""
+    if len(paths) < 2 or recorded is None or current is None or recorded == current:
+        return False
+    return recorded == legacy_combined_content_hash(paths, current_hash=current)
