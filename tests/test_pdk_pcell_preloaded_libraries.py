@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools._pdk_pcell_registration import _preserve_registrations
 from klayout_tools.pdk_pcell import PdkPCellError, generate_pdk_pcell, list_pdk_pcells
 from test_gen_pdk_pcell import _make_install, _unique, _write_package
@@ -37,6 +37,8 @@ from test_gen_pdk_pcell_variants import (
     _spy_on_register,
     _variants_with_registration,
 )
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _COUNTER = itertools.count()
 
@@ -94,15 +96,6 @@ class First(Base):
 class Second(Base):
     library_name = "{second}"
 """
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Resolution is by explicit ``root`` here; keep the host's out of it."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture(params=["First", "ActiveFirst", "shared-initializer"])

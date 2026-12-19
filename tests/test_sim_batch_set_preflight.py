@@ -11,6 +11,7 @@ from test_sim_batch import (
     _write_body,
     _write_set,
 )
+from test_sim_batch_image import other_calls, pointer_record, serve_pointer
 from test_sim_batch_set_forwarding import _patch_set_run
 
 CORNERS = {"process": ["TYP"], "params": {"vdd": [1.6, 1.8, 2.0]}}
@@ -24,10 +25,13 @@ def _member(
     max_job_seconds=3600,
     check="enforce",
     hosts=None,
+    engine_version=None,
     **batch,
 ):
     request = _batch_request(tmp_path)
     request["corners"] = CORNERS
+    if engine_version is not None:
+        request["engine_version"] = engine_version
     request["models"] = {"lib": "corner.lib"}
     (tmp_path / "corner.lib").write_text("* lib\n")
     request["options"] = {"timeout_s": timeout_s}
@@ -75,6 +79,35 @@ def test_bad_member_blocks_every_submission_and_all_failures_named(
     assert "ok.json" not in message
     assert message.count(sb.BATCH_JOB_CEILING_CODE) == 2
     assert not (tmp_path / "out" / sim_set.MANIFEST_FILENAME).exists()
+
+
+def test_pinned_members_the_published_image_excludes_are_refused_at_submit(
+    tmp_path, monkeypatch
+):
+    """Issue #9700: the set preflight is a local ceiling check (``--dry-run``
+    "never contacts the fleet"), so the pointer-based pin gate runs per member
+    at its own submit. Each such member is an ``error`` entry carrying its own
+    ``engine_version_unmet``, and nothing is uploaded or launched for it."""
+    from klayout_tools import sim_set
+
+    record = pointer_record()
+    record["tools"]["ngspice"] = "ngspice-46"
+    calls = serve_pointer(monkeypatch, record)
+    _write_body(tmp_path)
+    paths = [_member(tmp_path, f"m{n}", engine_version="47") for n in (1, 2)]
+
+    dry = sim_set.run_sim_set(paths, outdir=str(tmp_path / "dry"), dry_run=True)
+    assert (dry["status"], dry["dry_run"], calls) == ("pass", True, [])
+
+    report = sim_set.run_sim_set(paths, outdir=str(tmp_path / "out"))
+
+    assert (report["status"], report["submitted"], report["refused"]) == ("error", 0, 2)
+    assert report["refused_codes"] == ["engine_version_unmet"]
+    for entry in report["requests"]:
+        assert entry["status"] == "error" and entry["job_ids"] == []
+        assert "requires ngspice 47" in entry["error"]["message"]
+        assert "running ngspice 46" in entry["error"]["message"]
+    assert other_calls(calls) == []
 
 
 def test_cli_override_is_applied_to_each_member_at_preflight(tmp_path, monkeypatch):

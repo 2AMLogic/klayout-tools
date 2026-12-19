@@ -24,12 +24,13 @@ _METADATA_KEYS = [
     "provider",
     "region",
     "instance_type",
-    "instance_id",
     "spot",
     "estimated_hourly_cost_usd",
-    "ami_id",
     "pdk_snapshot",
 ]
+#: The launcher still holds these for teardown and image selection; a report
+#: never carries them (#9187).
+_UNREPORTED_KEYS = {"instance_id", "ami_id"}
 _INFO = {
     "provider": "aws",
     "region": "us-east-1",
@@ -237,18 +238,38 @@ def test_wait_for_remote_ssh_defaults_to_the_documented_readiness_budget(monkeyp
 def test_build_remote_environment_reports_a_provisioned_host_with_spin_up():
     environment = sim_remote_common.build_remote_environment(_INFO, spin_up_s=1.234)
 
-    assert environment == {**_INFO, "spin_up_s": 1.234}
+    reported = {
+        key: value for key, value in _INFO.items() if key not in _UNREPORTED_KEYS
+    }
+    assert environment == {**reported, "spin_up_s": 1.234}
     assert list(environment) == [*_METADATA_KEYS, "spin_up_s"]
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_build_remote_environment_never_reports_the_cloud_identity(strict):
+    """A provisioned host and a fleet shard alike: the instance id and the
+    AMI id the launcher holds never reach the block (#9187)."""
+    environment = sim_remote_common.build_remote_environment(
+        _INFO,
+        spin_up_s=1.0 if strict else None,
+        attempts=None if strict else 1,
+        strict=strict,
+    )
+
+    assert _UNREPORTED_KEYS.isdisjoint(environment)
+    assert {"i-fake123", "ami-fake"}.isdisjoint(environment.values())
+    assert environment["region"] == "us-east-1"
+    assert environment["pdk_snapshot"] == "sky130A-2026.06.01"
 
 
 def test_build_remote_environment_reports_a_fleet_shard_with_attempts():
     environment = sim_remote_common.build_remote_environment(
-        {"instance_id": "i-fake123"}, attempts=0, strict=False
+        {"region": "us-east-1"}, attempts=0, strict=False
     )
 
     assert environment == {
         **dict.fromkeys(_METADATA_KEYS),
-        "instance_id": "i-fake123",
+        "region": "us-east-1",
         "attempts": 0,
     }
     assert list(environment) == [*_METADATA_KEYS, "attempts"]

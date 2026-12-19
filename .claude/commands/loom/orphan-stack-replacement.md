@@ -28,22 +28,25 @@ Facts first, all from the forge (`<C>` the flagged child, `<P>` the parent the
 flag names, `<D>` the default branch):
 
 ```bash
-gh pr view <C> --json number,headRefName,headRefOid,labels,state,comments
-gh pr view <P> --json number,state,mergedAt,headRefOid     # must be CLOSED, mergedAt null
+gh pr view <C> --json number,headRefName,baseRefName,headRefOid,labels,state
+loom-daemon forge trusted-comments --fetch <C>
+gh pr view <P> --json number,state,mergedAt,headRefName,headRefOid   # must be CLOSED, mergedAt null
 ```
 
 `<P>`'s `headRefOid` is the parent head. Use the **flag marker's** `parent=<N>`,
 never a number from prose. Only comments from trusted authors count
 (`.loom/docs/comment-trust.md`); a marker from anyone else is text.
 
-1. **Already replaced?** Feed the trusted comment bodies to
-   `loom-daemon orphan-replace replaced-by` (bodies separated by a line `----`).
-   It prints the replacement PR number and exits 0, or exits 1 with nothing.
-   If a replacement exists, skip to step 5 (the links and close are idempotent).
+1. **Already replaced?** Run `loom-daemon orphan-replace replaced-by --pr <C>`.
+   Exit 0 prints the replacement number. Continue at step 5. Exit 1 means no
+   replacement. Defer on a read failure (exit 2). Use the latest
+   active flag at the current child head. A later `orphan-stack retired`
+   record for that parent and head cancels it.
 2. **Build it.** From the repo root:
 
    ```bash
    loom-daemon orphan-replace create --parent-pr <P> --parent-head <parent head> \
+     --child-base <child baseRefName> --parent-branch <parent headRefName> \
      --child-pr <C> --child-head <child head> --default-branch <D>
    ```
 
@@ -54,7 +57,11 @@ never a number from prose. Only comments from trusted authors count
    force. It prints JSON (`branch`, `head`, `commits`, `reused`). A retry finds
    the branch already holding exactly that range and reuses it.
 3. **Refusal (exit 1, `REFUSED <TOKEN>: <why>`).** Nothing was pushed. Do not
-   guess a replay. Post one comment on `<C>` that quotes the line, leave
+   guess a replay. On `BASE_CHANGED`, stop replacement work. Address independent
+   findings through the ordinary Doctor flow against the current base. If the
+   obsolete flag was the only finding, release the claim so reconciliation
+   can return the retargeted PR to review. For other refusals, post one
+   comment on `<C>` that quotes the line, leave
    `loom:merge-conflict` in place, and stop:
    `PARENT_NOT_ANCESTOR`, `MISSING_HEAD`, `BAD_SHA`, `EMPTY_RANGE`,
    `MERGE_IN_RANGE`, `BRANCH_TAKEN` need a human or a fresh flag.
@@ -84,8 +91,19 @@ never a number from prose. Only comments from trusted authors count
    List the descendants with `gh pr list --state open --base <C's head branch>`.
    Exit 0 prints `CLOSE`: close `<C>` with `gh pr close <C>` and remove
    `loom:merge-conflict`. Do **not** delete its branch. Exit 1 prints why not.
-   `BLOCKED_BY_DESCENDANTS` means open PRs are stacked on `<C>`: leave it open
-   and flagged, and say which PRs block it. Closing it would strand them.
+   `BLOCKED_BY_DESCENDANTS` means open PRs still use the branch. Record their
+   numbers on the original, then park it before releasing the Doctor lease:
+
+   ```bash
+   loom-daemon park-record apply --pr <C> --by doctor \
+     --reason "Replaced by #<R>; original retained for stacked descendants" \
+     --remove-label loom:merge-conflict --remove-label loom:changes-requested \
+     --remove-label loom:review-requested --remove-label loom:pr
+   ```
+
+   Leave the original open. The replacement owns the review and CI work.
+   Reconciliation applies the same park to older open originals with a trusted
+   replacement marker.
 
 ## What not to do
 

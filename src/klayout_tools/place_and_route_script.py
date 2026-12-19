@@ -48,6 +48,8 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE
 from .place_and_route_macro_halo import merge_macro_margins
+from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
+from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_power_pins import applied_power_pins
 from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
@@ -285,40 +287,6 @@ def _antenna_check_lines() -> list[str]:
     ]
 
 
-def _pdn_connect_spec(
-    power: dict[str, Any], lower_layer: str, upper_layer: str
-) -> dict[str, Any]:
-    """Returns the via-stack tuning actually applied to the
-    ``add_pdn_connect`` between ``lower_layer`` and ``upper_layer`` (issue
-    #1133): the caller's own ``power["connects"]`` entry for that pair when
-    one was given (already validated by :func:`_validate_power`), or the
-    default "no tuning" shape otherwise. Both :func:`_power_delivery_lines`
-    (Tcl generation) and the response's own ``power.connects`` echo (see
-    :func:`run_place_and_route`) build from this single lookup, so the two
-    can never drift apart."""
-    for connect in power.get("connects", []):
-        if tuple(connect["layers"]) == (lower_layer, upper_layer):
-            return connect
-    return {
-        "layers": [lower_layer, upper_layer],
-        "max_columns": None,
-        "ongrid": None,
-        "split_cuts": None,
-    }
-
-
-def _pdn_connects_applied(power: dict[str, Any]) -> list[dict[str, Any]]:
-    """The ``add_pdn_connect`` tuning actually applied for every consecutive
-    strap pair (issue #1133) -- one entry per pair, in the same order
-    :func:`_power_delivery_lines` emits them. Used to build the response's
-    ``power.connects`` echo."""
-    straps = power["straps"]
-    return [
-        _pdn_connect_spec(power, lower["layer"], upper["layer"])
-        for lower, upper in zip(straps, straps[1:], strict=False)
-    ]
-
-
 def _tapcell_masters(
     cell_library: str, library: dict[str, Any] | None = None
 ) -> tuple[str | None, str | None, int | float | None]:
@@ -439,20 +407,7 @@ def _power_delivery_lines(
     the sequence starts at ``add_global_connection``. Every other line below
     is identical either way.
 
-    Builds a single flat standard-cell PDN grid from ``power["straps"]``
-    (already validated/normalized by :func:`_validate_power`): one
-    ``add_pdn_stripe`` per strap (with ``-spacing`` when ``strap["spacing_um"]``
-    was given -- issue #1133), ``add_pdn_connect`` between each consecutive
-    pair (in the order the request lists them -- matching every real ORFS
-    platform's own pdn config, whose stripes are always listed bottom-to-top
-    with each pair connected to its immediate neighbor only; via-stack
-    tuning -- ``-max_columns``/``-ongrid``/``-split_cuts`` -- comes from
-    ``power["connects"]`` via :func:`_pdn_connect_spec` when the caller gave
-    a matching entry, issue #1133), and a ``define_pdn_grid -pins`` naming
-    the *last* (topmost) strap's own layer -- the layer a block-level
-    caller's own P/G pins land on. Macro-specific PDN grids
-    (``define_pdn_grid -macro``) are deliberately out of scope for this v1
-    -- see the module docstring.
+    See :func:`_standard_cell_pdn_lines` for the standard-cell grid.
     """
     power_net = power["power_net"]
     ground_net = power["ground_net"]
@@ -479,46 +434,7 @@ def _power_delivery_lines(
         f"-ground {{{ground_net}}}"
     )
 
-    straps = power["straps"]
-    top_layer = straps[-1]["layer"]
-    lines.append(
-        f"define_pdn_grid -name {{grid}} -voltage_domains {{CORE}} "
-        f"-pins {{{top_layer}}}"
-    )
-    for strap in straps:
-        # Flag order (`-width` -> `-spacing` -> `-pitch` -> `-offset`)
-        # matches real platform PDN configs verbatim -- e.g. gf180's own
-        # `pdn_grid_strategy_9t_6M.cfg`: `add_pdn_stripe -layer {Metal4}
-        # -width {4.480} -spacing {0.56} -pitch {44.8} -offset {22.4}`
-        # (issue #1133).
-        stripe_call = (
-            f"add_pdn_stripe -grid {{grid}} -layer {{{strap['layer']}}} "
-            f"-width {{{strap['width_um']}}}"
-        )
-        if strap["spacing_um"] is not None:
-            stripe_call += f" -spacing {{{strap['spacing_um']}}}"
-        stripe_call += (
-            f" -pitch {{{strap['pitch_um']}}} -offset {{{strap['offset_um']}}}"
-        )
-        if strap["followpins"]:
-            stripe_call += " -followpins"
-        lines.append(stripe_call)
-    for lower, upper in zip(straps, straps[1:], strict=False):
-        connect_spec = _pdn_connect_spec(power, lower["layer"], upper["layer"])
-        connect_call = (
-            f"add_pdn_connect -grid {{grid}} "
-            f"-layers {{{lower['layer']} {upper['layer']}}}"
-        )
-        if connect_spec["max_columns"] is not None:
-            connect_call += f" -max_columns {{{connect_spec['max_columns']}}}"
-        if connect_spec["ongrid"]:
-            connect_call += f" -ongrid {{{' '.join(connect_spec['ongrid'])}}}"
-        if connect_spec["split_cuts"] is not None:
-            split_cuts = connect_spec["split_cuts"]
-            connect_call += (
-                f" -split_cuts {{{split_cuts['layer']} {split_cuts['width_um']}}}"
-            )
-        lines.append(connect_call)
+    lines += _standard_cell_pdn_lines(power)
     # Issue #2635: one macro PDN grid per halo'd macro, after the flat
     # standard-cell grid is fully declared and before `pdngen` runs -- the
     # same ordering every real ORFS `pdn.tcl` uses for its own "macro grids"
@@ -901,20 +817,16 @@ def _stage_script_lines(
         f"read_liberty {_tcl_literal(path)}" for path in macro_liberty_paths or []
     ]
     if stage == "floorplan":
-        # `create_clock` (`_clock_lines`) must come after `link_design` --
-        # see that helper's own docstring; `read_liberty` itself is read
-        # ahead of the design load, matching ORFS's own `load.tcl` order
-        # (liberty -> LEF -> verilog -> link_design -> SDC/clock). Macro
-        # LEFs (issue #438) are read alongside the tech/cell LEF, before
-        # `read_verilog` -- `link_design` needs every macro's physical view
-        # already loaded to resolve the netlist's own macro instances.
+        # ORFS's load order is Liberty, LEF, netlist, link, then clocks.
+        # Several fixed instances can share one physical master.
         lines = [f"read_liberty {_tcl_literal(liberty_path)}"]
         lines += macro_liberty_lines
         lines += [
             f"read_lef {_tcl_literal(tech_lef)}",
             f"read_lef {_tcl_literal(cell_lef)}",
         ]
-        lines += [f"read_lef {_tcl_literal(macro['lef'])}" for macro in macros]
+        macro_lefs = dict.fromkeys(macro["lef"] for macro in macros)
+        lines += [f"read_lef {_tcl_literal(path)}" for path in macro_lefs]
         lines += [
             f"read_verilog {_tcl_literal(netlist_path)}",
             f"link_design {_tcl_literal(hdl_toplevel)}",

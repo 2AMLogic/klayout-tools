@@ -99,7 +99,7 @@ def test_batch_engine_build_is_the_workers_and_the_client_probe_is_kept(
         "probe": "ok",
         "reason": None,
     }
-    # The submitter's probe is kept verbatim, like `client_ngspice_binary`.
+    # The submitter's probe is kept verbatim; its binary path is not kept at all.
     client = environment["client_engine_build"]
     assert client["version_banner"] == _CLIENT_BANNER
     assert client["probe"] == "ok"
@@ -150,9 +150,7 @@ def _offhost(remote, *, backend="batch", client_build=_CLIENT_BUILD):
         "engine_build": dict(client_build) if client_build else client_build,
         "remote": remote,
     }
-    sim.apply_engine_host(
-        environment, backend=backend, client_ngspice_binary="/home/me/ngspice"
-    )
+    sim.apply_engine_host(environment, backend=backend)
     return environment
 
 
@@ -268,9 +266,7 @@ def test_a_local_report_is_byte_identical_to_before():
         "ngspice_binary": "/usr/bin/ngspice",
         "engine_build": dict(_CLIENT_BUILD),
     }
-    sim.apply_engine_host(
-        environment, backend="local", client_ngspice_binary="/usr/bin/ngspice"
-    )
+    sim.apply_engine_host(environment, backend="local")
     assert environment == {
         "ngspice_binary": "/usr/bin/ngspice",
         "engine_build": _CLIENT_BUILD,
@@ -284,9 +280,7 @@ def test_a_report_without_engine_build_gains_neither_key():
         "ngspice_binary": "/home/me/ngspice",
         "remote": _banner_block("ok", _WORKER_BANNER, "ok"),
     }
-    sim.apply_engine_host(
-        environment, backend="batch", client_ngspice_binary="/home/me/ngspice"
-    )
+    sim.apply_engine_host(environment, backend="batch")
     assert "engine_build" not in environment
     assert "client_engine_build" not in environment
     assert environment["ngspice_binary"] is None  # #3110 behaviour unchanged

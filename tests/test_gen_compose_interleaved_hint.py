@@ -31,9 +31,12 @@ from __future__ import annotations
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract, gen, gen_compose, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import extract, gen, gen_compose
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 # What the exhausted-lanes ``reason`` must name, and what it must keep.
 _PLANE_LEVER = "connectivity[].legs[].layer_role"
@@ -59,15 +62,6 @@ _CROSS_COUPLIED = {
     "A": (("n", "U0_D"), ("n", "U1_G"), ("p", "U0_D"), ("p", "U1_G")),
     "B": (("n", "U1_D"), ("n", "U0_G"), ("p", "U1_D"), ("p", "U0_G")),
 }
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_pdk.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture()

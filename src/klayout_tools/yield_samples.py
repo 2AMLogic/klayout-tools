@@ -199,6 +199,11 @@ def _derived_entry(
     }
     if nominal.get("spec_row") is not None:
         entry["spec_row"] = nominal["spec_row"]
+    # Issue #9408: the per-sample corner attribution a `target_sigma_scope:
+    # "per_corner"` gate runs on -- dropped here, the gate could not run on
+    # a derived document at all.
+    if nominal.get("sample_corners") is not None:
+        entry["sample_corners"] = nominal["sample_corners"]
     disclosure = {
         "name": nominal["name"],
         "negative_control": {

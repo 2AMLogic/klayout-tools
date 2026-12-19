@@ -8,6 +8,7 @@ printing, no CLI concerns.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from typing import Any
@@ -52,11 +53,23 @@ def run_cells_concurrently(
     run_one: Callable[[int], dict[str, Any]], n_cells: int, pool_size: int
 ) -> list[dict[str, Any]]:
     """Run ``run_one(i)`` for every cell in a bounded pool; return results in
-    cell order. On failure, cancel cells not yet started and re-raise the
-    lowest-index failing cell's error (deterministic, matches serial order)."""
+    cell order. On failure, cells not yet started when the first failure occurs
+    are skipped, and the lowest-index failing cell's error is re-raised
+    (deterministic, matches serial order)."""
+    failed = threading.Event()
+
+    def guarded(index: int) -> dict[str, Any] | None:
+        if failed.is_set():
+            return None
+        try:
+            return run_one(index)
+        except BaseException:
+            failed.set()
+            raise
+
     with ThreadPoolExecutor(max_workers=pool_size) as pool:
-        futures: list[Future[dict[str, Any]]] = [
-            pool.submit(run_one, index) for index in range(n_cells)
+        futures: list[Future[dict[str, Any] | None]] = [
+            pool.submit(guarded, index) for index in range(n_cells)
         ]
         wait(futures, return_when=FIRST_EXCEPTION)
         for future in futures:
@@ -69,7 +82,12 @@ def run_cells_concurrently(
         exc = future.exception()
         if exc is not None:
             raise exc
-    return [future.result() for future in futures]
+    results: list[dict[str, Any]] = []
+    for future in futures:
+        result = future.result()
+        assert result is not None
+        results.append(result)
+    return results
 
 
 def run_cells(

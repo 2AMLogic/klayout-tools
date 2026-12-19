@@ -138,6 +138,17 @@ limits). Full precision and per-region attribution still need a native
 `yosys` — the `PATH=/usr/bin:$PATH` advice above is the workaround when
 only the timing figure matters.
 
+`klt synthesize` tells such an engine by its own `yosys -V` line, which
+names the toolchain it was built with (`wasi-sdk` / `YoWASP` for the
+wheels); every other `yosys` — including one whose `-V` line names nothing
+usable — is treated as native, stages no capture and never reads a dump
+(issue #9249). Collecting the dump has a cost only these engines pay: ABC
+opens `stats.txt` in its own working directory, so on a WASI engine `klt
+synthesize` runs Yosys **from the run directory** rather than from the
+request's repo root. An RTL whose `$readmemh` / `$fopen` path is relative
+to the repo root therefore does not resolve there — a known limitation of
+the WASI path; a native `yosys` keeps the repo-root cwd.
+
 One post-processing stage is **not** Yosys: after `write_verilog` produces
 the mapped netlist, `klt-statime-native` (a compiled Rust extension, called
 in process — see "`sta`" below) analyzes that netlist's timing graph. It is
@@ -190,9 +201,13 @@ tee -q -o <abc log path> abc -liberty <liberty path> -constr <constr path> [-D <
 clean
 [setundef -zero]
 [hilomap -hicell <tie-hi cell> <port> -locell <tie-lo cell> <port>]
+[clean]
 tee -q -o <stats path> stat -liberty <liberty path> -json -top <hdl_toplevel>
 write_verilog -noattr <netlist path>
 ```
+
+The three bracketed lines are emitted together, or none of them: only when the
+resolved `pdk.cell_library` has an entry in `_TIE_CELLS` ("Constant ties").
 
 `run_synthesize` then applies one post-`write_verilog` text rewrite to the
 emitted netlist, stripping any `signed` port/wire qualifier yosys left in
@@ -209,10 +224,13 @@ repo — the RTL `sources`/adder sources, and the `.klt/synthesize/<run_id>/` ou
 paths (`tee -o`, `write_verilog`) — so a `.ys` produced inside a repo can be
 committed as a reproducible evidence artifact without leaking the author's
 home directory or worktree layout. Such a script is **run with `cwd` set to
-that repo root**, which is what makes those relative paths resolve; when no
+that repo root**, which is what makes those relative paths resolve — and
+what a cwd-relative `$readmemh` in the RTL resolves against; when no
 repo is found for the request at all, every embedded path stays absolute and
 the script is run with no `cwd` override, exactly as before this change (see
-"cwd-independence" below).
+"cwd-independence" below). The one exception is a WASI-sandboxed `yosys`
+(issue #7010), whose statistics-dump capture runs Yosys from the run
+directory instead (see "Which `yosys` matters" above; issue #9249).
 
 **The resolved liberty, and `$PDK_ROOT` rehydration (issue #1870).** A PDK
 install essentially never lives inside the repo, so repo-relative rewriting
@@ -273,7 +291,12 @@ re-derivation script all still embed only absolute paths and are still run
 with no `cwd`), and for the top-level script too whenever the request does
 not resolve inside a repo. Where relative paths *are* written, the pairing is
 explicit and local: the same `repo_root` is both the rewrite base and the
-`cwd` the script is run with.
+`cwd` the script is run with. That pairing is the rule on every native
+`yosys`. Only a WASI-sandboxed engine (identified by its `yosys -V` line,
+issue #9249) stages the statistics-dump capture (issue #7010), and only then
+do the executed top-level script and each arithmetic-candidate trial script
+run from their own run directory, with absolute paths, because ABC writes
+the dump to its working directory.
 
 ### Artifacts written to `.klt/synthesize/<run_id>/`
 
@@ -352,15 +375,15 @@ retained directory next to that request.
 | File | Contents |
 | --- | --- |
 | `synth_<top>.ys` | The generated Yosys script (`script_path` in the response) — the **commit-safe** form, with the liberty written as `$PDK_ROOT/…` (issue #1870). |
-| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — with the capture (issue #7010) the sibling exists for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
+| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — on a WASI-sandboxed engine (issue #7010, #9249) the capture makes the sibling exist for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
 | `<top>_abc.constr` | The generated two-line ABC constraint file (`set_driving_cell` / `set_load`) — present only for a `cell_library` with a constraint-table entry (see below). |
 | `synth_<top>.run.log` | Captured stdout and stderr for the executed script, retained on success, nonzero exit, and timeout. Named `synth_<top>.log` when no rehydrated script is needed; trial/probe/baseline scripts have their own sibling logs. Abrupt process interruption preserves files already written. |
 | `<top>_abc.log` | The captured `abc` pass output, including ABC's own `stime -p` summary line this command parses into `timing` — same file, same `tee -q -o` discipline as the stats capture. |
-| `abc_stime_capture.script` | The staged ABC script (issue #7010) used instead of the `abc` pass's built-in one on the constrained mapping path: the engine's own documented constrained script — parsed from `help abc`, so the selected mapping commands are preserved, `-D` substitution included — with the `stime` tail widened to also dump statistics. Written only when the engine's help documents the script in the parsed shape. |
-| `stats.txt` | ABC's own `stime -d` statistics dump (issue #7010), written into the run directory because Yosys executes from there. Read only when the captured ABC log carries no readable `stime` summary, and only in its unambiguous single-record form (see "`timing`"). ABC appends to this file — a manual replay of the run script adds records to it. |
+| `abc_stime_capture.script` | The staged ABC script (issue #7010) used instead of the `abc` pass's built-in one on the constrained mapping path: the engine's own documented constrained script — parsed from `help abc`, so the selected mapping commands are preserved, `-D` substitution included — with the `stime` tail widened to also dump statistics. Written only on a WASI-sandboxed engine — one whose `yosys -V` line names the WASI toolchain (issue #9249) — and only when that engine's help documents the script in the parsed shape; never on a native `yosys`. |
+| `stats.txt` | ABC's own `stime -d` statistics dump (issue #7010), written into the run directory because a WASI-sandboxed engine executes Yosys from there; never written on a native `yosys` (issue #9249). Read only when the captured ABC log carries no readable `stime` summary, and only in its unambiguous single-record form (see "`timing`"). ABC appends to this file — a manual replay of the run script adds records to it. |
 | `<top>_memory_evidence.ys` / `.log` | The side memory-evidence script (`memory_mapping.script_path`) and its captured log (issue #2745). Never the production script; see "`memory_mapping`" below. **Commit-safe** when its sources and `outputs.dir` sit inside the repo: those paths are written repo-relative (anything outside the repo stays absolute). |
 | `<top>_blackboxes.txt` | The evidence script's `select -list =A:blackbox =A:whitebox` output, read for `blackbox_modules`. |
 | `<top>_memory_elaborated.json` / `<top>_memory_pre_lowering.json` | The evidence script's two `stat -json` captures — the `elaborated` and `pre_lowering` stages `memory_mapping` is derived from. |
@@ -636,9 +659,9 @@ a power/ground-typed net —
 ties are ubiquitous in real RTL, so this made every design that needs one
 un-routable end to end (issue #854).
 
-The generated script therefore ends with a `hilomap` pass that replaces
-each constant driver with a real tie cell, whenever the resolved
-`pdk.cell_library` has an entry in `synthesize.py`'s own `_TIE_CELLS`
+The generated script therefore runs a `hilomap` pass, followed by one
+`clean`, that replaces each constant driver with a real tie cell whenever the
+resolved `pdk.cell_library` has an entry in `synthesize.py`'s own `_TIE_CELLS`
 table:
 
 | `cell_library` | tie-high | tie-low |
@@ -659,11 +682,26 @@ IHP's own LibreLane platform config's `SYNTH_TIEHI_PORT`/`SYNTH_TIELO_PORT`
 verbatim, the same two-distinct-cells shape as gf180mcu. This mirrors where
 ORFS runs the same pass, at the end of its own `synth.tcl`.
 
-Two consequences worth knowing:
+Three consequences worth knowing:
 
 - **`hilomap` runs before `stat`**, so the tie cells it inserts are counted
   in `instance_count`, `instance_counts_by_type`, and `area_um2` — they are
   real instances that occupy real area, not bookkeeping.
+- **A `clean` follows `hilomap`** (issue #9242). `hilomap` gives every
+  constant driver its own tie cell without looking for a load. The front end
+  leaves public-named wires behind — an inlined `function`'s argument, local
+  and result wires, bus bits removed by width propagation — and
+  `setundef -zero` resolves their `x` to a constant, so without the `clean`
+  each such bit became a tie cell driving a net nothing reads, counted in
+  `instance_count` and `area_um2` like logic and reported with no warning
+  (measured: 201 of 518 instances in a 64-flop design; on a 27.6k-instance
+  design, 5,469 tie cells and 9.2% of the area). The `clean` removes exactly
+  those before `stat` runs; a tie cell that drives a pin is kept, one per
+  constant bit, and no `x` literal reappears. It also drops the private alias
+  wires those cells drove, so a tie cell that drives an output-port bit is
+  now written on the port bit itself (`.LO(uio_out[0])`) instead of through
+  an intermediate `_NN_` wire and one concatenated `assign` — the same
+  cells and connectivity in a different text shape.
 - **No `-singleton`.** ORFS collapses every constant onto one tie-hi and one
   tie-lo instance and splits that fanout back out at floorplan time with
   OpenROAD's `repair_tie_fanout` (which only duplicates tie cells that
@@ -694,9 +732,11 @@ placement and CTS had all already succeeded.
 
 The generated script therefore emits `setundef -zero` immediately **before**
 `hilomap`, resolving every `x` bit to a concrete `0` that `hilomap` then
-maps onto a tie cell exactly like an ordinary literal. The ordering is
-load-bearing in both directions: after `clean` (it can only rewrite what ABC
-and `clean` left behind) and before `hilomap` (a bit resolved *after*
+maps onto a tie cell exactly like an ordinary literal. Most of those `x` bits
+sit on wires nothing reads, so the tie cell drives no load; the `clean` that
+follows `hilomap` removes it (issue #9242 — see "Constant ties"). The ordering
+is load-bearing in both directions: after `clean` (it can only rewrite what
+ABC and `clean` left behind) and before `hilomap` (a bit resolved *after*
 `hilomap` would still reach the netlist as a bare `1'b0`). `setundef` is
 scoped to the same `_TIE_CELLS` condition as `hilomap` — with no tie cell to
 map the resolved bit onto, turning a bare `x` into a bare `0` would swap one
@@ -862,17 +902,26 @@ The existing `sta` field measures native, SDC-free delay. The `timing` and
 An omitted or empty list skips this analysis and leaves `constrained_timing`
 absent. With entries, an unavailable timing engine or a selector that matches
 nothing fails synthesis with exit 1. The run directory retains the mapped netlist
-and `constrained_sta_request.json` for diagnosis.
+and `constrained_sta_request.json`. Replay the analysis with `klt sta` on the
+saved request using the same PDK selection. Resolved macro paths containing a
+literal `$` are saved as local `file:///` URIs so the replay opens the same files.
 
 ## `timing`: ABC's own pre-layout estimate, **not** signoff STA
 
-`timing` carries ABC's `stime -p` critical-path number — the one delay
-figure this flow produces — shaped so it can never be mistaken for the
-OpenSTA-backed number Phase 4's P&R step will eventually report:
+`critical_path_ps` is the largest delay ABC reported for any single
+combinational region. When a target is supplied, ABC applies the same
+`-D` value independently to each region. At a region output, ABC uses
+`abc_constr.load_ff` in place of the actual load of sinks in other
+regions. A driver can meet the target with this configured load and
+miss it when driving all its sinks. Checking design-wide timing closure requires timing analysis
+across those boundaries.
 
 ```json
 "timing": {
   "source": "abc_stime",
+  "scope": "region_local",
+  "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+  "wire_load_reported": true,
   "wire_load": null,
   "critical_path_ps": 2485.93,
   "delay_target_ps": null,
@@ -881,8 +930,8 @@ OpenSTA-backed number Phase 4's P&R step will eventually report:
 ```
 
 `regions` lists every `stime` report in log order — one per ABC invocation,
-i.e. per combinational region — so you can see which hierarchy module holds
-the critical path. `module` is taken from the `Extracting gate netlist of
+i.e. per combinational region — so you can see which module contains
+the slowest measured region. `module` is taken from the `Extracting gate netlist of
 module` banner Yosys prints before each ABC run, and is `null` when the log
 carries none. The maximum over `regions` equals `critical_path_ps`.
 
@@ -896,10 +945,10 @@ flags so there is nothing to chain) or use `--restructure-timing`.
 
 **Read the caveats before using this number:**
 
-- **It is wire-free.** ABC reports `WireLoad = "none"` on every run of this
-  flow, echoed here as `"wire_load": null`. There is no placement, so there
-  are no wire RCs in it at all — a real post-layout critical path will be
-  longer, often substantially.
+- **Wire load** describes the wire-load model ABC reported for the slowest
+  region. For `abc_stime`, `wire_load_reported` is true and `wire_load`
+  gives the model name or `null` for ABC's explicit `WireLoad = "none"`.
+  The configured output load still applies when wire load is `"none"`.
 - **It is combinational, over the cone ABC itself mapped.** `dfflibmap`
   maps every flip-flop to a liberty cell *before* `abc` runs, so registers
   are outside the reported path; this is not a register-to-register signoff
@@ -920,14 +969,21 @@ Signoff timing is still Phase 4's OpenROAD/OpenSTA step.
 
 **WASI engines and the statistics-file fallback (issue #7010).** The
 YoWASP/WASI Yosys builds lose ABC's redirected stdout, so on those engines
-the captured `<top>_abc.log` never carries the `stime` line at all. When
-that happens, `klt synthesize` reads the run's own `stats.txt` — ABC's
+the captured `<top>_abc.log` never carries the `stime` line at all. `klt
+synthesize` recognises such an engine by its own `yosys -V` line, which
+names the WASI toolchain it was built with; every other `yosys` is treated
+as native — it stages no capture and never reads a dump (issue #9249), so
+its Yosys run keeps the request's repo root as its working directory. On a
+WASI engine, `klt synthesize` reads the run's own `stats.txt` — ABC's
 `stime -d` statistics dump, staged into the run directory as described
 above — and reports:
 
 ```json
 "timing": {
   "source": "abc_stime_stats_file",
+  "scope": "region_local",
+  "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+  "wire_load_reported": false,
   "wire_load": null,
   "critical_path_ps": 771,
   "precision_ps": 1,
@@ -936,10 +992,10 @@ above — and reports:
 }
 ```
 
-The differences from the `abc_stime` shape are the honest labels: ABC
-writes the dump's delay as an **integer** (truncated, not rounded — echoed
-as `precision_ps`), and it carries no wire-load echo at all, so
-`wire_load` is `null` because it is *unknown*, not because it is `"none"`.
+ABC truncates the dump's delay to whole picoseconds, as recorded in
+`precision_ps`. The dump omits the wire-load model, so the report sets
+`wire_load_reported` to false and `wire_load` to `null`. Text output displays
+`wire_load: unknown`.
 Only the unambiguous case is reported: exactly one measured region. A
 design whose ABC runs once per region leaves percentage records in the
 dump (ratios to the first region, not delays), so multi-region designs on
@@ -947,14 +1003,12 @@ a WASI engine stay `timing: null` with the `timing_unavailable` warning —
 run a native `yosys` for those. And because the integer is truncated, a
 `critical_path_ps` *equal to* `delay_target_ps` does not establish that
 the target was met (the true delay may sit anywhere in the truncated
-value's one-picosecond window); only a value strictly below the target
-does.
+value's one-picosecond window). A value strictly below the target meets
+that target within the measured region.
 
-`timing` is `null` — never a fabricated number — when the resolved
-`cell_library` has no ABC constraint-table entry (so `-constr`, and
-therefore `stime`, never ran), when the resolved ABC printed no
-recognisable summary line, or when the statistics dump is missing or
-ambiguous (the multi-region case above).
+`timing` is `null` when neither the request nor the library supplies ABC
+constraints, or when neither the log nor the statistics dump yields a
+region delay.
 
 ## `sta`: the native gate-level critical-path report
 
@@ -1014,7 +1068,7 @@ full `worst_path.hops` array is 12 entries, one per cell on the path.)
 
 **`sta` and `timing` are different numbers, and neither replaces the
 other.** `timing` is ABC's own `stime -p` line (see above): pre-layout,
-wire-free, and confined to the largest *combinational* cone ABC mapped, with
+confined to the slowest *combinational* region ABC mapped, with
 no path or cell breakdown available at all. `sta` is a real timing-graph
 walk over the **whole** mapped netlist, rise/fall-aware, with a full per-hop
 cell breakdown — `worst_path` is the globally worst path whatever its
@@ -1136,6 +1190,83 @@ form embeds the engine's own `StaError` message verbatim rather than
 flattening it into a code), following the same `unavailable_reason`
 convention `klt place-and-route`'s `power.placed` block already uses —
 **branch on `sta === null`, not on the reason's wording.**
+
+## Pre-placement electrical repair
+
+Add `"preplacement_repair": {"enabled": true}` to the request to check the
+mapped netlist with OpenROAD. This requires the mapping corner's Liberty
+and the technology and cell LEFs from the same PDK. OpenROAD creates a
+clock for each port in `constraints.clocks`. A bare
+`constraints.clock_period_ns` supplies only the global mapping target.
+
+OpenROAD checks max capacitance and max slew, protects every net with no
+violating pin, and runs `repair_design -pre_placement` on the eligible nets.
+An optional positive integer `max_fanout` in the same object sets a design
+fanout limit for repair. A fanout count alone cannot trigger repair. Loads
+at this stage are pin capacitances only. The `place` stage still runs its
+placement-based repair.
+
+Repair never inserts or resizes to a cell the run excludes. Before repair,
+OpenROAD receives each pattern in the response's `cell_exclusions.effective`
+as `set_dont_use`, so `constraints.dont_use` and the built-in per-library
+table bind the buffers and the driver sizes it chooses, as they bind mapping.
+When the Yosys build cannot express `-dont_use`, `effective` is empty and
+repair gets no exclusions either; the `dont_use_unsupported` warning already
+reports that case.
+
+The response's `preplacement_repair.status` is `"skipped"` when both checks
+are clean. In that case `repaired_netlist_path` is null. After repair, a fresh
+OpenROAD process reads the exported netlist with the same library views and
+named clocks and checks every driver and load again. Any remaining violation
+fails synthesis. On success, the stage reports `"repaired"`, `reload_violations: 0`,
+and a `{path, scope}` in `repaired_netlist_path` for
+`<top>_preplacement.v` beside the mapped netlist. The export is flat and
+uses escaped hierarchical names. The top-level `netlist_path` and its
+digests continue to describe the original mapped netlist.
+
+### Verification of the repaired netlist
+
+The reload check proves the limits hold; it does not prove the repair left the
+rest of the netlist alone. A repaired export is therefore published only after
+every check below passes. A failing check fails synthesis with an error that
+names it, and no `<top>_preplacement.v` is written (the unverified export stays
+beside it as `<top>_preplacement.pending.v`). When `status` is `"skipped"` there
+is nothing to verify and `verification` is absent, like `reload_violations`.
+
+```json
+"verification": {
+  "connectivity": {"status": "passed", "repaired_nets": 1, "inserted_buffers": 18,
+                   "sinks": 256, "unchanged_endpoints": 1337},
+  "scope": {"status": "passed", "violating_nets": 1, "inserted_buffers": 18,
+            "resized_drivers": 1},
+  "equivalence": {"status": "equivalent", "engine": "yosys-sequential",
+                  "engine_version": "0.67+post", "timeout_s": 60.0,
+                  "elapsed_s": 0.9, "artifacts": {"...": "..."}},
+  "deltas": {
+    "instances": {"before": 266, "after": 284,
+                  "by_type": {"sky130_fd_sc_hd__buf_12": {"before": 0, "after": 18}}},
+    "area_um2": {"before": 7940.12, "after": 8302.96, "delta": 362.84},
+    "driver_resizes": [{"instance": "u_en", "from": "sky130_fd_sc_hd__and2_1",
+                        "to": "sky130_fd_sc_hd__and2_4"}],
+    "timing": {"worst_arrival_ns": {"before": 5.78575, "after": 0.591706, "delta": -5.194},
+               "setup_slack_ns": {"before": null, "after": null, "delta": null},
+               "hold_slack_ns": {"before": null, "after": null, "delta": null}}
+  },
+  "determinism": {"status": "identical", "threads": [1, 2], "sha256": "4c35f2a8..."}
+}
+```
+
+| Field | What it checks or reports |
+| --- | --- |
+| `connectivity` | The check compares the pins and ports each net joins and preserves the value of every constant tie-off. Every original instance must survive. Each added instance must be a Liberty buffer with one input and one output whose function is the input. Merging the nets joined by added buffers must reproduce the original connectivity, with every sink below its original driver. `repaired_nets` counts violating nets that were buffered, had their driver resized, or both. `sinks` counts their input pins, including Liberty bus bits. `unchanged_endpoints` counts pins and ports outside those nets. |
+| `scope` | The diff is confined to the violating nets' trees and their drivers. Each buffered net must contain a pin the first check reported as violating, and each instance whose cell changed must drive such a net and be a drive-strength variant of its old cell (same pins, directions and output functions). |
+| `equivalence` | `klt equiv` with the `yosys-sequential` engine proves the mapped netlist and the export equivalent, each read with the mapping Liberty and the request's macro declarations. Anything but `equivalent`, a timeout included, fails synthesis; `--equiv-timeout-s` bounds the proof. Its evidence is under `preplacement_equiv/.klt/equiv/` beside the mapped netlist, apart from synthesis's own RTL proof. |
+| `deltas` | `instances.by_type` counts cells in the two flat netlists and lists only the types whose count changed; `driver_resizes` names each resized driver. `area_um2` and `timing` are measured by OpenROAD sessions that give both netlists the same Liberty, LEF and clocks; `area_um2` is OpenROAD's design area. `worst_arrival_ns` is the latest arrival at the sink pins of the repaired nets; `setup_slack_ns` and `hold_slack_ns` are the design's worst slacks under `constraints.clocks`. A figure OpenSTA reports as infinity is unconstrained and is `null`, with no `delta`; a design without input and output delays on its paths usually has none. These compare the two netlists with pin capacitances only. They do not predict post-placement timing. |
+| `determinism` | The repair is repeated at `-threads 1` and `-threads 2`, and each export must be byte-identical to the one published. `sha256` is that export's digest. |
+
+OpenROAD's flat export of the mapped netlist, `<top>_preplacement.original.v`,
+is what `connectivity` and `scope` compare against; it and each session's
+script and report stay beside the mapped netlist, like the repair's own.
 
 ## Timing-driven restructuring
 
@@ -1311,9 +1442,8 @@ only a real claim if the measurement is reproducible afterwards.
 
 The winner is then, in order:
 
-1. Among candidates that **met** `constraints.clock_period_ns`: the one with
-   the smallest `area_um2` (ties broken on delay). This is the issue's "keeps
-   the one meeting `clock_period_ns` at least area".
+1. Among candidates whose measured delay meets `constraints.clock_period_ns`,
+   select the one with the smallest `area_um2` (ties broken on delay).
 2. With **no** target given: the fastest candidate (ties broken on area). A
    caller who stated no period asked for the best structure available, not
    for "whatever the default did".
@@ -1330,12 +1460,18 @@ the response's own `instance_count`/`area_um2`/`timing`/`sta` describe the
 selected architecture. `arithmetic.selected_measured` restates that final
 measurement in the same comparable shape the candidate rows use.
 
-**`delay_ns` prefers the native `sta` worst path and falls back to ABC's own
-`stime` estimate**, recording which in `delay_source`. The two are *not*
-interchangeable numbers (see "`timing`" and "`sta`" above), so a caller
-comparing two reports must check they came from the same source. Every
-candidate within one sweep is measured the same way, so the *ranking* inside
-a single report is always consistent.
+`delay_ns` uses the native `sta` worst path when available. When it falls
+back to ABC, both the log and stats-file estimates have
+`delay_source: "abc_stime"`. The trial's `measured` and the final run's
+`selected_measured` each copy `scope: "region_local"` and `scope_note`
+from their own ABC timing report. ABC applies the configured output load
+at each region boundary in place of the actual sink load. The selector uses
+this region-local delay to compare candidates against the clock period.
+A `true` value for `meets_constraint` on an ABC row therefore means the
+slowest measured region met the period under that load. Design-wide timing
+closure requires a separate check. Measurements from native STA or without
+a delay omit both scope fields. When comparing delays across runs, check
+that the measurements use the same `delay_source`.
 
 With an explicit architecture there is nothing to select: **no trials are
 run at all**, the one requested architecture is substituted directly, and the
@@ -1393,6 +1529,8 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
         "area_um2": 28525.9968,
         "delay_ns": 23.79036,
         "delay_source": "abc_stime",
+        "scope": "region_local",
+        "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
         "meets_constraint": false,
         "label": "default",
         "netlist_path": { "path": ".klt/synthesize/<run_id>/arith/default/modexp_synth.v", "scope": "repo" },
@@ -1406,7 +1544,7 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
       "max_fanout": 8,
       "adder_equivalence": [{"width": 18, "status": "equivalent", "detail": null}],
       "disqualified_reason": null,
-      "measured": {"instance_count": 728, "area_um2": 27083.7504, "delay_ns": 21.99447, "delay_source": "abc_stime", "meets_constraint": true, "...": "..."}
+      "measured": {"instance_count": 728, "area_um2": 27083.7504, "delay_ns": 21.99447, "delay_source": "abc_stime", "scope": "region_local", "meets_constraint": true, "...": "..."}
     }
   ],
   "selected_measured": {
@@ -1414,6 +1552,8 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
     "area_um2": 27083.7504,
     "delay_ns": 21.99447,
     "delay_source": "abc_stime",
+    "scope": "region_local",
+    "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
     "meets_constraint": true
   }
 }
@@ -1433,7 +1573,7 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
 | `candidates[].prefix_cells` / `.logic_levels` / `.max_fanout` | integer \| null | The generated network's structural metrics, summed/maximised over every substituted width. `null` on the `"default"` row — Yosys's own expansion has no cell map. |
 | `candidates[].adder_equivalence` | array | `{width, status, detail}` per proven adder. Empty when `verify_adders` is `false` or on the `"default"` row. `status` is `klt equiv`'s own verdict, plus `"error"` when the proof could not be attempted at all. |
 | `candidates[].disqualified_reason` | string \| null | Why this candidate was excluded from selection (an unproven adder). `null` for an eligible candidate. |
-| `candidates[].measured` | object \| null | `{instance_count, area_um2, delay_ns, delay_source, meets_constraint, label, netlist_path, script_path}` from that candidate's own trial synthesis — `netlist_path`/`script_path` are the same `{path, scope}` shape as the top-level fields (issue #1844). `null` when the candidate was disqualified, when its trial synthesis failed outright (one architecture Yosys cannot map is not a reason to abandon the others), or in explicit mode. |
+| `candidates[].measured` | object \| null | `{instance_count, area_um2, delay_ns, delay_source, meets_constraint, label, netlist_path, script_path}` from that candidate's own trial synthesis, plus `scope` and `scope_note` for ABC delay estimates. The `netlist_path`/`script_path` are the same `{path, scope}` shape as the top-level fields (issue #1844). `null` when the candidate was disqualified, when its trial synthesis failed outright (one architecture Yosys cannot map is not a reason to abandon the others), or in explicit mode. |
 | `selected_measured` | object \| null | The **real** run's own measurement in the same comparable shape (without the trial-specific `label`/paths) — always present when `arithmetic` is non-`null` and a netlist was produced. |
 
 ### Worked example: `modexp` at `WIDTH=16`
@@ -1451,21 +1591,20 @@ sensitive, per the note under `constraints.clock_period_ns` above; the
 arithmetic: mode=auto requested=auto status=ok selected=sklansky
   substituted $add widths: 18
 
-architecture  cells  levels  instances    area_um2  delay_ns  meets  disqualified
-------------  -----  ------  ---------  ----------  --------  -----  ------------
-default           -       -        706  28525.9968   23.7904  False  -
-ripple           17      17        726  27351.8784   21.9945   True  -
-brent-kung       29       6        721  27095.0400   21.9945   True  -
-han-carlson      38       5        725  27349.0560   21.9945   True  -
-sklansky         35       5        728  27083.7504   21.9945   True  -
-kogge-stone      59       5        744  27509.9328   21.8305   True  -
+architecture  cells  levels  instances    area_um2  delay_ns  meets  scope         disqualified
+------------  -----  ------  ---------  ----------  --------  -----  ------------  ------------
+default           -       -        706  28525.9968   23.7904  False  region_local  -
+ripple           17      17        726  27351.8784   21.9945   True  region_local  -
+brent-kung       29       6        721  27095.0400   21.9945   True  region_local  -
+han-carlson      38       5        725  27349.0560   21.9945   True  region_local  -
+sklansky         35       5        728  27083.7504   21.9945   True  region_local  -
+kogge-stone      59       5        744  27509.9328   21.8305   True  region_local  -
 ```
 
-This is issue #1722's acceptance criterion 2 in one table: **Yosys's own
-expansion missed the 22 ns constraint (23.79 ns); every prefix architecture
-met it**, and the selection rule kept `sklansky` — the smallest of the ones
-that met it — rather than the fastest. Tightening the constraint to 6 ns (a
-target nothing reaches on this design) instead produces
+The slowest ABC region in Yosys's default expansion exceeded the 22 ns
+target (23.79 ns). Every prefix architecture met the region-local target,
+and `sklansky` had the smallest area among them. Tightening the constraint
+to 6 ns (a target none of the candidates reaches) produces
 `status: "ok"`, `selected_architecture: "kogge-stone"`, and
 
 ```
@@ -1509,6 +1648,31 @@ like every other file this command writes. The outcome:
   never a silent warning folded into a `status: "ok"` response. An
   `"inconclusive"` verdict (timeout) is never treated as a pass, mirroring
   `klt equiv`'s own "timeout is never equivalent" discipline one level up.
+
+**Library cells and macros (issue #9652).** The gate loads what synthesis
+loads before `hierarchy`, so a design `klt synthesize` accepts gets a verdict
+instead of failing to elaborate (`Module ... is not part of the design`):
+
+- **A `pdk.cell_library` cell the RTL instantiates by name** (the #4205 case)
+  resolves from the resolved liberty as real logic — on the gold side through
+  `gold.liberty_fallback`, on the gate side through `gate.liberty` as always —
+  so both sides expand it identically and the proof is a real one. The
+  fallback only supplies modules the RTL leaves undefined: a stub for the
+  same cell in the RTL still wins. Whether the RTL names a cell is a text scan
+  of `sources` (comments ignored); a cell instantiated only from an `` `include ``d
+  file is not seen and that design keeps the previous failure.
+- **A hard macro** declared by `macros[]` — a `verilog_blackbox` with no `lef`
+  (#5612), a LEF-derived stub, or a macro liberty — is declared to **both**
+  sides as an opaque module (`blackbox_verilog` / `blackbox_liberty`, see
+  [`klt equiv`](equiv.md)'s request table). Neither engine can prove anything
+  through the macro instance, so such a run ends `"inconclusive"` and — like
+  every inconclusive verdict — a `SynthesizeError` (exit `1`), but one whose
+  message names the opaque cell and its type (`cell 'gate.u_sram' instantiates
+  'sram_256x32', a declared blackbox ...`) rather than an elaboration error.
+  A macro the RTL never instantiates is declared too and changes nothing.
+
+A request with neither a library cell named in its RTL nor a `macros[]` entry
+produces the same equivalence request and scripts as before.
 
 **Combinational by default; `--equiv-engine yosys-sequential` for sequential
 designs.** The default `yosys` engine is combinational-only; a design
@@ -1557,6 +1721,7 @@ separately if it turns out to matter for evidence-record committing.
 | `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
 | `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout`. Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
 | `yosys_timeout_s` | number \| omitted | Wall-clock budget, in seconds, for each `yosys -s` invocation, including synthesis, trials and evidence passes. The generic ABC stage uses `synthesis.abc_timeout_s` when set. Finite, `> 0` and `<= 3600`; a bool, string, `NaN`, `inf`, non-positive or over-cap value is a structured error naming the field and the cap. Default `300` when omitted. A run that exceeds it fails with `yosys did not complete within <N>s` (an error, exit 1, not a verdict). With `arithmetic: auto` the budget is paid **per trial** (10+ runs), so a raised value multiplies the worst-case wall time. The `help abc` capability probe keeps the default. The request field is the **lowest-precedence** source: `--yosys-timeout-s` and the `KLT_YOSYS_TIMEOUT_S` environment variable override it — see "Yosys budget overrides" below. |
 | `run_id` | string \| omitted | Optional safe identifier for an exclusively created invocation directory; see "Artifacts". Omit to allocate a new ID automatically. Reusing an existing ID fails. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
@@ -1569,7 +1734,7 @@ separately if it turns out to matter for evidence-record committing.
 | `constraints.dont_use_mode` | string \| omitted | How `constraints.dont_use` combines with the built-in per-library table: `"additive"` (default — both), `"replace"` (only the request's, requires a non-empty `dont_use`), `"none"` (no exclusion at all, rejects a non-empty `dont_use`). An unknown value is an error. |
 | `constraints.abc_constr` | object \| omitted | The `abc -constr` inputs `{driving_cell, load_ff}` (issue #4662): `driving_cell` must exist in the resolved liberty and match none of the exclusion patterns selected by `dont_use_mode`. A conflict is an error naming the cell and pattern. `load_ff` is the output load in femtofarads (finite, > 0). Supplies `-constr` — and with it ABC's load-driven sizing/buffering and `stime` timing — for any `pdk.cell_library`, including ones with no built-in entry (e.g. `asap7sc7p5t_rvt`), and **overrides** the built-in entry when there is one. Omitted, behaviour is unchanged. Missing/unknown keys, an unknown `driving_cell`, or a non-positive/non-finite `load_ff` are errors naming the field. |
 | `structural.expected_latches` | integer \| omitted | The number of latches this design intentionally infers (default `0`). Subtracted from the response's `structural.latches` to produce `structural.unexpected_latches` — see "`structural`" below. Must be a non-negative integer when given. |
-| `latch_map.positive` \| `latch_map.negative` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. `cell` must exist in the resolved liberty; unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged. |
+| `latch_map.positive` \| `latch_map.negative` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q, invert_enable?}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. `cell` must exist in the resolved liberty, and — when that liberty declares the cell's latch `enable` — be a latch of the entry's polarity (issue #9215; a mismatch is an error), or of the **opposite** polarity when the optional boolean `invert_enable` is `true` (issue #9411): the generated rule then inserts a Yosys `$_NOT_` on the enable, which `abc -liberty` maps onto a library inverter, so a library with only one latch polarity can serve the other. A non-boolean `invert_enable`, or `true` on a cell of the entry's own polarity, is an error. When the liberty declares the cell's pins, each of `enable`, `data` and `q` must name one of them, `enable` and `data` must be the pins the cell's latch `enable`/`data_in` name where those are a single pin (issue #9245), and `q` must have direction `output` where its direction is declared; each mismatch is an error naming the field, the pin and the cell. Unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged. |
 | `baseline.response_path` \| `baseline.netlist_path` | string | Optional; names a prior run to compare this one against — see "`baseline`" below. Set **exactly one**, resolved relative to the request file's own directory (like `sources`; `~` and `$VAR` are expanded). |
 | `baseline.ref` | string \| omitted | A label identifying the baseline (e.g. a git ref or `"main"`), echoed verbatim into the response's `baseline.ref`. Defaults, when omitted, to the resolved `response_path`/`netlist_path`'s repo-relative form — or `<outside repo>` when it resolves outside the invocation's repo (issue #1844); never the literal, potentially-absolute request string. |
 | `arithmetic.adders` | string \| omitted | `"auto"`, `"default"`, or a prefix-adder architecture name — substitute a generated parallel-prefix adder for Yosys's own `$add` expansion, and (with `"auto"`) pick the architecture by measured synthesis. Omitted entirely leaves every pre-#1722 request unaffected. See "Arithmetic architecture" above. |
@@ -1690,6 +1855,9 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
   },
   "timing": {
     "source": "abc_stime",
+    "scope": "region_local",
+    "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+    "wire_load_reported": true,
     "wire_load": null,
     "critical_path_ps": 2485.93,
     "delay_target_ps": null
@@ -1772,7 +1940,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `leakage_power_nw` | number \| null | Static leakage power, in nanowatts — issue #1626. `sum(cell_leakage_power[cell_type] * instance_count[cell_type])` over `instance_counts_by_type`, read from the same resolved liberty already loaded for `dfflibmap`/`abc -liberty` (no second liberty fetch). **Not** switching/dynamic power — that needs an activity factor this command has no vectors to supply, and is out of scope. `null` when the resolved liberty reports no `cell_leakage_power` for *any* instantiated cell type — see "`leakage_power_nw`/`leakage_by_type_nw`" below. |
 | `leakage_by_type_nw` | object\<string, number\> \| null | Per-cell-type leakage, in nanowatts — the liberty `cell_leakage_power` entry `leakage_power_nw` was summed from, one entry per instantiated cell type that had one. Keys sorted for determinism. A caller can diff this object's keys against `instance_counts_by_type`'s to spot an instantiated cell type with no leakage data (e.g. a `-dont_use`d or otherwise-unmapped type) for free. `null` exactly when `leakage_power_nw` is `null`. |
 | `clock_targets` | object | Always present (issue #2883). `{clocks, delay_target_ps, delay_target_basis, per_clock_enforced}`: `clocks` echoes the validated `constraints.clocks` (`[]` when none); `delay_target_ps` equals `timing.delay_target_ps`; `delay_target_basis` is `"none"`, `"clock_period_ns"` (single global shorthand), or `"min_clocks_period_ns"` (tightest listed clock); `per_clock_enforced` is always `false` — only one global ABC target is used, so `timing.critical_path_ps` vs `delay_target_ps` is not a per-domain result for a multi-clock design. |
-| `timing` | object \| null | ABC's own `stime -p` critical-path estimate: `{source, wire_load, critical_path_ps, delay_target_ps, regions}`. `source` is `"abc_stime"`; `wire_load` is ABC's own `WireLoad` echo, `null` for its `"none"`; `critical_path_ps` is picoseconds; `delay_target_ps` echoes the `-D` value derived from `constraints.clock_period_ns` (`null` when none was given); `regions` is `[{module, critical_path_ps}]`, one per `stime` report in log order (`module` is `null` when the log names none; the max equals `critical_path_ps`). `null` when no `stime` number is available at all. **Pre-layout and wire-free, never signoff STA** — see "`timing`" above. **`critical_path_ps` contains no register content at all**: no clk-to-Q launch and no setup/hold — `dfflibmap` maps every flip-flop to a liberty cell *before* `abc` runs, so registers bound the cone ABC times rather than appearing in it. See "Registers, clk-to-Q, and setup/hold" above. |
+| `timing` | object \| null | Region-local ABC delay and target comparison. `scope` is `"region_local"` and `scope_note` explains the boundary load. `regions` lists each measured module and delay in log order. `critical_path_ps` is the maximum, and `delay_target_ps` echoes the applied global target or `null`. Registers bound the combinational region, so its delay excludes clk-to-Q and setup/hold. See the timing section above for the `abc_stime` and `abc_stime_stats_file` sources, wire-load reporting, and fallback precision. The entire field is `null` when a delay is unavailable. |
 | `sta` | object \| null | `klt-statime-native`'s gate-level critical-path report over the whole mapped netlist: `{source, input_transition_ns, output_load_pf, top, num_cells, num_nets, worst_path, worst_reg_to_reg_path}`. `source` is `"klt_statime_native"`; `input_transition_ns`/`output_load_pf` echo the uniform boundary condition this run used. `worst_path` is the globally worst path — `{startpoint, startpoint_kind, endpoint, endpoint_kind, delay_ns, hops}`, where `hops` is the per-cell breakdown (`{point, cell, edge, arrival_ns, slew_ns}`) — and `worst_reg_to_reg_path` is the same shape for the worst *pure* register-to-register path (`null` for a purely combinational design). For a multi-module design the analysis runs over a flattened temp copy of the netlist (hops carry flattened instance names). `null` when the optional `klt_statime_native` extension is not installed or the engine could not analyze this netlist/liberty pair — `sta_unavailable_reason` below says which. **A path delay, never slack, and never signoff STA** — no SDC/`create_clock`, still wire-free; see "`sta`" above. **`worst_reg_to_reg_path.delay_ns` models the launching register's clk-to-Q but excludes setup/hold**, which are parsed and then dropped from delay propagation; see "Registers, clk-to-Q, and setup/hold" above. Additive as of issue #925 — `timing` is unaffected. |
 | `sta_unavailable_reason` | string \| null | **Always present** (issue #2628) — why `sta` is `null`, so "STA unavailable here" and "STA not applicable to this netlist" are not the same value. `null` **exactly when** `sta` is non-`null`; a non-`null` string exactly when `sta` is `null`. Two cases are distinguished: the optional `klt_statime_native` extension is not installed (the reason names the install path — `uv sync --group statime`; a caller can act on this one and retry), or the engine ran and raised `StaError` while analyzing this netlist/liberty pair (the reason carries `StaError`'s own message, e.g. a mapped cell type with no liberty entry). A multi-module (hierarchical) netlist is flattened into a throwaway copy for the `sta` stage only — the committed `netlist_path` stays hierarchical — and if that flatten fails the reason says the netlist is hierarchical and points to `klt sta` with a `verilog` request. **Free text for humans, not a fixed vocabulary** — match on `sta`'s own `null`-ness for control flow, matching the `unavailable_reason` precedent in `klt place-and-route`'s `power.placed` block. Additive field, no `schema_version` bump. |
 | `constrained_timing` | object, optional | Standalone Verilog-mode timing on the mapped netlist when multicycle paths are requested. Includes per-entry endpoint counts and setup/hold measurements. |
@@ -1907,12 +2075,134 @@ The result has `sky130_fd_sc_hd__dlxtn_1` ×1 in `instance_counts_by_type`, no
 `expected_latches`. A design using both polarities sets both keys; a latch of a
 polarity you did not map still counts in `structural.latches`.
 
+**The entry is a 1:1 pin substitution, inverting the enable only on request**
+([issue #9215](https://github.com/2AMLogic/klayout-tools/issues/9215)). The
+generated rule instantiates the named cell in place of the `$_DLATCH_*_`
+primitive, wiring the primitive's enable, data and output onto the entry's
+three pins and nothing else: without `invert_enable` no inverter is inserted
+on the enable, so the latch has the polarity of the **cell**, not of the key
+it is listed under:
+
+- `positive` must name a latch that is transparent while its enable is
+  **high** (sky130 `dlxtp_*`: liberty `enable : "GATE"`); `negative` one that
+  is transparent while its enable is **low** (sky130 `dlxtn_*`: `enable :
+  "!GATE_N"`).
+- When the resolved liberty declares the cell's latch `enable` expression and
+  it is a single pin, `klt synthesize` **refuses a mismatched entry**: a
+  `negative` entry naming an active-high latch, or a `positive` entry naming
+  an active-low one, exits `1` with an error naming the entry, the cell and
+  the cell's actual polarity. No `<top>_latch_map.v` is written.
+- When the liberty does not say — the cell has no `latch` group, or its
+  `enable` is not a pin name, `!pin` or `pin'` — the entry is accepted
+  unchecked, so **the request author owns polarity**: check the cell's
+  datasheet.
+
+Without that Liberty declaration a wrong-phase mapping is invisible in the
+report, because the rewrite succeeds either way: the run exits `0` with
+`structural.latches: 0`, no `$_DLATCH_*_` in `instance_counts_by_type` and
+`latch_map.validated: true`, while the latch is now transparent on the
+opposite clock phase. `latches: 0` means "mapped", never "mapped correctly".
+
+**`invert_enable: true` maps onto the opposite polarity through a library
+inverter** ([issue #9411](https://github.com/2AMLogic/klayout-tools/issues/9411)).
+The entry's optional boolean `invert_enable` lets it name a latch of the
+*opposite* polarity: `negative` an active-high-enable latch, `positive` an
+active-low one. The generated rule then feeds the primitive's enable through
+a Yosys `$_NOT_` before the cell's enable pin:
+
+```
+module \$_DLATCH_N_ (input E, input D, output Q);
+  wire enable_inv;
+  \$_NOT_ enable_inverter (.A(E), .Y(enable_inv));
+  gf180mcu_fd_sc_mcu7t5v0__latq_1 _TECHMAP_REPLACE_ (.E(enable_inv), .D(D), .Q(Q));
+endmodule
+```
+
+`dfflibmap` leaves that gate alone and the later `abc -liberty` maps it with
+the surrounding logic, so no inverter cell or pin needs to be configured. The
+worked example's clock gate (a transparent-low latch plus AND), mapped onto
+gf180mcu's `latq_1` under `negative` with `invert_enable`, yields `latq_1` ×1,
+`clkinv_1` ×1 and an `and2_*` ×1 in `instance_counts_by_type` — library cells
+only, `structural.latches == 0` — and in `<top>_synth.v` the latch's `E` is
+driven by the inverter's output while the inverter's input is `clk`, so the
+latch stays transparent while `clk` is low. Which inverter ABC picks is its
+own mapping decision (`clkinv_1` here, not `inv_1`), and when the enable comes
+from logic rather than a primary input ABC may fold the inversion into the
+driving gate — a NAND for `!(a & b)` — instead of a separate inverter cell.
+With the flag the polarity check above is **inverted**: the cell must be the
+opposite of the key, so `negative` with `invert_enable: true` names an
+active-high-enable latch, and naming an active-low one — the cell `negative`
+takes without the flag — exits `1` with an error naming the entry, the cell
+and the cell's actual polarity. The pin checks below are unchanged, and so is
+the rule for a liberty that declares no polarity. The flag is echoed as
+`invert_enable: true` in `latch_map.mapped`; omitted or `false` it is absent
+from the response and the rule file is exactly as before #9411.
+
+**The three pin names are checked against the cell the liberty declares**
+([issue #9245](https://github.com/2AMLogic/klayout-tools/issues/9245)). The
+cell check above only proves the cell exists. An entry whose pins the cell
+does not have, or has in another role, used to exit `0` with
+`latch_map.validated: true`: the unknown-pin case silently dropped the latch
+and left its output wire undriven, and the swapped-pin case (`enable: "D",
+data: "GATE_N"` on `sky130_fd_sc_hd__dlxtn_1`) wired the clock to the data
+input. So, before the techmap is written or Yosys runs, `klt synthesize`
+**refuses**, after the cell and polarity checks:
+
+- an `enable`, `data` or `q` naming a pin the cell does not have —
+  `request.latch_map.negative.q 'NOPE' is not a pin of cell
+  'sky130_fd_sc_hd__dlxtn_1' in the resolved liberty '…lib' (its pins are D,
+  GATE_N, Q)`;
+- an `enable` or `data` that names a real pin of the cell but not the one the
+  cell's `latch` group names for that role — `enable` where it is a single
+  pin (`"GATE_N"`, `"!GATE_N"`, `"GATE_N'"`), `data_in` where it is a single
+  pin (`"D"`, or gf180mcu's `"(!D)"`) — `request.latch_map.negative.enable
+  'D' is not the enable pin of cell '…' (its latch enable is 'GATE_N');
+  latch_map.enable must name that pin`;
+- a `q` whose `pin` group declares a direction other than `output` —
+  `request.latch_map.negative.q 'D' has direction 'input' in cell '…';
+  latch_map.q must name an output pin (expected direction 'output')`.
+
+Each message names the request field, the supplied pin and the cell. Where
+the liberty says nothing about a pin or a role, that check is skipped and the
+others still run, so **the request author owns what the liberty does not**: a
+cell with no `pin` groups is not checked at all; a compound or missing
+`enable` (`"E&EN"`) or `data_in` (`"D|DL"`), or several `latch` groups that
+disagree, leaves that role unchecked; a `q` pin with no declared `direction`
+is accepted. Which output pin carries the latch is not inferred — `q` may
+name any output pin, so a latch with complementary outputs takes either.
+
+**A library with only one latch polarity maps the other through
+`invert_enable`.** gf180mcu's `gf180mcu_fd_sc_mcu7t5v0` ships active-high-enable
+latches only (`latq_*`, `latrnq_*`, `latrsnq_*`, `latsnq_*`: `enable : "E"`),
+so an active-low latch — the usual behavioural integrated-clock-gate shape —
+has no 1:1 `latch_map.negative` target there: every latch cell in that library
+is refused under `negative`, and the latch left unmapped adds the
+`netlist_behavioural_latch` warning. Name one under `negative` with
+`invert_enable: true` instead (issue #9411), which inserts the enable inverter
+described above; the alternatives are a cell library that has the other
+polarity, or RTL edited so the latch has the polarity the library does:
+
+```json
+{
+  "sources": ["clk_gate.v"],
+  "hdl_toplevel": "clk_gate",
+  "pdk": {"cell_library": "gf180mcu_fd_sc_mcu7t5v0"},
+  "latch_map": {
+    "negative": {"cell": "gf180mcu_fd_sc_mcu7t5v0__latq_1", "enable": "E", "data": "D", "q": "Q", "invert_enable": true}
+  }
+}
+```
+
 The response gains an additive `latch_map` object **only when the request sets
 it**: `{mapped, validated, techmap_path}`. `mapped` echoes the resolved
-entries; `validated` is `false` when the liberty's cell list could not be read
-(the cell-existence check was skipped); `techmap_path` is the rule file.
-Out of scope: set/reset latches (`$_DLATCHSR_*`), ICG-cell substitution, and
-replacing a named module with a cell.
+entries, plus `invert_enable: true` on an entry that requested inversion and
+nothing for an omitted or `false` flag; `validated` is `false` when the
+liberty's cell list could not be read (the cell-existence and pin checks were
+skipped) and covers those checks only — a polarity or pin mismatch is an
+error, never a `validated: false`; `techmap_path` is the rule file. Out of
+scope: set/reset latches (`$_DLATCHSR_*`), ICG-cell substitution, a
+user-chosen inverter cell (ABC maps the inserted `$_NOT_`), inversion without
+the flag, and replacing a named module with a cell.
 
 ## Hard macros (`request.macros`)
 
@@ -2264,6 +2554,17 @@ as `{}`), so the same sources elaborated with different overrides report
 request's `defines` (issue #4196): a changed, added or removed define reports
 `drifted`.
 
+For a request with several sources, `provenance.input.content_hash` changed
+value in #9036 (the per-file digests are sorted now, not the paths), so a
+report recorded by a release through 0.10.0 carries the earlier digest. The
+check accepts either one for the same source bytes (issue #9738): such a
+report is `match`, with the earlier digest as the entry's `expected` and the
+current one as its `actual`, until it is regenerated with `klt synthesize`.
+Full mode (`--rerun`) also accepts the earlier digest when the same bytes in
+the same relative path sort order reproduce it. The embedded `fresh` report
+carries the current digest. An edited, added or removed source still reports
+drift, as does a change in any other verdict-bearing field.
+
 The `synthesis` check compares the fast flag, reduced passes and custom script
 SHA-256. A legacy report with no block uses default mapping. A malformed block
 or a change in mapping effort or script content reports `drifted`. Full
@@ -2332,9 +2633,10 @@ drift on `equivalence.engine`.
 
 Run-scoped bookkeeping is dropped from **both** sides before the diff:
 `run_id`, `netlist_path`, `script_path`, `run_script_path`,
-`restructuring.restructured_netlist_path`,
-`arithmetic.candidates[].measured.{netlist_path,script_path}`, and
-`equivalence.artifacts.*`. Each is minted fresh per invocation (every run gets
+`restructuring.restructured_netlist_path`, `preplacement_repair.repaired_netlist_path`,
+`arithmetic.candidates[].measured.{netlist_path,script_path}`,
+`equivalence.artifacts.*`, and
+`preplacement_repair.verification.equivalence.{artifacts,elapsed_s}`. Each is minted fresh per invocation (every run gets
 its own `.klt/synthesize/<run_id>/`), so leaving them in would make `--rerun`
 report `"drifted"` unconditionally. The embedded `fresh` report in the
 response is never canonicalized — read the real paths off it.
@@ -2404,6 +2706,9 @@ $ klt synthesize request.json --format json
   "sequential_area_um2": 1251.2,
   "timing": {
     "source": "abc_stime",
+    "scope": "region_local",
+    "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
+    "wire_load_reported": true,
     "wire_load": null,
     "critical_path_ps": 2485.93,
     "delay_target_ps": null
@@ -2461,7 +2766,8 @@ on that build):
 ```console
 $ klt synthesize request.json
 ...
-critical_path_ps: 2584.58 (source: abc_stime, target: none, wire_load: none -- pre-layout estimate)
+critical_path_ps: 2584.58 (region-local pre-layout estimate, source: abc_stime, target: none, wire_load: none, output_load: 5 fF)
+  ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.
 sta.worst_path: 2.8642 ns (_721_/Q -> _019_, source: klt_statime_native)
 sta.worst_reg_to_reg_path: 2.8642 ns (_721_/Q -> _019_)
 ```
@@ -2584,14 +2890,18 @@ liberty (e.g. `volare enable --pdk gf180mcu`, `PDK_ROOT`/`PDK=gf180mcuD`) and
 
 Reading the baseline: the historical reference (46,939.96 um2, 2,407 cells, 99
 `dffq_1`) is *not* the assert target. The golden is today's `klt synthesize`
-result (50,968.15 um2, 2,686 cells, 99 `dffq_1`). It is ~9% above the upstream
+result (49,975.92 um2, 2,573 cells, 99 `dffq_1`). It is ~7% above the upstream
 script's plain `abc -liberty` result (46,766.54 um2, 2,381 cells) because klt
 adds the ABC driving-cell/load constraints for this library and the post-ABC
-`clean`/`setundef -zero`/`hilomap` passes; the flop count is unchanged. The
+tie-cell passes (`setundef -zero`/`hilomap`/`clean`, which on this design leave
+13 tie cells that each drive a real pin); the flop count is unchanged. The
 step-by-step measurements, tolerance rationale and the unexplained residual
 against the historical number are in that directory's `README.md`. Note that
 the RTL `$readmemh`s its ROM tables relative to the synthesis cwd, which
-`klt synthesize` sets to the request's repo root.
+`klt synthesize` sets to the request's repo root on a native `yosys` (the
+engine this golden was measured with). A WASI-sandboxed engine runs Yosys
+from the run directory instead, so this layout does not resolve there (see
+"Which `yosys` matters").
 
 ## Out of scope
 
@@ -2608,7 +2918,7 @@ the RTL `$readmemh`s its ROM tables relative to the synthesis cwd, which
   Running the default `yosys` engine against a design with flip-flops,
   latches, or memories still fails the gate with a clear scope error.
 - **Signoff timing.** Neither delay this command reports is signoff STA.
-  `timing` is ABC's pre-layout, wire-free, combinational-cone-only estimate
+  `timing` is ABC's pre-layout, region-local combinational delay estimate
   (see "`timing`" above); `sta` walks the whole netlist and does report
   register-to-register paths, but is still wire-free and still models no
   clock at all — a path delay, never slack (see "`sta`" above). Real STA

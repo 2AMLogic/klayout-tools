@@ -24,18 +24,18 @@ import json
 import klayout.db as kdb
 import pytest
 
-from helpers.pdk_install_fixtures import isolate_pdk_search_space, make_install
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools.cli import main
 from klayout_tools.gen import GenError, coerce_param
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 _TYPE_DOUBLE = kdb.PCellParameterDeclaration.TypeDouble
 
 _OVERSIZED_INT = str(10**400)
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
 
 
 @pytest.fixture()

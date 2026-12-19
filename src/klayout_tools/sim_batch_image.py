@@ -58,6 +58,16 @@ def _identity_rows(
     ]
 
 
+def reportable_runner_images(images: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``images`` as a report may carry them (#9187): every published runner
+    identity field except ``ami_id``, which names a cloud image. A report is
+    public evidence; the launcher still resolves the AMI to boot."""
+    return [
+        {key: value for key, value in image.items() if key != "ami_id"}
+        for image in images
+    ]
+
+
 def separate_image_profile(pdk: str | None) -> bool:
     """The provisioner routes this PDK variant to a separate image profile,
     whose runner the default pointer does not describe: its identity is

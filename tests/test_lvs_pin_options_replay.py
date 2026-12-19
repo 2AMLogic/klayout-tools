@@ -17,6 +17,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+from helpers.label_scope_fixtures import BUF2_FLAT_REFERENCE, write_buf_gds
 from klayout_tools import lvs
 from klayout_tools.extract import run_extract
 from test_lvs import (
@@ -347,3 +348,41 @@ def test_pin_option_echo_report_conforms_to_response_schema(tmp_path):
     report = lvs.run_lvs(json.dumps(request))
 
     jsonschema.validate(report, schema, cls=jsonschema.Draft202012Validator)
+
+
+def test_label_scope_is_echoed_and_reruns_clean(tmp_path):
+    """Issue #9298: ``layout.label_scope`` decides which labels name layout
+    nets at all, so a report produced under ``"top"`` carries ``counts.pins.*``
+    the recursive extraction never reproduces. The echo is the response's
+    ``label_scope``, the reconstructed request carries it, and ``--rerun``
+    reports no drift; a request without the field reports none."""
+    layout_extra = {
+        "file": write_buf_gds(tmp_path / "buf.gds"),
+        "label_scope": "top",
+    }
+    reference = str(tmp_path / "ref.spice")
+    Path(reference).write_text(BUF2_FLAT_REFERENCE)
+    request = {
+        "layout": {"deck": "sky130", **layout_extra},
+        "reference": {"netlist": reference, "top": "buf2"},
+    }
+    report = lvs.run_lvs(json.dumps(request))
+
+    assert report["status"] == "match"
+    assert report["label_scope"] == "top"
+    assert _reconstructed_layout(report)["label_scope"] == "top"
+
+    result = _rerun(tmp_path, report, "label_scope")
+
+    assert result["status"] == "match", result["drift"]
+    assert result["drift"] == []
+    assert result["fresh"]["label_scope"] == "top"
+    assert result["fresh"]["counts"]["pins"] == report["counts"]["pins"]
+
+    unflagged = dict(request)
+    unflagged["layout"] = {
+        key: value for key, value in request["layout"].items() if key != "label_scope"
+    }
+    plain = lvs.run_lvs(json.dumps(unflagged))
+    assert "label_scope" not in plain
+    assert "label_scope" not in _reconstructed_layout(plain)

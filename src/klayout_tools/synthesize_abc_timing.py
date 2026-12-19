@@ -14,6 +14,16 @@ stages the engine's *own* constrained mapping script (parsed verbatim from
 ``-D`` substitution included) with the trailing ``stime -p`` widened to
 ``stime -pd``, and the caller runs Yosys from the run directory so the dump
 lands beside this invocation's own artifacts.
+
+Issue #9249 narrows that to the engines that need it. The dump is a
+fallback, and collecting it costs the caller its working directory (ABC
+opens the file in its own cwd, so "run from the repo root" and "run from
+the run directory" cannot both hold in one Yosys invocation) -- which
+breaks every RTL whose ``$readmemh`` is relative to the documented
+repo-root cwd. :func:`yosys_loses_abc_stdout` therefore identifies the
+engine by its own ``yosys -V`` line, and :func:`plan_abc_stats_capture`
+returns ``None`` for anything but a WASI build, so both callers fall back
+to their pre-#7010 ``cwd`` with no change at either site.
 """
 
 from __future__ import annotations
@@ -46,6 +56,15 @@ _ABC_MODULE_RE = re.compile(r"Extracting gate netlist of module `\\?([^']+)'")
 #: script Yosys runs when ``-constr`` is passed (verified live against
 #: Yosys 0.67+post and the YoWASP 0.68 wheel, issue #7010).
 _ABC_CTR_HEADER = "for -liberty/-genlib with -constr:"
+
+#: What a WASI-sandboxed Yosys build names in its own ``yosys -V`` line: the
+#: toolchain it was built with. The YoWASP ``yowasp-yosys`` wheels
+#: 0.68.0.0.post1208 and 0.71.0.0.post1285 both print ``Yosys <version> (git
+#: sha1 <rev>, Release, Clang /workspace/YoWASP/yosys/wasi-sdk-33.0-x86_64-
+#: linux/share/cmake/../..//bin/clang++ 22.1.0)`` (captured live, issue
+#: #9249); a native build names its host compiler instead (``GNU
+#: /usr/bin/c++ 13.3.0``).
+_YOSYS_WASI_BUILD_RE = re.compile(r"yowasp|wasi-sdk", re.IGNORECASE)
 
 #: The filename ABC's ``stime -d`` dump is hardcoded to (ABC's own
 #: ``Abc_SclDumpStats`` opens it in the ABC process's working directory, in
@@ -202,17 +221,17 @@ def widen_stime_to_dump(script: str) -> str | None:
     return script[: -len("stime -p")] + "stime -pd"
 
 
-def _probe_help_abc() -> str:
-    """``yosys -p 'help abc'`` stdout, or ``""`` on any failure (never
-    raises) -- the same probe :func:`synthesize._abc_supports_option`
-    uses, so the hermetic fakes answer this shape too."""
+def _probe_yosys(args: list[str]) -> str:
+    """``yosys <args>`` stdout, or ``""`` on any failure (never raises) --
+    the one probe shape :func:`_probe_help_abc` and
+    :func:`_probe_yosys_version` share, so the hermetic fakes answer it too."""
     # Imported lazily: `synthesize_timeout` itself imports this module's
     # `_ABC_MODULE_RE`, so a module-level import would be circular.
     from .synthesize_timeout import DEFAULT_YOSYS_TIMEOUT_S
 
     try:
         completed = run_in_group(
-            ["yosys", "-p", "help abc"],
+            ["yosys", *args],
             capture_output=True,
             text=True,
             timeout=DEFAULT_YOSYS_TIMEOUT_S,
@@ -222,6 +241,50 @@ def _probe_help_abc() -> str:
     if completed.returncode != 0:
         return ""
     return completed.stdout or ""
+
+
+def _probe_help_abc() -> str:
+    """``yosys -p 'help abc'`` stdout, or ``""`` on any failure (never
+    raises) -- the same probe :func:`synthesize._abc_supports_option`
+    uses, so the hermetic fakes answer this shape too."""
+    return _probe_yosys(["-p", "help abc"])
+
+
+def _probe_yosys_version() -> str:
+    """``yosys -V`` stdout, or ``""`` on any failure (never raises)."""
+    return _probe_yosys(["-V"])
+
+
+def yosys_loses_abc_stdout() -> bool:
+    """Whether the ``yosys`` the mapping run will spawn is a WASI-sandboxed
+    build, which runs ABC in-process and loses its redirected stdout
+    (issue #9249).
+
+    Decided by the engine's own ``yosys -V`` line, which names the toolchain
+    it was built with (:data:`_YOSYS_WASI_BUILD_RE`) -- asked of the same
+    bare ``yosys`` :func:`synthesize._run_yosys` resolves from ``PATH``, so
+    a symlink or wrapper in front of the wheel answers with the wheel's own
+    line. Fails closed to native: any other line, a ``yosys`` that cannot be
+    launched, times out or exits non-zero reads ``False``, and the engine
+    keeps Yosys's built-in script and the caller's pre-#7010 ``cwd``.
+    """
+    return bool(_YOSYS_WASI_BUILD_RE.search(_probe_yosys_version()))
+
+
+def _stage_capture_script(output_dir: str, script: str) -> str | None:
+    """Write the engine's widened script to the staged ``-script`` file under
+    ``output_dir`` and return that path, or ``None`` when it cannot be used:
+    the path contains whitespace (ABC's ``source`` cannot quote it) or the
+    file cannot be written (issue #7010)."""
+    staged = os.path.join(output_dir, ABC_STIME_CAPTURE_SCRIPT)
+    if any(character.isspace() for character in staged):
+        return None
+    try:
+        with open(staged, "w", encoding="utf-8") as handle:
+            handle.write(script + "\n")
+    except OSError:
+        return None
+    return staged
 
 
 @dataclass(frozen=True)
@@ -249,7 +312,10 @@ def plan_abc_stats_capture(
     """Stage the statistics-dump recovery for one synthesis run, or return
     ``None`` when it does not apply (issue #7010).
 
-    Applies to the constrained default mapping path -- ``-constr`` resolved,
+    Applies only on a WASI-sandboxed engine (:func:`yosys_loses_abc_stdout`,
+    issue #9249 -- collecting the dump costs the caller its repo-root
+    ``cwd``, which a native engine's log-only parse never has to pay), and
+    only to the constrained default mapping path -- ``-constr`` resolved,
     no user ``abc_script``, not the native ``-fast`` form (which passes no
     ``-constr`` at all). For the default form the engine's own constrained
     script is parsed from ``help abc``, substituted and widened, then staged
@@ -262,14 +328,16 @@ def plan_abc_stats_capture(
 
     ``None`` (this run keeps Yosys's built-in script and today's log-only
     parsing) when anything needed to preserve the selected mapping commands
-    verbatim is unavailable: the engine's help does not document the
+    verbatim is unavailable -- the engine's help does not document the
     constrained script in the parsed shape, the staged path contains
     whitespace (ABC's ``source`` cannot quote it), or the run directory
-    cannot be prepared.
+    cannot be prepared -- or when the engine does not identify itself as a
+    WASI build. The engine is asked last, once the run is otherwise
+    eligible, so a run that declines earlier spawns nothing new.
     """
     if not constrained or user_script is not None or abc_fast == "native":
         return None
-    staged: str | None = None
+    script: str | None = None
     if abc_fast is None:
         script = parse_constrained_abc_script(_probe_help_abc())
         if script is not None:
@@ -278,13 +346,12 @@ def plan_abc_stats_capture(
             )
         if script is None:
             return None
-        staged = os.path.join(output_dir, ABC_STIME_CAPTURE_SCRIPT)
-        if any(character.isspace() for character in staged):
-            return None
-        try:
-            with open(staged, "w", encoding="utf-8") as handle:
-                handle.write(script + "\n")
-        except OSError:
+    if not yosys_loses_abc_stdout():
+        return None
+    staged: str | None = None
+    if script is not None:
+        staged = _stage_capture_script(output_dir, script)
+        if staged is None:
             return None
     stats_path = os.path.join(output_dir, ABC_STATS_DUMP_FILENAME)
     try:

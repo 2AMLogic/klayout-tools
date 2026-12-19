@@ -272,6 +272,14 @@ def stale_pin(spec: Mapping[str, Any], resolution: Mapping[str, Any]) -> dict[st
     ``path``/``paths`` to name in ``compared_against``: the hint states the pin
     must be the envelope's recorded input hash, and the envelope-own-hash check
     still flags a pin of the evidence file's own sha256.
+
+    Issue #9486: that own-hash check hashes the file grading *read*
+    (``resolution["local_file"]``, falling back to the label exactly as
+    :func:`~klayout_tools.signoff_artifact.evidence_file_of` does -- read
+    inline here because a shared-core module may not import the ``signoff``
+    group), never the citation label: for an ``artifact:`` URI
+    ``resolution["file"]`` is not a path, so hashing it found nothing and the
+    flag could never be set. The prose still names the label.
     """
     expected = spec.get("content_hash")
     actual = resolution["content_hash"]
@@ -295,12 +303,13 @@ def stale_pin(spec: Mapping[str, Any], resolution: Mapping[str, Any]) -> dict[st
     if source is not None:
         detail["compared_against"] = source
     hint = f"content_hash must be {what}, not the hash of the evidence envelope file"
-    evidence_file = resolution.get("file")
+    label = resolution.get("file")
+    evidence_file = resolution.get("local_file", label)
     own = sha256_file(evidence_file) if isinstance(evidence_file, str) else None
     if own is not None and expected == f"sha256:{own}":
         hint = (
             "the pinned content_hash is the sha256 of the evidence envelope "
-            f"file {evidence_file} itself; " + hint
+            f"file {label} itself; " + hint
         )
         detail["pin_is_envelope_file_hash"] = True
     detail["hint"] = hint

@@ -5,6 +5,9 @@ the independent geometry verifier. The cases are two squares with a known
 optimum and the 33 declared footprints of the GF180 cryogenic characterization
 chip. The target for both is strictly less than 3% open area.
 
+The 45-macro CryoChar comparison adds seeded flat search, explicit-coordinate
+replay and pin-based wirelength. [Search inputs and results](cryochar/README.md)
+
 The [held-out routed benchmark](routed/README.md) records placement,
 physical routing and required checks on its frozen corpus.
 
@@ -111,12 +114,14 @@ integer conversion limit, the verifier exits `2` with the error code
 | `schema_version` | Must be the JSON integer `1`. |
 | `case_id` | Stable name, echoed in the result. |
 | `units`, `source` | Provenance for readers; the verifier does not read them. |
-| `core_nm` | `[x0, y0, x1, y1]` rectangle every footprint must lie in. |
+| `core_nm` | `[x0, y0, x1, y1]` rectangle every footprint must lie in. Optional when an aspect-ratio range is supplied. |
+| `aspect_ratio_range` | Optional inclusive bounds on tight enclosure width divided by height, such as `["1/2", "2"]`. |
+| `fixed_nm` | Optional map from footprint ID to its required absolute lower-left `[x, y]`. |
 | `regions_nm` | Reserved rectangles by name; optional. A footprint keeps `clearance_nm` from each, exactly as from another footprint. |
 | `clearance_nm` | Minimum axis-aligned gap between every pair of footprints and from a reserved region. Equality passes. |
 | `target.open_fraction_max` | Exact `[numerator, denominator]`; never a float, so the verdict stays in integer arithmetic. |
-| `target.comparison` | `"strict"` (the default and only supported value): the open fraction must be *below* the cap. |
-| `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. An ID is a string; leading zeroes are significant. |
+| `target.comparison` | `"strict"` (default) requires an open fraction below the cap. `"inclusive"` also accepts equality. |
+| `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint. |
 
 A declared footprint is one axis-aligned rectangle. A complete hard macro --
 a MIM macro included -- is one footprint whatever its internal hierarchy:
@@ -178,6 +183,8 @@ strings:
 | `clearance` | `measured_nm`, `required_nm` | The ID pair is closer than `clearance_nm`. |
 | `core_containment` | `measured_nm`, `required_nm` | Outside the core; `measured_nm` is the smallest margin to a core edge, negative when it escapes, `required_nm` is `0`. |
 | `reserved_region` | `region`, `measured_nm`, `required_nm` | Closer than `clearance_nm` to that reserved region. |
+| `fixed_position` | | A footprint moved from its required lower-left corner. |
+| `aspect_ratio` | | The tight enclosure falls outside the width-to-height range. |
 
 For two rectangles the measured gap is
 `max(a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1)`: positive when

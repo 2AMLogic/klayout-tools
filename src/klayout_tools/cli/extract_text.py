@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
 from ..env_provenance import render_path_field
+from ..extract_output_paths import scope_output_paths
+from .output import emit_success
 
 
 def _print_resistance_paths(parasitics: dict) -> None:
@@ -67,6 +69,15 @@ def print_label_layers(label_layers: dict | None) -> None:
     print(f"label_layers: {rendered}")
 
 
+def print_label_scope(label_scope: str | None) -> None:
+    """One human-readable line for the response's ``label_scope`` echo
+    (issue #9298), or nothing when ``--label-scope`` was not given -- the
+    same helper shape as :func:`print_label_layers` above."""
+    if label_scope is None:
+        return
+    print(f"label_scope: {label_scope} (extraction is flat; see warnings)")
+
+
 def _print_probes(probes: list | None) -> None:
     """One human-readable line per ``--probe`` result (issue #2986), or
     nothing when none was given."""
@@ -107,7 +118,7 @@ def _print_engine(report: dict) -> None:
     if not report.get("engine"):
         return
     print(f"engine: {report['engine']}")
-    print(f"deck_file: {report.get('deck_file')}")
+    print(f"deck_file: {render_path_field(report.get('deck_file'))}")
     deck_vars = report.get("deck_vars")
     if deck_vars:
         rendered = ", ".join(f"{k}={v}" for k, v in sorted(deck_vars.items()))
@@ -119,7 +130,8 @@ def _print_text(report: dict) -> None:
     # defines (issue #2659) -- rendered through the same courtesy helper
     # `klt sim`/`klt pex` use, so the absolute path is never printed even in
     # text mode (`<outside repo>`/`<unresolved>` instead). `netlist_path`
-    # below is an output path, still a plain string, and prints as-is.
+    # below is an output path rendered the same way since `schema_version` 6
+    # (issue #9595); `render_path_field` also accepts a plain string.
     print(f"file: {render_path_field(report['file'])}")
     _print_engine(report)
     print(f"deck: {report['deck']}")
@@ -150,13 +162,17 @@ def _print_text(report: dict) -> None:
     # this line adds no branch to an already long function -- the same shape
     # `_print_substrate_spreading` below already uses.
     print_label_layers(report.get("label_layers"))
+    print_label_scope(report.get("label_scope"))
     _print_device_models(report.get("device_models"))
     _print_probes(report.get("probes"))
     print(f"top: {report['top']}")
     print(f"dbu_um: {report['dbu_um']}")
     print(f"status: {report['status']}")
-    # Both are None under `--no-netlist` (issue #2850).
-    print(f"netlist_path: {report['netlist_path']}")
+    # Both are None under `--no-netlist` (issue #2850), which stays `None`
+    # here rather than rendering as `<unresolved>`.
+    netlist_path = report["netlist_path"]
+    rendered_netlist = None if netlist_path is None else render_path_field(netlist_path)
+    print(f"netlist_path: {rendered_netlist}")
     print(f"netlist_sha256: {report['netlist_sha256']}")
     print(f"netlist_normalized_sha256: {report['netlist_normalized_sha256']}")
     print(
@@ -242,10 +258,13 @@ def _print_text(report: dict) -> None:
                 f"l_nh={mom_rlc_override['inductance_nh']}"
             )
 
-    # Additive (issue #948): only printed when --spef was given.
+    # Additive (issue #948): only printed when --spef was given. Since
+    # `schema_version` 5 (issue #9586) it is a `{path, scope}` envelope;
+    # `render_path_field` also accepts the plain string a schema-4 report
+    # carries, so this prints either without a traceback.
     spef_path = report.get("spef_path")
     if spef_path is not None:
-        print(f"spef_path: {spef_path}")
+        print(f"spef_path: {render_path_field(spef_path)}")
 
     device_counts = report["device_counts"]
     if device_counts:
@@ -294,6 +313,8 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2473): a no-op unless --def-pins was given and its
     # declared-vs-promoted reconciliation raised an error-severity finding.
     _print_def_pin_promotion_text(report.get("def_pin_promotion"))
+    # Additive (issue #9334): a no-op unless --net-names-from-lvs was given.
+    _print_lvs_net_names_text(report.get("net_names_from_lvs"))
 
     warnings = report["warnings"]
     if warnings:
@@ -325,6 +346,27 @@ def _print_def_pin_promotion_text(promotion: dict | None) -> None:
         )
 
 
+def _print_lvs_net_names_text(block: dict | None) -> None:
+    """Render the `net_names_from_lvs` block (issue #9334) -- nothing at all
+    when `--net-names-from-lvs` was never given."""
+    if block is None:
+        return
+    print()
+    print(
+        f"net_names_from_lvs: {block['renamed_count']} net(s) renamed to "
+        "their LVS reference name(s)"
+    )
+    for entry in block["renamed_sample"]:
+        print(f"  {entry['from']} -> {entry['to']}")
+    more = block["renamed_count"] - len(block["renamed_sample"])
+    if more > 0:
+        print(f"  +{more} more")
+    unapplied = block["unapplied"]
+    for reason, count in sorted(unapplied.items()):
+        if count:
+            print(f"  unapplied ({reason}): {count} row(s)")
+
+
 def _print_hierarchy_text(hierarchy: dict | None) -> None:
     """Render the `hierarchy` block (issue #2722) -- nothing at all when
     `--hierarchical-cells` was never given."""
@@ -345,12 +387,14 @@ def _print_hierarchy_text(hierarchy: dict | None) -> None:
 
 def _print_subcircuit_text(subcircuit: dict | None) -> None:
     """Render the `subcircuit` block (issue #2245) -- nothing at all when
-    `--subcircuit` was never given."""
+    `--subcircuit` was never given. Its `path` is an output path rendered
+    like `netlist_path` (issue #9639); `render_path_field` also accepts the
+    plain string a schema-6 report carries."""
     if subcircuit is None:
         return
     print()
     print(f"subcircuit ({subcircuit['cell']}):")
-    print(f"  path: {subcircuit['path']}")
+    print(f"  path: {render_path_field(subcircuit['path'])}")
     print(
         f"  devices: {subcircuit['device_count']}  "
         f"nets: {subcircuit['net_count']}  "
@@ -368,3 +412,13 @@ def _print_subcircuit_text(subcircuit: dict | None) -> None:
             f"{excluded['capacitance_ff']} fF  "
             f"{excluded['resistance_ohm']} ohm"
         )
+
+
+def emit_scoped_report(report: dict, layout: str, format: str) -> None:
+    """``emit_success`` for the report ``run_extract`` returned for ``layout``
+    (issues #9595, #9639): its output paths (``netlist_path``,
+    ``abstracted_cells[].lef_path``, ``subcircuit.path``) are scoped to
+    ``{path, scope}`` against the checkout containing ``layout`` first, for
+    ``--format json`` and ``text`` alike. ``run_extract`` itself keeps the real
+    paths for in-process callers."""
+    emit_success(scope_output_paths(report, layout), format, _print_text)

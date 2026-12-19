@@ -239,11 +239,9 @@ def test_run_pex_flatten_schematic_reads_the_flattened_dut(tmp_path, monkeypatch
     assert raw_report["model_mismatch"]["reference_only"] == ["leaf"]
 
 
-def test_run_pex_multi_top_reports_it_beside_tops(tmp_path, monkeypatch):
-    """Two drawn inverter cells in one run: the field describes the combined
-    netlist against the one reference, like `model_mismatch` does."""
-    _fake_run_sim(monkeypatch)
-    layout = _two_inverter_layout()
+def _two_top_run(tmp_path) -> dict:
+    """Two drawn inverter cells in one multi-top run, both schematic DUTs
+    writing ``SYMBOL_PARAMS`` on their NFET, against the combined extraction."""
     dut = tmp_path / "two.spice"
     dut.write_text(
         "".join(
@@ -260,9 +258,8 @@ def test_run_pex_multi_top_reports_it_beside_tops(tmp_path, monkeypatch):
         "X1 A VGND VPB VPWR Y Y$1 vsubs INVA\n"
         "X2 A VGND VPB VPWR Y2 Y$2 vsubs INVB\n"
     )
-
-    report = run_pex(
-        _write_gds(layout, tmp_path / "two.gds"),
+    return run_pex(
+        _write_gds(_two_inverter_layout(), tmp_path / "two.gds"),
         [request],
         "sky130",
         output=str(tmp_path / "out.spice"),
@@ -271,8 +268,57 @@ def test_run_pex_multi_top_reports_it_beside_tops(tmp_path, monkeypatch):
         pdk_root=_pdk_root(tmp_path),
     )
 
+
+def test_run_pex_multi_top_reports_it_beside_tops(tmp_path, monkeypatch):
+    """Two drawn inverter cells in one run: the field describes the combined
+    netlist against the one reference, like `model_mismatch` does."""
+    _fake_run_sim(monkeypatch)
+    report = _two_top_run(tmp_path)
+
     assert [entry["top"] for entry in report["tops"]] == ["INVA", "INVB"]
     assert report["instance_params_not_carried"] == {NFET: ["nrd", "nrs"]}
+    assert report["model_mismatch"] is None
+    assert report["status"] == "pass"
+
+
+def _carry_symbol_params_on_the_second_top(monkeypatch) -> None:
+    """Give ``INVB``'s staged NFET card ``SYMBOL_PARAMS``: a top whose cards
+    carry a parameter the first top's do not, which the curated engine --
+    the same parameters on every top's cards -- cannot write by itself."""
+    from klayout_tools import pex_runset
+
+    run_leg = pex_runset.run_extract_leg
+
+    def carrying_leg(*args, **kwargs):
+        report = run_leg(*args, **kwargs)
+        if kwargs["options"].top == "INVB":
+            staged = Path(report["netlist_path"])
+            staged.write_text(
+                "".join(
+                    f"{line} {SYMBOL_PARAMS}\n"
+                    if line.startswith("X") and NFET in line
+                    else f"{line}\n"
+                    for line in staged.read_text().splitlines()
+                )
+            )
+        return report
+
+    monkeypatch.setattr(pex_runset, "run_extract_leg", carrying_leg)
+
+
+def test_run_pex_multi_top_reads_a_parameter_only_the_second_top_carries(
+    tmp_path, monkeypatch
+):
+    """The combined file's cards, not the first `--top`'s (issue #9422): the
+    reference's `nrd`/`nrs` are carried by ``INVB``'s NFET alone, so none is
+    named -- and `model_mismatch` still sees the same device multiset."""
+    _fake_run_sim(monkeypatch)
+    _carry_symbol_params_on_the_second_top(monkeypatch)
+
+    report = _two_top_run(tmp_path)
+
+    assert [entry["top"] for entry in report["tops"]] == ["INVA", "INVB"]
+    assert report["instance_params_not_carried"] == {}
     assert report["model_mismatch"] is None
     assert report["status"] == "pass"
 

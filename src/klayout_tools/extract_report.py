@@ -36,6 +36,11 @@ from .extract_report_checks import (
 from .extract_report_checks import (
     detect_case_colliding_net_names as detect_case_colliding_net_names,
 )
+from .extract_resistor_bends import (
+    BEND_SPACE_PARAM,
+    BENDS_PARAM,
+    RUN_LENGTH_PARAM,
+)
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -66,6 +71,16 @@ _SCALAR_PARAM_SPECS = {
 }
 # FinFET fin/finger counts and MoM metal layer indices are integer-valued.
 _INT_PARAM_NAMES = {"NFIN", "FINGERS", "MMIN", "MMAX"}
+
+# A folded resistor body's vendor-runset measurements (issue #9428), as
+# `extract_resistor_bends` attaches them to a device of a class carrying a
+# bend model: KLayout parameter name -> `devices[].params` key. Reported
+# only on a folded device, so a straight body's entry is unchanged.
+_BEND_PARAM_JSON_KEYS = {
+    BENDS_PARAM: "b",
+    BEND_SPACE_PARAM: "ps_um",
+    RUN_LENGTH_PARAM: "run_l_um",
+}
 
 
 def _describe_devices(
@@ -111,6 +126,14 @@ def _describe_devices(
 
         params: dict[str, float] = {}
         feed_token: str | None = None
+        # Issue #9428: only a device valued through a bend model (it carries
+        # a per-run length) reports its measurements; a straight body of the
+        # same class carries the parameter defaults and stays byte-identical,
+        # and a folded body of a class without a bend model has `BENDS` alone
+        # and reports none of them -- see `resistor_bend_approximations`.
+        folded = device_class.has_parameter(RUN_LENGTH_PARAM) and (
+            device.parameter(RUN_LENGTH_PARAM) > 0
+        )
         for param in device_class.parameter_definitions():
             if param.name == "FEED":
                 # Issue #2445, `cap_cmomi` only: the feed variant is a
@@ -149,6 +172,14 @@ def _describe_devices(
                 )
             elif param.name in _INT_PARAM_NAMES:
                 params[param.name.lower()] = int(round(device.parameter(param.id())))
+            elif param.name in _BEND_PARAM_JSON_KEYS and folded:
+                value = device.parameter(param.id())
+                key = _BEND_PARAM_JSON_KEYS[param.name]
+                params[key] = (
+                    int(round(value))
+                    if param.name == BENDS_PARAM
+                    else round(value, _PARAM_PRECISION_UM)
+                )
 
         feed_field = {"feed": feed_token} if feed_token is not None else {}
         devices.append(

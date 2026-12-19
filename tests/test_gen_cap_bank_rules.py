@@ -2,6 +2,7 @@
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen import GenError
 from test_gen import (
     _GF180_CAP_BOTTOM_PLATE_LAYER,
@@ -9,9 +10,10 @@ from test_gen import (
     _GF180_CAP_TOP_VIA_LAYER,
     _GF180_CAP_TOP_VIA_METAL_LAYER,
 )
-from test_gen import _isolate as _isolate
 from test_gen import both_pdk_root as both_pdk_root
 from test_gen_cap_bank import _L_SITES, _gen_bank, _read, _region
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.mark.parametrize(

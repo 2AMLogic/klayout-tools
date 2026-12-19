@@ -7,13 +7,13 @@ license = "MIT"
 publish = false
 
 # Issue #809 shipped this crate as a plain `cargo test`/`cargo run` binary --
-# no `pyo3`/`maturin` wiring -- following `native/legalize/`'s precedent
-# (issue #784) rather than `native/mom/`'s production shape, since #809 was
-# explicitly go/no-go and adding the production-integration surface before
-# the verdict was known would have spent real maintenance cost on a result
-# that might have been "No-go". The verdict was "Go" (see README.md), and
-# issue #925 (the follow-on integration issue README.md's own "Not in
-# scope" section named) is what adds the `pyo3` extension-module shape
+# no `pyo3`/`maturin` wiring -- rather than `native/mom/`'s production
+# shape, since #809 was explicitly go/no-go and adding the
+# production-integration surface before the verdict was known would have
+# spent real maintenance cost on a result that might have been "No-go". The
+# verdict was "Go" (see README.md), and issue #925 (the follow-on
+# integration issue README.md's own "Not in scope" section named) is what
+# adds the `pyo3` extension-module shape
 # below, matching `native/mom/Cargo.toml`'s own shape exactly. The
 # `[[bin]]` target (the standalone `klt-statime` CLI `tests/corpus/statime/
 # compare.py` still exercises) is unaffected -- both targets build from the

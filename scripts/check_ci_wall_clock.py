@@ -78,7 +78,7 @@ job with ~29 s of normal cargo work, reported as a "compute breach". That time
 job's compute figure. The gap between the final `Complete job` step and the
 job's completion also counts only toward elapsed wall time (#8853).
 
-Exit codes (mirroring `scripts/check-release-lag.sh`'s tiering):
+Exit codes (0 = ok / 1 = breach / 2 = the check itself could not run):
 
   0  within budget, a queue-only breach, an UNCONFIRMED compute breach, or a
      `--report-only` run

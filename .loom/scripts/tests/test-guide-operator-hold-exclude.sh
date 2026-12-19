@@ -88,8 +88,9 @@ assert_grep 'label the blocker yourself' "$GUIDE_MD" \
 echo ""
 echo "Test 4: render_plan_body() renders one section per priority level"
 
-RPB_BODY="$(awk '/^render_plan_body\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
-HELPERS_BODY="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_MD")" || exit 1
+GUIDE_DOCS="$(dirname "$GUIDE_MD")/guide-documents.md"
+RPB_BODY="$(awk '/^render_plan_body\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_DOCS")"
+HELPERS_BODY="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_DOCS")" || exit 1
 if [[ -z "$RPB_BODY" ]]; then
     fail "could not extract render_plan_body() from guide.md"
 elif ! command -v jq >/dev/null 2>&1; then

@@ -41,7 +41,7 @@ trap 'rm -rf "$WORKDIR"' EXIT
 FIX="$WORKDIR/repo"
 mkdir -p "$FIX/.git" "$FIX/.loom/scripts/lib" "$WORKDIR/home" "$WORKDIR/bin-tools" "$WORKDIR/bin-daemon"
 cp "$SCRIPTS_DIR/strip-ansi.sh" "$SCRIPTS_DIR/checkpoint.sh" "$SCRIPTS_DIR/resolve-model.sh" "$FIX/.loom/scripts/"
-cp "$SCRIPTS_DIR"/lib/script-helper.sh "$SCRIPTS_DIR"/lib/locate-daemon-bin.sh "$FIX/.loom/scripts/lib/"
+cp "$SCRIPTS_DIR"/lib/script-helper.sh "$SCRIPTS_DIR"/lib/locate-daemon-bin.sh "$SCRIPTS_DIR"/lib/repo-root.sh "$FIX/.loom/scripts/lib/"
 SYSTEM_PATH="/usr/bin:/bin"
 
 # _fake_tools <path> <requires_daemon>   (checkpoint exits 7: a DATA code)

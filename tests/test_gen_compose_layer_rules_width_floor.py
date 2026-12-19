@@ -23,6 +23,7 @@ from dataclasses import replace
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen
 from klayout_tools import gen_compose_layer_rules as layer_rules
 from klayout_tools import pdk_top_metal_floors as top_metal_floors
@@ -33,9 +34,10 @@ from klayout_tools.gen_compose import (
     compose,
     resolve_landing_pad_sizes,
 )
-from test_gen_compose import _isolate as _isolate  # autouse PDK scrub
 from test_gen_compose import _make_install as _make_install
 from test_gen_compose import both_pdk_root as both_pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _MET5 = (81, 0)  # gf180mcu 5LM top metal
 _ABSENT_VIA = (-1, -1)  # matches no curated deck rule, so no enclosure floor

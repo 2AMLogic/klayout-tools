@@ -49,10 +49,10 @@
 #
 # Usage:
 #   check-cas-recheck-consistency.sh [ROOT]
-#     ROOT  Repository root. Defaults to `git rev-parse --show-toplevel`, then
-#           the script's own repo root. If <ROOT>/defaults does not exist
-#           (e.g. an installed downstream repo with no source tree), the
-#           check is a clean no-op.
+#     ROOT  Repository root. Defaults to the project root resolved by
+#           lib/repo-root.sh ($LOOM_PROJECT_ROOT, else the cwd's git root).
+#           If <ROOT>/defaults does not exist (e.g. an installed downstream
+#           repo with no source tree), the check is a clean no-op.
 #
 # Exit codes: 0 = all checks pass (or nothing to check); 1 = a regression was
 # detected (details printed to stderr).
@@ -61,16 +61,13 @@ set -euo pipefail
 
 # --- Resolve ROOT -----------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
 if [[ $# -ge 1 && -n "${1:-}" ]]; then
   ROOT="$1"
 else
-  if ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)"; then
-    :
-  else
-    # defaults/scripts/ -> defaults/ -> repo root
-    ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-  fi
+  ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 fi
 
 if [[ ! -d "$ROOT/defaults" ]]; then

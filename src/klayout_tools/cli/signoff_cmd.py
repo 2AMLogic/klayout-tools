@@ -143,8 +143,8 @@ from ..signoff import (
 )
 from ..signoff_artifact import artifact_resolution
 from ..signoff_corner_box import print_corner_box
+from ..signoff_coverage_disclosure import drc_citation_lines, format_undisclosed
 from ..signoff_coverage_disclosure import format_coverage as _format_coverage
-from ..signoff_coverage_disclosure import format_undisclosed
 from ..signoff_details import _pex_citation_lines
 from ..signoff_evidence_pin import INPUT_VERIFIED_NOTE_GLOSSES
 from ..signoff_generator_batch import (
@@ -152,7 +152,6 @@ from ..signoff_generator_batch import (
     GeneratorExecution,
     resolve_execution,
 )
-from ..signoff_git_source import member_label
 from ..signoff_grouped_citations import print_group_coverage as _print_group_coverage
 from ..signoff_grouped_citations import print_power_delivery as _print_power_delivery
 from ..signoff_output import write_output_or_message
@@ -173,13 +172,16 @@ from .signoff_tier_text import (
     _not_applicable_suffix,
     _print_composed_from,
     _print_justified_gaps,
+    _print_manifest_notes,
     _print_not_applicable,
-    _print_partition_boundary,
     _print_structural_rows,
     input_verified_statement,
+    print_citation_disclosures,
+    print_layout_stream_mismatch,
     print_unverified_graded_citations,
     print_upstream_source,
 )
+from .signoff_tier_text import print_binding_members as _print_binding_members
 from .signoff_tier_text import status_marker as _status_marker
 
 EXIT_PASS = 0
@@ -485,14 +487,6 @@ def _print_input_verified(citation: dict) -> None:
         print(f"        pex input {pex_input['role']}: {pex_input['status']}")
 
 
-def _print_binding_members(members: list[dict] | None) -> None:
-    """Print each member of a set-bound generic citation (issue #3044) with
-    its verification status, so a drifted member is named on the row."""
-    for member in members or []:
-        path = member_label(member.get("path"))
-        print(f"        member {path}: {member.get('status')}")
-
-
 def _print_artifact_binding(item: dict, citation: dict) -> None:
     """Print what a met item 1/2/9/10 citation is actually bound to (issue
     #2718), or nothing for every other item.
@@ -612,10 +606,10 @@ def _print_cite_line(citation: dict) -> None:
 def _print_coverage_undisclosed(item: dict) -> None:
     """Issue #5789: an item 3 refused under ``require_coverage_disclosure``
     prints what a ``met`` one would have -- the ``cite:`` line and its
-    ``coverage:`` statement, read from ``detail.cited_evidence`` (``citation``
-    itself is documented as present only on a ``met`` item) -- then the
-    entries the claim left undisclosed, beside the ``coverage:`` line they
-    qualify."""
+    ``coverage:`` and ``waived:`` statements (issue #9549), read from
+    ``detail.cited_evidence`` (``citation`` itself is documented as present
+    only on a ``met`` item) -- then the entries the claim left undisclosed,
+    beside the ``coverage:`` line they qualify."""
     detail = item.get("detail") or {}
     refusal = detail.get("coverage_undisclosed")
     if not refusal:
@@ -623,9 +617,8 @@ def _print_coverage_undisclosed(item: dict) -> None:
     cited = detail.get("cited_evidence") or {}
     if cited:
         _print_cite_line(cited)
-        coverage = cited.get("coverage")
-        if coverage:
-            print(f"        coverage: {_format_coverage(coverage)}")
+        for line in drc_citation_lines(cited):
+            print(f"        {line}")
     print(f"        coverage undisclosed: {format_undisclosed(refusal)}")
 
 
@@ -633,7 +626,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
     block = result["block"] or "(unnamed block)"
     print(f"block: {block}  kind: {result['kind']}")
     print_upstream_source(result, "upstream source")
-    _print_partition_boundary(result)
+    _print_manifest_notes(result)
     print(f"tier: {result['tier'] or 'none'}")
     print(
         f"T1: {result['t1_met_count']}/{result['t1_item_count']} items met"
@@ -689,14 +682,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_input_verified(citation)
             # Issue #2718: items 1/2/9/10 -- bound artifact, or "not bound".
             _print_artifact_binding(item, citation)
-            # Issue #2002: a `drc` citation's own coverage statement, shown
-            # beside the "clean" it qualifies -- item 3's doc requires the
-            # claim to disclose these and `klt signoff` does not grade them,
-            # so a reviewer needs them in the artifact they read; absent for
-            # evidence committed before `klt drc` reported coverage.
-            coverage = citation.get("coverage")
-            if coverage:
-                print(f"        coverage: {_format_coverage(coverage)}")
+            # Report DRC coverage and waivers, plus any stale DRC, LVS or ERC
+            # deck, including the parts of a compound power-delivery citation.
+            print_citation_disclosures(citation, item)
             # Issue #4530: item 3 graded `met` through disclosed foundry-cell
             # exceptions -- every one is listed beside the verdict it qualifies.
             _print_foundry_cell_exceptions(citation)
@@ -740,6 +728,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_binding_members(
                 (item.get("detail") or {}).get("artifact_binding", {}).get("members")
             )
+            # Issue #9884: an item 2 refused on another layout stream names
+            # each conflicting physical report and both digests.
+            print_layout_stream_mismatch(item)
 
     # Issue #5691: the per-spec-row table, when the manifest declared a
     # top-level `spec_rows` map (silent otherwise, like every disclosure).

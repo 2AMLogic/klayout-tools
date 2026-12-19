@@ -13,16 +13,18 @@ keeps its own ring-disabled note policy, and a ring-less gf180mcu array's
 ``TAP_PAD<k>`` tie pads keep their place.
 
 PDK resolution runs against a **fabricated** open_pdks-layout install under
-``tmp_path`` (mirrors ``test_gen.py``); the ``_isolate`` autouse fixture scrubs
+``tmp_path`` (mirrors ``test_gen.py``); the ``pdk_isolation`` fixture scrubs
 the host search space so the results are hermetic.
 """
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen import generate
 from klayout_tools.gen_base import RING_SIDE_DIRECTIONS
 from klayout_tools.gen_layer_params import GUARD_RING_DEFAULT_WIDTH_UM, PDK_ROLE_LAYERS
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 GENERATORS = ("mos_array", "diff_pair", "esd_device")
 
@@ -60,15 +62,6 @@ RINGLESS_NOTE = {
 RING_NOTES = (GAP_NOTE, NO_RING_GAP_NOTE) + tuple(
     note for note in RINGLESS_NOTE.values() if note
 )
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_gen.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture()

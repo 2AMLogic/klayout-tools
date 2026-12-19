@@ -11,14 +11,18 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.gen_compose_layer_suggest_closest import note_closest_trial
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_blocking_net import _three_net_crossing_request
-from test_gen_compose_layer_suggest import _isolate as _isolate
 from test_gen_compose_layer_suggest_baseline import _run_cli
 from test_gen_compose_well_tap import _TIE
 from test_gen_compose_well_tap import _request as _well_pin_request
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 def _mode(request, **routing):

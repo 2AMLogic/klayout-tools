@@ -1,12 +1,15 @@
-"""Worker-environment capture on deck-list batch jobs (issue #5328)."""
+"""Worker-environment capture on deck-list batch jobs (issue #5328), and
+the required PDK revision match graded from it (issue #9399)."""
 
+import hashlib
 import json
 import os
+from unittest.mock import ANY
 
 import pytest
 
+from klayout_tools import sim, sim_batch_pdk
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_pdk
 from klayout_tools import sim_decks as sd
 from test_sim_decks import (
     _FakeFleet,
@@ -236,3 +239,239 @@ class TestDeckStampScope:
         # The collector's reader must not raise: an odd request shape may
         # only leave the scope alone, never spoil a good capture.
         assert sim_batch_pdk.decks_execute_declared_inputs(shape) is False
+
+
+# --------------------------------------------------------------------------- #
+# Required PDK revision match on a deck-list job (issue #9399)
+# --------------------------------------------------------------------------- #
+
+
+def _tree_sha(text):
+    """The stamp ``SOURCES`` text hashes to: newline-normalised, each line
+    right-stripped, as ``pdk_store.sources_pdk_stamp`` reads it."""
+    normalized = "\n".join(line.rstrip() for line in text.strip().split("\n"))
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+#: The submitter's ``SOURCES`` text, and the stamp a worker running that
+#: build reports: the digest ``pdk_store.sources_pdk_stamp`` takes of it.
+_TREE_TEXT = "open_pdks c6d73a35f524070e85faff4a6a9eef49553ebc2b"
+_PDK_SHA = _tree_sha(_TREE_TEXT)
+_OTHER_SHA = "d" * 64
+
+
+def _capture(stamp=_PDK_SHA, **pdk):
+    """``_IMAGE_CAPTURE`` with the worker's PDK block overridden."""
+    doc = json.loads(json.dumps(_IMAGE_CAPTURE))
+    doc["pdk"].update(stamp_sha256=stamp, **pdk)
+    return doc
+
+
+def _local_pdk(tmp_path, monkeypatch, text=_TREE_TEXT):
+    """A local ``sky130A`` install whose ``SOURCES`` is ``text``, as
+    ``$PDK_ROOT``: what the submitter's own stamp is resolved from."""
+    variant = tmp_path / "pdkroot" / "sky130A"
+    variant.mkdir(parents=True)
+    (variant / "SOURCES").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdkroot"))
+
+
+def _gated_request(tmp_path, *, pin=_PDK_SHA, enabled=True, deck=_IMAGE_DECK):
+    """A one-unit batch request over an image deck, pinned to ``pin``
+    (``None``: no pin, so the submitter's own install is the expectation)
+    and requiring the check when ``enabled``."""
+    (tmp_path / "image.spice").write_text(deck, encoding="utf-8")
+    request = batch_deck_request(
+        tmp_path, decks=[{"id": "image", "deck": "image.spice"}]
+    )
+    if pin is not None:
+        request["models"]["pdk_expect"] = {"stamp_sha256": pin}
+    request["options"]["require_pdk_match"] = enabled
+    return request
+
+
+def _comparison(report):
+    return report["environment"]["remote"]["worker_environment"]["pdk_stamp_comparison"]
+
+
+def _codes(unit):
+    return [diagnostic["code"] for diagnostic in unit["diagnostics"]]
+
+
+#: A worker that wrote no capture at all (a legacy runner).
+_ABSENT = object()
+_DEFAULT = object()
+
+
+def _run_gated(tmp_path, monkeypatch, request, capture=_DEFAULT, *, tree=None):
+    """One blocking batch job whose worker wrote ``capture`` (default: the
+    pinned build), against a submitter with no local PDK, or ``tree``."""
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "missing-install"))
+    if tree is not None:
+        _local_pdk(tmp_path, monkeypatch, tree)
+    status = {"state": "done", "exit_code": "0"}
+    if capture is _ABSENT:
+        fleet = _FakeFleet(status)
+    else:
+        fleet = _CapturingFleet(status, _capture() if capture is _DEFAULT else capture)
+    install_fake_batch(monkeypatch, fleet)
+    return run_local(tmp_path, request, outdir="out"), fleet
+
+
+class TestDeckPdkMatch:
+    """``options.require_pdk_match`` on a batch deck list grades the collected
+    report against the worker's PDK stamp, as issue #3462 does for corners:
+    the explicit pin when supplied, else the submitter's own stamp."""
+
+    @pytest.mark.parametrize(
+        ("pin", "tree", "status"),
+        [
+            (_PDK_SHA, None, "match"),  # a pin alone, no local install
+            (_OTHER_SHA, None, "mismatch"),
+            (None, None, "not_comparable"),  # nothing to compare against
+            (_PDK_SHA, "open_pdks other", "match"),  # the pin wins over the tree
+            (_OTHER_SHA, _TREE_TEXT, "mismatch"),
+            (None, _TREE_TEXT, "match"),  # the client-resolved stamp
+            (None, "open_pdks other", "mismatch"),
+        ],
+    )
+    def test_required_check_matrix(self, tmp_path, monkeypatch, pin, tree, status):
+        report, fleet = _run_gated(
+            tmp_path, monkeypatch, _gated_request(tmp_path, pin=pin), tree=tree
+        )
+
+        comparison = _comparison(report)
+        assert comparison["status"] == status and comparison["required"] is True
+        if pin is not None:
+            assert comparison["expected"] == {"stamp_sha256": pin}
+        (unit,) = report["units"]
+        if status == "match":
+            assert report["status"] == "pass"
+            assert unit["status"] == "pass" and unit["diagnostics"] == []
+        else:
+            assert report["status"] == "error" and report["errored"] == 1
+            assert unit["status"] == "error"
+            (diagnostic,) = unit["diagnostics"]
+            assert diagnostic["code"] == f"pdk_stamp_{status}"
+            assert diagnostic["severity"] == "error"
+            # The message names the observed stamp and the expected one.
+            assert f"worker stamp_sha256: {_PDK_SHA}" in diagnostic["message"]
+            expected = pin or (_tree_sha(tree) if tree else "none available")
+            assert f"expected stamp_sha256: {expected}" in diagnostic["message"]
+            assert _comparison(report) is comparison  # retained, not replaced
+        # The policy is the submitter's: it never reaches the worker request.
+        (uploaded,) = [i for i in fleet.spec.inputs if i.name == "request.json"]
+        assert "require_pdk_match" not in json.loads(uploaded.content)["options"]
+
+    @pytest.mark.parametrize(
+        ("capture", "capture_state", "reason"),
+        [
+            (_ABSENT, "absent", "worker_stamp_unavailable"),  # a legacy worker
+            ("{nope", "malformed", "worker_stamp_unavailable"),  # unparseable
+            (_capture(stamp=_PDK_SHA + "0"), "ok", "worker_stamp_unavailable"),
+            (_capture(variant="gf180mcuD"), "ok", "variant_differs"),
+            (_capture(stamp_scheme="store-version-sha256"), "ok", "scheme_differs"),
+        ],
+        ids=["absent", "malformed", "short-digest", "variant", "scheme"],
+    )
+    def test_unusable_evidence_is_not_comparable(
+        self, tmp_path, monkeypatch, capture, capture_state, reason
+    ):
+        report, _ = _run_gated(tmp_path, monkeypatch, _gated_request(tmp_path), capture)
+
+        assert _comparison(report) == {
+            "required": True,
+            "expected": {"stamp_sha256": _PDK_SHA},
+            "status": "not_comparable",
+            "reason": reason,
+        }
+        assert report["status"] == "error"
+        (diagnostic,) = report["units"][0]["diagnostics"]
+        assert diagnostic["code"] == "pdk_stamp_not_comparable"
+        assert f"not_comparable ({reason})" in diagnostic["message"]
+        worker = report["environment"]["remote"]["worker_environment"]
+        assert worker["capture"] == capture_state
+        # The observed stamp is named when one was read, else "absent".
+        observed = (
+            "absent" if capture_state != "ok" or "unavailable" in reason else _PDK_SHA
+        )
+        assert f"worker stamp_sha256: {observed}" in diagnostic["message"]
+
+    def test_image_only_stamp_cannot_pass_a_required_check(self, tmp_path, monkeypatch):
+        # Issue #7981: the deck executes one of its declared inputs, so the
+        # image stamp -- equal though it is -- does not describe what ran.
+        request = _pinned_deck_request(tmp_path, "* pinned deck\n.include model.lib\n")
+        request["models"]["pdk_expect"] = {"stamp_sha256": _PDK_SHA}
+        request["options"]["require_pdk_match"] = True
+        report, _ = _run_gated(tmp_path, monkeypatch, request)
+
+        assert _comparison(report) == {
+            "required": True,
+            "expected": {"stamp_sha256": _PDK_SHA},
+            "status": "not_comparable",
+            "reason": "stamp_scope_image",
+        }
+        assert _codes(report["units"][0]) == ["pdk_stamp_not_comparable"]
+
+    def test_ungated_legacy_capture_stays_advisory(self, tmp_path, monkeypatch):
+        # An older worker's capture: no models_staged, no stamp_scope. Without
+        # enforcement the comparison is recorded and nothing is graded.
+        legacy = _capture()
+        del legacy["pdk"]["models_staged"]
+        request = _gated_request(tmp_path, pin=_OTHER_SHA, enabled=False)
+        report, _ = _run_gated(tmp_path, monkeypatch, request, legacy)
+
+        assert report["status"] == "pass"
+        assert report["units"][0]["diagnostics"] == []
+        assert _worker_pdk(report)["stamp_scope"] == "executed"
+        assert _comparison(report) == {
+            "status": "mismatch",
+            "warning": ANY,
+            "expected": {"stamp_sha256": _OTHER_SHA},
+        }
+
+    def test_a_matching_stamp_preserves_simulation_errors(self, tmp_path, monkeypatch):
+        report, _ = _run_gated(
+            tmp_path,
+            monkeypatch,
+            _gated_request(tmp_path, deck=_IMAGE_DECK + "* stub-exit: 3\n"),
+        )
+
+        assert _comparison(report)["status"] == "match"
+        assert report["status"] == "error" and report["errored"] == 1
+        (unit,) = report["units"]
+        assert unit["exit_code"] == 3 and _codes(unit)[0] == "engine_exit"
+        assert not [code for code in _codes(unit) if code.startswith("pdk_stamp_")]
+
+    def test_a_mismatch_is_added_beside_the_simulation_error(
+        self, tmp_path, monkeypatch
+    ):
+        report, _ = _run_gated(
+            tmp_path,
+            monkeypatch,
+            _gated_request(
+                tmp_path, pin=_OTHER_SHA, deck=_IMAGE_DECK + "* stub-exit: 3\n"
+            ),
+        )
+
+        (unit,) = report["units"]
+        assert unit["status"] == "error" and unit["exit_code"] == 3
+        assert _codes(unit)[0] == "engine_exit"
+        assert _codes(unit)[-1] == "pdk_stamp_mismatch"
+        assert report["errored"] == 1 and report["timed_out"] == 0
+
+    def test_flag_overrides_the_option(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PDK_ROOT", str(tmp_path / "missing-install"))
+        fleet = _CapturingFleet({"state": "done", "exit_code": "0"}, _capture())
+        install_fake_batch(monkeypatch, fleet)
+        request = _gated_request(tmp_path, pin=_OTHER_SHA, enabled=False)
+        assert run_local(tmp_path, request, outdir="out")["status"] == "pass"
+
+        report = sim.run_sim(
+            str(tmp_path / "request.json"),
+            backend="batch",
+            artifacts_dir=str(tmp_path / "out"),
+            require_pdk_match=True,
+        )
+        assert _codes(report["units"][0]) == ["pdk_stamp_mismatch"]
+        assert _comparison(report)["required"] is True

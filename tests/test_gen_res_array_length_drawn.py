@@ -18,10 +18,12 @@ import json
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.gen import generate
 from klayout_tools.gen_layer_params import PDK_ROLE_LAYERS, _metal_res_layers
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _GENERIC_GRID_WARNING = "one or more dimensions were rounded to the technology grid"
 
@@ -58,15 +60,6 @@ _REPRO_DRAWN = {
 #: across columns after the column pitch is rounded up onto the dbu (issue
 #: #9076): at the 0.5um default every unit then draws alike.
 _SPLITTING_SPACING_UM = 0.6
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_gen.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture()

@@ -1,7 +1,8 @@
 """Async submit/attach for ``klt pex`` on the ``batch`` backend (issue #4619).
 
 A pex run is several ``run_sim`` calls -- a schematic leg and an extracted leg
-per testbench -- so no single job id can address it. ``--submit-only`` runs
+per testbench, plus a device-only leg under ``--device-only-leg`` (issue
+#9558) -- so no single job id can address it. ``--submit-only`` runs
 each leg with ``run_sim(submit_only=True)`` and records what every leg
 returned (its ``job_id``, or the ``batch-shards.json`` path of a sharded leg)
 in a ``pex-submit.json`` manifest under the run's artifact root.
@@ -13,7 +14,7 @@ produces the normal report unchanged.
 
 import json
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from .pex_errors import PexError
@@ -24,6 +25,13 @@ MANIFEST_NAME = "pex-submit.json"
 
 #: Schema of the manifest and of the ``submitted`` status payload.
 ASYNC_SCHEMA_VERSION = 2
+
+#: The ``side`` of every testbench's two measured legs, in submission order.
+MEASURED_SIDES = ("schematic", "extracted")
+
+#: The ``side`` of the parasitic-free third leg ``--device-only-leg`` adds
+#: (issue #9558), submitted and collected like the two measured legs.
+DEVICE_ONLY_SIDE = "device-only"
 
 #: ``PexError.code`` values this module raises.
 MANIFEST_INVALID_CODE = "pex_manifest_invalid"
@@ -42,7 +50,6 @@ def validate_async_flags(
     resume: bool | None,
     measure_command: Sequence[str] | None,
     extract_only: bool,
-    device_only_leg: bool,
 ) -> None:
     """Refuse every combination the async forms cannot represent, by name,
     before anything is extracted or written."""
@@ -63,8 +70,6 @@ def validate_async_flags(
         reason = f"{flag} cannot be combined with --measure-command"
     elif extract_only:
         reason = f"{flag} cannot be combined with --extract-only (nothing is simulated)"
-    elif device_only_leg:
-        reason = f"{flag} cannot be combined with --device-only-leg"
     if reason is not None:
         raise PexError(reason, code=ASYNC_UNSUPPORTED_CODE)
 
@@ -89,6 +94,11 @@ def validate_capacity_wait(capacity_wait_s: float | None, backend: str | None) -
 def batch_shard_flags(**flags: int | float | bool | None) -> dict[str, Any]:
     """The given (non-``None``) batch flags, for the ``run_sim`` kwargs."""
     return {key: value for key, value in flags.items() if value is not None}
+
+
+def _leg_names(legs: Iterable[tuple[str, str]]) -> str:
+    """``testbench/side`` per leg, sorted and comma-joined, for an error."""
+    return ", ".join(f"{testbench}/{side}" for testbench, side in sorted(legs))
 
 
 def load_request(manifest_path: str) -> dict[str, Any]:
@@ -120,8 +130,11 @@ class AsyncLegs:
         attach: str | None,
         work_dir: str,
         request: Mapping[str, Any] | None = None,
+        device_only_leg: bool = False,
     ) -> None:
         self._request = dict(request) if request is not None else None
+        # Issue #9558: the manifest's expected leg set follows --device-only-leg.
+        self._sides = MEASURED_SIDES + ((DEVICE_ONLY_SIDE,) if device_only_leg else ())
         self.mode = "submit" if submit_only else "attach" if attach else None
         self.submitting = self.mode == "submit"
         self.manifest_path = (
@@ -176,7 +189,8 @@ class AsyncLegs:
         schematic_top: str | None = None,
     ) -> None:
         """Refuse a manifest recorded for different inputs than this
-        invocation extracted/loaded (the sim ``--attach`` precedent), and an
+        invocation extracted/loaded (the sim ``--attach`` precedent), one
+        whose leg set is not this invocation's (issue #9558), and an
         ``--attach`` of a manifest whose submit never finished."""
         self._schematic_top = (
             schematic_top.lower() if schematic_top is not None else None
@@ -203,19 +217,53 @@ class AsyncLegs:
                 "or submit again into a fresh --outdir",
                 code=FINGERPRINT_MISMATCH_CODE,
             )
-        if self.mode == "attach" and not self._manifest.get("complete", True):
-            missing = [
-                f"{label}/{side}"
-                for label in request_sha256
-                for side in ("schematic", "extracted")
-                if (label, side) not in self._recorded
-            ]
+        self._refuse_unrequested_legs()
+        if self.mode == "attach":
+            self._refuse_missing_legs()
+
+    def _expected(self) -> set[tuple[str, str]]:
+        """Every ``(testbench, side)`` leg this invocation requests."""
+        return {(label, side) for label in self._request_sha256 for side in self._sides}
+
+    def _refuse_unrequested_legs(self) -> None:
+        """Issue #9558: a recorded leg this invocation does not request -- a
+        device-only leg, without ``--device-only-leg`` -- would be silently
+        dropped by an attach, so the manifest/flag mismatch is refused like
+        any other manifest written for a different command."""
+        unrequested = set(self._recorded) - self._expected()
+        if unrequested:
             raise PexError(
-                f"--attach: manifest '{self.manifest_path}' is incomplete -- the "
+                f"{self._flag()}: manifest '{self.manifest_path}' was submitted "
+                "with legs this invocation does not request ("
+                f"{_leg_names(unrequested)}): re-run the same klt pex command "
+                "that produced it, passing the flags it was submitted with "
+                "(--device-only-leg), or submit again into a fresh --outdir",
+                code=FINGERPRINT_MISMATCH_CODE,
+            )
+
+    def _refuse_missing_legs(self) -> None:
+        """``--attach`` of a manifest lacking a leg this invocation requests:
+        an interrupted submit, or one made without ``--device-only-leg``.
+        Nothing is simulated to fill the gap."""
+        missing = self._expected() - set(self._recorded)
+        names = _leg_names(missing) or "unknown"
+        path = self.manifest_path
+        if not self._manifest.get("complete", True):
+            raise PexError(
+                f"--attach: manifest '{path}' is incomplete -- the "
                 "--submit-only run that wrote it was interrupted before every "
-                "leg was submitted (missing legs: "
-                f"{', '.join(missing) or 'unknown'}); re-run the same "
+                f"leg was submitted (missing legs: {names}); re-run the same "
                 "`klt pex --submit-only` command to finish submitting",
+                code=MANIFEST_INCOMPLETE_CODE,
+            )
+        if missing:
+            raise PexError(
+                f"--attach: manifest '{path}' was submitted without every leg "
+                f"this attach requests (missing legs: {names}); re-run the "
+                "same `klt pex --submit-only` command with this attach's "
+                "flags -- the legs already recorded are kept, only the "
+                "missing ones are submitted -- or attach with the flags it "
+                "was submitted with",
                 code=MANIFEST_INCOMPLETE_CODE,
             )
 
@@ -339,7 +387,7 @@ class AsyncLegs:
         missing = [
             f"{label}/{side}"
             for label in self._request_sha256
-            for side in ("schematic", "extracted")
+            for side in self._sides
             if (label, side) not in recorded
         ]
         if missing:

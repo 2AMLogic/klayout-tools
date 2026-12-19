@@ -441,20 +441,51 @@ forge_merge_pr() {
   fi
 }
 
-# Update a PR branch (rebase on base branch).
+# Update a PR branch from its base for sweep overlap revalidation.
 # Usage: forge_update_branch NWO PR_NUMBER
-# GitHub: PUT /repos/{nwo}/pulls/{n}/update-branch
-# Gitea: POST /repos/{owner}/{repo}/pulls/{n}/update
 forge_update_branch() {
-  local nwo="$1"
-  local pr_number="$2"
-
-  if [[ "$FORGE_TYPE" == "gitea" ]]; then
-    forge_split_nwo "$nwo"
-    gitea_api POST "repos/$FORGE_OWNER/$FORGE_REPO/pulls/$pr_number/update"
-  else
-    gh api "repos/$nwo/pulls/$pr_number/update-branch" -X PUT 2>&1
+  local nwo="$1" pr_number="$2" snapshot head sha head_lc nwo_lc
+  if [[ "$FORGE_TYPE" != gitea && "$FORGE_TYPE" != github ]]; then
+    echo "Unsupported forge for branch update: $FORGE_TYPE" >&2
+    return 1
   fi
+  nwo="$(loom_write_repo "$nwo")" || return 1
+  snapshot="$(forge_get_pr_nocache "$nwo" "$pr_number")" || return 1
+  if ! head="$(jq -er '.head.repo.full_name | strings' <<<"$snapshot")" ||
+     [[ ! "$head" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
+    echo "Cannot establish which repository owns the head of $nwo#$pr_number." >&2
+    return 1
+  fi
+  if [[ "$FORGE_TYPE" == github ]]; then
+    sha="$(jq -r '.head.sha | strings' <<<"$snapshot")" || return 1
+    forge_update_branch_pinned "$nwo" "$pr_number" "$head" "$sha"
+    return $?
+  fi
+  head_lc="$(printf '%s' "$head" | tr '[:upper:]' '[:lower:]')"
+  nwo_lc="$(printf '%s' "$nwo" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$head_lc" != "$nwo_lc" ]]; then
+    loom_write_repo "$head" >/dev/null || return 1
+  fi
+  forge_split_nwo "$nwo"
+  gitea_api POST "repos/$FORGE_OWNER/$FORGE_REPO/pulls/$pr_number/update"
+}
+
+# Update a GitHub PR at the caller's expected SHA. Strict-base recovery
+# passes its original gated head here directly. A distinct helper means
+# older installed files cannot silently drop that pin (#17231).
+forge_update_branch_pinned() {
+  local base="${1:-}" pr="${2:-}" head="${3:-}" sha="${4:-}" head_lc base_lc
+  if [[ "$FORGE_TYPE" != github || -z "$base" || -z "$head" || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "A pinned branch update requires GitHub, both repositories, and the gated head SHA." >&2
+    return 1
+  fi
+  base="$(loom_write_repo "$base")" || return 1
+  head_lc="$(printf '%s' "$head" | tr '[:upper:]' '[:lower:]')"
+  base_lc="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$head_lc" != "$base_lc" ]]; then
+    loom_write_repo "$head" >/dev/null || return 1
+  fi
+  forge_gh_perm_safe api "repos/$base/pulls/$pr/update-branch" -X PUT -f expected_head_sha="$sha" 2>&1
 }
 
 # Get PR details.
@@ -1255,14 +1286,6 @@ _forge_cmd_attempt() {
     personal-ambient)
       env -u GH_TOKEN -u GITHUB_TOKEN -u GH_CONFIG_DIR "$@" >"$out_file" 2>"$err_file" || rc=$?
       ;;
-    owner-config)
-      # `token` carries a directory path here, not a token -- points `gh` at
-      # an owner-partitioned GH_CONFIG_DIR (#446) instead of swapping the
-      # credential in-process. GH_TOKEN/GITHUB_TOKEN are dropped so they
-      # cannot outrank the directory's own stored credential the same way
-      # personal-token/personal-ambient already drop them for their swaps.
-      env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$token" gh "$@" >"$out_file" 2>"$err_file" || rc=$?
-      ;;
   esac
   return "$rc"
 }
@@ -1337,170 +1360,6 @@ forge_cmd_perm_safe() {
 # error text so an outer rate-limit check still sees what `gh` actually said.
 forge_gh_perm_safe() {
   forge_cmd_perm_safe gh "$@"
-}
-
-# ---------------------------------------------------------------------------
-# Wrong-repo `GH_CONFIG_DIR` escalation (2am#446).
-#
-# Incident, 2026-08-21 (`/loom:sweep 438` on `loom-worker-2`): the dispatch
-# environment's `GH_CONFIG_DIR` pointed at a DIFFERENT owner's flat
-# `<workspace>/.loom/gh-config/` (the `loom` daemon-workspace checkout's own
-# credential, minted for `rjwalters/*`), not this repo's. Every `gh` call
-# against `2AMLogic/2am` failed with one of:
-#
-#   GraphQL: Could not resolve to a Repository with the name '2AMLogic/2am'. (repository)
-#   gh: Not Found (HTTP 404)
-#
-# This is a DIFFERENT failure from #6074's cached-permission-window 403
-# (`is_app_permission_error`, above) -- the credential here is not merely
-# missing a scope, it is scoped to the wrong repository entirely, so rung 1
-# (ambient) 404s/GraphQL-fails outright and #6074's ladder never fires (its
-# classifier doesn't match either signature above). `sweep-lease-renew.sh`'s
-# renewal loop failed on every cycle as a direct result.
-#
-# The fix borrows the SAME mechanism FLEET.md's "Private-repo clones over ssh"
-# contract already documents for a human ssh session on a locked keychain: a
-# GitHub-App daemon workspace maintains its flat `.loom/gh-config/` credential
-# AND a sibling directory partitioned per owner/org,
-# `<daemon_workspace>/.loom/gh-config-by-owner/<OWNER>/` -- so the correctly
-# scoped credential usually already exists on disk right next to the wrong one
-# that got exported. `_forge_owner_gh_config_dir` derives that sibling path
-# from the CURRENT (wrong) `GH_CONFIG_DIR` itself -- no `hosts.yml` lookup, no
-# hardcoded `loom` -- by recognizing the flat directory's own
-# `<X>/.loom/gh-config` shape and substituting `gh-config-by-owner/<owner>`
-# for its final segment.
-
-# is_repo_mismatch_error <text> -> 0 when the text carries one of the two
-# confirmed wrong-repo signatures above: GitHub's GraphQL "could not resolve
-# to a Repository" rejection (the credential's installation has no access to
-# the name/owner at all), or a REST 404 (`gh`'s own "HTTP 404" rendering,
-# reusing the same `http 404`/`not found` idiom this file's Gitea branches
-# already used). Deliberately text-only and therefore loose on the
-# REST side -- a genuinely missing issue/PR on a CORRECTLY scoped repo also
-# 404s this way, so callers must treat a positive match as "worth trying a
-# different credential for," not as certain proof of a repo mismatch. That is
-# safe here because every caller of `forge_gh_repo_safe` only ever retries the
-# SAME read/write under a DIFFERENT credential and returns the last attempt's
-# real error on failure -- an over-firing match costs one extra (fast, local)
-# `gh` call, never a wrong result.
-is_repo_mismatch_error() {
-  local text
-  text=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  case "$text" in
-    *"could not resolve to a repository"*) return 0 ;;
-    *"http 404"*) return 0 ;;
-  esac
-  return 1
-}
-
-# _forge_owner_from_remote -> echoes just the OWNER segment of
-# `git remote get-url origin`, reusing `_forge_nwo_from_remote`'s zero-API-call
-# parse (never `forge_get_repo_nwo`'s `gh repo view` -- that's GraphQL-backed,
-# so it would just fail the same way the credential this function exists to
-# route around already failed, per #4659's lesson).
-_forge_owner_from_remote() {
-  local nwo
-  nwo=$(_forge_nwo_from_remote) || return 1
-  [[ "$nwo" == */* ]] || return 1
-  printf '%s' "${nwo%%/*}"
-}
-
-# _forge_owner_gh_config_dir <owner> -> echoes the owner-partitioned
-# credential directory this host's daemon maintains for <owner>, IF one is
-# discoverable; returns 1 (nothing on stdout) otherwise so the caller falls
-# through to the `env -u GH_CONFIG_DIR` rung instead of guessing a path.
-#
-# Two sources, in order:
-#   1. LOOM_GH_CONFIG_BY_OWNER_ROOT (env override / test seam) -- the
-#      `.loom/gh-config-by-owner/` directory itself, named directly.
-#   2. The CURRENT `GH_CONFIG_DIR`, when it matches the flat
-#      `<daemon_workspace>/.loom/gh-config` shape the wrong-repo failure mode
-#      actually produces (FLEET.md's contract, and #4458's "Delivery
-#      mechanism") -- the owner-partitioned sibling is derived from it
-#      directly, so this works on ANY daemon_workspace checkout name, not
-#      just `loom`.
-# Either way, the directory must actually exist on disk -- a derived path
-# that isn't there is exactly the "doesn't exist" case the caller's further
-# `env -u GH_CONFIG_DIR` fallback exists for.
-_forge_owner_gh_config_dir() {
-  local owner="$1" root="" dir=""
-  [[ -n "$owner" ]] || return 1
-
-  if [[ -n "${LOOM_GH_CONFIG_BY_OWNER_ROOT:-}" ]]; then
-    dir="${LOOM_GH_CONFIG_BY_OWNER_ROOT%/}/$owner"
-  elif [[ -n "${GH_CONFIG_DIR:-}" ]]; then
-    local current="${GH_CONFIG_DIR%/}"
-    case "$current" in
-      */.loom/gh-config)
-        root="${current%/.loom/gh-config}"
-        dir="$root/.loom/gh-config-by-owner/$owner"
-        ;;
-    esac
-  fi
-
-  [[ -n "$dir" && -d "$dir" ]] || return 1
-  printf '%s' "$dir"
-}
-
-# Run `gh <args...>`, escalating credentials on a confirmed wrong-repo
-# `GH_CONFIG_DIR` (2am#446), ON TOP OF `forge_gh_perm_safe`'s existing #6074
-# ladder (tried first, unchanged) -- so an app-permission 403 still recovers
-# exactly as it did before this function existed.
-#
-# Only fires when `GH_CONFIG_DIR` is actually set: with no `GH_CONFIG_DIR` to
-# begin with, there is nothing this rung can route AROUND, and retrying with
-# `env -u GH_CONFIG_DIR` would be a verbatim replay of rung 1 -- the same
-# "skip an escalation that can't possibly differ" rule `forge_gh_perm_safe`'s
-# own rung 3 already applies to itself.
-#
-# Usage: forge_gh_repo_safe pr create --title T --body B ...
-# Stdout: the successful attempt's stdout. Returns the last attempt's exit
-# code; stderr carries the last attempt's error text.
-forge_gh_repo_safe() {
-  local out_file err_file rc=0
-  out_file=$(mktemp)
-  err_file=$(mktemp)
-
-  local out
-  out=$(forge_gh_perm_safe "$@" 2>"$err_file") || rc=$?
-
-  if [[ $rc -ne 0 && -n "${GH_CONFIG_DIR:-}" ]]; then
-    local first_err combined
-    first_err=$(cat "$err_file" 2>/dev/null || true)
-    combined=$(printf '%s\n%s' "$first_err" "$out")
-
-    if is_repo_mismatch_error "$combined"; then
-      local owner owner_dir escalated=false
-      owner=$(_forge_owner_from_remote 2>/dev/null || echo "")
-
-      if [[ -n "$owner" ]] && owner_dir=$(_forge_owner_gh_config_dir "$owner" 2>/dev/null); then
-        echo "forge: wrong-repo credential signature — retrying against the owner-partitioned directory $owner_dir (2am#446)" >&2
-        rc=0
-        _forge_cmd_attempt owner-config "$owner_dir" "$out_file" "$err_file" "$@" || rc=$?
-        [[ $rc -eq 0 ]] && escalated=true
-        out=$(cat "$out_file" 2>/dev/null || true)
-      fi
-
-      if [[ "$escalated" != "true" ]]; then
-        echo "forge: falling back to env -u GH_CONFIG_DIR (2am#446)" >&2
-        rc=0
-        _forge_cmd_attempt personal-ambient "" "$out_file" "$err_file" gh "$@" || rc=$?
-        out=$(cat "$out_file" 2>/dev/null || true)
-      fi
-    fi
-  fi
-
-  local err
-  err=$(cat "$err_file" 2>/dev/null || true)
-  rm -f "$out_file" "$err_file"
-
-  if [[ -n "$out" ]]; then
-    printf '%s\n' "$out"
-  fi
-  if [[ $rc -ne 0 && -n "$err" ]]; then
-    printf '%s\n' "$err" >&2
-  fi
-  return "$rc"
 }
 
 # Post a comment on an issue OR a pull request through the daemon's comment
@@ -1780,6 +1639,43 @@ _forge_review_read_run() {
     return $?
   fi
   bounded_run "$_LOOM_FORGE_REVIEW_READ_TIMEOUT" "$@"
+}
+
+# Print the matching full head of an open PR that permits verdict writes.
+# The compatibility writer calls this again before every mutation.
+forge_reviewed_head() {
+  local repo="$1" pr="$2" expected="$3" require_approval="${4:-}"
+  local pull snapshot live open held approved rc=0
+  pull="$(_forge_review_read_run gh api "repos/$repo/pulls/$pr?verify=$RANDOM-$RANDOM-$$" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 124 ]]; then
+    echo "forge: the final head read (gh api repos/$repo/pulls/$pr) timed out after ${LOOM_FORGE_REVIEW_READ_TIMEOUT:-60}s (LOOM_FORGE_REVIEW_READ_TIMEOUT, #14169)." >&2
+  fi
+  if [[ "$rc" -ne 0 ]] || ! snapshot="$(jq -er '
+    select(.head.sha | strings | test("^[0-9a-f]{40}$"))
+    | select(.labels | type == "array" and all(.[]; .name | type == "string" and test("\\S")))
+    | [.head.sha, (.state == "open"),
+       any(.labels[].name; . == "loom:frozen" or startswith("loom:operator")),
+       (any(.labels[].name; . == "loom:pr") and
+        (any(.labels[].name; IN("loom:review-requested", "loom:reviewing", "loom:changes-requested", "loom:ci-failure")) | not))]
+    | @tsv
+  ' <<< "$pull")"; then
+    echo "forge: could not read the live PR head and labels for PR #$pr." >&2
+    return 1
+  fi
+  IFS=$'\t' read -r live open held approved <<< "$snapshot"
+  if [[ "$live" != "$expected"* ]]; then
+    echo "forge: PR head moved to $live after review of $expected." >&2
+    return 1
+  fi
+  if [[ "$open" != true || "$held" != false ]]; then
+    echo "forge: PR #$pr is closed, frozen or held by the operator." >&2
+    return 1
+  fi
+  if [[ "$require_approval" == approved && "$approved" != true ]]; then
+    echo "forge: PR #$pr does not have a verified approval label transition." >&2
+    return 1
+  fi
+  echo "$live"
 }
 
 # jq filter shared by both forges' review reads. Emits one compact JSON record

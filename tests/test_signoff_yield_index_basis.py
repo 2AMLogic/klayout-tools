@@ -260,3 +260,201 @@ def test_unrepresentable_yield_sample_name_keeps_gitless_report(
     unresolved = citation["content_hash_unresolved"]
     assert unresolved["samples"] == name
     assert str(tmp_path / name) in unresolved["searched"]
+
+
+# --------------------------------------------------------------------------- #
+# Issue #9292: the graded checkout's own index is the only basis. Whatever
+# repository happens to be an ancestor of a path outside that checkout on
+# the grading host must not move the render.
+# --------------------------------------------------------------------------- #
+
+
+def _unrelated_repo(root) -> None:
+    """An unrelated repository with an index at ``root``. A bare ``git
+    init`` has no ``.git/index`` and so answers no trackedness question;
+    a real checkout -- the developer box of issue #9292 -- does."""
+    root.mkdir(exist_ok=True)
+    (root / ".gitignore").write_text("")
+    _git(root, "init", "-q")
+    _git(root, "add", ".gitignore")
+
+
+@pytest.mark.parametrize("samples_on_disk", [False, True])
+def test_yield_samples_outside_checkout_disclose_the_same_on_every_host(
+    tmp_path, monkeypatch, samples_on_disk
+):
+    """A committed yield report names its samples document by an absolute
+    path outside the checkout. A fresh clone has no ``.git`` ancestor above
+    that path; a developer box has an unrelated repository there. The two
+    renders must agree: the path stays in ``searched`` when it cannot be
+    read, and is hashed like any other candidate when it can."""
+    repo = _git_checkout(tmp_path)
+    samples = tmp_path / "elsewhere" / "samples.json"
+    if samples_on_disk:
+        samples.parent.mkdir()
+        samples.write_text('{"measurements": [], "canary": "outside"}')
+    report = _write(
+        repo, "yield.json", {**YIELD_PASS_ENVELOPE, "samples": str(samples)}
+    )
+    _git(repo, "add", "yield.json")
+    _git(repo, "commit", "-qm", "yield evidence naming samples outside the checkout")
+    monkeypatch.chdir(repo)
+
+    fresh_clone = _item(build_tier_report(_manifest(evidence={"6": report})), 6)
+    _unrelated_repo(samples.parent)
+    developer_box = _item(build_tier_report(_manifest(evidence={"6": report})), 6)
+
+    assert developer_box == fresh_clone
+    citation = fresh_clone["citation"]
+    if samples_on_disk:
+        assert citation["content_hash"] == _hash_of(samples)
+        assert citation["input_verified"] is True
+        assert "content_hash_unresolved" not in citation
+    else:
+        assert citation["content_hash"] is None
+        assert citation["input_verified"] is None
+        assert citation["content_hash_unresolved"] == {
+            "samples": str(samples),
+            "searched": [str(samples)],
+        }
+
+
+def _command_backed_yield_entry(samples: str, cwd) -> dict:
+    """A command-backed evidence entry whose stdout is a `klt yield` report
+    naming ``samples``; ``cwd`` is the checkout its command runs in, or
+    ``None`` for this process's own cwd."""
+    envelope = {**YIELD_PASS_ENVELOPE, "samples": samples}
+    entry = {"command": [sys.executable, "-c", f"print({json.dumps(envelope)!r})"]}
+    if cwd is not None:
+        entry["cwd"] = str(cwd)
+    return entry
+
+
+def _outside_samples(tmp_path, samples_on_disk: bool):
+    samples = tmp_path / "elsewhere" / "samples.json"
+    if samples_on_disk:
+        samples.parent.mkdir()
+        samples.write_text('{"measurements": [], "canary": "outside"}')
+    return samples
+
+
+def _assert_disclosed_alike_on_every_host(manifest, samples):
+    fresh_clone = _item(build_tier_report(manifest), 6)
+    _unrelated_repo(samples.parent)
+    developer_box = _item(build_tier_report(manifest), 6)
+
+    assert developer_box == fresh_clone
+    citation = fresh_clone["citation"]
+    if samples.exists():
+        assert citation["content_hash"] == _hash_of(samples)
+        assert citation["input_verified"] is True
+        assert "content_hash_unresolved" not in citation
+    else:
+        assert citation["content_hash"] is None
+        assert citation["input_verified"] is None
+        assert citation["content_hash_unresolved"] == {
+            "samples": str(samples),
+            "searched": [str(samples)],
+        }
+
+
+@pytest.mark.parametrize("samples_on_disk", [False, True])
+@pytest.mark.parametrize("grader", ["gitless_tree", "another_checkout"])
+def test_command_backed_yield_samples_outside_checkout_disclose_the_same_on_every_host(
+    tmp_path, monkeypatch, samples_on_disk, grader
+):
+    """The command-backed counterpart (issue #9309). The checkout being
+    graded is the one the entry's command runs in (``spec["cwd"]``); its
+    index is the only basis, so a samples path outside it is disclosed alike
+    on a fresh clone and on a developer box. The grading process stands
+    elsewhere -- in a gitless tree, or in a checkout of its own -- so only
+    the recorded ``cwd`` can name the checkout being graded."""
+    repo = _git_checkout(tmp_path)
+    samples = _outside_samples(tmp_path, samples_on_disk)
+    manifest = _manifest(
+        evidence={"6": _command_backed_yield_entry(str(samples), repo)}
+    )
+    if grader == "another_checkout":
+        monkeypatch.chdir(_git_checkout(tmp_path, name="other"))
+    else:
+        monkeypatch.chdir(tmp_path)
+
+    _assert_disclosed_alike_on_every_host(manifest, samples)
+
+
+def test_command_backed_yield_samples_without_a_cwd_use_the_grading_checkout(
+    tmp_path, monkeypatch
+):
+    """With no ``cwd`` recorded the command runs in this process's own cwd,
+    so that directory's checkout is the one being graded -- the anchor
+    ``repo_scoped_candidates`` gives a cwd-less command-backed entry's
+    ``scope: "repo"`` inputs too (issue #9309)."""
+    monkeypatch.chdir(_git_checkout(tmp_path))
+    samples = _outside_samples(tmp_path, samples_on_disk=False)
+    manifest = _manifest(
+        evidence={"6": _command_backed_yield_entry(str(samples), None)}
+    )
+
+    _assert_disclosed_alike_on_every_host(manifest, samples)
+
+
+def test_command_backed_yield_samples_in_a_gitless_cwd_keep_presence_behaviour(
+    tmp_path, monkeypatch
+):
+    """A ``cwd`` with no ``.git`` ancestor names no checkout, exactly as a
+    file-backed report with none does: a samples document beside the command
+    still hashes, by filesystem presence, as it did before #9309."""
+    monkeypatch.chdir(tmp_path)
+    cwd = tmp_path / "archive"
+    cwd.mkdir()
+    samples = cwd / "samples.json"
+    samples.write_text('{"measurements": []}\n')
+    manifest = _manifest(evidence={"6": _command_backed_yield_entry(samples.name, cwd)})
+
+    citation = _item(build_tier_report(manifest), 6)["citation"]
+
+    assert citation["content_hash"] == _hash_of(samples)
+    assert citation["input_verified"] is True
+
+
+@pytest.mark.parametrize("symlink_tracked", [False, True])
+def test_yield_samples_symlink_leaving_the_checkout_is_judged_by_its_own_index(
+    tmp_path, monkeypatch, symlink_tracked
+):
+    """The report-relative candidate is a symlink inside the checkout whose
+    target lies outside it. The checkout's index decides the symlink itself
+    -- untracked is dropped everywhere, tracked is hashed everywhere -- and
+    the repository above the target has no say on either host."""
+    repo = _git_checkout(tmp_path, gitignore="")
+    samples = tmp_path / "elsewhere" / "samples.json"
+    samples.parent.mkdir()
+    samples.write_text('{"measurements": [], "canary": "outside"}')
+    link = repo / "scratch" / "samples.json"
+    link.parent.mkdir()
+    link.symlink_to(samples)
+    report = _write(
+        repo, "yield.json", {**YIELD_PASS_ENVELOPE, "samples": "scratch/samples.json"}
+    )
+    _git(repo, "add", "yield.json")
+    if symlink_tracked:
+        _git(repo, "add", "scratch/samples.json")
+    _git(repo, "commit", "-qm", "yield evidence through a symlink leaving the checkout")
+    monkeypatch.chdir(repo)
+
+    fresh_clone = _item(build_tier_report(_manifest(evidence={"6": report})), 6)
+    _unrelated_repo(samples.parent)
+    developer_box = _item(build_tier_report(_manifest(evidence={"6": report})), 6)
+
+    assert developer_box == fresh_clone
+    citation = fresh_clone["citation"]
+    if symlink_tracked:
+        assert citation["content_hash"] == _hash_of(samples)
+        assert citation["input_verified"] is True
+        assert "content_hash_unresolved" not in citation
+    else:
+        assert citation["content_hash"] is None
+        assert citation["input_verified"] is None
+        assert citation["content_hash_unresolved"] == {
+            "samples": "scratch/samples.json",
+            "searched": [],
+        }

@@ -89,14 +89,14 @@ mechanism, so every call burns the shared GraphQL rate-limit pool even when the
 queue is unchanged. (Measured 2026-08-03: `graphql` at 1378/5000 in ~16 minutes
 while REST `core` sat at 19/5000 — `gh issue create` was already failing while
 the REST pool was 99.6% idle.) The daemon's own polling loops avoided this via
-`forge_listing::list_issues_cached` — a REST `GET` with `If-None-Match` that a
-matching ETag answers with a **304 at zero rate-limit cost** — but agents had no
-access to it.
+`forge_listing::list_issues_cached_as` — a REST `GET` with `If-None-Match` that
+a matching ETag answers with a **304 at zero rate-limit cost** — but agents had
+no access to it.
 
 The wrapper now closes that gap. For an `issue list` / `pr list` whose shape the
 REST issues endpoint can serve, it first tries loom-daemon's **disk-persistent**
 ETag cache (`loom-daemon forge <issue|pr> list --cached …`, backed by
-`forge_listing::list_issues_cached_persistent`):
+`forge_listing::list_issues_cached_persistent_as`):
 
 - **Free on repeat.** A validated `304` costs zero rate-limit units, so the
   second and later readers on a host pay nothing when the queue is unchanged.

@@ -12,7 +12,7 @@ from __future__ import annotations
 import functools
 import os
 
-from . import env_provenance, synthesize_abc
+from . import env_provenance, env_provenance_repo, synthesize_abc
 from ._verilog_params import chparam_lines, read_verilog_line
 from .synthesize_abc_timing import AbcStatsCapture
 
@@ -24,13 +24,17 @@ def _script_path_text(path: str, *, repo_root: str | None) -> str:
     original cwd-independence invariant exactly for those cases; ``path``
     rewritten relative to ``repo_root`` (POSIX separators) when it does, via
     the same :func:`~klayout_tools.env_provenance.repo_relative_path` this
-    module's own response fields use -- one normalizer, not two. A caller
-    embedding any relative-form path this way must run the script with
-    ``cwd=repo_root``; see :func:`_write_script`'s own docstring.
+    module's own response fields use -- one normalizer, not two -- on the
+    plain root (:func:`~klayout_tools.env_provenance_repo.plain_root`): a path
+    git excludes is still relativised, since the script must not change. A
+    caller embedding any relative-form path this way must run the script
+    with ``cwd=repo_root``; see :func:`_write_script`'s own docstring.
     """
     if repo_root is None:
         return path
-    normalized = env_provenance.repo_relative_path(path, repo_root=repo_root)
+    normalized = env_provenance.repo_relative_path(
+        path, repo_root=env_provenance_repo.plain_root(repo_root)
+    )
     if normalized["scope"] == "repo":
         return normalized["path"]
     return path
@@ -322,6 +326,16 @@ def _write_script_lines(
         # load-bearing.
         tail.append("setundef -zero")
         tail.append(f"hilomap -hicell {hi_cell} {hi_port} -locell {lo_cell} {lo_port}")
+        # Issue #9242: `hilomap` gives every constant driver a tie cell
+        # without looking for a load, so the `x` bits `setundef` resolved on
+        # front-end leftovers (an inlined `function`'s argument, local and
+        # result wires -- public-named, so the earlier `clean` keeps them)
+        # each became a tie cell driving a net nothing reads, counted in
+        # `instance_count`/`area_um2` like logic (measured: 201 of 518
+        # instances in a 64-flop repro). `clean` removes exactly those,
+        # before `stat` counts them; a tie cell that drives a pin is kept,
+        # and the `setundef -zero` -> `hilomap` ordering is untouched.
+        tail.append("clean")
     tail += [
         f"tee -q -o {path(stats_path)} "
         f"stat -liberty {liberty_text} -json -top {hdl_toplevel}",

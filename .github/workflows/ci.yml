@@ -15,7 +15,9 @@ name: CI
 # `main-coverage` job asks the forge whether this SHA has a
 # `completed`/`success` `merge_group` run of THIS workflow
 # (scripts/ci-merge-group-coverage.sh, fail-closed); every job except `lint`
-# `needs:` it and skips when the answer is `covered=true`.
+# and `Tests (gate)` `needs:` it and skips when the answer is `covered=true`
+# (`Tests (gate)` reports on a covered push instead of skipping, because a
+# required check that never reports holds the merge group, #9367).
 #
 #   * Fail-closed. A direct push, a failed / cancelled / still-running group
 #     run, an API error, an unreadable answer, or a probe job that itself
@@ -147,7 +149,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -203,9 +205,11 @@ jobs:
         # checkout): PRs use the merge-base with their ACTUAL target
         # branch -- the pull_request checkout is GitHub's merge result, so
         # concurrent main changes are represented. Merge groups use the
-        # base SHA the combined tree was built on. Pushes to main use the
-        # push's before SHA, which covers multi-commit pushes where a
-        # merge-base with main itself would compare the push against
+        # base SHA the combined tree was built on. Scheduled and manual runs
+        # on main have no diff or push 'before' SHA and validate the
+        # checked-out tree's committed baseline against HEAD (#8483). Pushes
+        # to main use the push's before SHA, which covers multi-commit pushes
+        # where a merge-base with main itself would compare the push against
         # itself. A missing ref fails the step with fetch instructions
         # rather than silently comparing against nothing. When the
         # comparison revision predates this checker (this gate's own
@@ -223,6 +227,8 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
             compare_rev="${MERGE_GROUP_BASE_SHA:?missing merge-group base SHA}"
             git fetch --no-tags origin "$compare_rev"
+          elif [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            compare_rev="HEAD"
           else
             if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
               echo "::error::push event has no usable 'before' SHA ('$PUSH_BEFORE'); cannot determine the comparison revision" >&2
@@ -247,9 +253,9 @@ jobs:
         # scripts/check_import_boundaries.py (issue #2767): static AST gate
         # for docs/ARCHITECTURE.md's "verb modules stay self-contained"
         # rule. Fails on an unclassified module, a cross-group private-symbol
-        # import, or an undeclared cross-group edge, against the policy and
-        # seeded legacy exceptions in import-boundaries.json. Never imports
-        # klayout_tools. GATES -- do not add continue-on-error.
+        # import, or an undeclared cross-group edge, against the policy in
+        # import-boundaries.json. Never imports klayout_tools. GATES -- do
+        # not add continue-on-error.
         run: uv run --frozen --extra dev python scripts/check_import_boundaries.py
 
       - name: Changelog fragment shape
@@ -315,16 +321,6 @@ jobs:
           git ls-files 'examples/**/*.json' \
             | xargs -r uv run --frozen --extra dev klt env-provenance lint-envelope
 
-      - name: Check prepared release notes
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.base_ref == github.event.repository.default_branch &&
-          startsWith(github.head_ref, 'release/v')
-        env:
-          RELEASE_BRANCH: ${{ github.head_ref }}
-        run: python3 -I scripts/release_prep.py refresh --version "${RELEASE_BRANCH#release/v}" --check
-
   native-changes:
     needs: main-coverage
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
@@ -363,8 +359,10 @@ jobs:
             tests/test_mom.py tests/test_mom_validation.py tests/test_mom_ports_validation.py
             tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
-            tests/test_mom_pypeec_cross_validation.py tests/test_sta.py tests/test_sta_corpus.py
+            tests/test_mom_pypeec_cross_validation.py tests/test_mom_polygon_winding.py
+            tests/test_sta.py tests/test_sta_corpus.py
             tests/test_yield.py tests/test_yield_campaign.py tests/test_yield_sensitivity.py
+            tests/test_yield_sigma_scope.py tests/test_yield_sample_corners.py
             tests/test_yield_provenance.py tests/test_yield_csv_control.py tests/test_design_centering.py
         run: |
           changed=true
@@ -391,10 +389,9 @@ jobs:
     # Each pyo3 extension has its own Rust tests and end-to-end Python tests.
     # Keep the check names stable for branch protection when changing this matrix.
     #
-    # `native/legalize/` and `native/statime/` are intentionally NOT in this
-    # matrix -- `native/statime/` has its own pyo3-extension job below
-    # (`native-statime`, issue #925) and `native/legalize/` has no CI job
-    # yet; both are out of scope for issue #929.
+    # `native/statime/` is intentionally NOT in this matrix -- it has its
+    # own pyo3-extension job below (`native-statime`, issue #925), and is
+    # out of scope for issue #929.
     #
     # No toolchain-install step: ubuntu-latest images ship a rustup-managed
     # stable Rust, so `cargo` is already on PATH (matching how this repo
@@ -438,6 +435,7 @@ jobs:
               tests/test_mom_ports_validation.py
               tests/test_mom_peec_validation.py
               tests/test_mom_fullwave_validation.py
+              tests/test_mom_polygon_winding.py
             extension_module: klt_mom_native
             no_skip_message: "klt_mom_native did not install -- tests/test_mom.py would have skipped"
           - crate: yield
@@ -449,6 +447,7 @@ jobs:
             # These suites consume native yield results, including the fleet signoff case.
             test_paths: >-
               tests/test_yield.py tests/test_yield_campaign.py
+              tests/test_yield_sigma_scope.py tests/test_yield_sample_corners.py
               tests/test_yield_sensitivity.py tests/test_yield_provenance.py
               tests/test_yield_csv_control.py tests/test_design_centering.py
               tests/test_signoff.py::test_fleet_tier_verdict_changes_once_real_yield_evidence_is_bound
@@ -466,7 +465,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -490,8 +490,18 @@ jobs:
         # for mom (see the matrix comment above).
         run: cargo test ${{ matrix.cargo_test_args }}
 
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ matrix.dir }}/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -771,7 +781,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -792,8 +803,18 @@ jobs:
         # The native-techmap job also runs the shared Liberty and NLDM crate tests.
         run: cargo test
 
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/statime/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -869,9 +890,9 @@ jobs:
     needs: [main-coverage, native-changes]
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/techmap/` (issue #874, Epic #704 Phase 2b) is a plain `cargo
-    # build`/`cargo test` binary crate -- no `pyo3` extension, following
-    # `native/legalize/`'s own precedent (`native/statime/` followed it too
-    # until issue #925 promoted that crate to a pyo3 extension), so this job
+    # build`/`cargo test` binary crate -- no `pyo3` extension, the same
+    # spike-crate shape `native/statime/` kept until issue #925 promoted
+    # that crate to a pyo3 extension, so this job
     # only needs the Rust-only checks (fmt/clippy/test); the real end-to-end
     # exercise of the compiled `klt-techmap` binary (issue #875's
     # `--verify-equivalence` gate) happens in the `test` job below, which
@@ -904,7 +925,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-techmap-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -923,6 +945,16 @@ jobs:
       - name: cargo test
         run: cargo test
 
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-techmap-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/techmap/target
+          key: ${{ steps.cargo-techmap-cache.outputs.cache-primary-key }}
+
       - name: Cache cargo registry + build output (nldm-interp)
         # `native/nldm-interp` (issue #2272) is a path dependency of both
         # `native/statime` and `native/techmap`, but this repo has no root
@@ -930,7 +962,8 @@ jobs:
         # above only runs *its own* package's tests, never a path
         # dependency's, so the shared crate's own union-of-both-forks test
         # suite needs its own explicit invocation below.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-nldm-interp-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -950,6 +983,16 @@ jobs:
       - name: cargo test (nldm-interp)
         working-directory: native/nldm-interp
         run: cargo test
+
+      - name: Cache save cargo registry + build output (nldm-interp, main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-nldm-interp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/nldm-interp/target
+          key: ${{ steps.cargo-nldm-interp-cache.outputs.cache-primary-key }}
 
       - name: cargo fmt --check (liberty-parse)
         working-directory: native/liberty-parse
@@ -990,7 +1033,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -1008,6 +1052,16 @@ jobs:
 
       - name: cargo test
         run: cargo test
+
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/wave/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   signoff-example:
     name: examples/signoff round-trip
@@ -1040,7 +1094,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1109,6 +1163,24 @@ jobs:
         if: steps.filter.outputs.site_changed == 'true'
         run: npm --prefix site ci
 
+      # `site/src/data/cli.generated.json` is gitignored since issue #5005 (the
+      # release bump commits exactly pyproject.toml + CHANGELOG.md), so a plain
+      # checkout has no `./cli.generated.json` for `src/data/cliData.ts` to
+      # import: `tsc -b` fails TS2307 and `IndexPage.test.tsx` cannot load it.
+      # Generate it first, the same step scripts/deploy-site.sh runs.
+      - name: Set up uv
+        if: steps.filter.outputs.site_changed == 'true'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          # Restore anywhere, save only on main -- see the uv-cache note above
+          # the `jobs:` key (issue #2559).
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Generate landing-page data (cli.generated.json)
+        if: steps.filter.outputs.site_changed == 'true'
+        run: uv run --frozen python scripts/gen_site_cli_data.py
+
       - name: Type check (tsc -b)
         # site/package.json's "check" script -- the same `tsc -b` the
         # "build" script runs before prerendering.
@@ -1162,7 +1234,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1228,7 +1300,8 @@ jobs:
         # and MANIFEST_VERSION, so any pin/manifest edit forces a refetch and
         # re-verification. The fetch step below is unchanged and still fails
         # closed on a checksum mismatch.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cell-netlists-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: pdks/cell-netlists
           key: cell-netlists-${{ runner.os }}-${{ hashFiles('scripts/fetch-cell-netlists.sh', 'scripts/_install_common.sh') }}
@@ -1241,9 +1314,16 @@ jobs:
         # silently pass) if this step is ever unavailable, but CI always has it.
         run: scripts/fetch-cell-netlists.sh
 
+      - name: Cache save gallery-cell SPICE netlists (main only)
+        if: github.ref == 'refs/heads/main' && steps.cell-netlists-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: pdks/cell-netlists
+          key: ${{ steps.cell-netlists-cache.outputs.cache-primary-key }}
+
       - name: Cache pinned Yosys build
         id: yosys-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/yosys-0.67
           key: yosys-0.67-${{ runner.os }}-${{ hashFiles('scripts/install-yosys.sh', 'scripts/_install_common.sh') }}
@@ -1322,6 +1402,13 @@ jobs:
         if: steps.yosys-cache.outputs.cache-hit != 'true'
         run: scripts/install-yosys.sh
 
+      - name: Cache save pinned Yosys build (main only)
+        if: github.ref == 'refs/heads/main' && steps.yosys-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/yosys-0.67
+          key: ${{ steps.yosys-cache.outputs.cache-primary-key }}
+
       - name: Add pinned Yosys to PATH
         run: echo "$HOME/.cache/yosys-0.67/bin" >>"$GITHUB_PATH"
 
@@ -1334,7 +1421,7 @@ jobs:
         # release asset, so -- unlike the Yosys block above -- a cache
         # miss is a ~2 MB download + unzip, no apt packages and no build.
         id: sv2v-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/sv2v-0.0.13
           key: sv2v-0.0.13-${{ runner.os }}-${{ hashFiles('scripts/install-sv2v.sh', 'scripts/_install_common.sh') }}
@@ -1349,6 +1436,13 @@ jobs:
         # only, on hosts that happen to have sv2v on PATH.
         if: steps.sv2v-cache.outputs.cache-hit != 'true'
         run: scripts/install-sv2v.sh
+
+      - name: Cache save pinned sv2v install (main only)
+        if: github.ref == 'refs/heads/main' && steps.sv2v-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/sv2v-0.0.13
+          key: ${{ steps.sv2v-cache.outputs.cache-primary-key }}
 
       - name: Add pinned sv2v to PATH
         run: echo "$HOME/.cache/sv2v-0.0.13/bin" >>"$GITHUB_PATH"
@@ -1390,7 +1484,7 @@ jobs:
 
       - name: Cache pinned SymbiYosys + Bitwuzla install
         id: symbiyosys-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/symbiyosys-0.67
           key: symbiyosys-0.67-bitwuzla-0.9.1-${{ runner.os }}-${{ hashFiles('scripts/install-symbiyosys.sh', 'scripts/_install_common.sh') }}
@@ -1398,6 +1492,13 @@ jobs:
       - name: Install pinned SymbiYosys + Bitwuzla (cache miss only)
         if: steps.symbiyosys-cache.outputs.cache-hit != 'true'
         run: scripts/install-symbiyosys.sh
+
+      - name: Cache save pinned SymbiYosys + Bitwuzla install (main only)
+        if: github.ref == 'refs/heads/main' && steps.symbiyosys-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/symbiyosys-0.67
+          key: ${{ steps.symbiyosys-cache.outputs.cache-primary-key }}
 
       - name: Add pinned SymbiYosys + Bitwuzla to PATH
         # sby's own launcher (share/yosys/python3/sby.py) locates its
@@ -1416,7 +1517,7 @@ jobs:
 
       - name: Cache pinned sky130_fd_sc_hd liberty
         id: sky130-liberty-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: pdks/sky130-liberty
           key: sky130-liberty-${{ hashFiles('scripts/fetch-sky130-liberty.sh', 'scripts/_install_common.sh') }}
@@ -1429,6 +1530,13 @@ jobs:
         # script's header comment for why this can't come from
         # scripts/fetch-pdks.sh's lambdapdk payload.
         run: scripts/fetch-sky130-liberty.sh
+
+      - name: Cache save pinned sky130_fd_sc_hd liberty (main only)
+        if: github.ref == 'refs/heads/main' && steps.sky130-liberty-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: pdks/sky130-liberty
+          key: ${{ steps.sky130-liberty-cache.outputs.cache-primary-key }}
 
       - name: Install Icarus Verilog + Verilator build dependencies
         # scripts/install-icarus-verilog.sh / scripts/install-verilator.sh
@@ -1459,7 +1567,7 @@ jobs:
 
       - name: Cache pinned Icarus Verilog build
         id: icarus-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/icarus-13.0
           key: icarus-13.0-${{ runner.os }}-${{ hashFiles('scripts/install-icarus-verilog.sh', 'scripts/_install_common.sh') }}
@@ -1467,6 +1575,13 @@ jobs:
       - name: Build + install pinned Icarus Verilog (cache miss only)
         if: steps.icarus-cache.outputs.cache-hit != 'true'
         run: scripts/install-icarus-verilog.sh
+
+      - name: Cache save pinned Icarus Verilog build (main only)
+        if: github.ref == 'refs/heads/main' && steps.icarus-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/icarus-13.0
+          key: ${{ steps.icarus-cache.outputs.cache-primary-key }}
 
       - name: Add pinned Icarus Verilog to PATH
         run: echo "$HOME/.cache/icarus-13.0/bin" >>"$GITHUB_PATH"
@@ -1476,7 +1591,7 @@ jobs:
 
       - name: Cache pinned Verilator build
         id: verilator-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/verilator-5.050
           key: verilator-5.050-${{ runner.os }}-${{ hashFiles('scripts/install-verilator.sh', 'scripts/_install_common.sh') }}
@@ -1485,6 +1600,13 @@ jobs:
         if: steps.verilator-cache.outputs.cache-hit != 'true'
         run: scripts/install-verilator.sh
 
+      - name: Cache save pinned Verilator build (main only)
+        if: github.ref == 'refs/heads/main' && steps.verilator-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/verilator-5.050
+          key: ${{ steps.verilator-cache.outputs.cache-primary-key }}
+
       - name: Add pinned Verilator to PATH
         run: echo "$HOME/.cache/verilator-5.050/bin" >>"$GITHUB_PATH"
 
@@ -1492,7 +1614,8 @@ jobs:
         run: verilator --version
 
       - name: Cache native/techmap cargo build (debug)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-techmap-debug-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -1514,6 +1637,16 @@ jobs:
         # the cache step above keeps a warm-cache rebuild fast.
         run: cargo build --manifest-path native/techmap/Cargo.toml
 
+      - name: Cache save native/techmap cargo build (debug, main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-techmap-debug-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/techmap/target
+          key: ${{ steps.cargo-techmap-debug-cache.outputs.cache-primary-key }}
+
       - name: Cache native/wave cargo build (debug)
         # tests/test_wave.py::test_build_then_query_modexp_canary_counts_done_handshakes
         # builds `native/wave` from inside pytest (`build_cargo_binary`), which
@@ -1521,9 +1654,10 @@ jobs:
         # al. in every matrix leg; one stalled fetch reds an unrelated PR
         # (issue #6635, PR #6304's `Tests (Python 3.12)`). Mirrors the
         # `native/techmap` step above. No separate build step: pytest builds
-        # the crate, and this step's post-job save captures the fetched
-        # registry.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        # the crate, and the main-only save step after pytest captures the
+        # fetched registry.
+        id: cargo-wave-debug-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -1596,6 +1730,16 @@ jobs:
           # Use that scheduling on the other four Python versions as well.
           XDIST_ARGS: -n auto --dist=loadfile --durations=50
 
+      - name: Cache save native/wave cargo build (debug, main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-wave-debug-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/wave/target
+          key: ${{ steps.cargo-wave-debug-cache.outputs.cache-primary-key }}
+
       - name: Assert the real sv2v synthesis tests ran (no silent skip)
         # The real frontend must run on the provisioned sv2v/Yosys/sky130
         # worker. Include the CLI evidence for the unpacked-array case
@@ -1646,6 +1790,39 @@ jobs:
         # `klt kb validate` entry point so a malformed kb/ entry breaks the
         # build the same way a real user invocation would surface it.
         run: uv run --frozen --extra dev klt kb validate --format json
+
+  test-gate:
+    name: Tests (gate)
+    # The one stable check the `main` ruleset is meant to require in place of
+    # the five per-version `Tests (Python x.y)` contexts (#9367, PR 1). Once
+    # the operator swaps the ruleset, the `test` matrix can change shape
+    # (#9369) without leaving PRs pending on a check name that no longer
+    # exists.
+    #
+    # `if: always()` with no `covered` test, unlike every other job that
+    # `needs:` the probe: this check must REPORT on every event, including a
+    # covered push, because GitHub holds a merge group for a required check
+    # that never reports. scripts/ci-test-gate.sh is the verdict, fail-closed:
+    # it passes only when every test leg succeeded, or when a probe that
+    # itself succeeded reported covered=true and the legs were skipped. A
+    # failed, cancelled or uncovered-skipped matrix fails it (CI principles
+    # rules 6 and 7).
+    needs: [main-coverage, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Did every Tests (Python) leg pass?
+        # GATES -- do not add continue-on-error, and do not pipe the script.
+        env:
+          MAIN_COVERAGE_RESULT: ${{ needs.main-coverage.result }}
+          COVERED: ${{ needs.main-coverage.outputs.covered }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: scripts/ci-test-gate.sh
 
   test-numerical:
     name: Tests (numpy cross-check)
@@ -1702,7 +1879,7 @@ jobs:
           path: second-checkout/nested/deeper-than-the-primary
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1947,7 +2124,7 @@ jobs:
           path: second-checkout/nested/deeper-than-the-primary
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2072,7 +2249,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2256,7 +2433,8 @@ jobs:
     # a liberty-only subset), so all 274 of their tests were collected and
     # skipped on every CI leg: every "# agrees with the native deck" verdict
     # was asserted by a test CI never executed. This job installs the binary
-    # (the same cached apt 0.28.16 .deb closure `asap7-drc-deck` uses) and
+    # (a pinned, sha256-verified KLayout .deb from klayout.org since #9466;
+    # see the KLAYOUT_* env below) and
     # provisions both PDKs at the repo's pinned open_pdks commit with ciel,
     # then runs the cross-checks and FAILS if any test skips, so a
     # provisioning regression turns the job red instead of leaving a green
@@ -2270,11 +2448,97 @@ jobs:
     # library. No job ran them either, so a red name-binding test reached
     # main unnoticed (#8903, surfaced as #9029).
     #
+    # Issue #9433: the job also runs, by node id, the native-oracle tests of
+    # two gf180mcu sibling modules,
+    #   tests/test_gf180mcu_ppolyf_6p0.py::test_class_and_r_agree_with_native_runset
+    #   tests/test_gf180mcu_ppolyf_dw_lvs.py::test_enclosed_body_agrees_with_native_runset
+    #   tests/test_gf180mcu_ppolyf_dw_lvs.py::test_boundary_sweep_agrees_with_native_runset
+    #   tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset
+    # which are the agreement evidence the gf180mcu cross-check module's
+    # verdict set cites for `ppolyf_u_1k_6p0` and the two `ppolyf_u_*_dw`
+    # resistors. They gate on the same binary and the same `gf180mcu.lvs`
+    # as the cross-check files, so they were skipif-skipped on every leg
+    # while those verdicts kept claiming an agreement no CI run made. Node
+    # ids rather than whole files: both modules carry tests with skipifs of
+    # their own that this job does not gate on (the installed-ngspice-models
+    # one in the ppolyf_6p0 module), and a whole file would put those under
+    # the no-skip guard. The 25 tests took 80 s of pytest on a shared 8-vCPU
+    # host under load (KLayout 0.30.12, 2026-12-08): far inside the 900 s
+    # row, which is left alone.
+    #
+    # Issue #9439 (the remainder of #9433, split out until #9429 merged):
+    # the job also runs the native-oracle node id of the unsalicided-resistor
+    # module,
+    #   tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck
+    # which is parametrized over `npolyf_u`, `nplus_u` and `pplus_u` and is
+    # the agreement evidence the same verdict set cites for those three rows.
+    # It gates on the same binary and the same `gf180mcu.lvs`, so it was
+    # skipif-skipped on every leg for the same reason. A node id rather than
+    # the whole file: the module's other tests carry skipifs of their own.
+    # The 3 tests took 11 s of pytest on a shared dispatch worker under
+    # load (KLayout 0.30.12, 2026-12-08): far inside the 900 s row, which is
+    # left alone.
+    #
+    # Issue #9466: why this job's KLayout is 0.30.12 and not the apt 0.28.16.
+    # The unsalicided-resistor module's `W`-net assertion is version-dependent
+    # for `npolyf_u` and `nplus_u`. The deck binds their bulk terminal to its
+    # empty `sub` layer, and KLayout only places a terminal on an empty layer
+    # from 0.30.9 (upstream issue #2345). Measured on the same fixtures:
+    # 0.28.16 leaves `W` on an unconnected `NC_1`, 0.30.12 puts it on `SUB`;
+    # `pplus_u` (bulk = the drawn well net) is `VDD` on both. Under the apt
+    # binary this job evidenced class, R and L/W agreement only, and the test
+    # pinned the unconnected bulk (#9439). Ubuntu 24.04's archive carries
+    # 0.28.x only, so the binary is now klayout.org's own Ubuntu-24 .deb at a
+    # fixed version, checked against a pinned sha256 before it is installed
+    # (a mismatch fails the step; nothing falls back to the apt package). The
+    # test asserts `SUB` / `VDD` unconditionally. `asap7-drc-deck` and the
+    # `test` matrix keep the apt 0.28.16 the ASAP7 deck was validated at:
+    # moving them is a separate decision, so the two jobs no longer share a
+    # .deb closure or a cache key.
+    #
     # Own job rather than more steps in `asap7-drc-deck`: that job's name and
     # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
     # Not in the `test` matrix: installing the binary there would switch on
     # every other real-binary tier across all five legs.
     #
+    # Measured under the pinned 0.30.12 (issue #9488). On main's own tree --
+    # merge-group run 48073091918, whose head b5be3e047 is the commit the
+    # queue landed; the push run of that commit skipped this job as covered
+    # -- on 2026-12-08, GitHub-hosted ubuntu-24.04, cold .deb cache, warm
+    # PDK/uv caches: 577 s total -- 530 s of it the pytest step (340 passed,
+    # 0 skipped), 4 s the .deb fetch and 17 s the apt install, 5 s the PDK
+    # restore and 1 s the enable. Over the five 0.30.12 runs that day (four
+    # merge-group, one PR) the pytest step was 450-625 s and the job
+    # 495-678 s, against 391-541 s and 424-586 s over eight 0.28.16
+    # merge-group runs on the same 340 tests: medians 530 s against 455 s, a
+    # shift inside either version's runner-to-runner spread. Most of the
+    # distance from the 298 s below was already there under 0.28.16: the 28
+    # tests #9433 and #9439 added, and that spread.
+    #
+    # Caps at the worst of those runs: 678 s of the job's 20-minute
+    # `timeout-minutes`, 8.7 min left; 626 s of the pytest step's 15-minute
+    # one, 4.6 min left (the binding cap); and run 48073091918 passed the
+    # wall-clock budget at 569 s against a 1016 s rolling budget. A cold PDK
+    # cache adds no tail: the provisioning steps do not run KLayout, and a
+    # cold one cost 5-6 s in the two cold runs below against 4-8 s warm in
+    # the runs above.
+    #
+    # The `path=offline` install, measured under 0.30.12. The closure is
+    # saved only by a run on `refs/heads/main` that executes this job -- the
+    # daily schedule, or an uncovered push (the #8483 note at the top of the
+    # file) -- and none had by 2026-12-08T14:42Z, so the five runs above all
+    # took the cold path (3-5 s of fetch, 15-23 s of apt). The first to save
+    # it was the uncovered push of d5d2744b2 (run 48122848892, 17:50Z), itself
+    # cold: 3 s of fetch and 45 s of apt, past that range. The next run, a PR
+    # run at head aaafce38f (48125027002), was warm -- `cache-hit=true
+    # fetched=false path=offline seconds=11` -- with 2 s to restore the
+    # closure, 0 s of fetch and 11 s of install: 13 s, against 21 s cold at
+    # the headline run and 10-26 s offline under 0.28.16 the same day. Its
+    # 609 s of pytest sits inside the range above and is left out of the
+    # medians. Across all seven runs the install took 13-48 s of a 495-678 s
+    # job, so the caps above stand.
+    #
+    # Under the apt 0.28.16 this job used before #9466, for comparison.
     # Measured on this job's first CI run (PR #8449, GitHub-hosted
     # ubuntu-24.04, cold PDK cache, warm .deb/uv caches): 306 s total --
     # 274 s of it the pytest step (274 passed, 0 skipped, KLayout 0.28.16),
@@ -2315,11 +2579,25 @@ jobs:
       # plus 39 MB of gf180mcu_fd_io in each gf180mcu variant.
       SKY130_LIBS: sky130_fd_pr
       GF180MCU_LIBS: gf180mcu_fd_pr gf180mcu_fd_io
+      # The native oracle (issue #9466): klayout.org's Ubuntu-24 .deb at a
+      # fixed version, NOT the apt package. The floor is 0.30.9 (upstream
+      # issue #2345, empty-layer device terminals -- see the #9466 note above
+      # `runs-on`); 0.30.12 is what the gf180mcu cross-check and the other
+      # tests here were measured under. The sha256 was computed over the file
+      # fetched from the URL below on 2026-12-08 and cross-checked against
+      # the MD5 klayout.de/build.html publishes for it
+      # (0181713e60891e461d6d1664c1b8e213). A bump is all three of these at
+      # once, and the install step refuses a file that does not hash to the
+      # pin. Nothing floats: no `latest`, no apt fallback.
+      KLAYOUT_VERSION: "0.30.12"
+      KLAYOUT_DEB: klayout_0.30.12-1_amd64.deb
+      KLAYOUT_DEB_URL: https://www.klayout.org/downloads/Ubuntu-24/klayout_0.30.12-1_amd64.deb
+      KLAYOUT_DEB_SHA256: 23480767fec91bc9a15e075a9bd6906ba85cd7fdda8b4040dde4ffc95c26a742
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2329,11 +2607,11 @@ jobs:
       - name: Install dependencies (includes the klayout wheel)
         run: uv sync --locked --extra dev
 
-      # The klayout-binary block below is `asap7-drc-deck`'s, deliberately
-      # copied rather than factored into a shared composite action (issue
-      # #8443 keeps that out of scope). Both jobs restore the same key, so
-      # whichever runs first on a fresh runner image populates it for both;
-      # a duplicate main-only save of an existing key only logs a warning.
+      # The klayout-binary block below began as `asap7-drc-deck`'s apt block
+      # (deliberately copied rather than factored into a shared composite
+      # action -- issue #8443 keeps that out of scope). Since #9466 it
+      # installs a pinned klayout.org .deb instead, so it has its own cache
+      # key and the two jobs no longer share a closure.
       - name: Identify the runner package set
         id: klayout-runner
         run: |
@@ -2341,20 +2619,68 @@ jobs:
           echo "digest=${package_set%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Restore cached klayout .deb closure
-        # Same cache and key as `asap7-drc-deck` (issue #4392): the apt
-        # `klayout` package drags in a large Qt5 .deb set; restoring it keeps
-        # most runs off the apt mirror.
+        # The pinned klayout .deb plus the Qt5/Ruby/Python .deb set apt pulls
+        # in for it (issue #4392's reason: restoring it keeps most runs off
+        # the apt mirror). The key names the pinned version and its sha256
+        # (issue #9466), so it can never match the apt 0.28.16 closure
+        # `asap7-drc-deck` keeps under `klayout-0.28.16-...`, and a bump of
+        # the pin rolls it. The cached klayout .deb is re-hashed against the
+        # pin before use, so the cache is not a trust root.
         id: klayout-debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/klayout-debs
-          key: klayout-0.28.16-ubuntu24.04-${{ steps.klayout-runner.outputs.digest }}-${{ hashFiles('scripts/ci-apt-*.sh') }}
+          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ env.KLAYOUT_DEB_SHA256 }}-ubuntu24.04-${{ steps.klayout-runner.outputs.digest }}-${{ hashFiles('scripts/ci-apt-*.sh') }}
+
+      - name: Fetch the pinned klayout .deb
+        # Issue #9466. Leaves a sha256-verified $KLAYOUT_DEB in
+        # $RUNNER_TEMP/klayout-fetch for the install step, or fails. A cached
+        # copy that still hashes to the pin is used as is (`fetched=false`, no
+        # network); anything else -- no cache, or a cached file that no longer
+        # matches -- is downloaded from klayout.org over https and checked
+        # before the install step can see it. A mismatch fails here and
+        # nothing falls back to the apt klayout. Its own step, so its backstop
+        # does not widen the install step's apt sizing (issues #4059, #2662):
+        # at most 3 x 60s + 2 x 5s = 190s of fetching (typically ~3s for the
+        # 66 MB file) under a 5-minute cap.
+        id: klayout-fetch
+        timeout-minutes: 5
+        run: |
+          HIT="${{ steps.klayout-debs.outputs.cache-hit }}"
+          verify() {
+            printf '%s  %s\n' "$KLAYOUT_DEB_SHA256" "$1" | sha256sum --check --strict -
+          }
+          FETCH="$RUNNER_TEMP/klayout-fetch"
+          rm -rf "$FETCH" && mkdir -p "$FETCH"
+          if [ "$HIT" = "true" ] && verify "$HOME/.cache/klayout-debs/$KLAYOUT_DEB"; then
+            cp "$HOME/.cache/klayout-debs/$KLAYOUT_DEB" "$FETCH/"
+            echo "fetched=false" >> "$GITHUB_OUTPUT"
+            echo "the cached $KLAYOUT_DEB matches the pinned sha256; no download"
+            exit 0
+          fi
+          curl --fail --location --silent --show-error \
+            --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 5 \
+            --output "$FETCH/$KLAYOUT_DEB" "$KLAYOUT_DEB_URL"
+          if ! verify "$FETCH/$KLAYOUT_DEB"; then
+            echo "::error::$KLAYOUT_DEB fetched from $KLAYOUT_DEB_URL does not hash to the pinned KLAYOUT_DEB_SHA256 ($KLAYOUT_DEB_SHA256); refusing to install it. Nothing falls back to the apt klayout." >&2
+            exit 1
+          fi
+          echo "fetched=true" >> "$GITHUB_OUTPUT"
+          echo "downloaded $KLAYOUT_DEB; sha256 matches the pin"
 
       - name: Install the klayout binary
-        # Cache hit: install offline from the restored .debs; any failure
-        # falls through to the bounded, mirror-tolerant apt path. Sizing as
-        # in `asap7-drc-deck` (issues #4059, #2662): 60 + 150 + 5 + 150 =
-        # 365s fits inside the 380s deadline under the 420s backstop.
+        # Issue #9466. Either the cached closure (offline) or the verified
+        # .deb the fetch step left, installed through the bounded,
+        # mirror-tolerant `ci-apt-install.sh`, which pulls the Qt5/Ruby/Python
+        # dependencies from the apt mirror. The cached klayout .deb and the
+        # fetched one are each re-hashed here against the pin immediately
+        # before they are installed, and `klayout -v` must report exactly the
+        # pinned version afterwards, so a binary already on the runner cannot
+        # satisfy the job. Cache hit: install offline from the restored .debs;
+        # any failure falls through to the apt path. Sizing as in
+        # `asap7-drc-deck` (issues #4059, #2662): 60 + 150 + 5 + 150 = 365s
+        # fits inside the 380s deadline under the 420s backstop.
         timeout-minutes: 7
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -2362,26 +2688,44 @@ jobs:
           CI_APT_PER_CMD_TIMEOUT: "150"
         run: |
           DEBS="$HOME/.cache/klayout-debs"
+          FETCH="$RUNNER_TEMP/klayout-fetch"
           HIT="${{ steps.klayout-debs.outputs.cache-hit }}"
+          FETCHED="${{ steps.klayout-fetch.outputs.fetched }}"
           report() {
-            echo "klayout install: cache-hit=${HIT:-false} path=$1 seconds=$SECONDS" \
+            echo "klayout install: cache-hit=${HIT:-false} fetched=${FETCHED:-false} path=$1 seconds=$SECONDS version=$(klayout -v)" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           }
-          if [ "$HIT" = "true" ] \
+          verify() {
+            printf '%s  %s\n' "$KLAYOUT_DEB_SHA256" "$1" | sha256sum --check --strict -
+          }
+          is_pinned_version() {
+            [ "$(klayout -v)" = "KLayout $KLAYOUT_VERSION" ]
+          }
+          if [ "$HIT" = "true" ] && [ "$FETCHED" != "true" ] \
+             && verify "$DEBS/$KLAYOUT_DEB" \
              && sudo scripts/ci-apt-install-cached.sh "$DEBS" \
-             && klayout -v; then
-            echo "klayout installed from cached .debs (no network)"
+             && is_pinned_version; then
+            echo "klayout $KLAYOUT_VERSION installed from cached .debs (no network)"
             report offline
             exit 0
           fi
           [ "$HIT" = "true" ] && { sudo dpkg --configure -a || true; }
-          scripts/ci-apt-install.sh klayout
+          if ! verify "$FETCH/$KLAYOUT_DEB"; then
+            echo "::error::$FETCH/$KLAYOUT_DEB does not hash to the pinned KLAYOUT_DEB_SHA256 ($KLAYOUT_DEB_SHA256); refusing to install it." >&2
+            exit 1
+          fi
+          scripts/ci-apt-install.sh "$FETCH/$KLAYOUT_DEB"
+          if ! is_pinned_version; then
+            echo "::error::klayout -v reports '$(klayout -v)', not 'KLayout $KLAYOUT_VERSION'; the native oracle must be the pinned binary." >&2
+            exit 1
+          fi
           rm -rf "$DEBS" && mkdir -p "$DEBS"
           if compgen -G "/var/cache/apt/archives/*.deb" >/dev/null; then
             cp /var/cache/apt/archives/*.deb "$DEBS"/
           else
-            echo "no .debs in /var/cache/apt/archives; nothing to cache"
+            echo "no .debs in /var/cache/apt/archives; nothing to cache beyond the klayout .deb"
           fi
+          cp "$FETCH/$KLAYOUT_DEB" "$DEBS"/
           report apt
 
       - name: Save klayout .deb closure (main only)
@@ -2480,6 +2824,9 @@ jobs:
         # status (always 0), letting a real deck disagreement go green.
         # The two klayout-runset suites (#9030) ride in the same invocation
         # so the guard below covers them with no guard code of their own.
+        # So do the gf180mcu sibling modules' native-oracle node ids (#9433);
+        # the unsalicided-resistor one is parametrized over `npolyf_u`,
+        # `nplus_u` and `pplus_u` (#9439).
         shell: bash
         timeout-minutes: 15
         run: |
@@ -2490,6 +2837,11 @@ jobs:
             tests/test_golden_deck.py \
             tests/test_lvs_runset_name_binding.py \
             tests/test_lvs_runset_abstract.py \
+            tests/test_gf180mcu_ppolyf_6p0.py::test_class_and_r_agree_with_native_runset \
+            tests/test_gf180mcu_ppolyf_dw_lvs.py::test_enclosed_body_agrees_with_native_runset \
+            tests/test_gf180mcu_ppolyf_dw_lvs.py::test_boundary_sweep_agrees_with_native_runset \
+            tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset \
+            tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 

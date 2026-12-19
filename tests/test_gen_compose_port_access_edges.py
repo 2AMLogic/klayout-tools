@@ -5,8 +5,8 @@ Synthetic sky130 macros only (open PDK layer numbers)."""
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_compose import GenComposeError
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose_port_derivation import (
     MET1,
     MET1_PIN,
@@ -17,6 +17,8 @@ from test_gen_compose_port_derivation import (
     _spec,
     _two_strip_macro,
 )
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.mark.parametrize(
@@ -49,6 +51,13 @@ def test_access_value_validation(tmp_path, access, match):
             {"layers": [{"layer": 68, "datatype": 5}], "names": []},
             "names must be a non-empty array",
         ),
+        (
+            {
+                "layers": [{"layer": 68, "datatype": 5, "zzz": 1, "aaa": 2}],
+                "names": ["A"],
+            },
+            r"ports_from_labels\.layers\[0\] has unknown field\(s\): aaa, zzz",
+        ),
     ],
 )
 def test_ports_from_labels_validation(tmp_path, spec, match):
@@ -63,6 +72,14 @@ def test_ports_from_labels_validation(tmp_path, spec, match):
         ([42], "must be a label string or an object with 'name'"),
         ([""], "needs a non-empty label name"),
         (["A", "A"], "duplicate name 'A'"),
+        (
+            [{"name": "A", "acess": {"up_to": "metal3"}}],
+            r"names\[0\] has unknown field\(s\): acess",
+        ),
+        (
+            [{"name": "A", "zzz": 1, "aaa": 2}],
+            r"names\[0\] has unknown field\(s\): aaa, zzz",
+        ),
     ],
 )
 def test_names_entry_validation(tmp_path, names, match):

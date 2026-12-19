@@ -205,8 +205,10 @@ _ANTENNA_DIODE_CELLS: dict[str, tuple[str, str]] = {
 #: Per-cell-library `tapcell` call arguments for the optional
 #: `request.power` PDN stage (issue #1091). Same posture as the tables
 #: above. Tuple shape: `(tapcell_master, endcap_master_or_None,
-#: distance_um)`. Sourced 2026-08-17 from each platform's own
-#: `tapcell.tcl`, `The-OpenROAD-Project/OpenROAD-flow-scripts` @ `master`:
+#: distance_um)`. Masters sourced 2026-08-17 from each platform's own
+#: `tapcell.tcl`, `The-OpenROAD-Project/OpenROAD-flow-scripts` @ `master`;
+#: the two gf180mcu distances deliberately diverge from that source (issue
+#: #9238, see the paragraph after this list):
 #: - `sky130_fd_sc_hd` -> `platforms/sky130hd/tapcell.tcl`: `tapcell
 #:   -distance 14 -tapcell_master $::env(TAP_CELL_NAME)`, where
 #:   `platforms/sky130hd/config.mk` names `TAP_CELL_NAME =
@@ -228,6 +230,33 @@ _ANTENNA_DIODE_CELLS: dict[str, tuple[str, str]] = {
 #:   shared by both track options. Confirmed present as
 #:   `MACRO gf180mcu_fd_sc_mcu7t5v0__filltie`/`__endcap` in that library's own
 #:   LEF (gf180mcuA variant).
+#:
+#: **The gf180mcu distances are 15 um, not ORFS's 100 um** (issue #9238; was
+#: 100 um, transcribed, through #7311). The masters above still follow ORFS;
+#: the distance does not, because ORFS's 100 um is a pitch `klt drc --deck
+#: gf180mcu` rejects: both libraries are 5 V cell libraries whose devices
+#: carry `Dualgate`, so the bundled deck applies its 15 um 5 V/6 V
+#: `comp.tap_distance.{nwell,psub}.mv.1` reach (DRM `DF.13_MV`/`DF.14_MV`,
+#: issue #3793) and skips the 20 um 3.3 V `_lv_` pair for them. With ORFS's
+#: pitch a default `request.power` run therefore reported `status: "ok"` and
+#: `route_drc_violation_count: 0` and then failed the deck on essentially
+#: every diffusion. Measured 2026-12-07 on a routed `gcd` (WIDTH=16,
+#: `gf180mcuD`, openroad 26Q3-1510-g6cb3f2b704, `gf180mcu_9t_6M` preset,
+#: `klt drc --deck gf180mcu` on `gds_path`, worst per-point diffusion-to-tap
+#: distance via `klt tap-distance` at the DF.13_MV/DF.14_MV layer selection):
+#: 100 um -> 603 `comp.tap_distance.*.mv.1` hits (320 nwell + 283 psub), 18
+#: tapcells, worst distance 49.7 um; 30 um -> 0 hits, 111 tapcells, worst
+#: distance 14.9 um (within 0.2 um of the limit); 15 um -> 0 hits, 222
+#: tapcells, worst distance 7.5 um. The worst distance came out at about
+#: half the pitch at every point measured, so 15 um -- the deck's own reach,
+#: and the exact value at which the #7311 `warnings[]` entry goes silent --
+#: leaves half the reach in hand. This is a **behavior change to placement
+#: output**: a gf180mcu `request.power` run now places several times more
+#: `filltie` instances than before. A test in
+#: `tests/test_place_and_route_deck_warnings.py` pins each gf180mcu pitch
+#: `<=` the deck's reach (`gf180mcu_mv_tap_distance_um`) so a later deck or
+#: table edit fails CI instead of re-opening the gap; nothing here reads
+#: `decks/` at runtime.
 #:
 #: `sg13g2_stdcell` (issue #1784) has **no entry, deliberately** -- this
 #: standard-cell library ships no tap or endcap cells at all. Confirmed two
@@ -257,12 +286,12 @@ _TAPCELL_CELLS: dict[str, tuple[str, str | None, int]] = {
     "gf180mcu_fd_sc_mcu9t5v0": (
         "gf180mcu_fd_sc_mcu9t5v0__filltie",
         "gf180mcu_fd_sc_mcu9t5v0__endcap",
-        100,
+        15,
     ),
     "gf180mcu_fd_sc_mcu7t5v0": (
         "gf180mcu_fd_sc_mcu7t5v0__filltie",
         "gf180mcu_fd_sc_mcu7t5v0__endcap",
-        100,
+        15,
     ),
 }
 

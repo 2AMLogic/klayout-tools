@@ -1,0 +1,20 @@
+Write a copy of a GDSII or OASIS layout with selected shapes removed and
+nothing else changed -- hierarchy, cell names and database unit preserved --
+so a flow can commit a layout-level negative control (a severed rail, a
+removed tap) beside the evidence it supports. The rules are the --remove-layer
+pairs, narrowed to one cell by --remove-cell and to a micrometre box by
+--remove-box; a shape the box touches is removed whole. Labels and instances
+are never removed, and a run that removes nothing exits 1 without writing. See
+docs/cli/cut.md.
+
+positional arguments:
+  file path to a GDSII or OASIS layout file
+
+options:
+  -h, --help show this help message and exit
+  --remove-layer L/D remove the shapes on this layer/datatype, e.g. 68/20 (repeatable; at least one required). A layer the stream does not carry exits 1
+  --remove-cell CELL cell, anywhere in the stream, whose own shapes on the --remove-layer pairs are removed, so every placement of it changes; omit to edit the top cell (see --top)
+  --remove-box x0,y0,x1,y1 remove only the shapes whose bounding box touches this micrometre box, e.g. 233.3,348.45,233.8,426.61 (or '[233.3, 348.45, 233.8, 426.61]'), in the edited cell's own frame; omit to remove every shape on the layers. Nothing is trimmed
+  --top CELL top cell to edit when the stream has more than one and --remove-cell is omitted; omit to require exactly one top cell. Beside --remove-cell it is only checked to exist
+  -o, --output OUTPUT output path for the copy; must differ from the input
+  --format {text,json} output format (default: text)

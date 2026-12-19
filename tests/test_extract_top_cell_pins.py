@@ -338,3 +338,25 @@ def test_declared_pins_keeps_every_same_named_net_promoted(tmp_path):
     assert _pins(by_name).count("VPWR") == 2
     assert _pins(flagged).count("VPWR") == 1
     assert _pins(flagged) == _pins(_base(tmp_path, top_cell_pins_only=True))
+
+
+def test_label_scope_top_keeps_a_child_label_off_a_top_cell_net(tmp_path):
+    """Issue #9298: `--top-cell-pins` only demotes *after* naming, so a child
+    label landing on the top cell's ``VPWR`` pad still renames that port
+    ``P|VPWR``. ``--label-scope top`` keeps the child text off the graph: the
+    port keeps its top-cell name and the pin list equals the island-free
+    inverter's."""
+    demoted = _island(
+        tmp_path, "P", with_device=True, connect_to_vpwr=True, top_cell_pins_only=True
+    )
+    scoped = _island(
+        tmp_path, "P", with_device=True, connect_to_vpwr=True, label_scope="top"
+    )
+
+    (port,) = [n for n in demoted["nets"] if n["pin"] and "VPWR" in n["name"]]
+    assert port["name"] == "P|VPWR"
+    (port,) = [n for n in scoped["nets"] if n["pin"] and "VPWR" in n["name"]]
+    assert port["name"] == "VPWR"
+    assert scoped["merged_net_labels"] == []
+    assert scoped["label_scope"] == "top"
+    assert _pins(scoped) == _pins(_base(tmp_path))

@@ -69,7 +69,9 @@ def test_wheel_backed_batch_never_probes_the_application(
     tmp_path, capsys, wheel, monkeypatch, reinstallable
 ):
     """No ``klayout`` install is needed to check a wheel-backed report, so
-    none is looked for."""
+    none is looked for. The running wheel is pinned, so the check does not
+    depend on the installed patch version."""
+    wheel("0.30.13")
 
     def forbidden(binary):
         raise AssertionError(f"probed {binary} for a wheel-backed batch")

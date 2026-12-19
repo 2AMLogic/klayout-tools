@@ -544,6 +544,18 @@ written to every block.
      `body_verification` block says whether the compare verified the body
      ties at all, and `"unchecked"` (a pre-extracted netlist) is not
      `"verified"`.
+    - For a `mixed-signal` block the Analog column's claim is read with the
+      digital partition in place: the analog partition's spec suite re-run
+      on parasitics extracted with the routed digital partition placed,
+      while the digital logic switches. A `klt pex` of the analog cell alone
+      does not make that claim. Until a tool can, a block manifest records
+      the shortfall as a declared gap beside its `klt pex` citation (a
+      `spec_rows."7"` row in the gap forms item 5 uses), and `klt signoff`
+      keeps item 7 `unmet` / `partial_coverage`, naming both the cited
+      report and the gap. The declaration **records** the missing claim and
+      never satisfies it (#9559; see
+      [`docs/cli/signoff.md`](cli/signoff.md)'s "Item 7: a declared gap
+      records the claim it cannot make" section).
 8. **Characterization report** — one aggregated, current artifact
    summarizing per-spec-row performance across conditions, with the
    evidence record each verdict rests on (#309 tracks the aggregation
@@ -824,7 +836,11 @@ written to every block.
       (`uncovered_tap_area_um2` / `uncovered_tap_fraction`). Zero
       `erc.missing_tie` covers only what the assertion covers; tap geometry
       outside it was never examined, and a non-zero uncovered fraction means
-      the assertion no longer spans the drawn device contacts. Reporting
+      the assertion no longer spans the drawn device contacts. Both figures
+      are over the substrate side of the `tap_layer` — the geometry outside
+      every drawn well a sibling tie declares (issue #9344) — so a block
+      with a drawn n-well beside its asserted substrate carries none of the
+      well-side diffusion in either number. Reporting
       only — `klt signoff` does not grade it.
       **The spec's own coverage of the layout must be disclosed, not
       assumed** (issue #2389), on the same principle item 3 applies to a

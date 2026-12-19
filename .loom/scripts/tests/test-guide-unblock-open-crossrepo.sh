@@ -102,8 +102,8 @@ loom-daemon() {
 }
 
 for copy in \
-    "defaults/.claude/commands/loom/guide.md" \
-    "defaults/.agents/skills/loom-guide/SKILL.md"; do
+    "defaults/.claude/commands/loom/guide-unblocking.md" \
+    "defaults/.agents/skills/loom-guide/references/guide-unblocking.md"; do
     f="$REPO_ROOT/$copy"
     echo "Copy: $copy"
     [[ -f "$f" ]] || { fail "$copy exists"; continue; }
@@ -234,8 +234,8 @@ convert_awaiting_revision_parks() { :; }
 release_due_transient_parks() { :; }
 
 for copy in \
-    "defaults/.claude/commands/loom/guide.md" \
-    "defaults/.agents/skills/loom-guide/SKILL.md"; do
+    "defaults/.claude/commands/loom/guide-unblocking.md" \
+    "defaults/.agents/skills/loom-guide/references/guide-unblocking.md"; do
     f="$REPO_ROOT/$copy"
     echo "Copy (full drive): $copy"
     [[ -f "$f" ]] || { fail "$copy exists (full drive)"; continue; }

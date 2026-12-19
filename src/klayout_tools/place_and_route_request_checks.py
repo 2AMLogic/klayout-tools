@@ -25,6 +25,7 @@ import os
 from typing import Any, NamedTuple
 
 from ._power_activity import validate_power_activity
+from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pins import check_io_pin_constraints
@@ -108,6 +109,8 @@ def _validate_request_level(
     request_dir: str,
     *,
     corner_override: str | None = None,
+    pdk_variant: str | None = None,
+    pdk_root: str | None = None,
 ) -> _RequestLevelChecks:
     """Every corner-independent request validation, in one place (issue
     #7538).
@@ -199,7 +202,14 @@ def _validate_request_level(
     # Issue #8293: constraints on a DEF that already places every port could
     # never take effect (that run emits no `place_pins`).
     check_preplaced_pin_constraints(floorplan, io_spec, netlist_path, hdl_toplevel)
-    macros = _validate_macros(request.get("macros"), request_dir, netlist_path)
+    macros = _validate_macros(
+        request.get("macros"),
+        request_dir,
+        netlist_path,
+        pdk_root=lazy_pdk_root_for_cell_library(
+            cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
+        ),
+    )
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
     power = _validate_power(request.get("power"), cell_library, library)

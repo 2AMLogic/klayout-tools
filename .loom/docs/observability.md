@@ -811,8 +811,10 @@ vocabulary (`loom.queue.disposition`'s wire values):
 A `workspace_halted` row names its cause on `loom.queue.halt_cause` (#9673):
 the closed-vocabulary `work_finder::halt_cause` token (#9017) — `main_red`,
 `gate_pending`, `token_pool`, `preflight_advisory`, `drain`,
-`write_scope` (#9548), `ci_billing`, `install_incompatible`, `daemon_too_old`,
-`maintain_only`, `weight_zero` (`breaker` and `disk_reservation` were removed
+`write_scope` (#9548), `install_incompatible`, `daemon_too_old`,
+`maintain_only`, `weight_zero`, `link_root_missing` (#16408: the checkout is
+a linked install whose link root is missing on this host) (`breaker` and
+`disk_reservation` were removed
 by #12406) — so
 "which hold is this repo under" is filterable straight from the span, no
 join needed. The attribute is absent on a cause-less legacy row (a
@@ -972,8 +974,10 @@ cadence. Two more per-account gauges ride the same pass:
 `reason` ∈ `operator_stop`, `other`), `hook_trust` (`state` ∈ `recorded`,
 `sealed`, `missing`), and the latest rate limits (`quota_used` as a 0-1
 fraction and `quota_resets_at` by `kind` ∈ `5h`, `7d`, `quota_observed_at`,
-`reset_credits`). Login and live limits come from one bounded in-container
-`codex app-server` round trip per running seat; hold, hook trust and the local
+`reset_credits`, and `reset_credit_expires_at`: when the earliest `available`
+reset credit lapses, #16308). Login, live limits and the reset-credit reading
+come from one bounded in-container `codex app-server` round trip per running
+seat; hold, hook trust and the local
 rollout snapshot are files and still export while docker is down. A source that
 cannot be read emits nothing for its field, never a false value, so a held or
 signed-out seat with weekly quota left is a join of `record{kind=hold}` or
@@ -1021,15 +1025,19 @@ override for a stopped daemon or an opted-out reconciler.
 **Uncovered `gh` callers (#10343, tracked in #10618).** Spend from `safehouse.rs`,
 `auto_update`/`release_resolve`, `credential_preflight`, `sweep-lease-renew.sh`,
 and `main_health_gate` bypasses the `invoke github` span, so it
-reads as shadow spend. The span-vs-`/rate_limit` hourly reconciliation is an
-operational check on a fleet host (shadow recipe above), not a CI check.
+reads as shadow spend. Since #16167 clean successful reads are also
+exported for only ~1 in 10 executions by design, so the span-vs-`/rate_limit`
+hourly reconciliation must scale span-derived read counts by 10 (or use the
+unsampled ledger, `forge calls --by caller|bucket`) before reading a gap as
+shadow spend. It is an operational check on a fleet host (shadow recipe
+above), not a CI check.
 
 **Long-running task liveness and self-update decisions (#10414).** Each
 long-running daemon loop beats a process-global liveness registry
 (`crate::task_liveness`) once per finished iteration. The loops are the
-self-update loop (`auto_update`), the CI telemetry poller (`ci_telemetry`, #12793;
-its per-cycle outcome metrics are in `telemetry-schema.md`) and each role-runner
-loop (`role_runner.<role>`). Every 60 s, on its own ticker independent of the
+self-update loop (`auto_update`), the GitHub App writer-token refresh loop
+(`github_app_refresh`, #15327) and each role-runner loop
+(`role_runner.<role>`). Every 60 s, on its own ticker independent of the
 collector pass, the daemon exports `loom.daemon.task_alive{task}`. The value
 is `1` while the loop has beaten within its staleness window. That window is
 two intervals plus 60 s, and the self-update loop adds its 35-minute tick
@@ -1075,6 +1083,20 @@ coalescing ratio; a ratio well above 1 means callers are retrying or polling
 faster than the build completes. A non-zero `panic` count means status
 callers received error frames; the cause is one ERROR line per build in
 `daemon.log`.
+
+**OpenCode start path (#16377).** Every OpenCode start logs `bootstrapping`
+and `init`; the daemon pairs them by `run` id in every `opencode.log` it can
+see and exports `loom.native.opencode_bootstrap_bucket{le}` (cumulative over
+`1|5|20|60|+inf` s), `loom.native.opencode_bootstrap_seconds` and
+`loom.native.opencode_bootstrap_seconds_max` every 60 s. Before the fix a warm
+guarded start waited on a per-launch `npm install` through registry.npmjs.org
+(median ~5 s, p99 in the tens of seconds, no `init` at all with a stalled
+registry); after it ~0.2 s. `bucket{le="1"} / bucket{le="+inf"}` is the share
+of starts that no longer touch the registry; a rising `_seconds_max` means the
+registry is back on the start path. A bootstrap over 20 s is also logged at
+WARN. See [`telemetry-schema.md`](telemetry-schema.md) and
+[`guardrail-parity-native.md`](guardrail-parity-native.md) § "OpenCode start
+path".
 
 To add a signal, add a `MetricName` or `SpanName` variant. If it needs a new
 label or attribute key, extend `OPS_METRIC_LABEL_KEYS` or
@@ -1456,11 +1478,11 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `session.summary` | observability/session_summary.rs | daemon | logs |  |
 | `session.analysis` | observability/session_analysis.rs | daemon | logs |  |
 | `daemon.event` | observability/daemon_event.rs, observability/daemon_lifecycle.rs | daemon | logs |  |
-| `trace.span` | ci_telemetry/records.rs, ci_telemetry/nextest.rs | daemon | spans |  |
-| `ci.run` | ci_telemetry/records.rs | daemon | logs |  |
-| `ci.job` | ci_telemetry/records.rs | daemon | logs |  |
-| `ci.duration` | ci_telemetry/records.rs | daemon | metrics (histogram) |  |
-| `ci.job.log` | ci_telemetry/logs.rs | daemon | logs | Gated off by default: `autonomous.ciTelemetry.logCaptureEnabled` (see [ci-observability](ci-observability.md)). Zero rows on a host without it is expected. |
+| `trace.span` | observability/ops.rs, observability/lifecycle.rs | daemon | spans |  |
+| `ci.run` | *(none: no longer emitted since #17199)* | daemon | logs | The CI telemetry poller was the only producer; CI telemetry reaches the store through the github-events path. The kind stays registered so pre-removal journals still decode and export. |
+| `ci.job` | *(none: no longer emitted since #17199)* | daemon | logs | Same as `ci.run`. |
+| `ci.duration` | *(none: no longer emitted since #17199)* | daemon | metrics (histogram) | Same as `ci.run`. |
+| `ci.job.log` | *(none: no longer emitted since #17199)* | daemon | logs | Same as `ci.run`; the gateway's scrub stage for this kind stays (see [ci-observability](ci-observability.md)). |
 | `metric.points` | observability/ops.rs | daemon | metrics (grouped points) |  |
 | `session.output` | observability/session_output.rs | daemon | logs | Gated off by default: `observability.liveOutput.enabled` / `LOOM_OBSERVABILITY_LIVE_OUTPUT=1`, and needs an OTLP exporter (see [session-output](session-output.md)). Zero rows on a host without it is expected. |
 | `auto_update.tick` | auto_update/tick_telemetry.rs | daemon | logs |  |
@@ -1470,6 +1492,7 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `host.export` | observability/collector.rs | daemon | logs |  |
 | `checkout.external_change` | fleet_sync/checkout_ff/external_change.rs | daemon | logs |  |
 | `checkout.fast_forward` | fleet_sync/checkout_ff.rs, fleet_sync/checkout_ff/external_change.rs | daemon | logs |  |
+| `checkout.branch_parked` | fleet_sync/checkout_ff/self_heal.rs, fleet_sync/checkout_ff.rs | daemon | logs |  |
 | `roster.change` | fleet_sync/roster_clone.rs | daemon | logs |  |
 | `issue.estimate` | telemetry/kinds/issue_estimate/observe.rs | daemon | logs | Observed from curated issues by the intake pass (#12118). |
 | `stage.work_started` | observability/work_started.rs | daemon | logs |  |
@@ -1545,7 +1568,7 @@ local telemetry surface — deliberately **not** wired into the
 `SweepRegistry` machinery would be a much larger change than this issue's
 visibility-only scope:
 
-- **Emission**: `create_docs_pr()` (Step 5) calls
+- **Emission**: `loom-daemon guide create-docs-pr` (Step 5, #15851) calls
   `./.loom/scripts/guide-docs-telemetry.sh record --pr <N> --duration-sec <N>
   --files <csv>` right before releasing the docs-guide lock, appending one
   JSON line — `{schema_version, emitted_at, emitted_at_epoch, host_id,
@@ -1667,7 +1690,7 @@ capture, and why) so you can produce the equivalent for your own instance.
 |---|---|
 | [`.loom/docs/telemetry-schema.md`](telemetry-schema.md) | Wire envelope, record kinds, visibility contract, local journal |
 | [`.loom/docs/telemetry-fixtures.md`](telemetry-fixtures.md) | Offline synthetic graphs, expected query manifest, and live-comparison limits |
-| [`.loom/docs/ci-observability.md`](ci-observability.md) | Standing policy: every `2amlogic` GitHub Actions run/job/duration/outcome/log captured in SigNoz — poller (#8824; phase-1 reference: config, exactly-once ledger contract, local journal schema, `loom.ci.*` allowlist), completed-job log capture (#8825; phase-2 reference: `ci.job.log` chunking contract, per-job cap + truncation marker, independent `logs_done` idempotency, and why the **gateway** is the redaction boundary), retro surfaces + retention (#8826) |
+| [`.loom/docs/ci-observability.md`](ci-observability.md) | Standing policy: every `2amlogic` GitHub Actions run/job/duration/outcome/log captured in SigNoz — now through the `github-events` path (the daemon poller, #8824/#8825, was retired by #17199); the record vocabulary it defined (`loom.ci.*` allowlist, `ci.job.log` chunking contract, and why the **gateway** is the redaction boundary), retro surfaces + retention (#8826) |
 | [`.loom/docs/telemetry-overhead.md`](telemetry-overhead.md) | What lifecycle instrumentation costs on a representative run, realised attribute/event bounds, and what the measurement excludes |
 | [`.loom/docs/session-output.md`](session-output.md) | Live agent output (`session.output`, #9764): the opt-in live producer contract — schema, content boundary (why a prompt cannot leak and why this cannot enable a managed-cloud export), ordering/de-duplication, gap + truncation signalling, the p95 ≤ 10 s latency budget and why a historical timestamp is not a latency, consumer queries, supported runtimes, rollout |
 | `loom-ui:docs/deploy-runbook.md` | Deploy your own Cloudflare backend end to end |

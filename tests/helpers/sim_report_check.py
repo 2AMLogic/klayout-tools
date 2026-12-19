@@ -50,3 +50,28 @@ def _edit_report(report, mutate):
     data = json.loads(open(report).read())
     mutate(data["environment"])
     open(report, "w").write(json.dumps(data))
+
+
+_WORKER_STAMP_FIELD = "environment.remote.worker_environment.pdk.stamp_sha256"
+
+_STAMPED_PROVENANCE = {
+    "pdk": {"name": "sky130A", "source": "pdk_root", "version": "open_pdks 1a2b3c4d"}
+}
+
+
+def _record(report, **blocks):
+    """Add top-level blocks (``provenance``, ...) to a written report."""
+    data = json.loads(open(report).read())
+    data.update(blocks)
+    open(report, "w").write(json.dumps(data))
+
+
+def _worker_stamped(digest="ab"):
+    return {
+        "capture": "ok",
+        "pdk": {
+            "variant": "sky130A",
+            "stamp_scheme": "sources-sha256",
+            "stamp_sha256": digest * 32,
+        },
+    }

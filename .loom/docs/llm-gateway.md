@@ -6,6 +6,12 @@ the harness gets the gateway's base URL and a **virtual key** in place of the
 provider's own endpoint and key. Budgets, rate limits and per-request telemetry
 then live in the gateway, not in per-host harness config. Claude Code and Codex
 never receive any of it (see [the red line](#who-never-receives-it-the-red-line)).
+The gateway is a routing layer, not a billing class: a routed profile keeps the
+`llm.billing` class its `billing` declaration gives it, so the `zai-glm`
+coding-plan profile below is `subscription` through the gateway when it
+declares `"billing": "subscription"`, and `api`/`api-key` when it declares
+nothing (#16194; see
+[telemetry-schema](telemetry-schema.md#llm-billing-class-10749)).
 
 The deployment shape this was built for is a
 self-hosted [Bifrost](https://github.com/maximhq/bifrost) gateway with one

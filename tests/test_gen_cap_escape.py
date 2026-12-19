@@ -2,14 +2,16 @@
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen
 from klayout_tools.gen import generate
 from test_gen import (
     _SKY130_CAP_BOTTOM_PLATE_LAYER,
     _SKY130_CAP_TOP_VIA_METAL_LAYER,
 )
-from test_gen import _isolate as _isolate
 from test_gen import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.mark.parametrize(

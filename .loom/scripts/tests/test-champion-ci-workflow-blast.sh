@@ -175,6 +175,7 @@ assert_eq red "$(CONTENT=ci-unreadable-workflow.yml WORKFLOW_SECRETS_RC=2 run "[
 echo "Forbidden lines"
 # shellcheck disable=SC2016  # literal workflow text
 for line in '      id-token: write' '  permissions: read-all' '  permissions: {contents: read}' '  "permissions":' '  token: ${{ secrets.PAT }}' '  pull_request_target:' '  workflow_run:' \
+    'on: [push, workflow_run]' '        if: ${{ github.event.workflow_run.head_sha }}' \
     '      secrets: inherit' '  token: ${{ secrets["PAT"] }}' '  env: ${{ toJSON(secrets) }}' '  token: ${{ SECRETS.PAT }}' \
     '  "permissions": {contents: write}' '  permissions : write-all' '      - run: gh pr merge --admin --merge "$PR"' \
     '      - run: npm publish' '      - run: gh release create v1' '      - run: wrangler deploy' \
@@ -182,6 +183,24 @@ for line in '      id-token: write' '  permissions: read-all' '  permissions: {c
     patch=$(printf '@@ -1 +1,2 @@\n x\n+%s' "$line")
     assert_eq red "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "added '$line' -> red"
 done
+echo "Read-only API field vs. workflow_run trigger (#16412)"
+# `.workflow_runs[]` is the Actions API's plural response field, not the
+# `workflow_run` event. Champion held six kicad-tools PRs (e.g. #11392) because the
+# bare `workflow_run` regex matched that field; the matcher is word-bounded, so an
+# unrelated edit to a workflow that only reads it is green while a real
+# subscription is still held. The three head fixtures are also cases.tsv rows.
+assert_eq green "$(CONTENT=ci-reads-total-count-field.yml run "[$CI_WF]" green "loom:pr")" "unrelated edit, head reads the API response's .total_count -> green"
+assert_eq green "$(CONTENT=ci-reads-workflow-runs-field.yml run "[$CI_WF]" green "loom:pr")" "unrelated edit, head reads the API response's .workflow_runs[] -> green"
+assert_eq red "$(CONTENT=ci-workflow-run-trigger.yml run "[$CI_WF]" green "loom:pr")" "unrelated edit, head subscribes to on.workflow_run -> red"
+# The line scan: editing the read itself is not a trigger change.
+# shellcheck disable=SC2016  # literal workflow text
+WR_LINE='            --jq "[.workflow_runs[] | select(.conclusion == \"success\")] | length"'
+patch=$(printf '@@ -1,2 +1,3 @@\n name: x\n+%s\n context' "$WR_LINE")
+assert_eq green "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "added .workflow_runs[] read line -> green"
+patch=$(printf '@@ -1,3 +1,2 @@\n name: x\n-%s\n context' "$WR_LINE")
+assert_eq green "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "removed .workflow_runs[] read line -> green"
+patch=$(printf '@@ -1 +1,2 @@\n name: x\n+%s' '          run: echo "run id: ${{ github.event.workflow_run_id }}"')
+assert_eq green "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "added workflow_run_id (not the event) -> green"
 echo "Read-only permissions header (#13291)"
 for line in 'permissions:' '  permissions:' '      permissions:' $'\tpermissions:' $'permissions:\r' 'permissions: {}' '    permissions:  '; do
     patch=$(printf '@@ -1 +1,2 @@\n x\n+%s' "$line")

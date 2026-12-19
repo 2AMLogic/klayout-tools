@@ -6,7 +6,7 @@ import pytest
 
 import klayout_tools.sim_batch as sb
 import klayout_tools.sim_batch_warn as sbw
-import klayout_tools.sim_set as ss
+import klayout_tools.sim_set_member as ssm
 from test_sim_batch import (
     _ceiling_request,
     _corner_points,
@@ -85,7 +85,7 @@ def test_over_bound_warning_emitted_once_per_process(capsys, monkeypatch):
 
 
 def test_set_entry_flags_client_interrupted_report():
-    assert ss._client_interrupted({"environment": {"remote": {"interrupted": True}}})
-    assert ss._client_interrupted({"environment": {"interrupted": True}})
-    assert not ss._client_interrupted({"environment": {"remote": {"job_id": "j"}}})
-    assert not ss._client_interrupted({})
+    assert ssm.client_interrupted({"environment": {"remote": {"interrupted": True}}})
+    assert ssm.client_interrupted({"environment": {"interrupted": True}})
+    assert not ssm.client_interrupted({"environment": {"remote": {"job_id": "j"}}})
+    assert not ssm.client_interrupted({})

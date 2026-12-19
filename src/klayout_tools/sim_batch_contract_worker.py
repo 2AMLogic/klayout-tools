@@ -485,14 +485,14 @@ def _assess_capability_support(
     if any(item is not False for item in support):
         return
     published = "; ".join(
-        f"{image['ami_id']} (pdk {image['pdk']}, region {image['region']}) "
-        f"runs klt {image['klt_version']}"
+        f"pdk {image['pdk']}, region {image['region']} running "
+        f"klt {image['klt_version']}"
         + (f" from ref {image['klt_ref']}" if image["klt_ref"] else "")
         for image in images
     )
     raise SimError(
         f"backend 'batch' refused before submission: the batch image pointer "
-        f"publishes the fleet runner image as {published}, which predates "
+        f"publishes the fleet runner image for {published}, which predates "
         f"{predates} -- the request was not submitted and no "
         f"instance was launched ({remedy})",
         code=code,

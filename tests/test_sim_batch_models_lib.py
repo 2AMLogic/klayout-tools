@@ -437,7 +437,7 @@ def test_apply_engine_host_wires_both_comparisons_end_to_end():
             "runner_corner_section_libs": [{"name": "nfet.lib", "sha256": _SHA_A}],
         },
     }
-    sim.apply_engine_host(environment, backend="batch", client_ngspice_binary=None)
+    sim.apply_engine_host(environment, backend="batch")
     remote = environment["remote"]
     assert remote["models_lib_comparison"] == {
         "status": "not_comparable",
@@ -454,7 +454,7 @@ def test_apply_engine_host_leaves_local_runs_untouched():
         "models_lib": {"path": None, "scope": "absent"},
         "corner_section_libs": [_entry("nfet.lib", _SHA_A)],
     }
-    sim.apply_engine_host(environment, backend="local", client_ngspice_binary=None)
+    sim.apply_engine_host(environment, backend="local")
     assert "corner_section_libs_comparison" not in environment
     assert "models_lib_comparison" not in environment
 

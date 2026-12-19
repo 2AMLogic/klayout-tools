@@ -25,6 +25,12 @@
 # identical in that repository, and never reads a commit message. The real
 # verb's proofs are unit-tested in loom-daemon/src/verdict_equivalence/.
 #
+# #16798: the gate that kept two operator-released PRs silent on 2026-12-04
+# was upstream of this tick — the daemon step draw's re-evaluation ladder
+# (loom-daemon/src/step_dispatch/, its own tests). The last block replays
+# the recorded critical-file release. Once dispatched, the tick re-arms the
+# hold at the current head or hands the carried release to the queue.
+#
 # Usage: ./.loom/scripts/tests/test-critical-file-hold-tick.sh
 
 set -uo pipefail
@@ -435,6 +441,37 @@ reset "$A"; echo broken >"$T/qmode"; tick; operator_release; tick
 check "no" "$(handoff "$A")" "mode unreadable: fails closed to direct, no handoff"
 reset "$A"; echo queue >"$T/qmode"; tick PASS
 check "no" "$(handoff "$A")" "PASS (no critical file): the tick emits no handoff"
+
+echo "--- #16798: recorded critical-file release — once the step is dispatched, the tick leaves a record ---"
+# What the PR carried on 2026-12-04, as the daemon's step_dispatch tests
+# replay it too: the hold notice at an older head, the operator's release
+# comment, a new approval at a moved head, and loom:blocked off. No Champion
+# step reached this tick for 12 h (the step draw's ladder held it), and these
+# legs pin the other half: dispatched, it is not silent. $A stands for
+# d18b493db, $D for a997bad5b (a conflict repair that changed the PR's own
+# diff), $B for a tree-identical move.
+seq_7362() { # <the approved head>
+    comment_as "$BOT" "<!-- champion:critical-file-hold -->
+<!-- champion:hold-state head=$A auth=f2045b9eba13d482 -->
+**Champion: Holding for Human Merge — Critical File**"
+    comment_as rjwalters "clear the hold — re-affirming the operator release of 2026-12-03 (rjwalters, attended \`/fleet:decide\` round 20261203-r24, question r24-loomui-7362, option 1), applied in round 20261204-r25."
+    comment_as "$BOT" "✅ **Approved!** Reviewed \`$1\` against \`main\`.
+<!-- loom:verdict-sha sha=$1 verdict=approved -->"
+    comment_as rjwalters "clear the hold — re-affirmed in round 20261204-r25, at the current head \`$1\`."
+}
+reset "$A"; echo queue >"$T/qmode"; seq_7362 "$D"; push "$D"; rm -f "$T/ve.argv"
+tick
+check "COMMENT:hold(rearm);LABEL+:loom:blocked" "$WRITES" "label off, notice at the older head, head moved by a real change: the hold is re-armed AT THE CURRENT HEAD"
+check "no" "$(handoff "$D")" "no handoff: the release was for another head"
+check 1 "$(jq -r --arg h "$D" '[.[] | select(.body | startswith("<!-- champion:critical-file-hold -->")) | select(.body | contains("hold-state head=" + $h))] | length' "$T/comments.json")" "the re-armed notice records the current head: the record names PR and head"
+needle="The head moved to \`$D\` after a release of \`$A\`"
+check 1 "$(jq -r --arg n "$needle" '[.[] | select(.body | contains($n))] | length' "$T/comments.json")" "the notice says the head moved after the release, naming both heads"
+tick; check "LABEL+:loom:blocked" "$WRITES" "repeat tick: the re-armed hold stands, no second notice"
+
+reset "$A"; echo queue >"$T/qmode"; seq_7362 "$B"; push "$B"; tick
+check "COMMENT:released:tree" "$WRITES" "a tree-identical move: the release is carried to the new head"
+check "yes" "$(handoff "$B")" "and handed to the queue, pinned to that head"
+check "absent" "$(label)" "no label put back on a carried release"
 
 echo
 echo "Results: $((TESTS_RUN - TESTS_FAILED))/$TESTS_RUN passed, $TESTS_FAILED failed"

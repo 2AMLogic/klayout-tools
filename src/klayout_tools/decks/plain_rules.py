@@ -1,6 +1,9 @@
-"""Physical thresholds for plain single-layer rules in curated PDK decks."""
+"""Physical thresholds for plain single-layer rules: those a curated PDK
+deck states (:func:`largest_plain_rule_um`) and those a KLayout-script deck's
+transcription carries (:func:`script_deck_limits`)."""
 
 from .. import decks
+from .asap7_plain_limits import NOMINAL_DBU_UM, PLAIN_LIMITS, Asap7PlainLimit
 
 
 def largest_plain_rule_um(
@@ -34,3 +37,24 @@ def largest_plain_rule_um(
             if best is None or threshold_um > best[0]:
                 best = (threshold_um, rule.id)
     return best
+
+
+def script_deck_limits(
+    name: str,
+) -> tuple[float, tuple[Asap7PlainLimit, ...]] | None:
+    """Return ``(nominal_dbu_um, limits)`` for a deck whose DRC is a KLayout
+    script rather than a curated rule table: the plain minimum area, width
+    and spacing it states per routed-metal layer, transcribed in
+    :mod:`~klayout_tools.decks.asap7_plain_limits` for the consumers that
+    cannot read the DSL.
+
+    ``None`` for a curated-table deck -- those go through
+    :func:`~klayout_tools.decks.get_deck` and ``get_nominal_dbu`` -- and for
+    an unregistered name, so a caller that fell through
+    :class:`~klayout_tools.decks.UnknownDeckError` tells a script deck with
+    nothing transcribed from any other family through
+    :func:`~klayout_tools.decks.deck_provides`.
+    """
+    if name == "asap7":
+        return NOMINAL_DBU_UM, PLAIN_LIMITS
+    return None

@@ -67,7 +67,9 @@ shift
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
-REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 BIN="$(loom_daemon_self_bin_override || loom_locate_daemon_bin "$REPO_ROOT")"
 
 LAUNCH_RC=127
@@ -76,15 +78,17 @@ if [[ -n "$BIN" ]]; then
     # --repo-root is NOT optional here (#8700). Without it the subcommand
     # falls back to resolving `<name>.json` from its own CWD, while the
     # daemon's runtime ADMISSION for the very same dispatch resolves it from
-    # the scripts-derived workspace root -- so one dispatch could read two
-    # different manifests. Passing the root this script already computed
-    # makes the two agree: inside a linked worktree SCRIPT_DIR is
-    # `<worktree>/.loom/scripts`, so `--show-toplevel` yields the worktree
-    # root, matching what the CWD default produces in the case it was
-    # designed for, while also being right when the daemon's cwd is
-    # elsewhere (a custom `.loom/runtimes/<name>.json` was silently losing to
-    # the compiled-in fallback, and a custom runtime with no bundled
-    # fallback got the version-floor refusal blaming a stale binary).
+    # the workspace root -- so one dispatch could read two different manifests.
+    # The root passed is the PROJECT root from lib/repo-root.sh (#16397):
+    # $LOOM_PROJECT_ROOT, else the cwd's git root, never derived from where
+    # this script lives -- in a linked install that is the Loom payload, whose
+    # own manifests are not the dispatch's. Inside a linked worktree the cwd's
+    # git root is the worktree itself, which is what the copy-mode install
+    # always yielded from `<worktree>/.loom/scripts/..`. A caller whose cwd is
+    # outside the repo (a custom `.loom/runtimes/<name>.json` was silently
+    # losing to the compiled-in fallback, and a custom runtime with no bundled
+    # fallback got the version-floor refusal blaming a stale binary) sets
+    # LOOM_PROJECT_ROOT to name the workspace explicitly.
     LAUNCH_ENV="$("$BIN" runtime-launch-env --runtime "$RUNTIME_NAME" --repo-root "$REPO_ROOT")"  # stderr is NOT eval'd
     LAUNCH_RC=$?
     set -e

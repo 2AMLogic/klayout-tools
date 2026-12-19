@@ -95,6 +95,14 @@ candidate (set a candidate to `0` to switch it off on that host).
    carried on the originally configured (empty) table so the skip still has
    its record and EMPTY diagnostic.
 
+A Builder **step** whose issue has two failed attempts on the GLM route
+(OpenCode) behind it is pinned to Codex ahead of rules 2–4 (#16802): the
+walk runs over that one tap alone, so no table or list can offer it Claude.
+With no Codex headroom the step is refused `codex_unavailable` before any
+claim and is drawn again after the ledger's refusal cooldown, still pinned.
+A verdict on the issue, or a new issue body or PR head, resets the count;
+an operator pin (rule 1) still outranks the pin.
+
 An empty table is not a pilot lock. Pilots, and per-host provider
 restrictions generally, are enforced upstream of the draw:
 `autonomous.workFinder.extraSkipLabels` (#13891) keeps a host's work finder
@@ -227,6 +235,20 @@ makes the view truthful about a runtime the host can never admit (#13983).
 Candidates that `excludeProviders` or weight 0 removed are not probed (they
 were never drawable), and stages without a table are not probed either;
 their `rolePreference` / static fallback is unchanged.
+
+The view also reports the workspace's **seat writer** (#14936), measured by
+the same lookup a seat preparation runs: a `writer` object under `--json`
+and a `writer for …` line in text. It names the repository and owner, the
+primary root consulted and which source named it, and the state — `published`
+(with the directory and source, `ageSeconds` from the token file's publish
+time and the sidecar's remaining lifetime), `missing` (no writer published
+for the owner), `expired` (each directory passed over, and how long ago its
+token died), `unreadable` (a directory matched but `gh auth token` yielded
+nothing), `ambient` (a token already in the process environment, whose age
+is not measurable), `not-github`, or `unresolved` (no readable origin). Each
+fact the lookup cannot measure says so rather than guessing. A Builder or
+Doctor row refused for it carries the cause; the line ends with whether a
+writer job can be admitted.
 
 ## Compatibility
 

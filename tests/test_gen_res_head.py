@@ -9,21 +9,15 @@ from ``test_gen.py`` (file-size ratchet); the sibling precision-resistor tests
 
 import pytest
 
-from klayout_tools import gen, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import gen
 from klayout_tools.gen import generate
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 # sky130 li1 (local interconnect) drawing layer; gf180mcu Contact layer.
 _SKY130_LI1_LAYER = (67, 20)
 _GF180_CONTACT_LAYER = (33, 0)
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_gen.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 def _install(tmp_path, *variants):

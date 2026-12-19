@@ -7,9 +7,7 @@ separately because #6233's discovery grep only matched the positive
 sites -- ``_parse_cell_ports``, ``_parse_array_placement``'s
 ``_positive_number``, ``_parse_placement``, ``_port_probe_position_um`` --
 plus ``parse_waypoints_um`` (validate at one line, convert further down),
-and the drc-hints/port-width reads #6341 carries, so every site in the
-curated table is regression-tested here regardless of which PR lands
-first.
+and the drc-hints/port-width reads covered by #6341.
 
 An integer literal in request/report JSON with more than 308 digits
 passes ``is_number`` and then overflows ``float()`` -- an uncaught
@@ -34,11 +32,13 @@ import math
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen_compose, gen_compose_routing
 from klayout_tools.gen_compose import GenComposeError, compose
 from test_gen_compose import _DIFF_PAIR_GAP_E, _DIFF_PAIR_GAP_W, _gen_block
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 HUGE = 10**400
 

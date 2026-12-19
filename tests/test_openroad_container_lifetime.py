@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import _openroad_engine as engine
+from klayout_tools import _openroad_process as process
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -195,15 +196,19 @@ def test_delayed_container_id_is_retained(tmp_path, monkeypatch, keep_running):
     assert result.engine_log["outcome"] == "exited"
 
 
-def _record_kill_paths(monkeypatch, tmp_path, *, recorded_container: bool):
+def _record_kill_paths(
+    monkeypatch, tmp_path, *, recorded_container: bool, real_group: bool = False
+):
     """Record ``os.killpg`` calls and (when a container is expected) the
-    ``docker kill`` argv, without signaling anything real."""
+    ``docker kill`` argv, without signaling anything real -- unless
+    ``real_group`` leaves ``os.killpg`` alone, for a child that must die."""
     killpg_calls: list[tuple[int, signal.Signals]] = []
 
     def fake_killpg(pgid, sig):
         killpg_calls.append((pgid, sig))
 
-    monkeypatch.setattr(os, "killpg", fake_killpg)
+    if not real_group:
+        monkeypatch.setattr(os, "killpg", fake_killpg)
     docker_kills: list[list[str]] = []
     real_run = subprocess.run
 
@@ -241,7 +246,7 @@ def _marked_popen_factory(tmp_path, raise_in_communicate):
             return self.returncode
 
         def communicate(self, timeout=None):
-            assert timeout is None  # the engine introduces no timeout
+            assert timeout == process._WAIT_INTERVAL_S  # never a stage timeout
             raise raise_in_communicate
 
     return _MarkedFailingProc

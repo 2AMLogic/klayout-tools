@@ -258,6 +258,9 @@ def test_resolve_via_drops_marks_terminal_and_intermediate_landings():
             # layer are the terminal landings; li1 (metals[0]) here is an
             # intermediate plane of the two-hop ladder.
             "terminal_landing_layers": (deck.active,),
+            # #9526: which terminal plane is the port's own layer, on every
+            # hop of the endpoint's ladder.
+            "port_layer": deck.active,
             "block_id": "a",
         },
         {
@@ -266,6 +269,7 @@ def test_resolve_via_drops_marks_terminal_and_intermediate_landings():
             "via_layer": deck.vias[0],
             "landing_layers": (deck.metals[0], deck.metals[1]),
             "terminal_landing_layers": (deck.metals[1],),
+            "port_layer": deck.active,
             "block_id": "a",
         },
     ]

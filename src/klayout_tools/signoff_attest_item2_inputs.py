@@ -22,6 +22,7 @@ from .signoff_attest import (
     _path_list,
     _validated_command_checks,
 )
+from .signoff_attest_shape import _input_binding
 from .signoff_base import input_set_digest
 
 #: ``role`` of a stream member of ``provenance.input.paths`` / of an input's check.
@@ -93,3 +94,21 @@ def bound_input(
         for path, h, role in members
     ]
     return {"paths": paths, "content_hash": digest}, digest
+
+
+def refuse_bare_stream_hash(
+    regenerated_hash: str | None, envelope: Mapping[str, Any]
+) -> None:
+    """Check a regeneration claim against the set binding it was made for."""
+    binding = _input_binding(envelope)
+    if regenerated_hash is None or binding is None or "paths" not in binding:
+        return
+    set_digest = binding.get("content_hash")
+    if regenerated_hash != set_digest:
+        raise AttestationError(
+            f"--regenerated-hash {regenerated_hash} is not the set digest "
+            f"{set_digest} of the inventory set binding: the grader compares a "
+            "bytes claim against that digest, so a bare stream hash grades the "
+            "item 'unmet' / 'stale_artifact'. Pass the set digest "
+            "(provenance.input.content_hash) or remove 'inputs' from the inventory"
+        )

@@ -209,6 +209,36 @@ def test_extracted_hierarchy_is_expanded_from_the_extracted_top(tmp_path):
     assert _compare(tmp_path, reference, extracted, top="TOP") == {"nfet": ["nrd"]}
 
 
+def test_no_extracted_top_reads_a_parameter_only_the_second_top_carries(tmp_path):
+    """A multi-top run's combined file (issue #9422): one flat root per
+    `--top`, so with no single extracted top every root's cards are the
+    extracted side and a parameter only the second top carries is carried.
+    The first `--top` alone, the combined report's ``top``, names it."""
+    extracted = (
+        ".SUBCKT INVA a y\nXM1 a y y 0 nfet w=1 l=0.4\n.ENDS INVA\n"
+        ".SUBCKT INVB a y\nXM2 a y y 0 nfet w=1 l=0.4 sa=0.5\n.ENDS INVB\n"
+    )
+    reference = "XM1 a y y 0 nfet w=1 l=0.4 sa=0.5\n"
+
+    assert _compare(tmp_path, reference, extracted, top="INVA") == {"nfet": ["sa"]}
+    assert _compare(tmp_path, reference, extracted, top=None) == {}
+
+
+def test_no_extracted_top_unions_the_parameter_names_across_tops(tmp_path):
+    """Each top contributes its own cards' names: one carrying the same
+    parameter as another adds nothing, a parameterless card and a top
+    without the model add nothing either, and none hides another top's."""
+    extracted = (
+        ".SUBCKT INVA a y\nXM1 a y y 0 nfet w=1 l=0.4 sa=0.5\n.ENDS INVA\n"
+        ".SUBCKT INVB a y\nXM2 a y y 0 nfet w=1 l=0.4\n.ENDS INVB\n"
+        ".SUBCKT INVC a y\nXM3 a y y 0 nfet\n.ENDS INVC\n"
+        ".SUBCKT INVD a y\nXM4 a y y 0 pfet w=1 l=0.4\n.ENDS INVD\n"
+    )
+    reference = "XM1 a y y 0 nfet w=1 l=0.4 sa=0.5 sb=0.5\n"
+
+    assert _compare(tmp_path, reference, extracted, top=None) == {"nfet": ["sb"]}
+
+
 def test_a_model_only_the_reference_instantiates_is_not_reported(tmp_path):
     """`reference_only` stays `model_mismatch`'s to report (issue #5477);
     there is no extracted card of that model to leave a parameter out of."""

@@ -10,7 +10,7 @@
 #     explicitly requires the settled result.
 #   - An unreadable required-context lookup is unknown, never green.
 #
-# Hermetic: reads files only - no forge, network, or loom-daemon binary.
+# Hermetic: runs the documented waits with a stub, never the forge or daemon.
 
 set -uo pipefail
 
@@ -26,9 +26,49 @@ judge_section() {
     ' "$1"
 }
 
+first_bash_fence() {
+    awk '/^```bash$/ { code=1; next } code && /^```$/ { exit } code'
+}
+
+check_wait_output() {
+    local name="$1" recipe="$2" expected_args="$3" stub
+    local status sentinel expected_rc expected_stderr stdout stderr rc
+    # Only substitute the documented PR placeholder; run the rest verbatim.
+    recipe="${recipe//<number>/42}"
+    recipe="${recipe//<PR_NUMBER>/42}"
+    stub='loom-daemon() {
+        [[ "$*" == "$WAIT_ARGS" ]] || { printf "unexpected daemon call: %s\n" "$*" >&2; return 99; }
+        printf "%s\n" "$WAIT_STDOUT"
+        if [[ -n "$WAIT_STDERR" ]]; then printf "%s\n" "$WAIT_STDERR" >&2; fi
+        return "$WAIT_RC"
+    }
+    gh() { printf "unexpected forge call: %s\n" "$*" >&2; return 98; }'
+    for status in GREEN NONE RED TIMEOUT ERROR HEAD-MOVED NO-RUN; do
+        expected_stderr=""
+        case "$status" in
+            GREEN|NONE) sentinel="LOOM-CHECKS-$status abc"; expected_rc=0 ;;
+            RED) sentinel='LOOM-CHECKS-RED abc Lint'; expected_rc=1
+                 expected_stderr=$'Lint\thttps://example.invalid/actions/runs/42/job/123\t42' ;;
+            TIMEOUT) sentinel='LOOM-CHECKS-TIMEOUT abc Lint'; expected_rc=2 ;;
+            ERROR) sentinel='LOOM-CHECKS-ERROR unreadable'; expected_rc=3
+                   expected_stderr='check lookup failed' ;;
+            HEAD-MOVED) sentinel='LOOM-CHECKS-HEAD-MOVED abc def'; expected_rc=4 ;;
+            NO-RUN) sentinel='LOOM-CHECKS-NO-RUN abc'; expected_rc=5 ;;
+        esac
+        rc=0
+        stdout="$(BASH_ENV=/dev/null TMPDIR="$WAIT_TMP" WAIT_ARGS="$expected_args" WAIT_STDOUT="$sentinel" \
+            WAIT_STDERR="$expected_stderr" WAIT_RC="$expected_rc" \
+            bash --noprofile --norc -c "$stub"$'\n'"$recipe" 2>"$WAIT_TMP/stderr")" || rc=$?
+        stderr="$(cat "$WAIT_TMP/stderr")"
+        assert_eq "$sentinel" "$stdout" "$name: $status sentinel reaches stdout"
+        assert_eq "$expected_stderr" "$stderr" "$name: $status preserves stderr"
+        assert_eq "$expected_rc" "$rc" "$name: $status preserves the daemon exit code"
+    done
+}
+
 check() {
-    local J="$1" D="$2" where="$3"
-    for f in "$J" "$D"; do
+    local J="$1" D="$2" where="$3" detail="$4" red="$5" evaluation="$6"
+    for f in "$J" "$D" "$detail" "$red" "$evaluation"; do
         [[ -f "$f" ]] || { echo -e "${RED}FAIL${NC}: missing $f" >&2; exit 1; }
     done
 
@@ -49,6 +89,8 @@ check() {
     fi
     assert_grep 'LOOM-CHECKS-TIMEOUT.*HEAD-MOVED.*When CI is Pending' <(printf '%s\n' "$precheck") \
         "$where judge: TIMEOUT and HEAD-MOVED route to pending-CI handback"
+    check_wait_output "$where judge pre-check" "$(cut -d '`' -f 2 <<< "$precheck")" \
+        'forge wait-checks 42 --timeout 20 --settle-red'
 
     pending="$(judge_section "$J" '### When CI is Pending')"
     assert_grep '([Uu]se|[Rr]euse) [^.!?]*(result|snapshot)' <(printf '%s\n' "$pending") \
@@ -78,8 +120,17 @@ check() {
     assert_contains "$paths" 'class=noop reason=ci_pending' "$where judge: daemon handback ends with ci_pending"
     assert_grep 'Attended / manual single-PR invocation \(no .*step-judge-' <(printf '%s\n' "$paths") \
         "$where judge: foreground path is limited to attended single-PR invocations"
-    assert_contains "$paths" 'forge wait-checks <PR_NUMBER> --timeout 1800 --settle-red' \
+    assert_contains "$paths" '[judge-ci-pending.md]' "$where judge: attended foreground wait links to its procedure"
+    assert_contains "$(judge_section "$detail" '### Attended foreground wait')" 'forge wait-checks <PR_NUMBER> --timeout 1800 --settle-red' \
         "$where judge: bounded attended foreground wait is retained"
+    check_wait_output "$where judge attended example" "$(first_bash_fence <<< "$paths")" \
+        'forge wait-checks 42 --timeout 1800 --settle-red'
+    check_wait_output "$where judge pending reference" \
+        "$(judge_section "$detail" '### Attended foreground wait' | first_bash_fence)" \
+        'forge wait-checks 42 --timeout 1800 --settle-red'
+    check_wait_output "$where judge red reference" \
+        "$(judge_section "$red" '## 1. Take the settled snapshot' | first_bash_fence)" \
+        'forge wait-checks 42 --timeout 20 --settle-red'
 
     # No-checks PRs (#13883): -NONE is not "safe to approve" on its own; Judge
     # runs the repo's documented test command itself, or the verdict records
@@ -102,7 +153,7 @@ check() {
         && pass "$where judge: full-suite-only documented repo → verdict names the out-of-bounds documented command" \
         || fail "$where judge: full-suite-only documented repo → verdict names the out-of-bounds documented command"
     local fsrow
-    fsrow="$(grep -F '| **Full suite / build gate** |' "$J")"
+    fsrow="$(grep -E '^\| \*\*Full suite / build gate\*\* \|' "$evaluation")"
     grep -qF 'No-Checks PRs' <<< "$fsrow" \
         && pass "$where judge: Full-suite/build-gate row points -NONE at the no-checks fallback" \
         || fail "$where judge: Full-suite/build-gate row points -NONE at the no-checks fallback"
@@ -138,9 +189,9 @@ check() {
     grep -qF 'explicitly requires the settled result' <<< "$step5" \
         && pass "$where doctor: step 5 keeps the explicit attended-wait path" \
         || fail "$where doctor: step 5 keeps the explicit attended-wait path"
-    grep -qF -- '--timeout 1200 2>"$err"' "$D" \
-        && pass "$where doctor: bounded foreground wait recipe retained" \
-        || fail "$where doctor: bounded foreground wait recipe retained"
+    check_wait_output "$where doctor attended example" \
+        "$(judge_section "$D" '### CRITICAL: Never End Your Turn on a Background CI Monitor' | first_bash_fence)" \
+        'forge wait-checks 42 --timeout 1200'
 
     # CI Assessment Step 2 (#16081): Step 1's snapshot is early RED, so a failing
     # check's run can still be in progress and `gh run view --log-failed` refuses
@@ -160,7 +211,7 @@ check() {
         "$where doctor: step 2 names the refusal that selects the API read"
     assert_contains "$step2" 'without it `gh api` exits 1 with an empty body' \
         "$where doctor: step 2 says why --allow-escape-sequences is needed"
-    red_line="$(grep -F 'LOOM-CHECKS-RED*) cat "$err" ;;' "$D")"
+    red_line="$(grep -F 'Inspect via `gh run view <run_id> --log-failed`' "$D")"
     assert_contains "$red_line" 'gh run view <run_id> --log-failed' \
         "$where doctor: the RED recipe comment names the --log-failed read"
     assert_contains "$red_line" 'actions/jobs/<job_id>/logs' \
@@ -169,8 +220,13 @@ check() {
 
 C="$REPO_ROOT/defaults/.claude/commands/loom"
 S="$REPO_ROOT/defaults/.agents/skills"
-check "$C/judge.md" "$C/doctor.md" "commands"
-check "$S/loom-judge/SKILL.md" "$S/loom-doctor/SKILL.md" "skills"
+WAIT_TMP="$(mktemp -d)" || exit 1
+trap 'rm -rf "$WAIT_TMP"' EXIT
+check "$C/judge.md" "$C/doctor.md" "commands" "$C/judge-ci-pending.md" "$C/judge-ci-red.md" \
+    "$C/judge-evaluation.md"
+check "$S/loom-judge/SKILL.md" "$S/loom-doctor/SKILL.md" "skills" \
+    "$S/loom-judge/references/judge-ci-pending.md" "$S/loom-judge/references/judge-ci-red.md" \
+    "$S/loom-judge/references/judge-evaluation.md"
 
 echo ""
 echo "================================"

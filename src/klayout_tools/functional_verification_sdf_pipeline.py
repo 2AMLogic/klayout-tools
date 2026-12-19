@@ -14,7 +14,7 @@ into ``functional_verification`` at the bottom of its file. The per-step
 rationale (which Icarus limitation each drop works around, measured live) is
 in the reason table :data:`SDF_BENIGN_DIAGNOSTIC_REASONS`, the ``#:``
 comments on the dropped-class constants, and ``functional_verification``'s
-module docstring; each pass decides from the SDF text before Icarus parses
+module docstring; each drop is decided from the SDF text before Icarus parses
 it, so a dropped entry never emits a diagnostic at all.
 """
 
@@ -54,6 +54,10 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
+from .functional_verification_sdf_cond_twin import (
+    SDF_COND_UNSUPPORTED_REASONS,
+    _reject_twinless_cond_arcs,
+)
 from .functional_verification_sdf_instance import (
     _reject_sdf_unresolvable_scopes,
     _sdf_scope_and_ports,
@@ -79,10 +83,9 @@ from .functional_verification_sdf_steps import (
 #: A human-readable reason per dropped class, surfaced in
 #: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
 #: class was dropped without re-deriving it from this module's own comments.
-#: Keyed by the lowercased :data:`SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS` member
-#: whose diagnostics were filtered out, plus every ``SDF_*_DROPPED_CLASS``
-#: constant (a class handled in the SDF text, not the transcript); the class
-#: table in docs/cli/functional-verification.md lists them all.
+#: Keyed by every :data:`SDF_BENIGN_DIAGNOSTIC_CLASSES` value (counted from
+#: the transcript) and every ``SDF_*_DROPPED_CLASS`` constant (a class handled
+#: in the SDF text); docs/cli/functional-verification.md's class table lists them all.
 SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
     "timingcheck": (
         "Icarus Verilog implements SDF delay annotation (IOPATH/INTERCONNECT) "
@@ -169,6 +172,7 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "fails loudly"
     ),
     **SDF_IOPATH_SYNTAX_REASONS,
+    **SDF_COND_UNSUPPORTED_REASONS,
     **SDF_INTERNAL_BUS_NET_REASONS,
 }
 
@@ -178,10 +182,9 @@ def _sdf_dropped_report(
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
 ) -> dict[str, dict[str, Any]]:
     """``environment.sdf.dropped``: per class, ``{count, reason}`` -- plus
-    ``arcs`` for a class that recorded the specific cell arcs it dropped
-    (any class whose pass populates ``sdf_pre_dropped_arcs``, e.g. issues
-    #2885, #2958 and #5296; additive, absent on a class that records no
-    arcs)."""
+    ``arcs`` for a class whose pass populates ``sdf_pre_dropped_arcs`` with
+    the cell arcs it dropped (issues #2885, #2958, #5296; additive, absent
+    on a class that records none)."""
     report: dict[str, dict[str, Any]] = {}
     for klass, count in sorted(sdf_dropped_counts.items()):
         entry: dict[str, Any] = {
@@ -220,8 +223,7 @@ def _sdf_extend_sources(
     """Add the SDF scaffolding to ``sources``; return it with the build top.
 
     A Verilog bench already nests the DUT one level down, so there is no
-    pass-through wrapper: the bench itself is the second root alongside the
-    shim.
+    pass-through wrapper: the bench itself is the second root alongside the shim.
     """
     if verilog_tb is not None:
         top = verilog_tb["verilog_top"]
@@ -242,12 +244,14 @@ class _PreparedSdf:
     sources with the SDF scaffolding appended, the Verilog toplevel the build
     must elaborate, the ``iverilog`` flags the annotation needs
     (:data:`SDF_BUILD_ARGS` plus ``-T <corner>``, the compile-time corner
-    selection), the files ``$sdf_annotate`` reads in call order, and the two
-    ``environment.sdf`` report lists."""
+    selection), the ``vvp`` arguments for after the compiled design (issue
+    #9917; ``[]`` when none), the files ``$sdf_annotate`` reads in call order,
+    and the two ``environment.sdf`` report lists."""
 
     sources: list[str]
     build_hdl_toplevel: str
     build_args: list[str]
+    vvp_args: list[str]
     sdf_paths: list[str]
     renamed: list[dict[str, str]]
     output_concat: list[dict[str, Any]]
@@ -299,10 +303,9 @@ def _write_annotation_shim(
     poison a sibling entry on its own net within one ``$sdf_annotate`` call,
     so those entries are deferred to their own, later call
     (:func:`_split_sdf_bus_port_interconnects`; the scalar-ports-only no-op
-    of #1069 keeps ``sdf_paths`` single-element). Issue #5769: those files
-    are stashed into ``sdf`` (internal keys, never reported) so a later
-    refusal resolves its intermodpath locators against what Icarus actually
-    reads, never the request's own SDF path.
+    of #1069 keeps ``sdf_paths`` single-element). Issue #5769: those files are
+    stashed into ``sdf`` (internal keys, never reported), so a later refusal
+    resolves its intermodpath locators against what Icarus reads, not the request's SDF.
     """
     vector_ports = {name for _, width, name in ports if width}
     split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
@@ -349,16 +352,14 @@ def prepare_sdf_annotation(
     the request's build sources; the #2897 escaped-divider rename and the
     #7534 concat rewrite may replace some with build-dir copies (the
     caller's files are untouched), and on the cocotb path the transparent
-    pass-through wrapper (issue #1056) and the ``$sdf_annotate`` shim are
-    appended. Every drop is recorded into ``pre_dropped_counts`` /
-    ``pre_dropped_arcs`` in place.
+    pass-through wrapper (issue #1056) and ``$sdf_annotate`` shim are appended.
+    Every drop is recorded in place into ``pre_dropped_counts`` / ``pre_dropped_arcs``.
 
     Each normalization step reads the file the previous one wrote (or the
     request's own SDF while nothing has matched) and is a no-op -- returning
     its input path untouched, the SDF not even read -- on an SDF it does not
-    touch. The steps are applied directly here rather than through one
-    wrapper per drop: those wrappers existed only to keep
-    ``run_functional_verification``'s own complexity flat.
+    touch. The steps are applied directly rather than through one wrapper per
+    drop: those existed only to keep ``run_functional_verification``'s complexity flat.
     """
     _check_sdf_engine_capability(engine_version)
     _reject_unannotatable_sdf(sdf, sources, hdl_toplevel, parameters)
@@ -406,6 +407,10 @@ def prepare_sdf_annotation(
         pre_dropped_counts,
         pre_dropped_arcs,
     )
+    earlier_drops = _sdf_dropped_report(pre_dropped_counts, pre_dropped_arcs)
+    vvp_args = _reject_twinless_cond_arcs(  # #9513: before #5296's drop
+        annotate_source_path, earlier_drops, pre_dropped_counts, pre_dropped_arcs
+    )
     annotate_source_path = _apply_sdf_iopath_syntax_drops(
         annotate_source_path, output_dir, pre_dropped_counts, pre_dropped_arcs
     )
@@ -452,6 +457,7 @@ def prepare_sdf_annotation(
         sources=sources,
         build_hdl_toplevel=build_hdl_toplevel,
         build_args=[*SDF_BUILD_ARGS, "-T", sdf["corner"]],
+        vvp_args=vvp_args,
         sdf_paths=sdf_paths,
         renamed=renamed,
         output_concat=output_concat,
@@ -475,11 +481,11 @@ def verify_sdf_diagnostics(
     Icarus exits 0 even when annotation fails, so every transcript is
     scanned: the build log and ``test_logs``, one per seed. Each seed
     annotates the same build, so benign drops are counted from the first
-    test log only, while actionable diagnostics are retained from every
-    one. The two dropped-class sources are disjoint by construction: the scan
-    counts diagnostic *lines* Icarus emitted, while ``pre_dropped_counts``
-    counts SDF *entries* removed before the run (issue #2285), for which
-    Icarus emits nothing at all.
+    test log only, actionable diagnostics from every one. The two dropped-class
+    sources are disjoint: the scan counts diagnostic *lines* Icarus emitted,
+    ``pre_dropped_counts`` the SDF *entries* removed before the run (issue
+    #2285), for which Icarus emits nothing -- save that the scan's count for
+    ``iopath_cond_unsupported`` *replaces* the recorded one (issue #9917).
     """
     if sdf is None:
         return {}

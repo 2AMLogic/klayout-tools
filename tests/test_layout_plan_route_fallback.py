@@ -12,6 +12,7 @@ import json
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import layout_plan_ports
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
@@ -29,12 +30,11 @@ from test_gen_compose_well_tap import (
     _reference,
 )
 from test_gen_compose_well_tap import (
-    _isolate as _isolate,
-)
-from test_gen_compose_well_tap import (
     _request as _well_request,
 )
 from test_layout_plan_mixed_sky130_block import _request, _top_texts
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture

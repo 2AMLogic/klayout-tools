@@ -17,12 +17,14 @@ default pad 790..1210. The default-size message cases live in
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen_compose_landing_pads as pads
 from klayout_tools.gen_compose import _VIA_LANDING_SIZE_UM, compose
 from klayout_tools.gen_compose_pad_conflicts import _leg_route_conflict
 from klayout_tools.gen_compose_routing import drawn_leg_footprint_region
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose_pad_block_contact import _cell_strip_request
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _MET1 = (68, 20)
 _MET2 = (69, 20)

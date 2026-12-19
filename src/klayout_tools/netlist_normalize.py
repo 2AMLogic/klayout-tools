@@ -143,6 +143,11 @@ from ._capacitor_mf import capacitor_mf_is_m_alias
 from ._device_map_fields import parse_device_map_number, with_device_map_emitter
 from ._diode_card import convert_diode_card
 from ._spice_text import fold_spice_continuations
+from .netlist_plain_r_cards import (
+    deck_plain_resistor_classes,
+    deck_two_terminal_resistor_classes,
+    is_r_value_token,
+)
 from .pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
     DeviceLookup,
@@ -382,7 +387,7 @@ _NUM_TOKEN_RE = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[a-zA-Z]*")
 ParamScopes = dict[str, dict[str, str]]
 
 
-class _Unresolved(Exception):
+class UnresolvedExpression(Exception):
     """An expression names a symbol it cannot resolve, or uses syntax outside
     the restricted evaluator; ``symbol`` is the offending name/token."""
 
@@ -428,7 +433,7 @@ class _ExprEvaluator:
         value = self._sum()
         self._skip()
         if self.pos != len(self.text):
-            raise _Unresolved(self.text[self.pos :])
+            raise UnresolvedExpression(self.text[self.pos :])
         return value
 
     def _skip(self) -> None:
@@ -455,7 +460,7 @@ class _ExprEvaluator:
             self.pos += 1
             rhs = self._unary()
             if op == "/" and rhs == 0:
-                raise _Unresolved("/0")
+                raise UnresolvedExpression("/0")
             value = value * rhs if op == "*" else value / rhs
         return value
 
@@ -473,7 +478,7 @@ class _ExprEvaluator:
             self.pos += 1
             value = self._sum()
             if self._peek() != ")":
-                raise _Unresolved("(")
+                raise UnresolvedExpression("(")
             self.pos += 1
             return value
         number = _NUM_TOKEN_RE.match(self.text, self.pos)
@@ -481,30 +486,30 @@ class _ExprEvaluator:
             self.pos = number.end()
             match = spice_number.NUMBER_RE.match(number.group(0))
             if match is None:
-                raise _Unresolved(number.group(0))
+                raise UnresolvedExpression(number.group(0))
             suffix = match.group(2)
             if suffix or "e" in match.group(1).lower():
                 self.scaled = True
             return float(match.group(1)) * spice_number.suffix_scale(suffix)
         ident = _IDENT_RE.match(self.text, self.pos)
         if ident is None:
-            raise _Unresolved(self.text[self.pos : self.pos + 1] or "<end>")
+            raise UnresolvedExpression(self.text[self.pos : self.pos + 1] or "<end>")
         self.pos = ident.end()
         if self._peek() == "(":
-            raise _Unresolved(f"{ident.group(0)}(...)")
+            raise UnresolvedExpression(f"{ident.group(0)}(...)")
         value, scaled = self.lookup(ident.group(0))
         self.scaled = self.scaled or scaled
         return value
 
 
-def _resolve_value(
+def resolve_value(
     raw: str,
     chain: list[dict[str, str]],
     active: tuple[str, ...] = (),
 ) -> tuple[float, bool]:
     """Evaluate ``raw`` (``'a*b'``, ``{a+b}``, ``lacc``) looking each name up
     in ``chain`` (first dict that defines it wins). Returns
-    ``(value, scaled)``; raises :class:`_Unresolved`."""
+    ``(value, scaled)``; raises :class:`UnresolvedExpression`."""
     text = raw.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         text = text[1:-1]
@@ -514,11 +519,11 @@ def _resolve_value(
     def lookup(name: str) -> tuple[float, bool]:
         key = name.lower()
         if key in active:
-            raise _Unresolved(name)
+            raise UnresolvedExpression(name)
         for candidate in chain:
             if key in candidate:
-                return _resolve_value(candidate[key], chain, (*active, key))
-        raise _Unresolved(name)
+                return resolve_value(candidate[key], chain, (*active, key))
+        raise UnresolvedExpression(name)
 
     evaluator = _ExprEvaluator(text, lookup)
     return evaluator.parse(), evaluator.scaled
@@ -542,8 +547,8 @@ def _resolve_params(
             out[key] = raw
             continue
         try:
-            value, scaled = _resolve_value(raw, chain)
-        except _Unresolved:
+            value, scaled = resolve_value(raw, chain)
+        except UnresolvedExpression:
             out[key] = raw
             continue
         if scaled:
@@ -586,10 +591,10 @@ def _record_call_overrides(
             continue
         try:
             same = (
-                _resolve_value(value, [scopes.get(current, {}), scopes[""]])[0]
-                == _resolve_value(callee_scope[key], [callee_scope, scopes[""]])[0]
+                resolve_value(value, [scopes.get(current, {}), scopes[""]])[0]
+                == resolve_value(callee_scope[key], [callee_scope, scopes[""]])[0]
             )
-        except _Unresolved:
+        except UnresolvedExpression:
             same = value.strip().lower() == callee_scope[key].strip().lower()
         if not same:
             overrides.setdefault(callee, {}).setdefault(key, (tokens[0], value))
@@ -1913,61 +1918,37 @@ def _rewrite_m_card_model(line: str, sim_model_classes: dict[str, str]) -> str:
     return " ".join(tokens)
 
 
-def _deck_plain_resistor_classes(deck: str | None) -> dict[str, str]:
-    """``deck``'s lower-cased resistor model name -> canonical device class,
-    used to give a valueless foundry-style ``R`` card its value token (issue
-    #4670). Empty without ``deck`` or for an unresolvable deck."""
-    if deck is None:
-        return {}
-    from .decks import (
-        InvalidDeckOptionError,
-        UnknownExtractionDeckError,
-        get_extraction_deck,
-    )
-    from .netlist_capacitor_recovery import resistor_classes_for_deck
-
-    try:
-        resolved = get_extraction_deck(deck)
-    except (UnknownExtractionDeckError, InvalidDeckOptionError):
-        return {}
-    return {
-        name.lower(): canonical
-        for name, canonical in resistor_classes_for_deck(resolved).items()
-    }
-
-
-def _is_r_value_token(token: str) -> bool:
-    """Whether ``token`` is an ``R`` card's value (a SPICE number or a
-    ``{expr}``/``'expr'`` expression) rather than a third terminal. The bare
-    ``0`` stays a node name: it is ground, a plausible bulk terminal."""
-    if token == "0":
-        return False
-    return token[:1] in "{'" or spice_number.parse(token) is not None
-
-
 def _convert_plain_r_card(
     line: str,
     resistor_classes: dict[str, str],
     geometry_style: str | None,
     resistor_values: dict[str, Callable[[float, float], float]],
     placeholder_value_classes: dict[str, str],
-) -> str:
+    two_terminal_classes: frozenset[str],
+) -> str | None:
     """Give a foundry-style ``R<name> n1 n2 [n3] <model> W=.. L=..`` card (no
     value token) the ``R... <value> <class> L= W=`` shape KLayout's reader
     needs, through the same value/placeholder logic as the ``X``-call route
     (issue #4670). A card with a value token, or whose model names no deck
-    resistor class, is returned unchanged."""
+    resistor class, needs no conversion.
+
+    The bare ``0`` of ``R<name> n1 n2 0 <model>`` is a grounded bulk pin on a
+    class that has one and the explicit value zero on one that does not
+    (``two_terminal_classes``, issue #9293)."""
     tokens = tokenize(line.strip())
     positional, params = split_params(tokens)
     # name + 2 or 3 terminals + model
     if len(positional) not in (4, 5):
-        return line
-    if len(positional) == 5 and _is_r_value_token(positional[3]):
-        # `R<name> n1 n2 <value> <model>`: a valued card, left byte-identical
-        return line
+        return None
     device_class = resistor_classes.get(positional[-1].lower())
     if device_class is None:
-        return line
+        return None
+    if len(positional) == 5 and (
+        is_r_value_token(positional[3])
+        or (positional[3] == "0" and device_class.lower() in two_terminal_classes)
+    ):
+        # `R<name> n1 n2 <value> <model>`: a valued card
+        return None
     lookup = DeviceLookup("resistor", device_class, "l", "w")
     card, is_placeholder = _convert_geometry_card(
         positional[0],
@@ -1991,21 +1972,21 @@ def _convert_plain_c_card(
     param_scopes: ParamScopes,
     subckt_scope: str,
     call_overrides: CallOverrides,
-) -> str:
+) -> str | None:
     """Give a foundry-style ``C<name> n1 n2 <model> W=.. L=.. [M=..]`` card (no
     value token) the shape KLayout's reader needs, by routing it through the
     ``X``-call capacitor conversion (issue #4729). A card with a value token,
-    or whose model names no curated capacitor, is returned unchanged."""
+    or whose model names no curated capacitor, needs no conversion."""
     tokens = tokenize(line.strip())
     positional, _ = split_params(tokens)
     # name + 2 terminals + model
     if len(positional) != 4 or not subckt_to_binding:
-        return line
+        return None
     lookup = subckt_to_binding.get(positional[-1]) or subckt_to_binding.get(
         positional[-1].lower()
     )
     if lookup is None or lookup.kind != "capacitor":
-        return line
+        return None
     as_x = "X" + tokens[0][1:] + line.strip()[len(tokens[0]) :]
     return _convert_x_card(
         as_x,
@@ -2030,14 +2011,15 @@ def _convert_plain_card(
     call_overrides,
     plain_resistor_classes,
     resistor_values,
+    two_terminal_classes,
 ) -> str:
-    """Route one non-``X`` element card (plain ``M``/``C``/``R``) to its
-    converter; any other card passes through unchanged."""
+    """Convert a plain device or apply the declared scale to its native geometry."""
+    converted = None
     letter = first[:1]
     if sim_model_classes and letter in ("M", "m"):
-        return _rewrite_m_card_model(line, sim_model_classes)
-    if subckt_to_binding and letter in ("C", "c"):
-        return _convert_plain_c_card(
+        line = _rewrite_m_card_model(line, sim_model_classes)
+    elif subckt_to_binding and letter in ("C", "c"):
+        converted = _convert_plain_c_card(
             line,
             subckt_to_binding,
             geometry_style,
@@ -2046,15 +2028,16 @@ def _convert_plain_card(
             subckt_scope,
             call_overrides,
         )
-    if plain_resistor_classes and letter in ("R", "r"):
-        return _convert_plain_r_card(
+    elif plain_resistor_classes and letter in ("R", "r"):
+        converted = _convert_plain_r_card(
             line,
             plain_resistor_classes,
             geometry_style,
             resistor_values,
             placeholder_value_classes,
+            two_terminal_classes,
         )
-    return line
+    return converted or _option_scale.plain_card(line)
 
 
 def convert_reference_netlist(
@@ -2094,11 +2077,9 @@ def convert_reference_netlist(
     states no geometry, keeps the placeholder. ``deck_options`` selects the
     deck's flavours exactly as for extraction.
 
-    Non-device lines (comments, ``.subckt``/``.ends``/``.model``, existing
-    plain-element ``M`` cards, genuine hierarchical ``X`` instances) pass
-    through unchanged, so a netlist that *mixes* plain-element and subckt-call
-    device lines converts correctly. Raises :class:`NormalizeError` for any
-    device card that cannot be converted correctly and unambiguously.
+    Comments, subcircuit definitions and hierarchical instances pass through.
+    Plain devices take the same declared geometry scale as converted calls.
+    An ambiguous or unconvertible device card raises :class:`NormalizeError`.
 
     An ``X`` card naming one of ``deck``'s *custom*
     (``kdb.GenericDeviceExtractor``-recognised) device classes -- today its
@@ -2131,8 +2112,11 @@ def convert_reference_netlist(
     geometry_style = geometry_style_for_family(deck) if deck is not None else None
     custom_device_classes = _resolve_custom_device_classes(deck)
     model_classes = sim_model_classes(deck)
-    plain_resistor_classes = _deck_plain_resistor_classes(deck)
-    logical_lines = fold_spice_continuations(text.splitlines())
+    plain_resistor_classes = deck_plain_resistor_classes(deck)
+    two_terminal_classes = deck_two_terminal_resistor_classes(deck)
+    logical_lines = fold_spice_continuations(
+        text.splitlines(), strip_continued_comment=True
+    )
     param_scopes = _collect_param_scopes(logical_lines)
     call_overrides = _collect_call_overrides(logical_lines, param_scopes)
     subckt_scope = ""
@@ -2142,7 +2126,7 @@ def convert_reference_netlist(
     out: list[str] = []
     unknown_subckts: list[_UnknownSubcircuitError] = []
     with _option_scale.bound(logical_lines):
-        for line in logical_lines:
+        for line in _option_scale.applied(logical_lines):
             stripped = line.strip()
             if not stripped or stripped.startswith("*"):
                 out.append(line)
@@ -2188,6 +2172,7 @@ def convert_reference_netlist(
                         call_overrides,
                         plain_resistor_classes,
                         resistor_values,
+                        two_terminal_classes,
                     )
                 )
     if unknown_subckts:

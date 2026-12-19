@@ -3,8 +3,11 @@
 import json
 
 import klayout.db as kdb
+import pytest
 
+from klayout_tools import signoff_foundry_cell as foundry_cell
 from klayout_tools._provenance import cell_geometry_digest, sha256_file
+from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report
 
 RULES = {"met4.2": 3, "met5.1": 2}
@@ -274,6 +277,104 @@ def test_stale_bare_cell_report_is_unmet(tmp_path):
     assert (
         "bare_cell_report_stale" in item["detail"]["foundry_cell_exceptions"]["lapsed"]
     )
+
+
+def _set_path(record, path, value):
+    """Assign ``value`` at the dotted ``path`` inside the nested ``record``."""
+    *parents, leaf = path.split(".")
+    node = record
+    for key in parents:
+        node = node[key]
+    node[leaf] = value
+
+
+def _with_bare_report(tmp_path, path, value):
+    report, exc = _setup(tmp_path)
+    bare_report = json.loads(open(exc["bare_cell_report"]).read())
+    _set_path(bare_report, path, value)
+    open(exc["bare_cell_report"], "w").write(json.dumps(bare_report))
+    return report, exc
+
+
+MALFORMED_PROVENANCE = [
+    ("provenance", "str"),
+    ("provenance", [1]),
+    ("provenance", 5),
+    ("provenance.input", "x"),
+    ("provenance.input", [{"content_hash": "sha256:x"}]),
+    ("provenance.input.content_hash", 5),
+    ("provenance.input.content_hash", ["sha256:x"]),
+]
+
+
+@pytest.mark.parametrize(("path", "value"), MALFORMED_PROVENANCE)
+def test_malformed_bare_report_provenance_lapses_unreadable(tmp_path, path, value):
+    """Issue #9569: a truthy non-object `provenance` / `provenance.input`, or
+    a non-string `content_hash`, is a report that cannot be read -- it
+    lapses instead of raising."""
+    report, exc = _with_bare_report(tmp_path, path, value)
+    assert foundry_cell._check_one({"file": str(tmp_path / "block.gds")}, exc) == [
+        "bare_cell_report_unreadable"
+    ]
+    item = _item3(report, [exc])
+    assert item["status"] == "unmet"
+    assert item["reason"] == "check_failed"
+    assert item["detail"]["foundry_cell_exceptions"] == {
+        "applied": False,
+        "lapsed": ["bare_cell_report_unreadable"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("provenance", ""),
+        ("provenance", None),
+        ("provenance.input", ""),
+        ("provenance.input", None),
+        ("provenance.input.content_hash", ""),
+        ("provenance.input.content_hash", None),
+    ],
+)
+def test_empty_provenance_block_lapses_stale_as_before(tmp_path, path, value):
+    """An empty block is absorbed as absent, as before the #9569 guard: the
+    report is stale, never unreadable."""
+    report, exc = _with_bare_report(tmp_path, path, value)
+    lapsed = _item3(report, [exc])["detail"]["foundry_cell_exceptions"]["lapsed"]
+    assert "bare_cell_report_stale" in lapsed
+    assert "bare_cell_report_unreadable" not in lapsed
+
+
+def test_cli_manifest_reports_structured_lapse_for_malformed_bare_report(
+    tmp_path, capsys
+):
+    """Issue #9569: `klt signoff --manifest` grades the lapse (exit 3, a
+    report on stdout) instead of dying on a traceback with exit 1."""
+    report, exc = _with_bare_report(tmp_path, "provenance", "str")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "block": "b",
+                "kind": "analog",
+                "evidence": {
+                    "3": {"file": str(report), "foundry_cell_exceptions": [exc]}
+                },
+            }
+        )
+    )
+
+    exit_code = main(["signoff", "--manifest", str(manifest_path), "--format", "json"])
+
+    assert exit_code == 3
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    result = json.loads(captured.out)
+    item = next(i for i in result["items"] if i["id"] == 3)
+    assert item["status"] == "unmet"
+    assert item["detail"]["foundry_cell_exceptions"]["lapsed"] == [
+        "bare_cell_report_unreadable"
+    ]
 
 
 def test_clean_report_ignores_exceptions(tmp_path):

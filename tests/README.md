@@ -43,7 +43,7 @@ tests/
   fixture data plus a `generate_golden*.py` regeneration script; see each
   directory's own README for provenance, licensing, and how to regenerate
   its fixtures after a legitimate behavior change. `corpus/` also nests
-  per-crate benchmark corpora (`legalize/`, `statime/`, `techmap/`,
+  per-crate benchmark corpora (`statime/`, `techmap/`,
   `synth_e2e_validation/`, `place_and_route/`), each with its own
   `regenerate.sh` and (except `place_and_route/`) its own `README.md`, plus
   the two `klt place-and-route` validation corpora

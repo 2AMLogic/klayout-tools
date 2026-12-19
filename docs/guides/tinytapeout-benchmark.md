@@ -351,6 +351,47 @@ into line 1 of every netlist, so a build of the same source with another
 compiler changes the eight netlist digests; a different OpenROAD changes
 only the slack, which the runners then exclude by name.
 
+**The Phase 2 records were mapped before #9242.** The klt pin above,
+`66333db1`, predates
+[#9242](https://github.com/2AMLogic/klayout-tools/issues/9242), which adds a
+`clean` after `hilomap` to `klt synthesize` so that tie cells driving no
+load are dropped ([#9251](https://github.com/2AMLogic/klayout-tools/pull/9251)).
+`tt_sky130_baseline.json`, `tt_sky130_optimized.json`,
+`tt_sky130_recipes.json` and `tt_sky130_authors.json` were all measured with
+that earlier build, and none of the four was re-measured for #9251. The
+change reaches this sample: each design maps with `sky130_fd_sc_hd__conb_1`
+tie cells, 16 in `tt_um_8bitALU`, 18 in `tt_um_ALU`, 17 in `tt_um_CKPope_top`
+and 16 in `tt_um_LFSR_shivam` (`cells_by_type` in `tt_sky130_authors.json`).
+#9251's comparison, measured on 2026-12-07 with the pinned Yosys `0.67+post`
+(`b8e7da6f`) on its build host, found the four instance counts unchanged, at
+the published 110, 97, 169 and 38. It did not replay the published Phase 2
+run, so the mapped-netlist digests were not re-measured: `baseline_sha256`
+and `candidate_sha256` in `tt_sky130_optimized.json`, `baseline_sha256` and
+each recipe's `candidate_sha256` in `tt_sky130_recipes.json`, and
+`netlist_sha256` in `tt_sky130_authors.json`.
+
+A klt that carries #9242 can therefore produce the published cell counts
+and a different digest. The `clean` also removes the private alias wires a
+tie cell drove, so a tie cell that drives an output-port bit is written on
+the port bit itself instead of through an alias wire and one concatenated
+`assign`: the same cells with the same connectivity, as different text, and
+so a different SHA-256. Whether a given design's digest moves depends on
+where its tie cells drive, which no run has recorded for this sample.
+
+To reproduce the published digests, follow "Commands" and "Reproducing the
+recipe sweep" with the pinned klt `66333db1` first on `PATH`, as
+"Toolchain" describes. That build predates the change and maps the sample
+the way the published files were mapped; "Off the pinned build" records
+which files each dated replay with it covered. A klt that carries #9242 is
+a different klt, so for the runners it is off the pinned build like any
+other: the counts may agree and the digests still differ. Re-publishing the
+four records under such a klt is a separate, deliberate step: re-run the
+fetch, the baseline, the authors' join, the single-recipe run and the sweep
+together, review each result, and update the `klt_version` and
+`klt_git_commit` pins, the digests under "What is published" and every table
+derived from them in the same change. The wide sample and wide baseline are
+pinned separately and are outside this note.
+
 ### Toolchain
 
 Yosys must be on `PATH` as the `0.67+post` build at git sha1 `b8e7da6f`, with

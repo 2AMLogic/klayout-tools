@@ -15,44 +15,87 @@ the flow itself keeps working on the real paths.
 
 The walk is by value (any string that is an absolute path), not by a field
 list, so a path-bearing field added later is covered without touching this
-module.
+module. Which repository a value is measured against is
+:func:`portable_response`'s ``output_dir`` argument to say (issue #9510).
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
-from .env_provenance import absolute_paths_in, find_repo_root, repo_relative_path
+from .env_provenance import (
+    absolute_paths_in,
+    find_checkout_root,
+    find_repo_root,
+    repo_relative_path,
+)
+from .env_provenance_repo import output_root
 from .pdk_root_token import PDK_ROOT_TOKEN, path_under_root
 
+#: The ``repo_root`` for one absolute path. A by-value walk cannot tell an
+#: input from an output by its field, so the root is chosen per value.
+RootOf = Callable[[str], Any]
 
-def _portable_value(value: str, *, repo_root: str | None, pdk_root: str | None) -> Any:
+
+def _portable_value(value: str, *, root_of: RootOf, pdk_root: str | None) -> Any:
     if pdk_root is not None:
         relative = path_under_root(value, pdk_root)
         if relative is not None:
             return PDK_ROOT_TOKEN if relative == "." else f"{PDK_ROOT_TOKEN}/{relative}"
-    return repo_relative_path(value, repo_root=repo_root)
+    return repo_relative_path(value, repo_root=root_of(value))
 
 
-def _portable_text(text: str, *, repo_root: str | None, pdk_root: str | None) -> str:
+def _portable_text(text: str, *, root_of: RootOf, pdk_root: str | None) -> str:
     """``text`` (a message, not a bare path) with each embedded absolute path
     replaced by its string form: ``$PDK_ROOT/...``, a repo-relative path, or
     ``<external>``."""
     for found in sorted(set(absolute_paths_in(text, ())), key=len, reverse=True):
-        value = _portable_value(found, repo_root=repo_root, pdk_root=pdk_root)
+        value = _portable_value(found, root_of=root_of, pdk_root=pdk_root)
         if isinstance(value, dict):
             value = value["path"] if value["path"] is not None else "<external>"
         text = text.replace(found, value)
     return text
 
 
+def _under(value: str, directory: str) -> bool:
+    """Whether the absolute path ``value`` names ``directory`` or something
+    below it, both ``realpath`` resolved as the normalizer resolves them."""
+    resolved = os.path.realpath(value)
+    return resolved == directory or resolved.startswith(
+        directory.rstrip(os.sep) + os.sep
+    )
+
+
 def portable_response(
-    response: Any, *, request_dir: str, pdk_root: str | None = None
+    response: Any,
+    *,
+    request_dir: str,
+    pdk_root: str | None = None,
+    output_dir: str | None = None,
 ) -> Any:
     """``response`` with every absolute-path string replaced per the module
-    docstring. Returns a new structure; the input is not mutated."""
-    repo_root = find_repo_root(request_dir)
+    docstring. Returns a new structure; the input is not mutated.
+
+    ``output_dir`` names the run's artifacts directory and makes the
+    request's *checkout* the repository (issue #9510): git decides every
+    other path (#9460), so a request run from a copy of a checkout staged
+    under an unrelated repository is wholly ``external`` instead of carrying
+    that repository's sandbox prefix -- while a path under ``output_dir`` is
+    an output and follows the request's directory, so an ignored ``.klt/``
+    keeps its handle in an ordinary checkout. A caller that names no
+    artifacts directory keeps the nearest-``.git`` root.
+    """
+    nearest = find_repo_root(request_dir)
+    artifacts = None if output_dir is None else os.path.realpath(output_dir)
+    checkout = None if artifacts is None else find_checkout_root(request_dir)
+    out_root = output_root(checkout)
+
+    def root_of(value: str) -> Any:
+        if artifacts is None:
+            return nearest
+        return out_root if _under(value, artifacts) else checkout
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
@@ -60,9 +103,9 @@ def portable_response(
         if isinstance(node, list):
             return [walk(item) for item in node]
         if isinstance(node, str) and os.path.isabs(node):
-            return _portable_value(node, repo_root=repo_root, pdk_root=pdk_root)
+            return _portable_value(node, root_of=root_of, pdk_root=pdk_root)
         if isinstance(node, str) and "/" in node:
-            return _portable_text(node, repo_root=repo_root, pdk_root=pdk_root)
+            return _portable_text(node, root_of=root_of, pdk_root=pdk_root)
         return node
 
     return walk(response)

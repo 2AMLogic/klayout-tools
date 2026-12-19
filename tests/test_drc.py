@@ -25,7 +25,6 @@ from klayout_tools.decks import (
     get_deck,
     get_extraction_deck,
     get_marker_blind_layers,
-    get_unmodeled_rules,
     get_unmodeled_voltage_markers,
 )
 from klayout_tools.drc import (
@@ -1448,27 +1447,6 @@ def test_run_drc_sky130_nwell9_hvnwell_enclosed_by_hvi(tmp_path, hvi_box, expect
     assert report["rule_counts"].get("nwell.enclosed.hvi.1", 0) == expected
     if hvi_box is not None:
         assert "nwell.enclosed.hvi.1" in report["coverage"]["rules_checked"]
-
-
-def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path):
-    """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*` and
-    `LU.*` runset rules (issue #3854); sorted, and other decks unaffected."""
-    path = tmp_path / "sg13g2_unmodeled.gds"
-    _make_sky130_nwell_hvi_layout(None).write(str(path))
-
-    unmodeled = run_drc(str(path), "sg13g2")["coverage"]["unmodeled_rules"]
-
-    assert unmodeled == sorted(unmodeled)
-    assert {"Pad.a1", "Pad.d", "Pad.jR", "LU.a", "LU.d1"} <= set(unmodeled)
-    assert all(r.startswith(("Pad.", "LU.")) for r in unmodeled)
-    # gf180mcu discloses its own untranscribed remainder (MT30/MSLOT, issue
-    # #3796; ESD.*/GR.*, issue #3792); a deck with no recorded remainder still
-    # reports none.
-    gf = get_unmodeled_rules("gf180mcu")
-    assert gf == sorted(gf)
-    assert {"ESD.7", "ESD.10", "MT30.1a", "MSLOT.1"} <= set(gf)
-    assert not any(r.startswith(("Pad.", "LU.")) for r in gf)
-    assert get_unmodeled_rules("no-such-deck") == []
 
 
 def test_run_drc_sky130_hvi_marker_no_warning_without_overlap(tmp_path):

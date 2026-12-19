@@ -2,6 +2,9 @@
 
 Issue #7032: the continuation block under that header (the echoed offending
 card and the cause line) reaches the message by position.
+
+Issue #9463: the cause under an ``Error in netlist line no. N`` location,
+which ngspice-47 separates from it with a blank line.
 """
 
 from __future__ import annotations
@@ -132,3 +135,61 @@ def test_error_on_line_does_not_borrow_a_later_error(continuation, boundary):
     (diag,) = sim.classify_diagnostics(log)
     expected = f"{header} [cause: {continuation}]" if continuation else header
     assert diag["message"] == expected
+
+
+#: Captured from a real ngspice-47 batch run of `V1 a 0 {foo}` (issue #9463):
+#: the location line, a blank line, the cause. The offending card itself is
+#: never echoed -- only its line numbers -- and the block repeats for the
+#: `Cannot compute substitute` consequence before the abort trailer.
+_NGSPICE_47_UNDEF_PARAM_LOG = (
+    "Error in netlist line no. 3, new internal line no. 2:\n"
+    "\n"
+    "Undefined parameter [foo]\n"
+    "Error in netlist line no. 3, new internal line no. 2:\n"
+    "\n"
+    "Cannot compute substitute\n"
+    "\n"
+    "ERROR: fatal error in ngspice, exit(1)\n"
+    "\n"
+    "Note: No compatibility mode selected!\n"
+)
+
+
+def test_netlist_line_error_reads_the_cause_past_a_blank_line():
+    """Issue #9463: ngspice-47 separates `Error in netlist line no. N` from
+    its cause with a blank line, so the adjacent-line read left the message
+    with the bare location (the issue's "unlocated ngspice_fatal")."""
+    (diag,) = sim.classify_diagnostics(_NGSPICE_47_UNDEF_PARAM_LOG)
+    assert diag["code"] == "ngspice_fatal"
+    assert diag["message"].startswith(
+        "Error in netlist line no. 3, new internal line no. 2: "
+        "Undefined parameter [foo]"
+    )
+
+
+@pytest.mark.parametrize(
+    "following",
+    [
+        pytest.param("", id="nothing-follows"),
+        pytest.param("\n\n", id="blank-lines-only"),
+        pytest.param("\n\nERROR: fatal error in ngspice, exit(1)\n", id="trailer"),
+        pytest.param(
+            "\n\nError in netlist line no. 4, new internal line no. 2:\n\ncause\n",
+            id="another-location",
+        ),
+        pytest.param(
+            "\n\nSimulation interrupted due to error!\nError: later\n",
+            id="interrupted",
+        ),
+    ],
+)
+def test_netlist_line_error_quotes_neither_a_trailer_nor_a_later_block(following):
+    """A blank-separated trailer, interruption line or second location is
+    not this abort's cause."""
+    log = "Error in netlist line no. 12, new internal line no. 2:" + following
+    assert (
+        sim_cause._with_netlist_error_cause(
+            "Error in netlist line no. 12, new internal line no. 2:", log, 0
+        )
+        == "Error in netlist line no. 12, new internal line no. 2:"
+    )

@@ -314,8 +314,12 @@ one-document-per-line requirement).
   PDK root, simulator path, version banner and diagnostics describe the
   execution host. The linter skips `worker_environment` and
   `fleet.<j>.worker_environment` under the simulation report's
-  `environment.remote`. In a PEX report, it recognizes the same fields
-  under `testbenches.<i>.sides.schematic.environment.remote` and
+  `environment.remote`, and likewise `shards.<j>.worker_pdk`: a split
+  deck-list run (issue #9399) keeps each slice's observed PDK block, whose
+  `root` is the worker's, on its shard summary, so the worker's root is
+  skipped whether or not the run was sharded. In a PEX report, it recognizes the
+  `worker_environment` fields under
+  `testbenches.<i>.sides.schematic.environment.remote` and
   `testbenches.<i>.sides.extracted.environment.remote`. Other fields,
   including the client simulator path and the remote work directory, still
   receive the usual absolute-path checks.
@@ -440,13 +444,17 @@ issue #5660):
 
 | Report | `provenance.klayout_version` | `provenance.klayout_module_version` | Engine comparison | Wheel comparison |
 |---|---|---|---|---|
-| **Binary-backed** — carries `klayout_module_version` (`klt drc --engine klayout`) | the standalone application's own `-v` | the pip wheel | recorded `klayout_version` vs the **selected application's** own `-v` | recorded `klayout_module_version` vs the running wheel |
+| **Binary-backed** — carries `klayout_module_version` (`klt drc --engine klayout`; `--engine klayout-runset` of `klt lvs`/`klt extract` since #9670) | the standalone application's own `-v` | the pip wheel | recorded `klayout_version` vs the **selected application's** own `-v` | recorded `klayout_module_version` vs the running wheel |
 | **Legacy standalone DRC** (including v0.9.2) | the pip wheel | absent | `unrecorded` (exit 3) | recorded `klayout_version` vs the running wheel |
 | **Wheel-backed**, including LVS with `engine: "klayout"` | the pip wheel | absent | recorded `klayout_version` vs the **running wheel** | not applicable (`wheel` is `null`: the wheel already *is* the engine comparison) |
 | Neither field | — | — | `unrecorded` | — |
 
-For LVS reports from `klayout-runset`, this command compares the Python wheel.
-The runset records its separate application version in `provenance.runset.klayout_application_version`.
+`klayout-runset` reports (`klt lvs`, `klt extract`) are binary-backed since issue #9670:
+`provenance.klayout_version` is the application the runset ran under (the value
+`provenance.runset.klayout_application_version` also records) and the wheel is in
+`provenance.klayout_module_version`. A runset report written before #9670 recorded the wheel
+in `klayout_version` and carries no `klayout_module_version`, so it is compared as
+wheel-backed, as it always was.
 
 The application is selected exactly as `--engine klayout` selects it —
 `--klayout-binary PATH`, then `$KLT_KLAYOUT_BINARY`, then `klayout` on `PATH`

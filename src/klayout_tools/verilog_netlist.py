@@ -220,6 +220,11 @@ def parse_subckt_pin_orders(text: str) -> dict[str, list[str]]:
     return pin_orders
 
 
+def _spice_nodes(nets: list[str]) -> list[str]:
+    """Quote literal Verilog backslashes so the SPICE reader retains them."""
+    return [net.replace("\\", "\\\\") for net in nets]
+
+
 def convert_gate_level_verilog(
     text: str,
     *,
@@ -262,7 +267,7 @@ def convert_gate_level_verilog(
     port bound to a pin that differs from it only by letter case (see
     :func:`_bind_connections`).
     """
-    modules = parse_gate_level_verilog(text)
+    modules, _ = _parse_with_names(text, for_spice=True)
     real_orders = _library_pin_orders(modules, pin_order_lookup)
     bound, stub_pin_order = _bind_all_instances(
         modules, real_orders, port_case_folds=port_case_folds
@@ -270,7 +275,8 @@ def convert_gate_level_verilog(
 
     out: list[str] = []
     for module, module_bound in zip(modules, bound, strict=True):
-        out.append(f".SUBCKT {module['name']} {' '.join(module['ports'])}".rstrip())
+        ports = _spice_nodes(module["ports"])
+        out.append(f".SUBCKT {module['name']} {' '.join(ports)}".rstrip())
         for instance, connections in zip(
             module["instances"], module_bound, strict=True
         ):
@@ -283,7 +289,9 @@ def convert_gate_level_verilog(
             nets = [
                 connections.get(pin, f"__NC_{instance['name']}_{pin}__") for pin in pins
             ]
-            out.append(" ".join([f"X{_sanitize(instance['name'])}", *nets, cell]))
+            out.append(
+                " ".join([f"X{_sanitize(instance['name'])}", *_spice_nodes(nets), cell])
+            )
         out.append(f".ENDS {module['name']}")
 
     for cell, pins in stub_pin_order.items():
@@ -345,7 +353,7 @@ def convert_gate_level_verilog_expanded(
     name; any other unconnected pin gets its own ``__NC_`` net. A cell with no
     body is :class:`VerilogNetlistError` naming the cell -- never a silent
     skip."""
-    modules = parse_gate_level_verilog(text)
+    modules, _ = _parse_with_names(text, for_spice=True)
     real_orders = _library_pin_orders(modules, pin_order_lookup)
     bound, _ = _bind_all_instances(
         modules, real_orders, port_case_folds=port_case_folds
@@ -364,7 +372,7 @@ def convert_gate_level_verilog_expanded(
 
     out: list[str] = []
     for module, module_bound in zip(modules, bound, strict=True):
-        ports = module["ports"]
+        ports = _spice_nodes(module["ports"])
         instances = module["instances"]
         out.append(f".SUBCKT {module['name']} {' '.join(ports)}".rstrip())
         for instance, connections in zip(instances, module_bound, strict=True):
@@ -386,7 +394,9 @@ def convert_gate_level_verilog_expanded(
                     connections.get(pin, f"__NC_{instance['name']}_{pin}__")
                     for pin in pins
                 ]
-            out.append(" ".join([f"X{_sanitize(instance['name'])}", *nets, cell]))
+            out.append(
+                " ".join([f"X{_sanitize(instance['name'])}", *_spice_nodes(nets), cell])
+            )
         out.append(f".ENDS {module['name']}")
 
     out.extend(body.rstrip("\n") for body in bodies.values())

@@ -1,4 +1,4 @@
-"""The pre-launch runner/client ``klt`` version gate (issue #2851).
+"""The runner/client ``klt`` version gate (issue #2851).
 
 Split out of :mod:`klayout_tools.sim_batch` to keep that module under its
 per-file size ratchet.
@@ -6,13 +6,18 @@ per-file size ratchet.
 
 from __future__ import annotations
 
-from typing import Any
+from threading import Lock
+from typing import TYPE_CHECKING, Any
 
 from . import _warn
 from .sim_batch_contract import BATCH_RUNNER_MISMATCH_CODE
 from .sim_batch_contract_spec import _runner_gate_release
 from .sim_batch_image import separate_image_profile
 from .sim_errors import SimError
+from .sim_remote import ShardResult, _lost_shard_corner
+
+if TYPE_CHECKING:
+    from .sim_corner_point import CornerPoint
 
 
 def unknown_runner_warning(client: str) -> str | None:
@@ -86,3 +91,67 @@ def _enforce_published_runner_version(
             code=BATCH_RUNNER_MISMATCH_CODE,
         )
     _warn.warn(f"klt sim: warning: {message}; submitting anyway")
+
+
+class ShardHeldBack(Exception):
+    """Dispatch stopped before the next submit or launch."""
+
+
+def held_back_corners(
+    points: list[CornerPoint], measurements_spec: list[dict[str, Any]], reason: str
+) -> list[dict[str, Any]]:
+    rows = [_lost_shard_corner(point, measurements_spec, reason) for point in points]
+    for row in rows:
+        row["diagnostics"][0]["runner_code"] = BATCH_RUNNER_MISMATCH_CODE
+    return rows
+
+
+def newly_launched_version_refusal(result: ShardResult) -> str | None:
+    """Return the confirmed refusal's remedy only for a launch by this client."""
+    corners, _, remote = result
+    if (
+        not remote
+        or not remote.get("client_launched_at")
+        or remote.get("state") == "done"
+    ):
+        return None
+    for corner in corners:
+        for diagnostic in corner.get("diagnostics") or ():
+            if (
+                diagnostic.get("code") == "batch_job_failed"
+                and diagnostic.get("runner_code") == BATCH_RUNNER_MISMATCH_CODE
+            ):
+                remedy = remote.get("runner_version_diagnostic") or {}
+                return str(remedy.get("message") or diagnostic["message"])
+    return None
+
+
+class FleetVersionRefusal:
+    """The first confirmed runner refusal in one synchronous shard dispatch."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._message: str | None = None
+
+    def observe(self, index: int, result: ShardResult) -> None:
+        remedy = newly_launched_version_refusal(result)
+        remote = result[2]
+        if remedy is None or remote is None:
+            return
+        with self._lock:
+            if self._message is None:
+                self._message = (
+                    f"Held back after the runner refused shard {index} "
+                    f"(job {remote['job_id']}). {remedy.rstrip('.')}. "
+                    "Re-run with --resume using compatible client and runner versions."
+                )
+
+    @property
+    def message(self) -> str | None:
+        with self._lock:
+            return self._message
+
+    def admit(self) -> None:
+        message = self.message
+        if message is not None:
+            raise ShardHeldBack(message)

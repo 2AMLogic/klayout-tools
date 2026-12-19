@@ -16,6 +16,7 @@ import klayout.db as kdb
 
 import test_lef_abstract as base
 import test_lef_abstract_no_layout as no_layout
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools.cli import main
 from klayout_tools.lef_abstract import run_lef_abstract
 
@@ -68,7 +69,7 @@ def _offset_descriptor(**outline: float) -> dict:
 
 
 def _install_pdk(tmp_path: Path, monkeypatch) -> Path:
-    base._isolate_pdk(monkeypatch, tmp_path)
+    _isolate_pdk(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
     base._make_pdk_install(install_root, "sky130A")
     monkeypatch.setenv("PDK_ROOT", str(install_root))

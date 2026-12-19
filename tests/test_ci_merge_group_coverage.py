@@ -255,7 +255,11 @@ def test_every_job_except_the_unconditional_ones_skips_through_the_probe(
             assert COVERED not in job.get("if", ""), name
             continue
         assert "main-coverage" in _needs(job), name
-        if name in {"native", "native-statime", "native-techmap", "native-wave"}:
+        if name == "test-gate":
+            # Needs the probe but reports on a covered push instead of
+            # skipping; the rest of its wiring is pinned in test_ci_test_gate.py.
+            assert job["if"].strip() == "always()", name
+        elif name in {"native", "native-statime", "native-techmap", "native-wave"}:
             assert job["if"] == (
                 f"!cancelled() && {COVERED} "
                 "&& needs.native-changes.outputs.changed != 'false'"

@@ -312,10 +312,11 @@ def layout_substrate_bulk(
     ``layout.netlist`` shape has no GDS to analyse and reads as indeterminate.
     The census is :func:`nmos_bodies` over
     :func:`~klayout_tools.extract.extract_netlist_from_layout` run on the same
-    file, deck, top, deck options, label layers and pin options as the abstract
-    extraction -- with no abstraction, so the abstracted cells' taps and
-    devices are seen -- which keeps its net names the abstract run's; each
-    device's GDS cell path is that extraction's own ``device_instance_paths``.
+    file, deck, top, deck options, label layers and pin options (label scope
+    included) as the abstract extraction -- with no abstraction, so the
+    abstracted cells' taps and devices are seen -- which keeps its net names
+    the abstract run's; each device's GDS cell path is that extraction's own
+    ``device_instance_paths``.
     A failed extraction and a layout with no NMOS are indeterminate too, never
     a verdict. Imported lazily so a test can replace
     ``klayout_tools.extract.extract_netlist_from_layout`` for this call alone.
@@ -329,7 +330,7 @@ def layout_substrate_bulk(
 
     layout_file = resolve_relative(layout_spec["file"], request_dir)
     deck_name = layout_spec["deck"]
-    pin_options = parse_layout_pin_options(layout_spec)
+    pin_options = parse_layout_pin_options(layout_spec, engine=opts.engine)
     try:
         extraction = extract_netlist_from_layout(
             layout_file,
@@ -344,6 +345,7 @@ def layout_substrate_bulk(
             def_net_names=opts.def_net_names,
             def_pins=opts.def_pins,
             join_same_named_nets=opts.join_same_named_nets,
+            label_scope=pin_options.label_scope,
         )
         deck = get_extraction_deck(deck_name, opts.deck_options, opts.label_layers)
     except (ExtractError, OSError) as exc:

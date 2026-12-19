@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import sim_crossings, sim_measurement_kind, sim_window
+from .sim_crossings_signal import let_rhs
 from .sim_errors import SimError
 from .sim_forms import other_forms, validate_exclusive_form
 
@@ -188,7 +189,7 @@ def control_lines(
     lines: list[str] = []
     for index, spec in enumerate(step_resolution_measurements(measurements_spec)):
         vector = f"{_VECTOR_PREFIX}{index}"
-        lines.append(f"let {vector} = {spec['step_resolution']['signal']}")
+        lines.append(f"let {vector} = {let_rhs(spec['step_resolution']['signal'])}")
         lines.append(f"write {rawfile_path(corner_dir, index)} {vector}")
     return lines
 

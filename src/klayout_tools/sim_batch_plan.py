@@ -22,14 +22,16 @@ from .sim_batch import (
     dry_run_runner_check,
     refuse_hosts_over_units,
     resolve_batch_config,
+    resolve_capacity_wait_s,
 )
+from .sim_batch_capacity import CapacityWait
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 
 
 def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
     """Fully-serial worst case of a deck list: every unit's own ``timeout_s``,
     one after another. The single definition shared by the submit path
-    (``sim_decks._prepare_decks_batch``), the attach path and the
+    (``sim_decks_batch._prepare_decks_batch``), the attach path and the
     ``--batch-set`` preflight (issue #5337), so they cannot drift."""
     return sum(unit["timeout_s"] for unit in units)
 
@@ -121,7 +123,11 @@ def plan_batch_job(
     refuses on *that* -- never on the whole request as one job, which the
     submit path does not run. The returned job count is then at least
     ``hosts``, and the assessment says so through its ``split`` /
-    ``effective_hosts`` annotation.
+    ``effective_hosts`` annotation. When the split itself raises the job
+    count above ``hosts`` (a ``max_units_per_job`` cap, or
+    ``job_ceiling_check: "split"``), the assessment is sized by the largest
+    shard of *that* plan too (issue #9355), so the bound never describes a
+    job the split does not submit.
 
     ``request`` is the request ``config`` was resolved from. Every submit
     path passes it, and with ``options.mem_per_worker_mb`` set the
@@ -150,7 +156,53 @@ def plan_batch_job(
         if instance_memory is not None:
             job_ceiling["instance_memory"] = instance_memory
             enforce_instance_memory(instance_memory, quiet=quiet)
-        return _apply_job_split(job_ceiling, config, hosts)
+        assessment, effective_hosts = _apply_job_split(job_ceiling, config, hosts)
+        if effective_hosts > hosts and config.job_timeout_s is None:
+            assessment = _reassess_raised_split(
+                assessment,
+                config,
+                unit_count=unit_count,
+                timeout_s=timeout_s,
+                effective_hosts=effective_hosts,
+            )
+        return assessment, effective_hosts
+
+
+def _reassess_raised_split(
+    assessment: dict[str, Any],
+    config: BatchConfig,
+    *,
+    unit_count: int,
+    timeout_s: float,
+    effective_hosts: int,
+) -> dict[str, Any]:
+    """Size a split plan's assessment by the shards it really submits
+    (issue #9355).
+
+    ``_apply_job_split`` raises the job count above the requested ``hosts``
+    when a ``max_units_per_job`` cap or ``job_ceiling_check: "split"`` needs
+    more jobs than ``remote.hosts`` asked for, but the assessment it
+    annotates was sized by the requested ``hosts``: the largest shard of a
+    plan nobody runs. Re-assess by ``effective_hosts`` (already known to
+    exceed the requested count) and carry over what the planner nested
+    (``image_profile``, ``instance_memory``) and what the split added
+    (``split`` / ``effective_hosts``), in that key order. The first
+    assessment stays the one ``_plan_job_split`` read, since it needs the
+    unsplit ``exceeds_ceiling`` / ``max_units_per_job``. A caller-stated
+    ``batch.job_timeout_s`` (issue #5544) is unit-count-independent, so
+    ``plan_batch_job`` skips this there."""
+    shard = assess_job_ceiling(
+        unit_count=unit_count,
+        per_unit_timeout_s=timeout_s,
+        config=config,
+        hosts=effective_hosts,
+    )
+    shard["image_profile"] = assessment["image_profile"]
+    if "instance_memory" in assessment:
+        shard["instance_memory"] = assessment["instance_memory"]
+    shard["split"] = assessment["split"]
+    shard["effective_hosts"] = assessment["effective_hosts"]
+    return shard
 
 
 def plan_deck_job(
@@ -166,7 +218,7 @@ def plan_deck_job(
     list in worker form, as :func:`~klayout_tools.sim_decks.plan_deck_units`
     produces it. The one definition the ``--batch-set`` preflight
     (:func:`_preflight_decks_request`) and the submit path
-    (:func:`~klayout_tools.sim_decks._prepare_decks_batch`, issue #8243)
+    (:func:`~klayout_tools.sim_decks_batch._prepare_decks_batch`, issue #8243)
     share, so both refuse the same list; ``quiet`` only silences the stderr
     notices, as the preflight needs. ``request`` is passed through for the
     instance-memory assessment, as :func:`plan_batch_job` takes it.
@@ -191,11 +243,25 @@ def plan_deck_job(
 
 
 def plan_explicit_batch_fleet(
-    request: dict[str, Any], *, unit_count: int, timeout_s: float, hosts: int
+    request: dict[str, Any],
+    *,
+    unit_count: int,
+    timeout_s: float,
+    hosts: int,
+    capacity_wait_flag: float | None = None,
 ) -> tuple[BatchConfig, dict[str, Any], int]:
-    """Resolve the launch config once and assess the outstanding shards."""
+    """Resolve the launch config once and assess the outstanding shards.
+
+    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it, so
+    the config can record where its capacity-wait budget came from (#9729)."""
     refuse_hosts_over_units(hosts, unit_count)
-    config = resolve_batch_config(request, corner_count=unit_count, timeout_s=timeout_s)
+    config = resolve_batch_config(
+        request,
+        corner_count=unit_count,
+        timeout_s=timeout_s,
+        capacity_wait_flag=capacity_wait_flag,
+        for_launch=True,
+    )
     assessment, effective_hosts = plan_batch_job(
         config, unit_count=unit_count, timeout_s=timeout_s, hosts=hosts, request=request
     )
@@ -277,7 +343,13 @@ def print_dry_run_plan_line(report: dict[str, Any]) -> None:
     )
 
 
-def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, Any]:
+def preflight_batch_request(
+    request_path: str,
+    *,
+    dry_run: bool = False,
+    attach_job_id: str | None = None,
+    **overrides: Any,
+) -> dict[str, Any]:
     """Side-effect-free ceiling / split check for one ``backend: batch`` request
     (issue #4972): resolve it exactly as a real run would (CLI overrides
     included), then run the same :func:`plan_batch_job` the submit path runs,
@@ -285,7 +357,8 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
     code; returns the job-ceiling assessment otherwise. ``overrides`` are the
     :func:`~klayout_tools.sim.run_sim` keyword options. The member's resolved
     ``remote.hosts`` (its own, or ``--hosts``) sizes the assessed job: its
-    largest shard, not the whole request as one job (issue #8011)."""
+    largest shard, not the whole request as one job (issue #8011). Dry runs
+    and attaches skip the environment default for launch capacity waits."""
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
@@ -293,25 +366,32 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
         with_forwarded_max_workers,
         with_pdk_root_override,
     )
+    from .sim_request_overrides import _with_capacity_wait_override
 
     request = load_request(request_path)
+    for_launch = not dry_run and attach_job_id is None
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into
         # `options.max_workers` before `plan_deck_job` reads it (issue #8457).
         # Without this the preflight assessed the JSON pool, so an override
         # in either direction passed or refused a member the submit would not.
-        return _preflight_decks_request(
-            with_forwarded_max_workers(
-                with_pdk_root_override(request, overrides.get("pdk_root")),
-                "batch",
-                overrides.get("max_workers"),
-            ),
-            request_path,
+        request = with_forwarded_max_workers(
+            with_pdk_root_override(request, overrides.get("pdk_root")),
+            "batch",
+            overrides.get("max_workers"),
         )
+        request = _with_capacity_wait_override(
+            request, overrides.get("capacity_wait_s")
+        )
+        return _preflight_decks_request(request, request_path, for_launch=for_launch)
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command
         # list is one batch job, never sharded, so there is no ceiling to assess.
+        # A launch still selects its capacity-wait budget as `_run_batch` does,
+        # so a bad value is refused here, before any other member submits (#9930).
+        if for_launch:
+            _resolve_commands_capacity_wait(request)
         return {}
     # Anything else is a corner request: `load_request` already guarantees
     # `netlist` (and `analysis`) are present, so no further shape check is needed.
@@ -340,6 +420,7 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
         corner_count=len(points),
         timeout_s=resolved.timeout_s,
         check_runner=False,
+        for_launch=for_launch,
     )
     job_ceiling, _hosts = plan_batch_job(
         config,
@@ -352,12 +433,26 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
     return job_ceiling
 
 
+def _resolve_commands_capacity_wait(request: dict[str, Any]) -> CapacityWait:
+    """The capacity-wait budget a command-list launch selects (issue #9930).
+
+    ``sim_commands._run_batch`` resolves it inside :func:`resolve_batch_config`
+    with no flag, since ``--wait-for-capacity`` does not apply to command
+    lists: ``batch.capacity_wait_s``, else ``$KLT_BATCH_CAPACITY_WAIT_S``, else
+    ``0``. This makes the same two calls, so the preflight and the launch
+    refuse the same values, and only the value that gets selected."""
+    batch_spec = request.get("batch") or {}
+    return CapacityWait.resolve(
+        batch_spec, resolve_capacity_wait_s(batch_spec), None, env=True
+    )
+
+
 def _preflight_decks_request(
-    request: dict[str, Any], request_path: str
+    request: dict[str, Any], request_path: str, *, for_launch: bool
 ) -> dict[str, Any]:
     """Ceiling check for a ``decks[]`` member (issue #5337): a deck list is one
     batch job whose bound is the serial worst case of its units, sized exactly
-    as :func:`~klayout_tools.sim_decks._prepare_decks_batch` sizes it, via the
+    as :func:`~klayout_tools.sim_decks_batch._prepare_decks_batch` sizes it, via the
     shared :func:`deck_serial_worst_s`, and runs the same image-support
     assessment the submit path does."""
     import os
@@ -371,7 +466,11 @@ def _preflight_decks_request(
     )
     serial_worst_s = deck_serial_worst_s(units)
     config = resolve_batch_config(
-        request, corner_count=1, timeout_s=serial_worst_s, check_runner=False
+        request,
+        corner_count=1,
+        timeout_s=serial_worst_s,
+        check_runner=False,
+        for_launch=for_launch,
     )
     _assess_deck_support(request, config)
     return plan_deck_job(config, units, quiet=True, request=request)

@@ -9,24 +9,23 @@ import { Footer, type FooterProps } from "@/components/Footer";
  * `window.__KLT_DATA__` (see `scripts/prerender.mjs`) and read back by
  * `entry-client.tsx` to hydrate deterministically.
  *
- * The index route wraps its page in the shared `Header`/`Footer` chrome;
- * the detail route intentionally does not — matching the pre-migration
- * Astro site, where `[slug].astro` never rendered through `Layout.astro`.
+ * Both the index route and every per-block detail route share the `Header`
+ * and `Footer` site chrome.
  */
 export type PageData =
   | { page: "index"; layouts: Layout[]; footer: FooterProps }
-  | { page: "detail"; layout: Layout };
+  | { page: "detail"; layout: Layout; footer?: FooterProps };
 
 export function App({ data }: { data: PageData }) {
-  if (data.page === "detail") {
-    return <DetailPage layout={data.layout} />;
-  }
-
   return (
     <>
       <Header />
-      <IndexPage layouts={data.layouts} />
-      <Footer {...data.footer} />
+      {data.page === "detail" ? (
+        <DetailPage layout={data.layout} />
+      ) : (
+        <IndexPage layouts={data.layouts} />
+      )}
+      {data.footer && <Footer {...data.footer} />}
     </>
   );
 }

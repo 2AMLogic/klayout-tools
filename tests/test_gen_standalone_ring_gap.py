@@ -2,11 +2,13 @@
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import GenError, generate
 from test_gen_guard_ring_gap import _gap_port, _write_tech_lef
-from test_gen_guard_ring_gap import _isolate as _isolate
 from test_gen_guard_ring_gap import both_pdk_root as both_pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.mark.parametrize("generator", ["guard_ring", "well_island"])

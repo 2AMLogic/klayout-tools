@@ -85,6 +85,24 @@ def test_partial_ownership_reserves_the_port_before_placement_matching():
     assert mapping.graph_indices == (1, 0, 2)
 
 
+def test_multiple_faces_require_exclusive_geometry_ownership():
+    ports = [f"device@{i},0" for i in range(4)] + ["via@5,0"]
+    positions = [(0.0, 0.0), (3.0, 0.0)]
+    owners = [(0, 0), (0, 2), (1, 1), (1, 3)]
+    mapping, reason = map_device_terminals(ports, positions, assigned=owners)
+    assert reason is None and mapping.device_groups == ((0, 2), (1, 3))
+    for ambiguous in [owners[:-1], owners + [(0, 3)]]:
+        assert map_device_terminals(ports, positions, assigned=ambiguous) == (
+            None,
+            "terminal_mismatch",
+        )
+
+
+def test_network_rejects_inaccurate_spice_resistor_floor():
+    pairs = [[0.0, 1e-4], [1e-4, 0.0]]
+    assert reduce_terminal_network(pairs, minimum_ohm=1e-3) == (None, "singular_system")
+
+
 def _fake_terminal_ref(x: float, y: float) -> SimpleNamespace:
     """The one attribute chain ``_terminal_star_positions_um`` reads."""
     disp = SimpleNamespace(x=x, y=y)

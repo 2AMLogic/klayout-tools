@@ -160,7 +160,7 @@ def test_completed_run_is_rereported_offline_with_nothing_submitted(
     assert fleet.uploads == [] and fleet.launches() == launches
     assert second["status"] == first["status"]
     assert second["environment"]["resume"]["resumed_corners"] == 30
-    assert _job_ids(second) == []
+    assert _job_ids(second) == _job_ids(first) and len(_job_ids(first)) == 6
     assert _seeds(second) == _seeds(first)
     assert "reused all 30 unit(s) of a completed run" in capsys.readouterr().err
     # Still re-reportable on the next pass.
@@ -442,14 +442,19 @@ def test_batch_set_resume_submits_only_incomplete_members(tmp_path, monkeypatch)
 
     second = run_set()
     assert [r["status"] for r in second["requests"]] == ["pass", "pass"]
-    assert second["requests"][0]["job_ids"] == []
+    # Member 0 is re-reported from its record (#8379) and keeps the job ids of
+    # the run that produced its units (#9356); nothing was submitted for it.
+    assert second["requests"][0]["job_ids"] == first["requests"][0]["job_ids"]
     assert len(second["requests"][1]["job_ids"]) == 1
     assert [len(u) for u in fleet.uploads] == [5]  # member 1's lost shard only
     fleet.uploads.clear()
 
     third = run_set()
     assert [r["status"] for r in third["requests"]] == ["pass", "pass"]
-    assert [r["job_ids"] for r in third["requests"]] == [[], []]
+    assert [r["job_ids"] for r in third["requests"]] == [
+        r["job_ids"] for r in second["requests"]
+    ]
+    assert all(r["job_ids"] for r in third["requests"])
     assert fleet.uploads == []
     for entry in third["requests"]:
         report = json.loads(open(entry["report"]).read())

@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import gen, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import gen
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import generate
@@ -26,6 +27,8 @@ from klayout_tools.gen_res_serpentine import (
     _res_serpentine_layout,
     _res_serpentine_poly_min_space_um,
 )
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 #: The issue's request, as the pure-geometry helper takes it: sky130 xhigh
 #: end contact (0.19 x 2.0um -> a 2.2um-tall end pad), the 2.16um head and
@@ -42,15 +45,6 @@ _TABLE = [
     (4, [0.795, 0.21, 0.795], 149.55, (8.23, 151.71)),
     (6, [0.795, 0.21, 0.21, 0.21, 0.795], 99.63, (11.47, 101.79)),
 ]
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_gen.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture()

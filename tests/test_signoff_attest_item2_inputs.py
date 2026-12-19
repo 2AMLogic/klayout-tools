@@ -254,19 +254,198 @@ def test_checks_only_inventory_allows_geometry_regeneration_hash(tmp_path):
     assert _bind(repo, env)["status"] == "met"
 
 
-def test_bare_stream_hash_against_input_set_grades_stale_artifact(tmp_path):
+def _bare_stream_hash(stream: str) -> str:
+    return f"sha256:{sha256_file(stream)}"
+
+
+def _set_digest(stream: str, inv: str) -> str:
+    return _hash(build_stream_attestation(stream, inventory_path=inv))
+
+
+def test_check_reports_input_drift_for_a_valid_committed_claim(tmp_path, capsys):
     repo, stream = _inputs_repo(tmp_path)
     inv = _inv(repo, inputs=["tools/gen.py"])
+    digest = _set_digest(stream, inv)
+    committed = repo / "evidence" / "layout.json"
+    args = ["signoff", "--attest", "2", "--input", stream, "--inventory", inv]
+    claim = ["--generator", _GENERATOR, "--regenerated-hash", digest]
+    assert main([*args, *claim, "--output", str(committed)]) == 0
+    capsys.readouterr()
+
+    (repo / "tools" / "gen.py").write_text("print(2)\n")
+    check = [*args, "--check", str(committed), "--format", "json"]
+    assert main(check) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "drifted"
+    changes = {entry["field"]: entry for entry in report["drift"]}
+    assert changes["provenance.input.content_hash"]["committed"] == digest
+    assert "provenance.input.paths.1.content_hash" in changes
+    assert report["fresh"]["provenance"]["regeneration"]["regenerated_hash"] == digest
+
+    # Retyping that digest makes a claim about the current inputs.
+    assert main([*check, *claim]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert digest in error
+    assert changes["provenance.input.content_hash"]["fresh"] in error
+
+
+def test_cli_refuses_bare_stream_hash_with_inputs(tmp_path, capsys):
+    """Issue #9285: the grader compares a ``bytes`` claim against the set
+    digest, so a bare stream hash could only ever grade ``stale_artifact`` --
+    refuse it where the geometry sibling (#6382) is refused, before any
+    envelope is written."""
+    repo, stream = _inputs_repo(tmp_path)
+    inv = _inv(repo, inputs=["tools/gen.py"], checks=[_PASS])
+    bare, digest = _bare_stream_hash(stream), _set_digest(stream, inv)
+    assert bare != digest
+    output = repo / "evidence" / "layout.json"
+    capsys.readouterr()
+
+    code = main(
+        [
+            "signoff",
+            "--attest",
+            "2",
+            "--input",
+            stream,
+            "--inventory",
+            inv,
+            "--generator",
+            _GENERATOR,
+            "--regenerated-hash",
+            bare,
+            "--output",
+            str(output),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code == 1
+    stdout, stderr = capsys.readouterr()
+    assert stdout == ""
+    assert not output.exists()
+    message = json.loads(stderr)["error"]["message"]
+    assert bare in message and digest in message
+    assert "provenance.input.content_hash" in message
+
+
+def test_cli_set_digest_still_attests_with_inputs(tmp_path):
+    repo, stream = _inputs_repo(tmp_path)
+    inv = _inv(repo, inputs=["tools/gen.py"])
+    digest = _set_digest(stream, inv)
+    output = repo / "evidence" / "layout.json"
+
+    code = main(
+        [
+            "signoff",
+            "--attest",
+            "2",
+            "--input",
+            stream,
+            "--inventory",
+            inv,
+            "--generator",
+            _GENERATOR,
+            "--regenerated-hash",
+            digest,
+            "--output",
+            str(output),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code == 0
+    envelope = json.loads(output.read_text())
+    assert envelope["provenance"]["input"]["content_hash"] == digest
+    assert envelope["provenance"]["regeneration"]["regenerated_hash"] == digest
+
+
+def _legacy_envelope(repo: Path, stream: str, inv: str) -> Path:
+    """An envelope attested with the bare stream hash before the refusal
+    existed (issue #9285): a valid one with only its stored
+    ``provenance.regeneration.regenerated_hash`` replaced."""
+    legacy = build_stream_attestation(
+        stream,
+        inventory_path=inv,
+        generator=_GENERATOR,
+        regenerated_hash=_set_digest(stream, inv),
+    )
+    legacy["provenance"]["regeneration"]["regenerated_hash"] = _bare_stream_hash(stream)
+    committed = repo / "evidence" / "item2.json"
+    committed.write_text(render_envelope(legacy))
+    return committed
+
+
+@pytest.mark.parametrize("explicit", [True, False], ids=["explicit", "adopted"])
+def test_check_refuses_bare_stream_hash_with_inputs(tmp_path, capsys, explicit):
+    """``--check`` with the bare stream hash given explicitly, and a flag-free
+    ``--check`` that adopts it from the committed claim (issue #5572): both
+    used to report ``match`` on an envelope that can only grade
+    ``stale_artifact``."""
+    repo, stream = _inputs_repo(tmp_path)
+    inv = _inv(repo, inputs=["tools/gen.py"])
+    committed = _legacy_envelope(repo, stream, inv)
+    before = committed.read_bytes()
+    claim = (
+        ["--generator", _GENERATOR, "--regenerated-hash", _bare_stream_hash(stream)]
+        if explicit
+        else []
+    )
+    capsys.readouterr()
+
+    code = main(
+        [
+            "signoff",
+            "--attest",
+            "2",
+            "--input",
+            stream,
+            "--inventory",
+            inv,
+            *claim,
+            "--check",
+            str(committed),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code == 1
+    stdout, stderr = capsys.readouterr()
+    assert stdout == ""
+    message = json.loads(stderr)["error"]["message"]
+    assert _bare_stream_hash(stream) in message
+    assert _set_digest(stream, inv) in message
+    assert committed.read_bytes() == before
+
+
+@pytest.mark.parametrize("inventory", [None, {"checks": [_PASS]}])
+def test_bare_stream_hash_still_accepted_without_inputs(tmp_path, inventory):
+    repo, stream = _inputs_repo(tmp_path)
+    inv = _inv(repo, **inventory) if inventory else None
+    bare = _bare_stream_hash(stream)
+
     env = build_stream_attestation(
         stream,
         inventory_path=inv,
         generator=_GENERATOR,
-        regenerated_hash=f"sha256:{sha256_file(stream)}",
+        regenerated_hash=bare,
     )
 
-    item = _bind(repo, env)
-    assert item["status"] == "unmet"
-    assert item["reason"] == "stale_artifact"
+    assert env["provenance"]["regeneration"]["regenerated_hash"] == bare
+    assert _bind(repo, env)["status"] == "met"
+
+
+def test_claim_free_attestation_with_inputs_is_unchanged(tmp_path):
+    repo, stream = _inputs_repo(tmp_path)
+    env = build_stream_attestation(
+        stream, inventory_path=_inv(repo, inputs=["tools/gen.py"])
+    )
+
+    assert "regeneration" not in env["provenance"]
+    assert _bind(repo, env)["status"] == "met"
 
 
 def test_no_inputs_envelope_is_unchanged(tmp_path):

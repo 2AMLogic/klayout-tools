@@ -51,6 +51,15 @@ time="0.005598783493041992" sim_time_ns="520.0" ratio_time="92877.31891155304" /
 """
 
 _GCD_RTL = "module gcd(input wire clk); endmodule\n"
+#: `_COND_EXPR_SDF`'s twin keeps a delay alive, so the time-unit check (#7983)
+#: must resolve `cellx` / `u`; the declared module takes the 1ns default.
+_GCD_CELL_RTL = """\
+module cellx(input CLK, input D, input SETN, output Q); endmodule
+module gcd(input wire clk);
+  wire q;
+  cellx u(.CLK(clk), .D(clk), .SETN(clk), .Q(q));
+endmodule
+"""
 _TESTBENCH = "# stub testbench module -- never imported by these tests\n"
 
 _MINIMAL_SDF = """\
@@ -62,7 +71,8 @@ _MINIMAL_SDF = """\
 )
 """
 
-#: One `COND`-operator `IOPATH` (issue #5296's drop class): the pre-run
+#: One `COND`-operator `IOPATH` (issue #5296's drop class) with its bare twin
+#: (issue #9513: a twinless one is refused before the build): the pre-run
 #: normalization step records `iopath_cond_expression` -- count 1, arcs
 #: naming the CLK -> Q cell arc -- into `sdf_pre_dropped_counts`/`..._arcs`
 #: before the run starts.
@@ -77,6 +87,7 @@ _COND_EXPR_SDF = """\
     (INSTANCE u)
     (DELAY (ABSOLUTE
       (COND ~CLK&~D&SETN (IOPATH (posedge CLK) Q (0.1:0.1:0.1) (0.1:0.1:0.1)))
+      (IOPATH (posedge CLK) Q (0.1:0.1:0.1) (0.1:0.1:0.1))
     ))
   )
 )
@@ -96,8 +107,8 @@ def _write(path: Path, text: str) -> str:
     return str(path)
 
 
-def _request(tmp_path: Path, sdf_text: str) -> str:
-    _write(tmp_path / "gcd.v", _GCD_RTL)
+def _request(tmp_path: Path, sdf_text: str, rtl: str = _GCD_RTL) -> str:
+    _write(tmp_path / "gcd.v", rtl)
     _write(tmp_path / "test_gcd.py", _TESTBENCH)
     _write(tmp_path / "route.sdf", sdf_text)
     request = {
@@ -134,7 +145,7 @@ def test_cocotb_refusal_carries_the_drop_accounting(tmp_path, monkeypatch):
     post-run benign scan class (`timingcheck`) both survive into the raised
     error's `details`, merged exactly as the success report would have
     merged them."""
-    request_path = _request(tmp_path, _COND_EXPR_SDF)
+    request_path = _request(tmp_path, _COND_EXPR_SDF, _GCD_CELL_RTL)
     _stub_runner(
         monkeypatch,
         _FakeRunner(
@@ -181,7 +192,7 @@ def test_refusal_with_no_dropped_class_has_no_details(tmp_path, monkeypatch):
 
 
 def test_cli_error_envelope_carries_sdf_dropped(tmp_path, monkeypatch, capsys):
-    request_path = _request(tmp_path, _COND_EXPR_SDF)
+    request_path = _request(tmp_path, _COND_EXPR_SDF, _GCD_CELL_RTL)
     _stub_runner(
         monkeypatch,
         _FakeRunner(
@@ -280,15 +291,15 @@ def test_verilog_top_integration_refusal_carries_the_drop_accounting(tmp_path):
     assert set(dropped) == {"iopath_cond_expression"}
     assert dropped["iopath_cond_expression"]["count"] == 1
     assert dropped["iopath_cond_expression"]["arcs"] == [
-        {"celltype": "cellx", "from": "CLK", "to": "Q"}
+        {"celltype": "and_cell", "from": "A", "to": "Y"}
     ]
 
 
 _AND2_COND_CELL = (
-    '  (CELL (CELLTYPE "cellx") (INSTANCE u)\n'
+    '  (CELL (CELLTYPE "and_cell") (INSTANCE nosuch)\n'
     "    (DELAY (ABSOLUTE\n"
-    "      (COND ~CLK&~D&SETN (IOPATH (posedge CLK) Q "
-    "(0.1:0.1:0.1) (0.1:0.1:0.1)))\n"
+    "      (COND ~A&~B (IOPATH A Y (0.1:0.1:0.1) (0.1:0.1:0.1)))\n"
+    "      (IOPATH A Y (0.1:0.1:0.1) (0.1:0.1:0.1))\n"
     "    )))\n"
 )
 

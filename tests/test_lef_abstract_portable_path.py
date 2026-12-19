@@ -18,12 +18,12 @@ from pathlib import Path
 import pytest
 
 import test_lef_abstract as base
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
 from klayout_tools.lef_abstract_no_layout import tech_lef_reference
 from klayout_tools.pdk_root_token import expand_pdk_root_token
 
-_isolate_pdk = base._isolate_pdk
 _make_pdk_install = base._make_pdk_install
 
 _TECH_LEF_RELATIVE = (

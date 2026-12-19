@@ -34,7 +34,13 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from . import _warn, device_multiplier_lint, env_provenance, sim_provenance
+from . import (
+    _warn,
+    device_multiplier_lint,
+    env_provenance,
+    env_provenance_repo,
+    sim_provenance,
+)
 from . import sim_staging as sim_staging
 from ._batch_common import apply_unrun_signal
 from ._provenance import sha256_file
@@ -378,7 +384,7 @@ def resume_environment(
         "resume": {
             "resumed_corners": resumed_corners,
             "checkpoint_path": env_provenance.repo_relative_path(
-                checkpoint_path, repo_root=repo_root
+                checkpoint_path, repo_root=env_provenance_repo.output_root(repo_root)
             ),
             "checkpoint_retained": checkpoint_retained,
         }
@@ -465,6 +471,9 @@ def _multiplier_sources(
     if staged.netlist.content is not None:
         sources[root_name] = (staged.netlist.content, None)
     netlist_real = os.path.realpath(netlist_path)
+    env_provenance_repo.prime_exclusions(  # one git call for the closure (#9460)
+        repo_root, [item.source_path or item.local_path for item in staged.includes]
+    )
     for item in staged.includes:
         path = item.source_path or item.local_path
         assert path is not None

@@ -10,6 +10,9 @@ bindings (issue #3014) and the connectivity-derived anchors (issue #9146).
 here, learns which the comparer confirmed (:func:`_same_nets_hint_outcomes`,
 so a refused pair is not also reported as a generic ``topology`` entry), and
 reports each refused pair once, with ``details`` telling the sources apart.
+The refused anchor of a pin that is open on the layout side is re-worded
+after the compare, once the two circuits have been read for open pins
+(:func:`_mark_open_pin_anchor_refusals`, issue #9928).
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import Any, NamedTuple
 
 from .lvs_base import CATEGORY_HINTS_REJECTED, DERIVED_NET_ANCHOR_METHOD
 from .lvs_mismatch import _mismatch, _NetKey
-from .lvs_net_identity import lookup
+from .lvs_net_identity import NULL_NET_ANCHORS, lookup
 
 
 def _same_nets_assertion_pairs(
@@ -93,6 +96,14 @@ def _same_nets_rejection_description(
     Issue #9146 adds the connectivity-derived anchor, which points at
     ``options.derive_net_anchors`` the same way and keeps the two refusal
     shapes above.
+
+    An anchor's text is written for a pin whose two sides disagree about
+    what it is wired to. The anchor of a pin that is *open* on the layout
+    side is refused too, and that pin's entry is re-worded after the compare
+    (:func:`_mark_open_pin_anchor_refusals`, issue #9928): the refusal is
+    then a consequence of the open pin, which its ``pin.open`` entry
+    diagnoses, and the permuted-bus text and its advice to switch anchoring
+    off would point away from the defect.
     """
     if provenance is None:
         if refused_after_pairing:
@@ -147,6 +158,63 @@ def _same_nets_rejection_description(
     )
 
 
+def _open_pin_anchor_rejection_description(pin_name: str) -> str:
+    """The ``hints.rejected`` description for the refused anchor of a
+    top-level pin that is open on the layout side (issue #9928). The
+    ``pin.open`` entry for the same pin in the same ``mismatches[]`` is the
+    diagnosis, so this one names the open pin as the reason the pairing
+    could not be confirmed, blames no permuted bus and does not point at
+    switching anchoring off: on a large regular array that is the compare
+    which reaches no verdict, and it would not wire the pin anyway."""
+    return (
+        f"top-level pin '{pin_name}' is declared on both sides, so "
+        "options.anchor_top_level_pins asserted that its layout net and its "
+        "reference net are the same node -- and the comparer could not "
+        "confirm that pairing because the layout pin is open: its layout net "
+        "touches no device terminal and no subcircuit pin. The pin.open "
+        "entry for this pin in the same mismatches[] is the diagnosis (a cut "
+        "in the pin's top-level wire is the ordinary cause); the refusal "
+        "follows from the open pin, and switching anchoring off would not "
+        'wire it (see docs/cli/lvs.md, "pin.open")'
+    )
+
+
+def _mark_open_pin_anchor_refusals(
+    mismatches: Sequence[dict[str, Any]],
+    open_pin_findings: Sequence[dict[str, Any]],
+) -> None:
+    """Issue #9928: mark in place, in ``mismatches``, every refused
+    automatic top-level-pin anchor whose pin an entry of
+    ``open_pin_findings`` -- the ``pin.open`` entries
+    :func:`~klayout_tools.lvs_pin_interface._open_top_level_pin_findings`
+    returned for the same compare -- names as open.
+
+    The refusal is classified here before the compared circuits are read
+    for open pins, so it is built with the permuted-bus text; a marked
+    entry gains ``details.pin_open: true`` and the
+    :func:`_open_pin_anchor_rejection_description` text, so a reader can
+    tell an open pin from a swapped one from the report. Pin names pair by
+    their upper-cased spelling, the one an anchor carries (``pin.open``
+    spells the pin as the reference does). An anchor refused for any other
+    reason, a hand-written refusal (``details`` is ``null``) and a derived
+    anchor's refusal are left exactly as built, as is everything when no
+    pin is open."""
+    open_pins = {str(entry["details"]["pin"]).upper() for entry in open_pin_findings}
+    for entry in mismatches:
+        details = entry.get("details")
+        if (
+            not open_pins
+            or entry["category"] != CATEGORY_HINTS_REJECTED
+            or not isinstance(details, dict)
+            or details.get("anchored_top_level_pin") not in open_pins
+        ):
+            continue
+        details["pin_open"] = True
+        entry["description"] = _open_pin_anchor_rejection_description(
+            details["anchored_top_level_pin"]
+        )
+
+
 def _same_nets_rejections(
     logger: Any,
     hint_outcomes: _SameNetsHintOutcomes,
@@ -199,12 +267,19 @@ def _same_nets_rejections(
                         "layout",
                         None if top_scope is None else (top_scope, layout_name),
                     ),
+                    # Issue #9342: the hint names nets, it hands over no net
+                    # object to read terminals off -- null, never omitted.
+                    "layout_structural_id": None,
                     "reference": reference_name,
                     "reference_id": lookup(
                         net_ids,
                         "reference",
                         None if top_scope is None else (top_scope, reference_name),
                     ),
+                    "reference_structural_id": None,
+                    # Issue #9810: nor does it name a circuit or a drawn
+                    # shape -- the same four nulls every name-only net has.
+                    **NULL_NET_ANCHORS,
                 },
                 details=provenance,
             )

@@ -178,7 +178,11 @@ def macro_liberty_paths(
 
 
 def missing_lef_master_hint(
-    text: str, *, field: str = "request.macros", blackbox_form: bool = False
+    text: str,
+    *,
+    field: str = "request.macros",
+    blackbox_form: bool = False,
+    macros: list[dict[str, Any]] | None = None,
 ) -> str | None:
     """``None``, or an actionable hint that an OpenROAD run failed because
     the netlist instantiates a master no ``read_lef`` ever loaded -- the
@@ -201,12 +205,26 @@ def missing_lef_master_hint(
         return None
     master = match.group("master")
     instance = match.group("instance")
-    hint = (
-        f"instance '{instance}' is a hard macro ('{master}') with no "
-        f"physical view loaded: declare it in {field} as "
-        f'{{"cell": "{master}", "lef": "<{master}.lef>"}} (add a per-corner '
-        '"lib" to time it too)'
-    )
+    hint = f"instance '{instance}' has no physical view for LEF master '{master}'"
+    candidates = [
+        (i, macro["lef_master"])
+        for i, macro in enumerate(macros or [])
+        if macro.get("lef_master") not in (None, master)
+        and macro.get("instance", instance) == instance
+    ]
+    if len(candidates) == 1:
+        index, lef_master = candidates[0]
+        hint += (
+            f". {field}[{index}].lef declares MACRO '{lef_master}'. If it supplies "
+            f"this instance, set {field}[{index}].cell to the netlist module "
+            f"'{master}' to bind the LEF to it"
+        )
+    else:
+        hint += (
+            f': declare it in {field} as {{"cell": "{master}", "lef": "<macro.lef>"}} '
+            '(add a per-corner "lib" to time it too). If its LEF is already declared, '
+            f"set its cell to the netlist module '{master}' to bind the LEF to it"
+        )
     if blackbox_form:
         hint += (
             f'; with no LEF at all, declare {{"cell": "{master}"}} alone to '

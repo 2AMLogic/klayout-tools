@@ -1,4 +1,4 @@
-"""Clean up an isolated OpenROAD process group and its Docker container."""
+"""Wait for and clean up an isolated OpenROAD process group and its container."""
 
 from __future__ import annotations
 
@@ -58,6 +58,46 @@ def _termination_signals() -> Iterator[Callable[[], None]]:
             pending.signum != signal.SIGINT or not pending.armed
         ):
             signal.raise_signal(pending.signum)
+
+
+#: Seconds the driver waits for the engine before re-entering that wait
+#: (issue #9715). Not a stage deadline: every expiry is retried, so a stage
+#: may run for as long as it needs.
+#:
+#: CPython runs a Python-level signal handler only from the eval loop. The C
+#: handler just trips a flag, so a termination signal that arrives while the
+#: main thread is already inside C code on its way into a blocking syscall
+#: is not acted on until that syscall returns. The driver used to block for
+#: the whole stage in one wait, so SIGTERM / SIGHUP / Ctrl-C landing in that
+#: window reproduced the #5726 failure: no container kill and no
+#: ``interrupted`` record until the engine exited by itself. Re-entering the
+#: wait every :data:`~_WAIT_INTERVAL_S` bounds that deferral to one interval.
+_WAIT_INTERVAL_S = 1.0
+
+
+def _communicate(
+    proc: subprocess.Popen,
+) -> tuple[str | bytes | None, str | bytes | None]:
+    """``proc.communicate()`` re-entered at every expiry of the wait interval.
+
+    Each call blocks for at most :data:`~_WAIT_INTERVAL_S`, so the eval loop
+    gets the main thread back that often and runs the handler
+    :func:`_termination_signals` armed. Retrying after ``TimeoutExpired`` is
+    supported by ``Popen.communicate``: the output read so far is kept, and
+    the call that finally sees the engine exit returns the complete streams,
+    file-backed or pipe-backed alike.
+
+    Only the expiry of the engine's own interval is retried: CPython tags it
+    with the interval or with the time left in it, never more. A
+    ``TimeoutExpired`` carrying a longer ``timeout`` is a runner's own
+    deadline and propagates to the stage's ``timed_out`` path.
+    """
+    while True:
+        try:
+            return proc.communicate(timeout=_WAIT_INTERVAL_S)
+        except subprocess.TimeoutExpired as exc:
+            if exc.timeout is None or exc.timeout > _WAIT_INTERVAL_S:
+                raise
 
 
 #: Seconds :func:`_kill_openroad_run` waits after the process-group SIGTERM

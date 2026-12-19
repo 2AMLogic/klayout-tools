@@ -1,7 +1,9 @@
 """Wording and diagnostic builders for the MOS width bin-range heuristic.
 
 The culprit search (``sim._find_width_ceiling_culprit``) stays in
-:mod:`klayout_tools.sim`; this module owns the width threshold it selects on
+:mod:`klayout_tools.sim`, reading cards through
+:func:`klayout_tools.sim_model_bins.iter_mos_cards` like the bin lookup does;
+this module owns the width threshold it selects on
 (:data:`MODEL_WIDTH_CEILING_UM`) and only renders its result, shared by the
 post-hoc ``model_bin_range`` message and the non-fatal pre-run
 ``model_bin_range_preflight`` warning (issue #4976). The selection keys on

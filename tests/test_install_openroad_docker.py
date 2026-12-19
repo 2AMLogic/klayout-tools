@@ -12,11 +12,12 @@ import shutil
 import signal
 import stat
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
+
+from _openroad_driver_support import DriverRun
 
 SCRIPT = (
     Path(__file__).resolve().parent.parent / "scripts" / "install-openroad-docker.sh"
@@ -223,57 +224,25 @@ def test_driver_group_signal_reaps_wrapper_container(
     tmp_path: Path, sig, poll_s
 ) -> None:
     _install(tmp_path, {})
-    running = tmp_path / "container.running"
-    env = _wrapper_env(tmp_path, {"STUB_RUNNING": str(running), "DOCKER_HOLD_S": "30"})
-    env["PATH"] = str(tmp_path / "dest") + os.pathsep + env["PATH"]
-    env["PYTHONPATH"] = str(SCRIPT.parents[1] / "src")
-    (tmp_path / "stage.tcl").write_text("exit")
-    driver = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "from klayout_tools._openroad_engine import run_openroad; "
-            "run_openroad('stage.tcl', 'metrics.json', error_cls=RuntimeError, "
-            f"container_id_wait_s={poll_s})",
-        ],
-        env=env,
-        cwd=tmp_path,
-        start_new_session=True,
+    # The hold outlasts the post-signal deadline, so a driver that ignores
+    # the signal fails on that deadline with its evidence, not on a later
+    # normal exit.
+    run = DriverRun.start(
+        tmp_path, _wrapper_env(tmp_path, {"DOCKER_HOLD_S": "60"}), poll_s
     )
-    wrapper_pid = None
     try:
-        deadline = time.monotonic() + 10
-        while True:
-            # Cover a recorded launch ID and one emitted after the poll expired.
-            if running.exists():
-                wrapper_pid = int(running.read_text())
-                if any(
-                    STUB_CID in p.read_text()
-                    for p in tmp_path.glob(
-                        "openroad-logs/*/"
-                        + ("invocation.json" if poll_s else "container.cid")
-                    )
-                ):
-                    break
-            assert time.monotonic() < deadline, "wrapper never reported the container"
-            time.sleep(0.02)
-        assert os.getpgid(wrapper_pid) != driver.pid
-        os.killpg(driver.pid, sig)
-        assert driver.wait(timeout=10) == -sig
-        assert not running.exists(), "the container survived the driver"
+        wrapper_pid = run.wait_for_wrapper(STUB_CID, recorded=bool(poll_s))
+        assert os.getpgid(wrapper_pid) != run.driver.pid
+        run.signal(sig)
+        assert run.driver.returncode == -sig
+        assert not run.running.exists(), "the container survived the driver"
         record = json.loads(
             next(tmp_path.glob("openroad-logs/*/invocation.json")).read_text()
         )
         assert record["outcome"] == "interrupted"
         assert record["container_id"] == STUB_CID
     finally:
-        if wrapper_pid and running.exists():
-            try:
-                os.killpg(wrapper_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        driver.kill()
-        driver.wait(timeout=5)
+        run.reap()
 
 
 def test_wrapper_uses_the_invocations_cidfile_and_label(tmp_path: Path) -> None:

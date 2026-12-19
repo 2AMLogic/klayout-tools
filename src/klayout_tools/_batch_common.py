@@ -281,7 +281,7 @@ def resolve_batch_config(
             {"models": {"pdk": pdk}},
             corner_count=1,
             timeout_s=timeout_s,
-            sim_image_profiles=False,
+            image_profiles=None,
         )
     except (SimError, sim_batch.BatchError) as exc:
         raise _ctor(err_cls)(

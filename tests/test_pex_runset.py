@@ -33,6 +33,7 @@ from klayout_tools.pex_runset import (
 from test_extract_runset import _inputs, _run
 from test_extract_runset import fake_klayout as fake_klayout
 from test_pex import _write_harness, resistor_layout
+from test_pex_pin_controls import DEVICE_ONLY_KEYS
 
 NMOS_PARAMS = ["AD", "AS", "L", "PD", "PS", "W"]
 W_L = {"W": ("w", "u"), "L": ("l", "u")}
@@ -62,9 +63,9 @@ def _extract_only(tmp_path, *, runset=None, deck=None, n_dev=1, **kwargs):
 
 
 def test_extract_options_bundle_maps_the_run_extract_arguments():
-    """Issue #7818: :class:`PexExtractOptions` is the one place the 24
+    """Issue #7818: :class:`PexExtractOptions` is the one place the 27
     extraction options map onto ``run_extract``'s kwargs (emission switches
-    included) and the device-only leg's 9-option subset."""
+    included) and the device-only leg's 12-option subset."""
     import inspect
 
     from klayout_tools.extract import run_extract
@@ -88,21 +89,13 @@ def test_extract_options_bundle_maps_the_run_extract_arguments():
     defaults = DEFAULT_EXTRACT_OPTIONS.run_extract_kwargs()
     assert set(defaults) == set(kwargs)
     assert all(value is None or value is False for value in defaults.values())
-    # The device-only leg serves exactly the 9 parasitics-free options
-    # (issue #3298: the parasitics-only options are not passed).
+    # The device-only leg serves exactly the 12 parasitics-free options
+    # (issue #3298: the parasitics-only options are not passed; issue #9556
+    # added the three pin-promotion controls -- the names are pinned beside
+    # their own tests).
     device_only = options.device_only_kwargs()
     assert set(device_only) <= accepted
-    assert set(device_only) == {
-        "top",
-        "pdk_variant",
-        "pdk_root",
-        "deck_options",
-        "declared_pins",
-        "rename_declared_pins",
-        "tie_declared_pins",
-        "label_layers",
-        "device_models",
-    }
+    assert set(device_only) == DEVICE_ONLY_KEYS
 
 
 def test_runset_route_states_engine_and_that_no_parasitics_are_carried(

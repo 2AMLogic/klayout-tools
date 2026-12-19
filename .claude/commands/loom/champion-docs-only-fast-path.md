@@ -60,7 +60,7 @@ docs_only_fast_path_check() {
 # variable). Do not re-fetch it and never substitute a marker or the PR body.
 FAST_PATH_RESULT=$(printf '%s\n' "$FAST_PATH_FILES" | docs_only_fast_path_check)
 
-# Closing-link condition (#14182), mirrored from judge.md Step 3 (mirrored, not
+# Closing-link condition (#14182), mirrored from judge-docs-only-fast-path.md Step 3 (mirrored, not
 # shared; test-docs-only-fast-path.sh pins both copies). A docs-only diff that
 # auto-closes an issue on merge is not a docs-only change. Fails closed: a read
 # that errored or returned no "closers=" proof is NOT ELIGIBLE, never "no closers".
@@ -91,7 +91,7 @@ if [ "$FAST_PATH_RESULT" = "ELIGIBLE" ]; then
   FAST_PATH_RESULT=$(docs_only_fast_path_closing_check "$PR_NUMBER")
 fi
 
-# WORK_PLAN plan-body region gate (#15220), mirrored from judge.md Step 5
+# WORK_PLAN plan-body region gate (#15220), mirrored from judge-docs-only-fast-path.md Step 5
 # (mirrored, not shared; test-docs-only-fast-path.sh pins both copies). A
 # Guide tick once hand-wrote the `guide:plan-body` region and put free prose
 # where the `WORK_PLAN check:` receipt line belongs; this gate re-derives the

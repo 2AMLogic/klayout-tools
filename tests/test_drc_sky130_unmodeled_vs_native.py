@@ -1,11 +1,10 @@
-"""Every native sky130A DRC rule id is implemented, disclosed or untriaged (#5233).
+"""Every native sky130A DRC rule id is implemented or disclosed (#5233, #5242).
 
 ``coverage.unmodeled_rules`` is the deck's disclosure of what a ``clean``
 verdict does not cover. This test diffs the native rule-id set (a checked-in
 snapshot, so it runs without an installed PDK) against the ids the curated deck
-cites in rule ``provenance`` plus ``UNMODELED_RULES``. Ids in neither are
-tracked in a frozen "untriaged" list that may only shrink, so a new native id
-(or a removed disclosure) fails here instead of passing silently.
+cites in rule ``provenance`` plus ``UNMODELED_RULES``. An id in neither fails
+here, so a new native id (or a removed disclosure) cannot pass silently.
 """
 
 from __future__ import annotations
@@ -32,16 +31,14 @@ def _ids(name: str) -> set[str]:
 
 
 NATIVE = _ids("sky130_native_rule_ids.txt")
-UNTRIAGED = _ids("sky130_native_rule_ids_untriaged.txt")
 _DECK_BY_ID = {r.id: r for r in deck_mod.DECK}
 
 IMPLEMENTED = {r.provenance.rule_id for r in deck_mod.DECK if r.provenance is not None}
 IMPLEMENTED |= {n for n, deck_id in NATIVE_ALIASES.items() if deck_id in _DECK_BY_ID}
 # <layer>_OFFGRID / <layer>_angle are implemented by the deck's ongrid/angle rules,
-# which cite the official x.1b/x.2*/x.3a ids in provenance (#5254). Only the
-# stems triaged so far are credited here; the remaining stems stay UNTRIAGED
-# until their own slice of #5242 lands (and then widens this set). The metal /
-# mf / nsm / pad / rpm stems are credited via NATIVE_ALIASES above (#5252).
+# which cite the official x.1b/x.2*/x.3a ids in provenance (#5254). The stems
+# listed here are credited through that map; the others are credited via
+# NATIVE_ALIASES above (#5252) or cite the native id in provenance directly.
 _ALIAS_STEMS = (
     "areaid_re",
     "diff",
@@ -93,18 +90,10 @@ def test_cut_rectangularity_is_disclosed_beside_the_size_rules():
 
 
 def test_no_native_rule_is_silently_uncovered():
-    missing = sorted(NATIVE - IMPLEMENTED - UNMODELED - UNTRIAGED)
+    missing = sorted(NATIVE - IMPLEMENTED - UNMODELED)
     assert not missing, (
-        "native sky130A rule ids neither implemented, in UNMODELED_RULES, nor "
-        f"in the untriaged list: {missing}"
+        f"native sky130A rule ids neither implemented nor in UNMODELED_RULES: {missing}"
     )
-
-
-def test_untriaged_list_only_shrinks():
-    stale = sorted(UNTRIAGED - NATIVE)
-    resolved = sorted(UNTRIAGED & (IMPLEMENTED | UNMODELED))
-    assert not stale, f"untriaged ids that are not native ids: {stale}"
-    assert not resolved, f"already covered, remove from the untriaged list: {resolved}"
 
 
 def _make_nwell_layout() -> kdb.Layout:

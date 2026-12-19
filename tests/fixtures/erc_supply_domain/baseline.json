@@ -90,7 +90,8 @@
       "32/0",
       "55/0"
     ],
-    "well_assertion_coverage": []
+    "well_assertion_coverage": [],
+    "well_selection_coverage": []
   },
   "ties_disclosure": null,
   "provenance": {

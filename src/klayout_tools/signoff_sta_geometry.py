@@ -1,5 +1,6 @@
 """`sta` envelope-level grading for T1 item 5 (issue #7711): the top-level
-``status`` guard and the opt-in ``require_routed_geometry`` requirement.
+``status`` guard, the opt-in ``require_routed_geometry`` requirement, and the
+opt-in ``require_measured_hold_slack`` requirement (issue #9742).
 
 ``status`` (default behaviour):
 
@@ -23,6 +24,21 @@ string, missing, ``null`` and non-string all fail closed). Off by default, so
 existing citations grade unchanged -- the same additive shape as
 ``require_annotation_complete`` (#3258) and ``require_complete_constraints``
 (#5234).
+
+``require_measured_hold_slack`` (opt-in, issue #9742):
+
+The baseline timing rule (:func:`~.signoff._sta_timing_passed`) accepts a
+corner's ``worst_hold_slack_ns`` of ``None`` -- no hold path to measure, e.g.
+a purely combinational design -- so a corner whose hold slack was never
+reported reads exactly like one whose hold slack was measured and clean, and
+a setup-and-hold claim can rest its hold half on nothing. An evidence entry
+citing a `sta` envelope may set ``"require_measured_hold_slack": true``;
+every graded corner (the baseline rule's own corner set) must then report a
+number. One that reports ``null``, nothing or a malformed value grades
+``unmet``/``check_failed`` with ``detail.sta_hold_slack_unmeasured`` naming
+each affected corner and the value it reported. A negative slack is still a
+measurement, so the baseline rule alone fails it. Off by default, so a
+combinational-only design grades as it always has.
 """
 
 from __future__ import annotations
@@ -30,7 +46,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .signoff_sta_constraints import sta_annotation_refusal, sta_constraint_refusal
+from ._jsonnum import is_number
+from .signoff_sta_constraints import (
+    _scopes,
+    sta_annotation_refusal,
+    sta_constraint_refusal,
+)
 
 _REASON_CHECK_FAILED = "check_failed"
 
@@ -41,6 +62,7 @@ STA_BOOL_OPTIONS = (
     "require_annotation_complete",
     "require_complete_constraints",
     "require_routed_geometry",
+    "require_measured_hold_slack",
 )
 
 
@@ -92,13 +114,95 @@ def sta_geometry_refusal(
     )
 
 
+def _hold_slack_shortfall(scope: Mapping[str, Any], *, flat: bool) -> dict[str, Any]:
+    """One corner whose ``worst_hold_slack_ns`` is not a number, carrying the
+    value it reported (``None`` for an absent key, as for JSON ``null``).
+
+    A flat envelope's single corner is identified as such when the envelope
+    gives it no name, rather than left as an anonymous ``None``."""
+    corner = scope.get("corner")
+    shortfall = {
+        "corner": corner,
+        "worst_hold_slack_ns": scope.get("worst_hold_slack_ns"),
+    }
+    if flat and not (isinstance(corner, str) and corner):
+        shortfall["single_corner"] = True
+    return shortfall
+
+
+def sta_hold_slack_shortfalls(envelope: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Corners of a `klt sta` envelope whose ``worst_hold_slack_ns`` is not a
+    number, as ``{corner, worst_hold_slack_ns}`` entries in envelope order
+    (issue #9742).
+
+    Graded over the same corner set as the baseline timing rule: every
+    ``corners[]`` entry of a multi-corner response, or the flat envelope
+    itself. ``is_number`` is that rule's own test, so the two agree on what a
+    measurement is: a negative value is one (the rule fails it; it is not
+    listed), while a ``null``, absent or malformed value is listed -- the
+    malformed ones on a citation the rule has already failed. A response with
+    no usable ``corners[]`` entry has no corner to list.
+    """
+    flat = not isinstance(envelope.get("corners"), list)
+    return [
+        _hold_slack_shortfall(scope, flat=flat)
+        for scope in _scopes(envelope)
+        if not is_number(scope.get("worst_hold_slack_ns"))
+    ]
+
+
+def sta_hold_slack_detail(
+    check_kind: str, spec: Mapping[str, Any], envelope: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``{"sta_hold_slack_unmeasured": [...]}`` for a cited `sta` envelope with
+    an unmeasured corner when the entry opted in; ``{}`` when off, another
+    kind, or every corner reports a number.
+
+    Both of an `sta` citation's failure routes read this: the opt-in's own
+    refusal (:func:`sta_hold_slack_refusal`) and the baseline rule's
+    (:func:`sta_failure_detail`), so a malformed value that already fails that
+    rule still names its corner.
+    """
+    if check_kind != "sta" or spec.get("require_measured_hold_slack") is not True:
+        return {}
+    shortfalls = sta_hold_slack_shortfalls(envelope)
+    return {"sta_hold_slack_unmeasured": shortfalls} if shortfalls else {}
+
+
+def sta_hold_slack_refusal(
+    check_kind: str, spec: Mapping[str, Any], envelope: Mapping[str, Any]
+) -> tuple[str, str, None, dict[str, Any]] | None:
+    """The ``unmet`` grade for a cited `sta` envelope with an unmeasured hold
+    slack when the entry opted in; ``None`` when off, not ``sta``, or every
+    graded corner reports a number."""
+    detail = sta_hold_slack_detail(check_kind, spec, envelope)
+    if not detail:
+        return None
+    return "unmet", _REASON_CHECK_FAILED, None, detail
+
+
+def sta_failure_detail(
+    check_kind: str, spec: Mapping[str, Any], envelope: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The `sta` fragments of a *non-passing* citation's failure ``detail``:
+    the envelope's own non-``ok`` ``status`` (:func:`sta_status_detail`) and,
+    under the opt-in, its unmeasured hold slack (:func:`sta_hold_slack_detail`).
+    ``{}`` for every other kind."""
+    return {
+        **sta_status_detail(check_kind, envelope),
+        **sta_hold_slack_detail(check_kind, spec, envelope),
+    }
+
+
 def sta_opt_in_refusal(
     check_kind: str, spec: dict[str, Any], envelope: dict[str, Any]
 ) -> tuple[str, str, None, dict[str, Any]] | None:
     """The first ``unmet`` grade among the `sta` opt-in requirements an
-    evidence entry set: annotation, constraints, then routed geometry."""
+    evidence entry set: annotation, constraints, routed geometry, then
+    measured hold slack."""
     return (
         sta_annotation_refusal(check_kind, spec, envelope)
         or sta_constraint_refusal(check_kind, spec, envelope)
         or sta_geometry_refusal(check_kind, spec, envelope)
+        or sta_hold_slack_refusal(check_kind, spec, envelope)
     )

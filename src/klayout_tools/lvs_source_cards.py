@@ -8,7 +8,8 @@ failed at the read: exit 1, an error envelope on stderr, no report, and no
 request option to drop the cards. ``reference.source_cards`` opts in, per
 element letter, to one stated LVS treatment (``"open"`` or ``"short"``) that
 is applied to the reference *text* before KLayout parses it, so the committed
-report binds the unmodified file.
+report binds the unmodified file. ``klayout-runset`` stages the same filter,
+``"open"`` only (:func:`filter_source_cards`; issue #9316).
 
 Kept out of :mod:`klayout_tools.lvs`, which is size-ratcheted: this module
 imports nothing from it (``LvsError`` comes from
@@ -26,6 +27,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from ._spice_text import strip_spice_inline_comment
 from .lvs_base import LvsError
 from .netlist_normalize import quote_spice_includes, tokenize
 
@@ -45,6 +47,10 @@ SOURCE_CARD_LETTERS = ("I", "V")
 #: What a selected card does to the connectivity of its two nodes: ``open``
 #: leaves them distinct, ``short`` joins them in the circuit owning the card.
 SOURCE_CARD_ACTIONS = ("open", "short")
+
+#: Engines that accept ``reference.source_cards``: ``klayout`` (both
+#: treatments) and ``klayout-runset`` (``"open"`` only; issue #9316).
+SOURCE_CARD_ENGINES = ("klayout", "klayout-runset")
 
 #: KLayout's SPICE reader files elements written outside every ``.subckt``
 #: under this circuit name.
@@ -83,10 +89,11 @@ def parse_source_cards(value: Any, form: str, engine: str) -> dict[str, str] | N
     values are ``"open"``/``"short"``. A non-object value, an empty object, an
     unsupported letter, another value, or one letter named twice with
     different actions is a request error -- never a silent no-op. So is an
-    explicit value on an engine other than ``"klayout"`` (the
-    policy is applied to the reference netlist ``klt lvs`` reads itself; the
+    explicit value on an engine outside :data:`SOURCE_CARD_ENGINES` (the
+    policy is applied to the reference netlist ``klt lvs`` stages itself; the
     netgen engine has no equivalent hook in this scope) or beside
     ``form: "gate-level-verilog"`` (Verilog carries no SPICE source cards).
+    ``"klayout-runset"`` accepts ``"open"`` only (issue #9316).
     """
     if value is None:
         return None
@@ -122,11 +129,19 @@ def parse_source_cards(value: Any, form: str, engine: str) -> dict[str, str] | N
                 f"different actions ({policy[key]!r} and {action!r})"
             )
         policy[key] = action
-    if engine != "klayout":
+    _refuse_unsupported_policy(policy, form, engine)
+    return policy
+
+
+def _refuse_unsupported_policy(
+    policy: Mapping[str, str], form: str, engine: str
+) -> None:
+    """Refuse a resolved ``policy`` that ``form`` or ``engine`` cannot apply."""
+    if engine not in SOURCE_CARD_ENGINES:
         raise LvsError(
-            "request.reference.source_cards is only supported for engine "
-            "'klayout' -- it filters the reference netlist klt lvs reads "
-            "itself before the compare, and the netgen engine has no "
+            "request.reference.source_cards is only supported for engines "
+            "'klayout' and 'klayout-runset' -- it filters the reference "
+            "netlist before it is read, and the netgen engine has no "
             'equivalent hook in this scope (see docs/cli/lvs.md, "Engine")'
         )
     if form == "gate-level-verilog":
@@ -135,19 +150,40 @@ def parse_source_cards(value: Any, form: str, engine: str) -> dict[str, str] | N
             '"gate-level-verilog" reference, which is Verilog and carries no '
             "SPICE source cards -- omit it for that reference.form"
         )
-    return policy
+    if engine != "klayout" and "short" in policy.values():
+        raise LvsError(_short_refusal(policy, engine))
 
 
-def _logical_line(lines: Sequence[str], start: int) -> tuple[int, str]:
-    """``(index past the card, card text)`` for the logical line that begins
-    at ``lines[start]``: every following ``+`` continuation is folded onto it
-    with a single space, the way :func:`fold_spice_continuations` does."""
+def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
+    """Why ``engine`` refuses a ``"short"`` entry of ``policy`` (issue #9316).
+
+    The runset's own reader owns the parse, so a removed card cannot join
+    nets in it; a caller can still join them in the reference text (issue
+    #9731).
+    """
+    letters = ", ".join(
+        repr(key) for key in SOURCE_CARD_LETTERS if policy.get(key) == "short"
+    )
+    return (
+        'request.reference.source_cards: "short" is not supported for '
+        f"{letters} by engine '{engine}' -- the two nets are joined in the "
+        "reference netlist klt parses itself, and on this engine the runset's "
+        "own reader owns that parse; when the nodes must be joined, name them "
+        "in hints.short_nets.nets on this engine, have the schematic flow "
+        "export an LVS reference that represents that "
+        "connectivity, or use engine 'klayout' (see docs/cli/lvs.md, "
+        '"klayout-runset")'
+    )
+
+
+def _logical_line(lines: Sequence[str], start: int, strip: bool) -> tuple[int, str]:
+    """The card's end index and folded text, folded as
+    :func:`fold_spice_continuations` does; ``strip`` drops each line's comment."""
     end = start + 1
     while end < len(lines) and lines[end].strip().startswith("+"):
         end += 1
-    return end, " ".join(
-        [lines[start].strip(), *(lines[i].strip()[1:] for i in range(start + 1, end))]
-    )
+    parts = [lines[start].strip(), *(ln.strip()[1:] for ln in lines[start + 1 : end])]
+    return end, " ".join(map(strip_spice_inline_comment, parts) if strip else parts)
 
 
 def _track_scope(scope: list[str], card: str) -> None:
@@ -168,8 +204,13 @@ def _take_source_card(
     path: str,
     records: list[SourceCard],
 ) -> bool:
-    """Record ``card`` in ``records`` when its element letter is selected."""
+    """Record ``card`` in ``records`` when its element letter is selected.
+
+    A line :func:`tokenize` reads as no tokens -- a full-line ``$`` comment
+    (issue #9747) -- names no element: nothing is recorded."""
     tokens = tokenize(card)
+    if not tokens:
+        return False
     letter = tokens[0][0].upper()
     if letter not in policy:
         return False
@@ -200,19 +241,21 @@ def strip_source_cards(
 
     Lexical, like the other reference pre-passes: a non-comment, non-directive
     line is an element card named by its first letter (KLayout's own reading
-    -- it reports ``e`` for a line whose ``.ends`` lost its dot), a ``+`` line
-    continues the card above it, and ``.subckt``/``.ends`` track the circuit
-    that owns each card. A removed card's every physical line becomes an
-    empty line, so each surviving card keeps the line number the reader
-    reports for it. Only this text is filtered: a selected card inside a file
-    an ``.include`` pulls in is not seen here.
+    -- it reports ``e`` for a line whose ``.ends`` lost its dot), a full-line
+    ``$`` or ``;`` comment is no card and stays where it was written (issue
+    #9747), a ``+`` line continues the card above it, and ``.subckt``/``.ends``
+    track the circuit that owns each card. A removed card's every physical
+    line becomes an empty line, so each surviving card keeps the line number
+    the reader reports for it. Only this text is filtered: a selected card
+    inside a file an ``.include`` pulls in is not seen here.
     """
     lines = text.split("\n")
     records: list[SourceCard] = []
     scope: list[str] = []
     start = 0
     while start < len(lines):
-        end, card = _logical_line(lines, start)
+        selected = lines[start].strip()[:1].upper() in policy
+        end, card = _logical_line(lines, start, selected)
         first = card[:1]
         if first == ".":
             _track_scope(scope, card)
@@ -222,6 +265,33 @@ def strip_source_cards(
             lines[start:end] = [""] * (end - start)
         start = end
     return "\n".join(lines), records
+
+
+class SourceCardFilter(NamedTuple):
+    """The filtered text (the same object when nothing was removed), the
+    normalised policy (``None`` without one) and the removed cards in file
+    order (issue #9316)."""
+
+    text: str
+    policy: dict[str, str] | None
+    removed: list[SourceCard]
+
+
+def filter_source_cards(
+    text: str, reference_spec: Mapping[str, Any], path: str, engine: str
+) -> SourceCardFilter:
+    """Validate ``reference_spec["source_cards"]`` for ``engine`` and blank the
+    selected cards out of ``text`` (issue #9316).
+
+    Runs ahead of every other preparation, so each record keeps the line
+    numbers of the caller's own file.
+    """
+    form = reference_spec.get("form", "plain-element")
+    policy = parse_source_cards(reference_spec.get("source_cards"), form, engine)
+    if policy is None:
+        return SourceCardFilter(text, None, [])
+    stripped, removed = strip_source_cards(text, policy, path)
+    return SourceCardFilter(stripped, policy, removed)
 
 
 def _spice_copy(text: str) -> str:
@@ -242,10 +312,28 @@ def quote_includes_for_read(
 
     Moved here from :mod:`klayout_tools.lvs` (size-ratcheted) unchanged:
     :func:`prepare_reference_text` runs it after the source-card removal.
+
+    A ``"subckt-call"`` reference's quoted *relative* `.include`/`.inc` paths
+    are absolutized too (issue #9313): its converter consumes ``text`` and the
+    converted netlist is read from a scratch file in the temp directory, from
+    which KLayout would resolve them against the wrong directory.
+
+    That scratch-file read is also the only one whose base is the file the
+    reference *resolves to* (``realpath``): KLayout reads a relative
+    ``.include`` of a reference it opens in place from there, whether the
+    reference itself or a directory above it is a symlink, so any other base
+    would load a different library. Every other form keeps the directory of
+    the path as given (``abspath``), as before the issue: the layout-plan port
+    recovery reads such a reference's unquoted includes from there
+    (``test_symlinked_root_uses_reader_include_for_ports``).
     """
     if form == "gate-level-verilog":
         return text, path, None
-    quoted = quote_spice_includes(text, os.path.dirname(os.path.abspath(path)))
+    subckt_call = form == "subckt-call"
+    resolved = os.path.realpath(path) if subckt_call else os.path.abspath(path)
+    quoted = quote_spice_includes(
+        text, os.path.dirname(resolved), resolve_quoted=subckt_call
+    )
     if quoted is text:
         return text, path, None
     if form == "subckt-call":
@@ -286,13 +374,17 @@ def prepare_reference_text(
     return text, read_path, tmp_path
 
 
+#: What an ``open`` card leaves behind (disclosed outcome text).
+_OPEN_OUTCOME = "the two nets stay distinct unless something else joins them"
+
+
 def _join_short(record: SourceCard, netlist: Any) -> tuple[bool, str]:
     """Join the two nodes of a ``short`` record in the circuit that owns the
     card; ``(joined, outcome)``. A node nothing else connects is not a net
     once the card is gone, so a pair that is not two distinct nets is left
     alone and said so -- never an error, never a silent claim."""
     if record.action != "short":
-        return False, "the two nets stay distinct unless something else joins them"
+        return False, _OPEN_OUTCOME
     circuit = netlist.circuit_by_name(record.circuit or _TOP_LEVEL_CIRCUIT)
     nets = (
         [circuit.net_by_name(name) for name in record.nodes]
@@ -365,6 +457,15 @@ def apply_source_cards(
     compare did not see.
     """
     return [_disclosure(record, *_join_short(record, netlist)) for record in records]
+
+
+def open_source_card_disclosures(
+    records: Sequence[SourceCard],
+) -> list[dict[str, Any]]:
+    """One disclosure warning per card removed for ``klayout-runset`` (issue
+    #9316; ``"open"`` only). The entries never touch ``status`` or coverage.
+    """
+    return [_disclosure(record, False, _OPEN_OUTCOME) for record in records]
 
 
 def source_card_hint(error: str, policy: Mapping[str, str] | None) -> str:

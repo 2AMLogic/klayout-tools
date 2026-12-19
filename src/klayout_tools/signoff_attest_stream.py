@@ -11,6 +11,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from ._c_stdout import read_layout
 from ._provenance import sha256_file
 from .build_identity import build_version, klayout_version
 from .env_provenance import find_repo_root
@@ -39,6 +40,7 @@ from .signoff_attest_input import (
 from .signoff_attest_item2_inputs import (
     bound_input,
     input_checks,
+    refuse_bare_stream_hash,
     validated_checks,
     validated_inputs,
 )
@@ -68,7 +70,7 @@ def _stream_checks(stream: str, digest: str) -> list[dict[str, Any]]:
         import klayout.db as kdb
 
         layout = kdb.Layout()
-        layout.read(stream)
+        read_layout(layout, stream)
     except Exception:
         layout = None
     checks: list[dict[str, Any]] = [
@@ -299,14 +301,37 @@ def build_stream_attestation(
     ``inputs`` (issue #5724): the generator's input files, pinned by hash as
     ``role: "input"`` checks and folded into the set-bound
     ``provenance.input.paths`` so editing one grades the item stale. This set
-    binding requires ``hash_kind="bytes"``. Audit commands can name the stream
-    in their own ``argv``.
+    binding requires ``hash_kind="bytes"`` and a ``regenerated_hash`` equal to
+    the set digest (issue #9285) -- a bare stream hash is refused, since the
+    grader could only grade it ``stale_artifact``. Audit commands can name the
+    stream in their own ``argv``.
     The inventory's ``description``, when declared non-empty, is carried as
     ``attestation.description`` (issue #5573) -- an item-2 scope disclosure
     therefore requires ``--inventory``.
-    ``committed_checks`` is passed only by :func:`check_stream_attestation`
-    (``local_only`` commands skip). Without an inventory the envelope is
-    unchanged."""
+    With ``committed_checks``, ``local_only`` commands carry their recorded
+    outcomes."""
+    envelope = _build_stream_envelope(
+        stream_path,
+        generator=generator,
+        regenerated_hash=regenerated_hash,
+        hash_kind=hash_kind,
+        inventory_path=inventory_path,
+        committed_checks=committed_checks,
+    )
+    refuse_bare_stream_hash(regenerated_hash, envelope)
+    return envelope
+
+
+def _build_stream_envelope(
+    stream_path: str | Sequence[str],
+    *,
+    generator: str | None,
+    regenerated_hash: str | None,
+    hash_kind: str | None,
+    inventory_path: str | None,
+    committed_checks: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """Recompute checks and input bindings, carrying the given regeneration claim."""
     if hash_kind is None:
         hash_kind = _HASH_KIND_BYTES
     _validate_regeneration_claim(generator, regenerated_hash, hash_kind)
@@ -399,11 +424,7 @@ def _adopted_regeneration_claim(
     committed. ``(None, None, None)`` when there is no claim, so a claim-less
     envelope checks exactly as it did before.
 
-    Whether the claim is *true* is not decided here and never was: the grader
-    compares ``regenerated_hash`` against the bound stream
-    (:func:`~.signoff._regeneration_claim`, ``stale_artifact``). This only
-    refuses a claim too malformed to re-attest from, so a bad committed block
-    can never read as ``status: "match"``."""
+    The caller validates a set-bound claim against the recorded input digest."""
     provenance = committed.get("provenance")
     if not isinstance(provenance, Mapping):
         return None, None, None
@@ -453,10 +474,11 @@ def check_stream_attestation(
     built from the arguments alone exactly as before, which makes passing
     them an explicit cross-check of the committed claim."""
     committed = _load_committed_attestation(committed_path)
-    if generator is None and regenerated_hash is None and hash_kind is None:
+    adopt_claim = generator is None and regenerated_hash is None and hash_kind is None
+    if adopt_claim:
         generator, regenerated_hash, hash_kind = _adopted_regeneration_claim(committed)
     committed_checks = (committed.get("attestation") or {}).get("checks")
-    fresh = build_stream_attestation(
+    fresh = _build_stream_envelope(
         stream_path,
         generator=generator,
         regenerated_hash=regenerated_hash,
@@ -464,4 +486,5 @@ def check_stream_attestation(
         inventory_path=inventory_path,
         committed_checks=committed_checks if isinstance(committed_checks, list) else [],
     )
+    refuse_bare_stream_hash(regenerated_hash, committed if adopt_claim else fresh)
     return drift_result(committed_path, committed, fresh)

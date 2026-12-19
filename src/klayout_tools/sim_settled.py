@@ -69,6 +69,7 @@ from typing import Any
 
 from . import sim_crossings, sim_cycle_mean, sim_measurement_kind, sim_window
 from ._jsonnum import is_finite_number, is_int
+from .sim_crossings_signal import let_rhs
 from .sim_errors import SimError
 from .sim_forms import other_forms, validate_exclusive_form
 
@@ -236,9 +237,9 @@ def control_lines(
     for index, spec in enumerate(settled_measurements(measurements_spec)):
         body = spec["settled"]
         names = [f"{_VECTOR_PREFIX}{index}_{part}" for part in ("clk", "mean", "peak")]
-        lines.append(f"let {names[0]} = {body['clock']}")
-        lines.append(f"let {names[1]} = {body['mean']['signal']}")
-        lines.append(f"let {names[2]} = {body['peak']['signal']}")
+        lines.append(f"let {names[0]} = {let_rhs(body['clock'])}")
+        lines.append(f"let {names[1]} = {let_rhs(body['mean']['signal'])}")
+        lines.append(f"let {names[2]} = {let_rhs(body['peak']['signal'])}")
         lines.append(f"write {rawfile_path(corner_dir, index)} {' '.join(names)}")
     return lines
 

@@ -11,7 +11,7 @@ const startCalls = { count: 0 };
 const setNetListArgs: string[] = [];
 let failNextStart = false;
 
-const FAKE_HEADER = "Title: * playground\nDate: now\nPlotname: Transient Analysis\nCommand: ngspice-45.2, Build Sat Sep  5 01:00:10 UTC 2026\n";
+const FAKE_HEADER = "Title: * playground\nDate: now\nPlotname: Transient Analysis\nCommand: ngspice-45.2, Build Sat Oct 24 23:49:49 UTC 2026\n";
 
 const SITE_PACKAGE_JSON = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "package.json");
 
@@ -56,6 +56,7 @@ import {
   resultToWaveform,
   runPlayground,
   EMBEDDED_NGSPICE_VERSION,
+  EMBEDDED_NGSPICE_BUILD,
 } from "./engine";
 import { DEFAULT_STIMULUS } from "./netlist";
 
@@ -113,6 +114,12 @@ describe("extractNgspiceVersion", () => {
 
   it("recorded EMBEDDED_NGSPICE_VERSION matches what a run header reports", () => {
     expect(extractNgspiceVersion(FAKE_HEADER)).toBe(EMBEDDED_NGSPICE_VERSION);
+  });
+
+  it("recorded EMBEDDED_NGSPICE_BUILD is the build quoted in a run header", () => {
+    expect(FAKE_HEADER.split("\n")).toContain(
+      `Command: ${EMBEDDED_NGSPICE_VERSION}, Build ${EMBEDDED_NGSPICE_BUILD}`,
+    );
   });
 });
 

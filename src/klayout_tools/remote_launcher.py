@@ -1422,7 +1422,9 @@ class RemoteLauncher:
         instance. Returns the same shape the design note's proposed
         ``environment.remote`` response block documents (minus fields only a
         completed run can know, e.g. ``spin_up_s`` -- set once
-        :meth:`provision` observes the instance reach ``running``).
+        :meth:`provision` observes the instance reach ``running`` -- and
+        minus the instance's cloud identity: ``instance_id`` and
+        ``ami_id`` stay on the launcher and are never reported, #9187).
 
         Raises :class:`RemoteLaunchError` before any billable
         ``run-instances`` call if sizing, AMI resolution, or the cost gate
@@ -1467,10 +1469,8 @@ class RemoteLauncher:
             "provider": "aws",
             "region": self.region,
             "instance_type": self.instance_type,
-            "instance_id": self.instance_id,
             "spot": self.used_spot,
             "estimated_hourly_cost_usd": self.estimated_hourly_cost_usd,
-            "ami_id": self.ami["ami_id"],
             "pdk_snapshot": self.ami["pdk_snapshot"],
             "spin_up_s": self.spin_up_s,
         }

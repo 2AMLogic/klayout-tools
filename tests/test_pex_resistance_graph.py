@@ -125,7 +125,13 @@ def test_run_pex_forwards_the_caps_and_echoes_the_effective_values(
     assert calls[0]["resistance_graph_caps"] == {"max_terminals": 65}
     echo = report["extraction"]["resistance_graph"]
     assert echo["caps"] == {**RESISTANCE_GRAPH_CAP_DEFAULTS, "max_terminals": 65}
-    assert list(echo) == ["r_cut_ohm", "caps", "nets"]
+    assert list(echo) == [
+        "r_cut_ohm",
+        "caps",
+        "graph_derived_nets",
+        "legacy_nets",
+        "nets",
+    ]
     assert list(echo["caps"]) == list(RESISTANCE_GRAPH_CAP_FLAGS)
     (net,) = echo["nets"]
     assert net["resistance_source"] == "graph"
@@ -133,7 +139,7 @@ def test_run_pex_forwards_the_caps_and_echoes_the_effective_values(
 
 def test_run_pex_omits_the_caps_echo_when_no_cap_flag_was_given(tmp_path):
     """With and without the graph flag, a run that names no cap carries no
-    `caps` member -- the echo is byte-identical to the pre-#6964 one."""
+    `caps` member."""
     off, _ = _pex_strapped(tmp_path, "strapped", "off")
     graph, _ = _pex_strapped(
         tmp_path,
@@ -144,7 +150,12 @@ def test_run_pex_omits_the_caps_echo_when_no_cap_flag_was_given(tmp_path):
     )
     assert "resistance_graph" not in off["extraction"]
     assert '"caps"' not in json.dumps(off)
-    assert set(graph["extraction"]["resistance_graph"]) == {"r_cut_ohm", "nets"}
+    assert set(graph["extraction"]["resistance_graph"]) == {
+        "r_cut_ohm",
+        "nets",
+        "graph_derived_nets",
+        "legacy_nets",
+    }
 
 
 def test_run_pex_caps_at_the_defaults_leave_the_netlist_and_nets_unchanged(
@@ -370,11 +381,49 @@ def test_pex_dry_run_agrees_with_the_real_run_on_caps(bench):
     assert report["status"] == "valid"
 
 
-def test_run_pex_resistance_graph_legacy_net_keeps_legacy_value(tmp_path):
+def test_run_pex_resistance_graph_legacy_net_keeps_legacy_value(tmp_path, monkeypatch):
     """Without `--resistance-graph-r-cut`, and on a deck that curates no
-    value for the landing type (SG13G2 Via1), the two-level net
-    is `unsupported`: the source stays `legacy` and the written netlist is
-    unchanged (the graph request alone writes nothing new)."""
+    value for the landing type (SG13G2 Via1, its `cuts` row removed), the
+    two-level net is `unsupported`: the source stays `legacy` and the written
+    netlist is unchanged (the graph request alone writes nothing new)."""
+    from helpers.resistance_graph_fixtures import (
+        drop_sg13g2_cuts,
+        make_sg13g2_two_level_layout,
+    )
+    from test_pex import _write_gds
+
+    layout = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
+    base = run_pex(
+        layout,
+        [],
+        "sg13g2",
+        output=str(tmp_path / "b.spice"),
+        artifacts_dir=str(tmp_path / "art_b"),
+        extract_only=True,
+    )
+    drop_sg13g2_cuts(monkeypatch)
+    graph = run_pex(
+        layout,
+        [],
+        "sg13g2",
+        output=str(tmp_path / "g.spice"),
+        artifacts_dir=str(tmp_path / "art_g"),
+        extract_only=True,
+        resistance_graph=True,
+    )
+    (net,) = graph["extraction"]["resistance_graph"]["nets"]
+    assert net["resistance_source"] == "legacy"
+    assert net["fallback_reason"] == "via_resistance_unknown"
+    assert net["terminals"] == []
+    assert net["pair_resistance_ohm"] == []
+    assert net["selected_resistance_ohm"] == net["legacy_resistance_ohm"]
+    assert graph["extraction"]["netlist_sha256"] == base["extraction"]["netlist_sha256"]
+
+
+def test_run_pex_resistance_graph_selects_the_curated_sg13g2_cut(tmp_path):
+    """Without `--resistance-graph-r-cut` the two-level net's Via1 landing
+    takes the deck's 9 ohm (issue #9895): the source is `graph` and the
+    written netlist carries the graph value in place of the legacy scalar."""
     from helpers.resistance_graph_fixtures import make_sg13g2_two_level_layout
     from test_pex import _write_gds
 
@@ -397,12 +446,10 @@ def test_run_pex_resistance_graph_legacy_net_keeps_legacy_value(tmp_path):
         resistance_graph=True,
     )
     (net,) = graph["extraction"]["resistance_graph"]["nets"]
-    assert net["resistance_source"] == "legacy"
-    assert net["fallback_reason"] == "via_resistance_unknown"
-    assert net["terminals"] == []
-    assert net["pair_resistance_ohm"] == []
-    assert net["selected_resistance_ohm"] == net["legacy_resistance_ohm"]
-    assert graph["extraction"]["netlist_sha256"] == base["extraction"]["netlist_sha256"]
+    assert (net["resistance_source"], net["fallback_reason"]) == ("graph", None)
+    assert net["selected_resistance_ohm"] == pytest.approx(11.0533, abs=0.001)
+    assert net["selected_resistance_ohm"] != net["legacy_resistance_ohm"]
+    assert graph["extraction"]["netlist_sha256"] != base["extraction"]["netlist_sha256"]
 
 
 @pytest.mark.parametrize("max_nodes", [3, 5000])

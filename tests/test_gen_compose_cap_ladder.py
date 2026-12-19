@@ -22,12 +22,14 @@ it.
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import extract
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
 from test_gen_compose import _gen_block, _gen_block_variant, _make_install
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 #: sky130's MiM bottom-plate conductor (`met3.drawing`): the layer
 #: `C<i>_BOT`/`C_BOT` are reported on and the one a via ladder's last hop

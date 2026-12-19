@@ -15,10 +15,12 @@ import json
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.gen_compose import GenComposeError, _parse_blocks
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import _make_install
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 VARIANT = "gf180mcuA"
 M1 = (34, 0)

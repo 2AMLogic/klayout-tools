@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .env_provenance import find_checkout_root
+from .env_provenance_repo import output_root
 from .functional_verification_mutation_proposals import (
     _load_request_and_proposals,
     _resolve_mutation_proposals,
@@ -34,7 +36,10 @@ def _write_mutant_combined_log(
     mutant, so this writes a single, clearly-labelled concatenation of both
     (the per-mutant ``build_<engine>.log``/``test_<engine>.log`` themselves
     are also kept on disk, unreferenced by the JSON, for anyone who wants
-    them individually).
+    them individually). Each label carries the transcript's file name only,
+    never its absolute path: the ``{path, scope}`` envelope naming this file
+    already omits the host path, and the header must not leak it back into
+    an artifact a caller may commit as evidence (issue #9449).
 
     Never raises -- a missing/unreadable per-step transcript degrades to
     "leave it out of the combined log", the same posture :func:`_log_tail`
@@ -47,7 +52,7 @@ def _write_mutant_combined_log(
                 content = handle.read()
         except OSError:
             continue
-        parts.append(f"--- {label} log ({path}) ---\n{content}")
+        parts.append(f"--- {label} log ({os.path.basename(path)}) ---\n{content}")
     try:
         with open(combined_path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(parts))
@@ -228,8 +233,10 @@ def run_functional_verification_with_mutations(
 
     output_dir = _fv._resolve_output_dir(request_dir, output_dir)
     # Issue #6762: `log_path` envelopes are relative to the request's repo (as
-    # the baseline run's are), never the cwd's.
-    repo_root = _fv.find_repo_root(request_dir)
+    # the baseline run's are), never the cwd's. The logs are outputs: they
+    # follow the request's directory (#9460), so a relocated run's are
+    # `external` (#9510) and an ignored `.klt/` keeps its handle.
+    repo_root = output_root(find_checkout_root(request_dir))
     mutants_dir = os.path.join(output_dir, "mutants")
     try:
         os.makedirs(mutants_dir, exist_ok=True)

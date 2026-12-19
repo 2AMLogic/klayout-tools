@@ -1,0 +1,1 @@
+- `klt place-and-route` stops when OpenROAD reports `DPL-0701` during placement or CTS, includes the remaining violation count in the JSON error, and rechecks older placement checkpoints on resume (#9782).

@@ -309,15 +309,18 @@ def test_mapped_tt06_pair_through_yosys(gate, tmp_path, monkeypatch, top, engine
 
     candidate = tmp_path / "candidate.v"
     # Route one driven wrapper bit through an extra functional sky130 buffer.
-    driver = "assign uio_out = "
+    # `uio_out` is a driven, constant TT wrapper output: since #9242's
+    # `clean` drops the alias wire, each bit is a tie cell's own output pin.
+    driver = ".LO(uio_out[0])\n  );"
     mapped = gold.read_text()
     assert mapped.count(driver) == 1
     candidate.write_text(
         mapped.replace(
             driver,
-            "wire [7:0] routed;\n"
-            "  sky130_fd_sc_hd__buf_1 added (.A(routed[0]), .X(uio_out[0]));\n"
-            "  assign uio_out[7:1] = routed[7:1];\n  assign routed = ",
+            ".LO(routed)\n"
+            "  );\n"
+            "  wire routed;\n"
+            "  sky130_fd_sc_hd__buf_1 added (.A(routed), .X(uio_out[0]));",
         )
     )
 
@@ -355,9 +358,7 @@ def test_mapped_tt06_pair_through_yosys(gate, tmp_path, monkeypatch, top, engine
     )
     if engine == "yosys":
         # uio_out is a driven, constant TT wrapper output. Invert it after mapping.
-        candidate.write_text(
-            candidate.read_text().replace(".A(routed[0])", ".A(~routed[0])")
-        )
+        candidate.write_text(candidate.read_text().replace(".A(routed)", ".A(~routed)"))
         pair["candidate_sha256"] = digest(candidate)
         stale = cli(gate, tmp_path, baseline, pairs, lib, saved=saved)["designs"][0]
         assert (

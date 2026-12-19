@@ -16,7 +16,7 @@ source-frame fields keep their exact values (additive -- no
 
 from typing import Any
 
-from .gen_compose_base import _apply_orientation_um
+from .gen_compose_base import _ORIENTATION_DIRECTION_MAP, _apply_orientation_um
 
 
 def add_composed_frames(
@@ -29,8 +29,11 @@ def add_composed_frames(
     :func:`gen_compose_base._apply_orientation_um`, then add ``offset_um``.
     Each entry gains ``label_composed_um: {x, y}``. A non-null ``landing`` also gains
     ``x_composed_um``/``y_composed_um`` beside its unchanged ``x_um``/
-    ``y_um``. Returns new dicts -- the parse-time
-    ``blocks[id]["derived_ports"]`` stays source-frame for any other reader.
+    ``y_um``. An entry with a ``direction_deg`` (#9525) also gains
+    ``direction_composed_deg``, remapped by the orientation exactly as the
+    promoted ``ports[]`` entry's own direction is. Returns new dicts -- the
+    parse-time ``blocks[id]["derived_ports"]`` stays source-frame for any
+    other reader.
     """
     orientation = block.get("orientation", "none")
     offset_x, offset_y = offset_um["x"], offset_um["y"]
@@ -42,6 +45,10 @@ def add_composed_frames(
             float(label["x"]), float(label["y"]), orientation
         )
         entry["label_composed_um"] = {"x": lx + offset_x, "y": ly + offset_y}
+        direction = report.get("direction_deg")
+        if direction is not None:
+            remap = _ORIENTATION_DIRECTION_MAP[orientation]
+            entry["direction_composed_deg"] = remap.get(direction, direction)
         landing = report.get("landing")
         if landing is not None:
             x, y = _apply_orientation_um(

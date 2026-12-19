@@ -20,6 +20,7 @@ from functools import partial
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import pdk, pdk_pcell
 from klayout_tools.cli import main
 from klayout_tools.pdk_pcell import (
@@ -28,6 +29,8 @@ from klayout_tools.pdk_pcell import (
     list_pdk_pcells,
     parse_pdk_pcell_ref,
 )
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _COUNTER = itertools.count()
 
@@ -78,15 +81,6 @@ class {libklass}(pya.Library):
 
 {registration}
 '''
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_pdk.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 _make_install = partial(make_install, assets=("klayout",))

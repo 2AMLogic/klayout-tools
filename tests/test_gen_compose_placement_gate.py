@@ -4,11 +4,13 @@ import json
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.gen_compose import GenComposeError, compose
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import _write_gds_with_labeled_pad
 from test_gen_compose import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 def _gate_block(tmp_path, block_id, bbox_um, drawn_um):

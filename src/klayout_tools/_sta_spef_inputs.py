@@ -99,6 +99,31 @@ def stable_input_hashes(
             raise PostRouteStaError(f"SPEF input '{path}' changed during STA")
 
 
+def request_hashes(spef_field: Any, request_dir: str) -> dict[str | None, str]:
+    """Digest each SPEF a request's ``spef`` field names, without running STA.
+
+    Resolves exactly as :func:`post_route_sta.run_sta` does (same validation,
+    same ``realpath``) and returns the shape :func:`stable_input_hashes` yields
+    and :func:`attach_hashes` records: ``{None: digest}`` for a scalar,
+    ``{interconnect_corner: digest}`` for the map form, ``{}`` when the request
+    has no ``spef``. This is the one-shot re-hash ``klt sta --check`` compares
+    against the report; it carries no run-time stability guard. Raises
+    :class:`PostRouteStaError` for an invalid or missing SPEF, or one that
+    cannot be read.
+    """
+    paths: dict[str | None, str]
+    if isinstance(spef_field, dict):
+        paths = dict(resolve_spef_map(spef_field, request_dir).items())
+    else:
+        scalar = resolve_spef(spef_field, request_dir)
+        paths = {} if scalar is None else {None: scalar}
+    try:
+        by_path = {path: content_hash_required(path) for path in set(paths.values())}
+    except OSError as exc:
+        raise PostRouteStaError(f"could not hash SPEF input: {exc}") from exc
+    return {corner: by_path[path] for corner, path in paths.items()}
+
+
 def attach_hashes(response: dict[str, Any], hashes: dict[str | None, str]) -> None:
     if None in hashes:
         response["spef_content_hash"] = hashes[None]

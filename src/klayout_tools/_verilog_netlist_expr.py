@@ -40,7 +40,7 @@ _ESCAPED_IDENT_RE = re.compile(r"\\\S+")
 #: handles them first, using the select suffixes below for the one shape
 #: that *is* a select on an escaped base (`\bus [3]`, whitespace-separated).
 _BIT_SELECT_RE = re.compile(
-    r"^(?P<base>[A-Za-z_$][A-Za-z0-9_$]*)\[(?P<index>[^\]:]+)\]$"
+    r"^(?P<base>[A-Za-z_$][A-Za-z0-9_$]*)\s*\[(?P<index>[^\]:]+)\]$"
 )
 _RANGE_SELECT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*\[[^\]]*:[^\]]*\]$")
 _INDEX_SUFFIX_RE = re.compile(r"^\[(?P<index>[^\]:]+)\]$")
@@ -64,6 +64,7 @@ _SIZED_CONST_RE = re.compile(
     r"^(?P<width>\d+)\s*'(?P<signed>[sS])?(?P<base>[bBoOdDhH])\s*"
     r"(?P<digits>[0-9a-fA-FxXzZ?_]+)$"
 )
+_BASED_CONST_PREFIX_RE = re.compile(r"^\d*\s*'")
 _CONST_BASES = {"b": 2, "o": 8, "d": 10, "h": 16}
 
 #: A multi-bit range slice with integer bounds, on a plain base
@@ -138,6 +139,14 @@ def _unescape(identifier: str) -> str:
     return identifier[1:] if identifier.startswith("\\") else identifier
 
 
+def _net_base(name: str) -> str:
+    """Encode literal brackets and backslashes before appending any bit index.
+
+    This is also the DEF spelling used by the port-binding audit.
+    """
+    return name.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
 def _expand_range(base: str, msb: int, lsb: int) -> list[str]:
     step = -1 if msb >= lsb else 1
     return [f"{base}[{bit}]" for bit in range(msb, lsb + step, step)]
@@ -175,7 +184,7 @@ def _parse_escaped_connection_expr(expr: str) -> str:
             "names nothing -- an escaped name must have at least one "
             "character between its backslash and the terminating whitespace"
         )
-    name = _unescape(match.group(0))
+    name = _net_base(_unescape(match.group(0)))
     rest = expr[match.end() :].strip()
     if not rest:
         return name
@@ -187,7 +196,7 @@ def _parse_escaped_connection_expr(expr: str) -> str:
         )
     index_match = _INDEX_SUFFIX_RE.match(rest)
     if index_match:
-        return f"{name}[{index_match.group('index').strip()}]"
+        return f"{name}[{_constant_bit_index(index_match['index'])}]"
     raise VerilogNetlistError(
         f"connection {expr!r} is not a plain net reference, a single-index "
         "bit-select, or a '1'b0'/'1'b1' constant -- concatenation and "
@@ -216,13 +225,31 @@ def _parse_connection_expr(expr: str) -> str:
             "net name or a single-index bit-select ('bus[3]') is supported "
             "for this operand"
         )
-    if _IDENT_RE.fullmatch(expr) or _BIT_SELECT_RE.match(expr):
-        return _unescape(expr)
+    if _IDENT_RE.fullmatch(expr):
+        return expr
+    if index := _BIT_SELECT_RE.match(expr):
+        return f"{index['base']}[{_constant_bit_index(index['index'])}]"
     raise VerilogNetlistError(
         f"connection {expr!r} is not a plain net reference, a single-index "
         "bit-select, or a '1'b0'/'1'b1' constant -- concatenation and "
         "general expressions are not supported"
     )
+
+
+def _constant_bit_index(index: str) -> int:
+    """Resolve a literal select index without allocating one item per bit."""
+    index = index.strip()
+    try:
+        if re.fullmatch(r"[+-]?[0-9][0-9_]*", index):
+            return int(index.replace("_", ""))
+        if match := _SIZED_CONST_RE.fullmatch(index):
+            width, value = _sized_constant_value(match)
+            if match["signed"] and value.bit_length() == width:
+                return value - (1 << width)
+            return value
+    except ValueError as exc:
+        raise VerilogNetlistError(f"cannot resolve bit-select index {index!r}") from exc
+    raise VerilogNetlistError(f"cannot resolve bit-select index {index!r}")
 
 
 def _sized_constant_bits(expr: str) -> list[str] | None:
@@ -234,6 +261,13 @@ def _sized_constant_bits(expr: str) -> list[str] | None:
     match = _SIZED_CONST_RE.match(expr)
     if match is None:
         return None
+    width, value = _sized_constant_value(match)
+    return [_CONST_NET_NAMES[bit] for bit in format(value, f"0{width}b")]
+
+
+def _sized_constant_value(match: re.Match[str]) -> tuple[int, int]:
+    """Return the declared width and unsigned value of a known Verilog literal."""
+    expr = match[0]
     width = int(match.group("width"))
     digits = match.group("digits").replace("_", "")
     if width == 0 or not digits:
@@ -243,17 +277,22 @@ def _sized_constant_bits(expr: str) -> list[str] | None:
             f"constant {expr!r} has an 'x'/'z' (unknown/high-impedance) bit, "
             "which has no net to tie to"
         )
-    try:
-        value = int(digits, _CONST_BASES[match.group("base").lower()])
-    except ValueError as exc:
+    base = _CONST_BASES[match.group("base").lower()]
+    # int() also accepts Python base prefixes such as 0b in binary literals.
+    valid_digits = "0123456789abcdef"[:base]
+    if any(digit not in valid_digits for digit in digits.lower()):
         raise VerilogNetlistError(
             f"constant {expr!r} has a digit that is not valid in its base"
-        ) from exc
-    if value >= 1 << width:
+        )
+    try:
+        value = int(digits, base)
+    except ValueError as exc:
+        raise VerilogNetlistError(f"cannot resolve Verilog constant {expr!r}") from exc
+    if value.bit_length() > width:
         raise VerilogNetlistError(
             f"constant {expr!r} does not fit in its declared {width} bit(s)"
         )
-    return [_CONST_NET_NAMES[bit] for bit in format(value, f"0{width}b")]
+    return width, value
 
 
 def _range_slice_bits(expr: str, net_widths: dict[str, list[str]]) -> list[str] | None:
@@ -268,7 +307,7 @@ def _range_slice_bits(expr: str, net_widths: dict[str, list[str]]) -> list[str] 
     match = _RANGE_SLICE_RE.match(expr) or _ESCAPED_RANGE_RE.match(expr)
     if match is None:
         return None
-    base = _unescape(match.group("base"))
+    base = _net_base(_unescape(match.group("base")))
     bits = _expand_range(base, int(match.group("msb")), int(match.group("lsb")))
     declared = net_widths.get(base)
     if declared is None or declared == [base]:
@@ -337,7 +376,7 @@ def _concat_connection_operand_bits(
     constant = _sized_constant_bits(operand)
     if constant is not None:
         return constant
-    if "'" in operand:
+    if _BASED_CONST_PREFIX_RE.match(operand):
         raise VerilogNetlistError(
             f"concatenation operand {operand!r} is an unsized constant -- its "
             "width (and so every later operand's bit position) is ambiguous"

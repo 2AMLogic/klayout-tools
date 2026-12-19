@@ -116,8 +116,8 @@ def test_job_status_reports_state_fields(tmp_path, monkeypatch, state):
     assert status["elapsed_seconds"] == 300
     assert status["updated_at"] == "2026-09-18T00:05:00Z"
     assert status["instance"]["instance_type"] == "c7i.4xlarge"
-    # Read-only: exactly one S3 read, nothing launched or submitted.
-    assert len(runner.calls) == 1
+    # Read-only: one status read (a stale executing record adds job.json); no launch.
+    assert len(runner.argvs_matching("status.json -")) == 1
     assert runner.argvs_matching("launch") == []
 
 
@@ -552,7 +552,7 @@ def test_job_status_fresh_running_job_is_not_stale(tmp_path, monkeypatch):
     assert "stale_seconds" not in status
 
 
-@pytest.mark.parametrize("state", ["done", "failed", "timeout"])
+@pytest.mark.parametrize("state", ["done", "failed", "timeout", "cancelled"])
 def test_job_status_terminal_job_is_never_stale(tmp_path, monkeypatch, state):
     status = _read_at(tmp_path, monkeypatch, _status(state), 86400)
 

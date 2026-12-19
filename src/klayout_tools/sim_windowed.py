@@ -84,6 +84,44 @@ def _step_measurements(steps: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _explicit_save_set(options: Any) -> list[str]:
+    if not isinstance(options, dict):
+        return []
+    declared = []
+    if options.get("save_mode") == "netlist":
+        declared.append('options.save_mode "netlist"')
+    if "save_vectors" in options:
+        declared.append("options.save_vectors")
+    return declared
+
+
+def _plain_reduction(body: Any) -> str:
+    """The .meas keyword for the entry's own reduction, so the remedy card
+    grades the same quantity. The save-set refusal runs before body validation,
+    so an unusable ``reduce`` falls back to a placeholder."""
+    reduction = body.get("reduce") if isinstance(body, dict) else None
+    if isinstance(reduction, str) and reduction in _REDUCTIONS:
+        return reduction.upper()
+    return "<REDUCE>"
+
+
+def _explicit_save_refusal(spec: dict[str, Any], declared: list[str]) -> SimError:
+    name = spec.get("name")
+    keyword = _plain_reduction(spec.get("windowed"))
+    return SimError(
+        f"measurement '{name}': windowed cannot be combined with "
+        f"{' and '.join(declared)}: the expanded par('...') card reads an "
+        "ngspice-generated helper vector (v(pa_NN)) whose name the request "
+        "cannot state, so the explicit save set leaves it out and the "
+        "measurement errors on every corner -- omit options.save_mode / "
+        "options.save_vectors (the default save all keeps the helper vector), "
+        "or expose the expression as a named node in the netlist (a "
+        "behavioral B source plus a .save v(<node>) card) and grade it with a "
+        f"plain .meas tran <name> {keyword} v(<node>) FROM=<from> TO=<to> card "
+        "(keep the entry's own reduction and window)"
+    )
+
+
 def expand_windowed(request: dict[str, Any]) -> dict[str, Any]:
     """Keep untouched requests by identity. Only send plain cards to workers."""
     entries = _declared(request.get("measurements"))
@@ -101,6 +139,9 @@ def expand_windowed(request: dict[str, Any]) -> dict[str, Any]:
         raise SimError(
             f"measurement '{entries[0].get('name')}': windowed requires ngspice"
         )
+    explicit = _explicit_save_set(request.get("options"))
+    if explicit:
+        raise _explicit_save_refusal(entries[0], explicit)
     measurements = []
     for spec in request["measurements"]:
         if isinstance(spec, dict) and is_windowed(spec):

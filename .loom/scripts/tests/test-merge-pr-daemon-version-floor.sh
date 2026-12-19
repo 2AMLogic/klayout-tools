@@ -316,6 +316,7 @@ loom-pr-override-comment open -
 closed-building open -
 worktree-contains open -
 pr-state open -
+merge-exec open -
 merge-route open -
 workflow-scope open -
 post-merge-cleanup open -

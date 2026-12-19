@@ -1,14 +1,17 @@
-"""Native DEF reader diagnostics must leave the CLI JSON stream parseable."""
+"""Native reader diagnostics must leave the CLI JSON stream parseable."""
 
 import io
 import json
 import os
 from contextlib import redirect_stdout
 
+import klayout.db as kdb
 import pytest
 
+from helpers.stream_reader_warnings import OFF_GRID_AREF_WARNING, write_warning_stream
 from klayout_tools._c_stdout import native_stdout_to_stderr
 from klayout_tools.cli import main
+from klayout_tools.place_and_route_gds_merge import _merge_gds_view
 from test_place_and_route import (
     _setup_success_env,
     _stub_openroad_success,
@@ -40,6 +43,23 @@ def test_json_cli_forwards_real_partial_map_warnings(tmp_path, monkeypatch, capf
     assert json.loads(captured.out)["status"] == "ok"
     assert "Warning: No mapping for purpose 'OUTLINE'" in captured.err
     assert "LEFPIN" in captured.err
+
+
+def test_merge_gds_view_keeps_reader_warnings_off_stdout(tmp_path, capfd):
+    """The standard-cell / macro GDS view read warns on stderr only (issue
+    #9539): the reader used to put its ``Warning:`` lines on stdout, ahead of
+    any envelope the caller prints afterwards. The merge itself still brings
+    ``TOP`` and its AREF of ``CHILD`` across."""
+    path = write_warning_stream(tmp_path / "off_grid.gds")
+    main_layout = kdb.Layout()
+
+    _merge_gds_view(kdb, main_layout, str(path))
+
+    assert main_layout.cell("CHILD") is not None
+    assert sum(1 for _ in main_layout.cell("TOP").each_inst()) > 0
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert f"Warning: {OFF_GRID_AREF_WARNING}" in captured.err
 
 
 def test_error_restores_stdout_even_with_a_python_only_stream(capfd):

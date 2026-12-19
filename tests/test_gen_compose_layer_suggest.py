@@ -13,7 +13,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.gen_compose import GenComposeError, compose
@@ -21,14 +21,7 @@ from klayout_tools.gen_compose_layer_suggest import _candidate_climbs
 from test_gen_compose import _gen_block, _make_install
 from test_gen_compose_blocking_net import _three_net_crossing_request
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space (test_pdk.py)."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

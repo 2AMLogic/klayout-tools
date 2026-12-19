@@ -30,7 +30,7 @@ produced it:
   rule/cell/layer/bbox/description).
 - an object with a top-level ``measurements`` list whose entries carry a
   graded ``status`` (or that is empty) is a *measurements-style* report --
-  the rollup shape ``klt sim`` (``schema_version=3``) and ``klt yield``
+  the rollup shape ``klt sim`` (``schema_version=4``) and ``klt yield``
   (``schema_version=1``) share; another verb's un-graded ``measurements[]``
   (``klt yield-sensitivity``) is refused -- rendered as a
   Measurement/Unit/Limits/Worst/Margin/Corner/Status table (plus per-entry

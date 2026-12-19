@@ -16,11 +16,10 @@ in every role prompt that documents a REST fallback for issue/PR writes.
 
 ## This is NOT one of the five rate-limit signatures — do not route it to REST
 
-`sweep.md`'s "GraphQL-exhaustion fallback" ladder and `doctor.md`/`judge.md`'s
-"GraphQL Rate-Limit Exhaustion — REST Fallback for Labels/Comments" sections
-exist for a **quota** problem: GraphQL's 5000/hr budget is temporarily
+The rate-limit fallbacks in `sweep.md` and `doctor.md`, and the [Judge’s forge error guidance](../roles/judge.md#posting-comments-and-handling-forge-errors),
+address a **quota** problem: GraphQL's 5000/hr budget is temporarily
 exhausted while REST's independent budget still has headroom, so re-issuing
-the *same* mutation over REST succeeds. Those sections match failures against
+the *same* mutation over REST succeeds. The fallback matches failures against
 a specific five-signature table (`api rate limit·exceeded` / `api rate
 limit·already exceeded` / `secondary rate limit` / `abuse detection mechanism` /
 `was submitted too quickly`).

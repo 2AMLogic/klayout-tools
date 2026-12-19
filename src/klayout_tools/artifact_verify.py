@@ -1,38 +1,21 @@
 """Standalone, dependency-free verifier for artifact manifests (issue #5958).
 
-This one file is the whole ``verify`` path of ``klt artifact verify``: the
-artifact-broker client (``POST /v1/<op>``, presigned-URL handling, 429 and
-PUT retry), manifest loading and validation, and the stat-then-hashed-``get``
-verification that verdicts each entry. ``klayout_tools.artifact_objects``
-(put/get/delete) and the CLI adapter import it, so there is exactly one
-implementation and nothing can drift from it.
+This one file is the whole ``verify`` path of ``klt artifact verify``, shared with
+``klayout_tools.artifact_objects`` and the CLI so nothing can drift.
 
-The module is deliberately **stdlib-only with no package-relative imports**,
-so a chip repo can vendor it: copy the file out of a ``klayout-tools``
-release tag (or the installed wheel's ``klayout_tools/`` directory) and run
-it with no ``klt`` and no ``klayout`` installed::
+**Stdlib-only, no package-relative imports**, so a chip repo can vendor the file
+(from a release tag or the installed wheel) and run ``python artifact_verify.py
+MANIFEST --broker URL [--format text|json]`` with no ``klt`` installed. It emits
+the same ``--format json`` report, envelope and exit codes as ``klt artifact verify``
+(``docs/cli/artifact.md``); ``tests/test_artifact_verify.py`` runs a vendored copy
+under ``python -I`` and diffs the two reports. Offline CI seam: :func:`verify_manifest`
+takes any object with ``presign`` and ``fetch_into``, so a fake broker needs no socket.
 
-    python artifact_verify.py MANIFEST --broker URL [--format text|json]
-
-It emits the same ``--format json`` report, through the same envelope, with
-the same exit codes as ``klt artifact verify`` (``docs/cli/artifact.md``);
-``tests/test_artifact_verify.py`` runs a vendored copy under ``python -I``
-and diffs the two reports, so the twinning cannot drift.
-
-Offline CI seam: :func:`verify_manifest` accepts any object with
-:class:`BrokerClient`'s ``presign`` and ``fetch_into`` methods, so a repo's
-CI can verify a manifest through an in-process fake broker and open no
-socket at all (a minimal fake is documented in ``docs/cli/artifact.md``).
-
-Two invariants hold everywhere in this module, as in ``artifact_objects``:
-
-1. **A presigned URL is a bearer credential for five minutes.** It is held
-   in memory, handed to :mod:`http.client` in-process, and never logged,
-   printed, put in an exception message or passed in argv.
-   :class:`Presigned` keeps it out of its ``repr``.
-2. **Bytes are trusted only after re-hashing.** An entry is ``ok`` only when
-   the fetched bytes re-hash to the manifest's digest, to the digest the
-   broker's object key names, and to the entry's recorded size.
+As in ``artifact_objects``, two invariants hold. (1) **A presigned URL is a bearer
+credential for five minutes**: held in memory, handed to :mod:`http.client` in-process
+and never logged, printed, put in an error or passed in argv; ``Presigned`` omits
+it from its ``repr``. (2) **Bytes are trusted only after re-hashing**: ``ok`` needs the
+fetched bytes to match the manifest digest, the broker key's digest and the entry size.
 """
 
 from __future__ import annotations
@@ -87,6 +70,8 @@ def _jitter(cap: float) -> float:
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_SWEEP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_RUN_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,128}")
 #: The manifest ``uri`` scheme: a logical name only the broker resolves.
 URI_SCHEME = "artifact"
 _URI_RE = re.compile(r"^artifact:([^/\s]\S*)$")
@@ -143,6 +128,19 @@ def _request_target(parts: SplitResult) -> str:
     return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
 
 
+def _run_headers() -> dict[str, str]:
+    """The caller-reported run headers (2am#9177), built once from the environment:
+    an unset or malformed value leaves its header off, never the request."""
+    headers = {"X-Loom-Artifact-Kind": CLIENT_KINDS[0]}
+    sweep_id = os.environ.get("LOOM_SWEEP_ID", "")
+    repo = os.environ.get("LOOM_REPO", "")
+    if _SWEEP_ID_RE.fullmatch(sweep_id):
+        headers["X-Loom-Sweep-Id"] = sweep_id
+        if _RUN_REPO_RE.fullmatch(repo) and not {".", ".."} & set(repo.split("/")):
+            headers["X-Loom-Run-Repo"] = repo
+    return headers
+
+
 class BrokerClient:
     """``POST /v1/<op>`` against one broker. Holds no credential."""
 
@@ -154,6 +152,7 @@ class BrokerClient:
             )
         self._parts = parts
         self._timeout = timeout
+        self._run_headers = _run_headers()
 
     def _post(self, op: str) -> str:
         return self._parts.path.rstrip("/") + "/v1/" + op
@@ -210,6 +209,7 @@ class BrokerClient:
                 headers={
                     "Content-Type": "application/json",
                     "Accept": "application/json",
+                    **self._run_headers,
                 },
             )
             response = conn.getresponse()

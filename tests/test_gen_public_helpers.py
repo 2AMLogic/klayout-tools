@@ -46,8 +46,7 @@ RETIRED_EXPORTERS = frozenset(
 
 
 def _grants():
-    legacy = POLICY["legacy_exceptions"]["private_symbols"]
-    return list(legacy) + list(POLICY["shared_private_permissions"])
+    return list(POLICY["shared_private_permissions"])
 
 
 @pytest.mark.parametrize(("public", "retired", "owner"), PUBLIC_HELPERS)

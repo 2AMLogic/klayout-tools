@@ -10,7 +10,11 @@
  */
 import { describe, expect, it } from "vitest";
 import { fallbackLayerColor, resolveLayerStyle } from "./layerStyle";
-import { layerNamesFromRenders } from "./layerNames";
+import {
+  detectPdkFamilyFromLayers,
+  layerNamesFromRenders,
+  resolveViewerPdkFamily,
+} from "./layerNames";
 
 describe("resolveLayerStyle — sky130", () => {
   it("styles met1 (68/20) from the PDK's own layer properties", () => {
@@ -98,5 +102,37 @@ describe("layerNamesFromRenders", () => {
     });
     expect(layerNamesFromRenders(undefined)).toEqual({});
     expect(layerNamesFromRenders({})).toEqual({});
+  });
+});
+
+describe("resolveLayerStyle — ihp-sg13g2, sg13cmos5l, and asap7", () => {
+  it("styles ihp-sg13g2 Metal1 (8/0) and TopMetal2 (134/0)", () => {
+    expect(resolveLayerStyle(8, 0, "ihp-sg13g2").fromPdk).toBe(true);
+    expect(resolveLayerStyle(8, 0, "ihp-sg13g2").name).toBe("Metal1.drawing");
+    expect(resolveLayerStyle(134, 0, "ihp-sg13g2").fromPdk).toBe(true);
+    expect(resolveLayerStyle(134, 0, "ihp-sg13g2").name).toBe("TopMetal2.drawing");
+  });
+
+  it("styles sg13cmos5l Metal1 (8/0) and Metal5 (67/0) while omitting TopMetal2 (134/0)", () => {
+    expect(resolveLayerStyle(8, 0, "sg13cmos5l").fromPdk).toBe(true);
+    expect(resolveLayerStyle(67, 0, "sg13cmos5l").fromPdk).toBe(true);
+    expect(resolveLayerStyle(134, 0, "sg13cmos5l").fromPdk).toBe(false);
+  });
+
+  it("styles asap7 FIN (2/0), GATE (7/0), and M1 (19/0)", () => {
+    expect(resolveLayerStyle(2, 0, "asap7")).toMatchObject({ name: "FIN", fromPdk: true });
+    expect(resolveLayerStyle(7, 0, "asap7")).toMatchObject({ name: "GATE", fromPdk: true });
+    expect(resolveLayerStyle(19, 0, "asap7")).toMatchObject({ name: "M1", fromPdk: true });
+  });
+
+  it("resolves all 5 PDK families from slug and layer fingerprints", () => {
+    expect(resolveViewerPdkFamily("asap7-riscv-core")).toBe("asap7");
+    expect(resolveViewerPdkFamily("sg13cmos5l-protocol-emulator")).toBe("sg13cmos5l");
+    expect(resolveViewerPdkFamily("sg13g2-lc-pll", "sg13g2")).toBe("ihp-sg13g2");
+    expect(detectPdkFamilyFromLayers(["65/20", "67/20", "68/20"])).toBe("sky130");
+    expect(detectPdkFamilyFromLayers(["2/0", "7/0", "19/0", "20/0"])).toBe("asap7");
+    expect(detectPdkFamilyFromLayers(["22/0", "34/0", "36/0"])).toBe("gf180mcu");
+    expect(detectPdkFamilyFromLayers(["8/0", "126/0"])).toBe("ihp-sg13g2");
+    expect(detectPdkFamilyFromLayers(["8/0", "10/0", "30/0"])).toBe("sg13cmos5l");
   });
 });

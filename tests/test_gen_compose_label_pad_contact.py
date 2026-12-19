@@ -3,8 +3,8 @@
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose_pad_block_contact import (
     LI1,
     LI1_PIN,
@@ -17,6 +17,8 @@ from test_gen_compose_pad_block_contact import (
     _routed_labels,
     _run_labelled,
 )
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 def _read_cell(request, index):

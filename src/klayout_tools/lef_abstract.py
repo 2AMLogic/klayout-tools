@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance_repo
 from ._layout import load_layout, resolve_top_cell
 from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_SOURCE, build_provenance
 from .lef_abstract_no_layout import (
@@ -201,8 +201,8 @@ def run_lef_abstract(
 
     return {
         "schema_version": SCHEMA_VERSION,
-        # `{path, scope}` (issue #2703): the layout `provenance.input` hashes.
-        "file": env_provenance.repo_relative_path(layout_path),  # None -> absent
+        # `{path, scope}` (issue #2703): the layout `provenance.input` hashes (#9510).
+        "file": env_provenance_repo.input_envelope(layout_path),  # None -> absent
         "socket": socket_path,
         "output": output_path,
         "macro_name": macro_name,

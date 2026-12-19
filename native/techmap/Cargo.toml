@@ -7,9 +7,8 @@ license = "MIT"
 publish = false
 
 # Deliberately a plain `cargo build`/`cargo test` binary crate -- no
-# `pyo3`/`maturin` wiring, following `native/statime/`'s and
-# `native/legalize/`'s precedent (issues #809/#784) rather than
-# `native/mom/`'s production shape. Per
+# `pyo3`/`maturin` wiring, following `native/statime/`'s spike-crate
+# precedent (issue #809) rather than `native/mom/`'s production shape. Per
 # `docs/design/synth-techmap-stage-contract.md` section 7 ("Where it
 # lives"): this issue creates the crate and its own standalone CLI for
 # corpus benchmarking; #875 (closed) wired the `klt equiv` acceptance gate

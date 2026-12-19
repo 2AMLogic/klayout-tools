@@ -203,6 +203,24 @@ def _run_check(args: argparse.Namespace) -> int:
     return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
 
 
+def _print_abc_timing(report: dict) -> None:
+    timing = report["timing"]
+    if timing is None:
+        return
+    target = timing["delay_target_ps"]
+    target_text = "none" if target is None else f"{target} ps"
+    wire_load = timing["wire_load"] or (
+        "none" if timing["wire_load_reported"] else "unknown"
+    )
+    print(
+        f"critical_path_ps: {timing['critical_path_ps']} "
+        f"({timing['scope'].replace('_', '-')} pre-layout estimate, "
+        f"source: {timing['source']}, target: {target_text}, "
+        f"wire_load: {wire_load}, output_load: {report['abc_constr']['load_ff']:g} fF)"
+    )
+    print(f"  {timing['scope_note']}")
+
+
 def _print_sta(report: dict) -> None:
     """`--format text` rendering of the native gate-level `sta` stage.
 
@@ -280,16 +298,7 @@ def _print_text(report: dict) -> None:
     print(f"sequential_area_um2: {report['sequential_area_um2']}")
     print(f"leakage_power_nw: {report.get('leakage_power_nw')}")
 
-    timing = report["timing"]
-    if timing:
-        target = timing["delay_target_ps"]
-        print(
-            f"critical_path_ps: {timing['critical_path_ps']} "
-            f"(source: {timing['source']}, target: "
-            f"{'none' if target is None else f'{target} ps'}, "
-            f"wire_load: {timing['wire_load'] or 'none'} -- pre-layout estimate)"
-        )
-
+    _print_abc_timing(report)
     _print_sta(report)
 
     instance_counts_by_type = report["instance_counts_by_type"]
@@ -325,6 +334,7 @@ def _print_text(report: dict) -> None:
         print(f"  {category}: {warnings['by_category'][category]}")
 
     _print_memory_mapping(report)
+    _print_preplacement_repair(report.get("preplacement_repair"))
 
     print()
     # Issue #1844: `netlist_path`/`script_path` are the `{path, scope}`
@@ -382,6 +392,22 @@ def _print_text(report: dict) -> None:
     arithmetic = report.get("arithmetic")
     if arithmetic is not None:
         _print_arithmetic(arithmetic)
+
+
+def _print_preplacement_repair(stage: dict | None) -> None:
+    if stage is None:
+        return
+    print(f"preplacement_repair: {stage['status']}")
+    path = stage["repaired_netlist_path"]
+    if path is not None:
+        print(f"  repaired_netlist_path: {render_path_field(path)}")
+    if (checks := stage.get("verification")) is not None:
+        instances = checks["deltas"]["instances"]
+        print(
+            "  verified: connectivity, scope, equivalence, determinism; "
+            f"{instances['after'] - instances['before']:+d} instances"
+        )
+    print(f"  {stage['disclosure']}")
 
 
 def _print_cell_exclusions(report: dict) -> None:
@@ -445,6 +471,7 @@ def _print_arithmetic(arithmetic: dict) -> None:
                 _cell(measured.get("area_um2")),
                 _cell(measured.get("delay_ns")),
                 _cell(measured.get("meets_constraint")),
+                _cell(measured.get("scope")),
                 candidate["disqualified_reason"] or "-",
             )
         )
@@ -457,10 +484,11 @@ def _print_arithmetic(arithmetic: dict) -> None:
             "area_um2",
             "delay_ns",
             "meets",
+            "scope",
             "disqualified",
         ),
         rows,
-        left_aligned={0, 7},
+        left_aligned={0, 7, 8},
     )
 
 

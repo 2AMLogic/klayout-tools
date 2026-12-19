@@ -73,6 +73,55 @@ def add_pex_extraction_args(
     )
     add_shared_arg(
         pex_parser,
+        "--top-cell-pins",
+        help=(
+            "passed through to `klt extract --top-cell-pins` (issue #291): "
+            "only labels drawn directly in the top cell promote to top-level "
+            "pins; one drawn inside an instanced sub-cell keeps its net name "
+            "but stays internal. A per-cell-depth filter, so on a composed "
+            "block whose port labels all live in a sub-cell it demotes every "
+            "pin -- use --pin-source-cells there. Off by default -- "
+            "byte-identical to today's behavior. Echoed as "
+            "`extraction.top_cell_pins`. See docs/cli/extract.md."
+        ),
+    )
+    add_shared_arg(
+        pex_parser,
+        "--def-pins",
+        help=(
+            "derive the declared pin set from this routed DEF file's own "
+            "PINS section (issue #1390), passed through to `klt extract "
+            "--def-pins`: every promoted net none of whose comma-joined "
+            "component labels is in that set is kept internal, the same "
+            "reconciliation --pins applies. The path is read from the "
+            "working directory, as on `klt extract`; a file with no "
+            "parseable PINS section is an error. Applied before "
+            "--pin-source-cells, which can only further restrict it. Off by "
+            "default -- byte-identical to today's behavior. The derived "
+            "names are echoed as `extraction.def_pins`. See "
+            "docs/cli/extract.md's 'DEF-derived declared pins' section."
+        ),
+    )
+    add_shared_arg(
+        pex_parser,
+        "--pin-source-cells",
+        help=(
+            "comma-separated cell name(s) whose own drawn pin labels declare "
+            "the top-level pins (issue #1513), passed through to `klt "
+            "extract --pin-source-cells`: each label is resolved to its real "
+            "net by probing its own position, and every promoted pin not "
+            "reached from the named cells is demoted. The control a "
+            "`klt gen-compose`d block needs when --pins over-promotes a "
+            "placed macro's own label that spells a port name (the "
+            "`pin_count_mismatch` shape). Applied after --pins/--def-pins, "
+            "so it can only further restrict. Off by default -- "
+            "byte-identical to today's behavior. Echoed as "
+            "`extraction.pin_source_cells`. See docs/cli/extract.md's "
+            "'Pin-source cells' section."
+        ),
+    )
+    add_shared_arg(
+        pex_parser,
         "--label-layer",
         help=(
             "read net/pin name text for one label ROLE from the given GDS "
@@ -196,9 +245,9 @@ def add_pex_extraction_args(
         help=(
             "write the Kron-reduced terminal network of --resistance-graph "
             "in place of the star for every net whose graph solved ok with "
-            "3+ terminals and whose device terminals map one-to-one onto "
-            "its graph terminals, so tree-routed stub arms stop adding "
-            "series resistance to the current path (issue #6899); other "
+            "3+ terminals and whose graph ports can be mapped to the emitted "
+            "terminals. Faces and landings owned by the same card terminal "
+            "are held at one potential. Other "
             "nets keep their established model, listed per net under "
             "`extraction.resistance_graph.nets[].network`. Requires "
             "--resistance-graph; cannot be combined with --distributed-rc "

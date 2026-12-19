@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import sim, sim_bin_range
+from klayout_tools import sim, sim_bin_range, sim_model_bins
 
 _REPO_ROOT = Path(__file__).parent.parent
 
@@ -25,6 +25,10 @@ def _preflight(path, lib=None):
         ("w=50u m=450", False),
         ("w=128u m=4", False),
         ("w={wp} nf=64", False),
+        # Param keys are read case-insensitively (#9229): the uppercase
+        # spellings select exactly like the lowercase ones above.
+        ("W=128u NF=64", True),
+        ("W=128u M=4", False),
     ],
 )
 def test_find_width_ceiling_culprit_keys_on_w_as_written(params, flagged):
@@ -45,7 +49,9 @@ def test_bare_w_on_x_subckt_call_reads_micrometres_no_warning():
     # (W=13 means 13 um), which the metres reading inflated 1e6x.
     netlist_text = "XM1 d g s b sky130_fd_pr__nfet_01v8 W=13 L=0.5 nf=2\n"
     assert sim._find_width_ceiling_culprit(netlist_text) is None
-    assert sim._parse_width_um("13", bare_is_um=True) == pytest.approx(13.0)
+    assert sim_model_bins.parse_geometry("13", bare_is_um=True).um == pytest.approx(
+        13.0
+    )
 
 
 def test_bare_oversized_w_on_x_subckt_call_still_warns():
@@ -66,7 +72,7 @@ def test_bare_w_on_m_card_keeps_metres_reading():
     culprit = sim._find_width_ceiling_culprit("M1 d g s b nfet_06v0 w=1e-4 l=0.6u\n")
     assert culprit is not None
     assert culprit[2] == pytest.approx(100.0)
-    assert sim._parse_width_um("1e-4") == pytest.approx(100.0)
+    assert sim_model_bins.parse_geometry("1e-4").um == pytest.approx(100.0)
 
 
 def test_bare_exponential_follows_card_kind():
@@ -119,6 +125,69 @@ def test_shipped_sky130_examples_have_no_width_ceiling_culprit():
     ):
         netlist_text = (_REPO_ROOT / "examples" / rel).read_text(encoding="utf-8")
         assert sim._find_width_ceiling_culprit(netlist_text) is None, rel
+
+
+# --------------------------------------------------------------------------- #
+# One card reader for the culprit finder and the bin lookup (issue #9229): an
+# inline comment is prose, and a ``+`` continuation belongs to its card. With
+# no model library at all -- the heuristic path every `klt sim` request takes
+# -- the preflight warning and the post-hoc message both go through the
+# culprit finder, so each is pinned through its public entry point.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("marker", ["$", ";"])
+def test_width_in_an_inline_comment_is_not_the_devices_width(tmp_path, marker):
+    # A 10 um device whose comment merely mentions w=180u: no false warning,
+    # and no false "likely cause" after a modelname abort.
+    netlist = tmp_path / "n.spice"
+    netlist.write_text(f"X4 d g s b nfet_06v0 w=10u l=0.5u {marker} was w=180u\n")
+    assert sim._find_width_ceiling_culprit(netlist.read_text()) is None
+    assert _preflight(str(netlist)) is None
+    assert sim._diagnose_modelname_error(str(netlist)) is None
+
+
+@pytest.mark.parametrize("marker", ["$", ";"])
+def test_inline_comment_does_not_hide_the_real_width(marker):
+    culprit = sim._find_width_ceiling_culprit(
+        f"X4 d g s b nfet_06v0 w=180u l=0.5u {marker} was w=10u\n"
+    )
+    assert culprit is not None
+    assert culprit[0] == "X4"
+    assert culprit[2] == pytest.approx(180.0)
+
+
+def test_plus_continued_width_is_read_with_its_card(tmp_path):
+    # The genuine 180 um device written across a continuation used to be
+    # invisible here while the bin lookup (which folds) already saw it.
+    netlist = tmp_path / "n.spice"
+    netlist.write_text("X3 d g s b nfet_06v0 l=0.5u\n+ w=180u\n")
+    culprit = sim._find_width_ceiling_culprit(netlist.read_text())
+    assert culprit is not None
+    assert culprit[0] == "X3"
+    assert culprit[2] == pytest.approx(180.0)
+    diag = _preflight(str(netlist))
+    assert diag is not None
+    assert diag["instance"] == "X3"
+    assert diag["w_um"] == pytest.approx(180.0)
+    post_hoc = sim._diagnose_modelname_error(str(netlist))
+    assert post_hoc is not None
+    assert "'X3'" in post_hoc
+
+
+def test_comment_on_a_cards_first_line_does_not_swallow_its_continuation():
+    # The comment ends with its physical line: `+ w=180u` is still the card's.
+    culprit = sim._find_width_ceiling_culprit(
+        "X3 d g s b nfet_06v0 l=0.5u $ note\n+ w=180u\n"
+    )
+    assert culprit is not None
+    assert culprit[2] == pytest.approx(180.0)
+
+
+def test_continued_m_count_still_exempts_the_card():
+    # The `m=` exemption (#1214) sees the folded card, not just its first line.
+    netlist_text = "X3 d g s b nfet_06v0 w=180u\n+ l=0.5u m=4\n"
+    assert sim._find_width_ceiling_culprit(netlist_text) is None
 
 
 def test_width_ceiling_preflight_diagnostic(tmp_path):

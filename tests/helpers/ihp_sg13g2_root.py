@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
+
+from klayout_tools import pdk
 
 #: The fetched variant's path relative to a checkout root.
 VARIANT = Path("pdks/ihp-open-pdk/ihp-sg13g2")
@@ -25,6 +28,7 @@ VARIANT = Path("pdks/ihp-open-pdk/ihp-sg13g2")
 OSDI_MODEL = Path("libs.tech/ngspice/osdi/psp103.osdi")
 CORNER_MOS_LIB = Path("libs.tech/ngspice/models/cornerMOSlv.lib")
 STDCELL_LIB = Path("libs.ref/sg13g2_stdcell/lib")
+MAXIMAL_DECK = Path("libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc")
 
 
 def _shared_checkout(repo: Path) -> Path | None:
@@ -55,30 +59,44 @@ def _complete(root: Path, require_stdcell: bool) -> bool:
     )
 
 
+def _variant_roots(repo: Path | None) -> Iterator[Path]:
+    """Yield the override, active and main checkouts, then host PDK installs."""
+    override = os.environ.get("KLT_IHP_SG13G2_ROOT")
+    if override:
+        yield Path(override).resolve()
+    if repo is None:
+        repo = Path(__file__).resolve().parents[2]
+    yield repo / VARIANT
+    shared = _shared_checkout(repo)
+    if shared is not None and shared != repo.resolve():
+        yield shared / VARIANT
+
+    # Resolve each CLI prefix separately so a partial install cannot hide a
+    # later one that has the files this caller needs.
+    for prefix, _ in pdk._candidate_roots(None):
+        try:
+            variant = pdk.find_pdk(variant=VARIANT.name, root=prefix)
+        except (pdk.PdkNotFoundError, OSError):
+            continue
+        directory = pdk.variant_dir_of(variant)
+        if directory is not None:
+            yield Path(directory)
+
+
 def find_ihp_sg13g2(
     repo: Path | None = None, *, require_stdcell: bool = True
 ) -> Path | None:
-    """The fetched IHP-Open-PDK ``ihp-sg13g2`` variant: ``$KLT_IHP_SG13G2_ROOT``
-    (the variant directory itself, resolved to an absolute path and additive
-    to the other candidates), else ``pdks/ihp-open-pdk/ihp-sg13g2`` in the
-    active checkout (``repo``, this repo by default), else in the checkout
-    this worktree hangs off (a Loom worktree under ``.loom/worktrees/``
-    shares the main checkout's gitignored ``pdks/``).
-
-    Device simulations can use a model-only install with ``require_stdcell=False``.
-    The environment is read at call time so ``monkeypatch.setenv`` works.
-    """
-    candidates: list[Path] = []
-    override = os.environ.get("KLT_IHP_SG13G2_ROOT")
-    if override:
-        candidates.append(Path(override).resolve())
-    if repo is None:
-        repo = Path(__file__).resolve().parents[2]
-    candidates.append(repo / VARIANT)
-    shared = _shared_checkout(repo)
-    if shared is not None and shared != repo.resolve():
-        candidates.append(shared / VARIANT)
-    for root in candidates:
+    """Find a simulation install with both models and, by default, vendor Liberty."""
+    for root in _variant_roots(repo):
         if _complete(root, require_stdcell):
             return root
+    return None
+
+
+def find_sg13g2_maximal_deck(repo: Path | None = None) -> Path | None:
+    """Find the first maximal DRC deck, including installs with no simulation files."""
+    for root in _variant_roots(repo):
+        deck = root / MAXIMAL_DECK
+        if deck.is_file():
+            return deck
     return None

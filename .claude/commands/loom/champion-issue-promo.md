@@ -333,6 +333,16 @@ guards.
 
 For each proposal issue (`loom:curated`, `loom:architect`, `loom:hermit`, or `loom:auditor`), evaluate against these **8 criteria**. All must pass for promotion:
 
+**Judge the issue by what a Builder needs, not by how much text it carries
+(#16570).** The test is the one Curator applies: can a Builder identify the
+requested outcome, where it applies, and the smallest check that proves it? A
+spelling fix that names the path and the corrected wording satisfies the detail
+requirements as filed. So does a crash report with its trigger and expected
+behaviour. Check value, dependencies, duplication and eligibility in either case. A Curator who left a ready issue unchanged did the job correctly;
+never send an issue back to gain sections, length or ceremony. Demand more
+detail only where its absence would leave a Builder guessing, which is what a
+multi-file or design-bearing change needs and a small one does not.
+
 ### 1. Clear Problem Statement
 - [ ] Issue describes a specific problem or opportunity
 - [ ] Problem is understandable without deep context
@@ -489,8 +499,8 @@ startable subset un-escalates them there, `SUBSET_CARVEOUT: yes`).
 
 ### 3. Implementation Clarity
 - [ ] Enough detail for a Builder to start work
-- [ ] Acceptance criteria are testable
-- [ ] Success conditions are measurable
+- [ ] The outcome can be checked: an acceptance criterion, a reproduction, or a
+      change so plain that the diff is the check (a corrected word, a fixed link)
 
 ### 4. Value Alignment
 - [ ] Aligns with repository goals and direction
@@ -499,11 +509,14 @@ startable subset un-escalates them there, `SUBSET_CARVEOUT: yes`).
 
 ### 5. Scope Appropriateness
 - [ ] Not too large (can be completed in reasonable time)
-- [ ] Not too small (worth the coordination overhead)
 - [ ] Can be implemented atomically
+- [ ] No size floor: a small, correct fix is promotable. Folding fragments
+      together is Curator's consolidation gate, never a reason to reject here
 
 ### 6. Quality Standards
-- [ ] Proposal adds meaningful context (not just reformatting)
+- [ ] For an Architect/Hermit/Auditor proposal: it states the evidence behind
+      its claim. For a `loom:curated` issue this item does not apply; an issue
+      that was already buildable needs nothing added
 - [ ] Technical details are accurate
 - [ ] References to code/files are correct — for Architect/Hermit proposals (which
       skip Curator's own cited-path check), confirm the proposer ran
@@ -519,17 +532,25 @@ startable subset un-escalates them there, `SUBSET_CARVEOUT: yes`).
       conventions before confirming the premise
 
 ### 7. Risk Assessment
-- [ ] Breaking changes are clearly marked
-- [ ] Security implications are considered
-- [ ] Performance impact is noted if relevant
+Applies only when the change touches the surface named; otherwise the item
+passes without any statement in the issue.
+
+- [ ] A change to a public interface, stored format or default marks what breaks
+- [ ] A change across a trust boundary (auth, credentials, untrusted input,
+      guard hooks) says how the boundary is kept
+- [ ] A change on a hot path notes its performance impact
 
 ### 8. Completeness
-- [ ] All relevant sections are filled (problem, solution, acceptance criteria)
-- [ ] Code references include file paths and line numbers — same
+- [ ] A Builder can tell what to change, where, and how to verify it. No
+      heading is required; judge the content, not the template
+- [ ] Every code reference the issue **does** cite is correct — same
       `verify-proposal-refs.sh` check as criterion 6 above (#7658): a miss here
       means the proposal cites a path/line that does not exist on `origin/main`,
-      or a false "tracked" file-count claim
-- [ ] Test strategy is outlined
+      or a false "tracked" file-count claim. An issue that names a component
+      without a line number is not incomplete for that reason
+- [ ] A test plan is present when verification is not obvious from the change
+      (new behaviour, several paths, an out-of-band check). Not for a change
+      whose check is the diff
 
 #### The `premise-false` finding kind (#7657)
 
@@ -585,9 +606,11 @@ Use conservative judgment. **Do NOT promote** if:
 - **Missing context**: References non-existent files or outdated code
 - **Duplicate work**: Another issue or PR already addresses this
 - **Requires discussion**: Needs stakeholder input or design decisions
-- **Incomplete proposal**: Minimal context or missing key sections
+- **Not buildable**: a Builder could not tell what to change or how to verify
+  it. Short is not incomplete
 - **Too ambitious**: Multi-week effort or touches many systems
-- **Unverified claims**: "This will fix X" without evidence
+- **Unverified claims**: a factual premise about the code that you checked and
+  could not confirm
 
 **When in doubt, do NOT promote** — write one of Step 4's verdicts instead (revise, block or escalate). No evaluation leaves an issue `loom:curated` without a verdict (#11860).
 

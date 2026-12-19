@@ -139,9 +139,13 @@ def _retry_with_neutral_family_names(
     derive_net_anchors: bool,
     compare_timeout_s: float | None,
     compare_context: Mapping[str, Any],
+    device_class_pairs: Sequence[tuple[Any, Any]] = (),
 ) -> tuple[Any, ...]:
     """Issue #4798: retry a mismatched compare ONCE with repeated-label pin
     nets renamed to unrelated unique names (topology decides).
+
+    ``device_class_pairs`` (issue #9361) is forwarded to the retry's own
+    comparer setup, like the hints and anchors: it is comparer state.
 
     ``PAD``/``PAD$1``/... share one label, so which ``$k`` sits on which unit
     is extractor order, not design intent. On a symmetric design
@@ -161,7 +165,7 @@ def _retry_with_neutral_family_names(
     """
     if first_pass[0] or first_pass_timeout:
         return first_pass
-    from .lvs_klayout_compare import _setup_comparer
+    from .lvs_comparer_setup import _setup_comparer
 
     layout_family = _repeated_label_pin_nets(layout_circuit)
     reference_family = _repeated_label_pin_nets(reference_circuit)
@@ -185,6 +189,7 @@ def _retry_with_neutral_family_names(
         anchor_top_level_pins=anchor_top_level_pins,
         derive_net_anchors=derive_net_anchors,
         compare_timeout_s=compare_timeout_s,
+        device_class_pairs=device_class_pairs,
     )
     if retry_budget.spent is not None:
         # Issue #9163: the retry's derivation outlived its budget. The retry

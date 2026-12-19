@@ -17,8 +17,10 @@ from ._jsonnum import is_finite_number, is_int
 from ._paths import parse_layer_datatype, reject_unknown_keys, validate_via_entries
 from .erc_spec_boxes import (  # -- _parse_um_boxes is re-exported
     _parse_anchor,
+    _parse_expected_conductor_boxes,
     _parse_isolation_boxes,
     _parse_tap_boxes,
+    _parse_tie_net,
     _parse_um_boxes,
     _parse_well_boxes,
     _tie_through,
@@ -105,6 +107,7 @@ _NET_KEYS = (
     "islands",
     "same_net_as",
     "roles",
+    "expected_conductor_boxes",
     "unlabelled_allowed_boxes",
     "unlabelled_allow_device_connected",
     "extractor_global",
@@ -375,22 +378,12 @@ def _parse_same_net_as(
 def _validate_nets(
     spec: dict[str, Any], spec_path: str, stackup_names: list[str]
 ) -> list[dict[str, Any]]:
-    """Validate the optional ``nets`` array (issue #861): named nets to
-    check for connectivity findings (``erc.unconnected_net``,
-    ``erc.multiply_driven_net``, ``erc.supply_short``). Mirrors ``klt
-    power``'s ``power_nets`` name-matching convention, plus a ``kind`` used
-    to classify a two-net short as a plain multiply-driven net vs. a supply
-    short, (issue #2400) an ``islands`` expected electrical-island
-    count the ``erc.unconnected_net`` check grades against instead of the
-    implicit 1, and (issue #2463) a ``same_net_as`` naming another entry
-    this one is intentionally one net with -- see
-    :func:`_net_connectivity_findings` for why a declared count and a
-    declared tie are the falsifiable forms -- and (issue #2510) the
-    ``roles`` this net owns outright, over which the unlabelled remainder is
-    measured (:func:`_parse_net_roles`). Omitted or empty -> no
-    net-connectivity findings are computed
-    (a caller who only wants the floating-gate check need not declare
-    this)."""
+    """Validate the optional named nets and their connectivity assertions.
+
+    Each net can declare its expected island count, intentional ties and
+    either whole-role ownership or a footprint on shared conductor roles.
+    Cross-check intentional ties once all declared names are known.
+    """
     raw = spec.get("nets", [])
     if raw is None:
         raw = []
@@ -433,6 +426,9 @@ def _validate_nets(
                 "same_net_as": _parse_same_net_as(entry, spec_path, i, name),
                 # Issue #2510: the stackup roles this net owns outright.
                 "roles": roles,
+                "expected_conductor_boxes": _parse_expected_conductor_boxes(
+                    entry, spec_path, i, stackup_names
+                ),
                 # Issue #2524: the declared carve-out for legitimate
                 # unlabelled conductor on those owned roles.
                 "unlabelled_allowed_boxes": _parse_unlabelled_allowed_boxes(
@@ -467,6 +463,7 @@ def _parse_extractor_global(entry: dict[str, Any], spec_path: str, index: int) -
             "islands",
             "same_net_as",
             "roles",
+            "expected_conductor_boxes",
             "unlabelled_allowed_boxes",
             "unlabelled_allow_device_connected",
         ):
@@ -1010,7 +1007,8 @@ def _validate_ties(
 
     ``anchor`` (optional object, issue #9067) names the tie's ``net`` by a
     conductor instead of by label text, for a bias net no stream text names;
-    see :func:`_parse_anchor`.
+    see :func:`_parse_anchor`, as :func:`_parse_tie_net` (issue #9357) does
+    for ``net`` itself, which must be a string naming one net.
     """
     via_roles = {via["name"]: via["between"] for via in vias}
     raw = spec.get("ties", [])
@@ -1052,9 +1050,7 @@ def _validate_ties(
                 f"'stackup' entry (got {connect_to!r})"
             )
 
-        net = str(entry["net"]).strip()
-        if not net:
-            raise ErcError(f"spec '{spec_path}': ties[{i}].net must be non-empty")
+        net = _parse_tie_net(entry, spec_path, i)
         anchor = _parse_anchor(entry, spec_path, i, stackup_names)
 
         entries.append(

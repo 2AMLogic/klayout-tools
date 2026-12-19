@@ -53,12 +53,13 @@ _TWO_TERMINAL_CELL = (
 )
 
 
-def _parallel_buffer_gds(path: Path) -> str:
+def _parallel_buffer_gds(path: Path, *, cut: bool = False) -> str:
     """Two parallel two-buffer branches on one ``TOP`` (issue #9146): ``IN``
     feeds the first instance of each branch and ``OUT`` leaves the second,
     so the two unlabelled met1 wires joining each branch have identical
     neighbourhoods. Each branch's second instance is mirrored, which keeps
-    every wire on met1 without a crossing."""
+    every wire on met1 without a crossing. ``cut`` breaks the lower
+    branch's wire with a gap (issue #9179)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import test_extract as te
 
@@ -80,12 +81,18 @@ def _parallel_buffer_gds(path: Path) -> str:
         kdb.Box(1600, 200, 2000, 10800),
         kdb.Box(4600, 200, 5000, 10800),
         kdb.Box(0, -800, 400, 800),
-        kdb.Box(0, -800, 3400, -400),
         kdb.Box(3000, -800, 3400, 800),
         kdb.Box(0, 10200, 400, 12400),
         kdb.Box(0, 12000, 3400, 12400),
         kdb.Box(3000, 10300, 3400, 12400),
     ):
+        met1.insert(box)
+    lower = (
+        (kdb.Box(0, -800, 1200, -400), kdb.Box(2200, -800, 3400, -400))
+        if cut
+        else (kdb.Box(0, -800, 3400, -400),)
+    )
+    for box in lower:
         met1.insert(box)
     labels.insert(kdb.Text("IN", kdb.Trans(kdb.Vector(1800, 5500))))
     labels.insert(kdb.Text("OUT", kdb.Trans(kdb.Vector(4800, 5500))))
@@ -221,9 +228,10 @@ def test_derived_anchors_compare_a_cut_wire_without_the_intact_extraction(
     tmp_path, capsys, extractions
 ):
     """A physical gap in the bridge: the request stands alone -- no endpoint
-    list from an intact extraction -- and the split wire tears the classes
-    apart, so nothing is asserted and KLayout's own verdict is the native
-    ``mismatch`` (exit 3), not a refused assertion."""
+    list from an intact extraction. The tear stays local (issue #9179): the
+    two cut fragments and the instances they touch are left to KLayout,
+    while ``IN`` and ``OUT`` keep their pairs. KLayout's own verdict is the
+    native ``mismatch`` (exit 3), not a refused assertion."""
     gds = ra._two_buffer_gds(tmp_path / "cut.gds", cut=True)
 
     exit_code, report = ra._two_buffer_lvs(tmp_path, capsys, gds, extra_options=_DERIVE)
@@ -233,11 +241,11 @@ def test_derived_anchors_compare_a_cut_wire_without_the_intact_extraction(
     assert report["status"] == "mismatch"
     assert report["error_count"] >= 1
     block = _derived_block(report)
-    assert block["pairs"] == []
-    assert block["pair_count"] == 0
+    assert block["pairs"] == [["IN", "IN"], ["OUT", "OUT"]]
+    assert block["pair_count"] == 2
     assert block["unmatched_class_count"] > 0
     assert not _rejected(report)
-    assert _DERIVED not in report["category_counts"]
+    assert _DERIVED in report["category_counts"]
 
 
 def test_derived_anchors_leave_a_wrong_declared_pair_to_its_declared_refusal(

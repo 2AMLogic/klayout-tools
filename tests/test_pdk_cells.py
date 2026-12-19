@@ -16,9 +16,6 @@ import re
 import pytest
 
 from helpers.pdk_install_fixtures import (
-    isolate_pdk_search_space,
-)
-from helpers.pdk_install_fixtures import (
     make_cell_library as _make_cell_library,
 )
 from helpers.pdk_install_fixtures import (
@@ -27,8 +24,13 @@ from helpers.pdk_install_fixtures import (
 from helpers.pdk_install_fixtures import (
     make_install as _make_install,
 )
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import pdk, pdk_cells
 from klayout_tools.cli import main
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 
 def _make_macro_library(variant_dir, name, *, views=("gds", "lef", "lib", "spice")):
@@ -42,11 +44,6 @@ def _make_macro_library(variant_dir, name, *, views=("gds", "lef", "lib", "spice
         view_dir.mkdir(parents=True, exist_ok=True)
         (view_dir / f"{name}.{view}").write_text("", encoding="utf-8")
     return lib_dir
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
 
 
 # --------------------------------------------------------------------------- #

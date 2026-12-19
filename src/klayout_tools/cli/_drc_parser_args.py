@@ -57,8 +57,11 @@ def add_timeout_and_batch_args(drc_parser: argparse.ArgumentParser) -> None:
         help=(
             "--backend batch only: wall-clock bound on the runner's `klt drc` "
             f"in seconds (default: {drc_batch.DEFAULT_TIMEOUT_S:g}). The job's "
-            "timeout is this plus the batch overhead; one above the fleet's "
-            "max_job_seconds is refused before submission"
+            "timeout is this plus the batch overhead (120 s), and one whose "
+            "bound exceeds the fleet's whole-job ceiling is refused before "
+            "submission with batch_job_ceiling_exceeded. That ceiling is "
+            "3600 s by default (so at most 3480 s here) and follows the "
+            "fleet's configuration, so the effective limit may be higher"
         ),
     )
     add_wait_for_capacity_arg(drc_parser, "Request field: `batch.capacity_wait_s`.")

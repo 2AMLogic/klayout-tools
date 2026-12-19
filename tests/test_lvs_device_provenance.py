@@ -202,11 +202,11 @@ def test_gf180mcu_resistor_provenance_cites_lvs_deck():
     """Every curated gf180mcu resistor entry but the eFuse (see
     `test_lvs_gf180mcu_efuse.py`) cites the real `res_extraction.lvs` device-class
     name its `sheet_rho_ohm_sq` came from (issues #904, #1640, #8351, #8354,
-    #8355: the Dualgate and DNWELL high-sheet poly siblings)."""
+    #8355, #9403: the Dualgate/DNWELL poly siblings and the other unsalicided)."""
     by_name = {r.name: r for r in GF180MCU_DECK.resistors if r.name != "efuse"}
     rm = [f"rm{level}" for level in range(1, 5)]
     poly = [f"ppolyf_u_1k{v}{w}" for v in ("", "_6p0") for w in ("", "_dw")]
-    assert set(by_name) == {"ppolyf_u", *poly, *rm, "tm9k"}
+    assert set(by_name) == {"ppolyf_u", *_UNSALICIDED, *poly, *rm, "tm9k"}
 
     for resistor in by_name.values():
         assert resistor.provenance is not None
@@ -220,7 +220,7 @@ def test_gf180mcu_resistor_provenance_cites_lvs_deck():
         )
 
     assert by_name["ppolyf_u"].provenance.rule_id == "gf180mcu_fd_pr__ppolyf_u"
-    for name in poly + rm:
+    for name in poly + rm + _UNSALICIDED:
         assert by_name[name].provenance.rule_id == f"gf180mcu_fd_pr__{name}"
     assert by_name["tm9k"].provenance.rule_id == "gf180mcu_fd_pr__tm9k"
 
@@ -262,6 +262,8 @@ def test_gf180mcu_diode_provenance_cites_lvs_deck():
     assert {d.name: d.provenance.rule_id for d in GF180MCU_DECK.diodes} == {
         "diode_nd2ps_06v0": "gf180mcu_fd_pr__diode_nd2ps_06v0",
         "diode_pd2nw_06v0": "gf180mcu_fd_pr__diode_pd2nw_06v0",
+        "diode_nd2ps_03v3": "gf180mcu_fd_pr__diode_nd2ps_03v3",
+        "diode_pd2nw_03v3": "gf180mcu_fd_pr__diode_pd2nw_03v3",
         "sc_diode": "sc_diode",
     }
     for diode in GF180MCU_DECK.diodes:
@@ -1204,78 +1206,6 @@ def test_golden_pair_gf180mcu_bjt_extracts_with_provenance_cited_device(
     assert device["nets"]["c"] == GF180MCU_DECK.substrate_net
 
 
-def _make_gf180mcu_diode_layout() -> kdb.Layout:
-    """A minimal dual-diode ESD clamp on gf180mcu's curated diode layers --
-    mirrors `test_extract.py`'s own `_make_gf180mcu_diode_layout` (same
-    topology and coordinates), one `diode_nd2ps_06v0` (n+/p-substrate) and
-    one `diode_pd2nw_06v0` (p+/Nwell) junction, each 1um x 1um (area
-    1.0um^2, perimeter 4.0um)."""
-    layout = kdb.Layout()
-    top = layout.create_cell("TOP")
-
-    def draw(layer: int, datatype: int, box: kdb.Box) -> None:
-        top.shapes(layout.layer(layer, datatype)).insert(box)
-
-    def label(layer: int, datatype: int, text: str, x: float, y: float) -> None:
-        li = layout.layer(layer, datatype)
-        top.shapes(li).insert(
-            kdb.Text(text, kdb.Trans(round(x / _DBU_UM), round(y / _DBU_UM)))
-        )
-
-    # diode_nd2ps_06v0: n+ diffusion in the p-substrate.
-    draw(115, 5, _box_um(-0.2, -0.2, 1.2, 1.2))  # diode_mk
-    draw(55, 0, _box_um(-0.2, -0.2, 1.2, 1.2))  # Dualgate (6V flavour)
-    draw(22, 0, _box_um(0, 0, 1, 1))  # Comp (cathode)
-    draw(32, 0, _box_um(0, 0, 1, 1))  # Nplus (n+ doped)
-    draw(33, 0, _box_um(0.3, 0.3, 0.7, 0.7))  # Contact over the cathode
-    draw(34, 0, _box_um(0.2, 0.2, 0.8, 0.8))  # Metal1 over the cathode
-    label(34, 10, "CATH", 0.5, 0.5)
-
-    # diode_pd2nw_06v0: p+ diffusion in Nwell.
-    draw(21, 0, _box_um(4, 0, 7, 3))  # Nwell (cathode)
-    draw(115, 5, _box_um(4.8, 0.8, 6.2, 2.2))  # diode_mk
-    draw(55, 0, _box_um(4.8, 0.8, 6.2, 2.2))  # Dualgate (6V flavour)
-    draw(22, 0, _box_um(5, 1, 6, 2))  # Comp (anode)
-    draw(31, 0, _box_um(5, 1, 6, 2))  # Pplus (p+ doped)
-    draw(33, 0, _box_um(5.3, 1.3, 5.7, 1.7))  # Contact over the anode
-    draw(34, 0, _box_um(5.2, 1.2, 5.8, 1.8))  # Metal1 over the anode
-    label(34, 10, "ANOD", 5.5, 1.5)
-
-    return layout
-
-
-def test_golden_pair_gf180mcu_diodes_extract_with_provenance_cited_devices(
-    tmp_path: Path,
-):
-    """The synthetic dual-diode clamp extracts exactly the two `D` devices
-    its topology describes, each matching its own provenance-cited entry --
-    validating `EXTRACTION_DECK.diodes[].provenance`'s
-    `gf180mcu_fd_pr__diode_nd2ps_06v0`/`...diode_pd2nw_06v0` citations
-    end-to-end (issue #904)."""
-    by_name = {d.name: d for d in GF180MCU_DECK.diodes}
-    assert by_name["diode_nd2ps_06v0"].provenance.rule_id == (
-        "gf180mcu_fd_pr__diode_nd2ps_06v0"
-    )
-    assert by_name["diode_pd2nw_06v0"].provenance.rule_id == (
-        "gf180mcu_fd_pr__diode_pd2nw_06v0"
-    )
-
-    path = _write_gds(_make_gf180mcu_diode_layout(), tmp_path / "diode.gds")
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "diode.spice"))
-
-    assert report["device_counts"] == {
-        "diode_nd2ps_06v0": 1,
-        "diode_pd2nw_06v0": 1,
-    }
-    by_class = {device["class"]: device for device in report["devices"]}
-    nd2ps = by_class["diode_nd2ps_06v0"]
-    assert nd2ps["nets"] == {"a": GF180MCU_DECK.substrate_net, "c": "CATH"}
-    assert nd2ps["params"] == {"area_um2": 1.0, "perimeter_um": 4.0}
-    pd2nw = by_class["diode_pd2nw_06v0"]
-    assert pd2nw["nets"]["a"] == "ANOD"
-    assert pd2nw["params"] == {"area_um2": 1.0, "perimeter_um": 4.0}
-
-
 # --------------------------------------------------------------------------- #
 # Coverage discipline (issue #867 AC: "every compiled device rule ships a
 # golden pair"; issue #904 extends the same discipline to gf180mcu)
@@ -1310,6 +1240,9 @@ def _provenanced_device_rule_ids(deck) -> set[str]:
     return ids
 
 
+#: The three other unsalicided gf180mcu classes (#9403), golden-tested in
+#: `tests/test_extract_gf180mcu_unsalicided_resistors.py`.
+_UNSALICIDED = ["npolyf_u", "nplus_u", "pplus_u"]
 #: Upstream `rule_id`s exercised by a golden layout->netlist pair test in
 #: this module, as of issue #867 -- hand-maintained (there is no single
 #: generic fixture generator for device-recognition geometry the way
@@ -1352,13 +1285,16 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "gf180mcu_fd_pr__ppolyf_u_1k",
             "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # golden: test_gf180mcu_ppolyf_6p0.py
             *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # #8355
+            *(f"gf180mcu_fd_pr__{n}" for n in _UNSALICIDED),  # #9403
             *(f"gf180mcu_fd_pr__rm{level}" for level in range(1, 5)),
             "gf180mcu_fd_pr__tm9k",
             "gf180mcu_fd_pr__efuse",  # golden pair: test_lvs_gf180mcu_efuse.py
             "cap_mim_2f0fF",
             "BJT.3",
-            "gf180mcu_fd_pr__diode_nd2ps_06v0",
-            "gf180mcu_fd_pr__diode_pd2nw_06v0",
+            "gf180mcu_fd_pr__diode_nd2ps_06v0",  # test_extract_gf180mcu_diode_3v3.py
+            "gf180mcu_fd_pr__diode_pd2nw_06v0",  # (same)
+            "gf180mcu_fd_pr__diode_nd2ps_03v3",  # (same)
+            "gf180mcu_fd_pr__diode_pd2nw_03v3",  # (same)
             "sc_diode",  # test_extract_gf180mcu_sc_diode.py
         }
     ),
@@ -1369,19 +1305,14 @@ _DECKS_BY_NAME = {"sky130": EXTRACTION_DECK, "gf180mcu": GF180MCU_DECK}
 
 @pytest.mark.parametrize("deck_name", sorted(_DECKS_BY_NAME))
 def test_golden_pairs_cover_every_provenanced_device_rule(deck_name: str) -> None:
-    """Issue #867's own acceptance criterion: 'every compiled device rule
-    ships a golden pair (layout in, expected SPICE device out) the deck
-    correctly extracts' -- issue #904 (Epic #711 Phase 3a) extends this to
-    gf180mcu. Each deck's provenance-cited device rules (sky130, issue #868
-    Phase 2a: MOS, all three resistors, both capacitors, the one bipolar --
-    8 entries; gf180mcu, issue #904: MOS, both resistors, the one
-    capacitor, the one bipolar, both diodes -- 8 entries) are all backfilled
-    and, as of this module's golden-pair tests above, all individually
-    validated -- this coverage test is what keeps that true: a new
-    provenance-backfilled device rule added without a matching golden-pair
-    test (or a stale `_GOLDEN_PAIR_TESTED_RULE_IDS` entry for a rule_id the
-    deck no longer declares) fails this assertion, exactly like
-    `test_golden_deck.py`'s `test_golden_manifest_covers_every_width_
-    space_rule` does for the DRC side."""
+    """Issue #867's acceptance criterion: every compiled device rule ships a
+    golden pair (layout in, expected SPICE device out) the deck correctly
+    extracts -- issue #904 (Epic #711 Phase 3a) extends this to gf180mcu.
+    Each deck's provenance-cited rules are validated by a golden-pair test,
+    here or in the sibling module `_GOLDEN_PAIR_TESTED_RULE_IDS` names beside
+    a class. This test keeps that true: a provenanced rule with no
+    golden-pair test, or a stale entry for a rule_id the deck no longer
+    declares, fails this assertion, as `test_golden_deck.py`'s
+    `test_golden_manifest_covers_every_width_space_rule` does for the DRC side."""
     deck = _DECKS_BY_NAME[deck_name]
     assert _provenanced_device_rule_ids(deck) == _GOLDEN_PAIR_TESTED_RULE_IDS[deck_name]

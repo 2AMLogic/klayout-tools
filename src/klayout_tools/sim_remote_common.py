@@ -136,17 +136,16 @@ def build_remote_environment(
     """The ``environment.remote`` block for one provisioned host: the
     instance metadata every remote path reports, then ``spin_up_s`` (a host
     this process provisioned) or ``attempts`` (a fleet shard) when given.
-    ``strict=False`` reads a fleet shard's possibly-absent ``environment``
-    leniently, a missing key reporting ``None``; a directly provisioned host
-    must carry every key."""
+    The instance's cloud identity (``instance_id``/``ami_id``) is never part
+    of it (#9187). ``strict=False`` reads a fleet shard's possibly-absent
+    ``environment`` leniently, a missing key reporting ``None``; a directly
+    provisioned host must carry every key."""
     keys = (
         "provider",
         "region",
         "instance_type",
-        "instance_id",
         "spot",
         "estimated_hourly_cost_usd",
-        "ami_id",
         "pdk_snapshot",
     )
     if strict:

@@ -1,5 +1,5 @@
-"""Per-measurement ``analytic_cross_check`` and ``sampling`` readers for
-``klt yield`` (issues #817, #907).
+"""Per-measurement ``analytic_cross_check``, ``sampling`` and
+``sample_corners`` readers for ``klt yield`` (issues #817, #907, #9408).
 
 Split out of :mod:`klayout_tools.yield_analysis` to keep that module under
 its per-file size ceiling; behaviour is unchanged.
@@ -131,3 +131,36 @@ def _sampling_from(raw: Any, name: str, where: str) -> dict[str, Any] | None:
         }
 
     return {"strategy": strategy}
+
+
+def _sample_corners_from(
+    raw_samples: Any, raw_corners: Any, name: str, where: str
+) -> list[str | None] | None:
+    """Screen an optional per-sample ``sample_corners`` array (issue #9408):
+    the originating corner of each entry of the ``samples`` array *as
+    written* (``raw_samples``, the array ``_parse_samples`` has already
+    screened), ``null`` for a sample the document cannot attribute.
+
+    Returns a list parallel to the *usable* samples (a ``null`` sample's
+    corner entry is dropped along with the sample), or ``None`` when the
+    document carries no attribution.
+    """
+    if raw_corners is None:
+        return None
+    if not isinstance(raw_corners, list):
+        raise YieldError(
+            f"{where}: measurement '{name}' has a non-array 'sample_corners'"
+        )
+    if len(raw_corners) != len(raw_samples):
+        raise YieldError(
+            f"{where}: measurement '{name}' has {len(raw_corners)} sample_corners "
+            f"entries for {len(raw_samples)} samples -- the per-sample corner list "
+            "must have the same length and order as 'samples'"
+        )
+    for corner in raw_corners:
+        if corner is not None and not isinstance(corner, str):
+            raise YieldError(
+                f"{where}: measurement '{name}' sample_corners entries must be "
+                "strings or null"
+            )
+    return [c for v, c in zip(raw_samples, raw_corners, strict=True) if v is not None]

@@ -29,6 +29,11 @@ same split :mod:`klayout_tools.sim_osdi_settle` makes for
 ``options.osdi_preload`` (issue #5492), whose ``resettle_osdi_preload_for_local``
 is called from the same two yield sites.
 
+A deck list's ``engine_version`` pin has its own settle,
+:func:`settle_deck_engine_version_pin`: the deck dispatcher's dry-run plan and
+submit receipt carry no report to compare, so it defers those two to the
+collection and compares only a collected report (issue #9181).
+
 ``sim`` keeps the backend vocabulary (``OFFHOST_BACKENDS``), the shared
 version comparison and the local engine probe, so those are reached through
 a deferred ``from . import sim`` -- ``sim`` imports this module at import
@@ -91,6 +96,62 @@ def check_offhost_engine_version_pin(
     )
 
 
+def settle_deck_engine_version_pin(
+    pin: tuple[int, ...] | None,
+    backend: str,
+    report: dict[str, Any],
+    dry_run: bool,
+    submit_only: bool,
+) -> None:
+    """Settle a deck-list request's off-host ``engine_version`` pin against
+    the document its dispatcher got back (issue #9181): compare a collected
+    report, and defer a plan or a receipt to that collection.
+
+    ``dry_run`` / ``submit_only`` name the operation the dispatcher ran,
+    which is what identifies ``report``: a ``--dry-run`` plan or a
+    ``--submit-only`` receipt. The dispatcher gets one document back from
+    every operation and used to run all of them through
+    :func:`check_offhost_engine_version_pin`. A plan and a receipt carry no
+    ``environment.engine_version`` (nothing ran), so a satisfiable pin failed
+    the dry run every time and the submit *after* it had launched the job --
+    ``engine_version_unmet``, which reads as "the job did not run on the
+    engine you pinned", with the job id on stderr only. A collected report
+    (a blocking run or ``--attach``) is still compared there and still fails
+    closed on a missing or mismatching version (issue #3625). The plan now
+    records the deferral under ``warnings``, which the CLI prints in text
+    mode; the receipt keeps its format. Everything a submit or a dry run can
+    refuse before any launch -- a malformed pin, a local probe, the pre-submit
+    manifest check (:func:`_enforce_published_engine_version_pin`) -- has
+    already run by the time the dispatcher calls this.
+    """
+    from . import sim
+
+    if submit_only:
+        return
+    if dry_run:
+        if pin is not None and backend in sim.OFFHOST_BACKENDS:
+            required = ".".join(str(part) for part in pin)
+            collector = (
+                "a blocking run or --attach"
+                if backend == "batch"
+                else "the blocking run"
+            )
+            report["warnings"].append(
+                f"engine_version pin {required} is checked when the job is "
+                f"collected, not by this dry run: {collector} compares the "
+                f"{backend} runner's reported ngspice version with the pin "
+                f"and fails closed with {sim.ENGINE_VERSION_UNMET_CODE} on a "
+                "mismatch or a missing version"
+            )
+        return
+    check_offhost_engine_version_pin(
+        pin,
+        backend,
+        "ngspice",
+        (report.get("environment") or {}).get("engine_version"),
+    )
+
+
 def _enforce_published_engine_version_pin(
     request: dict[str, Any], assessment: dict[str, Any]
 ) -> None:
@@ -127,16 +188,16 @@ def _enforce_published_engine_version_pin(
         unmet.append(image)
     required = ".".join(str(part) for part in pin)
     published = "; ".join(
-        f"{image['ami_id']} (pdk {image['pdk']}, region {image['region']}) "
-        f"runs ngspice {image['ngspice_version']}"
+        f"pdk {image['pdk']}, region {image['region']} running "
+        f"ngspice {image['ngspice_version']}"
         for image in unmet
     )
     raise SimError(
         f"backend 'batch' refused before submission: pinned simulator "
         f"unavailable: request requires ngspice {required}; the AMI "
-        f"manifest publishes {published} -- the request was not submitted "
-        "and no instance was launched (rebuild the runner image with the "
-        "pinned ngspice or drop the pin; the manifest is publication "
+        f"manifest publishes runner images for {published} -- the request was "
+        "not submitted and no instance was launched (rebuild the runner image "
+        "with the pinned ngspice or drop the pin; the manifest is publication "
         "metadata, so the post-run report comparison stays as the backstop; "
         "see docs/cli/sim.md)",
         code=sim.ENGINE_VERSION_UNMET_CODE,

@@ -291,10 +291,12 @@ originally expected to be a large part of what this spike measures.
 this repo, not the first. `native/mom/` (issue #718, merged as "this
 repo's first Rust component" per its own docstring and `ci.yml`'s own
 comment) already answered the crate-layout and pyo3/maturin/CI questions;
-`native/legalize/` (issue #784) already answered the "spike stays a plain
-binary, no pyo3, until a Go verdict" question this crate's own `Cargo.toml`
-comment reuses verbatim. This crate mostly **reused** those decisions
-rather than re-deriving them — which is itself a data point: the marginal
+the legalizer spike (issue #784, since retired in #9258 — its record is
+`docs/design/native-legalizer-spike-results.md`) already answered the
+"spike stays a plain binary, no pyo3, until a Go verdict" question this
+crate's own `Cargo.toml` comment originally reused verbatim. This crate
+mostly **reused** those decisions rather than re-deriving them — which is
+itself a data point: the marginal
 cost of a *third* Rust component, once the pattern exists, is close to
 zero decision-making overhead, just the numerics.
 
@@ -323,14 +325,16 @@ needs) and no pyo3, so this is a lighter build than either existing crate.
 `cargo build --release` from clean: ~6–11 s (measured, this session).
 
 **Issue #809 deliberately shipped this as a plain `cargo build`/`cargo test`
-binary crate** — no `pyo3`/`maturin` wiring, following `native/legalize/`'s
-precedent (issue #784) rather than `native/mom/`'s production shape, and
-for the identical stated reason: issue #809 was explicitly go/no-go, and
-adding the production-integration surface before the verdict was known
-would have spent real maintenance cost on a result that might have been
-"No-go." Since the verdict *is* "Go," **issue #925 took exactly the next
-step sketched here** — the `native/mom/Cargo.toml` shape already proven in
-this repo, implemented as described below rather than merely proposed:
+binary crate** — no `pyo3`/`maturin` wiring, following the retired legalizer
+spike's precedent (issue #784, No-go; recorded in
+`docs/design/native-legalizer-spike-results.md`) rather than `native/mom/`'s
+production shape, and for the identical stated reason: issue #809 was
+explicitly go/no-go, and adding the production-integration surface before
+the verdict was known would have spent real maintenance cost on a result
+that might have been "No-go." Since the verdict *is* "Go," **issue #925
+took exactly the next step sketched here** — the `native/mom/Cargo.toml`
+shape already proven in this repo, implemented as described below rather
+than merely proposed:
 
 - `[lib] crate-type = ["cdylib", "rlib"]` (the `rlib` half is why `cargo
   test` keeps working unmodified — a `cdylib`-only crate can't link as a

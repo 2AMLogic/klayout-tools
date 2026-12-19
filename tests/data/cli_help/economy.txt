@@ -12,6 +12,7 @@ options:
   --grid-cols GRID_COLS whitespace-grid column count (default: 4)
   --grid-rows GRID_ROWS whitespace-grid row count (default: 4)
   --max-empty-regions MAX_EMPTY_REGIONS cap on how many largest empty regions to report (default: 10)
+  --content-layers L/D[,L/D...] layer set for the top-level drawn area, utilization, tightness, dead margins, whitespace and AREA-EFF figures: comma-separated layer/datatype pairs (e.g. 68/20,69/20), so a boundary or blanket well layer covering the whole bbox no longer saturates them; the full top-cell bbox stays the measurement frame and the selection is echoed in 'content_layers' (default: every non-annotation layer; issue #9940)
   --budget-um2 BUDGET_UM2 area budget in square micrometres; when given, reports a PASS/FAIL 'budget' block against the top cell's bbox area
   --reference-area-um2 REFERENCE_AREA_UM2 a comparable hand-designed reference's area in square micrometres; when given, reports a 'reference' block with the ratio to the top cell's bbox area
   --area-eff-max-dead-margin-um AREA_EFF_MAX_DEAD_MARGIN_UM AREA-EFF hard bound (issue #1086): cap in micrometres on any single edge of dead_margins_um; when given, adds an 'area_eff' block with a 'dead_margins' PASS/FAIL check

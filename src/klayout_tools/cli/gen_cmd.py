@@ -161,11 +161,10 @@ def _print_pdk_pcell_list_text(report: dict) -> None:
             print(f"  {library['library']}/{cell['name']}")
             for param in cell["params"]:
                 suffix = "" if param["settable"] else "  [not settable]"
-                print(
-                    f"    {param['name']} ({param['type']}, "
-                    f"default={param['default']!r})  "
-                    f"{param['description']}{suffix}"
-                )
+                detail = f"{param['type']}, default={param['default']!r}"
+                if param["choices"]:
+                    detail += f", choices={param['choices']!r}"
+                print(f"    {param['name']} ({detail})  {param['description']}{suffix}")
 
     unavailable = report["unavailable"]
     if unavailable:

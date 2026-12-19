@@ -69,6 +69,13 @@
 #       proceeding (the first: exit 0, one comment posted) and the second
 #       exiting 4 with nothing posted, using the script's own freshly-posted
 #       comment as the second call's evidence (not a hand-authored fixture).
+#   (q) regression (#16758): a strict publish reports ownership only once a
+#       trusted read carries the claim it just published -- the POST's
+#       comment id together with this caller's host and sweep. A listing that
+#       lags the acknowledged write is re-read a bounded number of times; one
+#       that never shows the row, shows that id under another identity, or
+#       stays unreadable exits 2 with no identity, so two strict publishers
+#       can no longer both own one issue.
 #
 # Usage:
 #   ./.loom/scripts/tests/test-sweep-lease-publish.sh
@@ -109,7 +116,12 @@ trap 'rm -rf "$STUB_DIR" 2>/dev/null || true' EXIT
 # --- Stub gh on PATH ------------------------------------------------------
 #   gh api repos/{owner}/{repo}/issues/<N>/comments --paginate --jq F
 #       -> applies the real `jq` filter F to $STUB_DIR/comments.json (or "[]");
-#          fails if $STUB_DIR/comments-fail exists
+#          fails if $STUB_DIR/comments-fail exists, or once a POST has been
+#          made if $STUB_DIR/comments-fail-after-post exists; counts every
+#          read in $STUB_DIR/get-count. While $STUB_DIR/post-lag=N exists,
+#          the first N reads after a POST answer with the listing that
+#          predates the POST's own row; $STUB_DIR/comments-settled.json is
+#          the listing that carries it.
 #   gh api --method POST repos/{owner}/{repo}/issues/<N>/comments -F body=@-
 #       -> resolves the body EXACTLY as real gh would (only -F reads stdin;
 #          -f is a literal string), writes it to $STUB_DIR/post-<n>.body,
@@ -167,12 +179,20 @@ if [[ "$1" == "api" ]]; then
     return 0
   }
   if [[ "$method" == "GET" && "$path" == repos/*/issues/*/comments ]]; then
-    if [[ -f "$D/comments-fail" ]]; then
+    n_gets=$(( $(cat "$D/get-count" 2>/dev/null || echo 0) + 1 ))
+    echo "$n_gets" > "$D/get-count"
+    if [[ -f "$D/comments-fail" || ( -f "$D/comments-fail-after-post" && -f "$D/post-count" ) ]]; then
       echo "stub gh: comments fetch failed" >&2
       exit 1
     fi
     canned="$D/comments.json"
     [[ -f "$canned" ]] || echo "[]" > "$canned"
+    # Delayed visibility (#16758): the forge acknowledged the POST, but its
+    # listing shows the new row only N reads later.
+    if [[ -f "$D/comments-settled.json" ]] \
+        && (( n_gets - "$(cat "$D/get-at-post" 2>/dev/null || echo 0)" > "$(cat "$D/post-lag")" )); then
+      canned="$D/comments-settled.json"
+    fi
     if [[ -n "$jq_filter" ]]; then
       jq -c "$jq_filter" "$canned"
     else
@@ -189,7 +209,30 @@ if [[ "$1" == "api" ]]; then
     echo "$n" > "$D/post-count"
     resolve_body > "$D/post-$n.body"
     echo "$path" >> "$D/post-calls.log"
+    # Race fixture: a competitor's comment (race-inject.json) landed between
+    # this caller's read and its POST, so the listing it re-reads holds the
+    # competitor's row too. Under post-lag (#16758) the competitor's row is
+    # visible at once while this caller's own row joins the listing only
+    # after N further reads.
+    if [[ -f "$D/race-inject.json" || -f "$D/post-lag" ]]; then
+      base="$D/race-inject.json"
+      [[ -f "$base" ]] || echo "[]" > "$base"
+      jq --slurpfile body <(jq -Rs . "$D/post-$n.body") --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson id $((9000 + n)) \
+        '. + [{id: $id, updated_at: $ts, body: $body[0], user: {login: "bot", type: "Bot"}, author_association: "OWNER"}]' \
+        "$base" > "$D/listing.json"
+      if [[ -f "$D/post-lag" ]]; then
+        cp "$base" "$D/comments.json"
+        mv "$D/listing.json" "$D/comments-settled.json"
+        cat "$D/get-count" > "$D/get-at-post"
+      else
+        mv "$D/listing.json" "$D/comments.json"
+      fi
+    fi
     echo "{\"id\": $((9000 + n))}"
+    exit 0
+  fi
+  if [[ "$method" == "DELETE" && "$path" == repos/*/issues/comments/* ]]; then
+    echo "${path##*/}" >> "$D/delete-ids.log"
     exit 0
   fi
   if [[ "$method" == "PATCH" && "$path" == repos/*/issues/comments/* ]]; then
@@ -231,9 +274,10 @@ unset LOOM_LEASE_HOST_ID 2> /dev/null || true # a dispatched session running thi
 OPAQUE_HOST="host-471642b3"
 
 reset_state() {
-    rm -f "$STUB_DIR"/comments.json "$STUB_DIR"/comments-fail "$STUB_DIR"/post-fail
+    rm -f "$STUB_DIR"/comments.json "$STUB_DIR"/comments-settled.json "$STUB_DIR"/comments-fail "$STUB_DIR"/comments-fail-after-post
+    rm -f "$STUB_DIR"/post-fail "$STUB_DIR"/post-lag "$STUB_DIR"/get-count "$STUB_DIR"/get-at-post "$STUB_DIR"/listing.json
     rm -f "$STUB_DIR"/post-*.body "$STUB_DIR"/post-count "$STUB_DIR"/post-calls.log
-    rm -f "$STUB_DIR"/post-flags.log
+    rm -f "$STUB_DIR"/post-flags.log "$STUB_DIR"/race-inject.json "$STUB_DIR"/delete-ids.log
     unset LOOM_LEASE_PUBLISH_NOW LOOM_LEASE_HOST_ID
 }
 
@@ -428,6 +472,116 @@ assert_eq "0" "$RC" "(f) a comments-read failure fails OPEN (exit 0)"
 assert_eq "1" "$(post_count)" "(f) the lease is published despite unreadable evidence"
 assert_contains "$ERR" "publishing anyway" "(f) stderr explains the fail-open"
 rm -f "$STUB_DIR/comments-fail"
+
+# Fresh Builder admission must not publish against an unreadable prestate.
+reset_state
+touch "$STUB_DIR/comments-fail"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "2" "$RC" "strict unreadable comments refuse ownership"
+assert_eq "0" "$(post_count)" "strict unreadable comments post nothing"
+assert_contains "$ERR" "ownership indeterminate" "strict failure explains refusal"
+rm -f "$STUB_DIR/comments-fail"
+
+reset_state
+export LOOM_TEST_NO_TRUST_VERB=1
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+unset LOOM_TEST_NO_TRUST_VERB
+assert_eq "2" "$RC" "strict unauthenticated comments refuse ownership"
+assert_eq "0" "$(post_count)" "strict unauthenticated comments post nothing"
+
+# #14376: two strict publishers both read an empty list; the competitor's comment
+# (earlier id, fresh, different host/sweep) lands before ours. Only the earliest
+# claim reports ownership; the loser removes its own comment.
+reset_state
+jq -n --arg ts "$FRESH_ISO" '[{id: 5, updated_at: $ts, body: "<!-- loom:lease host=peer-host sweep=sweep-peer-1 -->\nprose", user: {login: "bot", type: "Bot"}, author_association: "OWNER"}]' > "$STUB_DIR/race-inject.json"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "4" "$RC" "strict publish that lost the claim order exits 4"
+assert_eq "" "$OUT" "the loser prints no identity (no renewal is started)"
+assert_contains "$ERR" "lost the claim order" "loser explains the refusal"
+assert_eq "9001" "$(cat "$STUB_DIR/delete-ids.log" 2>/dev/null || echo NONE)" "the loser removes only its own comment"
+
+# The same interleaving where OUR comment is earliest keeps ownership.
+reset_state
+jq -n --arg ts "$FRESH_ISO" '[{id: 99999, updated_at: $ts, body: "<!-- loom:lease host=peer-host sweep=sweep-peer-1 -->\nprose", user: {login: "bot", type: "Bot"}, author_association: "OWNER"}]' > "$STUB_DIR/race-inject.json"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "0" "$RC" "strict publish with the earliest claim keeps ownership"
+assert_eq "$OPAQUE_HOST sweep-run-A" "$OUT" "the winner prints its identity"
+
+# --- (q) regression (#16758): a strict publish must see its OWN claim in the
+# trusted listing before it reports ownership. The tie-break above only looks
+# for an EARLIER peer, so a listing that omits this caller's comment -- a
+# forge whose comment list lags an acknowledged write -- passed it, and two
+# strict publishers on one issue both exited 0 with an identity. Below, the
+# POST is acknowledged but every read keeps answering with the pre-POST
+# listing: the reviewer's reproduction (gf180-jpeg-codec#334).
+reset_state
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "1" "$(post_count)" "(q) the lease POST itself is acknowledged"
+assert_eq "2" "$RC" "(q) a strict publish whose own comment never reaches the trusted listing exits 2, not 0"
+assert_eq "" "$OUT" "(q) ... and prints no owner identity"
+assert_contains "$ERR" "could not confirm the published lease" "(q) stderr names the unconfirmed claim"
+assert_eq "4" "$(cat "$STUB_DIR/get-count" 2>/dev/null || echo NONE)" "(q) the confirmation read is bounded: the pre-publication read plus three attempts"
+assert_eq "" "$(cat "$STUB_DIR/delete-ids.log" 2>/dev/null)" "(q) an unconfirmed publish removes nothing"
+run_script publish 6320 --sweep-id sweep-run-B --require-ownership
+assert_eq "2" "$RC" "(q) a second strict publisher against the same lagging listing is refused the same way"
+assert_eq "" "$OUT" "(q) ... so a listing lag can no longer hand two sweeps the same claim"
+
+# A listing that carries only a LATER peer is no confirmation either: the
+# absence of an earlier peer is not evidence that this caller's claim exists.
+reset_state
+jq -n --arg ts "$FRESH_ISO" '[{id: 99999, updated_at: $ts, body: "<!-- loom:lease host=peer-host sweep=sweep-peer-1 -->\nprose", user: {login: "bot", type: "Bot"}, author_association: "OWNER"}]' > "$STUB_DIR/race-inject.json"
+echo 3 > "$STUB_DIR/post-lag"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "2" "$RC" "(q) a listing that shows only a later peer, never this caller's own row, exits 2"
+assert_eq "" "$OUT" "(q) ... with no owner identity"
+
+# A trusted row that carries the returned id but ANOTHER identity contradicts
+# the claim rather than lagging behind it: refused on the first read, and
+# left in place -- under that id it may be another sweep's record.
+reset_state
+jq -n --arg ts "$STALE_ISO" '[{id: 9001, updated_at: $ts, body: "<!-- loom:lease host=other-host sweep=sweep-run-A -->\nprose"}]' > "$STUB_DIR/comments.json"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "1" "$(post_count)" "(q) a stale foreign row does not block the POST"
+assert_eq "2" "$RC" "(q) a row with the returned comment id but another host exits 2"
+assert_eq "" "$OUT" "(q) ... and prints no owner identity"
+assert_contains "$ERR" "another identity" "(q) stderr names the contradiction"
+assert_eq "2" "$(cat "$STUB_DIR/get-count" 2>/dev/null || echo NONE)" "(q) a contradictory row is not retried: one pre-publication read, one after"
+assert_eq "" "$(cat "$STUB_DIR/delete-ids.log" 2>/dev/null)" "(q) the contradictory row is not removed"
+
+reset_state
+jq -n --arg ts "$STALE_ISO" --arg host "$OPAQUE_HOST" \
+    '[{id: 9001, updated_at: $ts, body: ("<!-- loom:lease host=" + $host + " sweep=sweep-run-OLD -->\nprose")}]' > "$STUB_DIR/comments.json"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "2" "$RC" "(q) ... and so does the returned id under another sweep id on this host"
+assert_eq "" "$OUT" "(q) ... with no owner identity"
+
+# A listing that cannot be read at all after the POST is just as unconfirmed.
+reset_state
+touch "$STUB_DIR/comments-fail-after-post"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "1" "$(post_count)" "(q) the POST succeeds before the listing turns unreadable"
+assert_eq "2" "$RC" "(q) a trusted listing that stays unreadable after the POST exits 2"
+assert_eq "" "$OUT" "(q) ... with no owner identity"
+assert_eq "4" "$(cat "$STUB_DIR/get-count" 2>/dev/null || echo NONE)" "(q) ... after the same bounded number of attempts"
+
+# A lagging listing that catches up within the bound confirms the claim: the
+# first read after the POST misses the row, the next one carries it.
+reset_state
+echo 1 > "$STUB_DIR/post-lag"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "0" "$RC" "(q) a listing that shows the published claim on a later read confirms ownership"
+assert_eq "$OPAQUE_HOST sweep-run-A" "$OUT" "(q) ... and prints this caller's identity"
+assert_eq "3" "$(cat "$STUB_DIR/get-count" 2>/dev/null || echo NONE)" "(q) ... after the pre-publication read, one lagging read and one confirming read"
+assert_eq "" "$(cat "$STUB_DIR/delete-ids.log" 2>/dev/null)" "(q) a confirmed claim is never removed"
+
+# Once that row is visible, the same listing decides the tie-break.
+reset_state
+jq -n --arg ts "$FRESH_ISO" '[{id: 5, updated_at: $ts, body: "<!-- loom:lease host=peer-host sweep=sweep-peer-1 -->\nprose", user: {login: "bot", type: "Bot"}, author_association: "OWNER"}]' > "$STUB_DIR/race-inject.json"
+echo 1 > "$STUB_DIR/post-lag"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "4" "$RC" "(q) an earlier live peer on the confirming listing still wins the claim order: exit 4"
+assert_eq "" "$OUT" "(q) ... with no identity printed"
+assert_eq "9001" "$(cat "$STUB_DIR/delete-ids.log" 2>/dev/null || echo NONE)" "(q) ... after the loser removes only its own comment"
 
 # --- (g) a `gh` WRITE failure -> exit 2 ----------------------------------
 reset_state

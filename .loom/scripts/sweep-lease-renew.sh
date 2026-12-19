@@ -142,9 +142,32 @@
 #     line identifying the issue and the exit code, so a failure is visible
 #     instead of vanishing for the sweep's entire lease lifetime; the loop
 #     itself still does not stop for it (same best-effort contract as before).
+#     Issue #16969: every cycle also refreshes ONE local heartbeat file for
+#     this loop's (issue, host, sweep) key, saying when the cycle ran and
+#     whether it renewed the lease (`renewal=ok|failed`), under
+#     `<LOOM_LEASE_RENEW_STATE_DIR or ~/.loom/lease-renew>/heartbeat/`. The
+#     pre-push fence (`sweep-lease-fence.sh check`) reads it back, and only
+#     for an EXPIRED lease this sweep owns: a heartbeat fresher than two
+#     renew intervals whose cycle did not renew turns that abort into a PASS
+#     with a WARN, so a forge write outage (an exhausted REST quota) no
+#     longer discards a live step's work at the fence. No forge call is
+#     involved. A loop started with no --host/--sweep-id pair ("newest wins")
+#     has no key and writes none; the fence then aborts as before. The loop
+#     removes its heartbeat when it leaves by its own exits.
 #     The loop remembers its lease comment between cycles (Issue #10021): only
 #     the first cycle -- or one following a deleted comment -- lists every
 #     comment on the issue; see `renew-once --cached-lease` below.
+#     Issue #16947: EVERY way out of the loop also writes ONE line to the
+#     caller's stderr (the saved fd 9 the FAILED line goes to):
+#     `sweep-lease-renew: renewal loop for issue #N exiting: reason=<token>
+#     watched_pid=<pid> ...`. Tokens: `watch-ended` (either watched-PID leg
+#     above), `age-cap`, `yielded` (the own-yield guard), `no-lease` (below),
+#     `gate-stop` (`lease renewer check` said stop for good -- closed,
+#     released or superseded -- with its exit code and receipt token) and
+#     `aborted` (a command failed under `set -e`, with its exit status). A
+#     loop that has ended without one of these lines did not leave by its own
+#     exits: it was signalled (a release, a stop, a kill), or could not write
+#     to fd 9.
 #     If --host/--sweep-id are NOT given explicitly, `start` first tries to
 #     resolve them itself -- `--sweep-id` from `$LOOM_TERMINAL_ID` (set by
 #     `loom-daemon` to `daemon-<sweep-id>` for every child it spawns, Issue
@@ -742,6 +765,71 @@ max_age_exceeded() {
     ((now - started >= cap))
 }
 
+# --- Lease heartbeat (Issue #16969) ----------------------------------------
+#
+# A cycle the forge refuses (an exhausted installation REST quota) leaves this
+# loop running and the lease comment's `updated_at` aging. Past the fence's
+# TTL (15 min) `sweep-lease-fence.sh check` reads that as a dead owner and
+# aborts a live step before its push. The loop knows better -- it just logged
+# `FAILED (renew-once exit N)` -- so each cycle it refreshes one small file
+# that says when it last ran and whether that cycle renewed the lease:
+#
+#   $LEASE_HEARTBEAT_DIR/issue-<N>-<sha256("<host>|<sweep>")[:16]>.heartbeat
+#     issue=<N> host=<host> sweep=<sweep>
+#     cycle_at=<epoch> interval=<secs> renewal=<ok|failed> detail=<token>
+#
+# `sweep-lease-fence.sh` carries the same path and format (its reader is
+# `lease_outage_heartbeat`; no shared library, ADR-0018) and
+# test-sweep-lease-renew-lifecycle.sh runs writer and reader against each
+# other. The directory rides on the renewer state dir -- never inside a
+# worktree, and isolated wherever `LOOM_LEASE_RENEW_STATE_DIR` already is.
+# Nothing here may fail a cycle, cost a forge call, or outlive its loop,
+# except as the orphan of a signalled loop, which the next `start` prunes.
+LEASE_HEARTBEAT_DIR="${LOOM_LEASE_RENEW_STATE_DIR:-${HOME:-/tmp}/.loom/lease-renew}/heartbeat"
+
+# lease_heartbeat_path <issue> <host> <sweep> -- the heartbeat file of the
+# renewer for that (issue, host, sweep). Prints nothing and exits 1 with no
+# sha256 tool: then no heartbeat is written or read and the fence keeps its
+# EXPIRED abort.
+lease_heartbeat_path() {
+    local hash
+    hash="$(printf '%s|%s' "$2" "$3" | sha256_hex_stdin)" || return 1
+    [[ -n "$hash" ]] || return 1
+    printf '%s/issue-%s-%s.heartbeat' "$LEASE_HEARTBEAT_DIR" "$1" "${hash:0:16}"
+}
+
+# lease_heartbeat_write <ok|failed> <detail-token> -- refresh $heartbeat_path
+# for the enclosing `start` loop. Best-effort in every direction: returns 0
+# whatever happens, so a cycle can never fail, or abort the loop, over it.
+# Write-then-rename, so the fence never reads a half-written file. An
+# unwritable directory is logged once per loop.
+lease_heartbeat_write() {
+    local cycle_at tmp
+    [[ -n "$heartbeat_path" ]] || return 0
+    if ! mkdir -p "$LEASE_HEARTBEAT_DIR" 2> /dev/null; then
+        if ((heartbeat_warned == 0)); then
+            heartbeat_warned=1
+            echo "sweep-lease-renew: no lease heartbeat for issue #${issue}: cannot create ${LEASE_HEARTBEAT_DIR}; during a forge write outage the pre-push fence will keep aborting on the stale lease (#16969)" >&9
+        fi
+        return 0
+    fi
+    cycle_at="$(date -u +%s 2>/dev/null)" || return 0
+    [[ "$cycle_at" =~ ^[0-9]+$ ]] || return 0
+    tmp="${heartbeat_path}.tmp.$$"
+    printf 'issue=%s\nhost=%s\nsweep=%s\ncycle_at=%s\ninterval=%s\nrenewal=%s\ndetail=%s\n' \
+        "$issue" "$host" "$sweep_id" "$cycle_at" "$interval" "$1" "$2" > "$tmp" 2> /dev/null ||
+        { rm -f "$tmp" 2> /dev/null; return 0; }
+    mv -f "$tmp" "$heartbeat_path" 2> /dev/null || rm -f "$tmp" 2> /dev/null
+    return 0
+}
+
+# lease_heartbeat_forget -- a loop that left by its own exits is no longer
+# evidence of a live owner.
+lease_heartbeat_forget() {
+    [[ -n "$heartbeat_path" ]] || return 0
+    rm -f "$heartbeat_path" 2> /dev/null || true
+}
+
 # --- renew-once --------------------------------------------------------
 
 cmd_renew_once() {
@@ -1146,7 +1234,7 @@ cmd_start() {
     # bounds the loop, so skip the read and assert "open" to `check` (it still
     # enforces release / supersede). In-session starts keep the read.
     local have_renewer=1; "${LOOM_DAEMON_BIN:-loom-daemon}" lease renewer --help > /dev/null 2>&1 || have_renewer=0
-    local cap_msg="sweep-lease-renew: renewal loop for issue #${issue} exiting: reached the ${max_age}s absolute lifetime cap (SWEEP_LEASE_RENEW_MAX_AGE_SECS / --max-age, #7825). The lease now ages out and the claim becomes reclaimable; set the cap to 0 to disable it."
+    local cap_detail="reached the ${max_age}s absolute lifetime cap (SWEEP_LEASE_RENEW_MAX_AGE_SECS / --max-age, #7825). The lease now ages out and the claim becomes reclaimable; set the cap to 0 to disable it."
     local report_receipt=0 receipt_help
     if ((have_renewer)) && [[ -n "$sweep_id" && "${LOOM_SWEEP_LEASE_RENEW_SOURCE:-}" != "dispatch" ]]; then
         receipt_help="$("${LOOM_DAEMON_BIN:-loom-daemon}" lease renewer terminal-receipt --help 2>/dev/null)" || receipt_help=""
@@ -1165,15 +1253,41 @@ cmd_start() {
         rm -f -- "$notice_dir/owner" 2>/dev/null || true
         rmdir "$notice_dir" 2>/dev/null || true
     fi
+    # Issue #16969: the heartbeat is keyed by the loop's exact-match identity,
+    # the (host, sweep) its own lease comment carries -- "newest wins" has none.
+    local heartbeat_path="" heartbeat_prune_min=$((86400 / 60))
+    if [[ -n "$host" && -n "$sweep_id" ]]; then
+        heartbeat_path="$(lease_heartbeat_path "$issue" "$host" "$sweep_id")" || heartbeat_path=""
+        # A signalled loop (release, stop) never reaches its own cleanup: prune
+        # its orphan once it cannot be fresh for any loop on this interval.
+        ((2 * interval <= heartbeat_prune_min * 60)) || heartbeat_prune_min=$(((2 * interval + 59) / 60))
+        [[ ! -d "$LEASE_HEARTBEAT_DIR" ]] ||
+            find "$LEASE_HEARTBEAT_DIR" -type f -name '*.heartbeat*' -mmin +"$heartbeat_prune_min" -delete 2> /dev/null || true
+    fi
+    # Issue #16947: one `exiting: reason=<token>` line on fd 9 for every way out
+    # of the loop, written once below the `done` so that no exit can skip it. A
+    # loop that ended on a live builder step right after three rate-limited
+    # cycles left no such line, and why it ended could not be established
+    # afterwards. `exit_reason` is that line's token -- watch-ended, age-cap,
+    # yielded, no-lease, gate-stop, aborted -- and `exit_detail` the exit's own
+    # explanation. `terminal_reason` stays the receipt's: at a gate stop it is
+    # the gate's token (closed / released / superseded) where there is one, and
+    # empty for a dispatched start.
+    # A command failing under `set -e` never reaches a `break`, so the loop's
+    # ERR trap names that exit too: ERR fires exactly where `set -e` would
+    # exit, never in a guarded (`||`, `if`, `while`) context.
     (
         if ((!owner_notice)); then exec 7<&-; fi
-        cached_lease="" misses=0
+        # Only the command's name: an expanded command line can carry identities.
+        trap 'echo "sweep-lease-renew: renewal loop for issue #${issue} exiting: reason=aborted watched_pid=${watch_pid} exit_status=$? after=${BASH_COMMAND%% *}" >&9' ERR
+        cached_lease="" misses=0 heartbeat_warned=0
         terminal_reason=watch-ended observed_owner=0 last_success="" renewal_failed=0
+        exit_reason=watch-ended exit_detail=""
         while pid_is_live "$watch_pid" "$watch_ident"; do
-            ! max_age_exceeded "$loop_started_at" "$max_age" || { terminal_reason=age-cap; echo "$cap_msg" >&9; break; }
+            ! max_age_exceeded "$loop_started_at" "$max_age" || { terminal_reason=age-cap exit_reason=age-cap exit_detail="$cap_detail"; break; }
             sleep "$interval"
             pid_is_live "$watch_pid" "$watch_ident" || break
-            ! max_age_exceeded "$loop_started_at" "$max_age" || { terminal_reason=age-cap; echo "$cap_msg" >&9; break; }
+            ! max_age_exceeded "$loop_started_at" "$max_age" || { terminal_reason=age-cap exit_reason=age-cap exit_detail="$cap_detail"; break; }
             gate_rc=0; issue_state="$( ((have_renewer)) && [[ "${LOOM_SWEEP_LEASE_RENEW_SOURCE:-}" != "dispatch" ]] || { echo open; exit 0; }; export LOOM_ROLE=sweep-lease-renew; [[ -z "$sweep_id" ]] || export LOOM_SWEEP_ID="$sweep_id"; if ((LEASE_GITEA)); then forge_gitea_issue_state "$(gh_repo_path)" "$issue" 2>&9; else lease_gh read api "repos/$(gh_repo_path)/issues/${issue}" --jq .state 2>&9; fi)" || issue_state=""
             gate_receipt=""
             if ((report_receipt)); then
@@ -1187,9 +1301,14 @@ cmd_start() {
             fi
             if ((gate_rc == 3)); then
                 terminal_reason="$gate_receipt"
+                exit_reason=gate-stop
+                exit_detail="lease renewer check exit ${gate_rc} gate_receipt=${gate_receipt:-none}"
                 break
             fi
-            ((gate_rc != 4)) || continue
+            # Issue #16969: a cycle that never reached its PATCH because the
+            # issue state could not be read left the lease unrenewed just the
+            # same -- an unreadable state read is a forge failure too.
+            ((gate_rc != 4)) || { lease_heartbeat_write failed state-unverified || true; continue; }
             renew_rc=0
             # The `${arr[@]+...}` guard below is mandatory -- NOT an
             # unguarded expansion (Issue #8333, same defect class as #8281):
@@ -1213,10 +1332,23 @@ cmd_start() {
                 renewal_failed=1
                 echo "sweep-lease-renew: renewal cycle for issue #${issue} FAILED (renew-once exit ${renew_rc}): ${renew_err}" >&9
             fi
-            [[ "$renew_rc" -ne 4 ]] || { terminal_reason=yielded; break; }
+            # Issue #16969: one heartbeat per cycle, saying whether THIS cycle
+            # renewed the lease. A yielded cycle (exit 4) ends the loop right
+            # below, and `lease_heartbeat_forget` the heartbeat with it.
+            if [[ "$renew_rc" -eq 0 ]]; then
+                lease_heartbeat_write ok "" || true
+            elif [[ "$renew_rc" -eq 2 ]]; then
+                lease_heartbeat_write ok no-lease || true
+            elif [[ "$renew_rc" -ne 4 ]]; then
+                lease_heartbeat_write failed "renew-once-exit-${renew_rc}" || true
+            fi
+            [[ "$renew_rc" -ne 4 ]] || { terminal_reason=yielded exit_reason=yielded exit_detail="renew-once reported the own-yield guard (exit 4, #6485)"; break; }
             case "$renew_rc" in 0) misses=0 ;; 2) misses=$((misses + 1)) ;; esac
-            ((misses < 2)) || { terminal_reason=no-lease; echo "sweep-lease-renew: renewal loop for issue #${issue} exiting: no lease comment to renew on two consecutive cycles (#10229)" >&9; break; }
+            ((misses < 2)) || { terminal_reason=no-lease exit_reason=no-lease exit_detail="no lease comment to renew on two consecutive cycles (#10229)"; break; }
         done
+        echo "sweep-lease-renew: renewal loop for issue #${issue} exiting: reason=${exit_reason} watched_pid=${watch_pid}${exit_detail:+ $exit_detail}" >&9
+        # Issue #16969: no loop, no live-owner evidence.
+        lease_heartbeat_forget
         if ((report_receipt)) && [[ -n "$terminal_reason" ]]; then
             local publication=""
             local -a receipt_fields=()

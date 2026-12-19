@@ -1,0 +1,1340 @@
+{
+  "schema_version": 1,
+  "regular_nets": 1363,
+  "terminals": 3472,
+  "pins_sha256": "e3ba277a70a864f5694a18b7a786aba89632c7321a3b08fbc273b7f9d12035f8",
+  "runner_sha256": "6170dac340d38c38910f161676ea4e1561d6e07239dc69935c71a29bbc091471",
+  "search_sha256": "9c5898e89f6c4df216407ebf364d168f8322ad19894732ca660f6edb63c8601f",
+  "column_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
+  "verifier_sha256": "d54156bb57c6b33aaeb8ef77a48a5a29d1b95482b1a813f32899b6720a44ab97",
+  "rows": [
+    {
+      "case_id": "cryochar-carrier-45",
+      "case_manifest": "carrier-case.json",
+      "case_sha256": "47cccacaab38b2c6be183e426ab71f03cae7b552874ac46b7cdcddc38c3728d3",
+      "engine": "compact_column",
+      "initial": "column",
+      "seed": 9278,
+      "work_limit": 0,
+      "elapsed_ns": 3198739,
+      "outcome": "budget_exhausted",
+      "best_trial": null,
+      "verification": null,
+      "hpwl_nm": null,
+      "initial_hpwl_nm": 5460768905,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": false,
+        "violations": [
+          {
+            "kind": "core_containment",
+            "ids": [
+              "mim_455"
+            ],
+            "measured_nm": -914710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_01"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_02"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_03"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_04"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_05"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_06"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_07"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_08"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_09"
+            ],
+            "measured_nm": -1120710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_15"
+            ],
+            "measured_nm": -1090710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_16"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_17"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_18"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_19"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_20"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_21"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_22"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_23"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_24"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_25"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_26"
+            ],
+            "measured_nm": -1727710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_27"
+            ],
+            "measured_nm": -1772710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_28"
+            ],
+            "measured_nm": -1181710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_29"
+            ],
+            "measured_nm": -1432710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_30"
+            ],
+            "measured_nm": -1683710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_31"
+            ],
+            "measured_nm": -1623710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_60"
+            ],
+            "measured_nm": -1713710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_62"
+            ],
+            "measured_nm": -1653710,
+            "required_nm": 0
+          }
+        ],
+        "bbox_nm": [
+          0,
+          0,
+          4659510,
+          1040000
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4845890400000,
+        "open_area_nm2": 894996777500,
+        "open_fraction": 0.18469191492651174,
+        "target_met": false
+      },
+      "placement_sha256": null
+    },
+    {
+      "case_id": "cryochar-carrier-45",
+      "case_manifest": "carrier-case.json",
+      "case_sha256": "47cccacaab38b2c6be183e426ab71f03cae7b552874ac46b7cdcddc38c3728d3",
+      "engine": "explicit_replay",
+      "initial": "witness",
+      "seed": 9278,
+      "work_limit": 0,
+      "elapsed_ns": 2045612,
+      "outcome": "verified_geometry",
+      "best_trial": 0,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591980,
+          2556120
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4069291917600,
+        "open_area_nm2": 118398295100,
+        "open_fraction": 0.029095552124908584,
+        "target_met": true
+      },
+      "hpwl_nm": 1654966875,
+      "initial_hpwl_nm": 1654966875,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591980,
+          2556120
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4069291917600,
+        "open_area_nm2": 118398295100,
+        "open_fraction": 0.029095552124908584,
+        "target_met": true
+      },
+      "placement_sha256": "b6dcef06b1ab6c70ee80d98aaf10fd8d858df607050e0d20b53f545458f7ecb9"
+    },
+    {
+      "case_id": "cryochar-carrier-45",
+      "case_manifest": "carrier-case.json",
+      "case_sha256": "47cccacaab38b2c6be183e426ab71f03cae7b552874ac46b7cdcddc38c3728d3",
+      "engine": "maxrects",
+      "initial": "column",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 5978889209,
+      "outcome": "budget_exhausted",
+      "best_trial": 1873,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1834600,
+          2276360
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4176210056000,
+        "open_area_nm2": 225316433500,
+        "open_fraction": 0.053952370804788846,
+        "target_met": false
+      },
+      "hpwl_nm": 1698155785,
+      "initial_hpwl_nm": 5460768905,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": false,
+        "violations": [
+          {
+            "kind": "core_containment",
+            "ids": [
+              "mim_455"
+            ],
+            "measured_nm": -914710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_01"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_02"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_03"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_04"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_05"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_06"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_07"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_08"
+            ],
+            "measured_nm": -1225710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_09"
+            ],
+            "measured_nm": -1120710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_15"
+            ],
+            "measured_nm": -1090710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_16"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_17"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_18"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_19"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_20"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_21"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_22"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_23"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_24"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_25"
+            ],
+            "measured_nm": -1536710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_26"
+            ],
+            "measured_nm": -1727710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_27"
+            ],
+            "measured_nm": -1772710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_28"
+            ],
+            "measured_nm": -1181710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_29"
+            ],
+            "measured_nm": -1432710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_30"
+            ],
+            "measured_nm": -1683710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_31"
+            ],
+            "measured_nm": -1623710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_60"
+            ],
+            "measured_nm": -1713710,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_62"
+            ],
+            "measured_nm": -1653710,
+            "required_nm": 0
+          }
+        ],
+        "bbox_nm": [
+          0,
+          0,
+          4659510,
+          1040000
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4845890400000,
+        "open_area_nm2": 894996777500,
+        "open_fraction": 0.18469191492651174,
+        "target_met": false
+      },
+      "placement_sha256": "a50f268b0769e92d83304c9c75795d0fbfe5893520f8c2ce8787b54aebd122e7"
+    },
+    {
+      "case_id": "cryochar-carrier-45",
+      "case_manifest": "carrier-case.json",
+      "case_sha256": "47cccacaab38b2c6be183e426ab71f03cae7b552874ac46b7cdcddc38c3728d3",
+      "engine": "maxrects",
+      "initial": "witness",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 5514906907,
+      "outcome": "verified_geometry",
+      "best_trial": 1580,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2556120
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4068831816000,
+        "open_area_nm2": 117938193500,
+        "open_fraction": 0.02898576270373914,
+        "target_met": true
+      },
+      "hpwl_nm": 1599780755,
+      "initial_hpwl_nm": 1654966875,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591980,
+          2556120
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4069291917600,
+        "open_area_nm2": 118398295100,
+        "open_fraction": 0.029095552124908584,
+        "target_met": true
+      },
+      "placement_sha256": "5733d9a74301e19679ae61079d380e57870834acf1415c7ee0f8ce8aa34201e7"
+    },
+    {
+      "case_id": "cryochar-carrier-45",
+      "case_manifest": "carrier-case.json",
+      "case_sha256": "47cccacaab38b2c6be183e426ab71f03cae7b552874ac46b7cdcddc38c3728d3",
+      "engine": "maxrects",
+      "initial": "expanded_witness",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 5608577846,
+      "outcome": "verified_geometry",
+      "best_trial": 1580,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2556120
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4068831816000,
+        "open_area_nm2": 117938193500,
+        "open_fraction": 0.02898576270373914,
+        "target_met": true
+      },
+      "hpwl_nm": 1599780755,
+      "initial_hpwl_nm": 1738719944,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1663404,
+          2680110
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4458105694440,
+        "open_area_nm2": 507212071940,
+        "open_fraction": 0.11377300286365527,
+        "target_met": false
+      },
+      "placement_sha256": "5733d9a74301e19679ae61079d380e57870834acf1415c7ee0f8ce8aa34201e7"
+    },
+    {
+      "case_id": "cryochar-carrier-45",
+      "case_manifest": "carrier-case.json",
+      "case_sha256": "47cccacaab38b2c6be183e426ab71f03cae7b552874ac46b7cdcddc38c3728d3",
+      "engine": "pair_exchange",
+      "initial": "witness",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 911922262,
+      "outcome": "verified_geometry",
+      "best_trial": 1791,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591980,
+          2556120
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4069291917600,
+        "open_area_nm2": 118398295100,
+        "open_fraction": 0.029095552124908584,
+        "target_met": true
+      },
+      "hpwl_nm": 1604798275,
+      "initial_hpwl_nm": 1654966875,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-carrier-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591980,
+          2556120
+        ],
+        "occupied_area_nm2": 3950893622500,
+        "enclosing_area_nm2": 4069291917600,
+        "open_area_nm2": 118398295100,
+        "open_fraction": 0.029095552124908584,
+        "target_met": true
+      },
+      "placement_sha256": "1e990615eab7da350d0486cfef37a3f631fade8156b3f191f3dc35604909cd5a"
+    },
+    {
+      "case_id": "cryochar-isolated-ring-45",
+      "case_manifest": "isolated-ring-case.json",
+      "case_sha256": "b9640883c931dba65220538d911fca2361827efe5e2dd8919dcc7a7a712c4eb7",
+      "engine": "compact_column",
+      "initial": "column",
+      "seed": 9278,
+      "work_limit": 0,
+      "elapsed_ns": 1688434,
+      "outcome": "budget_exhausted",
+      "best_trial": null,
+      "verification": null,
+      "hpwl_nm": null,
+      "initial_hpwl_nm": 4111896445,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": false,
+        "violations": [
+          {
+            "kind": "core_containment",
+            "ids": [
+              "mim_455"
+            ],
+            "measured_nm": -1229880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_16"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_17"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_18"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_19"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_20"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_21"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_22"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_23"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_24"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_25"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_26"
+            ],
+            "measured_nm": -1731880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_27"
+            ],
+            "measured_nm": -1776880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_28"
+            ],
+            "measured_nm": -1496880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_29"
+            ],
+            "measured_nm": -1747880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_30"
+            ],
+            "measured_nm": -1687880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_31"
+            ],
+            "measured_nm": -1627880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_60"
+            ],
+            "measured_nm": -1717880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_62"
+            ],
+            "measured_nm": -1657880,
+            "required_nm": 0
+          }
+        ],
+        "bbox_nm": [
+          0,
+          0,
+          4663680,
+          1040000
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4850227200000,
+        "open_area_nm2": 849782233100,
+        "open_fraction": 0.17520462404317885,
+        "target_met": false
+      },
+      "placement_sha256": null
+    },
+    {
+      "case_id": "cryochar-isolated-ring-45",
+      "case_manifest": "isolated-ring-case.json",
+      "case_sha256": "b9640883c931dba65220538d911fca2361827efe5e2dd8919dcc7a7a712c4eb7",
+      "engine": "explicit_replay",
+      "initial": "witness",
+      "seed": 9278,
+      "work_limit": 0,
+      "elapsed_ns": 1708735,
+      "outcome": "verified_geometry",
+      "best_trial": 0,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2589520
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4121997936000,
+        "open_area_nm2": 121552969100,
+        "open_fraction": 0.029488847638277905,
+        "target_met": true
+      },
+      "hpwl_nm": 1872993615,
+      "initial_hpwl_nm": 1872993615,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2589520
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4121997936000,
+        "open_area_nm2": 121552969100,
+        "open_fraction": 0.029488847638277905,
+        "target_met": true
+      },
+      "placement_sha256": "25d338998d88fee987a84966c93abe26c2472ce589a37fbd4ebe1c3ce7fff2e7"
+    },
+    {
+      "case_id": "cryochar-isolated-ring-45",
+      "case_manifest": "isolated-ring-case.json",
+      "case_sha256": "b9640883c931dba65220538d911fca2361827efe5e2dd8919dcc7a7a712c4eb7",
+      "engine": "maxrects",
+      "initial": "column",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 5706763148,
+      "outcome": "budget_exhausted",
+      "best_trial": 1993,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1884000,
+          2237800
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4216015200000,
+        "open_area_nm2": 215570233100,
+        "open_fraction": 0.05113127511969122,
+        "target_met": false
+      },
+      "hpwl_nm": 1552232965,
+      "initial_hpwl_nm": 4111896445,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": false,
+        "violations": [
+          {
+            "kind": "core_containment",
+            "ids": [
+              "mim_455"
+            ],
+            "measured_nm": -1229880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_16"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_17"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_18"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_19"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_20"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_21"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_22"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_23"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_24"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_25"
+            ],
+            "measured_nm": -1540880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_26"
+            ],
+            "measured_nm": -1731880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_27"
+            ],
+            "measured_nm": -1776880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_28"
+            ],
+            "measured_nm": -1496880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_29"
+            ],
+            "measured_nm": -1747880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_30"
+            ],
+            "measured_nm": -1687880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_31"
+            ],
+            "measured_nm": -1627880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_60"
+            ],
+            "measured_nm": -1717880,
+            "required_nm": 0
+          },
+          {
+            "kind": "core_containment",
+            "ids": [
+              "sw_bank_62"
+            ],
+            "measured_nm": -1657880,
+            "required_nm": 0
+          }
+        ],
+        "bbox_nm": [
+          0,
+          0,
+          4663680,
+          1040000
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4850227200000,
+        "open_area_nm2": 849782233100,
+        "open_fraction": 0.17520462404317885,
+        "target_met": false
+      },
+      "placement_sha256": "337e42a3d2c0cba5713ebc53c25657f1206a24d0d5f40822919c9ff2b161328f"
+    },
+    {
+      "case_id": "cryochar-isolated-ring-45",
+      "case_manifest": "isolated-ring-case.json",
+      "case_sha256": "b9640883c931dba65220538d911fca2361827efe5e2dd8919dcc7a7a712c4eb7",
+      "engine": "maxrects",
+      "initial": "witness",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 5334310555,
+      "outcome": "verified_geometry",
+      "best_trial": 1,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2589520
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4121997936000,
+        "open_area_nm2": 121552969100,
+        "open_fraction": 0.029488847638277905,
+        "target_met": true
+      },
+      "hpwl_nm": 1869752785,
+      "initial_hpwl_nm": 1872993615,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2589520
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4121997936000,
+        "open_area_nm2": 121552969100,
+        "open_fraction": 0.029488847638277905,
+        "target_met": true
+      },
+      "placement_sha256": "674c8f7a68524e00d3158dbf0d9bc096cc54a56b9344aacc3caa9eac49ac67d6"
+    },
+    {
+      "case_id": "cryochar-isolated-ring-45",
+      "case_manifest": "isolated-ring-case.json",
+      "case_sha256": "b9640883c931dba65220538d911fca2361827efe5e2dd8919dcc7a7a712c4eb7",
+      "engine": "maxrects",
+      "initial": "expanded_witness",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 5529924289,
+      "outcome": "verified_geometry",
+      "best_trial": 1,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2589520
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4121997936000,
+        "open_area_nm2": 121552969100,
+        "open_fraction": 0.029488847638277905,
+        "target_met": true
+      },
+      "hpwl_nm": 1869752785,
+      "initial_hpwl_nm": 1967387179,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1662740,
+          2714646
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4513750490040,
+        "open_area_nm2": 513305523140,
+        "open_fraction": 0.11372040263914791,
+        "target_met": false
+      },
+      "placement_sha256": "674c8f7a68524e00d3158dbf0d9bc096cc54a56b9344aacc3caa9eac49ac67d6"
+    },
+    {
+      "case_id": "cryochar-isolated-ring-45",
+      "case_manifest": "isolated-ring-case.json",
+      "case_sha256": "b9640883c931dba65220538d911fca2361827efe5e2dd8919dcc7a7a712c4eb7",
+      "engine": "pair_exchange",
+      "initial": "witness",
+      "seed": 9278,
+      "work_limit": 2048,
+      "elapsed_ns": 1069145405,
+      "outcome": "verified_geometry",
+      "best_trial": 0,
+      "verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2589520
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4121997936000,
+        "open_area_nm2": 121552969100,
+        "open_fraction": 0.029488847638277905,
+        "target_met": true
+      },
+      "hpwl_nm": 1872993615,
+      "initial_hpwl_nm": 1872993615,
+      "initial_verification": {
+        "schema_version": 1,
+        "case_id": "cryochar-isolated-ring-45",
+        "geometry_legal": true,
+        "violations": [],
+        "bbox_nm": [
+          0,
+          0,
+          1591800,
+          2589520
+        ],
+        "occupied_area_nm2": 4000444966900,
+        "enclosing_area_nm2": 4121997936000,
+        "open_area_nm2": 121552969100,
+        "open_fraction": 0.029488847638277905,
+        "target_met": true
+      },
+      "placement_sha256": "25d338998d88fee987a84966c93abe26c2472ce589a37fbd4ebe1c3ce7fff2e7"
+    }
+  ]
+}

@@ -21,10 +21,10 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import _openroad_engine, place_and_route, place_and_route_merge_only
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
-from test_place_and_route import _isolate_pdk
 from test_place_and_route_def_drcfill import (
     _write_cell_gds,
     _write_cell_lef,
@@ -425,3 +425,36 @@ def test_cli_text_format_prints_merge_summary(tmp_path, monkeypatch, capsys):
         "(no M4/M5/V3/V4 layer in the KLayout layer map)" in out
     )
     assert "m4_grid_repair: skipped (no M4 layer in the KLayout layer map)" in out
+
+
+def test_from_def_reads_bound_macro_lef(tmp_path, monkeypatch, capsys):
+    request, routed_def = _build_env(tmp_path, monkeypatch)
+    request_path, def_path = Path(request), Path(routed_def)
+    source = tmp_path / "vendor.lef"
+    _write_cell_lef(source, "X")
+    _write_cell_gds(tmp_path / "macro.gds", "Y")
+    fields = json.loads(request_path.read_text())
+    fields["macros"] = [
+        dict(
+            instance="u_bank",
+            cell="Y",
+            lef=source.name,
+            gds="macro.gds",
+            x_um=2,
+            y_um=0,
+        )
+    ]
+    request_path.write_text(json.dumps(fields))
+    def_path.write_text(
+        def_path.read_text()
+        .replace("COMPONENTS 1 ;", "COMPONENTS 2 ;")
+        .replace("END COMPONENTS", "- u_bank Y + PLACED ( 2000 0 ) N ;\nEND COMPONENTS")
+    )
+    report = _run_cli_json(capsys, request, routed_def)
+    (binding,) = report["provenance"]["derived_macro_lefs"]
+    lef = tmp_path / "artifacts" / binding["filename"]
+    assert report["from_def"]["macro_lefs"] == [str(lef)]
+    assert binding["content_hash"] == "sha256:" + _sha256(lef)
+    layout = kdb.Layout()
+    layout.read(report["gds_path"])
+    assert not layout.cell("Y").is_empty()

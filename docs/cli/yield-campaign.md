@@ -60,8 +60,9 @@ from-source build as the supported route today; the `[yield]` extra does not res
 `monte_carlo` block — a spec without one is just a `klt sim` request; run
 `klt sim` directly instead. Every other field is exactly `klt sim`'s own
 schema (`netlist`, `analysis`, `measurements[]` with each measurement's
-`limits.min`/`max`/`target_yield` (plus the yield-only `target_sigma` and
-`min_converged_samples`, issue #2873 — stripped before dispatch and restored
+`limits.min`/`max`/`target_yield` (plus the yield-only `target_sigma`,
+`target_sigma_scope` and `min_converged_samples`, issues #2873 and #9408 —
+stripped before dispatch and restored
 for the analysis, like `target_yield`; see
 [`yield.md`](yield.md#sigma-target-and-converged-n)), `corners`, `monte_carlo.vary`, `backend`,
 `remote`). Three additional top-level fields are `klt yield`'s own run-level

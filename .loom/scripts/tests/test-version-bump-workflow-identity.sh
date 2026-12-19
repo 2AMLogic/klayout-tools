@@ -39,12 +39,14 @@
 #   2. Least privilege: the workflow-level default token is read-only, no
 #      `permissions:` block grants `contents: write`, and `id-token: write`
 #      appears exactly once, in the `publish` job.
-#   3. No direct push path remains: no `git push`, no `secrets.GITHUB_TOKEN` /
-#      `github.token`, no `github-actions[bot]` -- the publisher is the only
-#      way a bump reaches main, with no fallback when it refuses.
+#   3. No direct push path remains: no `git push`, no `secrets.GITHUB_TOKEN`,
+#      no `github.token` in `bump-version` or `publish`, no
+#      `github-actions[bot]` -- the publisher is the only way a bump reaches
+#      main, with no fallback when it refuses.
 #   4. The minting job is minimal: `publish` runs no action (no `uses:`), needs
 #      `bump-version`, and runs only when the gate said bump; the toolchain
-#      actions are in `bump-version`, which has no id-token.
+#      actions are in `bump-version`, which has no id-token; every checkout
+#      sets `persist-credentials: false`.
 #   5. Failure behaviour and credentials: every run: script starts with
 #      `set -euo pipefail`; both bearer values reach curl on stdin
 #      (`--config -`), never as an argv `-H` header; the minted token is
@@ -75,6 +77,11 @@
 #      The step's `case "$LEVEL"` guard is extracted from the workflow under
 #      test and run over the level x force matrix (patch always accepted, minor
 #      only with force=true, anything else rejected).
+#  12. Failure notification (`notify-failure`, #16320): separate job with
+#      `needs: [bump-version, publish]` and `if: failure()`, its own
+#      `issues: write` + `actions: read` permissions (no `id-token`, no
+#      `contents: write`), no third-party actions, passing `GH_TOKEN` to
+#      `scripts/version-bump-notify-failure.sh`.
 #   8. Mutation controls (durable, not ad-hoc): the suite re-runs itself
 #      against mutated copies of the workflow and requires each one to FAIL on
 #      the specific assertion that guards it. The unmodified workflow is the
@@ -274,6 +281,7 @@ echo ""
 
 PUBLISH_JOB="$(job_block publish)"
 BUMP_JOB="$(job_block bump-version)"
+NOTIFY_JOB="$(job_block notify-failure)"
 
 # ---------------------------------------------------------------------------
 # Case 1: publisher wiring
@@ -349,8 +357,13 @@ assert_absent_from_code 'git push' \
 assert_absent_from_code 'secrets.GITHUB_TOKEN' \
     "Case 3: no executable reference to secrets.GITHUB_TOKEN"
 
-assert_absent_from_code 'github.token' \
-    "Case 3: no executable reference to github.token"
+TOKEN_IN_BUMP_OR_PUBLISH="$(printf '%s\n%s\n' "$BUMP_JOB" "$PUBLISH_JOB" | grep -nF 'github.token' || true)"
+if [[ -z "$TOKEN_IN_BUMP_OR_PUBLISH" ]]; then
+    pass "Case 3: no executable reference to github.token in bump-version or publish"
+else
+    fail "Case 3: no executable reference to github.token in bump-version or publish" \
+        "Unexpected github.token in bump-version/publish:" "$TOKEN_IN_BUMP_OR_PUBLISH"
+fi
 
 assert_absent_from_code 'github-actions[bot]' \
     "Case 3: the github-actions[bot] identity is gone entirely"
@@ -396,8 +409,14 @@ for tool in 'uses: dtolnay/rust-toolchain@' 'uses: actions/setup-node@' 'uses: a
     fi
 done
 
-assert_present 'persist-credentials: false' \
-    "Case 4: checkout does not persist a token (nothing in the run pushes)"
+CHECKOUT_COUNT="$(workflow_code | grep -c 'uses: actions/checkout@' || true)"
+PERSIST_FALSE_COUNT="$(workflow_code | grep -cF 'persist-credentials: false' || true)"
+if [[ "$CHECKOUT_COUNT" -gt 0 && "$PERSIST_FALSE_COUNT" -eq "$CHECKOUT_COUNT" ]]; then
+    pass "Case 4: checkout does not persist a token (nothing in the run pushes)"
+else
+    fail "Case 4: checkout does not persist a token (nothing in the run pushes)" \
+        "found $PERSIST_FALSE_COUNT persist-credentials: false for $CHECKOUT_COUNT actions/checkout steps"
+fi
 
 echo ""
 
@@ -808,6 +827,73 @@ fi
 echo ""
 
 # ---------------------------------------------------------------------------
+# Case 12: failure notification (notify-failure, #16320)
+# ---------------------------------------------------------------------------
+echo "Case 12: failure notification (notify-failure)"
+
+if [[ -n "$NOTIFY_JOB" ]]; then
+    pass "Case 12: notify-failure job exists"
+else
+    fail "Case 12: notify-failure job exists" "no 'notify-failure' job found under jobs:"
+fi
+
+if grep -qxF '    needs: [bump-version, publish]' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure needs [bump-version, publish]"
+else
+    fail "Case 12: notify-failure needs [bump-version, publish]" \
+        "expected '    needs: [bump-version, publish]' in notify-failure"
+fi
+
+if grep -qxF '    if: failure()' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure runs only on failure() (deferred/green/cancelled skipped)"
+else
+    fail "Case 12: notify-failure runs only on failure() (deferred/green/cancelled skipped)" \
+        "expected '    if: failure()' in notify-failure"
+fi
+
+if grep -qE '^ +issues: write$' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure grants issues: write"
+else
+    fail "Case 12: notify-failure grants issues: write" "missing 'issues: write' in notify-failure"
+fi
+
+if grep -qE '^ +actions: read$' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure grants actions: read"
+else
+    fail "Case 12: notify-failure grants actions: read" "missing 'actions: read' in notify-failure"
+fi
+
+if grep -qE '^ +id-token:' <<<"$NOTIFY_JOB"; then
+    fail "Case 12: notify-failure has no id-token permission" \
+        "$(grep -nE '^ +id-token:' <<<"$NOTIFY_JOB")"
+else
+    pass "Case 12: notify-failure has no id-token permission"
+fi
+
+THIRD_PARTY_USES="$(grep -E '^ *(- )?uses:' <<<"$NOTIFY_JOB" | grep -vF 'uses: actions/checkout@' || true)"
+if [[ -z "$THIRD_PARTY_USES" ]]; then
+    pass "Case 12: notify-failure runs no third-party action with write scope"
+else
+    fail "Case 12: notify-failure runs no third-party action with write scope" "$THIRD_PARTY_USES"
+fi
+
+if grep -qxF '          GH_TOKEN: ${{ github.token }}' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure passes GH_TOKEN via github.token"
+else
+    fail "Case 12: notify-failure passes GH_TOKEN via github.token" \
+        "missing 'GH_TOKEN: \${{ github.token }}' in notify-failure"
+fi
+
+if grep -qxF '          bash scripts/version-bump-notify-failure.sh' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure invokes scripts/version-bump-notify-failure.sh"
+else
+    fail "Case 12: notify-failure invokes scripts/version-bump-notify-failure.sh" \
+        "missing 'bash scripts/version-bump-notify-failure.sh' in notify-failure"
+fi
+
+echo ""
+
+# ---------------------------------------------------------------------------
 # Case 8: mutation controls -- the suite must FAIL on each injected regression
 # ---------------------------------------------------------------------------
 # Parent mode only. Each control writes a mutated copy of the workflow, re-runs
@@ -916,6 +1002,9 @@ filter: blob:none|Case 9: the full-history checkout is a blob:none partial clone
 id: gate|Case 9: the gate step runs scripts/version-bump-gate.sh
 message+=|Case 9: a forced bump's message records the actor and the reason
 503:upstream_ambiguous|Case 10: 409, 503 upstream_ambiguous and an unknown outcome re-read main
+needs: [bump-version, publish]|Case 12: notify-failure needs [bump-version, publish]
+if: failure()|Case 12: notify-failure runs only on failure()
+bash scripts/version-bump-notify-failure.sh|Case 12: notify-failure invokes scripts/version-bump-notify-failure.sh
 ANCHORS
 
     # --- 8d: structural regressions ---
@@ -1129,6 +1218,37 @@ ANCHORS
     sed 's/case "\$LEVEL" in/case "$LVL" in/' "$WORKFLOW" >"$MUTANT"
     expect_child_fails "Case 11: the bump step's level guard" \
         "Case 8: a missing level guard is rejected, not skipped"
+
+    # --- 8g: failure-notification regressions (#16320) ---
+
+    # id-token: write granted to notify-failure.
+    awk '/^  notify-failure:$/ { nf = 1 } nf && /^      issues: write$/ { print; print "      id-token: write"; nf = 0; next } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 2: id-token: write is granted exactly once, to the publish job" \
+        "Case 8: id-token: write in notify-failure is rejected"
+
+    # contents: write granted to notify-failure.
+    awk '/^  notify-failure:$/ { nf = 1 } nf && /^      contents: read$/ { sub(/read/, "write"); nf = 0 } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 2: no permissions: block grants contents: write" \
+        "Case 8: contents: write in notify-failure is rejected"
+
+    # notify-failure runs unconditionally (would notify on deferred/green runs).
+    sed 's/^    if: failure()$/    if: always()/' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 12: notify-failure runs only on failure()" \
+        "Case 8: notify-failure with if: always() is rejected"
+
+    # A third-party action added to notify-failure (which holds issues: write).
+    awk '/name: Open or update failure tracking issue/ && !done { print "      - uses: some-third-party/action@0000000000000000000000000000000000000000"; done = 1 } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 12: notify-failure runs no third-party action with write scope" \
+        "Case 8: a third-party action in notify-failure is rejected"
+
+    # github.token leaked into publish.
+    awk '/PUBLISH_URL: https:/ && !done { print; print "          GH_TOKEN: ${{ github.token }}"; done = 1; next } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 3: no executable reference to github.token in bump-version or publish" \
+        "Case 8: github.token inside publish is rejected"
 
     echo ""
 fi

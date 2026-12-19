@@ -5,20 +5,22 @@ the pure text readers/tallies every netlist diagnostic in that module builds
 on -- logical-line folding, ``.subckt`` header parsing, the device-model
 instance multiset, and the ``.include`` expansion the multiset reads through
 -- plus, since issue #8196, the per-model call-site *parameter* sets the
-``instance_params_not_carried`` disclosure is the difference of. They depend
-on nothing in ``pex.py``, so they live here rather than keeping that module's
-line count climbing; ``pex`` re-imports every name below, so
+``instance_params_not_carried`` disclosure is the difference of, and, since
+issue #3298, the device-card parity of a ``--device-only-leg`` extraction.
+They depend on nothing in ``pex.py``, so they live here rather than keeping
+that module's line count climbing; ``pex`` re-imports every name below, so
 ``klayout_tools.pex._logical_lines`` & co. still resolve for callers (and for
 tests that monkeypatch them) exactly as before.
 """
 
 from __future__ import annotations
 
+import collections
 import os
 import re
 from collections.abc import Callable
 from operator import add, or_
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from ._spice_tokens import spice_nodes, split_card_assignments, split_spice_tokens
@@ -389,16 +391,17 @@ def _instance_params_not_carried(
     For every leaf device model *both* netlists instantiate -- ``M``/``X``/
     ``Q``/``D``/``N`` cards matched case-insensitively, the reference's
     ``.include``\\ s read through, a ``klayout-runset`` hierarchy expanded
-    from ``extracted_top`` -- the lowercased call-site parameter names the
-    reference cards set that the extracted cards of that model do not,
-    keyed by the reference's spelling of the model and sorted. A model with
-    nothing left out is omitted, so ``{}`` means every reference parameter
-    on a shared model is carried. No value is compared and no expression is
-    evaluated: the names are the disclosure, there so a ``delta[]`` reader
-    can tell a parameter-default shift (a schematic symbol's ``nrd``/``nrs``
-    against the PDK subcircuit's own default) from parasitics. Models only
-    one side instantiates are :func:`klayout_tools.pex._model_mismatch`'s
-    to report, not this field's.
+    from ``extracted_top``, or with no single top (a multi-top run's combined
+    file, issue #9422) every root's cards, one root per ``--top`` -- the
+    lowercased call-site parameter names the reference cards set that the
+    extracted cards of that model do not, keyed by the reference's spelling
+    of the model and sorted. A model with nothing left out is omitted, so
+    ``{}`` means every reference parameter on a shared model is carried. No
+    value is compared and no expression is evaluated: the names are the
+    disclosure, there so a ``delta[]`` reader can tell a parameter-default
+    shift (a schematic symbol's ``nrd``/``nrs`` against the PDK subcircuit's
+    own default) from parasitics. Models only one side instantiates are
+    :func:`klayout_tools.pex._model_mismatch`'s to report, not this field's.
     """
     if not reference_netlist:
         return None
@@ -415,3 +418,46 @@ def _instance_params_not_carried(
         if key in extracted and names - extracted[key][1]
     }
     return dict(sorted(omitted.items()))
+
+
+_STAR_NODE_SUFFIX = re.compile(r"__t\d+(?=\s|$)")
+
+
+def _device_only_parity(
+    parasitic_netlist: str, device_only_netlist: str
+) -> dict[str, Any]:
+    """Whether the parasitic-free extraction (issue #3298) carries the same
+    devices as the parasitic one, with the parasitic extraction's
+    per-terminal ``<net>__tN`` star nodes mapped back to ``<net>``: every
+    non-``R``/``C`` card must match as a multiset, and every ``R``/``C`` card
+    the device-only netlist has (a real resistor/capacitor device) must
+    also be in the parasitic one -- the parasitic ``R``/``C`` cards cannot be
+    told from real ones by name, so they are the only cards allowed to be
+    extra on that side. The leg is only a *device-only* leg if this holds, so
+    a divergence is reported rather than assumed away
+    (``device_cards_match: false``)."""
+
+    def cards(path: str, *, strip_star: bool) -> list[str]:
+        found = [
+            card
+            for card in _logical_cards(_read_text(path) or "")
+            if not card.startswith(".")
+        ]
+        if strip_star:
+            found = [_STAR_NODE_SUFFIX.sub("", card) for card in found]
+        return found
+
+    def active(found: list[str]) -> collections.Counter[str]:
+        return collections.Counter(c for c in found if c[0].upper() not in "RC")
+
+    parasitic_cards = cards(parasitic_netlist, strip_star=True)
+    device_only_cards = cards(device_only_netlist, strip_star=False)
+    passive_extra = collections.Counter(
+        c for c in device_only_cards if c[0].upper() in "RC"
+    ) - collections.Counter(c for c in parasitic_cards if c[0].upper() in "RC")
+    return {
+        "device_card_count": len(device_only_cards),
+        "device_cards_match": (
+            active(parasitic_cards) == active(device_only_cards) and not passive_extra
+        ),
+    }

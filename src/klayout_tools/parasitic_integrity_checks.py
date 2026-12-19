@@ -243,6 +243,123 @@ def _check_suspicious_resistors(
     }
 
 
+def _poly_dominance_reason(
+    net: IntegrityNet, dead_end: float | None
+) -> tuple[str, str]:
+    """``(cause, reason)`` of a poly-dominated net: ``resistor_routing``
+    on a net with no MOS gate leg (the poly is the net's own current path),
+    ``gate_poly`` on one that also ties gates -- the reason then names what
+    the emitted topology did with the poly, which is not always the star's
+    correction."""
+    if net.gate_terminal_count <= 0:
+        return "resistor_routing", (
+            "poly series R exceeds metal series R on a net with no MOS gate "
+            "leg: the poly is this net's own routing, in every terminal's "
+            "path (expected for a poly resistor's node)"
+        )
+    head = (
+        "poly series R exceeds metal series R on a net with both MOS gate "
+        "and non-gate legs; "
+    )
+    if net.rc_model == "distributed":
+        return "gate_poly", head + (
+            "the distributed ladder spreads the whole series total, poly "
+            "included, along its segments -- no gate-poly correction is "
+            "applied, so the poly is in series with every terminal"
+        )
+    if dead_end is None:
+        return "gate_poly", head + (
+            "no dead-end gate poly was measured. The star retained the full "
+            "poly budget because connectivity for the split could not be "
+            "established -- cross-check with --resistance-graph"
+        )
+    if dead_end > 0.0:
+        return "gate_poly", head + (
+            "the star kept the measured dead-end gate poly "
+            "(poly_dead_end_ohm) off the non-gate legs; poly that joins "
+            "non-gate ports stays on the backbone -- cross-check with "
+            "--resistance-graph"
+        )
+    return "gate_poly", head + (
+        "the analysis found no removable dead-end gate poly, so the star "
+        "kept the full poly budget on the shared legs -- cross-check with "
+        "--resistance-graph"
+    )
+
+
+def _check_poly_dominance(
+    record: ParasiticNetworkRecord, net: IntegrityNet
+) -> dict[str, Any]:
+    """Poly dominating a net that has non-gate terminals (issue #9918): the
+    net's poly series-R term exceeds its summed metal terms. The measured
+    condition is reported whatever the emitted topology did with it, and
+    ``cause`` says what it most likely is: ``resistor_routing`` when the net
+    has no MOS gate leg (a poly resistor's node is poly-dominated by
+    construction -- expected) and ``gate_poly`` when it also ties gates (a
+    gate lead or stub in the series sum -- the possible error the star's gate
+    split exists for). ``reason`` names the topology's treatment: the star's
+    dead-end split, the ladder's plain conservation, or neither.
+
+    ``status`` follows the cause: ``flagged`` for ``gate_poly`` -- a finding,
+    counted in ``nets_with_findings`` -- and ``expected`` for
+    ``resistor_routing``, which is reported and counted in
+    ``poly_dominant_nets`` but is not a finding: a poly resistor's node is
+    poly-dominated in every healthy extraction. ``pass`` is a net whose poly
+    term does not exceed its metal term.
+    ``not_applicable`` covers the nets the question does not concern, each
+    with its reason: a ``reduced`` net (its legs come from the solved graph,
+    not the lumped role sum), a net that emitted no leg resistor (``drop-r``,
+    or no device terminal) and a net with no non-gate leg (every leg is a
+    gate, so the poly term is each leg's own lead resistance). A non-finite
+    role term is also ``not_applicable`` here; ``suspicious_resistors`` owns
+    malformed values. ``non_gate_terminals`` is capped at
+    ``max_detail_items`` while ``non_gate_terminal_count`` stays complete.
+    ``poly_dead_end_ohm`` is the measured dead-end part of the poly term
+    (``None``: not measured); only a lumped star applies it.
+    """
+    terminals = list(net.non_gate_terminals)
+    capped, truncated = _cap_details(terminals, record.max_detail_items)
+    poly = _finite_or_none(net.poly_resistance_ohm, 4)
+    metal = _finite_or_none(net.metal_resistance_ohm, 4)
+    dead_end = (
+        None
+        if net.poly_dead_end_ohm is None
+        else _finite_or_none(net.poly_dead_end_ohm, 4)
+    )
+    block: dict[str, Any] = {
+        "status": "not_applicable",
+        "cause": None,
+        "poly_resistance_ohm": poly,
+        "metal_resistance_ohm": metal,
+        "poly_dead_end_ohm": dead_end,
+        "gate_terminal_count": net.gate_terminal_count,
+        "non_gate_terminal_count": len(terminals),
+        "non_gate_terminals": capped,
+        "details_truncated": truncated,
+        "reason": None,
+    }
+    if net.rc_model == "reduced":
+        block["reason"] = (
+            "reduced network: the legs come from the solved resistance "
+            "graph, not the lumped role sum"
+        )
+    elif not net.required_terminal_uids:
+        block["reason"] = "no leg resistors emitted for this net"
+    elif not terminals:
+        block["reason"] = (
+            "no non-gate leg: every leg is a MOS gate, so the poly term is "
+            "each leg's own lead resistance"
+        )
+    elif poly is None or metal is None:
+        block["reason"] = "poly or metal series term is not finite"
+    elif poly > metal:
+        block["cause"], block["reason"] = _poly_dominance_reason(net, dead_end)
+        block["status"] = "flagged" if block["cause"] == "gate_poly" else "expected"
+    else:
+        block["status"] = "pass"
+    return block
+
+
 def _check_short_candidates(
     record: ParasiticNetworkRecord, own_resistors: list[IntegrityResistor]
 ) -> dict[str, Any]:

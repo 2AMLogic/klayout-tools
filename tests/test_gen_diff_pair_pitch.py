@@ -8,7 +8,7 @@ PDK resolution is exercised against a **fabricated** open_pdks-layout install
 under ``tmp_path`` (mirrors `test_gen.py`/`test_pdk.py`) -- CI never
 downloads a real PDK. The environment is scrubbed and the `pdk` module's
 search-space constants are pointed away from the host by default (the
-`_isolate` autouse fixture) so results are hermetic regardless of what is
+`pdk_isolation` fixture) so results are hermetic regardless of what is
 installed on the machine running the suite.
 """
 
@@ -17,8 +17,10 @@ from functools import partial
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen import GenError, generate
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _make_install = partial(make_install, assets=())
 
@@ -35,15 +37,6 @@ def _assert_gds_geometry_equal(path_a, path_b):
     layout_b = kdb.Layout()
     layout_b.read(str(path_b))
     assert kdb.LayoutDiff().compare(layout_a.top_cell(), layout_b.top_cell())
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    """Scrub PDK env vars and empty the host search space -- see test_pdk.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture()

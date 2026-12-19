@@ -1,12 +1,4 @@
-"""Isolation contract of ``helpers/pdk_install_fixtures.py`` (issue #9013).
-
-``scrub_pdk_search_space`` is the one body behind both
-``isolate_pdk_search_space`` and the opt-in ``pdk_isolation`` fixture that
-replaced 35 byte-identical per-module ``_isolate`` autouse fixtures. These
-pin exactly what each entry point does and does not touch, because on a host
-with no PDK installed a broken isolation is invisible to the modules relying
-on it.
-"""
+"""Exercise the PDK isolation helpers and fixtures against a populated search space."""
 
 import os
 
@@ -17,6 +9,9 @@ from helpers.pdk_install_fixtures import (
     scrub_pdk_search_space,
 )
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import pdk
 
 _HOME = os.environ.get("HOME")
@@ -65,6 +60,7 @@ def test_scrub_empties_the_whole_search_space_and_leaves_home(
 def test_isolate_pdk_search_space_scrubs_and_redirects_home(
     monkeypatch, tmp_path, host_pdk_state
 ):
+    (tmp_path / "home").mkdir()
     isolate_pdk_search_space(monkeypatch, tmp_path)
 
     assert _search_space() == _SCRUBBED
@@ -78,11 +74,12 @@ def test_fixture_empties_the_search_space_when_requested(host_pdk_state, pdk_iso
 
 
 def test_fixture_is_opt_in(host_pdk_state):
-    """Not autouse: this module imports the fixture yet a test that never
-    requests it still sees the host's search space exactly as installed."""
     assert _search_space() == _HOST_STATE
+    assert os.environ.get("HOME") == _HOME
 
 
-@pytest.mark.usefixtures("pdk_isolation")
-def test_usefixtures_mark_applies_the_fixture():
+@pytest.mark.usefixtures("host_pdk_state", "pdk_isolation_with_home")
+def test_usefixtures_mark_applies_the_fixture(tmp_path):
     assert _search_space() == _SCRUBBED
+    assert os.environ["HOME"] == str(tmp_path / "home")
+    assert (tmp_path / "home").is_dir()

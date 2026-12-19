@@ -237,9 +237,7 @@ def test_disconnected_rail_named_like_the_synthesized_global_is_a_mismatch(tmp_p
     gds = _write(tmp_path, layout, "rail.gds")
     # Both conductors exist: the drawn rail with no device, the synthesized
     # global with both bodies.
-    nets = run_extract(gds, "sky130", output=str(tmp_path / "rail.spice"), top="top")[
-        "nets"
-    ]
+    nets = run_extract(gds, "sky130", top="top", no_netlist=True)["nets"]
     assert {
         n["name"]: n["device_count"] for n in nets if n["name"].lower() == "vsubs"
     } == {

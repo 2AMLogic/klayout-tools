@@ -7,12 +7,35 @@ per-file size ceiling.
 from __future__ import annotations
 
 import argparse
+from typing import Any
 
 from .. import pdk
 from .._drc_gf180_3lm import configure_prelude
 from ..drc import DrcError
-from ..pdk_native_drc import native_drc_main_script
+from ..pdk_native_drc import native_drc_main_script, native_drc_sibling_deck
 from ._parsing import parse_deck_options
+
+#: Sibling decks a ``--deck-var`` opts into (issue #9294), keyed by the
+#: resolved PDK variant. sky130A's variant-named ``sky130A.lydrc`` sets its
+#: section switches as Ruby constants (``FEOL = false``), so a ``feol`` ``-rd``
+#: global reaches a deck that never reads it and the MiM ``capm.*`` rules,
+#: which sit in the FEOL section, cannot run through it. The sibling
+#: ``sky130A_mr.drc`` reads ``$feol``/``$beol``/``$offgrid`` but defaults each
+#: to false, so ``deck_vars_defaulted`` names the sections the default deck
+#: keeps on and an opt-in run supplies unless the caller set them. Never
+#: selected on its own: the two decks differ in rule inventory and
+#: implementation.
+_OPT_IN_SIBLINGS: dict[str, dict[str, Any]] = {
+    "sky130A": {
+        "global": "feol",
+        "sibling": "sky130A_mr.drc",
+        "deck_vars_defaulted": {"beol": "true", "offgrid": "true"},
+    },
+}
+
+#: Values that leave an opt-in global off -- the sibling's own
+#: ``$feol == "0" || $feol == "false"`` test, matched without regard to case.
+_OFF_VALUES = ("0", "false")
 
 
 def _family_variant(args: argparse.Namespace) -> tuple[str | None, str | None]:
@@ -50,18 +73,58 @@ def no_deck_message(args: argparse.Namespace) -> str:
     )
 
 
+def _opt_in_sibling(
+    variant: str | None, root: str | None, deck_vars: dict[str, str]
+) -> tuple[str, dict[str, str]] | None:
+    """``(sibling_deck_file, effective_deck_vars)`` for the sibling deck a
+    truthy ``--deck-var`` opts into (issue #9294), or ``None`` to keep the
+    default resolution. The effective globals are the entry's defaults with
+    the caller's own globals merged over them, so an explicit value wins.
+
+    ``variant``/``root`` resolve exactly as they do for the variant-named
+    deck, so the opt-in keys on the variant that deck comes from: a variant
+    with no entry, or the global unset or explicitly off, changes nothing.
+    Raises :class:`DrcError` when the opt-in is requested and the resolved
+    install ships no readable sibling.
+    """
+    if not deck_vars:
+        return None
+    info = pdk.find_pdk(variant=variant, root=root)
+    entry = _OPT_IN_SIBLINGS.get(info["variant"])
+    if entry is None:
+        return None
+    requested = deck_vars.get(entry["global"])
+    if requested is None or requested.lower() in _OFF_VALUES:
+        return None
+    sibling = native_drc_sibling_deck(
+        entry["sibling"], variant=info["variant"], root=root
+    )
+    if sibling is None:
+        raise DrcError(
+            f"--deck-var {entry['global']}={requested} selects the PDK-native "
+            f"deck {entry['sibling']!r} for {info['variant']}, but the resolved "
+            f"install ({info['root']}) ships no readable {entry['sibling']} in "
+            "its KLayout DRC deck directory. Pass --deck-file <path> to point "
+            "at a deck directly (see docs/cli/drc.md, 'Engine' -> 'klayout')"
+        )
+    return sibling, {**entry["deck_vars_defaulted"], **deck_vars}
+
+
 def resolve_native_deck(
     args: argparse.Namespace,
 ) -> tuple[str | None, dict[str, str], str | None, dict | None]:
     """Resolve ``(deck_file, deck_vars, min_klayout_version, native_deck)``
     for the native engine (issue #4002).
 
-    ``--deck-file`` wins untouched. Otherwise the variant-named deck
-    (:func:`pdk.drc_deck_file`, unchanged for sky130/IHP) is tried, then the
-    PDK's family main script (gf180mcu), whose default ``variant`` global
-    and version floor apply unless the caller set them (``--deck-var`` and
-    ``--min-klayout-version`` override). ``native_deck`` is the additive
-    report block, ``None`` when the family script was not used.
+    ``--deck-file`` wins untouched. Otherwise an opt-in ``--deck-var`` (issue
+    #9294, :data:`_OPT_IN_SIBLINGS`) selects the PDK's sibling deck with its
+    defaulted sections merged under the caller's globals. Otherwise the
+    variant-named deck (:func:`pdk.drc_deck_file`, unchanged for
+    sky130/IHP) is tried, then the PDK's family main script (gf180mcu), whose
+    default ``variant`` global and version floor apply unless the caller set
+    them (``--deck-var`` and ``--min-klayout-version`` override).
+    ``native_deck`` is the additive report block, ``None`` when the family
+    script was not used.
 
     Repeatable ``--deck-var NAME=VALUE`` (issue #1302) becomes the
     ``deck_vars`` mapping the engine threads through as extra ``-rd`` script
@@ -80,6 +143,10 @@ def resolve_native_deck(
     variant, error = _family_variant(args)
     if error is not None:
         return None, deck_vars, min_version, None
+    sibling = _opt_in_sibling(variant, args.pdk_root, deck_vars)
+    if sibling is not None:
+        sibling_file, sibling_vars = sibling
+        return sibling_file, sibling_vars, min_version, None
     deck_file = pdk.drc_deck_file(variant=variant, root=args.pdk_root)
     if deck_file is not None:
         return deck_file, deck_vars, min_version, None

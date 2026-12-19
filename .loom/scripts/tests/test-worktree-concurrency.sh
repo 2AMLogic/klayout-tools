@@ -31,6 +31,14 @@
 #   - A guard another breaker holds is waited on, not stolen; one a killed
 #     breaker left behind is reclaimed by age.
 #
+# Also covers issue #16312, the same race on #15836's age leg (Tests 15-17;
+# Rust twin in loom-daemon/src/worktree_cli/lock/tests.rs):
+#   - A waiter that has read the age of a lock nobody can read cannot remove
+#     the lock another waiter broke and took in the gap: the age verdict is
+#     re-verified under the `.break` guard before anything is removed.
+#   - The guard is waited on there too, and one a killed breaker left behind
+#     is reclaimed by age.
+#
 # Pattern follows test-worktree-sentinel.sh: throw-away bare origin + clone in a
 # mktemp dir, copy worktree.sh + lib/, exercise behaviors.
 #
@@ -49,8 +57,8 @@
 # a real answer from it (#8226 reverted a hard, exec-style delegation on this
 # always-taken path; this is not that). Every assertion is unchanged from the
 # shell-only implementation — running them against a real, built binary (which
-# this suite already requires) is the equivalence evidence. Tests 7 and 12-14
-# alone stay on the shell body deliberately: they source the extracted
+# this suite already requires) is the equivalence evidence. Tests 7, 10 and
+# 12-17 alone stay on the shell body deliberately: they source the extracted
 # primitives with $_WT_DAEMON_BIN unset, which is what exercises the
 # ownership-token and break-guard rules they are about. Test 9 covers the
 # fallback discrimination itself. They stay here rather
@@ -942,6 +950,141 @@ REPO=$(setup_repo)
     fi
 
     release_worktree_lock 421 "$WORKTREE_LOCK_TOKEN"
+    if [[ ! -e "$LOCK" ]]; then
+        pass "the lock taken under the reclaimed guard releases normally"
+    else
+        fail "the lock taken under the reclaimed guard did not release"
+    fi
+)
+cleanup_repo "$REPO"
+
+# --- Test 15: an age verdict cannot remove the lock another waiter took in its gap (#16312) ---
+echo ""
+echo "Test 15: a waiter that read an aged lock's age cannot remove the lock another waiter took since"
+REPO=$(setup_repo)
+(
+    cd "$REPO"
+    source_shell_lock_functions
+
+    LOCK="$(_worktree_lock_path 430)"
+    # An abandoned lock nobody can read, older than the whole wait: what a
+    # claimant killed between its mkdir and its rename leaves behind.
+    mkdir -p "$LOCK"
+    : > "$LOCK/owner.json"
+    touch -t 200001010000 "$LOCK"
+
+    # Waiter B's age read IS the gap (#15836's leg, which #15838's guard did
+    # not cover). `_worktree_lock_age_secs` has read the old mtime, so B is
+    # about to judge the lock stale on age; before acquire_worktree_lock acts
+    # on that, waiter A does the whole of what the winner does -- through
+    # these same functions, with the wrapper passing A's own age read
+    # straight through. The read runs in a command substitution, so the
+    # one-shot marker and A's token cross back to the test as files.
+    TOKEN_A_FILE=$(mktemp /tmp/loom-wt-token-a.XXXXXX)
+    INJECTED_FILE=$(mktemp /tmp/loom-wt-injected.XXXXXX)
+    rm -f "$INJECTED_FILE"
+    eval "$(declare -f _worktree_lock_age_secs | sed '1s/^[^ ]*/&_orig/')"
+    # shellcheck disable=SC2317
+    _worktree_lock_age_secs() {
+        local path="$1" age
+        age="$(_worktree_lock_age_secs_orig "$path")"
+        if [[ "$path" == "$LOCK" && ! -e "$INJECTED_FILE" ]]; then
+            : > "$INJECTED_FILE"
+            acquire_worktree_lock 431
+            echo "$WORKTREE_LOCK_TOKEN" > "$TOKEN_A_FILE"
+        fi
+        echo "$age"
+    }
+
+    set +e
+    acquire_worktree_lock 430
+    B_RC=$?
+    set -e
+    unset -f _worktree_lock_age_secs _worktree_lock_age_secs_orig
+
+    TOKEN_A="$(cat "$TOKEN_A_FILE")"
+    if [[ ! -e "$INJECTED_FILE" ]]; then
+        fail "test setup invalid: waiter B never read the aged lock's age"
+    elif [[ $B_RC -eq 0 ]]; then
+        fail "waiter B took the lock waiter A holds -- two concurrent git worktree add"
+    elif [[ -n "$TOKEN_A" ]] && grep -q "$TOKEN_A" "$LOCK/owner.json" \
+         && [[ "$WORKTREE_LOCK_HOLDER_PID" == "$$" ]] && [[ ! -e "$LOCK.break" ]]; then
+        pass "B's age verdict left A's lock intact: B timed out naming A, and left no guard behind"
+    else
+        fail "B's age verdict damaged A's lock (holder='${WORKTREE_LOCK_HOLDER_PID:-}', lock=$([[ -d "$LOCK" ]] && echo present || echo gone), guard=$([[ -e "$LOCK.break" ]] && echo present || echo gone))"
+    fi
+    rm -f "$TOKEN_A_FILE" "$INJECTED_FILE"
+
+    # A's own release still works, and takes the lock off the disk.
+    release_worktree_lock 431 "$TOKEN_A"
+    if [[ ! -e "$LOCK" ]]; then
+        pass "A's own release removes the lock B left alone"
+    else
+        fail "A's own release did not remove the lock"
+    fi
+)
+cleanup_repo "$REPO"
+
+# --- Test 16: on the age leg too, a break guard another breaker holds is waited on, not stolen (#16312) ---
+echo ""
+echo "Test 16: a break guard in use by another breaker is not stolen (aged lock nobody can read)"
+REPO=$(setup_repo)
+(
+    cd "$REPO"
+    source_shell_lock_functions
+
+    LOCK="$(_worktree_lock_path 440)"
+    mkdir -p "$LOCK"
+    : > "$LOCK/owner.json"
+    touch -t 200001010000 "$LOCK"
+    # Another breaker, mid-break: it holds the guard and is about to remove
+    # the aged lock itself.
+    mkdir "$LOCK.break"
+
+    set +e
+    acquire_worktree_lock 441
+    RC=$?
+    set -e
+
+    if [[ $RC -ne 0 ]] && [[ -d "$LOCK" ]] && [[ ! -s "$LOCK/owner.json" ]] && [[ -d "$LOCK.break" ]]; then
+        pass "a waiter finding the guard taken removed neither the aged lock nor the guard, and timed out"
+    else
+        fail "a waiter did not wait on a guard in use (rc=$RC, lock=$([[ -d "$LOCK" ]] && echo present || echo gone), guard=$([[ -e "$LOCK.break" ]] && echo present || echo gone))"
+    fi
+    rm -rf "$LOCK" "$LOCK.break"
+)
+cleanup_repo "$REPO"
+
+# --- Test 17: on the age leg too, a break guard a killed breaker left behind is reclaimed by age (#16312) ---
+echo ""
+echo "Test 17: a break guard left behind by a killed breaker is reclaimed by age (aged lock nobody can read)"
+REPO=$(setup_repo)
+(
+    cd "$REPO"
+    source_shell_lock_functions
+
+    LOCK="$(_worktree_lock_path 450)"
+    mkdir -p "$LOCK"
+    : > "$LOCK/owner.json"
+    touch -t 200001010000 "$LOCK"
+    # A breaker was killed inside the hold: the guard it took never came off.
+    # It must not wedge the age leg the way the unreadable lock once did.
+    mkdir "$LOCK.break"
+    touch -t 200001010000 "$LOCK.break"
+
+    set +e
+    acquire_worktree_lock 451
+    RC=$?
+    set -e
+
+    if [[ $RC -eq 0 ]] && [[ -n "$WORKTREE_LOCK_TOKEN" ]] \
+        && grep -q "$WORKTREE_LOCK_TOKEN" "$LOCK/owner.json" && [[ ! -e "$LOCK.break" ]]; then
+        pass "an abandoned guard is reclaimed: the aged lock was broken and taken, and no guard left behind"
+    else
+        fail "age-leg recovery under an abandoned guard did not both take the lock and clear the guard (rc=$RC, guard=$([[ -e "$LOCK.break" ]] && echo present || echo gone))"
+    fi
+
+    release_worktree_lock 451 "$WORKTREE_LOCK_TOKEN"
     if [[ ! -e "$LOCK" ]]; then
         pass "the lock taken under the reclaimed guard releases normally"
     else

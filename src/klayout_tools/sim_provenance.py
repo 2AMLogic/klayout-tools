@@ -47,9 +47,13 @@ def closure_entries(
     staged: StagedNetlist, repo_root: str | None
 ) -> list[dict[str, Any]]:
     """Source identities in staging order, followed by worker-resolved targets."""
-    from . import env_provenance
+    from . import env_provenance, env_provenance_repo
 
     entries: list[dict[str, Any]] = []
+    # One git call for the whole closure, not one per entry (issue #9460).
+    env_provenance_repo.prime_exclusions(
+        repo_root, [item.source_path or item.local_path for item in staged.files]
+    )
     for item in staged.files:
         source = item.source_path or item.local_path
         entry = dict(env_provenance.repo_relative_path(source, repo_root=repo_root))

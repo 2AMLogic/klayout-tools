@@ -436,7 +436,7 @@ mcp_candidate_workspaces() {
     local common_dir repo_root
     if common_dir=$(git -C "${WORKSPACE}" rev-parse --git-common-dir 2>/dev/null); then
         # common_dir is the .git dir; parent is the repo root
-        repo_root=$(cd "${common_dir}/.." 2>/dev/null && pwd)
+        repo_root=$(CDPATH='' cd -- "${common_dir}/.." 2>/dev/null && pwd)
         if [[ -n "${repo_root}" ]] && [[ -f "${repo_root}/.mcp.json" ]]; then
             local already_listed="" c
             for c in ${candidates[@]+"${candidates[@]}"}; do
@@ -1953,7 +1953,7 @@ _resolve_token_workspace() {
     fi
     local gcd
     if gcd="$(git rev-parse --git-common-dir 2>/dev/null)"; then
-        [[ "${gcd}" = /* ]] || gcd="$(cd "${gcd}" && pwd 2>/dev/null || echo "${gcd}")"
+        [[ "${gcd}" = /* ]] || gcd="$(CDPATH='' cd -- "${gcd}" && pwd 2>/dev/null || echo "${gcd}")"
         printf '%s\n' "$(dirname "${gcd}")"
         return
     fi
@@ -3032,6 +3032,12 @@ export_headless_session_marker() {
         case "$arg" in
             -p | --print | --print=*)
                 export LOOM_HEADLESS_SESSION=1
+                # Default headless print-mode sessions to 5m prompt-cache TTL
+                # (1.25x vs 2.0x 1h; issue #17085), preserving explicit caller
+                # overrides. Mirrors spawn-claude.sh for direct wrapper launches.
+                : "${CLAUDE_CODE_PROMPT_CACHE_TTL:=5m}"
+                : "${CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:=5m}"
+                export CLAUDE_CODE_PROMPT_CACHE_TTL CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
                 log_info "Session mode: headless print mode -- LOOM_HEADLESS_SESSION=1 (#6645)"
                 return 0
                 ;;

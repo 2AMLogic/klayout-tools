@@ -16,14 +16,20 @@ block did. ``DetectionFindings`` is a :class:`typing.NamedTuple` so the call
 site can keep unpacking the results into the same local names it used before.
 
 This stage owns the fixed-value capacitor findings and reads the remaining
-findings from the report and warning helpers.
+findings from the report and warning helpers. The two case-fold refusals
+live beside the detection they share, and both run at the writer:
+:func:`refuse_case_equivalent_nodes` on the deck's node spellings, then
+:func:`refuse_case_fold_cards` on the names the parasitic cards take for a
+parasitic deck.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import string
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from .extract_abstract import _sanitize_instance_name
 from .extract_report_checks import (
     _case_collision_warnings,
     _describe_device_recognition_only_layers,
@@ -222,30 +228,92 @@ def build_detection_findings(
     )
 
 
-def refuse_case_fold_nets(nets: list[dict[str, Any]], spice_output: bool) -> None:
-    """Refuse a persistent flat ``--parasitics`` SPICE write whose distinct
-    nets differ only by case (issue #7091).
+#: ngspice folds only ASCII letters, and the writer spells every other byte as
+#: a ``\xHH`` escape, so ``ß`` never meets ``SS`` in a deck.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
-    ngspice and ``klt lvs`` read SPICE case-insensitively, so two distinct
-    nets ``N1``/``n1`` fold to one node (a silent short) and their
-    net-derived parasitic cards (``RN1_t0``/``Rn1_t0``) collide as duplicate
-    devices -- whether or not the RC selection covers them. ``nets`` is the
-    pre-injection ``nets[]`` (one row per distinct net, so labels repeated
-    on one net are already a single name such as ``A|a``). ``spice_output``
-    is ``parasitics and not no_netlist``: the device-only and report-only
-    paths keep the #4200 warning instead. Raises :class:`ExtractError`
-    before anything is injected or written.
+
+def _ascii_case_groups(names: Iterable[str]) -> list[list[str]]:
+    """Groups of ``names`` that are one name to a reader folding ASCII case."""
+    return detect_case_colliding_net_names(
+        names, fold=lambda name: name.translate(_ASCII_LOWER)
+    )
+
+
+def _named_groups(groups: Iterable[Iterable[str]]) -> str:
+    """``'A', 'a'; 'B', 'b'``: every group's spellings, ``repr``-quoted."""
+    return "; ".join(", ".join(repr(name) for name in group) for group in groups)
+
+
+def refuse_case_equivalent_nodes(circuits: Iterable[Iterable[str]]) -> None:
+    """Refuse a persistent flat SPICE write -- device-only (issue #9279) or
+    ``--parasitics`` (issue #9311) -- whose distinct nets, within one circuit,
+    would stand in the deck as case-equivalent node names.
+
+    ngspice folds case, so two nets ``Y``/``y`` left in one circuit are one
+    node: the deck lists the port twice in its ``.SUBCKT`` header and shorts
+    two nets the layout keeps apart. ``circuits`` holds, per circuit, the
+    spelling every one of its nets has in the *finished* deck
+    (:func:`~klayout_tools.extract_netlist_write.written_node_spellings`):
+    the writer's own ``$<n>`` suffix and ``\\xHH`` escapes, port aliases, the
+    ports ``--tie-declared-pins`` adds and any ``--safe-spice-names`` rename.
+    ``--hierarchical-cells`` places same-spelled nets in separate circuit
+    namespaces, which are compared apart. Raises :class:`ExtractError`
+    before the writer opens the output.
     """
-    groups = detect_case_colliding_net_names(n["name"] for n in nets)
-    if not spice_output or not groups:
+    groups: list[list[str]] = []
+    for names in circuits:
+        groups.extend(_ascii_case_groups(names))
+    if not groups:
         return
-    named = "; ".join(", ".join(repr(name) for name in group) for group in groups)
+    named = _named_groups(groups)
     raise ExtractError(
-        f"--parasitics: distinct nets differ only by case ({named}) -- a "
-        "case-insensitive SPICE reader (ngspice, `klt lvs`) would join them "
-        "into one node and reject their net-derived parasitic card names as "
-        "duplicates, so no netlist was written; relabel one net of each group "
-        "or use --no-netlist for the report only"
+        f"distinct nets differ only by case ({named}) -- a case-insensitive "
+        "SPICE reader (ngspice, `klt lvs`) would join them into one node, "
+        "shorting nets the layout keeps separate, so no netlist was written; "
+        "relabel one net of each group or use --no-netlist for the report only"
+    )
+
+
+def refuse_case_fold_cards(nets: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse a persistent flat ``--parasitics`` SPICE write whose parasitic
+    card names differ only by ASCII case (issue #7091, #9359).
+
+    The deck's *nodes* are spelled apart (otherwise
+    :func:`refuse_case_equivalent_nodes` has already refused on them), but
+    every parasitic card is named after its net's own layout name with each
+    unsafe character replaced by ``_`` (:func:`_sanitize_instance_name`):
+    the merged ``A,B`` and a literal ``a|b`` are written ``A|B`` and
+    ``a\\x7cb`` as nodes, yet their cards ``RA_B_t0`` / ``Ra_b_t0`` and
+    ``CA_B`` / ``Ca_b`` are duplicate devices to ngspice -- and so is a
+    literal ``a_b`` beside that merged ``A,B``, whose layout names never
+    meet (issue #9359). So the names compared are the card names the writer
+    gives the nets, not the layout names. ``nets`` is the pre-injection
+    ``nets[]`` (one row per distinct net, so labels repeated on one net are
+    a single name such as ``A|B``); every net is compared, whichever nets
+    the RC selection covers. ngspice folds only ASCII, so ``ß`` beside
+    ``SS`` is not a collision, and names that become one card name are not
+    either: the writer keeps those cards apart with a ``_dup<n>`` suffix.
+    Raises :class:`ExtractError` before the writer opens the output.
+    """
+    names_by_card: dict[str, set[str]] = {}
+    for net in nets:
+        card = _sanitize_instance_name(net["name"])
+        names_by_card.setdefault(card, set()).add(net["name"])
+    groups = _ascii_case_groups(names_by_card)
+    if not groups:
+        return
+    net_groups = [
+        sorted({name for card in group for name in names_by_card[card]})
+        for group in groups
+    ]
+    raise ExtractError(
+        f"--parasitics: nets {_named_groups(net_groups)} become parasitic "
+        f"card names {_named_groups(groups)} that differ only by case -- the "
+        "nodes are spelled apart in the deck, but a case-insensitive SPICE "
+        "reader (ngspice, `klt lvs`) would reject the parasitic cards named "
+        "after them as duplicate devices, so no netlist was written; relabel "
+        "one net of each group or use --no-netlist for the report only"
     )
 
 

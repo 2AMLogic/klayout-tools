@@ -35,6 +35,7 @@ docs/
     characterize.md
     clip.md
     components.md
+    cut.md
     deck.md
     design-centering.md
     draw.md
@@ -50,6 +51,7 @@ docs/
     functional-verification.md
     gen-compose.md
     gen.md
+    inspect.md
     kb.md
     array-check.md
     fill.md
@@ -59,6 +61,7 @@ docs/
     layout-plan.md
     layout-plan-execute.md
     lef-abstract.md
+    liberty.md
     lvs.md
     mom.md
     netlist.md
@@ -128,6 +131,7 @@ docs/
     mom-validation.md
     mutation-testing-spike.md
     native-extension-freshness.md
+    native-legalizer-spike-results.md
     native-routing-survey.md
     netlist-driven-layout-spike.md
     numeric-fixture-comparison-convention.md

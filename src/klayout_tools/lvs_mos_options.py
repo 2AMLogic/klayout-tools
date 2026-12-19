@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from .lvs_base import LvsError
 from .lvs_combine import _net_for_terminal_or_none
+from .lvs_combine_origin import carry_origin
 from .pdk_models import MOS_FLAVOUR_PROPERTY, flavoured_mos_class_name
 
 if TYPE_CHECKING:
@@ -89,8 +90,9 @@ def split_layout_mos_flavours(netlist: kdb.Netlist, enabled: bool) -> None:
     class (``nfet`` -> ``nfet__nvt``), the same names the reference conversion
     uses, so ``NetlistComparer`` pairs flavours only with their own kind. A new
     class is built per (base class, flavour) the way
-    :func:`_renew_conflicting_device_classes` builds them, and each device is
-    re-created on it with the same circuit, name, parameters and nets.
+    :func:`klayout_tools.lvs_combine_ids._renew_conflicting_device_classes`
+    builds them, and each device is re-created on it with the same circuit,
+    name, parameters and nets.
     """
     if not enabled:
         return
@@ -110,6 +112,7 @@ def split_layout_mos_flavours(netlist: kdb.Netlist, enabled: bool) -> None:
                 netlist.add(new_class)
                 classes[name] = new_class
             replacement = circuit.create_device(new_class, device.name)
+            carry_origin(device, replacement)  # issue #9208: keep the retained name
             for terminal in old_class.terminal_definitions():
                 net = _net_for_terminal_or_none(device, terminal.name)
                 if net is not None:

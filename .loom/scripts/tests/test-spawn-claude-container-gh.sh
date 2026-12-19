@@ -91,5 +91,20 @@ check "older daemon (verb fails): no sink mount, usage text not passed" \
 
 check "no mapfile in spawn-claude.sh (Bash 3.2)" '! grep -qE "^[^#]*\bmapfile\b" "$SCRIPTS_DIR/spawn-claude.sh"'
 
+echo "gateway dir mount (#17271)"
+GW_DIR="$T/daemon/.loom/gh-config-gateway"
+mkdir -p "$GW_DIR"
+run GH_TOKEN=x LOOM_GH_GATEWAY_DIR="$GW_DIR"
+check "gateway dir set: mounted read-only at path parity" \
+    'grep -q -- "-v $GW_DIR:$GW_DIR:ro" "$DOCKER_LOG"'
+check "gateway dir set: LOOM_GH_GATEWAY_DIR forwarded by name" \
+    'grep -q -- "-e LOOM_GH_GATEWAY_DIR" "$DOCKER_LOG"'
+
+GW_LINK="$T/linked/.loom/gh-config-gateway"
+mkdir -p "$T/linked/.loom"
+ln -s "$GW_DIR" "$GW_LINK"
+run GH_TOKEN=x LOOM_GH_GATEWAY_DIR="$GW_LINK"
+check "symlinked gateway dir: not mounted" '! grep -q "$GW_LINK" "$DOCKER_LOG"'
+
 echo "passed=$PASS failed=$FAIL"
 [[ $FAIL -eq 0 ]]

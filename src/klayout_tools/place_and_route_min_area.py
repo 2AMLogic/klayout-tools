@@ -38,12 +38,17 @@ the other OpenROAD's ``pdngen``), so the fix is the same one PR #2075
 already shipped on the analog side for ``klt gen-compose``'s via-drop
 landing pads (``gen_compose_layer_rules._landing_pad_side_um_for_pair``):
 resolve the **landing layer's own** ``*.area.*`` rule out of the resolved
-PDK family's curated deck -- the *same* ``DrcRule`` set ``klt drc`` judges
-the geometry with, never a private hard-coded threshold -- and floor the
-drawn metal against it. The difference is that ``gen-compose`` authors its
-landing pads itself and can simply draw them bigger, whereas the digital
-flow receives finished geometry: here the floor is applied afterwards, by
-extending a violating merged polygon with an abutting patch.
+PDK family's deck -- the *same* rules ``klt drc`` judges the geometry with,
+never a private hard-coded threshold -- and floor the drawn metal against
+it. Where that deck is a curated rule table the rules are read straight
+from it; where it is a KLayout script (ASAP7) they come from a transcription
+of the script a test holds to it (issue #9447). Either way
+:mod:`place_and_route_min_area_limits` owns the lookup; this module only
+consumes its per-layer area, width and spacing floors. The difference is
+that ``gen-compose`` authors its landing pads itself and can simply draw
+them bigger, whereas the digital flow receives finished geometry: here the
+floor is applied afterwards, by extending a violating merged polygon with
+an abutting patch.
 
 Safety posture
 --------------
@@ -60,7 +65,12 @@ pass all of:
   boundary with the polygon it repairs is at least that wide too, so the
   repair can never itself author a sliver;
 * the polygon it produces really is one merged polygon of at least the
-  required area (verified, not assumed).
+  required area (verified, not assumed);
+* its depth is an even number of database units, so the patch's far edge
+  keeps the parity of the bounding-box edge it grows from (#9260) -- the
+  depth only: the span along the polygon's own boundary is used as drawn,
+  so a boundary already off the ratio-2 grid ``klt gen-compose`` coarsens
+  onto (every coordinate must halve exactly) can still be refused (#9272).
 
 A violation with no passing candidate is reported in ``unrepaired`` rather
 than repaired unsafely -- the other half of this issue's requirement: the
@@ -78,8 +88,11 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .decks import UnknownDeckError, get_deck, get_nominal_dbu
-from .pdk_families import pdk_variant_family
+from .place_and_route_min_area_limits import (
+    no_area_rule_reason,
+    plain_layer_limits,
+    unresolved_reason,
+)
 
 #: How many ``unrepaired`` entries the report names individually before it
 #: stops listing them. The counts (``remaining``, and each rule's own
@@ -96,66 +109,31 @@ _MAX_REPORTED_UNREPAIRED = 20
 _GROWTH_DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
-def _plain_layer_limits(
-    variant: str,
-) -> tuple[dict[tuple[int, int], dict[str, Any]], float] | None:
-    """``({(layer, datatype): {"area": (min_dbu2, rule_id), "width":
-    min_dbu, "space": min_dbu}}, nominal_dbu_um)`` for every layer in
-    ``variant``'s resolved family deck that carries a **plain**
-    minimum-area rule, or ``None`` when the family's deck cannot be
-    resolved at all.
+def _side_contacts(
+    polygon: Any, bbox: Any, direction: tuple[int, int]
+) -> list[tuple[int, int]]:
+    """Sorted ``(low, high)`` runs along ``bbox``'s ``direction`` side that
+    ``polygon``'s own boundary edges cover, with intervals that meet joined
+    into one run.
 
-    Mirrors ``gen_compose_routing._min_area_um2_for_layer`` /
-    ``min_width_um_for_layer`` (issues #2072 / #1501) -- same deck, same
-    ``other_layer``/``derived_layer`` filters, same "largest matching
-    threshold wins" rule -- but collects **every** layer in one pass and
-    carries the width/spacing floors alongside, because this pass needs the
-    whole set up front and needs all three limits per layer to size a patch
-    safely. ``derived_layer`` rules are excluded deliberately: a layer's
-    ``*.holes_area.*`` sibling checks the area of an interior *void* of the
-    merged region, which drawing more metal can never satisfy.
-
-    An unresolvable family degrades this pass to a no-op rather than
-    raising, exactly like both helpers it mirrors.
-    """
-    try:
-        family = pdk_variant_family(variant)
-        deck_rules = get_deck(family)
-        nominal_dbu_um = get_nominal_dbu(family)
-    except UnknownDeckError:
-        return None
-
-    limits: dict[tuple[int, int], dict[str, Any]] = {}
-    for rule in deck_rules:
-        if rule.other_layer is not None or rule.derived_layer is not None:
-            continue
-        entry = limits.setdefault(rule.layer, {"area": None, "width": 0, "space": 0})
-        if rule.check == "area" and rule.area_min_dbu2 is not None:
-            if entry["area"] is None or rule.area_min_dbu2 > entry["area"][0]:
-                entry["area"] = (rule.area_min_dbu2, rule.id)
-        elif rule.check == "width":
-            entry["width"] = max(entry["width"], rule.threshold_dbu)
-        elif rule.check == "space":
-            entry["space"] = max(entry["space"], rule.threshold_dbu)
-    return (
-        {layer: entry for layer, entry in limits.items() if entry["area"] is not None},
-        nominal_dbu_um,
-    )
-
-
-def _side_probe(kdb: Any, bbox: Any, direction: tuple[int, int]) -> Any:
-    """A one-database-unit-thick box hugging ``bbox``'s ``direction`` side
-    from the inside -- the probe :func:`_candidate_patch` intersects with a
-    polygon to find how much of that side the polygon's own boundary
-    actually occupies."""
+    Only an edge lying *on* the side counts. A sloped edge that merely ends
+    at a corner of the side touches it in one point and contributes nothing,
+    and a recess between two edges of the same side keeps them apart, so
+    neither ever reads as contact (#9272)."""
     dx, dy = direction
-    if dx > 0:
-        return kdb.Box(bbox.right - 1, bbox.bottom, bbox.right, bbox.top)
-    if dx < 0:
-        return kdb.Box(bbox.left, bbox.bottom, bbox.left + 1, bbox.top)
-    if dy > 0:
-        return kdb.Box(bbox.left, bbox.top - 1, bbox.right, bbox.top)
-    return kdb.Box(bbox.left, bbox.bottom, bbox.right, bbox.bottom + 1)
+    intervals: list[tuple[int, int]] = []
+    for edge in polygon.each_edge():
+        if dx and edge.x1 == edge.x2 == (bbox.right if dx > 0 else bbox.left):
+            intervals.append(tuple(sorted((edge.y1, edge.y2))))
+        elif dy and edge.y1 == edge.y2 == (bbox.top if dy > 0 else bbox.bottom):
+            intervals.append(tuple(sorted((edge.x1, edge.x2))))
+    runs: list[tuple[int, int]] = []
+    for low, high in sorted(intervals):
+        if runs and low <= runs[-1][1]:
+            runs[-1] = (runs[-1][0], max(runs[-1][1], high))
+        else:
+            runs.append((low, high))
+    return runs
 
 
 def _candidate_patch(
@@ -170,29 +148,34 @@ def _candidate_patch(
     the merged result clears the layer's area floor -- or ``None`` when that
     side offers too narrow a shared boundary to attach to.
 
-    The patch spans exactly the extent of the polygon's own boundary on that
-    side (so it really abuts drawn metal instead of dangling off a recessed
-    edge of the bounding box), is at least ``min_width_dbu`` thick, and is
-    deep enough that ``span * depth`` covers ``shortfall_dbu2``. It lies
-    strictly outside the polygon's bounding box, so the merged area is
-    exactly ``polygon.area() + span * depth`` -- no overlap to discount.
+    Use the longest boundary run at least ``min_width_dbu`` wide, choosing
+    the lowest run on a tie. Its endpoints set the transverse coordinates.
+    The patch lies outside the bounding box, so its full area counts toward
+    ``shortfall_dbu2``. Round its depth up to an even number of database
+    units to preserve the bounding-box edge's parity for ratio-2 composition
+    (#9260). The final box goes through :func:`_patch_is_safe`.
     """
     dx, dy = direction
     bbox = polygon.bbox()
-    probe = _side_probe(kdb, bbox, direction)
-    touch = (kdb.Region(polygon) & kdb.Region(probe)).bbox()
-    span = touch.height() if dx else touch.width()
-    if span < max(min_width_dbu, 1):
+    eligible = [
+        (low, high)
+        for low, high in _side_contacts(polygon, bbox, direction)
+        if high - low >= max(min_width_dbu, 1)
+    ]
+    if not eligible:
         return None
+    low, high = max(eligible, key=lambda run: run[1] - run[0])
+    span = high - low
 
     depth = max(min_width_dbu, int(math.ceil(shortfall_dbu2 / span)), 1)
+    depth += depth & 1
     if dx > 0:
-        return kdb.Box(bbox.right, touch.bottom, bbox.right + depth, touch.top)
+        return kdb.Box(bbox.right, low, bbox.right + depth, high)
     if dx < 0:
-        return kdb.Box(bbox.left - depth, touch.bottom, bbox.left, touch.top)
+        return kdb.Box(bbox.left - depth, low, bbox.left, high)
     if dy > 0:
-        return kdb.Box(touch.left, bbox.top, touch.right, bbox.top + depth)
-    return kdb.Box(touch.left, bbox.bottom - depth, touch.right, bbox.bottom)
+        return kdb.Box(low, bbox.top, high, bbox.top + depth)
+    return kdb.Box(low, bbox.bottom - depth, high, bbox.bottom)
 
 
 def _patch_is_safe(
@@ -351,8 +334,10 @@ def repair_min_area(
     the layers the router, the PDN and the tech LEF's via cells draw on.
     Standard-cell internals on non-routing layers are the foundry's
     geometry, already signed off, and are never touched. The scope narrows
-    further to layers the resolved family's curated deck actually carries a
-    plain ``*.area.*`` rule for.
+    further to layers the resolved family's deck actually carries a plain
+    ``*.area.*`` rule for -- read from a curated rule table, or from the
+    transcription of a KLayout-script deck such as ASAP7's
+    (:mod:`place_and_route_min_area_limits`).
 
     Returns
 
@@ -401,21 +386,15 @@ def repair_min_area(
         )
         return report
 
-    resolved = _plain_layer_limits(variant)
+    resolved = plain_layer_limits(variant)
     if resolved is None:
-        report["reason"] = (
-            f"PDK variant '{variant}' resolves to no curated deck, so no "
-            "minimum-area rule is available to floor routed metal against"
-        )
+        report["reason"] = unresolved_reason(variant)
         return report
     limits, nominal_dbu_um = resolved
 
     checked = sorted(set(limits) & set(routing_layers))
     if not checked:
-        report["reason"] = (
-            f"the curated deck for PDK variant '{variant}' carries no plain "
-            "minimum-area rule on any routed-net layer"
-        )
+        report["reason"] = no_area_rule_reason(variant)
         return report
 
     dbu_scale = nominal_dbu_um / layout.dbu

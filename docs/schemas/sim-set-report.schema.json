@@ -39,6 +39,11 @@
             "description": "Assigned report location for a not_launched member with an allocated job. A later collection may write here."
           },
           "interrupted": { "type": "boolean" },
+          "interrupted_retries": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many --retry-interrupted resumes the member used (issue #9310). Present only when at least one was used."
+          },
           "shards": {
             "type": "array",
             "items": {
@@ -47,7 +52,15 @@
               "properties": {
                 "job_id": { "type": "string" },
                 "last_state": { "type": "string" },
-                "interrupted_observations": { "type": "integer", "minimum": 0 }
+                "interrupted_observations": { "type": "integer", "minimum": 0 },
+                "error": {
+                  "type": "object",
+                  "required": ["message", "code"],
+                  "properties": {
+                    "message": { "type": "string" },
+                    "code": { "type": ["string", "null"] }
+                  }
+                }
               }
             }
           },

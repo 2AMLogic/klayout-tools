@@ -168,6 +168,7 @@ make_fixture() {
              "$repo/.loom/bin" "$repo/.claude/commands/loom" \
              "$repo/.github"
     git -C "$repo" init -q
+    printf '%s\n' hooks/guard.sh roles/builder.md roles/_symlink-target.md roles/symlinked-role.md > "$repo/defaults/.loom-hook-role-files"
 
     printf 'A\n' > "$repo/defaults/hooks/guard.sh"
     printf 'S\n' > "$repo/defaults/scripts/foo.sh"
@@ -479,11 +480,16 @@ else
 fi
 
 # --- (j) local-only custom role survives -------------------------------------
-echo "Test group 8: local-only custom role is never touched"
-if [[ "$(cat "$REPO/.loom/roles/custom-role.md")" == "CUSTOM-ROLE" ]]; then
-    pass "(j) local-only custom-role.md left untouched"
+# #16396: a local-only role is still never MODIFIED, but it is no longer left
+# in the Loom-managed `.loom/roles/` -- resync moves it, intact, to the
+# consumer-owned `.loom-project/roles/`, which the role resolvers read first
+# and which a linked install never replaces.
+echo "Test group 8: local-only custom role is moved intact, never modified"
+if [[ "$(cat "$REPO/.loom-project/roles/custom-role.md" 2>/dev/null)" == "CUSTOM-ROLE" ]] \
+    && [[ ! -e "$REPO/.loom/roles/custom-role.md" ]]; then
+    pass "(j) local-only custom-role.md moved to .loom-project/roles/ byte-for-byte"
 else
-    fail "(j) local-only custom-role.md was modified/removed"
+    fail "(j) local-only custom-role.md was modified or lost (legacy=$(cat "$REPO/.loom/roles/custom-role.md" 2>/dev/null) new=$(cat "$REPO/.loom-project/roles/custom-role.md" 2>/dev/null))"
 fi
 
 # --- (k) resync-ignore pins a new-surface file -------------------------------
@@ -604,7 +610,7 @@ if [[ $RC -eq 0 ]] && [[ "$dirty" == *" M .loom/README.md "* ]]; then
 else
     fail "(k6) the run did not leave .loom/README.md as its output (rc=$RC, status='$dirty')"
 fi
-commit_line="$(grep -m1 'would be: git add ' <<<"$OUT")"
+commit_line="$(grep -m1 'would be: git --literal-pathspecs add ' <<<"$OUT")"
 if [[ -n "$commit_line" ]] && grep -qF -- '.loom/README.md' <<<"$commit_line"; then
     pass "(k6) .loom/README.md is in the commit hint's allowlist (resync output, not foreign dirt)"
 else
@@ -1253,12 +1259,12 @@ OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
 # #6646: the actionable recommendation is now land-resync-commit.sh (which
 # commits AND lands, never rebasing/bypass-pushing on its own) rather than a
 # raw 'git add && git commit' -- but the note line still embeds the resolved
-# resync_paths list ("would be: git add <paths>") so this test can keep
+# resync_paths list ("would be: git --literal-pathspecs add <paths>") so this test can keep
 # verifying suggest_commit_if_resync_only_dirt()'s CLASSIFICATION logic
 # (retired-vs-shipped, #7336) independently of how the commit is landed. The
 # precondition below asserts both halves (the #6646 check shares the existing
 # assertion, #7711).
-commit_line="$(grep -m1 'would be: git add ' <<<"$OUT")"
+commit_line="$(grep -m1 'would be: git --literal-pathspecs add ' <<<"$OUT")"
 if [[ -n "$commit_line" ]] && grep -q './.loom/scripts/land-resync-commit\.sh' <<<"$OUT"; then
     pass "(#7336/#6646) fixture precondition: the dirty-tree commit hint fired and recommends land-resync-commit.sh"
 else
@@ -2695,7 +2701,7 @@ if grep -qi "primary checkout" <<<"$OUT" || grep -qi "never touched" <<<"$OUT"; 
 else
     fail "(#6106) apply did not confirm the primary checkout was untouched"
 fi
-if grep -q "git add -- " <<<"$OUT" && ! grep -q "git add -A" <<<"$OUT" && grep -q "git commit" <<<"$OUT" && grep -q "worktree remove" <<<"$OUT"; then
+if grep -q "git --literal-pathspecs add -- " <<<"$OUT" && ! grep -q "git add -A" <<<"$OUT" && grep -q "git commit" <<<"$OUT" && grep -q "worktree remove" <<<"$OUT"; then
     pass "(#6106/#9141) apply prints allowlist-staging commit + cleanup next-steps, never 'git add -A'"
 else
     fail "(#6106/#9141) apply did not print the expected next-steps (or still prints 'git add -A')"

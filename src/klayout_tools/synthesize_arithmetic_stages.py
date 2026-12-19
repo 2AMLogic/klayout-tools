@@ -417,6 +417,7 @@ def _candidate_measurement(
     """
     delay_ns: float | None = None
     delay_source: str | None = None
+    scope_fields = {}
     worst_path = (sta or {}).get("worst_path") if sta else None
     if worst_path and worst_path.get("delay_ns") is not None:
         delay_ns = float(worst_path["delay_ns"])
@@ -424,6 +425,10 @@ def _candidate_measurement(
     elif abc_timing and abc_timing.get("critical_path_ps") is not None:
         delay_ns = float(abc_timing["critical_path_ps"]) / 1000.0
         delay_source = "abc_stime"
+        scope_fields = {
+            "scope": abc_timing["scope"],
+            "scope_note": abc_timing["scope_note"],
+        }
 
     meets = None
     if target_period_ns is not None and delay_ns is not None:
@@ -434,4 +439,5 @@ def _candidate_measurement(
         "delay_ns": delay_ns,
         "delay_source": delay_source,
         "meets_constraint": meets,
+        **scope_fields,
     }

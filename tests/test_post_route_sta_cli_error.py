@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools._tcl import tcl_literal
 from klayout_tools.cli import main
 from test_post_route_sta import (
     _base_request,
-    _isolate_pdk,
     _make_pdk_install,
     _write,
     _write_request,

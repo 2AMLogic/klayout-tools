@@ -380,7 +380,8 @@ Why the two shapes differ:
   Loom-owned namespace, so a single link is the minimal surface, keeps
   `.claude/commands/` itself a real directory (a co-installed tool can still
   write sibling namespaces into it), and preserves the relative cross-references
-  between skill files (e.g. one skill `@`-including `probe-protocol.md`).
+  between skill files (e.g. a role prompt's relative link to a sibling sub-doc
+  such as `judge-reference.md`).
 - **Agents are per-file symlinks.** `~/.claude/agents/` is **shared** with the
   operator's own agents, so it cannot be wholesale-symlinked; each
   `loom-<role>.md` is linked individually and non-Loom agents are untouched.

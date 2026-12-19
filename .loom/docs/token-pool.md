@@ -434,8 +434,9 @@ later tick when the pool is under pressure instead of competing with
 substantive Builder/Judge/Doctor work for the fleet's scarcest capacity — the
 sweep queue tends to run dry at exactly the moments the pool is most
 exhausted, and Guide still ticks every 15-30 minutes regardless.
-`pool_pressure_fraction()` reduces the ranking to "fraction of accounts NOT
-`available`" and compares it against
+`loom-daemon guide create-docs-pr` (Step 5, #15851; until then the role
+prompt's `pool_pressure_fraction()`) reduces the ranking to "fraction of
+accounts NOT `available`" and compares it against
 `guide.docsMaintenance.poolPressureThreshold` (default `0.70`, config
 precedence env > `.loom/config.json` > default, same as
 `buildGate.loadThreshold`); once at/above threshold, filing is deferred until
@@ -443,21 +444,22 @@ either pressure clears or `guide.docsMaintenance.poolPressureMaxDeferSecs`
 (default `14400` = 4h) has elapsed since the last docs-maintenance PR merged
 — the "never starves permanently" ceiling. Absent or unparseable ranking
 data is a valid numeric `0` (no pressure), but a read that produces no
-number at all — a denied or failed call, empty or non-numeric output —
-reports `unavailable` and is treated as pressure-UNKNOWN: deferred, bounded
+number at all is treated as pressure-UNKNOWN: deferred, bounded
 by the same ceiling, never a silent proceed (#14162). Full mechanism:
-`defaults/.claude/commands/loom/guide.md` → "Step 4b: Check Token-Pool
+`defaults/.claude/commands/loom/guide-documents.md` → "Step 4b: Check Token-Pool
 Pressure".
 
 #### It goes through `loom-daemon tokens pressure`, not a file read (#13839)
 
-`pool_pressure_fraction()` shells out to:
+The fraction is the one this verb prints — the same function, called
+in-process since #15851 (before that, the role prompt's function spawned
+the verb):
 
 ```bash
 loom-daemon tokens pressure [--workspace <repo root>]   # prints 0-1, exits 0
 ```
 
-It used to read `<repo>/.loom/tokens/.ranking` itself, which was wrong twice
+The role prompt used to read `<repo>/.loom/tokens/.ranking` itself, which was wrong twice
 over. The role-tool-policy hook (#8256) counts `.loom/tokens` as a credential
 store and `guide` declares no `credential-store` capability, so a Bash call
 naming that path is **denied at the harness** — and the denial takes the whole
@@ -2149,8 +2151,9 @@ so **nothing is known** about its auth state. Start the container and re-run.
 
 ### How the probe reaches selection
 
-Account selection (`select_account` → `select_healthy_at`) probes every
-enabled, adopted Codex account before choosing one, and feeds each
+Account selection (`codex_guard::select` → `select_codex_account_where` →
+`select_healthy_for_model_at`) probes every enabled, adopted Codex account
+before choosing one, and feeds each
 **conclusive** result into the same `.loom/account-health.json` state the
 reactive terminal signals use:
 

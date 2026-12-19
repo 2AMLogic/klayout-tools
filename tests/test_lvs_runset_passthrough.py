@@ -23,6 +23,7 @@ def test_passthrough_is_echoed_and_quiet_when_runset_has_reference_devices(
         "device_map": None,
         "passthrough_callees": ["inductor"],
         "passthrough_cards": 1,
+        "native_cards": False,
     }
     assert report["coverage"]["recognized_device_classes"]["reference"]
     assert not ref._unresolved(report)
@@ -127,6 +128,7 @@ def test_sg13g2_native_card_is_excluded_from_the_passthrough_count_with_a_deck(
         "device_map": None,
         "passthrough_callees": ["my_dev"],
         "passthrough_cards": 1,
+        "native_cards": True,
     }
 
 
@@ -155,4 +157,5 @@ def test_sg13g2_native_source_card_is_excluded_from_the_passthrough_count_with_a
         "device_map": None,
         "passthrough_callees": ["my_dev"],
         "passthrough_cards": 1,
+        "native_cards": True,
     }

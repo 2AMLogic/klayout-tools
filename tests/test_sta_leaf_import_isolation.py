@@ -47,6 +47,7 @@ CASES = {
         "_validate_report_instances",
         [{"report_instances": False}],
     ),
+    "post_route_sta_io_constraints": None,
     "post_route_sta_multicycle": None,
     "post_route_sta_path_groups": None,
     "post_route_sta_stages": None,

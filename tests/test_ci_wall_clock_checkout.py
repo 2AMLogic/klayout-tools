@@ -32,7 +32,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from ci_wall_clock_steps import CHECKOUT_STEP_PREFIXES  # noqa: E402
 from fetch_ci_wall_clock_history import job_durations  # noqa: E402
 
-# Exit-code contract, mirroring scripts/check-release-lag.sh's tiering.
+# Exit-code contract (0 ok / 1 breach / 2 check failed).
 EXIT_OK = 0
 EXIT_BREACH = 1
 
@@ -405,9 +405,9 @@ def test_cache_miss_step_naming_convention_still_holds_in_ci_yml() -> None:
     assert '"Cache ", "Post Cache "' in module
     # Yosys, SymbiYosys/Bitwuzla, Icarus Verilog, Verilator.
     assert workflow.count("(cache miss only)") >= 4
-    # Each rebuild is gated on its `actions/cache` step's `cache-hit` output,
-    # and that step's name is what the restore/save exclusion matches on.
-    assert "uses: actions/cache@" in workflow
+    # Rebuild is gated on `actions/cache/restore` (`actions/cache@` forbidden).
+    assert "uses: actions/cache/restore@" in workflow
+    assert "uses: actions/cache@" not in workflow
     assert workflow.count("name: Cache pinned ") >= 4
 
 

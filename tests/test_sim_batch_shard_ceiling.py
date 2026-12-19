@@ -17,16 +17,21 @@ from threading import Event
 
 import pytest
 
+from helpers import batch_memory_fakes as fakes
 from klayout_tools import sim, sim_batch_warn
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError
+from klayout_tools.sim_batch_contract import JOB_CEILING_BASIS_CALLER
+from klayout_tools.sim_batch_plan import plan_batch_job, preflight_batch_request
 from klayout_tools.sim_remote import _shard_corner_points
 from test_sim_batch import (
     _SET_MEASUREMENT,
     _ceiling_request,
+    _config,
     _corner_points,
+    _FakeRunner,
     _grade_shard_reports,
     _split_runner,
     _write_body,
@@ -53,14 +58,14 @@ def _batch_env(monkeypatch):
     monkeypatch.setattr(sim_batch_warn, "SERIAL_BOUND_WARNED", Event())
 
 
-def _submit_sharded(tmp_path, monkeypatch, *, hosts, **batch):
+def _submit_sharded(tmp_path, monkeypatch, *, hosts, timeout_s=TIMEOUT_S, **batch):
     runner, shard_sizes = _split_runner(monkeypatch)
     request = _ceiling_request(tmp_path, max_job_seconds=3600, **batch)
     payload = sba.submit_only(
         request=request,
         corner_points=_corner_points(3),
         netlist_path=str(_write_body(tmp_path)),
-        timeout_s=TIMEOUT_S,
+        timeout_s=timeout_s,
         keep_artifacts=False,
         want_waveforms=False,
         artifacts_dir=str(tmp_path / "artifacts"),
@@ -222,7 +227,7 @@ def _blocking_request(tmp_path, timeout_s=300, **batch):
     [
         (300, {}, 2820, False, 9),
         (420, {}, 3900, True, 9),
-        (300, {"max_units_per_job": 5}, 2820, False, 5),
+        (300, {"max_units_per_job": 5}, 1620, False, 5),
         (420, {"job_timeout_s": 2400}, 2400, False, 9),
     ],
 )
@@ -293,3 +298,193 @@ def test_blocking_resume_assesses_only_dispatched_shards(
         assert ceiling["job_bound_s"] == 420
     else:
         assert "job_ceiling" not in remote
+
+
+# --- a split that raises the job count sizes the bound too (#9355) -------- #
+# `max_units_per_job` with `remote.hosts` unset splits three units at 1500 s
+# into a 2-unit and a 1-unit job, but the assessment still described one
+# 3-unit job: bound 4620 s, `exceeds_ceiling: true` and a `warning`, for jobs
+# that each fit. Once the split raises the job count above the requested
+# `hosts`, the plan is re-assessed by its largest shard, as a `remote.hosts`
+# split is (#8011). The caller-stated `batch.job_timeout_s` bound is
+# unit-count-independent and is left alone.
+
+ISSUE_TIMEOUT_S = 1500.0
+
+
+def _cap_split_request(tmp_path, *, units=3, **batch) -> str:
+    return _write_request(
+        tmp_path,
+        timeout_s=ISSUE_TIMEOUT_S,
+        batch={"max_job_seconds": 3600, **batch},
+        corners={"supply_v": {"vdd": [1.8]}, "temperature_c": list(range(units))},
+        measurements=[_SET_MEASUREMENT],
+    )
+
+
+@pytest.mark.parametrize(
+    ("units", "timeout_s", "hosts", "batch", "jobs", "job_units", "bound", "exceeds"),
+    [
+        (3, 1500.0, 1, {"max_units_per_job": 2}, 2, 2, 3120.0, False),  # the issue
+        (12, 1500.0, 1, {"max_units_per_job": 2}, 6, 2, 3120.0, False),
+        (63, 120.0, 1, {"job_ceiling_check": "split"}, 3, 21, 2640.0, False),
+        (12, 1500.0, 2, {"max_units_per_job": 2}, 6, 2, 3120.0, False),
+        (12, 1500.0, 1, {"max_units_per_job": 5}, 3, 4, 6120.0, True),  # #4982
+        (3, 1500.0, 1, {"max_units_per_job": 9}, 1, 3, 4620.0, True),  # no split
+    ],
+)
+def test_plan_sizes_the_bound_by_the_largest_shard_of_the_split(
+    tmp_path, units, timeout_s, hosts, batch, jobs, job_units, bound, exceeds
+):
+    """``jobs`` is the job count the split resolves to; above the requested
+    ``hosts``, the assessment describes that plan's largest shard."""
+    config = sb.resolve_batch_config(
+        _ceiling_request(tmp_path, max_job_seconds=3600, **batch),
+        corner_count=units,
+        timeout_s=timeout_s,
+        check_runner=False,
+    )
+    ceiling, planned = plan_batch_job(
+        config, unit_count=units, timeout_s=timeout_s, hosts=hosts, quiet=True
+    )
+
+    assert planned == ceiling["effective_hosts"] == jobs
+    assert ceiling["split"] is (jobs > 1)
+    assert ceiling["unit_count"] == units
+    assert ceiling["job_unit_count"] == job_units
+    assert ceiling["job_bound_s"] == bound
+    assert ceiling["exceeds_ceiling"] is exceeds
+    assert ("warning" in ceiling) is exceeds
+    assert ceiling["check"] == config.job_ceiling_check
+    assert ceiling["image_profile"] == "sim"
+
+
+def test_cap_split_dry_run_reports_the_largest_shard(tmp_path, capsys):
+    path = _cap_split_request(tmp_path, max_units_per_job=2)
+
+    plan = sim.run_sim(path, dry_run=True)["job_ceiling"]
+
+    assert plan["unit_count"] == 3
+    assert plan["split"] is True
+    assert plan["effective_hosts"] == 2
+    assert plan["job_unit_count"] == 2
+    assert plan["job_bound_s"] == 3120.0
+    assert plan["exceeds_ceiling"] is False
+    assert plan["recommended_hosts"] == 2
+    assert "warning" not in plan
+    err = capsys.readouterr().err
+    assert "into 2 batch jobs of at most 2 units" in err
+    assert "klt sim: warning" not in err
+
+
+def test_cap_split_report_dry_run_and_preflight_agree(tmp_path, monkeypatch, capsys):
+    runner, shard_sizes = _split_runner(monkeypatch)
+    _grade_shard_reports(runner, monkeypatch)
+    path = _cap_split_request(tmp_path, max_units_per_job=2)
+    plan = sim.run_sim(path, dry_run=True)["job_ceiling"]
+    assert plan == preflight_batch_request(path)
+    capsys.readouterr()
+    out = tmp_path / "out"
+
+    assert main(["sim", path, "--format", "json", "-o", str(out)]) == 0
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report == json.loads((out / "report.json").read_text())
+    assert sorted(shard_sizes) == [1, 2]
+    assert report["environment"]["remote"]["job_ceiling"] == plan
+    assert plan["effective_hosts"] == len(runner.argvs_matching("launch", "--apply"))
+    assert "exceeds the fleet" not in captured.err
+
+
+def test_cap_split_batch_set_dry_run_plans_the_shards(tmp_path, monkeypatch):
+    from klayout_tools import sim_set
+
+    path = _cap_split_request(tmp_path, max_units_per_job=2)
+    planned: list[dict] = []
+    real = sim_set.preflight_batch_request
+    monkeypatch.setattr(
+        sim_set,
+        "preflight_batch_request",
+        lambda *a, **kw: planned.append(real(*a, **kw)) or planned[-1],
+    )
+
+    assert main(["sim", "--batch-set", path, "--dry-run", "--format", "json"]) == 0
+
+    ceiling = planned[0]
+    assert ceiling["effective_hosts"] == 2
+    assert ceiling["job_unit_count"] == 2
+    assert ceiling["job_bound_s"] == 3120.0
+    assert ceiling["exceeds_ceiling"] is False
+
+
+def test_submit_only_cap_split_assesses_the_shards_it_launches(tmp_path, monkeypatch):
+    payload, _, shard_sizes = _submit_sharded(
+        tmp_path, monkeypatch, hosts=1, timeout_s=ISSUE_TIMEOUT_S, max_units_per_job=2
+    )
+
+    assert sorted(shard_sizes) == [1, 2]
+    ceiling = payload["job_ceiling"]
+    assert ceiling["effective_hosts"] == 2
+    assert ceiling["job_unit_count"] == 2
+    assert ceiling["job_bound_s"] == 3120.0
+    assert ceiling["exceeds_ceiling"] is False
+    assert "warning" not in ceiling
+
+
+def test_cap_split_over_the_ceiling_keeps_exceeds_with_the_shards_warning(
+    tmp_path, capsys
+):
+    # Twelve units at 1500 s with a cap of 5 run as three 4-unit jobs, and the
+    # ceiling allows two: the cap is honored (#4982), so the largest shard
+    # really is over the ceiling, and the assessment says so for *it*.
+    path = _cap_split_request(tmp_path, units=12, max_units_per_job=5)
+
+    plan = sim.run_sim(path, dry_run=True)["job_ceiling"]
+
+    assert plan["effective_hosts"] == 3
+    assert plan["job_unit_count"] == 4
+    assert plan["job_bound_s"] == 6120.0
+    assert plan["exceeds_ceiling"] is True
+    assert plan["warning"].startswith(
+        "batch job bound 6120s (options.timeout_s 1500s x 4 units + 120s"
+    )
+    assert "leaves jobs of 4 units" in capsys.readouterr().err
+
+
+def test_cap_split_with_a_stated_job_timeout_keeps_the_caller_bound(tmp_path):
+    path = _cap_split_request(tmp_path, max_units_per_job=2, job_timeout_s=2000)
+
+    plan = sim.run_sim(path, dry_run=True)["job_ceiling"]
+
+    assert plan == preflight_batch_request(path)
+    assert plan["basis"] == JOB_CEILING_BASIS_CALLER
+    assert plan["job_bound_s"] == 2000.0
+    assert plan["exceeds_ceiling"] is False
+    assert "job_unit_count" not in plan
+    assert plan["split"] is True
+    assert plan["effective_hosts"] == 2
+
+
+def test_cap_split_keeps_the_nested_instance_memory_assessment(tmp_path):
+    runner = _FakeRunner()
+    fakes.fleet(runner)
+    config = _config(tmp_path, max_job_seconds=3600, max_units_per_job=2)
+
+    ceiling, hosts = plan_batch_job(
+        config,
+        unit_count=3,
+        timeout_s=ISSUE_TIMEOUT_S,
+        hosts=1,
+        runner=runner,
+        request={"options": {"mem_per_worker_mb": 5120, "max_workers": 8}},
+    )
+
+    assert hosts == ceiling["effective_hosts"] == 2
+    assert ceiling["job_unit_count"] == 2
+    assert ceiling["exceeds_ceiling"] is False
+    assert ceiling["image_profile"] == "sim"
+    assessed = ceiling["instance_memory"]
+    assert assessed["assessed"] is True
+    assert assessed["required_mib"] == 40960
+    assert fakes.read_kinds(runner) == ["admission", "ec2"]

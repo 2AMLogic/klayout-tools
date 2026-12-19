@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 
+from klayout_tools import _openroad_engine as engine
 from klayout_tools import _openroad_logs
+from klayout_tools.env_provenance_repo import NO_REPO_ROOT
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -118,3 +122,147 @@ def test_failed_first_snapshot_leaves_no_trace_but_the_diagnostic(
     assert live_logs.record["retention_errors"] == [
         {"artifact": "invocation.json", "error": "PermissionError: Permission denied"}
     ]
+
+
+_FLAGS = ["openroad", "-no_init", "-exit", "-threads", "2", "-metrics"]
+
+
+@pytest.fixture
+def launch(tmp_path):
+    """Build a recorder for the argv ``run_openroad`` would launch (issue #9763)."""
+    made = []
+
+    def make(repo_root):
+        script, metrics = str(tmp_path / "stage.tcl"), str(tmp_path / "metrics.json")
+        logs = _openroad_logs._LiveLogs(
+            script,
+            metrics,
+            invocation_id="argv-test",
+            script_hash=None,
+            argv=[*_FLAGS, metrics, script],
+            repo_root=repo_root,
+        )
+        made.append(logs)
+        return logs
+
+    yield make
+    for logs in made:
+        for handle in logs.handles.values():
+            if handle is not None:
+                handle.close()
+
+
+def _on_disk(tmp_path):
+    path = tmp_path / "openroad-logs" / "argv-test" / "invocation.json"
+    return json.loads(path.read_text())
+
+
+def test_snapshot_and_final_record_carry_argv_and_env_overrides(tmp_path, launch):
+    logs = launch(str(tmp_path))
+    logs.wrapper_environment()
+    logs.write_launch_snapshot()
+    expected_argv = [*_FLAGS, "metrics.json", "stage.tcl"]
+    expected_env = {
+        "KLT_OPENROAD_INVOCATION_ID": "argv-test",
+        "KLT_OPENROAD_CIDFILE": "openroad-logs/argv-test/container.cid",
+    }
+
+    snapshot = _on_disk(tmp_path)
+    assert snapshot["outcome"] == "running"
+    assert snapshot["argv"] == expected_argv
+    assert snapshot["env_overrides"] == expected_env
+
+    _, final = logs.finish("exited", 2, {})
+    assert final["outcome"] == "exited"
+    assert final["argv"] == expected_argv
+    assert final["env_overrides"] == expected_env
+    assert _on_disk(tmp_path) == final
+
+
+def test_argv_and_env_overrides_never_disclose_an_absolute_path(tmp_path, launch):
+    """The record is committable (issue #6764): a path outside the repository
+    is withheld from ``argv``/``env_overrides`` exactly as from ``*_path``,
+    while the flags that identify the invocation survive."""
+    logs = launch(NO_REPO_ROOT)
+    logs.wrapper_environment()
+    logs.write_launch_snapshot()
+    snapshot_text = (tmp_path / "openroad-logs/argv-test/invocation.json").read_text()
+    _, final = logs.finish("exited", 0, {})
+
+    for text in (snapshot_text, json.dumps(final)):
+        assert str(tmp_path) not in text
+    assert final["argv"] == [*_FLAGS, "<external>", "<external>"]
+    assert final["env_overrides"] == {
+        "KLT_OPENROAD_INVOCATION_ID": "argv-test",
+        "KLT_OPENROAD_CIDFILE": "<external>",
+    }
+
+
+def test_env_overrides_exclude_the_inherited_environment(tmp_path, launch, monkeypatch):
+    monkeypatch.setenv("KLT_TEST_INHERITED_SECRET", "hunter2")
+    logs = launch(str(tmp_path))
+    env = logs.wrapper_environment()
+    logs.write_launch_snapshot()
+    assert env["KLT_TEST_INHERITED_SECRET"] == "hunter2"  # still reaches the child
+    assert (
+        "hunter2"
+        not in (tmp_path / "openroad-logs/argv-test/invocation.json").read_text()
+    )
+    assert set(logs.record["env_overrides"]) == {
+        "KLT_OPENROAD_INVOCATION_ID",
+        "KLT_OPENROAD_CIDFILE",
+    }
+
+
+def test_env_overrides_omit_the_cidfile_when_no_directory_exists(
+    tmp_path, launch, monkeypatch
+):
+    """No retained directory means no cidfile is set -- and an inherited one
+    is dropped rather than recorded or passed on."""
+    monkeypatch.setenv("KLT_OPENROAD_CIDFILE", "/inherited/container.cid")
+
+    def deny(path, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "mkdir", deny)
+    logs = launch(str(tmp_path))
+    env = logs.wrapper_environment()
+    assert logs.directory is None
+    assert "KLT_OPENROAD_CIDFILE" not in env
+    assert logs.record["env_overrides"] == {"KLT_OPENROAD_INVOCATION_ID": "argv-test"}
+    assert logs.record["argv"] == [*_FLAGS, "metrics.json", "stage.tcl"]
+
+
+def test_record_argv_mirrors_what_popen_was_given(tmp_path, monkeypatch):
+    """Through ``run_openroad``: the recorded flags are exactly the ones handed
+    to ``Popen``, the two path arguments normalized (issue #9763)."""
+    seen = {}
+    real_popen = subprocess.Popen
+
+    def factory(argv, **kwargs):
+        seen["argv"], seen["env"] = list(argv), kwargs["env"]
+        return real_popen([sys.executable, "-c", "pass"], **kwargs)
+
+    monkeypatch.setattr(engine, "Popen", factory)
+    script = tmp_path / "pnr_top_route.tcl"
+    script.write_text("# invoked script\n", encoding="utf-8")
+    result = engine.run_openroad(
+        str(script),
+        str(tmp_path / "metrics.json"),
+        error_cls=RuntimeError,
+        container_id_wait_s=0.0,
+        threads=3,
+    )
+    flags = ["openroad", "-no_init", "-exit", "-threads", "3", "-metrics"]
+    assert seen["argv"] == [*flags, str(tmp_path / "metrics.json"), str(script)]
+    record = result.engine_log
+    assert record["argv"] == [*flags, "<external>", "<external>"]
+    assert set(record["env_overrides"]) == {
+        "KLT_OPENROAD_INVOCATION_ID",
+        "KLT_OPENROAD_CIDFILE",
+    }
+    assert seen["env"]["KLT_OPENROAD_INVOCATION_ID"] == record["invocation_id"]
+    directory = tmp_path / "openroad-logs" / record["invocation_id"]
+    assert seen["env"]["KLT_OPENROAD_CIDFILE"] == str(directory / "container.cid")
+    assert str(tmp_path) not in json.dumps(record)
+    assert json.loads((directory / "invocation.json").read_text()) == record

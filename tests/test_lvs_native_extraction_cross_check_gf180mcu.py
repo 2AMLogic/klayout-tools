@@ -29,9 +29,8 @@ as ``native_deck.kind: pdk_main_script``. Both engines completed a live
 ## Results (verified against a real, volare-fetched gf180mcuD install and a
 real KLayout binary)
 
-**9 of 12 provenanced device rules cross-checked; 8 agree exactly, 1 agrees
-with a documented refinement disagreement; 3 deferred (investigated, not
-executed).**
+**Every provenanced device rule has a verdict (21 as of #9403, whose three
+resistors agree in `test_extract_gf180mcu_unsalicided_resistors.py`).**
 
 - `gf180mcu_fd_pr__nfet_03v3` / `gf180mcu_fd_pr__pfet_03v3`: **exact** (L,
   W). The native deck's `mos4(...)` recognition needs an explicit
@@ -659,7 +658,7 @@ def test_diode_nd2ps_06v0_native_cross_check_deferred() -> None:
     ties its cathode-side anode to (`substrate_net`, see
     `decks/gf180mcu.py`'s own docstring). The compiled fixture that
     validates this entry in isolation
-    (`tests/test_lvs_device_provenance.py`'s
+    (`tests/test_extract_gf180mcu_diode_3v3.py`'s
     `test_golden_pair_gf180mcu_diodes_extract_with_provenance_cited_devices`)
     draws no `LVPWELL` region at all, so the native device does not
     recognise anything there (verified: zero devices extracted from that
@@ -750,6 +749,7 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "gf180mcu_fd_pr__ppolyf_u_1k",  # agrees (native's own default flavour)
         "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # agrees (test_gf180mcu_ppolyf_6p0.py)
         *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # ppolyf_dw
+        *(f"gf180mcu_fd_pr__{n}" for n in ("npolyf_u", "nplus_u", "pplus_u")),  # agrees
         "gf180mcu_fd_pr__rm1",  # agrees
         "gf180mcu_fd_pr__rm2",  # agrees
         "gf180mcu_fd_pr__rm3",  # agrees
@@ -758,8 +758,8 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "gf180mcu_fd_pr__efuse",  # agrees (terminals; native ignores R)
         "cap_mim_2f0fF",  # documented disagreement (#512)
         "BJT.3",  # deferred (investigated)
-        "gf180mcu_fd_pr__diode_nd2ps_06v0",  # deferred (investigated)
-        "gf180mcu_fd_pr__diode_pd2nw_06v0",  # deferred (investigated)
+        *(f"gf180mcu_fd_pr__diode_{c}_06v0" for c in ("nd2ps", "pd2nw")),  # deferred
+        *(f"gf180mcu_fd_pr__diode_{c}_03v3" for c in ("nd2ps", "pd2nw")),  # deferred
         "sc_diode",  # test_extract_gf180mcu_sc_diode.py
     }
 )

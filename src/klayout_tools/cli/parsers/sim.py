@@ -68,11 +68,26 @@ def add_sim_parser(
         help=(
             "with --batch-set, re-submit a request refused for fleet capacity "
             "(batch_no_capacity / batch_concurrency_cap) up to N more times "
-            "with doubling backoff; on a sharded single request, re-run the "
-            "shards lost to a capacity refusal in up to N more passes once "
-            "the other shards finish, each with a fresh --wait-for-capacity "
-            "budget (default: 0, off); other failures are never retried "
-            "(issues #3520, #5567)"
+            "with doubling backoff (default: 0, off); on a sharded request "
+            "(each --batch-set member too), re-run the shards lost to a "
+            "capacity refusal in up to N more passes once the other shards "
+            "finish, each with a fresh --wait-for-capacity budget (default: "
+            "3; 0 turns it off); other failures are never retried (issues "
+            "#3520, #5567, #9725)"
+        ),
+    )
+    sim_parser.add_argument(
+        "--retry-interrupted",
+        dest="retry_interrupted",
+        type=int,
+        default=None,
+        help=(
+            "with --batch-set, resume a request whose Spot instance the fleet "
+            "reclaimed mid-run (its units report batch_job_interrupted) up to N "
+            "more times with doubling backoff, re-running only that request "
+            "with --resume from its own directory (finished requests are "
+            "untouched; default: 0, off); no other failure is retried "
+            "(issue #9310)"
         ),
     )
     sim_parser.add_argument(
@@ -85,8 +100,9 @@ def add_sim_parser(
             "identity (job_id, bucket, region, launched_at, request_sha256) "
             "and exit 0 immediately -- no polling, no collection (issue "
             "#3073). Read the job later with --job-status. --hosts N submits "
-            "one job per shard (issue #5281). Refused with --resume, --plot, "
-            "or a non-batch backend. See docs/cli/sim.md 'Asynchronous submit'."
+            "one job per shard (issue #5281). Refused with --batch-set, "
+            "--resume, --plot, or a non-batch backend. See docs/cli/sim.md "
+            "'Asynchronous submit'."
         ),
     )
     add_wait_for_capacity_arg(

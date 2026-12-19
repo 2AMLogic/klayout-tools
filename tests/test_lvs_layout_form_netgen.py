@@ -164,9 +164,11 @@ def test_pin_order_sources_record_sha256_and_check_detects_library_drift(
     assert drifted["status"] == "drifted"
     (bad,) = [c for c in drifted["checks"] if not c["match"]]
     assert bad["field"] == "provenance.pin_order_sources[0].sha256"
-    assert bad["file"] == str(lib_path)
+    # Issue #9778: a library inside the checkout is recorded (and named)
+    # repo-relative, so the report verifies from any clone.
+    assert bad["file"] == lib_path.name
     assert main(["lvs", "--check", str(report_path), "--format", "text"]) == 3
-    assert str(lib_path) in capsys.readouterr().out
+    assert lib_path.name in capsys.readouterr().out
 
     # Missing library -> unverifiable (exit 4).
     lib_path.unlink()
@@ -353,19 +355,23 @@ def test_pdk_root_recorded_on_another_host_falls_back_to_host_pdk_root(
 def test_netgen_flatten_falls_back_to_serialized_spice(tmp_path, monkeypatch):
     req, _ = _buf_gate_request(tmp_path, engine="netgen")
     req["options"] = {"flatten_layout": True, "flatten_reference": True}
-    captured: list[list[str]] = []
+    captured: list[str] = []
     real_run = subprocess.run
     monkeypatch.setattr(lvs_netgen.shutil, "which", lambda c: "/opt/netgen")
 
     def fake_run(cmd, *args, **kwargs):
         if cmd[0] != "/opt/netgen":
             return real_run(cmd, *args, **kwargs)
-        captured.append(list(cmd))
-        Path(cmd[-1]).write_text(
+        script = Path(cmd[-1])
+        captured.append(script.read_text())
+        assert script.with_name("layout.spice").is_file()
+        assert script.with_name("reference.spice").is_file()
+        script.with_name("comp.out").write_text(
             "Final result: Netlists do not match.\n", encoding="utf-8"
         )
         return subprocess.CompletedProcess(cmd, 0, "Netgen 1.5.316 compiled\n", "")
 
     monkeypatch.setattr(lvs_netgen.subprocess, "run", fake_run)
     run_lvs(json.dumps(req))
-    assert captured[0][:3] == ["/opt/netgen", "-batch", "lvs"]
+    (script,) = captured
+    assert "readnet verilog" not in script

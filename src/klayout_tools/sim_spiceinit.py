@@ -76,6 +76,27 @@ def write_spiceinit(run_dir: str, ngspice_init: tuple[str, ...]) -> None:
         handle.write(_serialize_lines(ngspice_init))
 
 
+def write_deck_spiceinit(unit_dir: str, lines: tuple[str, ...]) -> None:
+    """Write the init klt generates for a deck unit ahead of the unit's own.
+
+    A deck may stage its own ``.spiceinit`` (``options.ngspice_init`` set
+    beside it is refused), and a run-directory file *replaces* the home one:
+    overwriting the staged file would drop its lines, leaving it alone would
+    drop the pin (issue #9908). Neither side is dropped. ``lines`` -- the
+    #3619 thread pin, then the declared lines -- go first and the staged
+    file's bytes follow verbatim, so a staged line overrides the pin exactly
+    as a declared one does. Only called with ``lines`` set.
+    """
+    spiceinit_path = os.path.join(unit_dir, ".spiceinit")
+    staged = b""
+    if os.path.isfile(spiceinit_path):
+        with open(spiceinit_path, "rb") as handle:
+            staged = handle.read()
+    with open(spiceinit_path, "wb") as handle:
+        handle.write(_serialize_lines(lines))
+        handle.write(staged)
+
+
 def home_spiceinit_path() -> str:
     return os.path.join(os.path.expanduser("~"), ".spiceinit")
 

@@ -55,6 +55,9 @@ _FIXTURES = Path(__file__).parent / "fixtures" / "erc_supply_domain"
 #: (``95fb328d9``, spec without ``rail_bindings``), normalised by
 #: ``normalise``. They are a compatibility pin, not a regeneration target:
 #: capturing them on a later build would compare the change with itself.
+#: Amended once by hand, never regenerated: issue #9357 added the
+#: always-present ``erc_coverage.well_selection_coverage: []`` to every
+#: envelope, so that one line was added to each golden and nothing else.
 _BASELINES = (
     ([], "baseline.json"),
     (["--deck", "gf180mcu"], "baseline_deck_gf180mcu.json"),

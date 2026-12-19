@@ -3,8 +3,8 @@ issue #5663): the ``devices[].skew`` values `klt pdk corners` reports for
 gf180mcu's `mos` family.
 
 Every deck here is fabricated (same convention as ``tests/test_pdk.py``'s
-corner fixtures) and hermetic: the PDK search space is scrubbed by the
-autouse fixture, results come only from the deck written under ``tmp_path``.
+corner fixtures). With the host PDK search space cleared, results come
+only from the deck written under ``tmp_path``.
 The regression contract from the issue: any fixture with **zero** ``.param``
 lines must classify exactly as issue #3794's token-only classifier did --
 those decks' assertions are written as exact equality, not "is not typical".
@@ -14,7 +14,10 @@ import json
 
 import pytest
 
-from helpers.pdk_install_fixtures import isolate_pdk_search_space, make_install
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import pdk, sim
 from klayout_tools.cli import main
 from klayout_tools.pdk_corner_skew import (
@@ -24,12 +27,9 @@ from klayout_tools.pdk_corner_skew import (
 )
 from test_sim_corner_coverage import _points
 
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
+
 _FILENAME = "sm141064.ngspice"
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
 
 
 def _install(tmp_path, deck):

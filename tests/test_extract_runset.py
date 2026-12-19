@@ -260,6 +260,7 @@ def test_no_netlist_writes_nothing(tmp_path, fake_klayout):
 
 
 def test_provenance_runset_block(tmp_path, fake_klayout):
+    (tmp_path / ".git").mkdir()
     gds, deck = _inputs(tmp_path)
     report = run_extract(
         gds,
@@ -270,7 +271,7 @@ def test_provenance_runset_block(tmp_path, fake_klayout):
         deck_vars={"run_mode": "flat"},
     )
     runset = report["provenance"]["runset"]
-    assert runset["deck_file"] == deck
+    assert runset["deck_file"] == {"scope": "repo", "path": "pdk.lvs"}
     assert runset["deck_vars"] == {"run_mode": "flat"}
     assert runset["content_hash"].startswith("sha256:")
     assert runset["klayout_application_version"] == "0.30.12"
@@ -408,6 +409,7 @@ def test_deck_is_refused_under_the_runset_engine(tmp_path):
         ({"rename_declared_pins": True}, "--rename-declared-pins"),
         ({"apply_resistor_fixed_offset": False}, "--defer-resistor-fixed-offset"),
         ({"omit_dead_metal": True}, "--omit-dead-metal"),
+        ({"lvs_report": "lvs.json"}, "--net-names-from-lvs"),
     ],
 )
 def test_curated_only_flags_are_refused_by_name(tmp_path, kwargs, flag):
