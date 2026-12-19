@@ -98,17 +98,25 @@ def _imported(source: bytes, package: list[str]) -> list[str]:
 
 
 def _siblings(root: Path, dotted: str) -> list[Path]:
-    """Files under ``root`` that ``dotted`` and its prefixes load, a package
-    before a module of the same name."""
-    parts = dotted.split(".")
+    """Files under ``root`` that ``dotted`` and its prefixes load.
+
+    A regular package takes precedence over a module of the same name.
+    A module ends the search; only packages (including namespace
+    directories) can contain further components.
+    """
     found = []
-    for count in range(1, len(parts) + 1):
-        base = root.joinpath(*parts[:count])
-        found += [
-            path
-            for path in (base / "__init__.py", base.with_suffix(".py"))
-            if path.is_file()
-        ]
+    for part in dotted.split("."):
+        base = root / part
+        initializer = base / "__init__.py"
+        module = base.with_suffix(".py")
+        if initializer.is_file():
+            found.append(initializer)
+        elif module.is_file():
+            found.append(module)
+            break
+        elif not base.is_dir():
+            break
+        root = base
     return found
 
 

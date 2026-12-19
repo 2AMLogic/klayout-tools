@@ -349,6 +349,63 @@ def test_benchmark_digest_resolves_packages_and_relative_imports(tmp_path, monke
     }
 
 
+@pytest.mark.parametrize(
+    ("statement", "name", "stem"),
+    [
+        ("import loader", "loader", "loader"),
+        ("import loader.child", "loader.child", "loader/child"),
+        ("from loader import child", "loader.child", "loader/child"),
+    ],
+)
+def test_benchmark_digest_prefers_packages_to_modules(
+    tmp_path, monkeypatch, statement, name, stem
+):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    write_sources(
+        tmp_path,
+        {
+            "entry.py": statement + "\n",
+            "loader.py": "VALUE = 1\n",
+            "loader/__init__.py": "VALUE = 2\n",
+            "loader/child.py": "VALUE = 3\n",
+            "loader/child/__init__.py": "VALUE = 4\n",
+        },
+    )
+    entry = tmp_path / "entry.py"
+    initializer = tmp_path / stem / "__init__.py"
+    shadowed = tmp_path / f"{stem}.py"
+    members = bench.import_closure(entry)
+    assert set(members) == {"entry", "loader", name}
+    assert members["loader"] == bench.sha256(tmp_path / "loader/__init__.py")
+    assert members[name] == bench.sha256(initializer)
+    before = bench.closure_sha256(entry)
+    shadowed.write_text("VALUE = 5\n")
+    assert bench.closure_sha256(entry) == before
+    initializer.write_text("VALUE = 6\n")
+    assert bench.closure_sha256(entry) != before
+
+
+def test_benchmark_digest_stops_resolving_at_a_module(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    write_sources(
+        tmp_path,
+        {
+            "entry.py": "from loader import VALUE\n",
+            "loader.py": "VALUE = 1\n",
+            "loader/VALUE.py": "VALUE = 2\n",
+        },
+    )
+    entry = tmp_path / "entry.py"
+    assert set(bench.import_closure(entry)) == {"entry", "loader"}
+    before = bench.closure_sha256(entry)
+    write_sources(tmp_path, {"loader/VALUE.py": "VALUE = 3\n"})
+    assert bench.closure_sha256(entry) == before
+
+
 def test_pin_wirelength_uses_oriented_offsets_from_each_box(monkeypatch):
     monkeypatch.syspath_prepend(str(CLI.parent))
     from search_macro_packing import Placement, hpwl_nm
