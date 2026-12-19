@@ -19,6 +19,9 @@ shard is graded against its own worker and the merged report keeps each
 shard's stamp (issue #9399), for a shard this client launched its
 ``capacity_wait`` (issue #9944), and each shard's own thread pin and
 generated init (issue #9908).
+
+``--submit-only`` on a split list is :mod:`sim_decks_split_submit`: the
+same map, launched without the wait, for a fresh client's ``--attach``.
 """
 
 from __future__ import annotations
@@ -460,19 +463,6 @@ def _attach_shard(
         )
         report = failure_report(worker, code=exc.code, message=str(exc), outdir=outdir)
     return report, ("collected" if report.get("status") == "pass" else "failed")
-
-
-def refuse_submit_only(request: dict[str, Any], units: list[dict[str, Any]]) -> None:
-    """``--submit-only`` submits one job; a deck list the split would cut
-    into several is refused by name (issue #5378) -- run it blocking."""
-    if len(plan_slices(request, units)) > 1:
-        raise SimError(
-            "--submit-only cannot submit a deck-list request that "
-            "batch.max_units_per_job / --max-units-per-job splits into several "
-            "jobs; run it without --submit-only (it writes a shard map for "
-            "--attach <map> --collect-partial)",
-            code="batch_decks_split_unsupported",
-        )
 
 
 def attach(

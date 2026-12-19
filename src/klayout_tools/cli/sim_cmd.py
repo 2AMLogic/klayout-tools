@@ -60,6 +60,7 @@ from .sim_measurement_text import print_measurement_head, print_monte_carlo
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
+from .sim_report_out import _refuse_map_report_out as _refuse_map_report_out
 from .sim_report_out import _write_report_out as _write_report_out
 
 EXIT_PASS = 0
@@ -136,7 +137,7 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )
-    return None
+    return _refuse_map_report_out(args)
 
 
 def run(args: argparse.Namespace) -> int:

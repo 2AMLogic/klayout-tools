@@ -1538,15 +1538,14 @@ def run_sim(
       (``--attach``) apply only to ``batch``. Submit-only returns
       ``status: "submitted"`` without polling or collecting. For one job,
       pass the receipt's ``job_id`` to ``attach_job_id`` to collect it.
-      Sharded corners return per-shard job IDs and a ``manifest_path`` in
+      Sharded corners, and a deck list that ``max_units_per_job`` splits
+      (issue #9978), return per-shard job IDs and a ``manifest_path`` in
       place of a top-level ``job_id``. Pass that path to ``attach_job_id``
-      to collect the combined report.
-      A deck list that would split raises :class:`SimError` with code
-      ``batch_decks_split_unsupported`` on submit-only. For a single deck
-      job, ``job_ceiling`` assesses the serial worst case of the decks'
-      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound
-      the blocking report carries as ``environment.remote.job_ceiling``.
-      See the guide's "Asynchronous submit, status and cancel" and
+      to collect the combined report. For a single deck job, ``job_ceiling``
+      assesses the serial worst case of the decks' ``timeout_s`` or the
+      stated ``batch.job_timeout_s``, the same bound the blocking report
+      carries as ``environment.remote.job_ceiling``. See the guide's
+      "Asynchronous submit, status and cancel" and
       "Deck-list jobs and the fleet's whole-job ceiling".
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
       ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
@@ -1780,9 +1779,9 @@ def _dispatch_deck_request(
         ),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
-    # Issue #3958: a deck list is one batch job with one job id, so
-    # --submit-only / --attach apply -- under the corner path's own
-    # refusals, all before the first S3 write.
+    # Issue #3958: a deck list is one batch job with one job id, or one job
+    # per slice behind a shard map when split (#9978), so --submit-only /
+    # --attach apply, under the corner path's own refusals, before any S3 write.
     if submit_only:
         _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
         if not resume and plot_dir is None:

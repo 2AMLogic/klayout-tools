@@ -1740,19 +1740,16 @@ def _run_decks_offhost(
     capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
-    from . import sim_decks_batch
     from .sim import apply_engine_host
 
     if backend == "remote":
         files, worker_request = stage_deck_job(request, request_dir=request_dir)
         report = _run_decks_remote(request, files, worker_request, outdir=outdir)
     elif submit_only:
-        from . import sim_decks_split
+        from . import sim_decks_split_submit
 
-        files, worker_request = stage_deck_job(request, request_dir=request_dir)
-        sim_decks_split.refuse_submit_only(request, units)
-        return sim_decks_batch._submit_decks_batch_only(
-            request, files, worker_request, artifacts_dir=artifacts_dir
+        return sim_decks_split_submit.submit(
+            request, units, request_dir, outdir=outdir, artifacts_dir=artifacts_dir
         )
     elif attach_job_id is not None:
         from . import sim_decks_split
@@ -1819,10 +1816,10 @@ def run_deck_request(
     ``resumed: true``; the rest run as usual.
 
     ``submit_only`` / ``attach_job_id`` (issue #3958; ``batch`` only -- the
-    caller refuses every other combination) split the one deck job at the
+    caller refuses every other combination) split the deck job at the
     launch/poll seam: submit-only returns the ``status: "submitted"``
-    payload of :func:`sim_batch_async.launch_prepared_job`; attach collects
-    an already-submitted job's report.
+    payload of :func:`sim_batch_async.launch_prepared_job`, or of a split
+    list (:mod:`sim_decks_split_submit`, issue #9978); attach collects it.
     """
     from . import sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host

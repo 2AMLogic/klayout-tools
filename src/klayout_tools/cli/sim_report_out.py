@@ -12,7 +12,33 @@ from __future__ import annotations
 import argparse
 import os
 
+from ..sim_decks_split_submit import refuse_report_out
+from ..sim_errors import SimError
 from .output import emit_error, write_json_file
+
+
+def _refuse_map_report_out(args: argparse.Namespace) -> int | None:
+    """The exit code refusing a ``--submit-only`` whose ``--report-out`` is
+    the shard map a split deck list writes (issue #9978), else ``None``.
+
+    The submitted receipt is written to ``--report-out`` after the launch,
+    so at the map's path it would replace the only map ``--attach`` can
+    read. It is refused here, before the run uploads anything; the library
+    plans the list as the run will, so a list that fits one job, and any
+    other request, is not refused.
+    """
+    if not getattr(args, "submit_only", False):
+        return None
+    try:
+        refuse_report_out(
+            args.request,
+            getattr(args, "report_out", None),
+            outdir=getattr(args, "outdir", None),
+            max_units_per_job=getattr(args, "max_units_per_job", None),
+        )
+    except SimError as exc:
+        return emit_error("sim", str(exc), args.format, code=exc.code)
+    return None
 
 
 def _implicit_report_out(report: dict, args: argparse.Namespace) -> str | None:
