@@ -159,7 +159,7 @@ def _ports(value: Any, where: str, width: int, height: int) -> tuple[Port, ...]:
         name = _name(raw.get("name"), f"{at}.name")
         x = _integer(_need(raw, "x_nm", at), f"{at}.x_nm")
         y = _integer(_need(raw, "y_nm", at), f"{at}.y_nm")
-        if not 0 <= x <= width and 0 <= y <= height:
+        if not (0 <= x <= width and 0 <= y <= height):
             _fail("invalid_ports", _outside(at, name, width, height))
         layer = raw.get("layer")
         if not isinstance(layer, dict) or not all(

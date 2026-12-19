@@ -221,6 +221,13 @@ def _wide(doc: dict) -> dict:
         ),
         (lambda d: _wide(d).update(width_nm=0), "invalid_variants", "positive"),
         (lambda d: _wide(d)["ports"][0].update(x_nm=60), "invalid_ports", "outside"),
+        (lambda d: _wide(d)["ports"][0].update(y_nm=60), "invalid_ports", "outside"),
+        (lambda d: _wide(d)["ports"][0].update(y_nm=-5), "invalid_ports", "outside"),
+        (
+            lambda d: _wide(d)["ports"][0].update(x_nm=60, y_nm=60),
+            "invalid_ports",
+            "outside",
+        ),
         (
             lambda d: _wide(d)["ports"][0].update(direction_deg=45),
             "invalid_ports",
@@ -259,6 +266,9 @@ def _wide(doc: dict) -> dict:
         "repeated variant",
         "zero width",
         "port outside",
+        "port above",
+        "port below",
+        "port outside on both axes",
         "diagonal port",
         "repeated port",
         "leaf outside",
