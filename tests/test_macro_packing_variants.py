@@ -52,10 +52,14 @@ def test_parent_box_shrinks_with_a_wider_shorter_variant_than_the_default(tmp_pa
 
 
 @pytest.mark.parametrize("flexible_pad", [False, True])
-def test_sealed_variant_with_optional_leaf_geometry(tmp_path, flexible_pad):
+@pytest.mark.parametrize("omit_leaves", [False, True])
+def test_sealed_variant_with_optional_leaf_geometry(
+    tmp_path, flexible_pad, omit_leaves
+):
     doc = fixtures.document()
     doc["core_nm"] = [0, 0, 100, 50]
-    del doc["footprints"]["pair"]["variants"][0]["leaves"]
+    if omit_leaves:
+        del doc["footprints"]["pair"]["variants"][0]["leaves"]
     if flexible_pad:
         doc["footprints"]["pad"].update(
             flexible=True, leaves=[{"id": "p", "rect_nm": [0, 0, 80, 20]}]
@@ -67,6 +71,26 @@ def test_sealed_variant_with_optional_leaf_geometry(tmp_path, flexible_pad):
     verdict = verify(case, witness)
     assert verdict.returncode == 0
     assert json.loads(verdict.stdout) == result["verification"]
+
+
+def test_explicitly_empty_sealed_inventory_drops_its_default_leaves(tmp_path):
+    doc = fixtures.document()
+    doc["core_nm"] = [0, 0, 100, 50]
+    doc["footprints"]["pad"].update(
+        flexible=True, leaves=[{"id": "p", "rect_nm": [0, 0, 80, 20]}]
+    )
+    doc["footprints"]["pair"]["variants"][0]["leaves"] = []
+    case = manifest(tmp_path / "empty.json", doc)
+    assert search(case, "--work-limit", 16)["placement"] is None
+    witness = tmp_path / "empty.csv"
+    witness.write_text(
+        "id,x_nm,y_nm,width_nm,height_nm\npad,0,0,80,20\npair,0,30,50,20\n"
+    )
+    proc = verify(case, witness)
+    assert proc.returncode == 1
+    assert json.loads(proc.stdout)["violations"] == [
+        dict(kind="missing_leaf", ids=["pair"], leaf=leaf) for leaf in ("m1", "m2")
+    ]
 
 
 @pytest.mark.parametrize("name", ["undeclared", "default"])
@@ -140,6 +164,27 @@ def test_matched_group_without_supplied_variants_is_never_reshaped(tmp_path):
                 "placed_nm": [int(placed[0]), int(placed[1])],
             }
         ]
+
+
+def test_quarter_turn_of_named_variant_with_square_default(tmp_path):
+    doc = fixtures.document()
+    doc["footprints"]["pair"]["width_nm"] = 50
+    case = manifest(tmp_path / "case.json", doc)
+    witness = tmp_path / "placement.csv"
+    witness.write_text(
+        "id,x_nm,y_nm,width_nm,height_nm,variant\n"
+        "pad,0,0,80,20,default\npair,0,30,20,50,wide\n"
+    )
+    proc = verify(case, witness)
+    assert proc.returncode == 1
+    assert json.loads(proc.stdout)["violations"] == [
+        dict(
+            kind="orientation_changed",
+            ids=["pair"],
+            declared_nm=[50, 20],
+            placed_nm=[20, 50],
+        )
+    ]
 
 
 def test_variant_outcomes_classify_as_the_flat_search_does(tmp_path):

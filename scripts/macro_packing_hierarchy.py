@@ -80,7 +80,7 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
             variant.width,
             variant.height,
             variant.orientations,
-            leaves=variant.leaves,
+            leaves=variant.leaves or (),
             flexible=fp.flexible,
         )
 
@@ -109,22 +109,31 @@ def plans(
     benchmark keeps the original exchange groups while packing solid boxes.
     """
     ids = sorted(case.footprints)
-    shapes = [case.footprints[i].shapes for i in ids]
-    if math.prod(map(len, shapes)) > MAX_ASSIGNMENTS:
+    shapes = {i: case.footprints[i].shapes for i in ids}
+    if math.prod(map(len, shapes.values())) > MAX_ASSIGNMENTS:
         raise ValueError(
             f"{case.case_id}: more than {MAX_ASSIGNMENTS} variant assignments"
         )
     exchange_groups = extra_exchange_groups.union(
         i for i in ids if case.footprints[i].flexible
     )
+    if exchange_groups:
+        for i in shapes.keys() - exchange_groups:
+            fp = case.footprints[i]
+            inventory = fp.leaf_ids(fp.default)
+            shapes[i] = tuple(v for v in shapes[i] if fp.leaf_ids(v) == inventory)
     reference = Counter(
         leaf.id for i in exchange_groups for leaf in case.footprints[i].leaves
     )
     out = []
-    for picked in itertools.product(*shapes):
+    for picked in itertools.product(*shapes.values()):
         chosen = dict(zip(ids, picked, strict=True))
         if (
-            Counter(leaf.id for i in exchange_groups for leaf in chosen[i].leaves)
+            Counter(
+                leaf
+                for i in exchange_groups
+                for leaf in case.footprints[i].leaf_ids(chosen[i])
+            )
             != reference
         ):
             continue

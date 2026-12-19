@@ -147,8 +147,9 @@ group stays atomic unless its author supplies alternatives. A group marked
 may trade leaves with another flexible group as long as the flexible groups
 together retain the leaf counts of their default rectangles. Every rectangle a
 flexible group may take needs `leaves`, and a group that is not flexible
-stays one rectangle. Its alternatives may omit leaf metadata. Two further optional fields
-serve the replay of a selection: `pins[]` names the parent's
+stays one rectangle. In a case with flexible groups, each sealed alternative
+retains its group's default leaf IDs, including when it omits leaf geometry.
+Two further optional fields serve the replay of a selection: `pins[]` names the parent's
 top-level pins as `klt gen-compose` `pins[]` does (`{net, block, port}`,
 every port declared by every variant of its block), and `pdk` is the
 `{variant, root}` object the replay request carries.
@@ -209,19 +210,19 @@ strings:
 | `duplicate_footprint` | `count` | Several rows for one declared ID; the first is scored. |
 | `missing_footprint` | | A declared ID with no row. |
 | `unknown_variant` | `variant` | The row names a rectangle its footprint does not declare. |
-| `orientation_changed` | `declared_nm`, `placed_nm` | The row's sides are the declared ones transposed, and no variant has that shape. |
+| `orientation_changed` | `declared_nm`, `placed_nm` | The row transposes the sides of its named rectangle, or transposes the default when no declared size matches an unnamed row. |
 | `dimension_mismatch` | `declared_nm`, `placed_nm` | Any other `[width, height]` that the rectangle the row places does not have. |
-| `duplicate_leaf` | `leaf` | The selected rectangles hold that leaf more often than the default rectangles do. |
-| `missing_leaf` | `leaf` | The selected rectangles hold that leaf less often than the default rectangles do. |
+| `duplicate_leaf` | `leaf` | The selected rectangles hold an extra copy of the leaf, or a sealed group gained it. |
+| `missing_leaf` | `leaf` | The selected rectangles hold too few copies of the leaf, or a sealed group lost it. |
 | `clearance` | `measured_nm`, `required_nm`, `leaves` | The ID pair is closer than `clearance_nm`. `leaves` names the two rectangles when either is a flexible group's leaf. |
 | `core_containment` | `measured_nm`, `required_nm`, `leaf` | Outside the core; `measured_nm` is the smallest margin to a core edge, negative when it escapes, `required_nm` is `0`. |
 | `reserved_region` | `region`, `measured_nm`, `required_nm`, `leaf` | Closer than `clearance_nm` to that reserved region. |
 | `fixed_position` | | A footprint moved from its required lower-left corner. |
 | `aspect_ratio` | | The tight enclosure falls outside the width-to-height range. |
 
-`leaf` and `leaves` appear only when a flexible group's leaf is a rectangle
-at fault. A group's own leaves are its author's arrangement and are never
-compared with one another.
+Inventory violations name the affected leaf. Geometry violations identify the
+leaves involved when a flexible group's rectangle is at fault. A group's own
+leaves are its author's arrangement and are never compared with one another.
 
 For two rectangles the measured gap is
 `max(a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1)`: positive when

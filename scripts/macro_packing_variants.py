@@ -88,7 +88,8 @@ class Variant:
     orientations: tuple[str, ...] = ("none",)
     layout: dict[str, Any] | None = None
     ports: tuple[Port, ...] = ()
-    leaves: tuple[Leaf, ...] = ()
+    # A sealed alternative can omit geometry while retaining its default inventory.
+    leaves: tuple[Leaf, ...] | None = None
 
 
 # --- validators ----------------------------------------------------------------
@@ -210,10 +211,10 @@ def _ports(value: Any, where: str, width: int, height: int) -> tuple[Port, ...]:
     return tuple(out)
 
 
-def _leaves(value: Any, where: str, width: int, height: int) -> tuple[Leaf, ...]:
-    """Occupied rectangles, each inside the variant's rectangle."""
+def _leaves(value: Any, where: str, width: int, height: int) -> tuple[Leaf, ...] | None:
+    """Declared rectangles, or None when the shape omits leaf metadata."""
     if value is None:
-        return ()
+        return None
     if not isinstance(value, list):
         _fail("invalid_leaves", f"{where}.leaves must be an array")
     out = []

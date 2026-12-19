@@ -229,6 +229,45 @@ def test_adjacent_groups_exchange_blocks_but_never_a_fixed_one(tmp_path, monkeyp
         )
 
 
+@pytest.mark.parametrize(
+    ("sealed", "east_variant", "missing", "extra"),
+    [
+        ("west", "default", "db", "dd"),  # West trades alone.
+        ("west", "east_row", "db", "dd"),  # Both trade, but west must keep db.
+        ("east", "east_row", "dd", "db"),  # Both trade, but east must keep dd.
+    ],
+)
+def test_sealed_group_cannot_take_part_in_an_exchange(
+    tmp_path, monkeypatch, sealed, east_variant, missing, extra
+):
+    doc = fixtures.interlock("exchange")
+    del doc["footprints"][sealed]["flexible"]
+    case = fixtures.manifest(tmp_path / "mixed.json", doc)
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    import macro_packing_hierarchy as hierarchy
+    import verify_macro_packing as verifier
+
+    assert [plan.selection for plan in hierarchy.plans(verifier.load_case(case))] == [
+        {"ana": "default", "east": "default", "west": "default"}
+    ]
+
+    # West and east both fit as rows. Reject the sealed group's exchange even
+    # when its partner trades back and the global inventory balances.
+    rows = [
+        dict(id="ana", x_nm=68, y_nm=0, width_nm=30, height_nm=64, variant="default"),
+        dict(
+            id="east", x_nm=0, y_nm=0, width_nm=64, height_nm=30, variant=east_variant
+        ),
+        dict(id="west", x_nm=0, y_nm=34, width_nm=64, height_nm=30, variant="west_row"),
+    ]
+    code, verdict = _verdict(case, rows, tmp_path / "x.csv")
+    assert code == 1
+    assert {(v["kind"], v["leaf"]) for v in verdict["violations"]} == {
+        ("missing_leaf", missing),
+        ("duplicate_leaf", extra),
+    }
+
+
 # --- naming the rectangle ----------------------------------------------------------
 
 

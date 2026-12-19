@@ -121,6 +121,11 @@ class Footprint:
             (v for v in self.shapes if (v.width, v.height) == placed), self.default
         )
 
+    def leaf_ids(self, shape: Variant) -> frozenset[str]:
+        """Physical leaf IDs, inherited when the shape omits its leaf geometry."""
+        leaves = self.leaves if shape.leaves is None else shape.leaves
+        return frozenset(leaf.id for leaf in leaves)
+
     def leaves_at(self, row: Placement) -> list[tuple[str, Rect]]:
         """The oriented leaves of the rectangle a row places, in top coordinates."""
         shape = self.shape(row)
@@ -132,7 +137,7 @@ class Footprint:
                     row.x, row.y
                 ),
             )
-            for leaf in shape.leaves
+            for leaf in shape.leaves or ()
         ]
 
     def occupied(self, row: Placement) -> list[tuple[str | None, Rect]]:
@@ -232,7 +237,7 @@ def _footprints(doc: dict) -> dict[str, Footprint]:
             variants=_variants(entry, where),
             layout=_layout(entry.get("layout"), where),
             ports=_ports(entry.get("ports"), where, width, height),
-            leaves=_leaves(entry.get("leaves"), where, width, height),
+            leaves=_leaves(entry.get("leaves"), where, width, height) or (),
         )
         out[footprint_id] = (
             replace(fp, flexible=True) if _flexible(entry, fp, where) else fp

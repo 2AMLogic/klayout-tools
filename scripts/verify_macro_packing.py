@@ -153,7 +153,7 @@ def _check_shape(declared: Footprint, row: Placement) -> dict[str, Any] | None:
     expected, placed = (shape.width, shape.height), (row.width, row.height)
     if placed == expected or (not row.variant and placed in declared.sizes):
         return None
-    turned = placed == expected[::-1] and declared.width != declared.height
+    turned = placed == expected[::-1]
     return _violation(
         "orientation_changed" if turned else "dimension_mismatch",
         [row.id],
@@ -167,37 +167,37 @@ def _leaf(leaf: str | None) -> dict[str, Any]:
     return {"leaf": leaf} if leaf else {}
 
 
-def _check_leaves(case: Case, placed: dict[str, Placement]) -> list[dict[str, Any]]:
-    """Leaf bookkeeping across an exchange: the default rectangles are the reference.
+def _excess_leaves(
+    kind: str,
+    actual: dict[str, set[str]],
+    expected: dict[str, set[str]],
+    sealed: set[str],
+) -> list[dict[str, Any]]:
+    violations = []
+    for leaf, owners in sorted(actual.items()):
+        allowed = expected.get(leaf, set())
+        # A trade can balance the total while moving a leaf across a sealed boundary.
+        if len(owners) > len(allowed) or (owners - allowed) & sealed:
+            violations.append(_violation(kind, sorted(owners), leaf=leaf))
+    return violations
 
-    Adjacent groups may trade blocks through their variants (#9985), but
-    together they must hold every leaf exactly as often as the default
-    rectangles do: one held more often is duplicated, one held less often is
-    missing.
-    """
+
+def _check_leaves(case: Case, placed: dict[str, Placement]) -> list[dict[str, Any]]:
+    """Check leaf counts across the placement and ownership within each sealed group."""
     if not any(fp.flexible for fp in case.footprints.values()):
         return []
-    reference: Counter[str] = Counter()
-    home: dict[str, list[str]] = {}
-    for footprint_id, fp in sorted(case.footprints.items()):
-        reference.update(leaf.id for leaf in fp.leaves)
+    sealed = {i for i, fp in case.footprints.items() if not fp.flexible}
+    home: dict[str, set[str]] = {}
+    held: dict[str, set[str]] = {}
+    for i, fp in case.footprints.items():
         for leaf in fp.leaves:
-            home.setdefault(leaf.id, []).append(footprint_id)
-    held: dict[str, list[str]] = {}
-    for footprint_id, row in sorted(placed.items()):
-        fp = case.footprints[footprint_id]
-        # Fixed groups reserve their inventory across all declared alternatives.
-        for leaf in fp.shape(row).leaves if fp.flexible else fp.leaves:
-            held.setdefault(leaf.id, []).append(footprint_id)
-    return [
-        _violation("duplicate_leaf", ids, leaf=leaf)
-        for leaf, ids in sorted(held.items())
-        if len(ids) > reference[leaf]
-    ] + [
-        _violation("missing_leaf", home[leaf], leaf=leaf)
-        for leaf in sorted(reference)
-        if len(held.get(leaf, ())) < reference[leaf]
-    ]
+            home.setdefault(leaf.id, set()).add(i)
+        if i in placed:
+            for leaf_id in fp.leaf_ids(fp.shape(placed[i])):
+                held.setdefault(leaf_id, set()).add(i)
+    return _excess_leaves("duplicate_leaf", held, home, sealed) + _excess_leaves(
+        "missing_leaf", home, held, sealed
+    )
 
 
 def _check_pairs(rects: list[Occupied], clearance: int) -> list[dict[str, Any]]:
