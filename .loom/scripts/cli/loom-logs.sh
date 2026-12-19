@@ -9,36 +9,18 @@
 #   loom logs --help              Show help
 #
 # Examples:
-#   loom logs shepherd-1          Tail shepherd-1 output
+#   loom logs builder-1           Tail builder-1 output
 #   loom logs terminal-1 -n 100   Show last 100 lines
 #   loom logs --all               Follow all agent logs
 
 set -euo pipefail
 
-# Find repository root
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            local main_repo
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then
-                echo "$main_repo"
-                return 0
-            fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
+_LOOM_LOGS_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/repo-root.sh
+source "$_LOOM_LOGS_SCRIPT_DIR/../lib/repo-root.sh"
 
-REPO_ROOT=$(find_repo_root)
+# Find repository root
+REPO_ROOT="$(_find_workspace_root_from || true)"
 
 # Default log directory
 LOG_DIR="/tmp"
@@ -77,14 +59,14 @@ ${YELLOW}USAGE:${NC}
     loom logs --help              Show this help
 
 ${YELLOW}EXAMPLES:${NC}
-    loom logs shepherd-1          Tail shepherd-1 output (follows)
+    loom logs builder-1           Tail builder-1 output (follows)
     loom logs terminal-1 -n 100   Show last 100 lines then follow
     loom logs --all               Follow all agent logs interleaved
-    loom logs shepherd-1 --no-follow  Just show last lines, don't follow
+    loom logs builder-1 --no-follow  Just show last lines, don't follow
 
 ${YELLOW}LOG LOCATIONS:${NC}
     Agent output is captured to:
-      /tmp/loom-<agent-name>.out  e.g., /tmp/loom-shepherd-1.out
+      /tmp/loom-<agent-name>.out  e.g., /tmp/loom-builder-1.out
 
     Daemon log:
       .loom/daemon.log

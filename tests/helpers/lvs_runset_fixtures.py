@@ -45,7 +45,12 @@ def make_gds(path: str, n_dev: int) -> None:
 
 
 def write_lvsdb(
-    gds: str, schem: str, out: str, extract: bool = True, compare: bool = True
+    gds: str,
+    schem: str,
+    out: str,
+    extract: bool = True,
+    compare: bool = True,
+    configure_netlists=None,
 ) -> None:
     ly = kdb.Layout()
     ly.read(gds)
@@ -70,6 +75,8 @@ def write_lvsdb(
     with open(schem) as src, open(patched, "w") as dst:
         dst.write(src.read().replace(" sky130_fd_pr__model", " 0 sky130_fd_pr__model"))
     ref.read(patched, kdb.NetlistSpiceReader())
+    if configure_netlists is not None:
+        configure_netlists(l2n.netlist(), ref)
     l2n.reference = ref
     if compare:
         l2n.compare(kdb.NetlistComparer())
@@ -86,6 +93,7 @@ def install_fake_klayout(monkeypatch, tmp_path) -> dict:
         "extract": True,
         "compare": True,
         "stdout": "",
+        "netlist_options": {},
     }
     fake_bin = tmp_path / "klayout"
     fake_bin.write_text("#!/bin/sh\n")
@@ -107,6 +115,7 @@ def install_fake_klayout(monkeypatch, tmp_path) -> dict:
                 args["report"],
                 state["extract"],
                 state["compare"],
+                **state["netlist_options"],
             )
         # The driver exits 0 even when the netlists do not match.
         return subprocess.CompletedProcess(
@@ -132,3 +141,13 @@ def request(tmp_path, n_dev, spice=SPICE_ONE, **extra):
         **extra,
     }
     return json.dumps(request)
+
+
+def assert_nmos_reference_census(report, *, expected_layout):
+    """The fixture reference contains one plain NMOS card."""
+    assert report["device_census"] == {
+        "layout": expected_layout,
+        "reference": {"NMOS": 1},
+        "reference_source": {"NMOS": 1},
+        "reference_source_subcircuits": {},
+    }

@@ -10,7 +10,9 @@ import os
 
 import pytest
 
+from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import place_and_route
+from klayout_tools import place_and_route_resume as resume
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from test_place_and_route import (
     _setup_success_env,
@@ -38,13 +40,13 @@ def _record_stage_runs(monkeypatch) -> list[str]:
 
     def fake_run(cmd, **kwargs):
         if cmd[:2] != ["openroad", "-version"]:
-            name = os.path.basename(cmd[5])
+            name = os.path.basename(cmd[-1])
             for stage in STAGES:
                 if name.endswith(f"_{stage}.tcl"):
                     ran.append(stage)
         return base(cmd, **kwargs)
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
     return ran
 
 
@@ -67,6 +69,53 @@ def test_full_reuse_only_merges(tmp_path, monkeypatch):
     assert resumed["resume"] == {"resumed_stages": STAGES}
     assert _strip(resumed) == _strip(first)
     assert "resume" not in first
+
+
+def test_legacy_route_record_replays_only_route_once(tmp_path, monkeypatch):
+    request_path = _env(tmp_path, monkeypatch)
+    run_place_and_route(request_path)
+    path = tmp_path / "artifacts" / "gcd_route.commit.json"
+    record = json.loads(path.read_text())
+    original_report_path = record["stage_entry"].pop("library_limit_report_path")
+    path.write_text(json.dumps(record))
+
+    ran = _record_stage_runs(monkeypatch)
+    replay = run_place_and_route(request_path, resume=True)
+    assert replay["resume"]["resumed_stages"] == STAGES[:-1]
+    assert ran == ["route"]
+    assert (
+        json.loads(path.read_text())["stage_entry"]["library_limit_report_path"]
+        == original_report_path
+    )
+
+    ran.clear()
+    reused = run_place_and_route(request_path, resume=True)
+    assert reused["resume"]["resumed_stages"] == STAGES
+    assert ran == []
+
+
+@pytest.mark.parametrize("legacy_stage", ["place", "cts"])
+def test_resume_rechecks_legacy_placement_and_its_successors(
+    tmp_path, monkeypatch, legacy_stage
+):
+    request_path = _env(tmp_path, monkeypatch)
+    with monkeypatch.context() as old:
+        # Produce the input hashes from before this stage checked DPL-0701.
+        old.setattr(
+            resume, "DETAILED_PLACEMENT_STAGES", {"place", "cts"} - {legacy_stage}
+        )
+        run_place_and_route(request_path)
+
+    ran = _record_stage_runs(monkeypatch)
+    replay = run_place_and_route(request_path, resume=True)
+    index = STAGES.index(legacy_stage)
+    assert replay["resume"]["resumed_stages"] == STAGES[:index]
+    assert ran == STAGES[index:]
+
+    ran.clear()
+    reused = run_place_and_route(request_path, resume=True)
+    assert reused["resume"]["resumed_stages"] == STAGES
+    assert ran == []
 
 
 def test_changed_input_invalidates_stage_and_later(tmp_path, monkeypatch):

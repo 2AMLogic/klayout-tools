@@ -6,8 +6,9 @@ A fleet host that must not run xschem itself sets ``KLT_NETLIST_BACKEND=batch``
 same S3 job contract ``klt sim --backend batch`` already uses. **This module
 owns no transport of its own**: submit, launch, poll and collect, the
 runner-version preflight, and the bucket/profile/provision-script resolution
-are all :mod:`klayout_tools.sim_batch`'s, called as they are. What is
-netlist-specific is small:
+are all :mod:`klayout_tools.sim_batch`'s, called as they are, and the
+git-tracked input tree is :mod:`klayout_tools._batch_tree`'s, shared with
+``klt extract`` and ``klt signoff``. What is netlist-specific is small:
 
 1. **What is uploaded.** The job instance holds no forge credential, so it
    cannot clone the repo. The submitter ships one ``tree.tar.gz`` built from
@@ -48,18 +49,23 @@ unit, so that rule would make the setting a no-op.
 
 from __future__ import annotations
 
+import functools
 import os
-import re
 import shlex
-import subprocess
-import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import _batch_common, _provenance, remote_transport, sim_batch
+from . import (
+    _batch_collect,
+    _batch_common,
+    _batch_tree,
+    _provenance,
+    remote_transport,
+    sim_batch,
+)
 from .netlist import (
     DEFAULT_XSCHEM_BINARY,
     SCHEMA_VERSION,
@@ -72,7 +78,8 @@ from .netlist import (
     _validate_schematic,
     _write_output,
 )
-from .netlist_batch_select import _relative_symbol_dirs, _select_files
+from .netlist_batch_select import _relative_symbol_dirs
+from .netlist_instances import instances_payload
 from .netlist_paths import (
     _rewrite_runner_paths,
     fold_continuations,
@@ -90,12 +97,11 @@ BACKEND_ENV = "KLT_NETLIST_BACKEND"
 #: Values ``--backend`` / ``$KLT_NETLIST_BACKEND`` accept.
 SUPPORTED_BACKENDS = ("local", "batch")
 
-#: Cap on the **uncompressed** total size of the git-tracked files uploaded
-#: as the job's input tree (64 MiB). Schematics, symbols and an ``xschemrc``
-#: are small; a tree above this almost always means the root also covers
-#: layouts or other large tracked artifacts, so the fix is a narrower
-#: ``--batch-root``, not a bigger upload.
-MAX_BATCH_TREE_BYTES = 64 * 1024 * 1024
+#: Cap on the **uncompressed** total size of the git-tracked files uploaded as
+#: the job's input tree. It is :mod:`klayout_tools._batch_tree`'s, re-exported
+#: for ``klt netlist``'s callers and tests: ``package_tree`` reads this
+#: module's binding at call time, so patching ``netlist_batch``'s moves its cap.
+MAX_BATCH_TREE_BYTES = _batch_tree.MAX_BATCH_TREE_BYTES
 
 #: The single input the job receives under ``inputs/``.
 BATCH_TREE_FILENAME = "tree.tar.gz"
@@ -117,7 +123,7 @@ PDK_ROOT_PREFIXES = ("$PDK_ROOT/", "${PDK_ROOT}/")
 BATCH_POLL_TIMEOUT_CODE = "batch_poll_timeout"
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
 BATCH_JOB_TIMEOUT_CODE = "batch_job_timeout"
-BATCH_INPUT_TOO_LARGE_CODE = "batch_input_too_large"
+BATCH_INPUT_TOO_LARGE_CODE = _batch_tree.BATCH_INPUT_TOO_LARGE_CODE
 
 #: Appended to every batch failure message: the reason the backend exists.
 _NO_FALLBACK = "(no local fallback: xschem was not run on this host)"
@@ -145,93 +151,20 @@ def resolve_backend(flag: str | None) -> str:
 
 
 @dataclass(frozen=True)
-class BatchTree:
-    """The git-tracked input tree a batch export ships, fully validated.
+class BatchTree(_batch_tree.TrackedTree):
+    """The git-tracked input tree a batch export ships, fully validated: the
+    measured :class:`~klayout_tools._batch_tree.TrackedTree` plus what the
+    job command passes to ``klt netlist`` on the runner.
 
-    ``files`` are root-relative POSIX paths; ``rcfile_arg`` is the shell
-    fragment the job command passes as ``--rcfile`` (a quoted root-relative
-    path, or ``"$PDK_ROOT"/<rest>`` for a PDK-relative rcfile), else ``None``.
-    """
+    ``rcfile_arg`` is the shell fragment the job command passes as
+    ``--rcfile`` (a quoted root-relative path, or ``"$PDK_ROOT"/<rest>`` for
+    a PDK-relative rcfile), else ``None``; ``symbol_paths`` are
+    root-relative."""
 
-    root: str
-    files: tuple[str, ...]
-    total_bytes: int
     schematic: str
     rcfile_arg: str | None
     rcfile_pdk_relative: bool
     symbol_paths: tuple[str, ...] = ()
-
-
-def _git(cwd: str, *args: str) -> bytes:
-    try:
-        result = subprocess.run(
-            ["git", "-C", cwd, *args], capture_output=True, timeout=60
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise NetlistError(f"could not run git in {cwd}: {exc}") from exc
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", errors="replace").strip()
-        raise NetlistError(f"git {' '.join(args)} failed in {cwd}: {detail}")
-    return result.stdout
-
-
-def _resolve_root(schematic: str, batch_root: str | None) -> str:
-    """``--batch-root`` (which must be inside a git checkout), else the
-    top level of the schematic's own checkout."""
-    if batch_root is not None:
-        root = os.path.realpath(batch_root)
-        if not os.path.isdir(root):
-            raise NetlistError(f"--batch-root is not a directory: {batch_root}")
-        _git(root, "rev-parse", "--show-toplevel")
-        return root
-    start = os.path.dirname(os.path.realpath(schematic))
-    try:
-        top = _git(start, "rev-parse", "--show-toplevel")
-    except NetlistError as exc:
-        raise NetlistError(
-            f"--backend batch uploads the git-tracked files around the "
-            f"schematic, but {schematic} is not in a git checkout ({exc}); "
-            "pass --batch-root, or use --backend local"
-        ) from exc
-    return os.path.realpath(top.decode("utf-8", errors="surrogateescape").strip())
-
-
-def _tracked_files(root: str) -> list[str]:
-    raw = _git(root, "ls-files", "-z")
-    return sorted(
-        item.decode("utf-8", errors="surrogateescape")
-        for item in raw.split(b"\0")
-        if item
-    )
-
-
-def _relative_tracked(
-    path: str, root: str, tracked: set[str], *, what: str, flag: str
-) -> str:
-    """``path`` as a root-relative POSIX path, refusing one outside the root
-    or not tracked by git (it would not be in the upload)."""
-    rel = os.path.relpath(os.path.realpath(path), root)
-    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
-        raise NetlistError(
-            f"{what} {path} is outside the batch root {root}; only files under "
-            f"the root are uploaded -- pass a wider --batch-root{flag}"
-        )
-    rel = rel.replace(os.sep, "/")
-    if rel not in tracked:
-        raise NetlistError(
-            f"{what} {path} is not tracked by git under {root}; --backend "
-            "batch uploads only git-tracked files, so the runner would not "
-            "have it -- commit (or `git add`) it first"
-        )
-    return rel
-
-
-def _require_selected(rel: str, selected: set[str], *, what: str) -> None:
-    if rel not in selected:
-        raise NetlistError(
-            f"{what} {rel} is left out of the upload by --batch-include / "
-            f"--batch-exclude; the {what} must be in the selected file set"
-        )
 
 
 def _pdk_relative_rcfile(rcfile: str, pdk: str) -> str | None:
@@ -285,14 +218,19 @@ def package_tree(
     """
     if max_bytes is None:
         max_bytes = MAX_BATCH_TREE_BYTES
-    root = _resolve_root(schematic, batch_root)
-    files = _tracked_files(root)
-    tracked = set(files)
-    selected = set(_select_files(files, include, exclude))
-    rel_schematic = _relative_tracked(
-        schematic, root, tracked, what="schematic", flag=""
+    root = _batch_tree.resolve_root(
+        schematic, batch_root, what="schematic", err_cls=NetlistError
     )
-    _require_selected(rel_schematic, selected, what="schematic")
+    files = _batch_tree.tracked_files(root, err_cls=NetlistError)
+    tracked = set(files)
+    selected_files = _batch_tree.select_files(files, include, exclude)
+    selected = set(selected_files)
+    rel_schematic = _batch_tree.relative_tracked(
+        schematic, root, tracked, what="schematic", flag="", err_cls=NetlistError
+    )
+    _batch_tree.require_selected(
+        rel_schematic, selected, what="schematic", err_cls=NetlistError
+    )
 
     rcfile_arg: str | None = None
     pdk_relative = False
@@ -303,7 +241,7 @@ def package_tree(
         else:
             if not os.path.isfile(rcfile):
                 raise NetlistError(f"xschemrc file not found: {rcfile}")
-            rel_rcfile = _relative_tracked(
+            rel_rcfile = _batch_tree.relative_tracked(
                 rcfile,
                 root,
                 tracked,
@@ -312,40 +250,27 @@ def package_tree(
                     ", or give a PDK rcfile in its PDK-relative form "
                     "'$PDK_ROOT/$PDK/libs.tech/xschem/xschemrc'"
                 ),
+                err_cls=NetlistError,
             )
-            _require_selected(rel_rcfile, selected, what="--rcfile")
+            _batch_tree.require_selected(
+                rel_rcfile, selected, what="--rcfile", err_cls=NetlistError
+            )
             rcfile_arg = shlex.quote(rel_rcfile)
 
     symbol_rel = _relative_symbol_dirs(symbol_path, root, selected)
 
-    present: list[str] = []
-    total = 0
-    for rel in files:
-        if rel not in selected:
-            continue
-        path = os.path.join(root, rel)
-        try:
-            info = os.lstat(path)
-        except OSError:
-            continue  # tracked but deleted in the working tree
-        if os.path.isdir(path) and not os.path.islink(path):
-            continue  # a submodule's gitlink
-        present.append(rel)
-        total += info.st_size
-    if total > max_bytes:
-        raise NetlistError(
-            f"--backend batch input tree under {root} is {total} bytes "
-            f"uncompressed across {len(present)} git-tracked files, above the "
-            f"{max_bytes}-byte cap; pass a narrower --batch-root (e.g. the "
-            "directory holding the schematics, symbols and xschemrc), or "
-            "select just the files the schematic needs with --batch-include "
-            "<glob> / --batch-exclude <glob>",
-            code=BATCH_INPUT_TOO_LARGE_CODE,
-        )
+    tree = _batch_tree.measure_tree_within_cap(
+        root,
+        selected_files,
+        err_cls=NetlistError,
+        max_bytes=max_bytes,
+        root_hint=" (e.g. the directory holding the schematics, symbols and xschemrc)",
+        select_hint="just the files the schematic needs",
+    )
     return BatchTree(
         root=root,
-        files=tuple(present),
-        total_bytes=total,
+        files=tree.files,
+        total_bytes=tree.total_bytes,
         schematic=rel_schematic,
         rcfile_arg=rcfile_arg,
         rcfile_pdk_relative=pdk_relative,
@@ -356,14 +281,7 @@ def package_tree(
 def build_tarball(tree: BatchTree, path: str) -> None:
     """Write ``tree``'s files into a gzip tarball at ``path``, with
     root-relative member names. Symlinks are stored as symlinks."""
-    with tarfile.open(path, "w:gz") as archive:
-        for rel in tree.files:
-            archive.add(
-                os.path.join(tree.root, rel),
-                arcname=rel,
-                recursive=False,
-                filter=_batch_common.scrub_tarinfo,
-            )
+    _batch_tree.write_tarball(tree.root, tree.files, path)
 
 
 # --------------------------------------------------------------------------- #
@@ -436,76 +354,12 @@ def new_job_id() -> str:
 
 
 def _resolve_config(pdk: str, timeout_s: float) -> sim_batch.BatchConfig:
-    """:func:`sim_batch._resolve_batch_config` itself, fed a synthetic
+    """:func:`sim_batch.resolve_batch_config` itself, fed a synthetic
     request, so the fleet config resolves exactly as for ``klt sim``
     (``$KLT_BATCH_*``, then ``batch-fleet.env`` beside the provision script).
     Its ``SimError``/``BatchError`` becomes a :class:`NetlistError`."""
     return _batch_common.resolve_batch_config(
         pdk, timeout_s, NetlistError, _NO_FALLBACK
-    )
-
-
-def _runner_error(collected: str) -> tuple[dict[str, Any] | None, str]:
-    """The runner klt's own error envelope (``message`` and maybe ``code``):
-    from ``report.json`` (where the preflight writes its rejection), else
-    from the tail of ``stderr.log`` (where ``klt netlist`` writes one)."""
-    note = ""
-    try:
-        kind, error = sim_batch._classify_collected_report(
-            sim_batch.read_collected_report(collected)
-        )
-        if kind == "error":
-            return error, ""
-    except sim_batch.BatchError as exc:
-        note = str(exc)
-    error, stderr_note = sim_batch._read_stderr_envelope(collected)
-    if error is not None:
-        return error, ""
-    return None, "; ".join(item for item in (note, stderr_note) if item)
-
-
-#: Bytes of ``stderr.log`` quoted back when the job left no klt envelope.
-REMOTE_STDERR_TAIL_BYTES = 2048
-
-_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-
-
-def _remote_stderr_tail(collected: str) -> str:
-    """The last :data:`REMOTE_STDERR_TAIL_BYTES` of the collected
-    ``stderr.log`` as sanitized text: invalid UTF-8 replaced, ANSI escapes and
-    control characters (other than newline and tab) dropped. ``""`` when the
-    file is missing or empty. Only used when no klt envelope was recovered."""
-    path = os.path.join(collected, sim_batch.BATCH_STDERR_FILENAME)
-    try:
-        with open(path, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - REMOTE_STDERR_TAIL_BYTES))
-            raw = handle.read()
-    except OSError:
-        return ""
-    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    return _CONTROL_CHARS.sub("", _ANSI_ESCAPE.sub("", text)).strip()
-
-
-def _job_failure(
-    *,
-    job_id: str,
-    status: dict[str, Any],
-    runner_error: dict[str, Any] | None,
-    note: str,
-    stderr_tail: str = "",
-    harness_log: str | None = None,
-) -> NetlistError:
-    return _batch_common.job_failure(
-        job_id=job_id,
-        status=status,
-        runner_error=runner_error,
-        note=note,
-        stderr_tail=stderr_tail,
-        harness_log=harness_log,
-        err_cls=NetlistError,
-        no_fallback=_NO_FALLBACK,
     )
 
 
@@ -515,34 +369,18 @@ def _job_failure(
 
 
 def _read_runner_report(collected: str, job_id: str) -> dict[str, Any]:
-    try:
-        report = sim_batch.read_collected_report(collected)
-    except sim_batch.BatchError as exc:
-        raise NetlistError(
-            f"batch job {job_id}: {exc} {_NO_FALLBACK}",
-            code=BATCH_JOB_FAILED_CODE,
-            job_id=job_id,
-        ) from exc
-    kind, error = sim_batch._classify_collected_report(report)
-    if kind == "error" and error is not None:
-        raise NetlistError(
-            f"batch job {job_id}: the runner's klt reported: "
-            f"{error['message']} {_NO_FALLBACK}",
-            code=error.get("code") or BATCH_JOB_FAILED_CODE,
-            job_id=job_id,
-        )
-    if (
-        report.get("status") != STATUS_GENERATED
-        or not isinstance(report.get("xschem"), dict)
-        or not isinstance(report.get("netlist"), dict)
-    ):
-        raise NetlistError(
-            f"batch job {job_id}: the collected {sim_batch.BATCH_REPORT_FILENAME} "
-            f"is not a `klt netlist` generate report {_NO_FALLBACK}",
-            code=BATCH_JOB_FAILED_CODE,
-            job_id=job_id,
-        )
-    return report
+    return _batch_collect.read_collected_unit_report(
+        collected,
+        job_id,
+        err_cls=NetlistError,
+        no_fallback=_NO_FALLBACK,
+        validate=lambda report: (
+            report.get("status") == STATUS_GENERATED
+            and isinstance(report.get("xschem"), dict)
+            and isinstance(report.get("netlist"), dict)
+        ),
+        what="a `klt netlist` generate report",
+    )
 
 
 def _read_collected_netlist(
@@ -638,32 +476,19 @@ def _collect(
 ) -> None:
     """Collect ``outputs/``; a job that did not finish ``done`` becomes a
     :class:`NetlistError` carrying the runner's own error, if recoverable."""
-    done = status.get("state") == "done" and (
-        sim_batch._status_exit_code(status) in (0, None)
-    )
-    if done:
-        try:
-            sim_batch.collect_outputs(config, job_id, collected, runner=runner)
-        except sim_batch.BatchError as exc:
-            raise _transport_error(job_id, exc) from exc
-        return
-    runner_error: dict[str, Any] | None = None
-    stderr_tail = ""
-    try:
-        sim_batch.collect_outputs(config, job_id, collected, runner=runner)
-        runner_error, note = _runner_error(collected)
-        if runner_error is None:
-            stderr_tail = _remote_stderr_tail(collected)
-    except sim_batch.BatchError as exc:
-        note = str(exc)
-    raise _job_failure(
-        job_id=job_id,
-        status=status,
-        runner_error=runner_error,
-        note=note,
-        stderr_tail=stderr_tail,
-        harness_log=sim_batch.report_job_uri(config, job_id).rstrip("/")
-        + "/harness.log",
+    _batch_collect.collect(
+        config,
+        job_id,
+        status,
+        collected,
+        runner=runner,
+        err_cls=NetlistError,
+        no_fallback=_NO_FALLBACK,
+        job_failure=functools.partial(
+            _batch_common.job_failure,
+            err_cls=NetlistError,
+            no_fallback=_NO_FALLBACK,
+        ),
     )
 
 
@@ -679,8 +504,7 @@ def _payload(
     symbol_path: Sequence[str] = (),
     canonical_wrap: bool = False,
 ) -> dict[str, Any]:
-    """The ``schema_version: 1`` payload, from the runner's report plus
-    ``environment.remote``; writes ``output`` unless ``check``."""
+    """The ``schema_version: 1`` payload from the runner's report; writes ``output``."""
     payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "schematic": schematic,
@@ -688,6 +512,7 @@ def _payload(
         "mode": "check" if check else "generate",
         # ``symbol_path``: the root-relative list the client forwarded.
         "xschem": {**report["xschem"], "symbol_path": list(symbol_path)},
+        **instances_payload(data),
     }
     for key in ("pdk", "block"):
         if isinstance(report.get(key), dict):
@@ -788,8 +613,8 @@ def run_netlist_batch(
         _check_no_unevaluated_expr(data, report["xschem"].get("version"))
         _check_no_unresolved_symbol(data)
         remote = {
-            **sim_batch._batch_environment(config, job_id, status),
-            **sim_batch._read_runner_identity(collected),
+            **sim_batch.batch_environment(config, job_id, status),
+            **sim_batch.read_runner_identity(collected),
             "batch_root": tree.root,
             "input_files": len(tree.files),
             "input_bytes": tree.total_bytes,

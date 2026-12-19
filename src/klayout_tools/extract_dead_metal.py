@@ -31,6 +31,18 @@ from typing import Any
 _AREA_PRECISION_UM = 6
 
 
+def skipped(*_detector_args: object) -> list[dict[str, Any]]:
+    """The dead-metal report when the caller discards it: always ``[]``.
+
+    ``klt lvs``'s inline extraction (issue #8453) uses this in place of
+    ``_detect_dead_metal``, whose result it never reads and whose cost can
+    exceed the whole compare's on a large layout. It accepts and ignores the
+    detector's arguments so ``_extract_netlist`` picks one of the two
+    callables rather than adding a branch to its already complex body.
+    """
+    return []
+
+
 def summarize_dead_metal(dead_metal: list[dict[str, Any]]) -> dict[str, Any]:
     """Per-layer totals over ``_detect_dead_metal``'s per-cluster list -- the
     always-present ``dead_metal_summary`` response field, and the only

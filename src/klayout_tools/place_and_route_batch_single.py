@@ -1,0 +1,269 @@
+"""``klt place-and-route --backend batch`` for a single-unit flow run
+(issue #5799).
+
+``place_and_route_batch`` dispatches one fleet job per ``pdk.rebuild_corners``
+unit. A real ~12k-instance route is a ~78-minute single-threaded OpenROAD
+process, and with one corner there was no way to move it off the host. This
+module submits **the whole flow** -- honoring ``target_stage`` -- as **one**
+fleet job when the backend is selected *explicitly* (``--backend batch`` or
+``request.backend``):
+
+* A host-default ``$KLT_SIM_BACKEND=batch`` still keeps a single unit local
+  (:func:`place_and_route_batch.resolve_backend`): it is a preference, and a
+  smoke/debug run must not go to the fleet.
+* The request is shipped unchanged (``backend`` dropped; a one-element
+  ``pdk.rebuild_corners`` list becomes ``pdk.corner`` exactly as in a
+  multi-corner unit), so the runner executes the same flow a local run would.
+* The runner's ``.klt/place-and-route/`` is copied back into this host's
+  ``.klt/place-and-route/`` (no ``<corner>/`` subdirectory), so
+  ``--check``/``--rerun`` and every report path read as for a local run.
+* The returned report is the runner's own single-run report with its effective
+  OpenROAD thread count and the fleet job metadata in ``environment``.
+* **No fallback, ever.** A failed upload, launch, poll or run raises
+  :class:`~klayout_tools.place_and_route.PlaceAndRouteError` carrying the
+  existing ``batch_*`` ``error.code``; OpenROAD is never launched here.
+
+Transport, packaging, the job spec, the preflight and the failure translation
+are :mod:`klayout_tools.place_and_route_batch`'s, called as they are.
+
+The run is two halves, :func:`submit_single` (preflight, upload, launch) and
+:func:`collect_single` (poll, collect, install, deck check). A blocking run
+does both in one call; ``--submit-only`` / ``--attach`` do one each, from
+separate sessions (:mod:`klayout_tools.place_and_route_batch_async`, issue
+#9761).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import os
+import tempfile
+import time
+from collections.abc import Callable
+from typing import Any
+
+from . import place_and_route_batch as _par_batch
+from . import remote_transport, sim_batch
+from .place_and_route import PlaceAndRouteError
+
+
+def single_unit_request(
+    request: dict[str, Any], corner: str | None, request_dir: str | None = None
+) -> dict[str, Any]:
+    """Stage the single job, replacing a one-element rebuild list with its corner."""
+    selected = corner if "rebuild_corners" in request["pdk"] else None
+    return _par_batch.unit_request(request, selected, request_dir)
+
+
+def _check_deck(
+    report: dict[str, Any],
+    job_id: str,
+    local_deck: str | None,
+) -> None:
+    """Compare the runner's Liberty deck with the submitter's selected deck."""
+    runner_deck = _par_batch._runner_deck_hash(report)
+    if local_deck is not None and local_deck != runner_deck:
+        raise _par_batch._UnitFailed(
+            f"batch job {job_id}: the runner's liberty deck ({runner_deck}) "
+            f"differs from the expected deck ({local_deck}); the fleet image's PDK "
+            f"does not match {_par_batch._NO_FALLBACK}",
+            code=_par_batch.BATCH_DECK_MISMATCH_CODE,
+            job_id=job_id,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class SubmittedUnit:
+    """One launched single-unit job and what collecting it later needs."""
+
+    config: sim_batch.BatchConfig
+    job_id: str
+    deck_content_hash: str | None
+    unit: dict[str, Any]
+    request_dir: str
+
+    @property
+    def unit_dir(self) -> str:
+        return stage_dir(self.request_dir)
+
+
+def stage_dir(request_dir: str) -> str:
+    """Where a single-unit run's artifacts are installed on this host."""
+    return os.path.join(request_dir, ".klt", "place-and-route")
+
+
+def _failure_error(exc: _par_batch._UnitFailed) -> PlaceAndRouteError:
+    return PlaceAndRouteError(
+        str(exc), code=exc.code or _par_batch.BATCH_JOB_FAILED_CODE
+    )
+
+
+def submit_single(
+    request_path: str,
+    request: dict[str, Any],
+    corner: str | None,
+    *,
+    pdk_variant: str | None,
+    pdk_root: str | None = None,
+    scratch: str,
+    runner: remote_transport.CommandRunner | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> SubmittedUnit:
+    """Upload and launch the whole flow of ``request`` as one fleet job and
+    return at once, without polling.
+
+    ``corner`` is the one ``pdk.rebuild_corners`` name when the request has a
+    one-element list, else ``None`` (the request's own ``pdk.corner`` or the
+    library default applies). ``scratch`` holds the tarball for the upload.
+    Request-level problems and every transport failure raise
+    :class:`PlaceAndRouteError`; a request-level problem does so before any
+    upload.
+    """
+    request_dir = os.path.dirname(os.path.abspath(request_path))
+    _, cell_library, staged, files, timeout_s, config = _par_batch._preflight(
+        request, request_dir, pdk_variant, pdk_root
+    )
+    job_id = _par_batch.new_job_id()
+    tarball = os.path.join(scratch, _par_batch.BATCH_TREE_FILENAME)
+    _par_batch._build_tarball(files, tarball)
+    unit = single_unit_request(staged, corner, request_dir)
+    deck_content_hash = _par_batch._local_deck_hash(
+        cell_library, unit["pdk"].get("corner"), pdk_variant, pdk_root=pdk_root
+    )
+    spec = _par_batch.build_job_spec(
+        request_name=os.path.basename(request_path),
+        unit=unit,
+        tarball_path=tarball,
+        pdk_variant=pdk_variant,
+        timeout_s=timeout_s,
+        version_check=config.runner_version_check,
+    )
+    try:
+        sim_batch.submit_job(config, job_id, spec, runner=runner)
+        sim_batch.launch_job(config, job_id, runner=runner, sleep=sleep)
+    except sim_batch.BatchError as exc:
+        raise _failure_error(_par_batch._transport_failure(job_id, exc)) from exc
+    return SubmittedUnit(config, job_id, deck_content_hash, unit, request_dir)
+
+
+def collect_single(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    *,
+    request_dir: str,
+    deck_content_hash: str | None,
+    scratch: str,
+    runner: remote_transport.CommandRunner | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Poll ``job_id`` to a terminal state, install its artifacts into this
+    host's ``.klt/place-and-route/`` and return the runner's single-run report
+    (``environment.backend`` and ``environment.remote`` added)."""
+    try:
+        report, remote = _par_batch._finish_unit(
+            config,
+            job_id,
+            os.path.join(scratch, "collected"),
+            stage_dir(request_dir),
+            runner=runner,
+            sleep=sleep,
+        )
+        _check_deck(report, job_id, deck_content_hash)
+    except _par_batch._UnitFailed as exc:
+        raise _failure_error(exc) from exc
+    report.setdefault("environment", {}).update(backend="batch", remote=remote)
+    return report
+
+
+def run_single_batch(
+    request_path: str,
+    request: dict[str, Any],
+    corner: str | None,
+    *,
+    pdk_variant: str | None,
+    pdk_root: str | None = None,
+    runner: remote_transport.CommandRunner | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Run the whole flow of ``request`` as one fleet job and return the
+    runner's single-run report.
+
+    ``corner`` is the one ``pdk.rebuild_corners`` name when the request has a
+    one-element list, else ``None`` (the request's own ``pdk.corner`` or the
+    library default applies). Request-level problems raise
+    :class:`PlaceAndRouteError` before any upload; so does every failure
+    after it.
+    """
+    with tempfile.TemporaryDirectory(prefix="klt-par-batch-") as scratch:
+        submitted = submit_single(
+            request_path,
+            request,
+            corner,
+            pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
+            scratch=scratch,
+            runner=runner,
+            sleep=sleep,
+        )
+        return collect_single(
+            submitted.config,
+            submitted.job_id,
+            request_dir=submitted.request_dir,
+            deck_content_hash=submitted.deck_content_hash,
+            scratch=scratch,
+            runner=runner,
+            sleep=sleep,
+        )
+
+
+def run_batch(
+    request_path: str,
+    request: dict[str, Any],
+    rebuild_corners: list[str] | None,
+    *,
+    resume: bool,
+    pdk_variant: str | None,
+    pdk_root: str | None = None,
+    ownership: contextlib.ExitStack,
+) -> dict[str, Any]:
+    """The ``batch`` branch of ``run_place_and_route``: refuse what the fleet
+    cannot honor, then dispatch one job per ``pdk.rebuild_corners`` unit, or
+    the whole flow as one job when there is at most one unit."""
+    if "dir" in request.get("outputs", {}):
+        raise PlaceAndRouteError(
+            "request.outputs.dir is not supported with the batch backend "
+            "(the fleet copies artifacts back into .klt/place-and-route/)"
+        )
+    if resume:
+        raise PlaceAndRouteError(
+            "--resume is not supported with the batch backend (the fleet job "
+            "runs the whole flow and copies its artifacts back)"
+        )
+    if rebuild_corners is not None and len(rebuild_corners) > 1:
+        return _par_batch.run_rebuild_corners_batch(
+            request_path,
+            request,
+            rebuild_corners,
+            pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
+            ownership=ownership,
+        )
+    return run_single_batch(
+        request_path,
+        request,
+        rebuild_corners[0] if rebuild_corners else None,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+    )
+
+
+__all__ = [
+    "SubmittedUnit",
+    "collect_single",
+    "run_batch",
+    "run_single_batch",
+    "single_unit_request",
+    "stage_dir",
+    "submit_single",
+]

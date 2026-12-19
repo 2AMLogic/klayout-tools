@@ -9,10 +9,10 @@ Exit codes (see ``docs/cli/layout-plan-execute.md``):
     0 - plan executed; every net routed and mapped
     1 - application error: unreadable/invalid-JSON request, plan validation
         failure, or an execution failure -- returned by ``emit_error``
-    2 - usage error (missing request path, bad --format value) -- from
+    2 - usage error (omitted request argument, bad --format value) -- from
         argparse
-    3 - partial success: placed, but one or more nets unrouted or unmapped;
-        the full payload is still emitted on stdout
+    3 - placed with one or more nets unrouted or unmapped. Stdout contains
+        a text summary by default or the full response with ``--format json``.
 
 ``run_check`` (``klt layout-plan check``) is the read-only sibling: exit 0
 compliant, 1 error, 3 when any plan-compliance check is a violation (see

@@ -16,8 +16,10 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from ._c_stdout import native_stdout_to_stderr
+from .gen_base import GenError
 from .gen_describe import _bjt_array_describe
-from .gen_layer_params import _bjt_layer_params, _pdk_family
+from .gen_layer_params import _bjt_layer_params, pdk_family
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -43,8 +45,6 @@ _TEXT_LAYER = (63, 0)
 
 def resolve_flavor(flavor: str) -> str:
     """Return the canonical request flavor for ``flavor`` ('' = default)."""
-    from .gen import GenError
-
     if not flavor:
         return DEFAULT_HBT_FLAVOR
     for key in HBT_FLAVOR_CELLS:
@@ -80,8 +80,6 @@ def load_hbt(
     """
     import klayout.db as kdb
 
-    from .gen import GenError
-
     flavor = resolve_flavor(flavor)
     cell_name = HBT_FLAVOR_CELLS[flavor]
     path = hbt_gds_path(pdk_info)
@@ -93,7 +91,8 @@ def load_hbt(
         )
     src = kdb.Layout()
     try:
-        src.read(path)
+        with native_stdout_to_stderr():
+            src.read(path)
     except Exception as exc:  # - KLayout raises bare RuntimeError
         raise GenError(
             f"generator 'bjt_array': cannot read PDK HBT library {path}: {exc}"
@@ -191,7 +190,7 @@ def bjt_array_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
     """``bjt_array`` describe hook: HBT path on sg13g2, else base-layer."""
-    if _pdk_family(pdk_info["variant"]) == "sg13g2":
+    if pdk_family(pdk_info["variant"]) == "sg13g2":
         return describe_hbt_array(params, dbu, pdk_info)
     return _bjt_array_describe(params, dbu, pdk_info)
 
@@ -201,14 +200,12 @@ def bjt_array_layer_params(
 ) -> dict[str, Any]:
     """``bjt_array`` layer-params hook. sg13g2 draws no base layers (the PDK
     cell is placed instead); ``flavor`` is rejected on every other family."""
-    from .gen import GenError
-
-    if _pdk_family(pdk_info["variant"]) == "sg13g2":
+    if pdk_family(pdk_info["variant"]) == "sg13g2":
         return {}
     if params.get("flavor"):
         raise GenError(
             "generator 'bjt_array': params.flavor is only supported on PDK "
-            f"family 'sg13g2' (resolved family: '{_pdk_family(pdk_info['variant'])}')"
+            f"family 'sg13g2' (resolved family: '{pdk_family(pdk_info['variant'])}')"
         )
     return _bjt_layer_params(pdk_info, params)
 

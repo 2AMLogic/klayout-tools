@@ -1,0 +1,139 @@
+"""``--attach <job id>`` on a deck list: the request check that precedes any
+change to the outdir (issue #9140), and the collection of that one job
+(issue #3958).
+
+Collecting a job (:func:`sim_decks_collect.collect`) installs its unit
+trees under ``outdir``: it removes each of the request's unit directories
+first, on every path -- a poll that times out and a failed job clear them
+too. The request used to be compared with the job only after that, so one
+shard of a split run, attached by its job id with the whole request, removed
+its sibling shards' unit directories before failing. A job's own
+``inputs/request.json`` names its decks before anything is polled: it is
+read first (:func:`refuse_mismatched_job`), and a job submitted from another
+deck list is refused with :data:`ATTACH_MISMATCH_CODE` while ``outdir`` is
+still untouched. :func:`read_attached_report` checks the downloaded report
+while its unit trees are still in the temporary collection directory.
+
+Imports :mod:`sim_batch`, :mod:`sim_decks` and :mod:`sim_decks_collect` at
+load time; :mod:`sim_decks_split` imports this module at load time.
+"""
+
+from __future__ import annotations
+
+import json
+from functools import partial
+from typing import Any
+
+from . import remote_transport, sim_batch, sim_batch_plan, sim_decks, sim_decks_collect
+from .sim_errors import SimError
+
+ATTACH_MISMATCH_CODE = "attach_request_mismatch"
+
+
+def _require_matching_ids(job_id: str, ran: list[str], expected: list[str]) -> None:
+    if ran != expected:
+        raise SimError(
+            f"batch job {job_id!r} ran decks {ran} but this request declares "
+            f"{expected}: --attach needs the request the job was submitted from "
+            "(refused before the output directory was modified)",
+            code=ATTACH_MISMATCH_CODE,
+        )
+
+
+def _submitted_deck_ids(config: sim_batch.BatchConfig, job_id: str) -> list[str]:
+    """The deck ids ``job_id`` was submitted with, read from the job's own
+    ``inputs/request.json``. Raises :class:`~klayout_tools.sim_batch.BatchError`
+    when that request cannot be read or is not a deck-list request."""
+    inputs = f"{sim_batch.job_uri(config, job_id)}/inputs"
+    result = sim_batch._run_checked(
+        sim_batch._run_subprocess,
+        sim_batch._aws_argv(
+            config,
+            "s3",
+            "cp",
+            f"{inputs}/{remote_transport.REMOTE_REQUEST_FILENAME}",
+            "-",
+        ),
+        sim_batch._BATCH_AWS_TIMEOUT_S,
+        "aws s3 cp (submitted request.json)",
+        redact=config.bucket,
+    )
+    try:
+        document = json.loads(result.stdout)
+    except ValueError as exc:
+        raise sim_batch.BatchError(
+            f"the request submitted with job {job_id!r} is not valid JSON: {exc}"
+        ) from exc
+    decks = document.get(sim_decks.DECKS_FIELD) if isinstance(document, dict) else None
+    if not isinstance(decks, list) or not all(
+        isinstance(deck, dict) and isinstance(deck.get("id"), str) for deck in decks
+    ):
+        raise sim_batch.BatchError(
+            f"batch job {job_id!r} was not submitted from a deck-list request"
+        )
+    return [deck["id"] for deck in decks]
+
+
+def refuse_mismatched_job(
+    config: sim_batch.BatchConfig, job_id: str, expected: list[str]
+) -> None:
+    """Refuse ``job_id`` unless it was submitted with exactly the decks
+    ``expected``, in order, before it is polled. A job whose request cannot
+    be read, or is not a deck-list request, raises
+    :class:`~klayout_tools.sim_batch.BatchError` (the caller's ``batch
+    backend failed``): a job that cannot say which decks it was submitted
+    with is not attached either."""
+    _require_matching_ids(job_id, _submitted_deck_ids(config, job_id), expected)
+
+
+def read_attached_report(
+    job_id: str, expected: list[str], local_dir: str
+) -> dict[str, Any]:
+    """Read the downloaded deck report and verify its IDs before installation."""
+    report = sim_decks_collect.read_deck_report(local_dir)
+    ran = [unit.get("id") for unit in report["units"]]
+    _require_matching_ids(job_id, ran, expected)
+    return report
+
+
+def attach_single_job(
+    request: dict[str, Any],
+    worker_request: dict[str, Any],
+    job_id: str,
+    *,
+    outdir: str,
+) -> dict[str, Any]:
+    """``--attach <job_id>`` for a deck list (issue #3958): stage, upload and
+    launch nothing; confirm the job exists and was submitted from this
+    request, then poll and collect it exactly as a blocking run would. The
+    request names the unit directories installed under ``outdir``, so a job
+    submitted from another deck list is refused before it is polled
+    (issue #9140), and its collected report is checked again. The request's
+    own PDK policy grades the collected report (issue #9399): repeat
+    ``--require-pdk-match`` at attach for a flag-only policy."""
+    units = worker_request[sim_decks.DECKS_FIELD]
+    expected = [unit["id"] for unit in units]
+    serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
+    try:
+        config = sim_batch.resolve_batch_config(
+            request, corner_count=1, timeout_s=serial_worst_s
+        )
+        if not sim_batch.job_exists(config, job_id):
+            raise sim_batch.BatchError(
+                f"no batch job {job_id!r} in the configured bucket under "
+                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
+                "bucket/profile/region, or expired)",
+                code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
+            )
+        submitted = sim_batch._submitted_job_config(config, job_id)
+        refuse_mismatched_job(submitted, job_id, expected)
+        return sim_decks_collect.collect(
+            submitted,
+            job_id,
+            worker_request,
+            outdir=outdir,
+            read_report=partial(read_attached_report, job_id, expected),
+            policy=request,
+        )
+    except sim_batch.BatchError as exc:
+        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

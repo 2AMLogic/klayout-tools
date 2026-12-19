@@ -1,21 +1,18 @@
 """Tests for ``options.boundary`` on ``klt gen-compose`` (#3998)."""
 
+from functools import partial
+
 import pytest
 
-from klayout_tools import gen, pdk
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import gen
 from klayout_tools.gen_compose import GenComposeError, compose
 
-
-def _make_install(root, variant):
-    (root / variant / "libs.tech").mkdir(parents=True)
+_make_install = partial(make_install, assets=())
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
@@ -108,6 +105,13 @@ def test_boundary_absent_or_null_draws_nothing(tmp_path, pdk_root):
         {"bbox_um": {"x0": 0, "y0": 0, "x1": "a", "y1": 10}},
         {"bbox_um": {"x0": 0, "y0": 0, "x1": 0, "y1": 10}},
         {"bbox_um": {"x0": 0, "y0": 5, "x1": 10, "y1": -5}},
+        # >308-digit JSON ints must be a validation error, not OverflowError.
+        {"bbox_um": {"x0": 0, "y0": 0, "x1": 10**400, "y1": 10}},
+        {"bbox_um": {"x0": -(10**400), "y0": 0, "x1": 10, "y1": 10}},
+        {"bbox_um": {"x0": 0, "y0": 0, "x1": 10, "y1": 10**400}},
+        {"bbox_um": {"x0": 0, "y0": -(10**400), "x1": 10, "y1": 10}},
+        {"bbox_um": {"x0": 0, "y0": 0, "x1": float("inf"), "y1": 10}},
+        {"bbox_um": {"x0": 0, "y0": 0, "x1": float("nan"), "y1": 10}},
     ],
 )
 def test_boundary_rejects_invalid(tmp_path, pdk_root, boundary):

@@ -100,12 +100,14 @@ WORKSPACE_ROOT=$(find_workspace_root) || {
 # hand-rolled single-tier .loom/config.json read -- a workspace may supply
 # terminals entirely from .loom-project/project.json or .loom-local/local.json.
 # Resolved ONCE and reused below by get_configured_roles (Trap 2 -- never
-# re-merge the tier chain per key).
+# re-merge the tier chain per key). A failed resolve is fatal here, and the
+# checked wrapper names this step and the root in its one diagnostic line
+# instead of leaving jq's raw stderr as the only output (#15873).
 _LOOM_VALIDATE_ROLES_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib/config-resolver.sh
 source "$_LOOM_VALIDATE_ROLES_LIB_DIR/lib/config-resolver.sh"
 
-EFFECTIVE_CONFIG=$(loom_resolve_config "$WORKSPACE_ROOT")
+EFFECTIVE_CONFIG=$(loom_resolve_config_checked "$WORKSPACE_ROOT" "validate-roles") || exit $?
 
 # Retargeted hard-fail precondition (#4059/#4062): "no tier supplies a
 # non-empty terminals array" replaces "the legacy .loom/config.json file is

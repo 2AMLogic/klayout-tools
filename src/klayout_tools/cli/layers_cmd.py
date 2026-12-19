@@ -66,7 +66,7 @@ def _print_text(report: dict) -> None:
         return base + extra + (str(entry["text_count"]), texts if texts else "-")
 
     rows = [row(entry) for entry in layers]
-    headers = ("layer", "datatype", "name", "shapes", "annotation")
+    headers: tuple[str, ...] = ("layer", "datatype", "name", "shapes", "annotation")
     left_aligned = {2}
     if flattened:
         headers += ("flattened_shapes", "bbox_um", "contributors")

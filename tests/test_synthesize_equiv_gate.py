@@ -326,6 +326,42 @@ def test_equiv_engine_sequential_proves_gcd(tmp_path, _pdk_env):
     assert report["equivalence"]["engine"] == "yosys-sequential"
 
 
+def test_equiv_engine_sequential_proves_memory_with_child_override(tmp_path, _pdk_env):
+    _, _, cell_library, corner = _REAL_CELL_LIBRARY
+    _write(
+        tmp_path / "gold.v",
+        """\
+module leaf #(parameter INV=0)(input x, output y);
+  assign y = x ^ INV;
+endmodule
+module top(input clk, input we, input [1:0] wa, ra,
+           input [3:0] d, output [3:0] q);
+  wire we_i;
+  leaf u(we, we_i);
+  reg [3:0] arr [0:3];
+  always @(posedge clk) if (we_i) arr[wa] <= d;
+  assign q = arr[ra];
+endmodule
+""",
+    )
+    request = _write_request(
+        tmp_path / "synth.json",
+        {
+            "sources": ["gold.v"],
+            "hdl_toplevel": "top",
+            "parameters": {"leaf.INV": 1},
+            "pdk": {"cell_library": cell_library, "corner": corner},
+        },
+    )
+
+    report = run_synthesize(
+        request, verify_equivalence=True, equiv_engine="yosys-sequential"
+    )
+
+    assert report["equivalence"]["status"] == "equivalent"
+    assert report["equivalence"]["engine"] == "yosys-sequential"
+
+
 def test_equiv_engine_default_still_rejects_sequential(tmp_path, _pdk_env):
     request = _gcd_request(tmp_path, _GCD_SRC.read_text(encoding="utf-8"))
     with pytest.raises(SynthesizeError, match="equivalence check"):

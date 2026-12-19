@@ -6,17 +6,22 @@ roll-up (issue #827, Phase 1c of epic #706); this module owns the
 report still reproduces from its manifest (:func:`check_tier_report`,
 :func:`check_fleet_report`), the volatile/doc-prose/run-identity path
 exclusions the comparison applies (:data:`VOLATILE_REPORT_PATHS`,
-:data:`DOC_PROSE_REPORT_PATHS`, :data:`RUN_IDENTITY_REPORT_PATHS`), and
+:data:`DOC_PROSE_REPORT_PATHS`, :data:`RUN_IDENTITY_REPORT_PATHS`), the
+install-relative ``deck_drift`` disclosure it drops likewise
+(:data:`DECK_DRIFT_REPORT_PATHS`, issue #9550), and
 the committed-report loading and diffing both checks share
 (:func:`_load_committed_signoff_report`, :func:`_check_signoff_report`).
 
-``signoff_fleet.py`` re-imports all of these at its own top level; the
-one call back into it (:func:`check_fleet_report` re-rendering through
-:func:`build_fleet_report`) and everything needed from ``signoff.py``
-(:class:`SignoffError`, :func:`build_tier_report`) are deferred into the
-function bodies that need them -- ``signoff.py`` imports this subsystem
-at its own top level, so a module-level back-reference would be a
-circular import.
+``signoff_fleet.py`` re-exports the public checks, exclusion paths and
+:func:`_check_signoff_report`. :func:`check_fleet_report` imports
+:func:`build_fleet_report` from ``signoff_fleet.py`` inside the
+function, and :func:`check_tier_report` similarly defers importing
+:func:`build_tier_report` from ``signoff.py`` into its body because
+``signoff.py`` imports this subsystem at its own top level, so a
+module-level back-reference would be a circular import. The error
+contract (:class:`SignoffError`) comes from the :mod:`.signoff_base`
+leaf (issue #7371), imported at module level -- that leaf sits below
+this module, so it creates no cycle.
 """
 
 from __future__ import annotations
@@ -31,7 +36,9 @@ from ._report_verify import (
     load_committed_report,
     strip_path_patterns,
 )
+from .signoff_base import SignoffError
 from .signoff_generator_batch import GeneratorExecution
+from .signoff_reference_drift import REFERENCE_DRIFT_REPORT_PATHS
 from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
 
 #: The tier/fleet-report paths ``--check`` excludes from its drift diff
@@ -78,6 +85,12 @@ from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
 #: before issue #2176) is unaffected: an excluded path is skipped whether or
 #: not either side has it, so such a report still verifies on its graded
 #: content rather than reporting one spurious whole-block drift entry.
+#:
+#: The exclusion is from the **verdict**, not from the report (issues
+#: #5852, #5868): :func:`_build_skew` compares the block report-only and
+#: names what moved as the response's ``build_skew`` field, so "graded by
+#: a dev build, re-checked by the pinned release" is visible without ever
+#: failing on it.
 VOLATILE_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset({("build",)})
 
 #: The tier/fleet-report paths ``--check`` excludes from its **pass/fail**
@@ -153,7 +166,7 @@ DOC_PROSE_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 #: (issue #3690): the ``remote`` block of an operator-approved generator
 #: execution (issue #3289) -- ``job_id`` (a fresh ``uuid4`` per run),
 #: instance id/type/AZ, ``lifecycle``, ``elapsed_seconds`` and the rest of
-#: :func:`~.sim_batch._batch_environment`. Re-grading submits a *new* job, so
+#: :func:`~.sim_batch.batch_environment`. Re-grading submits a *new* job, so
 #: every one of these differs between any two runs of an unchanged manifest
 #: and a self-``--check`` of an executed report could never match.
 #:
@@ -180,26 +193,85 @@ RUN_IDENTITY_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 )
 
 
+#: The tier-report paths ``--check`` drops from **both** the verdict diff and
+#: the ``doc_drift`` diff because they are a comparison against the *running
+#: install*: DRC, LVS and ERC citations' report-only ``deck_drift`` (#9550,
+#: #9650). It appears on ``citation``, ``detail.cited_evidence`` and members of
+#: ``citations[]``. Compound and grouped power-delivery citations also carry
+#: the disclosure on each part.
+#:
+#: ``deck_drift.state`` and ``running_deck_content_hash`` are functions of
+#: the deck the verifying klt ships, so they move on a klt upgrade that
+#: changed the deck with no evidence changed -- the same class of fact as the
+#: ``build`` block :data:`VOLATILE_REPORT_PATHS` excludes. Failing ``--check``
+#: on it would also grade a deck drift through the back door: the opt-in
+#: ratchet issue #9550 deliberately left out. And it keeps a report committed
+#: before the field existed verifying on its graded content, instead of
+#: reading ``drifted`` on the fresh side's new key alone.
+#:
+#: Nothing is hidden by dropping it: unlike ``build``, the block already *is*
+#: a comparison -- the cited deck hash against the running one -- so the
+#: embedded ``fresh`` report states the drift outright, whatever the
+#: committed record said. Each cited verb's ``--check`` can gate on it.
+DECK_DRIFT_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    {
+        ("items", LIST_ITEM, "citation", "deck_drift"),
+        ("items", LIST_ITEM, "citation", "parts", LIST_ITEM, "deck_drift"),
+        ("items", LIST_ITEM, "detail", "cited_evidence", "deck_drift"),
+        ("items", LIST_ITEM, "citations", LIST_ITEM, "deck_drift"),
+        ("items", LIST_ITEM, "citations", LIST_ITEM, "parts", LIST_ITEM, "deck_drift"),
+    }
+)
+
+
+def _build_identity_unresolved(block: Any) -> bool:
+    """Whether a ``build`` block's identity is honest to compare at all.
+
+    :func:`~.signoff._build_drift`'s test (issue #4223), applied to the
+    field the block carries the identity-bearing version in: no version at
+    all, or one that says the build recorded no git facts (``+unknown``, a
+    source-tarball install -- :func:`~.build_identity.build_version`).
+    Either side unresolved makes the comparison ``"unverifiable"`` rather
+    than an assertion the facts were never present to support.
+    """
+    version = block.get("version") if isinstance(block, dict) else None
+    return not isinstance(version, str) or not version or "+unknown" in version
+
+
 def _build_skew(committed: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any]:
-    """The report-only ``build_skew`` signal ``--check`` carries (issue #5868).
+    """The report-only ``build_skew`` signal ``--check`` carries (issues
+    #5868, #5852).
 
     ``--check`` excludes the whole ``build`` block from its verdict
     (:data:`VOLATILE_REPORT_PATHS`), which leaves it silent on whether the
     committed report was rendered by a different klt build -- or graded under a
     different ruleset. This names that, never grades it: ``state`` is
     ``"same"`` (no ``build.*`` field differs), ``"build_only"`` (some do, but
-    not ``grading_ruleset_id``), ``"ruleset"`` (``grading_ruleset_id`` differs)
-    or ``"unknown"`` (the committed report carries no ``build`` block, so
-    there is nothing to compare). ``fields`` lists each differing field in the
-    ``{field, committed, fresh}`` shape of ``drift``.
+    not ``grading_ruleset_id``), ``"ruleset"`` (``grading_ruleset_id`` differs),
+    ``"unverifiable"`` (at least one side's identity cannot be resolved
+    honestly -- no ``version``, or a ``+unknown`` one -- so neither ``"same"``
+    nor a difference state is an assertion the evidence supports; two
+    ``+unknown`` builds that agree on every recorded field would otherwise
+    read as ``"same"``, issue #5852) or ``"unknown"`` (the committed report
+    carries no ``build`` block, so there is nothing to compare). ``fields``
+    lists each differing field in the ``{field, committed, fresh}`` shape of
+    ``drift`` -- kept even under ``"unverifiable"``, where it is what the
+    recorded values say, not a claim; the state is what says it cannot be
+    graded.
+
+    The ``"unverifiable"`` rule mirrors :func:`~.signoff._build_drift`'s
+    "absence of evidence is never drift" (issue #4223).
     """
     committed_build = committed.get("build")
     if not isinstance(committed_build, dict):
         return {"state": "unknown", "fields": []}
-    fields = diff_verdict_fields(
-        {"build": committed_build}, {"build": fresh.get("build")}
-    )
-    if not fields:
+    fresh_build = fresh.get("build")
+    fields = diff_verdict_fields({"build": committed_build}, {"build": fresh_build})
+    if _build_identity_unresolved(committed_build) or _build_identity_unresolved(
+        fresh_build
+    ):
+        state = "unverifiable"
+    elif not fields:
         state = "same"
     elif any(entry["field"] == "build.grading_ruleset_id" for entry in fields):
         state = "ruleset"
@@ -211,9 +283,9 @@ def _build_skew(committed: dict[str, Any], fresh: dict[str, Any]) -> dict[str, A
 def _check_signoff_report(
     report_path: str, committed: dict[str, Any], fresh: dict[str, Any]
 ) -> dict[str, Any]:
-    """The diff half both ``--check`` modes share (issues #2249, #2526):
-    ``{schema_version, mode, report, status, drift, doc_drift,
-    doc_drift_fields, fresh}``.
+    """The diff half both ``--check`` modes share (issues #2249, #2526,
+    #5868): ``{schema_version, mode, report, status, drift, doc_drift,
+    doc_drift_fields, build_skew, fresh}``.
 
     Two diffs of the same pair, both through
     :func:`~._report_verify.diff_verdict_fields`, both excluding
@@ -235,13 +307,21 @@ def _check_signoff_report(
     ``fresh`` is embedded un-stripped, exactly as before -- the exclusion
     applies to the comparison, never to what the response shows.
 
-    ``build_skew`` (issue #5868) is a third, report-only signal: whether the
-    excluded ``build`` block differs (see :func:`_build_skew`).
+    ``build_skew`` (issues #5868, #5852) is a further report-only signal on
+    the same excluded ``build`` block: whether it differs at all, and how
+    honestly that can be asserted (see :func:`_build_skew`).
     """
     # Run identity is dropped from both diffs (and so is never doc drift).
     # Also dropped: fields derived from `items[]` (issue #5903), which stay
-    # compared through the items themselves.
-    ignored = RUN_IDENTITY_REPORT_PATHS | DERIVED_REPORT_PATHS
+    # compared through the items themselves, and the install-relative
+    # `deck_drift` (issue #9550) and tree-relative `reference_drift` (issue
+    # #9684) disclosures -- see their constants for why.
+    ignored = (
+        RUN_IDENTITY_REPORT_PATHS
+        | DERIVED_REPORT_PATHS
+        | DECK_DRIFT_REPORT_PATHS
+        | REFERENCE_DRIFT_REPORT_PATHS
+    )
     committed_graded = strip_path_patterns(committed, ignored)
     fresh_graded = strip_path_patterns(fresh, ignored)
     result = build_rerun_result(
@@ -268,7 +348,10 @@ def _check_signoff_report(
     fresh_payload = result.pop("fresh")
     result["doc_drift"] = bool(doc_drift_fields)
     result["doc_drift_fields"] = doc_drift_fields
-    # Report-only (issue #5868): never feeds `status`, so never the exit code.
+    # Report-only (issues #5868, #5852): never feeds `status`, so never the
+    # exit code. The `build` exclusion is from the verdict, not from the
+    # report -- answer, report-only, whether the committed report's build
+    # block differs from the running one, and whether that can be asserted.
     result["build_skew"] = _build_skew(committed, fresh)
     result["fresh"] = fresh_payload
     return result
@@ -289,8 +372,13 @@ def check_tier_report(
     Re-grades ``manifest`` (:func:`build_tier_report` -- the same work
     rendering the report does, including actually running any command-backed
     evidence it cites) and diffs the result against the committed report,
-    excluding :data:`VOLATILE_REPORT_PATHS` (build identity) and
-    :data:`DOC_PROSE_REPORT_PATHS` (the checklist's own wording).
+    excluding :data:`VOLATILE_REPORT_PATHS` (build identity),
+    :data:`DOC_PROSE_REPORT_PATHS` (the checklist's own wording) and the
+    report-only ``deck_drift`` disclosure (:data:`DECK_DRIFT_REPORT_PATHS`,
+    issue #9550 -- already a comparison against the running install, so it
+    is read off the embedded ``fresh`` report, never graded here) and the
+    ``lvs`` ``reference_drift`` disclosure (issue #9684; a moved reference
+    still shows as the item's own ``status``/``reason``).
     ``status: "match"`` when nothing else moved; ``"drifted"``, naming every
     field that did, otherwise -- a changed item ``status``/``reason``, a moved
     citation ``content_hash``, a different ``t1_met_count``.
@@ -313,7 +401,9 @@ def check_tier_report(
     """
     from .signoff import build_tier_report
 
-    committed = _load_committed_signoff_report(report_path, "items", "--manifest")
+    committed = _load_committed_signoff_report(
+        report_path, "items", "--manifest --check"
+    )
     fresh = build_tier_report(
         manifest,
         tiers_doc=tiers_doc,
@@ -347,7 +437,7 @@ def check_fleet_report(
     """
     from .signoff_fleet import build_fleet_report
 
-    committed = _load_committed_signoff_report(report_path, "blocks", "--fleet")
+    committed = _load_committed_signoff_report(report_path, "blocks", "--fleet --check")
     fresh = build_fleet_report(
         fleet,
         tiers_doc=tiers_doc,
@@ -358,10 +448,11 @@ def check_fleet_report(
 
 
 def _load_committed_signoff_report(
-    report_path: str, required_key: str, flag: str
+    report_path: str, required_key: str, mode_flag: str
 ) -> dict[str, Any]:
-    """Load the committed report ``--check`` will diff against, refusing one
-    the requested mode could not have produced (issue #2249).
+    """Load the committed report ``--check``/``--diff-reports`` will diff
+    against, refusing one the requested mode could not have produced (issue
+    #2249).
 
     :func:`~._report_verify.load_committed_report` already rejects a missing,
     unparseable, or non-object file. This adds the one shape question that
@@ -370,15 +461,14 @@ def _load_committed_signoff_report(
     roll-up (or at an unrelated JSON object) is refused as a *failure to
     verify* -- exit ``1`` -- rather than diffed into a "drifted" verdict
     listing every field of both shapes, which would read as evidence drift
-    when the real fault is the wrong file path.
+    when the real fault is the wrong file path. ``mode_flag`` names the
+    invocation the refusal message prints (``"--manifest --check"`` etc.).
     """
-    from .signoff import SignoffError
-
     committed = load_committed_report(report_path, SignoffError)
     if required_key not in committed:
         raise SignoffError(
             f"committed report '{report_path}' carries no '{required_key}' key "
-            f"-- {flag} --check expects a report this mode produced (a "
+            f"-- {mode_flag} expects a report this mode produced (a "
             f"'{required_key}' array is what identifies one); check the path"
         )
     return committed

@@ -328,13 +328,12 @@ def test_array_lands_exactly_on_pitch_regardless_of_float_accumulation(tmp_path)
 
 
 def test_oasis_output_by_extension(tmp_path):
-    _, output = _draw(
-        tmp_path,
-        {"shapes": [{"layer": [1, 0], "rect_um": [0, 0, 1, 1]}]},
-        name="out.oas",
-    )
+    params = {"shapes": [{"layer": [1, 0], "rect_um": [0, 0, 1, 1]}]}
+    _, output = _draw(tmp_path, params, name="out.oas")
+    with open(output, "rb") as stream:
+        assert stream.read(8) == b"%SEMI-OA"
     layout = kdb.Layout()
-    layout.read(output)  # opens without error -> OASIS was written
+    layout.read(output)
     idx = layout.layer(1, 0)
     assert layout.top_cell().shapes(idx).size() == 1
 

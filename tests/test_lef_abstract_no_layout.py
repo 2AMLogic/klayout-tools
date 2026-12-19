@@ -12,11 +12,11 @@ import klayout.db as kdb
 import pytest
 
 import test_lef_abstract as base
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools.cli import main
 from klayout_tools.lef_abstract import LefAbstractError, run_lef_abstract
 
 # Re-bind the base module's fixtures/helpers so pytest collects them here.
-_isolate_pdk = base._isolate_pdk
 _make_pdk_install = base._make_pdk_install
 _write_socket = base._write_socket
 _basic_descriptor = base._basic_descriptor

@@ -17,7 +17,7 @@ import contextlib
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, TextIO
 
 # Seconds between "still running" lines while one stage is open.
@@ -89,13 +89,14 @@ class StageTimer:
             self._thread = None
 
     @contextlib.contextmanager
-    def stage(self, name: str) -> Iterator[None]:
+    def stage(self, name: str, *, note: str | None = None) -> Iterator[None]:
         previous, previous_t0 = self._current, self._current_t0
         previous_child = self._child_seconds
         self._current, self._current_t0 = name, time.monotonic()
         self._child_seconds = 0.0
         if self._narrate_stages:
-            self._emit(f"{name} started ({self._elapsed():.0f}s total)")
+            suffix = f" -- {note}" if note else ""
+            self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
         try:
             yield
         finally:
@@ -145,11 +146,23 @@ def active_timer(timer: StageTimer) -> Iterator[StageTimer]:
 
 
 @contextlib.contextmanager
-def stage(name: str) -> Iterator[None]:
-    """Open stage ``name`` on the active timer; a no-op without one."""
+def stage(name: str, *, note: str | None = None) -> Iterator[None]:
+    """Open stage ``name`` on the active timer; a no-op without one.
+
+    ``note`` is appended to the narrated ``started`` line only (issue #8469):
+    for a stage that holds the interpreter lock until it returns, so the
+    heartbeat thread cannot print meanwhile, it tells the caller the silence
+    is expected rather than a hang. Silent in ``"heartbeat"`` mode.
+    """
     timer = _active
     if timer is None:
         yield
         return
-    with timer.stage(name):
+    with timer.stage(name, note=note):
         yield
+
+
+def _staged(name: str, func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Call ``func`` as timed stage ``name`` (issue #3181)."""
+    with stage(name):
+        return func(*args, **kwargs)

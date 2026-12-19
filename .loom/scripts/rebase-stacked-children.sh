@@ -150,7 +150,9 @@ source "$SCRIPT_DIR/lib/push-lease-verify.sh"
 # requires-daemon: push-lease >= 0.19.1080   #9487 — the pinned-lease builder. Declared at this repo's VERSION because the subcommand lands WITH this marker; the first release actually carrying it is the post-merge bump. A binary predating it is refused here with the floor and the roll command rather than degraded to the bare lease
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
-DAEMON_BIN="$(loom_daemon_self_bin_override || loom_locate_daemon_bin "$SCRIPT_DIR/../.." || true)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
+DAEMON_BIN="$(loom_daemon_self_bin_override || loom_locate_daemon_bin "$(_find_repo_root 2>/dev/null || echo "$PWD")" || true)"
 loom_daemon_version_preflight push-lease "$DAEMON_BIN"
 
 # Ref-operand validator (#9106). REQUIRED, not defensive: every git call in this

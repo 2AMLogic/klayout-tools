@@ -8,375 +8,19 @@
 //! (`clocked_on`/`next_state`/`clear`/`preset`) for sequential-cell
 //! classification.
 //!
-//! This is a **fork**, not a shared dependency, of
-//! `native/statime/src/liberty.rs` -- the tokenizer/parser core (grammar:
-//! `group_name (args) { ... }` / `simple_attr : value ;` / `complex_attr
-//! (v1, v2, ...) ;`) is identical by construction (both parse the same
-//! liberty grammar), but the semantic-extraction layer captures a
-//! different, non-overlapping subset of attributes (`area`, `function`,
-//! `ff`, vs. that crate's NLDM-STA-only `timing()` extraction). Forking
-//! avoided a premature `native/liberty-common/` shared-crate split for a
-//! second consumer with a narrow, still-evolving attribute set; revisit if
-//! a third native crate needs the same file.
+//! The shared `klt-liberty-parse` crate parses the grammar, units, and NLDM tables.
 //!
 //! Same explicit non-goals as the `native/statime` original: no power
 //! tables, no `bus`/`bundle` pins, no multi-corner `operating_conditions`
 //! selection -- a single `.lib` file per invocation, matching
 //! `docs/design/synth-techmap-stage-contract.md` section 3.
 
+use klt_liberty_parse::{
+    find_complex_attr, find_groups, find_simple_attr, parse_arc_kind, parse_cap_unit,
+    parse_table_parts, parse_time_unit, parse_top, Group,
+};
+pub use klt_liberty_parse::{ArcKind, LibertyError};
 use std::collections::HashMap;
-use std::fmt;
-
-// ---------------------------------------------------------------------
-// Tokenizer
-// ---------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq)]
-enum Token {
-    Ident(String),
-    Str(String),
-    LParen,
-    RParen,
-    LBrace,
-    RBrace,
-    Comma,
-    Colon,
-    Semi,
-}
-
-fn tokenize(src: &str) -> Vec<Token> {
-    let joined = src.replace("\\\r\n", "").replace("\\\n", "");
-
-    let mut tokens = Vec::new();
-    let bytes = joined.as_bytes();
-    let mut i = 0;
-    let n = bytes.len();
-    while i < n {
-        let c = bytes[i] as char;
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if c == '/' && i + 1 < n && bytes[i + 1] as char == '*' {
-            i += 2;
-            while i + 1 < n && !(bytes[i] as char == '*' && bytes[i + 1] as char == '/') {
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        if c == '/' && i + 1 < n && bytes[i + 1] as char == '/' {
-            while i < n && bytes[i] as char != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        match c {
-            '(' => {
-                tokens.push(Token::LParen);
-                i += 1;
-            }
-            ')' => {
-                tokens.push(Token::RParen);
-                i += 1;
-            }
-            '{' => {
-                tokens.push(Token::LBrace);
-                i += 1;
-            }
-            '}' => {
-                tokens.push(Token::RBrace);
-                i += 1;
-            }
-            ',' => {
-                tokens.push(Token::Comma);
-                i += 1;
-            }
-            ':' => {
-                tokens.push(Token::Colon);
-                i += 1;
-            }
-            ';' => {
-                tokens.push(Token::Semi);
-                i += 1;
-            }
-            '"' => {
-                let start = i + 1;
-                let mut j = start;
-                while j < n && bytes[j] as char != '"' {
-                    j += 1;
-                }
-                let s = joined[start..j].to_string();
-                tokens.push(Token::Str(s));
-                i = j + 1;
-            }
-            _ => {
-                let start = i;
-                while i < n {
-                    let ch = bytes[i] as char;
-                    if ch.is_whitespace()
-                        || matches!(ch, '(' | ')' | '{' | '}' | ',' | ':' | ';' | '"')
-                    {
-                        break;
-                    }
-                    i += 1;
-                }
-                tokens.push(Token::Ident(joined[start..i].to_string()));
-            }
-        }
-    }
-    tokens
-}
-
-// ---------------------------------------------------------------------
-// Parse tree
-// ---------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-enum Value {
-    Ident(String),
-    Str(String),
-}
-
-impl Value {
-    fn as_str(&self) -> &str {
-        match self {
-            Value::Ident(s) | Value::Str(s) => s,
-        }
-    }
-}
-
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
-}
-
-#[derive(Debug, Clone)]
-struct Group {
-    name: String,
-    args: Vec<Value>,
-    members: Vec<Member>,
-}
-
-#[derive(Debug, Clone)]
-enum Member {
-    Group(Group),
-    SimpleAttr(String, Value),
-    ComplexAttr(String, Vec<Value>),
-}
-
-struct Parser {
-    tokens: Vec<Token>,
-    pos: usize,
-}
-
-impl Parser {
-    fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.pos)
-    }
-
-    fn next(&mut self) -> Option<Token> {
-        let t = self.tokens.get(self.pos).cloned();
-        self.pos += 1;
-        t
-    }
-
-    fn parse_group(&mut self) -> Result<Option<Group>, LibertyError> {
-        let name = match self.next() {
-            None => return Ok(None),
-            Some(Token::Ident(s)) => s,
-            Some(other) => {
-                return Err(LibertyError(format!(
-                    "expected group/attr name, got {:?}",
-                    other
-                )))
-            }
-        };
-        let mut args = Vec::new();
-        if self.peek() == Some(&Token::LParen) {
-            self.next();
-            loop {
-                match self.peek() {
-                    Some(Token::RParen) => {
-                        self.next();
-                        break;
-                    }
-                    Some(Token::Comma) => {
-                        self.next();
-                    }
-                    Some(Token::Ident(_)) | Some(Token::Str(_)) => {
-                        let v = match self.next().unwrap() {
-                            Token::Ident(s) => Value::Ident(s),
-                            Token::Str(s) => Value::Str(s),
-                            _ => unreachable!(),
-                        };
-                        args.push(v);
-                    }
-                    other => {
-                        return Err(LibertyError(format!(
-                            "unexpected token in arg list: {:?}",
-                            other
-                        )))
-                    }
-                }
-            }
-        }
-        match self.peek() {
-            Some(Token::LBrace) => {
-                self.next();
-                let mut members = Vec::new();
-                loop {
-                    match self.peek() {
-                        Some(Token::RBrace) => {
-                            self.next();
-                            break;
-                        }
-                        Some(Token::Semi) => {
-                            self.next();
-                        }
-                        Some(Token::Ident(_)) => {
-                            members.push(self.parse_member()?);
-                        }
-                        other => {
-                            return Err(LibertyError(format!(
-                                "unexpected token in group body: {:?}",
-                                other
-                            )))
-                        }
-                    }
-                }
-                Ok(Some(Group {
-                    name,
-                    args,
-                    members,
-                }))
-            }
-            Some(Token::Semi) => {
-                self.next();
-                Ok(Some(Group {
-                    name,
-                    args,
-                    members: Vec::new(),
-                }))
-            }
-            other => Err(LibertyError(format!(
-                "expected '{{' or ';' after group header, got {:?}",
-                other
-            ))),
-        }
-    }
-
-    fn parse_member(&mut self) -> Result<Member, LibertyError> {
-        let name = match self.next() {
-            Some(Token::Ident(s)) => s,
-            other => {
-                return Err(LibertyError(format!(
-                    "expected member name, got {:?}",
-                    other
-                )))
-            }
-        };
-        match self.peek() {
-            Some(Token::Colon) => {
-                self.next();
-                let v = match self.next() {
-                    Some(Token::Ident(s)) => Value::Ident(s),
-                    Some(Token::Str(s)) => Value::Str(s),
-                    other => {
-                        return Err(LibertyError(format!(
-                            "expected value after ':', got {:?}",
-                            other
-                        )))
-                    }
-                };
-                if self.peek() == Some(&Token::Semi) {
-                    self.next();
-                }
-                Ok(Member::SimpleAttr(name, v))
-            }
-            Some(Token::LParen) => {
-                self.next();
-                let mut args = Vec::new();
-                loop {
-                    match self.peek() {
-                        Some(Token::RParen) => {
-                            self.next();
-                            break;
-                        }
-                        Some(Token::Comma) => {
-                            self.next();
-                        }
-                        Some(Token::Ident(_)) | Some(Token::Str(_)) => {
-                            let v = match self.next().unwrap() {
-                                Token::Ident(s) => Value::Ident(s),
-                                Token::Str(s) => Value::Str(s),
-                                _ => unreachable!(),
-                            };
-                            args.push(v);
-                        }
-                        other => {
-                            return Err(LibertyError(format!(
-                                "unexpected token in complex-attr args: {:?}",
-                                other
-                            )))
-                        }
-                    }
-                }
-                match self.peek() {
-                    Some(Token::LBrace) => {
-                        self.next();
-                        let mut members = Vec::new();
-                        loop {
-                            match self.peek() {
-                                Some(Token::RBrace) => {
-                                    self.next();
-                                    break;
-                                }
-                                Some(Token::Semi) => {
-                                    self.next();
-                                }
-                                Some(Token::Ident(_)) => {
-                                    members.push(self.parse_member()?);
-                                }
-                                other => {
-                                    return Err(LibertyError(format!(
-                                        "unexpected token in group body: {:?}",
-                                        other
-                                    )))
-                                }
-                            }
-                        }
-                        Ok(Member::Group(Group {
-                            name,
-                            args,
-                            members,
-                        }))
-                    }
-                    Some(Token::Semi) => {
-                        self.next();
-                        Ok(Member::ComplexAttr(name, args))
-                    }
-                    other => Err(LibertyError(format!(
-                        "expected '{{' or ';' after complex attr, got {:?}",
-                        other
-                    ))),
-                }
-            }
-            other => Err(LibertyError(format!(
-                "expected ':' or '(' after member name '{}', got {:?}",
-                name, other
-            ))),
-        }
-    }
-}
-
-fn parse_top(src: &str) -> Result<Group, LibertyError> {
-    let tokens = tokenize(src);
-    let mut p = Parser { tokens, pos: 0 };
-    p.parse_group()?
-        .ok_or_else(|| LibertyError("empty liberty file".to_string()))
-}
 
 // ---------------------------------------------------------------------
 // Semantic model
@@ -387,14 +31,6 @@ pub enum Direction {
     Input,
     Output,
     Inout,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArcKind {
-    Combinational,
-    RisingEdge,
-    FallingEdge,
-    Other,
 }
 
 #[derive(Debug, Clone)]
@@ -473,114 +109,12 @@ pub struct Library {
     pub cells: HashMap<String, Cell>,
 }
 
-#[derive(Debug)]
-pub struct LibertyError(pub String);
-
-impl fmt::Display for LibertyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-fn parse_time_unit(s: &str) -> f64 {
-    let s = s.trim();
-    let split_at = s
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(s.len());
-    let (num, unit) = s.split_at(split_at);
-    let num: f64 = if num.is_empty() {
-        1.0
-    } else {
-        num.parse().unwrap_or(1.0)
-    };
-    let unit = unit.trim().to_ascii_lowercase();
-    let base_to_ns = match unit.as_str() {
-        "ns" => 1.0,
-        "ps" => 1e-3,
-        "us" => 1e3,
-        "s" => 1e9,
-        _ => 1.0,
-    };
-    num * base_to_ns
-}
-
-fn parse_cap_unit(args: &[Value]) -> f64 {
-    if args.len() < 2 {
-        return 1.0;
-    }
-    let num: f64 = args[0].as_str().parse().unwrap_or(1.0);
-    let unit = args[1].as_str().to_ascii_lowercase();
-    let base_to_pf = match unit.as_str() {
-        "pf" => 1.0,
-        "ff" => 1e-3,
-        "nf" => 1e3,
-        _ => 1.0,
-    };
-    num * base_to_pf
-}
-
-fn parse_number_list(s: &str) -> Vec<f64> {
-    s.split(',')
-        .filter_map(|tok| tok.trim().parse::<f64>().ok())
-        .collect()
-}
-
-fn find_complex_attr<'a>(members: &'a [Member], name: &str) -> Option<&'a Vec<Value>> {
-    members.iter().find_map(|m| match m {
-        Member::ComplexAttr(n, args) if n == name => Some(args),
-        _ => None,
-    })
-}
-
-fn find_simple_attr<'a>(members: &'a [Member], name: &str) -> Option<&'a Value> {
-    members.iter().find_map(|m| match m {
-        Member::SimpleAttr(n, v) if n == name => Some(v),
-        _ => None,
-    })
-}
-
-fn find_groups<'a>(members: &'a [Member], name: &str) -> Vec<&'a Group> {
-    members
-        .iter()
-        .filter_map(|m| match m {
-            Member::Group(g) if g.name == name => Some(g),
-            _ => None,
-        })
-        .collect()
-}
-
 fn parse_table(group: &Group) -> Table2D {
-    let index1 = find_complex_attr(&group.members, "index_1")
-        .and_then(|v| v.first())
-        .map(|v| parse_number_list(v.as_str()))
-        .unwrap_or_default();
-    let index2 = find_complex_attr(&group.members, "index_2")
-        .and_then(|v| v.first())
-        .map(|v| parse_number_list(v.as_str()))
-        .unwrap_or_default();
-    let values_args = find_complex_attr(&group.members, "values")
-        .cloned()
-        .unwrap_or_default();
-    let values: Vec<Vec<f64>> = values_args
-        .iter()
-        .map(|v| parse_number_list(v.as_str()))
-        .collect();
+    let parts = parse_table_parts(group);
     Table2D {
-        index1,
-        index2,
-        values,
-    }
-}
-
-fn parse_arc_kind(members: &[Member]) -> ArcKind {
-    match find_simple_attr(members, "timing_type").map(|v| v.as_str()) {
-        None => ArcKind::Combinational,
-        Some("combinational") | Some("combinational_rise") | Some("combinational_fall") => {
-            ArcKind::Combinational
-        }
-        Some("rising_edge") => ArcKind::RisingEdge,
-        Some("falling_edge") => ArcKind::FallingEdge,
-        Some(_) => ArcKind::Other,
+        index1: parts.index1,
+        index2: parts.index2,
+        values: parts.values,
     }
 }
 
@@ -709,7 +243,7 @@ pub fn parse(src: &str) -> Result<Library, LibertyError> {
         .map(|v| parse_time_unit(v.as_str()))
         .unwrap_or(1.0);
     let cap_unit_to_pf = find_complex_attr(&top.members, "capacitive_load_unit")
-        .map(|args| parse_cap_unit(args))
+        .map(parse_cap_unit)
         .unwrap_or(1.0);
 
     let mut cells = HashMap::new();
@@ -732,8 +266,8 @@ mod tests {
 
     const MINI_LIB: &str = r#"
 library ("test_lib") {
-    time_unit : "1ns";
-    capacitive_load_unit(1.0, "pf");
+    time_unit : "10ps";
+    capacitive_load_unit(2.0, "ff");
 
     cell ("AND2") {
         area : 6.256;
@@ -763,14 +297,19 @@ library ("test_lib") {
                             "0.31, 0.41");
                 }
             }
+            timing () {
+                related_pin : "B";
+                timing_type : "combinational_fall";
+            }
         }
     }
 
-    cell ("DFRTP") {
+    cell ("DFFRS") {
         ff ("IQ", "IQN") {
             clocked_on : "CLK";
             next_state : "D";
             clear : "!RESET_B";
+            preset : "!SET_B";
         }
         area : 12.0;
         pin ("CLK") {
@@ -780,6 +319,9 @@ library ("test_lib") {
             direction : "input";
         }
         pin ("RESET_B") {
+            direction : "input";
+        }
+        pin ("SET_B") {
             direction : "input";
         }
         pin ("Q") {
@@ -816,30 +358,44 @@ library ("test_lib") {
     }
 
     #[test]
-    fn parses_ff_group_with_clear() {
+    fn parses_units_and_ordered_delay_tables() {
         let lib = parse(MINI_LIB).unwrap();
-        let dfrtp = &lib.cells["DFRTP"];
-        let ff = dfrtp.ff.as_ref().unwrap();
+        assert_eq!(lib.time_unit_to_ns, 0.01);
+        assert_eq!(lib.cap_unit_to_pf, 0.002);
+        let arcs = &lib.cells["AND2"].pins["X"].arcs;
+        assert_eq!(arcs.len(), 2);
+        assert_eq!(arcs[0].related_pin, "A");
+        assert_eq!(arcs[1].related_pin, "B");
+        assert_eq!(arcs[0].kind, ArcKind::Combinational);
+        assert_eq!(arcs[1].kind, ArcKind::Combinational);
+        for (table, expected_rows) in [
+            (&arcs[0].cell_rise, [[0.10, 0.20], [0.30, 0.40]]),
+            (&arcs[0].cell_fall, [[0.11, 0.21], [0.31, 0.41]]),
+        ] {
+            let table = table.as_ref().unwrap();
+            assert_eq!(table.index1, [0.01, 0.5]);
+            assert_eq!(table.index2, [0.005, 0.2]);
+            assert_eq!(table.values, expected_rows);
+        }
+    }
+
+    #[test]
+    fn parses_ff_group_with_clear_and_preset() {
+        let lib = parse(MINI_LIB).unwrap();
+        let cell = &lib.cells["DFFRS"];
+        let ff = cell.ff.as_ref().unwrap();
         assert_eq!(ff.state_var, "IQ");
         assert_eq!(ff.clocked_on, "CLK");
         assert_eq!(ff.next_state, "D");
         assert_eq!(ff.clear.as_deref(), Some("!RESET_B"));
-        assert_eq!(ff.preset, None);
-        let q = &dfrtp.pins["Q"];
+        assert_eq!(ff.preset.as_deref(), Some("!SET_B"));
+        let q = &cell.pins["Q"];
         assert_eq!(q.arcs[0].kind, ArcKind::RisingEdge);
     }
 
     #[test]
-    fn malformed_syntax_returns_err_not_panic() {
-        // Missing '{' / ';' after the group header.
-        assert!(parse(r#"library ("test_lib") area : 6.256; }"#).is_err());
-        // Unclosed arg list — a '}' appears where ',' or ')' is expected.
-        assert!(parse(r#"library ("test_lib") { cell (1, 2, 3 }"#).is_err());
-        // Truncated complex-attr arg list, never closed.
-        assert!(parse(r#"library ("test_lib") { cell ("AND2") { pin ("A"#).is_err());
-        // Empty input entirely.
-        assert!(parse("").is_err());
-        // Member with neither ':' nor '(' after its name.
-        assert!(parse(r#"library ("test_lib") { cell ("AND2") { area } }"#).is_err());
+    fn reports_structural_parse_error() {
+        let err: LibertyError = parse("library (demo) {").unwrap_err();
+        assert_eq!(err.0, "unexpected token in group body: None");
     }
 }

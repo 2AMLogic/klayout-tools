@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
+import json
+from functools import partial
+
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from helpers.stream_reader_warnings import OFF_GRID_AREF_WARNING, write_warning_stream
+from klayout_tools.cli import main
 from klayout_tools.gen import GenError, generate
 
 _SG13G2_VARIANT = "ihp-sg13g2"
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
-def _make_install(root, variant):
-    (root / variant / "libs.tech").mkdir(parents=True)
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture()
@@ -91,6 +91,10 @@ def test_sg13g2_bjt_array_instantiates_pdk_hbt_cell(
     lay.read(str(output))
     top = lay.top_cell()
     assert sum(1 for _ in top.each_inst()) == 6
+    # Issue #5808: the reported scheme matches the produced hierarchy -- the
+    # sub-cell keeps the PDK cell's own name (no `__core` suffix).
+    assert report["subcell_naming_scheme"] == "pdk-cell-v1"
+    assert {top.layout().cell(i.cell_index).name for i in top.each_inst()} == {cell}
     m1 = lay.find_layer(8, 0)
     assert kdb.Region(top.begin_shapes_rec(m1)).count() == 6
     # Instances are disjoint (pitch = bbox + gap).
@@ -108,6 +112,44 @@ def test_sg13g2_bjt_array_default_flavor_is_npn13g2(tmp_path, sg13g2_pdk_root):
     )
     assert report["hbt"]["cell"] == "npn13G2"
     assert report["hbt"]["count"] == 9
+
+
+def test_sg13g2_bjt_array_reader_warnings_stay_off_stdout(
+    tmp_path, sg13g2_pdk_root, capfd
+):
+    """The PDK library read warns on stderr only (issue #9539): a library the
+    GDS reader warns about used to put its ``Warning:`` lines on stdout, ahead
+    of the ``--format json`` envelope."""
+    gds_dir = sg13g2_pdk_root / _SG13G2_VARIANT / "libs.ref" / "sg13g2_pr" / "gds"
+    gds_dir.mkdir(parents=True)
+    write_warning_stream(gds_dir / "sg13g2_pr.gds", child="npn13G2")
+
+    code = main(
+        [
+            "gen",
+            "bjt_array",
+            "--pdk",
+            _SG13G2_VARIANT,
+            "--pdk-root",
+            str(sg13g2_pdk_root),
+            "--params",
+            json.dumps({"rows": 1, "cols": 2}),
+            "-o",
+            str(tmp_path / "out.gds"),
+            "--format",
+            "json",
+        ]
+    )
+    captured = capfd.readouterr()
+    assert code == 0, captured.err
+    assert json.loads(captured.out)["hbt"] == {
+        "flavor": "npn13G2",
+        "cell": "npn13G2",
+        "source_gds": str(gds_dir / "sg13g2_pr.gds"),
+        "count": 2,
+    }
+    assert OFF_GRID_AREF_WARNING in captured.err
+    assert "Warning:" not in captured.out
 
 
 def test_sg13g2_bjt_array_missing_gds_is_actionable(tmp_path, sg13g2_pdk_root):

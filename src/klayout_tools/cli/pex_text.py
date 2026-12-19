@@ -14,7 +14,7 @@ from ..env_provenance import render_path_field
 
 # Issue #2686: the same one-line `label_layers:` text rendering `klt extract`
 # prints for its own echo, reused rather than copied.
-from .extract_cmd import _print_label_layers
+from .extract_text import print_label_layers
 
 
 def _print_submitted_text(report: dict) -> None:
@@ -62,6 +62,40 @@ def _print_mismatch(mismatch: dict | None, name: str) -> None:
     if mismatch["ngspice_message"]:
         print(f"  ngspice: {mismatch['ngspice_message']}")
     print(f"  {mismatch['detail']}")
+
+
+def _print_runset_engine(extraction: dict) -> None:
+    """The additive runset-engine line(s) (issues #6559, #6606): nothing for
+    the curated engine.
+
+    ``parasitics:`` renders the envelope's own ``parasitics_carried`` rather
+    than a constant: a plain runset leg carries none, but a merged leg
+    (``--deck <curated>``, issue #6606) attaches the curated parasitic network
+    to the runset devices, and its ``extraction.deck`` is that curated deck.
+    The substrate return is the one fact of that attachment a reader of the
+    cards cannot see from the leg's own nets, so it is named here as the
+    ``klt signoff`` citation names it."""
+    if not extraction.get("engine"):
+        return
+    uncarried = extraction.get("params_not_carried") or {}
+    correspondence = extraction.get("net_correspondence") or {}
+    if extraction.get("parasitics_carried"):
+        parasitics = (
+            f"carried ({correspondence.get('attached_card_count', 0)} cards, "
+            f"{len(correspondence.get('matched') or [])} nets matched)"
+        )
+    else:
+        parasitics = "none"
+    print(
+        f"engine: {extraction['engine']}  parasitics: {parasitics}  "
+        f"params_not_carried: {', '.join(sorted(uncarried)) or 'none'}"
+    )
+    substrate = correspondence.get("substrate_return")
+    if extraction.get("parasitics_carried") and substrate:
+        print(
+            f"substrate_return: {substrate.get('node')} "
+            f"(runset {substrate.get('runset') or 'unmatched'})"
+        )
 
 
 def _print_schematic_flatten(block: dict | None) -> None:
@@ -119,6 +153,79 @@ def _print_measurement(measurement: dict) -> None:
             )
 
 
+def _print_instance_params_not_carried(uncarried: dict[str, list[str]] | None) -> None:
+    """One ``instance_params_not_carried:`` line (issue #8196), or nothing
+    when the field is ``null`` (no reference netlist) or ``{}``: per shared
+    leaf model, the call-site parameters the reference sets that the
+    extracted cards leave at the subcircuit's own default."""
+    if not uncarried:
+        return
+    listed = "  ".join(
+        f"{model}({', '.join(params)})" for model, params in uncarried.items()
+    )
+    print(f"instance_params_not_carried: {listed}")
+
+
+def _print_device_delta(entries: list[dict] | None) -> None:
+    """One ``device_delta:`` line per entry (issue #9409), nothing when the
+    field is ``null`` (no reference netlist) or ``[]`` (every shared
+    parameter value agrees): the model, the parameter -- or, for a
+    ``--device-equivalence`` model, its expression -- the verdict, and each
+    side's values, as written for a parameter and as evaluated for an
+    expression (``-`` where a card's parameters could not evaluate it)."""
+    for entry in entries or ():
+        values = []
+        for side in ("reference", "extracted"):
+            listed = ", ".join(
+                "-"
+                if value is None
+                else value
+                if isinstance(value, str)
+                else f"{value:g}"
+                for value in entry[side]
+            )
+            values.append(f"{side}=[{listed}]")
+        print(
+            f"device_delta: {entry['model']}.{entry['parameter']}  "
+            f"[{entry['status']}]  " + "  ".join(values)
+        )
+
+
+def _graph_counts(graph: dict) -> str:
+    return (
+        f"graph_nets={graph['graph_derived_nets']}/{len(graph['nets'])}  "
+        f"legacy_nets={graph['legacy_nets']}"
+    )
+
+
+def _print_tops(tops: list | None) -> None:
+    """The text report's ``tops:`` section (issue #5494) -- nothing at all on
+    a single-top run, where ``tops`` is ``null``.
+
+    One line per ``--top`` in ``--top`` order, naming the cell, its own staged
+    extraction, its device/net counts and its ``body_bias`` verdict, so a
+    reader of the courtesy output can attribute the summed counts on the
+    ``extraction:`` line above to the tops that contributed them without
+    reaching for ``--format json``.
+    """
+    if not tops:
+        return
+    print(f"tops: {len(tops)}  ({', '.join(entry['top'] for entry in tops)})")
+    for entry in tops:
+        extraction = entry["extraction"]
+        print(
+            f"  {entry['top']}: {render_path_field(entry['netlist'])}  "
+            f"devices={extraction['device_count']}  "
+            f"nets={extraction['net_count']}  "
+            f"body_bias={entry['body_bias']['status']}"
+        )
+        if graph := extraction.get("resistance_graph"):
+            print(f"    {_graph_counts(graph)}")
+        for field in ("pin_count_mismatch", "flat_dut_mismatch", "pin_order_mismatch"):
+            if entry[field] is not None:
+                print(f"    {field}: {entry[field]['detail']}")
+
+
 def _print_text(report: dict) -> None:
     # Issue #1261: `layout`/`netlist`/`reference_netlist` are the
     # `{path, scope}` shape `env_provenance.repo_relative_path` defines --
@@ -146,8 +253,14 @@ def _print_text(report: dict) -> None:
         f"extraction: deck={extraction['deck']}  "
         f"devices={extraction['device_count']}  nets={extraction['net_count']}"
     )
+    # Additive (issue #5494): only printed for a multi-top run, where the
+    # counts above are sums over every `--top` and `netlist:` names the
+    # combined file. Nothing is printed for a single-top run.
+    _print_tops(report.get("tops"))
+    # Additive (issues #6559, #6606): only printed for a runset-engine leg.
+    _print_runset_engine(extraction)
     # Additive (issue #2686): only printed when --label-layer was given.
-    _print_label_layers(extraction.get("label_layers"))
+    print_label_layers(extraction.get("label_layers"))
     # Additive (issue #976): only printed when --critical-net was given.
     critical_nets = extraction.get("critical_nets")
     if critical_nets:
@@ -158,13 +271,7 @@ def _print_text(report: dict) -> None:
     # Additive (issue #4037): only printed when --resistance-graph was given.
     resistance_graph = extraction.get("resistance_graph")
     if resistance_graph is not None:
-        graph_nets = [
-            n for n in resistance_graph["nets"] if n["resistance_source"] == "graph"
-        ]
-        print(
-            f"resistance_graph: on  graph_nets={len(graph_nets)}/"
-            f"{len(resistance_graph['nets'])}"
-        )
+        print(f"resistance_graph: on  {_graph_counts(resistance_graph)}")
     # Additive (issue #988): only printed when --mom-rlc-net was given.
     mom_rlc_override = extraction.get("mom_rlc_override")
     if mom_rlc_override is not None:
@@ -190,6 +297,12 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2890): only printed when both sides declare the same
     # pins in a different order.
     _print_mismatch(report.get("pin_order_mismatch"), "pin_order_mismatch")
+    # Additive (issue #8196): only printed when the reference sets call-site
+    # parameters the extracted cards of a shared model do not carry.
+    _print_instance_params_not_carried(report.get("instance_params_not_carried"))
+    # Additive (issue #9409): only printed when a shared parameter's value
+    # differs or cannot be evaluated, or for a `--device-equivalence` model.
+    _print_device_delta(report.get("device_delta"))
 
     testbenches = report["testbenches"]
     if testbenches:

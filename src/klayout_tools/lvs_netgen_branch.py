@@ -2,13 +2,15 @@
 
 The ``engine == "netgen"`` arm of :func:`klayout_tools.lvs.run_lvs`, split out
 so ``lvs.py`` stays under its size ceiling. Like ``lvs_netgen.py`` this module
-has no load-time dependency on ``lvs.py``: ``LvsError`` and
-``_apply_reference_placeholder_values`` are imported inside the function.
+has no load-time dependency on ``lvs.py``: ``LvsError`` and the two
+placeholder-value exclusions (``lvs_placeholder_values``) are imported inside
+the function.
 ``lvs.py`` re-imports :func:`_run_netgen_engine_branch` at module scope.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .lvs_netgen import (
@@ -17,6 +19,7 @@ from .lvs_netgen import (
     _resolve_netgen_setup,
     _run_netgen_lvs,
 )
+from .lvs_netgen_sources import discard_unseen_preparation, netgen_source_inputs
 
 
 def _run_netgen_engine_branch(
@@ -30,6 +33,10 @@ def _run_netgen_engine_branch(
     reference_circuit: Any,
     reference_device_bulk: Any,
     reference_placeholder_classes: Any,
+    layout_placeholder_classes: Any = None,
+    layout_hash_source: Any = None,
+    ref_stage: Any = None,
+    unseen: Sequence[list[Any]] = (),
 ) -> tuple[Any, ...]:
     """The ``engine == "netgen"`` branch of :func:`run_lvs` (issue #5161).
 
@@ -37,8 +44,25 @@ def _run_netgen_engine_branch(
     ``counts`` / ``net_correspondence`` the klayout branch builds inline.
     Returns ``(status, mismatches, engine_version, netgen_binary,
     net_correspondence, counts, placeholder_warnings)``.
+
+    ``unseen`` are the in-memory preparation disclosures (power-only
+    prune, port-alias join) of the caller's lists; they are emptied when Netgen
+    is handed the original source files, which those transforms never touched
+    (:func:`~klayout_tools.lvs_netgen_sources.discard_unseen_preparation`).
+
+    ``layout_placeholder_classes`` (issue #9361) is the
+    ``layout.form: "subckt-call"`` conversion's placeholder report, excluded
+    the same way the reference side's is -- but only on the serialized-SPICE
+    route: the direct-source route hands Netgen the original ``X`` cards,
+    whose classes are the PDK subcircuit names a converted class never
+    reaches, so a ``property ... delete`` for one would name a class Netgen
+    does not have.
     """
-    from .lvs import LvsError, _apply_reference_placeholder_values
+    from .lvs import LvsError
+    from .lvs_placeholder_values import (
+        _apply_layout_placeholder_values,
+        _apply_reference_placeholder_values,
+    )
 
     # `engine == "netgen"` -- the only other `SUPPORTED_ENGINES` member.
     # Netlist-vs-netlist only (see this module's docstring): no magic
@@ -115,6 +139,25 @@ def _run_netgen_engine_branch(
     # resolved path is both what gets spawned and what
     # `environment.netgen_binary` records below.
     netgen_binary = _resolve_netgen_binary(opts.options, request_dir)
+    source_inputs = netgen_source_inputs(
+        request=request,
+        opts=opts,
+        layout_hash_source=layout_hash_source,
+        layout_circuit=layout_circuit,
+        ref_stage=ref_stage,
+        reference_circuit=reference_circuit,
+    )
+    discard_unseen_preparation(source_inputs, *unseen)
+    if source_inputs is None:
+        # Issue #9361: the layout-side twin of the exclusion above, carried
+        # into the generated setup the same way.
+        placeholder_warnings += _apply_layout_placeholder_values(
+            layout_placeholder_classes,
+            layout_netlist,
+            reference_netlist,
+            mutate_classes=False,
+            netgen_exclusions=netgen_exclusions,
+        )
     status, mismatches, engine_version = _run_netgen_lvs(
         layout_netlist=layout_netlist,
         layout_circuit=layout_circuit,
@@ -124,6 +167,7 @@ def _run_netgen_engine_branch(
         timeout_s=timeout_s,
         binary=netgen_binary,
         excluded_properties=netgen_exclusions,
+        source_inputs=source_inputs,
     )
     layout_net_count = sum(1 for _ in layout_circuit.each_net())
     reference_net_count = sum(1 for _ in reference_circuit.each_net())

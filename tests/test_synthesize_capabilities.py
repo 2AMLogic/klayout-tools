@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import synthesize, synthesize_library_hint
 from klayout_tools.place_and_route import _reject_unsupported_netlist_constructs
 from test_synthesize import (
     _abs_path,
     _base_request,
-    _isolate_pdk,
     _make_pdk_install,
     _stub_yosys_success,
     _write_request,
@@ -78,6 +78,7 @@ def test_gf180_7t_activates_constraints_and_constant_mapping(tmp_path, monkeypat
     assert (
         "clean\nsetundef -zero\n"
         f"hilomap -hicell {_LIBRARY}__tieh Z -locell {_LIBRARY}__tiel ZN\n"
+        "clean\n"
         "tee -q -o "
     ) in script
     constr = Path(_abs_path(report["script_path"], tmp_path)).with_name(

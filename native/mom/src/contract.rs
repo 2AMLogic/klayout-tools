@@ -134,6 +134,53 @@ pub struct ConductorRequest {
     /// be worse than refusing).
     #[serde(default)]
     pub conductivity_s_per_m: Option<f64>,
+    /// Exact outlines of this conductor's shapes that are not axis-aligned
+    /// boxes (issue #9434), in the order the Python layer matched them.
+    /// `boxes` stays the capacitance geometry (every shape's bbox) and is
+    /// unchanged; `polygons` is consulted only by the PEEC/full-wave path
+    /// classifier, and only when its length equals `boxes.len()` -- i.e.
+    /// every shape arrived as an outline. A single constant-width polygon
+    /// whose legs run along x, y or the two 45-degree diagonals is then read
+    /// as drawn (an octagonal spiral), instead of as its bbox; anything else
+    /// is refused with a message naming the condition. Empty (the default)
+    /// for every pre-#9434 request: nothing changes.
+    #[serde(default)]
+    pub polygons: Vec<PolygonRequest>,
+}
+
+#[cfg(test)]
+impl ConductorRequest {
+    /// A box-only conductor -- the request shape every fixture built before
+    /// `polygons` existed (issue #9434).
+    pub(crate) fn from_boxes(
+        name: impl Into<String>,
+        boxes: Vec<BoxRequest>,
+        conductivity_s_per_m: Option<f64>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            boxes,
+            conductivity_s_per_m,
+            polygons: Vec::new(),
+        }
+    }
+}
+
+/// One exact polygon outline (issue #9434): the shape a non-rectangular GDS
+/// shape actually has, where [`BoxRequest`] carries only its bbox.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+pub struct PolygonRequest {
+    /// Outline vertices in order (either orientation), micrometres, in the
+    /// xy-plane. The last point is not a repeat of the first.
+    pub points_um: Vec<[f64; 2]>,
+    /// Every hole's outline, same convention as `points_um`. The PEEC path
+    /// refuses a non-empty list: a winding with a hole is not a trace.
+    #[serde(default)]
+    pub holes_um: Vec<Vec<[f64; 2]>>,
+    /// z-extent of the extruded outline, micrometres (`z1_um > z0_um`: a
+    /// flat plate has no cross-section to carry current).
+    pub z0_um: f64,
+    pub z1_um: f64,
 }
 
 /// One axis-aligned rectangular prism contributing surface to a conductor.
@@ -299,4 +346,9 @@ pub struct SParameters {
 /// Issue #894 adds `FullWavePoint::s_parameters` (`null`/omitted unless the
 /// request set exactly two `ports`) under the same "purely additive, no
 /// bump" convention #893 established.
+///
+/// Issue #9434 adds the *request*-side `ConductorRequest::polygons` (exact
+/// outlines of a conductor's non-box shapes; empty unless the Python layer
+/// matched a non-box shape) and changes no response field at all, so it
+/// earns no bump either: a request without it solves exactly as before.
 pub const RESPONSE_SCHEMA_VERSION: u32 = 2;

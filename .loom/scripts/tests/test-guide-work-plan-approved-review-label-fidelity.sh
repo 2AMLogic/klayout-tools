@@ -29,22 +29,25 @@
 # the wrong label — is worth permanently guarding against, mirroring the
 # fixture-based approach `test-guide-work-plan-ready-open-pr-exclude.sh`
 # already uses for the "Ready" section's open-linked-PR exclusion. This suite
-# is that guard: it feeds `render_plan_body()` two DISJOINT, clearly-labeled
-# `gh pr list` fixtures (one for `loom:pr`, one for `loom:review-requested`)
+# is that guard: it feeds `render_plan_body()` ONE open-PR inventory fixture
+# carrying two DISJOINT label sets (`loom:pr` and `loom:review-requested`)
 # and asserts the four sections built from them never cross-contaminate:
 #
-#   1. STRUCTURE: `review` and `approved_json` are two DISTINCT queries
-#      (`--label "loom:review-requested"` vs `--label "loom:pr"`), and
-#      `held` is derived from `approved_json` (not a third query) — so the
-#      three can never silently start sharing one label filter.
-#   2. THE REGRESSION, executed rather than grepped: PRs that only exist in
-#      the `loom:pr` fixture appear in "Approved (Awaiting Merge)" (and, if
-#      also `loom:operator`, in "Operator Attention") but NEVER in "PRs
-#      Awaiting Review".
-#   3. THE MIRROR CASE: PRs that only exist in the `loom:review-requested`
-#      fixture appear in "PRs Awaiting Review" but NEVER in "Approved
-#      (Awaiting Merge)" or "Operator Attention" — even though both fixtures
-#      are `--state open` and could otherwise share a naive listing.
+#   1. STRUCTURE: `review` and `approved_json` are two DISTINCT label filters
+#      over the one open-PR inventory (`loom:review-requested` vs
+#      `loom:pr`; #16147 moved `review` off its own search-backed labelled
+#      query, which could silently omit an open PR the index had dropped),
+#      no executable labelled `pr list` query remains, and `held` is derived
+#      from `approved_json` (not a third filter) — so the three can never
+#      silently start sharing one label filter.
+#   2. THE REGRESSION, executed rather than grepped: PRs that only carry
+#      `loom:pr` appear in "Approved (Awaiting Merge)" (and, if also
+#      `loom:operator`, in "Operator Attention") but NEVER in "PRs Awaiting
+#      Review".
+#   3. THE MIRROR CASE: PRs that only carry `loom:review-requested` appear
+#      in "PRs Awaiting Review" but NEVER in "Approved (Awaiting Merge)" or
+#      "Operator Attention" — even though every row comes from the same
+#      `--state open` fetch and could otherwise share a naive filter.
 #
 # Hermetic: `gh` is stubbed with fixture JSON; only the real `jq` binary is
 # invoked (skipped if unavailable) — no forge/network calls.
@@ -53,14 +56,14 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve the installed path first (consumer repos, and Loom's own dogfooded
 # checkout), falling back to the defaults/ source-tree path (a bare source
 # checkout with no .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -74,6 +77,7 @@ fi
 # closing `}` is the first line starting at column 0 after the opening line
 # (its nested `section()`/`count()` helpers are indented).
 RPB_BODY="$(awk '/^render_plan_body\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
+HELPERS_BODY="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_MD")" || exit 1
 
 if [[ -z "$RPB_BODY" ]]; then
     fail "could not extract render_plan_body() body from guide.md"
@@ -84,35 +88,49 @@ pass "render_plan_body() body extracted from $GUIDE_MD"
 
 # ---------------------------------------------------------------------------
 # Test 1: STRUCTURE — review and approved_json are two distinct label
-# queries; held is derived from approved_json, not a third query.
+# filters over the one inventory; held is derived from approved_json.
 # ---------------------------------------------------------------------------
 echo ""
 echo "Test 1: 'review' and 'approved_json' use distinct, non-overlapping label filters"
 
-if grep -q 'review=\$("\$GH_READ" pr list --label "loom:review-requested"' <<<"$RPB_BODY"; then
-    pass "review= queries --label \"loom:review-requested\""
+# #16147: `review` is a jq FILTER of the one open-PR inventory (it was its
+# own search-backed labelled query, which could silently omit an open PR the
+# index had dropped) — so the label separation this suite guards lives in
+# the two filters over the SAME fetch.
+if grep -qF 'review=$(printf '"'"'%s'"'"' "$pr_inventory" | jq -r' <<<"$RPB_BODY" \
+   && grep -A1 '^  review=' <<<"$RPB_BODY" | grep -qF 'select(any(.labels[]?.name; . == "loom:review-requested"))'; then
+    pass "review= filters the open-PR inventory on the loom:review-requested label"
 else
-    fail "expected review= to query --label \"loom:review-requested\""
+    fail "expected review= to derive from the inventory with a loom:review-requested label filter"
 fi
 
-if grep -q 'approved_json=\$("\$GH_READ" pr list --label "loom:pr"' <<<"$RPB_BODY"; then
-    pass "approved_json= queries --label \"loom:pr\""
+# #14785: approved_json is now a jq FILTER of the one open-PR inventory
+# (selecting the loom:pr label), not its own labelled query — the distinct
+# label separation this suite guards moves into the derivation.
+if grep -qF 'pr list --state open --limit 200' <<<"$RPB_BODY" \
+   && grep -qF 'approved_json=$(printf '"'"'%s'"'"' "$pr_inventory" | jq -c' <<<"$RPB_BODY" \
+   && grep -A2 'approved_json=$(printf' <<<"$RPB_BODY" | grep -qF 'select(any(.labels[]?.name; . == "loom:pr"))'; then
+    pass "approved_json= filters the open-PR inventory on the loom:pr label"
 else
-    fail "expected approved_json= to query --label \"loom:pr\""
+    fail "expected approved_json= to derive from the inventory with a loom:pr label filter"
 fi
 
-PR_REVIEW_QUERY_COUNT="$(grep -c 'pr list --label "loom:review-requested"' <<<"$RPB_BODY" || true)"
-if [[ "$PR_REVIEW_QUERY_COUNT" -eq 1 ]]; then
-    pass "exactly one 'pr list --label \"loom:review-requested\"' query in render_plan_body()"
+# Count executable queries only (`$GH_READ" pr list …`): the #16147 comment
+# block names the retired labelled fetch in prose, and prose is not a query.
+PR_REVIEW_QUERY_COUNT="$(grep -cF '"$GH_READ" pr list --label "loom:review-requested"' <<<"$RPB_BODY" || true)"
+if [[ "$PR_REVIEW_QUERY_COUNT" -eq 0 ]]; then
+    pass "no executable 'pr list --label \"loom:review-requested\"' query left in render_plan_body() (derived, not queried — #16147)"
 else
-    fail "expected exactly one 'pr list --label \"loom:review-requested\"' query, found $PR_REVIEW_QUERY_COUNT"
+    fail "expected zero 'pr list --label \"loom:review-requested\"' queries in the render, found $PR_REVIEW_QUERY_COUNT"
 fi
 
-PR_LOOM_PR_QUERY_COUNT="$(grep -c 'pr list --label "loom:pr"' <<<"$RPB_BODY" || true)"
-if [[ "$PR_LOOM_PR_QUERY_COUNT" -eq 1 ]]; then
-    pass "exactly one 'pr list --label \"loom:pr\"' query in render_plan_body() (no second query added)"
+# Count executable queries only (`$GH_READ" pr list …`): the #14785 comment
+# block quotes the retired labelled fetch in prose, and prose is not a query.
+PR_LOOM_PR_QUERY_COUNT="$(grep -cF '"$GH_READ" pr list --label "loom:pr"' <<<"$RPB_BODY" || true)"
+if [[ "$PR_LOOM_PR_QUERY_COUNT" -eq 0 ]]; then
+    pass "no executable 'pr list --label \"loom:pr\"' query left in render_plan_body() (derived, not queried)"
 else
-    fail "expected exactly one 'pr list --label \"loom:pr\"' query, found $PR_LOOM_PR_QUERY_COUNT"
+    fail "expected zero executable 'pr list --label \"loom:pr\"' queries, found $PR_LOOM_PR_QUERY_COUNT"
 fi
 
 if grep -q '^  held=\$(printf .%s. "\$approved_json"' <<<"$RPB_BODY"; then
@@ -163,28 +181,26 @@ chmod +x "$GH_STUB"
 mkdir -p "$TMPROOT/fixtures"
 FIX="$TMPROOT/fixtures"
 
-# `loom:pr` fixture: #9001 (no operator hold) and #9002 (loom:operator hold).
-# Neither number appears in the loom:review-requested fixture below — the
-# two sets are deliberately disjoint so any cross-contamination is
-# unambiguous.
-cat > "$FIX/pr-loom_pr.json" <<'JSON'
+# The ONE open-PR inventory fixture (the unlabelled `pr list --state open`
+# fetch that BOTH `approved_json` (#14785) and `review` (#16147) filter). Two
+# disjoint label sets share it, exactly as they share the live repository:
+#   loom:pr — #9001 (no operator hold), #9002 (loom:operator hold);
+#   loom:review-requested — #9003 and #9004, genuinely mid-review, never
+#   approved.
+# Each number carries exactly one of the two labels, so any
+# cross-contamination between the filters is unambiguous. No labelled
+# `pr-loom_pr.json` / `pr-loom_review-requested.json` fixture exists: the
+# stub answers those retired queries with `[]`.
+cat > "$FIX/pr-.json" <<'JSON'
 [
-  {"number":9001,"title":"Approved, no operator hold","labels":[{"name":"loom:pr"}],"closingIssuesReferences":[]},
-  {"number":9002,"title":"Approved, under operator hold","labels":[{"name":"loom:pr"},{"name":"loom:operator"}],"closingIssuesReferences":[]}
+  {"number":9001,"title":"Approved, no operator hold","state":"open","labels":[{"name":"loom:pr"}],"closingIssuesReferences":[],"body":""},
+  {"number":9002,"title":"Approved, under operator hold","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:operator"}],"closingIssuesReferences":[],"body":""},
+  {"number":9003,"title":"Still awaiting Judge review (A)","state":"open","labels":[{"name":"loom:review-requested"}],"closingIssuesReferences":[],"body":""},
+  {"number":9004,"title":"Still awaiting Judge review (B)","state":"open","labels":[{"name":"loom:review-requested"}],"closingIssuesReferences":[],"body":""}
 ]
 JSON
 
-# `loom:review-requested` fixture: #9003 and #9004 — genuinely mid-review,
-# never approved. Same --state open scope as the fixture above; only the
-# label differs.
-cat > "$FIX/pr-loom_review-requested.json" <<'JSON'
-[
-  {"number":9003,"title":"Still awaiting Judge review (A)"},
-  {"number":9004,"title":"Still awaiting Judge review (B)"}
-]
-JSON
-
-RENDER="$(LOOM_FIXTURE_DIR="$FIX" GH_READ="$GH_STUB" RPB_SRC="$RPB_BODY" bash -c 'eval "$RPB_SRC"; render_plan_body')"
+RENDER="$(LOOM_FIXTURE_DIR="$FIX" GH_READ="$GH_STUB" HELPERS_SRC="$HELPERS_BODY" RPB_SRC="$RPB_BODY" bash -c 'eval "$HELPERS_SRC"; eval "$RPB_SRC"; render_plan_body')"
 
 if [[ -z "$RENDER" ]]; then
     fail "render_plan_body() produced no output against the fixtures (harness broken)"
@@ -197,8 +213,8 @@ REVIEW_BODY="$(awk '/^## PRs Awaiting Review/{flag=1; next} /^## /{flag=0} flag'
 APPROVED_BODY="$(awk '/^## Approved/{flag=1; next} /^## /{flag=0} flag' <<<"$RENDER")"
 
 # ---------------------------------------------------------------------------
-# Test 2 (AC): loom:pr-fixture PRs land in Approved (and, if loom:operator,
-# in Operator Attention) but NEVER in PRs Awaiting Review.
+# Test 2 (AC): PRs carrying only loom:pr land in Approved (and, if
+# loom:operator, in Operator Attention) but NEVER in PRs Awaiting Review.
 # ---------------------------------------------------------------------------
 echo ""
 echo "Test 2: loom:pr PRs render into Approved/Operator-Attention, never into PRs Awaiting Review"
@@ -209,13 +225,13 @@ else
     fail "#9001 (loom:pr) should appear in Approved (Awaiting Merge)"
 fi
 
-if grep -q '#9002' <<<"$APPROVED_BODY"; then
+if grep -Fxq -- '- **#9002**: Approved, under operator hold *(held)*' <<<"$APPROVED_BODY"; then
     pass "#9002 (loom:pr + loom:operator) appears in Approved (Awaiting Merge)"
 else
     fail "#9002 (loom:pr + loom:operator) should appear in Approved (Awaiting Merge)"
 fi
 
-if grep -q '#9002' <<<"$HELD_BODY"; then
+if grep -Fxq -- '- **#9002**: Approved, under operator hold *(held)*' <<<"$HELD_BODY"; then
     pass "#9002 (loom:operator) appears in Operator Attention: Merge-Risk-Hold Pileup"
 else
     fail "#9002 (loom:operator) should appear in Operator Attention: Merge-Risk-Hold Pileup"
@@ -234,8 +250,8 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Test 3 (mirror): loom:review-requested-fixture PRs land in PRs Awaiting
-# Review but NEVER in Approved / Operator Attention.
+# Test 3 (mirror): PRs carrying only loom:review-requested land in PRs
+# Awaiting Review but NEVER in Approved / Operator Attention.
 # ---------------------------------------------------------------------------
 echo ""
 echo "Test 3: loom:review-requested PRs render into PRs Awaiting Review, never into Approved/Operator-Attention"

@@ -76,6 +76,10 @@ chmod +x "$STUB_DIR/gh"
 # falls back to the origin-only-checkout rule.
 cat > "$STUB_DIR/daemon" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$1 $2" == "forge journal-pr-opened" ]]; then
+  echo "$3" >> "$LOOM_TEST_STUB_DIR/created"
+  exit 0
+fi
 echo "error: unrecognized subcommand" >&2
 exit 2
 STUB
@@ -87,6 +91,8 @@ exit 0
 STUB
 chmod +x "$STUB_DIR/version-check-ok.sh"
 
+ln -s "$STUB_DIR/daemon" "$STUB_DIR/loom-daemon"
+export LOOM_TRACE_CONTEXT_FILE="$STUB_DIR/trace"
 export LOOM_TEST_STUB_DIR="$STUB_DIR"
 export PATH="$STUB_DIR:$PATH"
 export LOOM_FORGE_TYPE=github
@@ -108,6 +114,7 @@ reset_fixtures() {
   rm -f "$STUB_DIR"/gh-calls.log "$STUB_DIR"/create-err.txt "$STUB_DIR"/payload-*.json
   rm -f "$STUB_DIR"/default-fail "$STUB_DIR"/rest-fail "$STUB_DIR"/labels-fail
   : > "$STUB_DIR/gh-calls.log"
+  : > "$STUB_DIR/created"
 }
 
 run_create_pr() {
@@ -147,6 +154,8 @@ assert_eq '["loom:review-requested"]' "$(jq -c .labels "$STUB_DIR/payload-labels
 assert_contains "$STDERR" "$RATE_LIMIT_ERR" "T1: the GraphQL rejection is still surfaced on stderr"
 assert_contains "$STDERR" "#9226" "T1: stderr announces the REST retry"
 
+assert_eq "4242" "$(cat "$STUB_DIR/created")" "REST creation credited despite footer failure"
+
 # T2: explicit --base and --draft carry through to the REST payload.
 reset_fixtures
 echo "$RATE_LIMIT_ERR" > "$STUB_DIR/create-err.txt"
@@ -154,7 +163,7 @@ run_create_pr --title "t" --body "b" --head feature/issue-78 --base release --dr
 assert_eq "0" "$EXIT_CODE" "T2: rate-limited --draft create -> exit 0"
 assert_eq "release" "$(payload .base)" "T2: --base is used verbatim"
 assert_eq "true" "$(payload .draft)" "T2: --draft -> draft:true"
-assert_eq "0" "$(calls_matching '^api repos/owner/repo --jq')" "T2: no default-branch lookup when --base is given"
+assert_eq "0" "$(calls_matching '^api repos/owner/repo --jq \.default_branch')" "T2: no default-branch lookup when --base is given"
 assert_eq "0" "$(calls_matching '/labels')" "T2: no labels requested -> no labels POST"
 
 # T3/T4: a NON-rate-limit failure makes no REST call and keeps today's exit 1.
@@ -206,6 +215,7 @@ assert_eq "https://github.com/owner/repo/pull/1111" "$STDOUT" "T8: stdout is gh 
 assert_eq "0" "$(calls_matching 'api --method POST')" "T8: no REST POST on success"
 
 echo ""
+assert_eq "1111" "$(cat "$STUB_DIR/created")" "GraphQL creation credited despite footer failure"
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then
   echo -e "${RED}$TESTS_FAILED test(s) failed${NC}"

@@ -4,13 +4,8 @@ Implements the Phase 2 decisions from
 ``docs/design/remote-sim-backend-spike.md`` (decisions 1-4, "Minimal-
 credential host profile and IAM shape", and "Guardrail mechanics" SS2-3):
 
-- A **direct EC2 API launcher** (``run-instances``/``terminate-instances``),
-  not a call into ``repo:remote``'s ``up``/``down`` (that tool provisions a
-  named, reused, persistent dev box -- the opposite shape from "one
-  disposable instance per job"; see decision 1). The AWS CLI subprocess
-  pattern and the cost-gate/idle-shutdown-guard *design* are reused from
-  ``.claude/skills/repo/scripts/repo-remote.sh``, but no code here calls that
-  script.
+- A **direct EC2 API launcher** uses the AWS CLI to create and terminate
+  a disposable instance for each job (decision 1).
 - **One instance sized for the whole requested corner matrix** (decision 2),
   via :func:`select_instance_type`.
 - **Cold, per-job instances** (decision 3) -- :class:`RemoteLauncher` has no
@@ -26,12 +21,9 @@ credential host profile and IAM shape", and "Guardrail mechanics" SS2-3):
   :func:`build_run_instances_args`, which never emits
   ``--iam-instance-profile`` unless one is explicitly passed in (the
   documented S3-fallback escape hatch, owned by a future issue).
-- **Idle-shutdown baked into the AMI**, a materially shorter window than
-  ``repo:remote``'s 120-minute default -- see :data:`DEFAULT_IDLE_MINUTES`
-  and :func:`idle_guard_install_script` (installed at AMI-build time by
-  ``scripts/aws/build-remote-sim-ami.sh``, not injected as launch-time
-  user-data -- "baked into the AMI" per the design note, not
-  "re-derived per launch").
+- **Idle-shutdown baked into the AMI** by ``scripts/aws/build-remote-sim-ami.sh``
+  at image-build time. See :data:`DEFAULT_IDLE_MINUTES` and
+  :func:`idle_guard_install_script`.
 - **Teardown guaranteed on all failure paths, two independent mechanisms**:
   (a) :class:`RemoteLauncher` is a context manager whose ``__exit__`` always
   calls :meth:`RemoteLauncher.terminate`, covering normal completion and any
@@ -89,39 +81,29 @@ from typing import Any
 
 from .pdk_families import family_subset, pdk_variant_family
 
-#: Step 2 of :func:`load_ami_manifest`'s 4-step resolution order -- an
-#: explicit manifest path, consulted when no ``manifest_path`` argument
-#: (``request.remote.ami_manifest``, plumbed through by ``sim.py``'s
-#: ``_run_remote``) is given. Mirrors ``pdk.py``'s ``$PDK_ROOT`` convention
-#: (issue #370).
+#: Step 2 of :func:`load_ami_manifest`'s 4-step resolution order: an
+#: explicit manifest path, used when no ``manifest_path`` argument
+#: (``request.remote.ami_manifest``) is given. Mirrors ``pdk.py``'s
+#: ``$PDK_ROOT`` convention (issue #370).
 AMI_MANIFEST_ENV_VAR = "KLT_AMI_MANIFEST"
 
 #: Step 3 of :func:`load_ami_manifest`'s resolution order -- where
 #: ``scripts/aws/build-remote-sim-ami.sh`` additionally writes an
 #: operator-built AMI's manifest (alongside the repo checkout's own
-#: ``data/`` copy) so it is usable from *any* ``klt`` install on that
-#: machine immediately, no release required (issue #370 -- a tool-installed
-#: ``klt`` resolves :data:`DEFAULT_MANIFEST_PATH` inside its own installed
-#: package-data dir, never an operator's checkout).
+#: ``data/`` copy), usable from *any* ``klt`` install on that machine
+#: immediately, no release required (issue #370).
 USER_MANIFEST_PATH: Path = Path(
     "~/.config/klt/remote-sim-ami-manifest.json"
 ).expanduser()
 
-#: Step 4 (final fallback) of :func:`load_ami_manifest`'s resolution order:
-#: <repo root>/data/remote-sim-ami-manifest.json -- this file lives at
-#: <repo root>/src/klayout_tools/remote_launcher.py. Mirrors kb.py's
-#: DEFAULT_KB_ROOT convention: walk up from this module's own location so the
-#: module works the same from an installed wheel's source checkout or a repo
-#: clone; every function also accepts an explicit path override for tests.
-#: For a tool-installed ``klt`` (uv tool / pipx / pip) this resolves inside
-#: the installed package's own data dir -- the historically sole location,
-#: now the last-resort fallback behind :data:`USER_MANIFEST_PATH` and
-#: :data:`AMI_MANIFEST_ENV_VAR`.
-DEFAULT_MANIFEST_PATH: Path = (
-    Path(__file__).resolve().parent.parent.parent
-    / "data"
-    / "remote-sim-ami-manifest.json"
-)
+# The wheel bundles the published manifest inside the package. In a source
+# checkout the canonical file lives at the repository root under data/.
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_MANIFEST_FILE = Path("data") / "remote-sim-ami-manifest.json"
+DEFAULT_MANIFEST_PATH: Path = _PACKAGE_DIR / _MANIFEST_FILE
+if _PACKAGE_DIR.parent.name == "src" and not DEFAULT_MANIFEST_PATH.is_file():
+    DEFAULT_MANIFEST_PATH = _PACKAGE_DIR.parent.parent / _MANIFEST_FILE
+
 
 #: PDK combinations the AMI build pipeline maintains (per #264's acceptance
 #: criteria, extended to SG13G2 by #2573). Not every historical PDK klt
@@ -133,9 +115,8 @@ DEFAULT_MANIFEST_PATH: Path = (
 #: ``"ihp-sg13g2"`` (see ``pdk_families.PDK_VARIANT_FAMILY_ALIASES``), which
 #: never equals its manifest key, so it always goes through
 #: :func:`ami_pdk_key`'s family-reduction path -- the same shape as
-#: ``"gf180mcuC"`` -> ``"gf180mcu"``, not sky130's variant/key coincidence.
-#: ``scripts/aws/build-remote-sim-ami.sh --pdk sg13g2`` is the matching build
-#: invocation.
+#: ``"gf180mcuC"`` -> ``"gf180mcu"``, not sky130's variant/key coincidence
+#: (build invocation: ``--pdk sg13g2``).
 SUPPORTED_PDKS: tuple[str, ...] = ("sky130A", "gf180mcu", "sg13g2")
 
 #: The PDK **families** the remote backend's baked-AMI transport covers, used
@@ -145,19 +126,18 @@ SUPPORTED_PDKS: tuple[str, ...] = ("sky130A", "gf180mcu", "sg13g2")
 #: A deliberate, declared *narrowing* of
 #: :data:`klayout_tools.pdk_families.KNOWN_PDK_FAMILIES` (issue #2026): the
 #: remote AMI pipeline genuinely maintains fewer families than the toolkit
-#: supports locally, which is a legitimate subsystem-specific support decision
-#: -- but it is now spelled as a subset rather than as an independent literal,
-#: so "narrowed on purpose" is distinguishable from "typo'd or forgotten" at
-#: this definition site and :func:`~klayout_tools.pdk_families.family_subset`
-#: rejects a non-family name at import time.
+#: supports locally, a legitimate subsystem-specific support decision --
+#: but spelled as a subset rather than an independent literal, so
+#: "narrowed on purpose" is distinguishable from "typo'd or forgotten"
+#: here, and ``family_subset`` rejects a non-family name at import time.
 #:
-#: This module deliberately imports nothing else from the package (it shells
-#: out to the AWS CLI and reads a JSON manifest); ``pdk_families`` is a leaf
-#: module whose only imports are stdlib, so depending on it pulls in no PDK
-#: subsystem -- previously this list was duplicated precisely to avoid such a
+#: This module deliberately imports nothing else from the package (it
+#: shells out to the AWS CLI and reads a JSON manifest); ``pdk_families``
+#: is a stdlib-only leaf, so depending on it pulls in no PDK subsystem --
+#: previously this list was duplicated precisely to avoid such a
 #: dependency. Ordering is no longer load-bearing either: :func:`ami_pdk_key`
-#: classifies via :func:`~klayout_tools.pdk_families.pdk_variant_family` and
-#: then tests membership, so there is no longest-prefix-first requirement.
+#: classifies via ``pdk_variant_family`` then tests membership, so there is
+#: no longest-prefix-first requirement.
 _AMI_PDK_FAMILIES: frozenset[str] = family_subset("gf180mcu", "sky130", "sg13g2")
 
 #: ``c7i`` instance-family sizing ladder: (name, vcpu count), ascending.
@@ -177,15 +157,8 @@ _C7I_LADDER: tuple[tuple[str, int], ...] = (
     ("c7i.48xlarge", 192),
 )
 
-#: Approximate on-demand USD/hour by instance type, curated the same way
-#: ``repo-remote.sh``'s ``estimate_cost`` is (a hand-maintained table with an
-#: approximate fallback, never a silent zero) -- extended here with the
-#: ``c7i`` family entries that table lacks (see the design note's guardrail
-#: mechanics SS1 and "Open questions for Phase 2" -> "Instance-type table
-#: maintenance"). Values are ballpark us-east-1 on-demand list prices at
-#: time of writing; a caller that needs a tighter number should treat
-#: ``estimated_hourly_cost_usd``'s pairing with ``approximate`` in
-#: :func:`estimate_cost`'s return value as authoritative about precision.
+#: Approximate us-east-1 on-demand USD/hour at the time the table was
+#: compiled. :func:`estimate_cost` flags estimates derived from a fallback.
 _ON_DEMAND_HOURLY_USD: dict[str, float] = {
     "c7i.large": 0.1071,
     "c7i.xlarge": 0.1785,
@@ -209,7 +182,7 @@ _ON_DEMAND_HOURLY_USD: dict[str, float] = {
 #: design note leaves unresolved.
 _SPOT_FRACTION_OF_ON_DEMAND = 0.45
 
-#: Same threads-per-``ngspice``-process assumption ``sim.py``'s
+#: Same threads-per-``ngspice``-process assumption ``sim_memory_cap.py``'s
 #: ``_ASSUMED_THREADS_PER_NGSPICE`` uses (kept as an independent constant
 #: here rather than importing a private name across modules -- see this
 #: module's docstring on why ``sim.py`` is not touched by this issue).
@@ -219,9 +192,7 @@ ASSUMED_THREADS_PER_CORNER = 8
 #: note's sizing recipe.
 SIZING_HEADROOM = 1.2
 
-#: Guardrail mechanics SS2: "materially shorter [than repo:remote's 120-minute
-#: default] ... recommend on the order of 10-15 minutes". 12 sits in that
-#: range with slack on both sides.
+#: The design note recommends a 10–15 minute idle window for per-job hosts.
 DEFAULT_IDLE_MINUTES = 12
 
 #: ``InstanceMarketOptions.MarketType`` spot-capacity failure codes the AWS
@@ -293,10 +264,9 @@ class RemoteLaunchError(Exception):
 
     Mirrors ``sim.SimError``'s "fails loudly before any corner runs" role,
     but scoped to provisioning: no `RunInstances` call that costs money is
-    ever made once this is raised (see :func:`require_cost_config`'s
-    docstring), and this exception is never used for a *corner*-level
-    failure -- that stays the fan-out issue's ``status: "error"`` reporting
-    convention.
+    ever made once this is raised (see :func:`require_cost_config`), and it
+    is never a *corner*-level failure -- that stays the fan-out's
+    ``status: "error"`` convention.
     """
 
 
@@ -408,10 +378,9 @@ def select_instance_type(
     ``c7i.12xlarge`` (48 vCPU), exactly the design note's own worked example.
 
     Raises :class:`RemoteLaunchError` for a non-positive ``corner_count``/
-    ``threads_per_corner`` (nothing to size), or when the requested matrix
-    exceeds the largest ``c7i`` size the ladder knows about (192 vCPU,
-    ``c7i.48xlarge``) -- surfaced loudly rather than silently returning an
-    undersized instance.
+    ``threads_per_corner`` (nothing to size), or when the matrix exceeds the
+    largest ``c7i`` size the ladder knows (192 vCPU, ``c7i.48xlarge``) --
+    loudly, rather than silently returning an undersized instance.
     """
     if corner_count < 1:
         raise RemoteLaunchError("corner_count must be a positive integer")
@@ -447,8 +416,7 @@ def estimate_cost(instance_type: str, spot: bool = True) -> tuple[float, bool]:
     A curated on-demand price is looked up in :data:`_ON_DEMAND_HOURLY_USD`;
     an unknown instance type falls back to the largest known ``c7i`` entry's
     price scaled by its own vCPU ratio (a deliberately approximate estimate,
-    flagged as such, never a silent zero -- mirroring ``repo-remote.sh``'s
-    ``estimate_cost``). Spot pricing has no curated table yet (see this
+    flagged as approximate). Spot pricing has no curated table yet (see this
     module's docstring on the deferred Spot Price History API question) --
     it is always derived as :data:`_SPOT_FRACTION_OF_ON_DEMAND` of the
     resolved on-demand price and therefore always reported ``approximate``.
@@ -502,12 +470,7 @@ def require_cost_config(
     enforce ``max_hourly_cost_usd`` (if given) *before* any billable AWS API
     call. Returns the resolved estimate on success.
 
-    Missing config fails loudly, never a silent default -- mirroring
-    ``repo-remote.sh``'s ``require_cost_config`` verbatim ("Missing config
-    fails loudly (exit 2), never a silent default"). Region is the one
-    genuinely required, non-cost-relevant-but-mandatory field per the design
-    note's request-field table ("No default -- an unset region is a usage
-    error, not an inferred one").
+    The caller must select the launch region explicitly.
     """
     if not region:
         raise RemoteLaunchError(
@@ -541,21 +504,18 @@ def _candidate_manifest_paths(
     Resolution order:
 
     1. ``manifest_path`` -- an explicit override (``request.remote.ami_manifest``,
-       plumbed through by ``sim.py``'s ``_run_remote``). Disables the rest of
-       the search, same as ``pdk.find_pdk``'s ``root=`` parameter: an
+       plumbed through by ``sim.py``'s ``_run_remote``). Disables the rest
+       of the search, same as ``pdk.find_pdk``'s ``root=`` parameter: an
        explicit path that does not exist is an error, not a silent fallback
-       (the module's own "no silent default" discipline -- a wrong AMI
-       silently used is worse than a loud failure).
+       ("no silent default" -- a wrong AMI silently used is worse than a
+       loud failure).
     2. :data:`AMI_MANIFEST_ENV_VAR` (``$KLT_AMI_MANIFEST``), when (1) is not
        given.
-    3. :data:`USER_MANIFEST_PATH` -- where
-       ``scripts/aws/build-remote-sim-ami.sh`` additionally writes an
-       operator-built AMI's manifest, usable by any ``klt`` install on the
-       machine immediately, no release required.
+    3. :data:`USER_MANIFEST_PATH` -- the operator-built AMI copy, usable by
+       any ``klt`` install on the machine immediately, no release required.
     4. :data:`DEFAULT_MANIFEST_PATH` -- the packaged default (historically
-       the sole location; a tool-installed ``klt`` resolves this inside its
-       own installed package-data dir, never an operator's checkout -- see
-       (3) for the fix).
+       the sole location; a tool-installed ``klt`` resolves it inside its
+       own package-data dir, never an operator's checkout -- see (3)).
     """
     if manifest_path is not None:
         return [(Path(manifest_path), "explicit ami_manifest override")]
@@ -629,9 +589,9 @@ def ami_pdk_key(pdk: str, *, backend: str = "remote") -> str:
 
     ``models.pdk`` has one meaning everywhere else in ``klt sim``: the PDK
     variant directory to resolve locally (``sim._resolve_model_lib`` passes it
-    straight to ``pdk.find_pdk(variant=...)``). The AMI manifest, however, is
-    keyed by whatever ``build-remote-sim-ami.sh --pdk`` was given, which for
-    gf180mcu is the bare *family*.
+    straight to ``pdk.find_pdk(variant=...)``). The AMI manifest, however,
+    is keyed by whatever ``build-remote-sim-ami.sh --pdk`` was given, which
+    for gf180mcu is the bare *family*.
 
     For sky130 the two coincide -- ``sky130A`` is both a real variant
     directory and the manifest key -- which is why #615 went unnoticed through
@@ -639,9 +599,8 @@ def ami_pdk_key(pdk: str, *, backend: str = "remote") -> str:
     ``gf180mcuA``-``D`` and its manifest key is ``gf180mcu``, so before this
     mapping existed there was no value of ``models.pdk`` that both resolved
     locally *and* found an AMI. SG13G2 (#2573) is the gf180mcu shape, not
-    sky130's: its one real local variant directory is ``ihp-sg13g2`` (see
-    ``pdk_families.PDK_VARIANT_FAMILY_ALIASES``), while the manifest key is
-    the bare family ``sg13g2``, so ``ihp-sg13g2`` always goes through the
+    sky130's (see :data:`SUPPORTED_PDKS`' note above): the manifest key is
+    the bare family, so ``ihp-sg13g2`` always goes through the
     family-reduction path below.
 
     Exact matches win, so an explicit manifest key still works; otherwise the
@@ -655,7 +614,7 @@ def ami_pdk_key(pdk: str, *, backend: str = "remote") -> str:
     ``backend`` names the off-host backend in the refusal message and is the
     *only* thing it changes (issue #2523). Both off-host backends run on
     images this same pipeline publishes, so both must accept exactly the same
-    PDK set: ``sim_batch._resolve_batch_config`` calls this function with
+    PDK set: ``sim_batch.resolve_batch_config`` calls this with
     ``backend="batch"`` before its first S3 write rather than re-deriving
     :data:`SUPPORTED_PDKS`/:data:`_AMI_PDK_FAMILIES` on its own, so the two
     backends cannot silently disagree about which PDKs are supported.
@@ -679,6 +638,7 @@ def ami_pdk_key(pdk: str, *, backend: str = "remote") -> str:
 #: (``0.7.0``, ``0.7.1.dev3+gabc1234``). Mirrors the ``pattern`` in
 #: docs/schemas/remote-sim-ami-manifest.schema.json.
 _MANIFEST_KLT_VERSION_RE = re.compile(r"[0-9][A-Za-z0-9._+-]{0,79}")
+_MANIFEST_OPEN_PDKS_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 
 #: Marker the AMI build's user-data prints (``<marker>[<klt version>]``) after
 #: installing ``klayout-tools`` from the pinned ``--klt-ref``, so
@@ -689,12 +649,11 @@ BUILD_KLT_VERSION_MARKER = "klt-remote-sim-ami-klt-version="
 
 
 def _manifest_runner_field(image: dict[str, Any], key: str) -> str | None:
-    """A manifest entry's optional runner-identity field (``klt_version`` /
-    ``klt_ref``, issue #2851), or ``None`` -- explicitly *unknown* -- when the
-    entry predates the field or carries something unusable. A malformed
-    ``klt_version`` is unknown rather than an error: it only ever feeds the
-    batch backend's advisory pre-launch check, which must fall back to the
-    runner-side preflight instead of refusing on a value it cannot read."""
+    """A manifest entry's optional runner-identity field, or ``None`` --
+    explicitly *unknown* -- when the entry predates the field or carries
+    something unusable. A malformed ``klt_version`` is unknown rather than an
+    error: it only feeds the batch backend's advisory pre-launch check, which
+    falls back to the runner-side preflight instead of refusing on it."""
     value = image.get(key)
     if not isinstance(value, str) or not value.strip():
         return None
@@ -719,9 +678,8 @@ def _manifest_pdk_variants(image: dict[str, Any]) -> list[str] | None:
 
 
 def _latest_image(candidates: list[dict[str, Any]]) -> dict[str, Any]:
-    # Most recently built wins -- `built_at` is an ISO-8601 string per the
-    # manifest schema (see scripts/aws/build-remote-sim-ami.sh), so plain
-    # string comparison is chronological.
+    # Most recently built wins -- `built_at` is ISO-8601 per the manifest
+    # schema, so plain string comparison is chronological.
     return max(candidates, key=lambda image: image.get("built_at", ""))
 
 
@@ -730,20 +688,19 @@ def published_runner_identities(
     region: str | None,
     manifest_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """The runner identity of every image the manifest currently publishes
-    for ``pdk``/``region`` -- the most recently built entry per
-    ``(pdk key, region)`` pair, exactly the entry :func:`resolve_ami` would
-    pick for that pair (issue #2851).
+    """The runner identity of every image the manifest publishes for
+    ``pdk``/``region`` -- the newest entry per ``(pdk key, region)`` pair,
+    exactly what :func:`resolve_ami` picks (issue #2851).
 
     ``None`` for ``pdk`` or ``region`` widens the selection to every PDK key
-    or every region: the batch fleet chooses its own Spot pool, so a client
-    that does not pin a region cannot know which region's image it gets.
+    or every region (the batch fleet chooses its own Spot pool, so a client
+    that does not pin a region cannot know which region's image it gets).
     Each item is ``{"pdk", "region", "ami_id", "klt_version", "klt_ref",
-    "pdk_variants"}``; the last three are ``None`` for a legacy entry
-    (``pdk_variants`` is the list of PDK variant directories the image
-    ships, issue #3251). Raises
-    :class:`RemoteLaunchError` when the manifest cannot be loaded or ``pdk``
-    has no AMI family, like :func:`resolve_ami`.
+    "pdk_variants", "open_pdks_commit", "ngspice_version", "pdk_snapshot"}``.
+    Legacy entries report missing fields as ``None``. The PDK fields identify
+    installed variants and the open_pdks build. The simulator version feeds
+    the pre-submit engine pin check. Raises :class:`RemoteLaunchError` when
+    the manifest cannot be loaded or ``pdk`` has no AMI family.
     """
     key = ami_pdk_key(pdk) if pdk else None
     manifest = load_ami_manifest(manifest_path)
@@ -755,9 +712,8 @@ def published_runner_identities(
             continue
         if region is not None and image.get("region") != region:
             continue
-        groups.setdefault((str(image.get("pdk")), str(image.get("region"))), []).append(
-            image
-        )
+        pair = (str(image.get("pdk")), str(image.get("region")))
+        groups.setdefault(pair, []).append(image)
     identities = []
     for (image_pdk, image_region), candidates in sorted(groups.items()):
         latest = _latest_image(candidates)
@@ -769,6 +725,9 @@ def published_runner_identities(
                 "klt_version": _manifest_runner_field(latest, "klt_version"),
                 "klt_ref": _manifest_runner_field(latest, "klt_ref"),
                 "pdk_variants": _manifest_pdk_variants(latest),
+                "open_pdks_commit": _manifest_runner_field(latest, "open_pdks_commit"),
+                "ngspice_version": _manifest_runner_field(latest, "ngspice_version"),
+                "pdk_snapshot": _manifest_runner_field(latest, "pdk_snapshot"),
             }
         )
     return identities
@@ -780,10 +739,9 @@ def parse_build_klt_version(console: str) -> str | None:
     present (issue #2851).
 
     The build's user-data prints ``<BUILD_KLT_VERSION_MARKER>[<version>]``
-    right after installing ``klayout-tools`` from the pinned ``--klt-ref``.
-    Under ``set -x`` the same text also appears in the trace of that
-    ``echo``; both carry the same expanded value, and the last occurrence
-    wins.
+    right after installing ``klayout-tools`` from the pinned ``--klt-ref``;
+    under ``set -x`` the same text also appears in that ``echo``'s trace,
+    and the last occurrence wins.
     """
     pattern = re.escape(BUILD_KLT_VERSION_MARKER) + r"\[([^\]\s]*)\]"
     matches = re.findall(pattern, console)
@@ -806,6 +764,7 @@ def ami_manifest_entry(
     klt_version: str,
     klt_ref: str,
     pdk_variants: list[str] | None = None,
+    open_pdks_commit: str | None = None,
 ) -> dict[str, Any]:
     """One AMI-manifest ``images[]`` entry, as
     ``scripts/aws/build-remote-sim-ami.sh`` publishes it (issue #2851).
@@ -813,15 +772,19 @@ def ami_manifest_entry(
     ``klt_version`` is the version the build installed from ``klt_ref`` (the
     script's pinned ``--klt-ref``) and is what the batch backend's pre-launch
     check compares; ``klt_ref`` is audit provenance. Both are required for a
-    new entry, so a build can never publish an image whose runner identity
-    is unknown; they stay optional in the schema only so historical entries
-    still load. Raises :class:`RemoteLaunchError` for an unusable value.
+    new entry -- optional in the schema only so historical entries still
+    load. Raises :class:`RemoteLaunchError` for an unusable value.
 
     ``pdk_variants`` (issue #3251) optionally lists the PDK variant
     directories the image ships (e.g. ``["gf180mcuD"]``); the batch backend
-    refuses a request for an unlisted variant before any S3 write. It is
-    left out of the entry when not given, so the entry stays loadable by
-    older clients.
+    refuses a request for an unlisted variant before any S3 write, and it
+    is omitted when not given so the entry stays loadable by older clients.
+
+    ``open_pdks_commit`` (issue #6156) optionally records the 40-hex
+    open_pdks commit the image's PDK was fetched at, so a client can tell
+    which PDK build an image carries before launching a run. Omitted when
+    not given (SG13G2 has no single commit; history is never back-filled
+    with a guess); a non-40-hex value is refused, never published.
     """
     version = (klt_version or "").strip()
     if version.startswith("klt "):
@@ -858,6 +821,14 @@ def ami_manifest_entry(
                 "PDK variant directory names without whitespace"
             )
         entry["pdk_variants"] = variants
+    if open_pdks_commit is not None:
+        commit = open_pdks_commit.strip()
+        if not _MANIFEST_OPEN_PDKS_COMMIT_RE.fullmatch(commit):
+            raise RemoteLaunchError(
+                f"open_pdks_commit {open_pdks_commit!r} must be a 40-character "
+                "lowercase hex git commit"
+            )
+        entry["open_pdks_commit"] = commit
     return entry
 
 
@@ -871,17 +842,16 @@ def resolve_ami(
 
     ``klt_version``/``klt_ref`` (issue #2851) are the ``klt`` build baked
     into the image and the git ref it was installed from; both are ``None``
-    -- explicitly unknown -- for a legacy entry published before the build
-    script recorded them.
+    -- explicitly unknown -- on a legacy entry predating the build script's
+    recording of them.
 
     ``pdk`` is the request's ``models.pdk`` -- a *local variant* name -- and is
     mapped to the manifest key by :func:`ami_pdk_key` (``"gf180mcuC"`` ->
     ``"gf180mcu"``), so the same value works on both backends (#615).
 
     Raises :class:`RemoteLaunchError` for a ``pdk`` whose family has no
-    published AMI, or when the manifest has no published entry for the
-    ``(key, region)`` pair -- never silently substitutes a different region's
-    or a stale AMI.
+    published AMI or a ``(key, region)`` pair with no published entry --
+    never silently substitutes another region's or a stale AMI.
     """
     key = ami_pdk_key(pdk)
 
@@ -925,15 +895,8 @@ def idle_guard_install_script(idle_minutes: int = DEFAULT_IDLE_MINUTES) -> str:
     literally, not injected as launch-time user-data (see this module's
     docstring).
 
-    Adapted from ``repo-remote.sh``'s ``idle_guard_userdata`` (same
-    who/load-average activity signal, same once-a-minute cron cadence), with
-    two deliberate differences: ``idle_minutes`` defaults to
-    :data:`DEFAULT_IDLE_MINUTES` (12, materially shorter than
-    ``repo:remote``'s 120-minute dev-session default -- this is a job host,
-    not a "come back to this later" box), and the idle-exit-marker override
-    ``repo-remote.sh`` supports for a daemon-managed host is omitted -- a
-    ``remote`` sim job runs no long-lived daemon to hand the guard a precise
-    idle-start, so that extra complexity has no caller here.
+    The watchdog checks SSH sessions and CPU load every minute. The idle
+    window defaults to :data:`DEFAULT_IDLE_MINUTES` (12 minutes).
     """
     return f"""#!/bin/bash
 # klt remote-sim idle-shutdown guard (idle window: {idle_minutes} min)
@@ -943,9 +906,7 @@ cat >/usr/local/bin/klt-remote-sim-idle-check <<'GUARD'
 #!/bin/bash
 IDLE_MIN={idle_minutes}
 STAMP=/var/run/klt-remote-sim-idle.stamp
-# An active SSH session or non-trivial CPU load is real activity: reset the
-# idle timer and veto shutdown. No process-name check (see repo-remote.sh's
-# own note on this) -- a running process alone never keeps this host alive.
+# An active SSH session or non-trivial CPU load resets the idle timer.
 if who | grep -q . || [ "$(awk '{{print ($1 > 0.2)}}' /proc/loadavg)" = "1" ]; then
   date +%s > "$STAMP"; exit 0
 fi
@@ -1038,8 +999,7 @@ def build_run_instances_args(
     ``klt-remote-sim=<job_id>`` for :meth:`RemoteLauncher.terminate` and any
     operator audit. ``run-instances`` is built to be invoked exactly once per
     job -- a retry-to-read-the-error would risk launching a second billable
-    instance, the same discipline ``repo-remote.sh``'s own ``aws_create``
-    comment documents.
+    instance.
 
     Never emits ``--iam-instance-profile`` unless ``iam_instance_profile_arn``
     is explicitly given -- the default is **no instance profile at all**
@@ -1109,12 +1069,9 @@ AwsRunner = Callable[[list[str]], str]
 
 
 def _run_aws_cli(args: list[str]) -> str:
-    """Default :data:`AwsRunner`: shells out to the ``aws`` CLI exactly like
-    ``repo-remote.sh`` does, so both tools share one authentication/config
-    surface (``aws configure`` / env vars / ``~/.aws``) rather than this
-    module inventing a second one. Never retried -- see
-    :func:`build_run_instances_args`'s docstring on why a `run-instances`
-    retry is unsafe.
+    """Run the AWS CLI using its standard credential and configuration chain.
+
+    See :func:`build_run_instances_args` for the single-attempt launch policy.
     """
     if shutil.which("aws") is None:
         raise RemoteLaunchError(
@@ -1465,7 +1422,9 @@ class RemoteLauncher:
         instance. Returns the same shape the design note's proposed
         ``environment.remote`` response block documents (minus fields only a
         completed run can know, e.g. ``spin_up_s`` -- set once
-        :meth:`provision` observes the instance reach ``running``).
+        :meth:`provision` observes the instance reach ``running`` -- and
+        minus the instance's cloud identity: ``instance_id`` and
+        ``ami_id`` stay on the launcher and are never reported, #9187).
 
         Raises :class:`RemoteLaunchError` before any billable
         ``run-instances`` call if sizing, AMI resolution, or the cost gate
@@ -1510,10 +1469,8 @@ class RemoteLauncher:
             "provider": "aws",
             "region": self.region,
             "instance_type": self.instance_type,
-            "instance_id": self.instance_id,
             "spot": self.used_spot,
             "estimated_hourly_cost_usd": self.estimated_hourly_cost_usd,
-            "ami_id": self.ami["ami_id"],
             "pdk_snapshot": self.ami["pdk_snapshot"],
             "spin_up_s": self.spin_up_s,
         }

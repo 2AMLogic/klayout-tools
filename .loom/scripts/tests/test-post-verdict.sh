@@ -49,6 +49,7 @@ fi
 
 STUB_DIR="$(mktemp -d)"
 trap 'rm -rf "$STUB_DIR" 2>/dev/null || true' EXIT
+unset LOOM_PICK_JOURNAL
 
 # --- Stub gh on PATH ---------------------------------------------------
 #   gh pr comment <N> --body <b>  -> append "<N>\t<b>" to comment-writes.log
@@ -66,15 +67,57 @@ STUB_DIR_FROM_ENV="${LOOM_TEST_STUB_DIR:?stub gh: LOOM_TEST_STUB_DIR not set}"
 if [[ "$1" == "api" ]]; then
   # #10581 round 2: scenario files fail a label DELETE / a label read.
   [[ " $* " == *" -X DELETE "* && -f "$LOOM_TEST_STUB_DIR/delete-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
+  # #14169: a wedged withdrawal — the file holds the sleep seconds (default 15).
+  [[ " $* " == *" -X DELETE "* && -f "$LOOM_TEST_STUB_DIR/delete-hang" ]] && { sleep "$(cat "$LOOM_TEST_STUB_DIR/delete-hang" 2>/dev/null || echo 15)"; exit 0; }
   [[ "$*" == *"/labels?"* && -f "$LOOM_TEST_STUB_DIR/labels-read-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
-  # #10485: the final head compare reads `repos/O/R/pulls/N --jq .head.sha`.
-  if [[ "$2" =~ ^repos/[^/]+/[^/]+/pulls/[0-9]+$ ]]; then
+  # #10485: the final verdict write checks the live pull object.
+  if [[ "${2%%\?*}" =~ ^repos/[^/]+/[^/]+/pulls/[0-9]+$ ]]; then
     [[ -f "$LOOM_TEST_STUB_DIR/final-head-fail" ]] && exit 1
-    if [[ -f "$LOOM_TEST_STUB_DIR/final-head" ]]; then cat "$LOOM_TEST_STUB_DIR/final-head"; else cat "$LOOM_TEST_STUB_DIR/cur-sha"; fi
+    # #14169: a wedged read — the file holds the sleep seconds (default 15);
+    # after the sleep it answers normally (so budget 0 can let it finish).
+    if [[ -f "$LOOM_TEST_STUB_DIR/final-head-hang" ]]; then
+      sleep "$(cat "$LOOM_TEST_STUB_DIR/final-head-hang" 2>/dev/null || echo 15)"
+    fi
+    if [[ -f "$LOOM_TEST_STUB_DIR/final-head" ]]; then
+      head="$(cat "$LOOM_TEST_STUB_DIR/final-head")"
+    else
+      # The API returns a full SHA even when the reviewer passed an abbreviation.
+      head="$(printf '%-40s' "$(cat "$LOOM_TEST_STUB_DIR/cur-sha")" | tr ' ' 0)"
+    fi
+    jq -cn --arg sha "$head" '{state: "open", head: {sha: $sha}, labels: []}'
     exit 0
   fi
   if [[ "$2" == "graphql" ]]; then
     printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}\n'
+    exit 0
+  fi
+  if [[ "$2" == -X && "$4" == */labels* ]]; then
+    printf '%s\n' "$*" >> "$LOOM_TEST_STUB_DIR/label-mutations.log"
+    S="$LOOM_TEST_STUB_DIR/label-state"
+    [[ -f "$S" ]] || printf 'loom:review-requested\nloom:reviewing\n' > "$S"
+    case "$3" in
+      POST)
+        label="${6#labels[]=}"
+        grep -qxF "$label" "$S" || echo "$label" >> "$S"
+        ;;
+      DELETE)
+        label="${4##*/}"
+        grep -vxF "${label//%3A/:}" "$S" > "$S.t"
+        mv "$S.t" "$S"
+        ;;
+    esac
+    echo '[]'
+    exit 0
+  fi
+  # #15185: the legacy path's verify read — repos/O/R/issues/N/labels?...
+  # The stub convention answers what the --jq filter would produce, so this
+  # serves the state's label names one per line. The URL is logged so tests
+  # can assert the cache-defeating verify= component (#15185).
+  if [[ "$2" =~ ^repos/[^/]+/[^/]+/issues/[0-9]+/labels ]]; then
+    printf '%s\n' "$2" >> "$LOOM_TEST_STUB_DIR/api-labels-read.log"
+    S="$LOOM_TEST_STUB_DIR/label-state"
+    [[ -f "$S" ]] || printf 'loom:review-requested\nloom:reviewing\n' > "$S"
+    cat "$S"
     exit 0
   fi
   # A paginated list endpoint with a server-side --jq filter over an empty
@@ -90,6 +133,25 @@ fi
 if [[ "$1" == "pr" && "$2" == "edit" ]]; then
   printf '%s\n' "$*" >> "$LOOM_TEST_STUB_DIR/pr-edit.log"
   [[ -f "$LOOM_TEST_STUB_DIR/pr-edit-fail" ]] && { echo "stub gh: pr edit failed" >&2; exit 1; }
+  # #15185: a truthful forge model for the legacy path's read-back verify.
+  # label-state holds the PR's label names; pr edit applies its --add-label /
+  # --remove-label flags to it. pr-edit-lies models the half-applied
+  # transition: the command succeeds but the state does not move.
+  if [[ ! -f "$LOOM_TEST_STUB_DIR/pr-edit-lies" ]]; then
+    S="$LOOM_TEST_STUB_DIR/label-state"
+    [[ -f "$S" ]] || printf 'loom:review-requested\nloom:reviewing\n' > "$S"
+    prev=""
+    for a in "$@"; do
+      if [[ "$prev" == "--add-label" && -n "$a" ]]; then
+        grep -Fxq "$a" "$S" || printf '%s\n' "$a" >> "$S"
+      fi
+      if [[ "$prev" == "--remove-label" && -n "$a" ]]; then
+        grep -Fxv "$a" "$S" > "$S.t" || true
+        mv "$S.t" "$S"
+      fi
+      prev="$a"
+    done
+  fi
   exit 0
 fi
 if [[ "$1" == "issue" && "$2" == "comment" ]]; then
@@ -193,8 +255,16 @@ if [[ "${1:-} ${2:-}" == "forge verdict-body-check" ]]; then
 fi
 if [[ "${1:-}" == forge && "${2:-}" == verdict-* && "${3:-}" == --help ]]; then
   [[ -f "$D/old-daemon" ]] && { echo "error: unrecognized subcommand '$2'" >&2; exit 2; }
-  # #12362: verdict-labels advertises --sha unless the mock is a pre-#12362 daemon.
-  [[ "$2" == verdict-labels && ! -f "$D/no-sha-daemon" ]] && echo "      --sha <SHA>  the head the verdict was written against"
+  if [[ "$2" == verdict-labels ]]; then
+    if [[ -f "$D/unfenced-labels" ]]; then
+      echo "      --sha <SHA>  record the head in the pick journal"
+    else
+      echo "      --sha <SHA>  check the head [aliases: --expected-head-sha]"
+      echo "      --repair     repair a posted verdict"
+      echo "      --posted-comment-id <ID>  fence a saved approval"
+    fi
+  fi
+  [[ "$2" == verdict-reconcile ]] && echo '      --confirm-approval'
   exit 0
 fi
 # #13055: `lease pr check` answers from lease-state ("<rc> <line>"); default held-self.
@@ -215,6 +285,8 @@ if [[ "${1:-}" == --version ]]; then echo "loom-daemon 0.19.870 (mock)"; exit 0;
 if [[ "${1:-} ${2:-}" == "forge trusted-comments" ]]; then cat; exit 0; fi
 if [[ "${1:-} ${2:-}" == "forge verdict-gate" ]]; then
   printf '%s\n' "$*" >> "$D/daemon-calls.log"
+  # A push while the verdict gate is reading the PR.
+  if [[ -n "${PUSH_DURING_GATE:-}" ]]; then echo "$PUSH_DURING_GATE" > "$D/cur-sha"; fi
   [[ -f "$D/gate-answer" ]] || { echo "LOOM-VERDICT-GATE PROCEED ok"; exit 0; }
   read -r rc line < "$D/gate-answer"; echo "$line"; exit "$rc"
 fi
@@ -225,6 +297,7 @@ if [[ "${1:-} ${2:-}" == "forge verdict-lock" ]]; then
 fi
 if [[ "${1:-} ${2:-}" == "forge verdict-reconcile" ]]; then
   printf '%s\n' "$*" >> "$D/daemon-calls.log"
+  if [[ -n "${PUSH_DURING_RECONCILE:-}" ]]; then echo "$PUSH_DURING_RECONCILE" > "$D/cur-sha"; fi
   # reconcile-answer.N answers the Nth call (an interleaving); else reconcile-answer
   N="$(grep -c '^forge verdict-reconcile' "$D/daemon-calls.log")"
   F="$D/reconcile-answer"; [[ -f "$F.$N" ]] && F="$F.$N"
@@ -261,9 +334,9 @@ cd "$STUB_DIR/checkout"
 reset_state() {
   rm -f "$STUB_DIR"/comment-fail-* "$STUB_DIR/last-pr.txt" "$STUB_DIR/last-body.txt" \
     "$STUB_DIR"/ci-stdout "$STUB_DIR"/ci-stderr "$STUB_DIR"/ci-garbage "$STUB_DIR"/ci-absent "$STUB_DIR"/ci-empty "$STUB_DIR"/ci-required \
-    "$STUB_DIR"/final-head "$STUB_DIR"/final-head-fail "$STUB_DIR/wait-checks-calls.log" \
-    "$STUB_DIR/gate-answer" "$STUB_DIR/reconcile-answer" "$STUB_DIR"/reconcile-answer.* "$STUB_DIR/labels-fail" "$STUB_DIR/lock-fail" "$STUB_DIR/daemon-calls.log" \
-    "$STUB_DIR/lease-state" "$STUB_DIR/lease-calls.log" "$STUB_DIR/old-daemon" "$STUB_DIR/body-answer" "$STUB_DIR/body-check-missing" "$STUB_DIR/body-check-input.txt" "$STUB_DIR/delete-fail" "$STUB_DIR/labels-read-fail" "$STUB_DIR/pr-edit.log" "$STUB_DIR/pr-edit-fail"
+    "$STUB_DIR"/final-head "$STUB_DIR"/final-head-fail "$STUB_DIR"/final-head-hang "$STUB_DIR"/delete-hang "$STUB_DIR/wait-checks-calls.log" \
+    "$STUB_DIR/gate-answer" "$STUB_DIR/reconcile-answer" "$STUB_DIR"/reconcile-answer.* "$STUB_DIR/labels-fail" "$STUB_DIR/unfenced-labels" "$STUB_DIR/label-mutations.log" "$STUB_DIR/lock-fail" "$STUB_DIR/daemon-calls.log" \
+    "$STUB_DIR/lease-state" "$STUB_DIR/lease-calls.log" "$STUB_DIR/old-daemon" "$STUB_DIR/body-answer" "$STUB_DIR/body-check-missing" "$STUB_DIR/body-check-input.txt" "$STUB_DIR/delete-fail" "$STUB_DIR/labels-read-fail" "$STUB_DIR/pr-edit.log" "$STUB_DIR/pr-edit-fail" "$STUB_DIR/label-state" "$STUB_DIR/pr-edit-lies" "$STUB_DIR/label-state.t" "$STUB_DIR/api-labels-read.log"
 }
 
 run_pv() {
@@ -291,6 +364,21 @@ reset_state
 run_pv 101 changes-requested deadbee --body "Please fix the tests."
 assert_eq "0" "$EXIT_CODE" "valid changes-requested call -> exits 0"
 assert_contains "$LAST_BODY" "<!-- loom:verdict-sha sha=deadbee verdict=changes-requested -->" "changes-requested marker uses the right token"
+
+# T2b (#14392): --reviews-reconciled on changes-requested is appended, never
+# silently dropped; the approval path and a plain changes-requested are unchanged.
+reset_state
+RECON_TEXT="Finding 1 fixed in abc1234; finding 2 still blocking (thread 99)."
+run_pv 101 changes-requested deadbee --body "Still failing." --reviews-reconciled "$RECON_TEXT"
+assert_eq "0" "$EXIT_CODE" "changes-requested + --reviews-reconciled -> exits 0"
+assert_contains "$LAST_BODY" "Still failing." "changes-requested + flag keeps the caller's body"
+assert_contains "$LAST_BODY" "$RECON_TEXT" "changes-requested + flag appends the reconciliation text (#14392)"
+assert_contains "$LAST_BODY" "Review reconciliation (#14392)" "changes-requested + flag labels the appended note"
+assert_not_contains "$LAST_BODY" "loom:review-reconciliation" "changes-requested + flag stamps no gate marker (nothing was gated)"
+assert_contains "$LAST_BODY" "<!-- loom:verdict-sha sha=deadbee verdict=changes-requested -->" "changes-requested + flag still ends with the verdict marker"
+reset_state
+run_pv 101 changes-requested deadbee --body "Please fix the tests."
+assert_not_contains "$LAST_BODY" "Review reconciliation" "changes-requested without the flag gets no reconciliation note"
 
 # T3: --body-file with a real file.
 reset_state
@@ -609,15 +697,74 @@ reset_state
 echo "fedcba9876543210fedcba9876543210fedcba98" > "$STUB_DIR/final-head"
 run_pv 309 approved "$CI_SHA_FULL" --body "ok"
 assert_eq "5" "$EXIT_CODE" "head moved between CI read and post -> exit 5"
-assert_contains "$OUTPUT" "moved or unreadable" "final compare: reason shown"
+assert_contains "$OUTPUT" "PR head moved" "final compare: reason shown"
 no_comment "final compare"
+
+# A push after checkout, even during the last gate, invalidates either verdict.
+for verdict in approved changes-requested; do
+  reset_state
+  PUSH_DURING_GATE=fedcba9876543210fedcba9876543210fedcba98 run_pv 309 "$verdict" "$CI_SHA_FULL" --body "Reviewed the previous head."
+  assert_eq "5" "$EXIT_CODE" "$verdict: push during verdict gate refuses the old head"
+  no_comment "$verdict on moved head"
+  assert_not_contains "$(cat "$STUB_DIR/daemon-calls.log")" "forge verdict-labels" "$verdict: no verdict label write"
+done
 
 # head unreadable at the final compare fails closed
 reset_state
 touch "$STUB_DIR/final-head-fail"
-run_pv 310 approved "$CI_SHA_FULL" --body "ok"
-assert_eq "5" "$EXIT_CODE" "final head read failure -> exit 5"
-no_comment "final head read failure"
+for verdict in approved changes-requested; do
+  run_pv 310 "$verdict" "$CI_SHA_FULL" --body "Reviewed the previous head."
+  assert_eq "5" "$EXIT_CODE" "$verdict: final head read failure -> exit 5"
+  no_comment "$verdict: final head read failure"
+done
+
+# A broken head read can start with the reviewed SHA. It must parse as a SHA.
+reset_state
+echo "${CI_SHA_FULL}invalid" > "$STUB_DIR/final-head"
+run_pv 310 changes-requested "$CI_SHA_FULL" --body "Reviewed the previous head."
+assert_eq "5" "$EXIT_CODE" "malformed head on final read -> exit 5"
+assert_contains "$OUTPUT" "could not read the live PR head" "malformed head is unreadable"
+no_comment "malformed head"
+
+# a HUNG final head read is bounded (#14169): the unbounded read wedged this
+# script for 11 minutes; the read now times out into the same exit-5 refusal.
+reset_state
+echo 15 > "$STUB_DIR/final-head-hang"
+HANG_T0=$SECONDS
+set +e
+printf '%s' "$CI_SHA_FULL" > "$STUB_DIR/cur-sha"
+OUTPUT=$(LOOM_FORGE_REVIEW_READ_TIMEOUT=1 "$POST_VERDICT" 320 approved "$CI_SHA_FULL" --body "ok" 2>&1)
+EXIT_CODE=$?
+set -e
+assert_eq "5" "$EXIT_CODE" "hung final-head read -> exit 5 within the budget"
+assert_contains "$OUTPUT" "final head read" "the timeout line names the timed-out read"
+assert_contains "$OUTPUT" "#14169" "the timeout line cites the issue"
+if (( SECONDS - HANG_T0 < 10 )); then pass "hung read bounded: returned well before the stub's 15s sleep"; else fail "hung read bounded: returned well before the stub's 15s sleep"; fi
+no_comment "hung final-head read"
+
+# ... bounded the same way on the portable (no timeout(1)) fallback — the
+# macOS shape (LOOM_FORCE_PORTABLE_TIMEOUT=1).
+reset_state
+echo 15 > "$STUB_DIR/final-head-hang"
+set +e
+printf '%s' "$CI_SHA_FULL" > "$STUB_DIR/cur-sha"
+OUTPUT=$(LOOM_FORGE_REVIEW_READ_TIMEOUT=1 LOOM_FORCE_PORTABLE_TIMEOUT=1 "$POST_VERDICT" 321 approved "$CI_SHA_FULL" --body "ok" 2>&1)
+EXIT_CODE=$?
+set -e
+assert_eq "5" "$EXIT_CODE" "portable fallback: hung final-head read -> exit 5"
+no_comment "portable fallback (hung final-head read)"
+
+# budget 0 restores the unbounded read (the documented disable): a slow-but-
+# finishing read succeeds instead of timing out.
+reset_state
+echo 2 > "$STUB_DIR/final-head-hang"
+set +e
+printf '%s' "$CI_SHA_FULL" > "$STUB_DIR/cur-sha"
+OUTPUT=$(LOOM_FORGE_REVIEW_READ_TIMEOUT=0 "$POST_VERDICT" 322 approved "$CI_SHA_FULL" --body "ok" 2>&1)
+EXIT_CODE=$?
+set -e
+assert_eq "0" "$EXIT_CODE" "budget 0 disables the bound: slow read succeeds -> posted"
+assert_eq "322" "$(cat "$STUB_DIR/last-pr.txt" 2>/dev/null || true)" "budget 0: approval posted"
 
 # status read failure: older daemon (no wait-checks), garbage output, no binary
 reset_state
@@ -668,19 +815,25 @@ assert_contains "$CALLS" "forge verdict-labels 300 --repo owner/repo --verdict a
 assert_contains "$CALLS" "forge verdict-lock acquire 300 --repo owner/repo" "the per-PR lock is taken before the gate"
 assert_contains "$CALLS" "forge verdict-lock release 300 --repo owner/repo" "the per-PR lock is released at exit"
 
-# #12362: the head reaches verdict-labels (journaled there for telemetry) and
-# nothing else about the call, its stdout or its exit code changes.
-assert_contains "$CALLS" "forge verdict-labels 300 --repo owner/repo --verdict approved --sha abc1234" "verdict-labels gets the head via --sha (main path)"
+# The guarded command receives the resolved full head, even for a short input.
+FULL_HEAD="$(printf '%-40s' abc1234 | tr ' ' 0)"
+assert_contains "$CALLS" "forge verdict-labels 300 --repo owner/repo --verdict approved --expected-head-sha $FULL_HEAD" "verdict-labels gets the full reviewed head"
 
-# A daemon that predates --sha is never handed it (clap would reject the call
-# and stall the verdict): the labels still apply, exit 0.
+# Older daemons keep the gate and reconciliation. The unguarded label writer
+# is bypassed in favor of the verified compatibility edit.
 reset_state
-touch "$STUB_DIR/no-sha-daemon"
+touch "$STUB_DIR/unfenced-labels"
 run_pv 308 approved abc1234 --body "ok"
-assert_eq "0" "$EXIT_CODE" "pre-#12362 daemon: verdict still lands"
-assert_eq "0" "$(grep -c -- '--sha' <<<"$(grep 'forge verdict-labels 308' "$STUB_DIR/daemon-calls.log")")" "pre-#12362 daemon: no --sha on verdict-labels"
-assert_eq "1" "$(grep -c 'forge verdict-labels 308 --repo owner/repo --verdict approved' "$STUB_DIR/daemon-calls.log")" "pre-#12362 daemon: label transition still runs"
-rm -f "$STUB_DIR/no-sha-daemon"
+assert_eq "0" "$EXIT_CODE" "older daemon: verdict still lands"
+assert_eq "loom:pr" "$(cat "$STUB_DIR/label-state")" "older daemon: labels verified"
+assert_not_contains "$(cat "$STUB_DIR/daemon-calls.log")" "forge verdict-labels 308" "older daemon: the unguarded writer is bypassed"
+
+# Protect the compatibility edit even when the new SHA shares the prefix.
+reset_state
+touch "$STUB_DIR/unfenced-labels"
+PUSH_DURING_RECONCILE=abc1234111111111111111111111111111111111 run_pv 308 changes-requested abc1234 --body "Reviewed the previous head."
+assert_eq "8" "$EXIT_CODE" "push during reconciliation refuses the compatibility edit"
+assert_eq "" "$(cat "$STUB_DIR/label-mutations.log" 2>/dev/null || true)" "older daemon: no edit on the new head"
 
 # Lock timeout: exit 9 (fail closed), the gate never runs, nothing is posted.
 reset_state
@@ -709,6 +862,11 @@ assert_eq "0" "$EXIT_CODE" "gate DEDUPE -> exit 0"
 no_comment "dedupe"
 assert_contains "$(cat "$STUB_DIR/daemon-calls.log")" "forge verdict-labels 302" "dedupe: labels still applied"
 
+# Even with no comment to post, a duplicate must not reapply old verdict labels.
+PUSH_DURING_GATE=fedcba9876543210fedcba9876543210fedcba98 run_pv 307 changes-requested abc1234 --body "duplicate"
+assert_eq "5" "$EXIT_CODE" "dedupe after a push refuses the label transition"
+assert_not_contains "$(cat "$STUB_DIR/daemon-calls.log")" "forge verdict-labels 307" "no deduped labels on moved head"
+
 # A gate answer without the sentinel (old daemon, crash) never passes an approval...
 reset_state
 echo "2 error: unrecognized subcommand 'verdict-gate'" > "$STUB_DIR/gate-answer"
@@ -734,8 +892,8 @@ reset_state
 touch "$STUB_DIR/labels-fail"
 run_pv 306 approved abc1234 --body "ok"
 assert_eq "8" "$EXIT_CODE" "label transition failure -> exit 8"
-assert_contains "$OUTPUT" "Repair: gh pr edit 306" "repair command is printed"
-assert_contains "$OUTPUT" "forge verdict-labels 306 --repo owner/repo --verdict approved" "re-run command is printed"
+assert_not_contains "$OUTPUT" "Repair: gh pr edit 306" "a bare label edit is omitted"
+assert_contains "$OUTPUT" "Repair: loom-daemon forge verdict-labels 306 --repo owner/repo --verdict approved --expected-head-sha $FULL_HEAD --repair" "the repair checks the head and verdict"
 assert_eq "306" "$(cat "$STUB_DIR/last-pr.txt" 2>/dev/null || true)" "the comment itself was posted"
 
 # --- T16: cross-host reconcile wiring (#10581) ------------------------------
@@ -746,6 +904,7 @@ echo "0 LOOM-VERDICT-GATE PROCEED overruling the changes-requested verdict seen-
 run_pv 320 approved abc1234 --body "ok" --overrules-prior "each prior point was fixed in the follow-up commit"
 assert_eq "0" "$EXIT_CODE" "reconcile STABLE -> exit 0"
 assert_contains "$(cat "$STUB_DIR/daemon-calls.log")" "forge verdict-reconcile 320 --repo owner/repo --verdict approved --sha abc1234 --seen-opposite 2 --seen-same-max-id 0 --nonce" "reconcile runs with the gate's counts"
+assert_not_contains "$OUTPUT" "listed only on read" "a first-read STABLE records no lag (#16004)"
 
 # An approval that lost the race: superseding changes-requested marker, flipped
 # labels, exit 7.
@@ -761,7 +920,7 @@ assert_contains "$(cat "$STUB_DIR/last-body.txt" 2>/dev/null || true)" "verdict=
 CALLS="$(cat "$STUB_DIR/daemon-calls.log")"
 assert_eq "yes" "$([[ "${CALLS%%forge verdict-labels*}" == *"forge verdict-reconcile"* ]] && echo yes || echo no)" "reconcile precedes verdict-labels"
 
-assert_contains "$CALLS" "forge verdict-labels 321 --repo owner/repo --verdict changes-requested --sha abc1234" "superseded path hands the head to its changes-requested flip"
+assert_contains "$CALLS" "forge verdict-labels 321 --repo owner/repo --verdict changes-requested --expected-head-sha $FULL_HEAD" "superseded path hands the head to its changes-requested flip"
 
 # A changes-requested that prevails re-asserts its own labels.
 reset_state
@@ -769,6 +928,43 @@ echo "0 LOOM-VERDICT-RECONCILE PREVAILS 1 concurrent approved verdict(s) landed"
 run_pv 322 changes-requested abc1234 --body "fix"
 assert_eq "0" "$EXIT_CODE" "changes-requested prevails -> exit 0"
 assert_eq "1" "$(grep -c 'forge verdict-labels 322 --repo owner/repo --verdict changes-requested' "$STUB_DIR/daemon-calls.log")" "prevailing changes-requested applies its labels once, after the reconcile"
+assert_not_contains "$OUTPUT" "listed only on read" "a first-read PREVAILS records no lag (#16004)"
+
+# --- #16004: a lag the reconcile waited out is recorded, and nothing else changes
+# The verb answers a comment its re-read listed only on read N as a plain STABLE /
+# PREVAILS with a ` listed-after=N` suffix: the forge's read-after-write lag clearing
+# inside the verb's bounded re-reads (#15992). The suffix stays inside the case arm's
+# trailing `*`; the lag gets exactly one stderr line naming the read; the verdict
+# proceeds exactly as before.
+
+# The post-write reconcile waited (read 3); the post-label re-read listed it at once.
+reset_state
+echo "0 LOOM-VERDICT-RECONCILE STABLE listed-after=3" > "$STUB_DIR/reconcile-answer.1"
+echo "0 LOOM-VERDICT-RECONCILE STABLE" > "$STUB_DIR/reconcile-answer.2"
+run_pv 329 approved abc1234 --body "ok"
+assert_eq "0" "$EXIT_CODE" "STABLE listed-after=N -> exit 0 (the suffix stays inside the STABLE arm)"
+assert_contains "$OUTPUT" "approved verdict comment on PR #329 was listed only on read 3 of the post-write reconcile (read-after-write lag on the forge, #16004)" "the lag is recorded on stderr, naming the read and the reconcile"
+assert_eq "1" "$(printf '%s\n' "$OUTPUT" | grep -c 'was listed only on read')" "exactly one lag line: a first-read post-label re-read adds none"
+assert_eq "1" "$(grep -c 'forge verdict-labels 329 --repo owner/repo --verdict approved' "$STUB_DIR/daemon-calls.log")" "a lagging STABLE still continues to the label step"
+assert_not_contains "$OUTPUT" "Re-run this command" "a waited-out lag is nothing to repair"
+
+# The post-write reconcile listed it at once; only the post-label re-read had to wait.
+reset_state
+echo "0 LOOM-VERDICT-RECONCILE STABLE" > "$STUB_DIR/reconcile-answer.1"
+echo "0 LOOM-VERDICT-RECONCILE STABLE listed-after=2" > "$STUB_DIR/reconcile-answer.2"
+run_pv 337 approved abc1234 --body "ok"
+assert_eq "0" "$EXIT_CODE" "post-label STABLE listed-after=N -> exit 0"
+assert_contains "$OUTPUT" "approved verdict comment on PR #337 was listed only on read 2 of the post-label reconcile (read-after-write lag on the forge, #16004)" "the post-label arm records the lag too"
+assert_eq "1" "$(printf '%s\n' "$OUTPUT" | grep -c 'was listed only on read')" "exactly one lag line"
+assert_not_contains "$OUTPUT" "loom:pr was withdrawn" "a lagging post-label STABLE keeps the approval live"
+
+# The suffix follows the PREVAILS message; the prevailing labels are still applied.
+reset_state
+echo "0 LOOM-VERDICT-RECONCILE PREVAILS 1 concurrent approved verdict(s) landed listed-after=2" > "$STUB_DIR/reconcile-answer"
+run_pv 338 changes-requested abc1234 --body "fix"
+assert_eq "0" "$EXIT_CODE" "PREVAILS listed-after=N -> exit 0 (the suffix stays inside the PREVAILS arm)"
+assert_contains "$OUTPUT" "changes-requested verdict comment on PR #338 was listed only on read 2 of the post-write reconcile" "the lag is recorded on a PREVAILS answer"
+assert_eq "1" "$(grep -c 'forge verdict-labels 338 --repo owner/repo --verdict changes-requested' "$STUB_DIR/daemon-calls.log")" "a lagging PREVAILS applies its labels once"
 
 # An unreadable / unavailable reconcile is never silent.
 reset_state
@@ -821,7 +1017,26 @@ run_pv 328 approved abc1234 --body "ok"
 assert_eq "8" "$EXIT_CODE" "unread re-arbitration + failed DELETE -> exit 8"
 assert_not_contains "$OUTPUT" "loom:pr was withdrawn" "a failed DELETE is never reported as a withdrawal"
 assert_contains "$OUTPUT" "could NOT be withdrawn" "the failed withdrawal is announced"
-assert_contains "$OUTPUT" "gh pr edit 328 --repo owner/repo --remove-label loom:pr" "the manual removal command is printed"
+assert_contains "$OUTPUT" "Verify the PR head and latest trusted verdict before correcting labels" "the failed withdrawal calls for a fresh read"
+
+# a HUNG withdrawal DELETE is bounded too (#14169): it times out into the same
+# NOT-withdrawn announcement, never a claimed withdrawal.
+reset_state
+echo "0 LOOM-VERDICT-RECONCILE STABLE" > "$STUB_DIR/reconcile-answer.1"
+echo "1 LOOM-VERDICT-RECONCILE UNREAD x" > "$STUB_DIR/reconcile-answer.2"
+echo 15 > "$STUB_DIR/delete-hang"
+echo loom:pr > "$STUB_DIR/label-state"
+DEL_T0=$SECONDS
+set +e
+printf '%s' "abc1234" > "$STUB_DIR/cur-sha"
+OUTPUT=$(LOOM_FORGE_REVIEW_READ_TIMEOUT=1 "$POST_VERDICT" 328 approved abc1234 --body "ok" 2>&1)
+EXIT_CODE=$?
+set -e
+assert_eq "8" "$EXIT_CODE" "hung withdrawal DELETE -> exit 8"
+assert_not_contains "$OUTPUT" "loom:pr was withdrawn" "a timed-out DELETE is never reported as a withdrawal"
+assert_contains "$OUTPUT" "could NOT be withdrawn" "the timed-out withdrawal falls to the NOT-withdrawn announcement"
+assert_contains "$OUTPUT" "#14169" "the timeout line names the timed-out DELETE"
+if (( SECONDS - DEL_T0 < 10 )); then pass "hung DELETE bounded: returned well before the stub's 15s sleep"; else fail "hung DELETE bounded: returned well before the stub's 15s sleep"; fi
 
 # --- T17: a daemon without the #10581 verbs (capability probe, round 2) -----
 
@@ -870,7 +1085,38 @@ touch "$STUB_DIR/old-daemon" "$STUB_DIR/pr-edit-fail"
 run_pv 332 changes-requested abc1234 --body "please fix"
 assert_eq "8" "$EXIT_CODE" "legacy path label failure -> exit 8"
 assert_eq "332" "$(cat "$STUB_DIR/last-pr.txt" 2>/dev/null || true)" "the comment itself was posted"
-assert_contains "$OUTPUT" "Repair: gh pr edit 332 --repo owner/repo --add-label loom:changes-requested" "repair command is printed"
+assert_contains "$OUTPUT" "Update loom-daemon to a version with verdict-labels --repair" "repair requires an update"
+
+# --- #15185: the legacy path's label edit is verified by a read-back ---------
+
+# A truthful forge: the edit applied, the read-back agrees -> exit 0, and the
+# verifying read carried a cache-defeating verify= component.
+reset_state
+touch "$STUB_DIR/old-daemon"
+run_pv 334 approved abc1234 --body "ok"
+assert_eq "0" "$EXIT_CODE" "legacy approval with a verified transition -> exit 0"
+assert_eq "loom:pr" "$(cat "$STUB_DIR/label-state" 2>/dev/null || true)" "the stub forge holds only the verdict label"
+assert_contains "$OUTPUT" "legacy path" "still the degraded path"
+assert_contains "$(cat "$STUB_DIR/api-labels-read.log" 2>/dev/null || true)" "labels?per_page=100&verify=" "the verifying read cannot be served from a URL-keyed cache (#15185)"
+
+# The #15185 shape: the edit exits 0 but a removal was silently lost — the
+# state still holds loom:review-requested beside the verdict label. The
+# read-back must catch it: exit 8, the still-present label named, and upgrade
+# guidance for a guarded repair.
+reset_state
+touch "$STUB_DIR/old-daemon" "$STUB_DIR/pr-edit-lies"
+run_pv 335 approved abc1234 --body "ok"
+assert_eq "8" "$EXIT_CODE" "half-applied legacy transition -> exit 8"
+assert_eq "335" "$(cat "$STUB_DIR/last-pr.txt" 2>/dev/null || true)" "the comment itself was posted"
+assert_contains "$OUTPUT" "loom:review-requested is still present" "the contradicting label is named"
+assert_contains "$OUTPUT" "Update loom-daemon to a version with verdict-labels --repair" "repair requires an update"
+
+# An unreadable label set is an unverified transition, never a pass.
+reset_state
+touch "$STUB_DIR/old-daemon" "$STUB_DIR/labels-read-fail"
+run_pv 336 approved abc1234 --body "ok"
+assert_eq "8" "$EXIT_CODE" "unreadable verify read -> exit 8"
+assert_contains "$OUTPUT" "could not be read back" "the unreadable read-back is named"
 
 # --- Judge lease gate (#13055) ------------------------------------------------
 for case_ in "0 PR_LEASE_STATE=free" "4 PR_LEASE_STATE=held-peer" "5 PR_LEASE_STATE=unknown" "5 garbage-no-state-line" "0 "; do

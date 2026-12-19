@@ -9,7 +9,7 @@ netlist, hierarchically ``force`` its ``D`` pin to the requested value
 (``x`` or one seeded-random bit), let the testbench's own clock take one
 full cycle so the flop captures it, then release. The flop list is derived
 from the netlist and the PDK cell models
-(:func:`klayout_tools.reset_coverage.sequential_elements`), never hand-built.
+(:func:`klayout_tools.verilog_cell_models.sequential_elements`), never hand-built.
 
 Only ``D`` is forced -- never the clock or an asynchronous control. Releasing
 a force on a net discards what the testbench deposited there meanwhile, and a
@@ -40,8 +40,30 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ._verilog_top import plusargs
+
 INITIAL_STATE_MODULE = "klt_initial_state"
 SEED_PLUSARG = "klt_init_seed"
+
+
+def resolve_module_plusargs(
+    testbench: Any, error: type[Exception], *, reserve_seed: bool = True
+) -> list[str]:
+    """Validate caller plusargs. Cocotb always reserves the shim seed name.
+    A Verilog bench reserves it only when the runner supplies a seed.
+    """
+    entries = plusargs(testbench.get("plusargs"), error)
+    if not reserve_seed:
+        return entries
+    for index, entry in enumerate(entries):
+        if entry[1:].split("=", 1)[0] == SEED_PLUSARG:
+            raise error(
+                f"request.testbench.plusargs[{index}] uses the klt-reserved "
+                f"name '{SEED_PLUSARG}' (options.initial_state's own plusarg) "
+                "-- choose another name"
+            )
+    return entries
+
 
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 

@@ -2,11 +2,14 @@
 
 Split out of :mod:`klayout_tools.pdk` to keep that module under its per-file
 size ceiling; :func:`pdk.drc_deck_file` keeps the variant-named-deck contract.
+:func:`native_drc_sibling_deck` (issue #9294) locates a named sibling deck in
+the same directory; ``cli/_drc_native`` owns whether to select it.
 """
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from . import pdk
@@ -20,6 +23,53 @@ from . import pdk
 _NATIVE_MAIN_SCRIPTS: dict[str, tuple[str, str]] = {
     "gf180mcu.drc": ("0.30.9", "variant"),
 }
+
+
+def native_drc_sibling_deck(
+    name: str, variant: str | None = None, root: str | None = None
+) -> str | None:
+    """Resolve the named sibling deck ``name`` in the deck directory
+    :func:`.pdk.drc_deck_file` resolves for ``variant``/``root`` (issue #9294).
+
+    open_pdks stages sky130's decks side by side in
+    ``libs.tech/klayout/drc/``: the variant-named ``<variant>.lydrc`` and
+    siblings such as ``sky130A_mr.drc``. This returns the absolute path of a
+    *readable* ``name`` in that one directory -- the same
+    :func:`.pdk.find_pdk` root precedence and the same ``drc/``-then-
+    ``tech/drc/`` lookup as the variant-named deck, so a sibling is never
+    taken from an install other than the one that deck resolves in.
+
+    Returns ``None`` when the resolved variant ships no ``klayout`` asset
+    directory, no deck directory, or no readable file of that name -- never
+    a path ``klayout -r`` could not read. Raises
+    :class:`.pdk.PdkNotFoundError` as :func:`.pdk.find_pdk` does.
+    """
+    info = pdk.find_pdk(variant=variant, root=root)
+    klayout_dir = info["assets"]["klayout"]
+    if klayout_dir is None:
+        return None
+    drc_dir = pdk._klayout_drc_dir(klayout_dir)
+    if drc_dir is None:
+        return None
+    candidate = os.path.join(drc_dir, name)
+    if os.path.isfile(candidate) and os.access(candidate, os.R_OK):
+        return candidate
+    return None
+
+
+def gf180_main_path(deck_file: str) -> str | None:
+    """Resolve a GF180 main runner in an installed PDK or a copied rule framework."""
+    deck = Path(deck_file).resolve()
+    if deck.name == "gf180mcu.drc" and (
+        deck.match("gf180mcu*/libs.tech/klayout/tech/drc/gf180mcu.drc")
+        or deck.match("gf180mcu*/libs.tech/klayout/drc/gf180mcu.drc")
+        or (
+            deck.with_name("rule_framework.rb").is_file()
+            and deck.with_name("options.rb").is_file()
+        )
+    ):
+        return str(deck)
+    return None
 
 
 def native_drc_main_script(

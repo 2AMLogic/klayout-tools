@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:12:20.330232+00:00",
+  "generated_at": "2026-12-07T07:47:02.199427+00:00",
   "slug": "sky130-io-ring",
   "name": "Sky130 Io Ring",
   "description": "I/O ring with GPIO, ESD, corner and filler cells on sky130 \u2014 2AM Logic canary block",
@@ -24,7 +24,7 @@
   },
   "source": {
     "repo": "2AMLogic/sky130-io-ring",
-    "ref": "f38534fc7539550d074964286bce7667a51005b8",
+    "ref": "b55fa65c59e046ded078473300875b3face56323",
     "path": "layout/gds/sky130_ioring_corner.gds"
   },
   "downloadable": true,

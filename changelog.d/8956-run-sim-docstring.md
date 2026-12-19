@@ -1,0 +1,1 @@
+- docs: shorten `run_sim`'s docstring into a Python-facing contract that points to `docs/cli/sim.md`, correct its request-form count (commands, decks and corners, not two) and state that a submit-only deck list returns a real `job_ceiling` rather than a null one (#8956).

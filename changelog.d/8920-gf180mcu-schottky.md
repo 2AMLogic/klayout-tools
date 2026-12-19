@@ -1,0 +1,1 @@
+- GF180 extraction and LVS recognize native `sc_diode` Schottky fingers, resolve the anode and cathode through their contacts, and export per-anode area and perimeter (#8920).

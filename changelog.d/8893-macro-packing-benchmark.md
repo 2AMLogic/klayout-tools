@@ -1,0 +1,1 @@
+- The macro-packing benchmark records verified scores and timings for explicit replay and compact column placement on the two-square and GF180 cases (#8893).

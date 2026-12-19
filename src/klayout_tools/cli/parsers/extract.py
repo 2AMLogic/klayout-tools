@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import extract_cmd
+from .._extract_passthrough_args import add_shared_arg
 from .extract_args_part2 import add_extract_args_part2
 from .extract_args_part3 import add_extract_args_part3
 
@@ -22,7 +23,6 @@ def add_extract_parser(
     _record_request_argv_flags: Callable[..., Any],
     _require_one_input: Callable[..., Any],
     _deck_names_str: Callable[[], str],
-    _parasitic_variant_arg: Callable[[str], str],
     _REQUEST_ARGV_FLAG_EXCLUDE: tuple[str, ...],
 ) -> None:
     """Register the ``extract`` verb with CLI for extracting netlists from layouts.
@@ -83,7 +83,55 @@ def add_extract_parser(
             "positional 'file' is an application error, exit 1, not an "
             "argparse usage error -- see docs/cli/extract.md's exit-code "
             "contract). Not validated by argparse -- an unknown deck name "
-            "also exits 1 with a clean error."
+            "also exits 1 with a clean error. Belongs to --engine klayout "
+            "(the default); a clean error (exit 1) under --engine "
+            "klayout-runset, which is selected by --deck-file instead."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--engine",
+        help=(
+            "which extractor runs (issue #5481). 'klayout' (the default) "
+            "runs the curated --deck through the pip klayout module and is "
+            "unchanged by this flag's existence. 'klayout-runset' instead "
+            "runs the PDK's own KLayout LVS runset (--deck-file) through the "
+            "standalone klayout application and takes the extracted netlist "
+            "out of the .lvsdb it writes -- the only way to reach a device "
+            "family the curated deck declares no class for (IHP's pnpMPA on "
+            "sg13cmos5l). It extracts devices and connectivity only: no "
+            "parasitics, and every flag only the curated engine can honour "
+            "is refused by name with exit 1. See docs/cli/extract.md, "
+            "'Engine'"
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--deck-file",
+        help=(
+            "path to the PDK's KLayout LVS runset for --engine "
+            "klayout-runset (issue #5481), spelled as on `klt lvs`. Required "
+            "under that engine, and a clean error (exit 1) under any other. "
+            "A relative PATH resolves against the current directory"
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--deck-var",
+        help=(
+            "extra '-rd NAME=VALUE' global passed to the runset (--engine "
+            "klayout-runset only; issue #5481). Repeatable. A clean error "
+            "(exit 1) under any other engine, or for a name the engine sets "
+            "itself (input, schematic, report, top, topcell)"
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--runset-timeout",
+        help=(
+            "wall-clock budget for the runset subprocess (--engine "
+            "klayout-runset only; default 600). A runset that exceeds it is "
+            "a clean error (exit 1), never a partial netlist"
         ),
     )
     extract_parser.add_argument(
@@ -144,7 +192,14 @@ def add_extract_parser(
             "additionally extract first-order lumped RC parasitics (one "
             "series R + one ground C per net, from the deck's curated "
             "sheet-resistance/capacitance table) as extra R/C cards in the "
-            "written netlist and a `parasitics` block in the JSON. Off by "
+            "written netlist and a `parasitics` block in the JSON. Each "
+            "`parasitics.nets[]` entry's `spice_name` is the written deck's "
+            "own spelling of its net, and so is its `hub_net` when the label "
+            "is drawn on several disconnected nets (issue #9314): those nets "
+            "are reported as the distinct nodes the deck carries (`NAME`, "
+            "`NAME$1`, ...; `NAME_1` under --safe-spice-names) rather than "
+            "one bare label, while a uniquely labelled net keeps its "
+            "`hub_net`. Off by "
             "default; when omitted, output is byte-identical to a "
             "schematic-equivalent extraction. See docs/cli/extract.md."
         ),
@@ -211,11 +266,30 @@ def add_extract_parser(
         ),
     )
     extract_parser.add_argument(
+        "--report-parasitics",
+        dest="report_parasitics",
+        choices=("full", "slim"),
+        default="full",
+        help=(
+            "the shape of the JSON `parasitics` block (issue #5816): "
+            "'full' (the default, byte-identical to today) reports every "
+            "per-net field; 'slim' -- meaningful only with --spef -- drops "
+            "from each `parasitics.nets[]` entry the data the SPEF beside "
+            "it already carries (the per-net RC network, `coupled[]`'s "
+            "two-sided copy of every coupling capacitor), the constant "
+            "lumped-model `integrity` sub-keys, and the empty "
+            "`terminals`/`segments`/`pin_order`/`hub_net` fields, and adds "
+            "one global `parasitics.coupling_by_layer_pair` histogram plus "
+            'a `report_shape: "slim"` marker so a reader can tell the '
+            "shapes apart. Requires --spef. A slim run's SPEF and written "
+            "SPICE are byte-identical to a full run's -- only the JSON "
+            "changes. See docs/cli/extract.md's 'Slimming the parasitics "
+            "report' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--critical-net",
-        dest="critical_nets",
-        action="append",
-        default=None,
-        metavar="NET",
         help=(
             "scope the lateral (same-layer, sidewall) coupling-capacitance "
             "pass onto this net (issue #976, Epic #709 Phase 2a); "
@@ -250,12 +324,9 @@ def add_extract_parser(
             "'--parasitics-net' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--critical-net-pattern",
-        dest="critical_net_patterns",
-        action="append",
-        default=None,
-        metavar="GLOB",
         help=(
             "like --critical-net, but a shell-style glob (e.g. 'bl_*') "
             "resolved against the extracted nets' escaped spelling; "
@@ -267,22 +338,18 @@ def add_extract_parser(
             "section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--critical-net-all",
-        dest="critical_net_all",
-        action="store_true",
         help=(
             "treat every labelled (non-anonymous) net as --critical-net, "
             "minus any --critical-net-exclude glob (issue #2974). Requires "
             "--parasitics."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--critical-net-exclude",
-        dest="critical_net_excludes",
-        action="append",
-        default=None,
-        metavar="GLOB",
         help=(
             "glob of nets to leave out of --critical-net-all / "
             "--critical-net-pattern (e.g. 'VSS', 'sub*'); repeatable. "
@@ -342,9 +409,26 @@ def add_extract_parser(
         ),
     )
     extract_parser.add_argument(
+        "--parasitics-delay",
+        dest="parasitics_delay",
+        action="append",
+        default=None,
+        metavar="DEVICE.TERMINAL",
+        help=(
+            "name the driving device terminal (the `terminals[].device` and "
+            "`terminals[].terminal` spelling, e.g. M1.D) and add a first-order "
+            "Elmore driver->sink delay estimate to each `parasitics.nets[]` "
+            "entry: `terminals[].delay_ps`, the worst-sink `delay_ps`, "
+            "`delay_model` and `delay_driver`. Repeatable -- give one driver "
+            "per net of a bus. A net with no such driver gets `delay_ps: "
+            "null` and a warning, never a guessed driver (issue #9674). "
+            "Report-only: the netlist is unchanged. Requires --parasitics. "
+            "See docs/cli/extract.md's '--parasitics-delay' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--resistance-graph",
-        dest="resistance_graph",
-        action="store_true",
         help=(
             "additionally attach a terminal-aware resistor-graph result to "
             "each `parasitics.nets[]` entry as `resistance_graph` (issue "
@@ -356,7 +440,7 @@ def add_extract_parser(
             "'--resistance-graph' section."
         ),
     )
-    add_extract_args_part2(extract_parser, _parasitic_variant_arg)
+    add_extract_args_part2(extract_parser)
     add_extract_args_part3(extract_parser)
     _add_format_arg(extract_parser)
     # Where the run executes is not request content: these flags may

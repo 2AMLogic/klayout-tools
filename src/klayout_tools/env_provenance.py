@@ -1,22 +1,9 @@
 """Committable environment provenance for evidence records (issue #1254).
 
-An evidence record (``docs/design/sim-evidence-discipline-spike.md``) is
-published, permanent, and append-only: a record that names the machine that
-produced it names it forever, in public, and cannot be scrubbed without
-breaking the record-ID/commit-SHA chain that makes the evidence checkable in
-the first place. A 2026-08 disclosure audit of the public canary repos found
-~3,937 committed records carrying three identifier classes written *by
-design* by each canary's own harness:
-
-    - PDK: volare `gf180mcuD`, open_pdks `f6eeac7`
-      (/Users/<author>/.volare/gf180mcuD, found via search_root:~/.volare)
-    - Host: macOS-26.6.1-arm64-arm-64bit-Mach-O (<hostname>)
-
--- an absolute home-directory path, the dispatch host's name, and (elsewhere)
-the author's login. This module is the reference emitter those harnesses call
-instead of collecting that themselves, so the hygiene rule stated in
-``docs/design-evidence-tiers.md`` ("Provenance hygiene in evidence records")
-has one implementation to converge on rather than N drifting copies:
+Evidence records are permanent. A 2026-08 audit found roughly 3,937 public
+canary records exposing home paths, dispatch hostnames, or logins. This module
+implements the shared emitter described in ``docs/design-evidence-tiers.md``
+("Provenance hygiene in evidence records").
 
 - **Repo-relative paths only.** :func:`repo_relative_path` reports a path
   inside the repo relative to its root, and reports a path *outside* it as
@@ -66,6 +53,7 @@ the evidence is published at all. The fix belongs at the writer.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import re
@@ -73,7 +61,13 @@ import socket
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from ._paths import _load_request_json
+from . import _jsongz
+from .env_provenance_repo import (
+    find_checkout_root,
+    find_repo_root,
+    repo_relative_path,
+    repo_root_for,
+)
 from .env_provenance_scrub import scrub_payload
 from .env_provenance_walk import walk_lintable_string_fields, walk_string_fields
 
@@ -88,6 +82,7 @@ __all__ = [
     "EnvironmentProvenanceError",
     "environment_provenance",
     "find_absolute_path_fields",
+    "find_checkout_root",
     "find_leaks",
     "find_repo_root",
     "lint_envelope_files",
@@ -95,6 +90,7 @@ __all__ = [
     "render_path_field",
     "render_text_lines",
     "repo_relative_path",
+    "repo_root_for",
     "scan_files",
     "scrub_payload",
 ]
@@ -196,96 +192,6 @@ def opaque_host_id(hostname: str | None = None, *, salt: str | None = None) -> s
 
 
 # --------------------------------------------------------------------------- #
-# repo-relative paths
-# --------------------------------------------------------------------------- #
-
-
-def find_repo_root(start: str | os.PathLike[str] | None = None) -> str | None:
-    """The nearest ancestor of ``start`` (default: the process's cwd) holding
-    a ``.git`` entry, or ``None`` if there is none.
-
-    A ``.git`` *file* counts as well as a directory, so this resolves
-    correctly from inside a linked git worktree. No subprocess is spawned --
-    a record writer runs this per record, and shelling out to git would be
-    both slower and dependent on git being installed.
-    """
-    current = os.path.realpath(str(start) if start is not None else os.getcwd())
-    while True:
-        if os.path.exists(os.path.join(current, ".git")):
-            return current
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
-
-
-def repo_root_for(path: str | os.PathLike[str] | None) -> str | None:
-    """The repo root a run over ``path`` normalises its input-path fields
-    against -- :func:`find_repo_root` from ``path``'s own directory (``None``
-    for ``None``).
-
-    Anchoring on the input itself, not on a request document or the process
-    cwd, keeps ``scope: "repo"`` meaning the same thing for every verb that
-    emits a :func:`repo_relative_path` field (`klt drc`/`extract`/`lvs`/
-    `erc`/`pex`).
-    """
-    if path is None:
-        return None
-    return find_repo_root(os.path.dirname(os.path.abspath(path)))
-
-
-def repo_relative_path(
-    path: str | os.PathLike[str] | None,
-    *,
-    repo_root: str | os.PathLike[str] | None = None,
-) -> dict[str, Any]:
-    """Normalise one path into the committable ``{path, scope}`` shape.
-
-    - ``{"path": "<repo-relative POSIX path>", "scope": "repo"}`` when ``path``
-      is inside ``repo_root`` (the repo root itself is ``"."``).
-    - ``{"path": null, "scope": "external"}`` when it is outside -- the
-      absolute path is *never* emitted. This is the case that used to leak:
-      a PDK under the author's home directory. Pin such an input by identity
-      (name/version/content hash), not by location.
-    - ``{"path": null, "scope": "absent"}`` when ``path`` is ``None``, so
-      "not resolved" stays distinguishable from "outside the repo".
-
-    ``repo_root`` defaults to :func:`find_repo_root`'s answer for ``path``'s
-    own directory. With no repo root at all, every path is ``external``: the
-    failure mode is losing detail, never leaking it.
-
-    Every verb emits its input/output path fields through this one
-    normalizer (no module-local wrappers) so they agree on exactly one
-    ``{path, scope}`` shape. Resolve ``path`` first (e.g. against the request
-    file's own directory); a bare relative string resolves against the
-    process cwd. The reader counterpart is
-    :func:`~klayout_tools._report_verify.resolve_committed_path`.
-    """
-    if path is None:
-        return {"path": None, "scope": "absent"}
-
-    resolved = os.path.realpath(str(path))
-    root = (
-        repo_root
-        if repo_root is not None
-        else find_repo_root(os.path.dirname(resolved))
-    )
-    if root is None:
-        return {"path": None, "scope": "external"}
-
-    root_resolved = os.path.realpath(str(root))
-    if resolved == root_resolved:
-        return {"path": ".", "scope": "repo"}
-    # `startswith` on the root *plus a separator* -- `/x/canary-secrets` must
-    # not be read as living inside `/x/canary`.
-    if not resolved.startswith(root_resolved.rstrip(os.sep) + os.sep):
-        return {"path": None, "scope": "external"}
-
-    relative = os.path.relpath(resolved, root_resolved)
-    return {"path": relative.replace(os.sep, "/"), "scope": "repo"}
-
-
-# --------------------------------------------------------------------------- #
 # the leak scan
 # --------------------------------------------------------------------------- #
 
@@ -345,17 +251,15 @@ def scan_files(paths: Iterable[str]) -> dict[str, Any]:
 
     Returns ``{schema_version, status, leak_count, files[]}`` where ``status``
     is ``"clean"`` or ``"leaked"`` and each ``files[]`` entry is
-    ``{file, leaks[]}``. Raises :class:`EnvironmentProvenanceError` for a file
-    that cannot be read -- an unreadable file is an error, never a silent
-    "clean" verdict.
+    ``{file, leaks[]}``. Unreadable files raise :class:`EnvironmentProvenanceError`.
     """
     entries: list[dict[str, Any]] = []
     total = 0
     for path in paths:
         try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
+            with _jsongz.open_text(path, errors="replace") as handle:
                 text = handle.read()
-        except OSError as exc:
+        except _jsongz.READ_ERRORS as exc:
             raise EnvironmentProvenanceError(f"could not read {path}: {exc}") from exc
         leaks = find_leaks(text)
         total += len(leaks)
@@ -377,11 +281,11 @@ def scan_files(paths: Iterable[str]) -> dict[str, Any]:
 #: emitted once per :func:`lint_envelope_files` payload so a consumer reading
 #: only the JSON still gets the remedy, not just the complaint.
 ENVELOPE_LINT_RECOMMENDATION = (
-    "replace each absolute host path with a repo-relative reference (the "
-    "{path, scope} shape env_provenance.repo_relative_path() builds) or with "
-    "a content hash (provenance.input.content_hash) -- an absolute path is "
-    "not reproducible on another checkout. Declare a genuinely machine-wide "
-    "PDK/tool install prefix with --allow-prefix if it must appear."
+    "for a klt lvs, klt drc or klt place-and-route envelope, re-run with "
+    "request.portable_paths: true so the writer rewrites absolute host paths to a "
+    "committable form; otherwise replace each with a repo-relative reference or a "
+    "content hash -- an absolute path is not reproducible on another checkout. Declare "
+    "a genuinely machine-wide PDK/tool prefix with --allow-prefix if it must appear."
 )
 
 #: Any absolute POSIX path with at least two components -- ``/Users/rob/x``,
@@ -449,7 +353,7 @@ def _is_allowed_prefix(match: str, allow_prefixes: tuple[str, ...]) -> bool:
     return False
 
 
-def _absolute_paths_in(text: str, allow_prefixes: tuple[str, ...]) -> list[str]:
+def absolute_paths_in(text: str, allow_prefixes: tuple[str, ...]) -> list[str]:
     """Every absolute host path in ``text`` not covered by ``allow_prefixes``,
     in order of appearance (empty list when clean).
 
@@ -501,7 +405,7 @@ def find_absolute_path_fields(
     prefixes = tuple(allow_prefixes)
     findings: list[dict[str, Any]] = []
     for field, text in walk_lintable_string_fields(payload):
-        for match in _absolute_paths_in(text, prefixes):
+        for match in absolute_paths_in(text, prefixes):
             findings.append({"field": field, "match": match})
     return findings
 
@@ -539,7 +443,21 @@ def lint_envelope_files(
 
 
 def _load_json_envelope(path: str) -> Any:
-    return _load_request_json(path, EnvironmentProvenanceError)
+    try:
+        with _jsongz.open_text(path) as handle:
+            return json.load(handle)
+    except FileNotFoundError as exc:
+        raise EnvironmentProvenanceError(f"file not found: {path}") from exc
+    except IsADirectoryError as exc:
+        raise EnvironmentProvenanceError(f"not a file: {path}") from exc
+    except _jsongz.READ_ERRORS as exc:
+        raise EnvironmentProvenanceError(
+            f"could not read request '{path}': {exc}"
+        ) from exc
+    except ValueError as exc:
+        raise EnvironmentProvenanceError(
+            f"request '{path}' is not valid JSON: {exc}"
+        ) from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -602,6 +520,8 @@ def environment_provenance(
     contains any local identifier or home-shaped path -- the mechanism that
     makes the hygiene rule enforceable rather than merely documented.
     """
+    from ._provenance import klayout_version, klt_version
+
     if repo_root is None:
         repo_root = find_repo_root()
 
@@ -619,28 +539,16 @@ def environment_provenance(
             "machine": platform.machine() or None,
         },
         "python_version": platform.python_version(),
-        "klt_version": _klt_version(),
-        "klayout_version": _klayout_version(),
+        "klt_version": klt_version(),
+        "klayout_version": klayout_version(),
         "paths": normalised_paths,
     }
 
-    _assert_no_leaks(report)
+    assert_no_leaks(report)
     return report
 
 
-def _klt_version() -> str | None:
-    from ._provenance import _klt_version as resolve
-
-    return resolve()
-
-
-def _klayout_version() -> str | None:
-    from ._provenance import _klayout_version as resolve
-
-    return resolve()
-
-
-def _assert_no_leaks(report: Mapping[str, Any]) -> None:
+def assert_no_leaks(report: Mapping[str, Any]) -> None:
     identifiers = _local_identifiers()
     # Unlike the old ``_string_values`` walk, ``walk_string_fields`` skips
     # non-``str`` keys; safe here (JSON keys are strings, docs/json-contract.md).

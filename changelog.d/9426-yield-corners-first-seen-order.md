@@ -1,0 +1,1 @@
+- docs: `docs/cli/yield.md` said `sigma_target.corners[]` follows `source_corners`' order; it follows first-seen order — `source_corners` first, then any corner only the per-sample `sample_corners` names (possible only in a hand-written sample set). Such a corner is gated like the rest; a test now pins that (#9426).

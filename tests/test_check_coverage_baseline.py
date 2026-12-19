@@ -128,3 +128,17 @@ def test_committed_baseline_is_consistent():
 def test_ci_runs_the_check_on_the_coverage_leg():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/check_coverage_baseline.py coverage.json" in text
+
+
+def test_ci_collects_coverage_off_pull_requests_only():
+    """Issue #8489: --cov is off on PR pushes; the floor ratchet stays
+    enforced on merge_group and main pushes."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    cov_args = [
+        line for line in text.splitlines() if line.strip().startswith("COV_ARGS:")
+    ]
+    assert len(cov_args) == 1, cov_args
+    expr = cov_args[0]
+    assert "matrix.python-version == '3.12'" in expr
+    assert "github.event_name != 'pull_request'" in expr
+    assert "'--cov " in expr

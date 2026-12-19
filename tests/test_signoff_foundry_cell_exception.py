@@ -3,8 +3,11 @@
 import json
 
 import klayout.db as kdb
+import pytest
 
+from klayout_tools import signoff_foundry_cell as foundry_cell
 from klayout_tools._provenance import cell_geometry_digest, sha256_file
+from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report
 
 RULES = {"met4.2": 3, "met5.1": 2}
@@ -142,10 +145,11 @@ def test_violation_attributed_to_other_cell_is_unmet(tmp_path):
     )
 
 
-def _with_violations(tmp_path, violations):
+def _with_violations(tmp_path, violations, **fields):
     report, exc = _setup(tmp_path)
     data = json.loads(report.read_text())
     data["violations"] = violations
+    data.update(fields)
     report.write_text(json.dumps(data))
     return _item3(report, [exc])
 
@@ -175,6 +179,69 @@ def test_source_path_without_excepted_cell_is_unmet(tmp_path):
         "violation_outside_excepted_cell"
         in item["detail"]["foundry_cell_exceptions"]["lapsed"]
     )
+
+
+def test_klayout_engine_attribution_now_lapses_outside_cell(tmp_path):
+    # Pin the native-deck grading change (issue #5661): the RDB `klayout`
+    # engine used to always report `source_cell: null`, so an exception
+    # applied on per-rule counts alone. Now that the engine attributes
+    # markers, the same report with an attributed marker outside the
+    # excepted cell lapses.
+    (tmp_path / "null").mkdir()
+    (tmp_path / "set").mkdir()
+    ok = _with_violations(
+        tmp_path / "null",
+        [{"rule": "met4.2", "source_cell": None, "source_path": None}],
+    )
+    assert ok["status"] == "met"
+    bad = _with_violations(
+        tmp_path / "set",
+        [{"rule": "met4.2", "source_cell": "ROUTER", "source_path": None}],
+    )
+    assert bad["status"] == "unmet"
+    assert (
+        "violation_outside_excepted_cell"
+        in bad["detail"]["foundry_cell_exceptions"]["lapsed"]
+    )
+
+
+def test_truncated_report_lapses_even_when_visible_rows_are_inside_cell(tmp_path):
+    item = _with_violations(
+        tmp_path,
+        [{"rule": "met4.2", "source_cell": "B", "source_path": ["PAD", "A", "B"]}],
+        violations_truncated=True,
+        violations_serialized=1,
+    )
+    assert item["status"] == "unmet"
+    assert item["reason"] == "check_failed"
+    assert item["detail"]["foundry_cell_exceptions"] == {
+        "applied": False,
+        "lapsed": ["violations_truncated"],
+    }
+
+
+def test_truncated_report_with_count_mismatch_reports_both_lapses_sorted(tmp_path):
+    item = _with_violations(
+        tmp_path,
+        [{"rule": "met4.2", "source_cell": "B", "source_path": ["PAD", "A", "B"]}],
+        violations_truncated=True,
+        violations_serialized=1,
+        rule_counts={"met4.2": 3, "met5.1": 2, "m1.1": 1},
+    )
+    assert item["status"] == "unmet"
+    assert item["detail"]["foundry_cell_exceptions"]["lapsed"] == [
+        "block_counts_differ",
+        "violations_truncated",
+    ]
+
+
+def test_explicitly_uncapped_report_grades_visible_rows_as_before(tmp_path):
+    item = _with_violations(
+        tmp_path,
+        [{"rule": "met4.2", "source_cell": "B", "source_path": ["PAD", "A", "B"]}],
+        violations_truncated=False,
+    )
+    assert item["status"] == "met"
 
 
 def test_null_source_path_falls_back_to_source_cell(tmp_path):
@@ -210,6 +277,104 @@ def test_stale_bare_cell_report_is_unmet(tmp_path):
     assert (
         "bare_cell_report_stale" in item["detail"]["foundry_cell_exceptions"]["lapsed"]
     )
+
+
+def _set_path(record, path, value):
+    """Assign ``value`` at the dotted ``path`` inside the nested ``record``."""
+    *parents, leaf = path.split(".")
+    node = record
+    for key in parents:
+        node = node[key]
+    node[leaf] = value
+
+
+def _with_bare_report(tmp_path, path, value):
+    report, exc = _setup(tmp_path)
+    bare_report = json.loads(open(exc["bare_cell_report"]).read())
+    _set_path(bare_report, path, value)
+    open(exc["bare_cell_report"], "w").write(json.dumps(bare_report))
+    return report, exc
+
+
+MALFORMED_PROVENANCE = [
+    ("provenance", "str"),
+    ("provenance", [1]),
+    ("provenance", 5),
+    ("provenance.input", "x"),
+    ("provenance.input", [{"content_hash": "sha256:x"}]),
+    ("provenance.input.content_hash", 5),
+    ("provenance.input.content_hash", ["sha256:x"]),
+]
+
+
+@pytest.mark.parametrize(("path", "value"), MALFORMED_PROVENANCE)
+def test_malformed_bare_report_provenance_lapses_unreadable(tmp_path, path, value):
+    """Issue #9569: a truthy non-object `provenance` / `provenance.input`, or
+    a non-string `content_hash`, is a report that cannot be read -- it
+    lapses instead of raising."""
+    report, exc = _with_bare_report(tmp_path, path, value)
+    assert foundry_cell._check_one({"file": str(tmp_path / "block.gds")}, exc) == [
+        "bare_cell_report_unreadable"
+    ]
+    item = _item3(report, [exc])
+    assert item["status"] == "unmet"
+    assert item["reason"] == "check_failed"
+    assert item["detail"]["foundry_cell_exceptions"] == {
+        "applied": False,
+        "lapsed": ["bare_cell_report_unreadable"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("provenance", ""),
+        ("provenance", None),
+        ("provenance.input", ""),
+        ("provenance.input", None),
+        ("provenance.input.content_hash", ""),
+        ("provenance.input.content_hash", None),
+    ],
+)
+def test_empty_provenance_block_lapses_stale_as_before(tmp_path, path, value):
+    """An empty block is absorbed as absent, as before the #9569 guard: the
+    report is stale, never unreadable."""
+    report, exc = _with_bare_report(tmp_path, path, value)
+    lapsed = _item3(report, [exc])["detail"]["foundry_cell_exceptions"]["lapsed"]
+    assert "bare_cell_report_stale" in lapsed
+    assert "bare_cell_report_unreadable" not in lapsed
+
+
+def test_cli_manifest_reports_structured_lapse_for_malformed_bare_report(
+    tmp_path, capsys
+):
+    """Issue #9569: `klt signoff --manifest` grades the lapse (exit 3, a
+    report on stdout) instead of dying on a traceback with exit 1."""
+    report, exc = _with_bare_report(tmp_path, "provenance", "str")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "block": "b",
+                "kind": "analog",
+                "evidence": {
+                    "3": {"file": str(report), "foundry_cell_exceptions": [exc]}
+                },
+            }
+        )
+    )
+
+    exit_code = main(["signoff", "--manifest", str(manifest_path), "--format", "json"])
+
+    assert exit_code == 3
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    result = json.loads(captured.out)
+    item = next(i for i in result["items"] if i["id"] == 3)
+    assert item["status"] == "unmet"
+    assert item["detail"]["foundry_cell_exceptions"]["lapsed"] == [
+        "bare_cell_report_unreadable"
+    ]
 
 
 def test_clean_report_ignores_exceptions(tmp_path):

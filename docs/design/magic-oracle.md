@@ -152,11 +152,27 @@ at two levels.
 | Fixture | What is seeded | Expected reaction |
 | --- | --- | --- |
 | `sky130_fd_sc_hd__inv_1.gds` | — (known good) | both engines: 0 violations; 2 devices, 6 nets |
-| `gf180mcu_fd_sc_mcu9t5v0__clkinv_1.gds` | — (known good) | both engines: 0 violations; 2 devices, 6 nets |
+| `gf180mcu_fd_sc_mcu9t5v0__clkinv_1.gds` | — (known good) | DRC: one declared difference — `klt` reports exactly the two known tap-distance findings (`comp.tap_distance.nwell.mv.1`, `comp.tap_distance.psub.mv.1`, one each), magic 0 (see below); extract: both engines 2 devices, 6 nets |
 | met1 spacing | one 0.6 × 1.0 µm met1 rectangle 0.09 µm from the ground rail (`m1.2`/`met1.space.1` is 0.14 µm) | both flag a met1-spacing failure, in the same place |
 | input-to-output short | an li1 bridge merging the `A` island into the `Y` island | both lose exactly one net; both show gate == drain |
 | missing vias | all 11 `licon1` (66/44) cuts deleted | both report 11 nets instead of 6, still 2 devices, unchanged device parameters |
 | widened NMOS channel (LVS) | the NMOS `diff` island stretched from 0.885 µm to 0.99 µm, so `w` grows 0.65 → 0.755 µm | both verdict pipelines: `"mismatch"`, implicating the **NFET** and its `VGND`/`vsubs` nets |
+
+**The gf180mcu DRC case carries one declared difference.** `klt` is *not*
+clean on `clkinv_1`, and that is the curated deck's intended verdict, not a
+corpus defect: the cell's only diffusion is its two devices (it carries no
+tap of its own), and the deck's 5 V tap-distance rules (`DF.13`/`DF.14`,
+`comp.tap_distance.{nwell,psub}.mv.1`, selected by the cell's `Dualgate`
+marker) flag a tap-less device by design — pinned by
+`tests/test_gf180mcu_tap_distance.py::test_mv_zero_taps_inside_dualgate_is_a_violation`,
+and described in `klt`'s own finding note as placement-context-dependent and
+"not necessarily a cell defect" on a standalone standard cell. magic's
+`gf180mcuC` deck has no max-distance-from-tap check, so it reports 0.
+`test_gf180mcu_clean_corpus_cell_agrees_with_magic` asserts exactly that
+pairing (#9087): `klt` `violations`, 2, `rule_counts` = `nwell.mv.1` and
+`psub.mv.1` one finding each; magic 0 — a third rule or a changed count is a
+regression. Tap distance is outside this pairing's shared surface
+("Unsupported / deliberately unmatched", below).
 
 A further DRC test is a negative control on the fixture *mechanism*:
 re-writing the clean corpus cell through the same KLayout write path, with
@@ -245,10 +261,19 @@ recorded 2026-09-22 on `53c1317` (#2316). magic **8.3.683**, open_pdks
 **1.0.608** (`1689ac3f`), KLayout **0.30.10**, `klt` 0.5.0. All 30 tests
 pass (13 DRC/extract + 17 LVS).
 
+The gf180mcu DRC pairing was re-measured 2026-12-06 on `dd4c73c8a` — magic
+**8.3.683** and open_pdks **1.0.608** as above, KLayout **0.30.13**, `klt`
+0.10.1.dev — and is kept below as a second dated row: the 2026-09-17 row
+predates the deck's 5 V tap-distance rules (`774610c9c`, 2026-10-17, #3793),
+which flag `clkinv_1` by design (see "Fixtures"). That re-measurement covered
+the two known-good DRC cases only (the sky130 inverter still reads `clean`,
+0 | 0), so the 30-test statement is still the 2026-09 one.
+
 | Check | `klt` | magic | Agreement |
 | --- | --- | --- | --- |
 | sky130 inverter, DRC | `clean`, 0 | 0 | exact |
-| gf180mcu clkinv, DRC | `clean`, 0 | 0 | exact |
+| gf180mcu clkinv, DRC (2026-09-17, superseded) | `clean`, 0 | 0 | exact |
+| gf180mcu clkinv, DRC (2026-12-06) | `violations`, 2: `comp.tap_distance.nwell.mv.1` ×1, `comp.tap_distance.psub.mv.1` ×1 | 0 | declared difference — `klt` only; tap distance is outside the shared surface |
 | seeded met1 spacing | 1 violation, `met1.space.1`, bbox (0.193, 0.24)–(1.007, 0.33) µm | 2 error areas / 4 rectangles, `Metal1 spacing < 0.14um (met1.2)` | same rule, touching rectangles (see below) |
 | sky130 inverter, extract | 2 devices, 6 nets | 2 devices, 6 nets | exact |
 | … device parameters | nfet `l=0.15 w=0.65 as=ad=0.169 ps=pd=1.82`; pfet `l=0.15 w=1.0 as=ad=0.26 ps=pd=2.52` | identical | exact |
@@ -268,10 +293,12 @@ KLayout returns one edge-pair polygon spanning the illegal gap; magic paints
 error tiles on the geometry on either side of it (1 violation vs. 2 error
 areas covering 4 rectangles, above). Asserting `1 == 2` would encode a
 reporting convention, not a verdict. The tests therefore assert: both found
-something, neither found anything on the clean control, both named a
-met1-spacing rule, and every reported rectangle is within one rule threshold
-(0.15 µm) of the seeded gap — which is verdict-level agreement, and is
-falsifiable in exactly the way count equality is not.
+something, neither found anything on the clean control — the sky130 inverter,
+the only cell both engines call clean — both named a met1-spacing rule, and
+every reported rectangle is within one rule threshold (0.15 µm) of the seeded
+gap — which is verdict-level agreement, and is falsifiable in exactly the way
+count equality is not. The gf180mcu cell is not a clean control: its one
+declared difference is asserted exactly instead (see "Fixtures").
 
 Extraction results have no such convention gap, so those **are** compared
 exactly (counts, every parameter, and drain/gate/source connectivity).
@@ -289,10 +316,11 @@ it is absent.
   rules across 20 layers (gf180mcu: 46 across 24) as of `b314de8`; magic's is
   the full open_pdks deck for the same process. The claim these
   tests make is therefore **one-directional**: everything `klt` flags, magic
-  flags too, in the same place — never "`klt` found everything magic found",
-  which would fail on the first rule this repo has not curated. `klt drc`'s
-  own `coverage` block (`layers_in_stream_without_rules`, `deck_scope`) is the
-  contract for that gap; this oracle does not replace it.
+  flags too, in the same place — save for gf180mcu tap distance, which is
+  outside the shared surface (see below) — never "`klt` found everything
+  magic found", which would fail on the first rule this repo has not curated.
+  `klt drc`'s own `coverage` block (`layers_in_stream_without_rules`,
+  `deck_scope`) is the contract for that gap; this oracle does not replace it.
 - **The layer/purpose mapping is shared input.** Both tools are told which
   GDS layer numbers mean `met1`, from the same PDK convention. A stream
   written with the wrong layer map is misread identically by both.
@@ -335,6 +363,12 @@ Out of scope for this pairing, and not covered by these tests:
 - **Full-chip DRC styles.** magic runs its default (`fast`) DRC style. Density
   and other whole-chip rules in magic's `full` style are not exercised, and
   this repo's decks do not model them either.
+- **gf180mcu tap distance (`DF.13`/`DF.14`).** magic's `gf180mcuC` deck has
+  no max-distance-from-tap check at the pinned open_pdks commit, so
+  `comp.tap_distance.{nwell,psub}.{lv,mv}.1` are outside the shared surface:
+  `klt`'s two findings on `clkinv_1` have no magic verdict to agree or
+  disagree with. The gf180mcu known-good case asserts them as a fixed,
+  declared difference (see "Fixtures"), not as agreement.
 - **Hierarchy.** The fixtures are single-cell and flat. magic's hierarchical
   extraction (`extract` across placed subcells, `ext2spice` with subcircuits)
   is not compared; `klt extract`'s own hierarchy handling is covered by

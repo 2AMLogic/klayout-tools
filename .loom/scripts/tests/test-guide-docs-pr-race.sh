@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # test-guide-docs-pr-race.sh - Regression suite: does the existing
 # single-writer discipline for Guide's Document Maintenance phase (Step 1's
-# open-docs-PR check + Step 5's uncached OPEN_DOCS_PR_RECHECK, #5573/#5615)
+# open-docs-PR check + the uncached recheck Step 5 performs, #5573/#5615)
 # actually bound a multi-host race on the SAME debounce-eligible delta to
 # exactly one `gh pr create` (Issue #6327), AND does it survive GitHub
 # search-index propagation lag (Issue #7354 -- see Scenario 5 below).
+#
+# Needs a BUILT loom-daemon (lib/require-daemon-bin.sh): since #15851 Step 5
+# is the verb `loom-daemon guide create-docs-pr`, and the scenarios below run
+# it for real. Wired in the "Native Port Suites" CI job; FAILS, never skips,
+# without a binary.
 #
 # ## Why this suite exists
 #
@@ -21,9 +26,9 @@
 # code-inspection/comments alone -- exactly the gap
 # `test-sweep-lease-fence-race.sh` (#6315) closed for the analogous
 # sweep-side lease fencing check. This suite mirrors that test's shape:
-# extract the REAL command lines from the prompt, run them against a shared
-# stubbed forge state across a sequence of simulated host attempts, and
-# assert the aggregate `gh pr create` count.
+# run the REAL Step 1 command line (extracted from the prompt) and the REAL
+# Step 5 (the verb) against a shared stubbed forge state across a sequence of
+# simulated host attempts, and assert the aggregate `gh pr create` count.
 #
 # ## Why this is a separate suite from test-docs-guide-lock.sh
 #
@@ -42,10 +47,11 @@
 # A fake shared "forge" is a JSON array of open docs-maintenance PRs in a
 # temp file. `simulate_tick <host>` runs the EXACT Step 1 line (extracted
 # verbatim from guide.md, using `$GH_READ`) and, if it finds no open PR, the
-# EXACT Step 5 recheck line (also extracted verbatim, using bare `gh` per
-# the #5615 "deliberately uncached" requirement) against that shared store.
-# Only if BOTH checks come back empty does the simulated tick "create" a PR
-# -- appending an entry to the shared store and to `created.log`. Ticks are
+# REAL Step 5 -- `loom-daemon guide create-docs-pr`, whose uncached recheck
+# (#5615) is a step inside it -- against that shared store, from a checkout
+# of that host's own. Only if BOTH come back empty does the tick reach
+# `gh pr create`, which the stub answers by appending an entry to the shared
+# store and the host to `created.log`. Ticks are
 # invoked in an explicit, documented order that models a specific timeline
 # of forge-visible events (identical technique to
 # `test-sweep-lease-fence-race.sh`'s `simulate_sweep_attempt` sequencing --
@@ -100,16 +106,18 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
-# resolve it the way each layout actually lays it out: the installed path
-# first (consumer repos, and Loom's own dogfooded checkout), falling back
-# to the defaults/ source-tree path (a bare source checkout with no
+# guide-documents.md (the Guide's document-maintenance phase, split out of
+# guide.md) is shipped (installed at .claude/commands/loom/), so resolve it
+# the way each layout actually lays it out: the installed path first
+# (consumer repos, and Loom's own dogfooded checkout), falling back to the
+# defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -121,7 +129,7 @@ assert_eq() {
 }
 
 if [[ ! -f "$GUIDE_MD" ]]; then
-    echo -e "${RED}FATAL${NC}: guide.md not found at $GUIDE_MD"
+    echo -e "${RED}FATAL${NC}: guide-documents.md not found at $GUIDE_MD"
     exit 1
 fi
 
@@ -130,40 +138,49 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 2
 fi
 
-# ---------------------------------------------------------------------------
-# Test 1: the two guard lines exist as documented (Step 1 cached-OK read,
-# Step 5 deliberately-uncached read) -- sanity check before we extract and
-# execute them below.
-# ---------------------------------------------------------------------------
-echo "Test 1: guide.md defines the Step 1 check and Step 5 uncached recheck"
+# The binary under test: Step 5 is the verb.
+# shellcheck source=lib/require-daemon-bin.sh
+source "$SCRIPT_DIR/lib/require-daemon-bin.sh"
+# shellcheck source=lib/guide-docs-pr-fixture.sh
+source "$SCRIPT_DIR/lib/guide-docs-pr-fixture.sh"
+loom_test_guide_docs_pr_daemon "$SCRIPTS_DIR"
 
-assert_grep 'OPEN_DOCS_PR=\$\("\$GH_READ" pr list --state open --limit 100 --json number,headRefName' "$GUIDE_MD" \
-    "Step 1's open-docs-PR check uses \$GH_READ (may be cached) against the plain Pulls List API"
-assert_grep 'OPEN_DOCS_PR_RECHECK=\$\(gh pr list --state open --limit 100 --json number,headRefName' "$GUIDE_MD" \
-    "Step 5's recheck uses bare gh (deliberately uncached, #5615) against the plain Pulls List API"
+# ---------------------------------------------------------------------------
+# Test 1: the Step 1 guard line exists as documented (cached-OK read), Step 5
+# is the verb that owns the uncached recheck -- sanity check before the
+# scenarios run them below.
+# ---------------------------------------------------------------------------
+echo "Test 1: guide.md defines the Step 1 check, and Step 5 is the verb that rechecks"
+
+# Step 1 reads through the one paging helper (#15841); Step 5's recheck is the
+# verb's own paged read, so the prompt carries exactly one definition.
+FIND_DEF_COUNT="$(grep -c '^find_open_docs_pr() {' "$GUIDE_MD")"
+assert_eq "$FIND_DEF_COUNT" "1" \
+    "find_open_docs_pr() is defined exactly once -- Step 1's fence; Step 5's recheck lives in the verb (#15841, #15851)"
+assert_grep '^if ! OPEN_DOCS_PR="\$\(find_open_docs_pr "\$GH_READ"\)"; then' "$GUIDE_MD" \
+    "Step 1 reads through find_open_docs_pr with \$GH_READ (may be cached) and checks its exit status"
+assert_doc_contains "$GUIDE_MD" 'loom-daemon guide create-docs-pr --docs-worktree "$DOCS_WT"' \
+    "Step 5 is loom-daemon guide create-docs-pr, which re-checks with an uncached read (#5615, #15851)"
 assert_grep '#6327 CORRECTED UNDERSTANDING' "$GUIDE_MD" \
     "guide.md documents the #6327 corrected understanding near the Step 1 lock/recheck block"
-# #7354: neither guard line may use `--search` any more -- that routes through
+# #7354: neither guard may use `--search` any more -- that routes through
 # GitHub's eventually-consistent search index, which is what actually caused
 # #7352/#7353 (see Scenario 5 below), not a cache/staleness bug in gh itself.
 if grep -qF 'pr list --state open --search "head:docs/guide-update"' "$GUIDE_MD"; then
-    fail "(1) neither Step 1 nor Step 5 guard line uses --search (#7354 -- search index lag, not staleness)"
+    fail "(1) neither Step 1 nor Step 5 guard uses --search (#7354 -- search index lag, not staleness)"
 else
-    pass "(1) neither Step 1 nor Step 5 guard line uses --search (#7354 -- search index lag, not staleness)"
+    pass "(1) neither Step 1 nor Step 5 guard uses --search (#7354 -- search index lag, not staleness)"
 fi
 
-# ---------------------------------------------------------------------------
-# Extract the two guard lines VERBATIM so this suite can never silently drift
-# from the actual prompt text (mirrors test-guide-work-log-debounce.sh's
-# JQ_EXPR extraction style).
-# ---------------------------------------------------------------------------
-STEP1_LINE="$(grep -m1 '^OPEN_DOCS_PR=\$("\$GH_READ" pr list' "$GUIDE_MD")"
-STEP5_LINE="$(grep -m1 '^  OPEN_DOCS_PR_RECHECK=\$(gh pr list' "$GUIDE_MD")"
-
-if [[ -z "$STEP1_LINE" || -z "$STEP5_LINE" ]]; then
-    echo -e "${RED}FATAL${NC}: could not extract Step 1 / Step 5 guard lines from guide.md"
+# Extract Step 1's paging helper VERBATIM so this suite can never silently
+# drift from the actual prompt text. Step 5 has nothing to extract since
+# #15851: the scenarios below run the real verb.
+FIND_SRC="$(awk '/^find_open_docs_pr\(\) \{/{flag=1} flag{print} flag && /^\}/{exit}' "$GUIDE_MD")"
+if [[ -z "$FIND_SRC" ]] || ! bash -n <<<"$FIND_SRC"; then
+    echo -e "${RED}FATAL${NC}: could not extract a parsable find_open_docs_pr() from guide-documents.md"
     exit 2
 fi
+eval "$FIND_SRC"
 
 # The PRE-#7354 Step 5 line, hardcoded (guide.md no longer contains it) so
 # Scenario 5 can demonstrate the bug it caused and confirm the fix actually
@@ -172,54 +189,70 @@ OLD_STEP5_LINE='OPEN_DOCS_PR_RECHECK=$(gh pr list --state open --search "head:do
 
 # ---------------------------------------------------------------------------
 # Harness: a shared fake-forge store of open docs-maintenance PRs, and a stub
-# `gh` that answers exactly the query shape both guard lines issue.
+# `gh` that answers the query shapes the scenarios issue: the paged REST
+# open-pulls listing both guards read, and `pr list` for the OLD-line demos.
+# `pr create` is the forge write: it appends the PR to the shared store the
+# instant it is asked, exactly when a real create lands.
 # ---------------------------------------------------------------------------
 STUB_DIR="$(mktemp -d)"
 trap 'rm -rf "$STUB_DIR" 2>/dev/null || true' EXIT
 
+SANDBOX="$STUB_DIR/hosts"
+mkdir -p "$SANDBOX"
 STORE="$STUB_DIR/open-prs.json"
+SEARCH_STORE="$STUB_DIR/search-index.json"
 CREATED_LOG="$STUB_DIR/created.log"
 EVENT_LOG="$STUB_DIR/events.log"
+GH_CALLS="$STUB_DIR/gh-calls.log"
 
-cat > "$STUB_DIR/gh" <<'STUB'
+cat > "$STUB_DIR/gh" <<STUB
 #!/usr/bin/env bash
-# Stub handles two query shapes against two independent fake-forge JSON
-# arrays of open docs PRs (each {"number": N, "headRefName": "docs/..."}):
-#   1. `pr list --state open [--limit N] --json number,headRefName --jq
-#      FILTER` (the #7354-fixed Step 1/Step 5 lines) -- reads $LOOM_TEST_STORE,
-#      which every `simulate_tick`/scenario updates the instant a PR is
-#      "created". This is the real, non-search Pulls List API: always fresh.
-#   2. `pr list --state open --search "..." --json number --jq FILTER` (the
-#      PRE-#7354 line, kept only for Scenario 5's bug-reproduction) -- reads
-#      $LOOM_TEST_SEARCH_STORE if set, else falls back to $LOOM_TEST_STORE.
-#      Scenario 5 updates this copy on its own schedule to model GitHub's
-#      search/issues index lagging behind the primary Pulls List API.
-STORE="${LOOM_TEST_STORE:?stub gh: LOOM_TEST_STORE not set}"
-SEARCH_STORE="${LOOM_TEST_SEARCH_STORE:-$STORE}"
-if [[ "$1" == "pr" && "$2" == "list" ]]; then
+STORE='$STORE'
+SEARCH_STORE='$SEARCH_STORE'
+CREATED_LOG='$CREATED_LOG'
+printf '%s\n' "\$*" >> '$GH_CALLS'
+if [[ "\$1" == "api" && "\$2" == repos/*/pulls\?state=open* ]]; then
+  page="\${2##*page=}"
+  [[ ! -e '$STUB_DIR/fail-page-'"\$page" ]] || { echo "stub gh: page \$page failed" >&2; exit 1; }
+  jq -c --argjson p "\$page" '[.[] | {number, head: {ref: .headRefName}}] | .[((\$p - 1) * 100):(\$p * 100)]' "\$STORE"
+  exit 0
+fi
+if [[ "\$1 \$2" == "pr list" ]]; then
   shift 2
   filter=""
-  is_search=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --search) is_search=1; shift 2 ;;
-      --jq) filter="$2"; shift 2 ;;
+  source_store="\$STORE"
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      --search) source_store="\$SEARCH_STORE"; shift 2 ;;
+      --jq) filter="\$2"; shift 2 ;;
       *) shift ;;
     esac
   done
-  if [[ "$is_search" == "1" ]]; then
-    jq -c "$filter" "$SEARCH_STORE"
+  if [[ " \$* " == *" --state merged "* ]]; then
+    echo '[]'
+  elif [[ -n "\$filter" ]]; then
+    jq -r "\$filter" "\$source_store"
   else
-    jq -c "$filter" "$STORE"
+    jq -c . "\$source_store"
   fi
   exit 0
 fi
-echo "stub gh: unhandled args: $*" >&2
-exit 3
+case "\$1 \$2" in
+  "pr create")
+    n=\$(( 1000 + \$(wc -l < "\$CREATED_LOG" | tr -d '[:space:]') ))
+    jq --argjson n "\$n" --arg h "docs/guide-update-\$n" \\
+        '. + [{"number": \$n, "headRefName": \$h}]' "\$STORE" > "\$STORE.tmp" && mv "\$STORE.tmp" "\$STORE"
+    printf '%s\\n' "\${LOOM_TEST_HOST:-?}" >> "\$CREATED_LOG"
+    echo "https://github.com/example/repo/pull/\$n"
+    ;;
+  "pr view") echo '{"closingIssuesReferences":[]}' ;;
+  "pr comment" | "pr close") ;;
+  *) echo "stub gh: unhandled args: \$*" >&2; exit 3 ;;
+esac
+exit 0
 STUB
 chmod +x "$STUB_DIR/gh"
 
-export LOOM_TEST_STORE="$STORE"
 export PATH="$STUB_DIR:$PATH"
 export GH_READ="gh"   # matches guide.md's fallback when gh-cached is absent
 
@@ -227,56 +260,60 @@ reset_state() {
     echo '[]' > "$STORE"
     : > "$CREATED_LOG"
     : > "$EVENT_LOG"
-    unset LOOM_TEST_SEARCH_STORE
+    : > "$GH_CALLS"
+    echo '[]' > "$SEARCH_STORE"
 }
 
-next_pr_number() {
-    # 1000 + however many PRs (open or historically created) already exist,
-    # so numbers never collide across a scenario's whole timeline.
-    local n
-    n=$(( 1000 + $(wc -l < "$CREATED_LOG" | tr -d '[:space:]') ))
-    echo "$n"
+# Each simulated host gets its own checkout (its own workspace root and docs
+# worktree, so its own docs-guide lock) and shares nothing but the forge:
+# the stub `gh` above is copied into every host's fixture.
+declare -A HOST_ROOT HOST_WT
+# add_host <scenario> <host>: a fresh checkout for that scenario. A host that
+# already committed its docs delta in an earlier scenario has nothing left to
+# file, so scenarios never share checkouts.
+add_host() {
+    guide_docs_pr_fixture "$SANDBOX/$1/$2"
+    cp "$STUB_DIR/gh" "$GDP_BIN/gh"
+    HOST_ROOT[$2]="$GDP_ROOT"
+    HOST_WT[$2]="$GDP_WT"
 }
 
-# create_pr_entry <n> -- appends {"number": n, "headRefName":
-# "docs/guide-update-<n>"} to $STORE. Centralized so every scenario's "a PR
-# just got created" step produces an entry shaped the way BOTH the #7354 fix
-# (needs .headRefName) and the pre-#7354 line (needs only .number, since its
-# store was implicitly pre-filtered to docs PRs) can read.
-create_pr_entry() {
-    local n="$1"
-    jq --argjson n "$n" --arg h "docs/guide-update-$n" \
-        '. + [{"number": $n, "headRefName": $h}]' "$STORE" > "$STORE.tmp" && mv "$STORE.tmp" "$STORE"
+# step1: the REAL Step 1 helper, extracted verbatim, against the shared store.
+# Prints the open docs PR number it found, if any.
+step1() {
+    find_open_docs_pr "$GH_READ"
+}
+
+# step5 <host>: the REAL Step 5, the verb, from that host's workspace root
+# on a tick that edited WORK_LOG.md. Leaves GDP_RC and GDP_OUT behind. A
+# recheck that finds a PR says so in GDP_OUT and creates nothing.
+step5() {
+    GDP_ROOT="${HOST_ROOT[$1]}"
+    GDP_WT="${HOST_WT[$1]}"
+    printf '# Work Log\n\n### 2026-10-01\n\n- **PR #9**: recent\n- **PR #10**: newer\n' > "$GDP_WT/WORK_LOG.md"
+    LOOM_TEST_HOST="$1" guide_docs_pr_run
 }
 
 # simulate_tick <host>
 #
-# Runs the REAL Step 1 line, then (only if it found nothing) the REAL Step 5
-# line, both eval'd verbatim against the shared stub. On a genuine pass of
-# BOTH checks, "creates" a PR: appends it to the shared store (making it
-# visible to every subsequent simulate_tick call) and to created.log (the
-# side effect this suite counts). Logs which guard (if any) caused a skip.
+# Runs the REAL Step 1 line and, if it finds no open PR, the REAL Step 5
+# (the verb) against the shared stub forge. Only if BOTH come back without
+# an open PR does the tick reach `gh pr create`, which the stub answers by
+# adding the PR to the shared store and the host to created.log. Logs which
+# guard (if any) caused a skip.
 simulate_tick() {
-    local host="$1"
-    local OPEN_DOCS_PR="" OPEN_DOCS_PR_RECHECK=""
-
-    eval "$STEP1_LINE"
-    if [[ -n "$OPEN_DOCS_PR" ]]; then
-        echo "$host: Step 1 found open PR #$OPEN_DOCS_PR -- skip" >> "$EVENT_LOG"
+    local host="$1" open
+    open="$(step1)"
+    if [[ -n "$open" ]]; then
+        echo "$host: Step 1 found open PR #$open -- skip" >> "$EVENT_LOG"
         return
     fi
-
-    eval "$STEP5_LINE"
-    if [[ -n "$OPEN_DOCS_PR_RECHECK" ]]; then
-        echo "$host: Step 5 recheck found open PR #$OPEN_DOCS_PR_RECHECK -- discard local commit, skip" >> "$EVENT_LOG"
+    step5 "$host"
+    if [[ "$GDP_OUT" == *"appeared (likely another fleet host's tick)"* ]]; then
+        echo "$host: Step 5 recheck found an open PR -- discard local commit, skip" >> "$EVENT_LOG"
         return
     fi
-
-    local n
-    n="$(next_pr_number)"
-    create_pr_entry "$n"
-    echo "$host" >> "$CREATED_LOG"
-    echo "$host: Step 1 and Step 5 both empty -- created PR #$n" >> "$EVENT_LOG"
+    echo "$host: Step 1 and Step 5 both empty -- created a PR" >> "$EVENT_LOG"
 }
 
 created_count() { wc -l < "$CREATED_LOG" | tr -d '[:space:]'; }
@@ -292,10 +329,12 @@ created_contents() { cat "$CREATED_LOG"; }
 echo ""
 echo "--- Scenario 1: sequential ticks -- Step 1 alone is enough ---"
 reset_state
+add_host s1 host-A
+add_host s1 host-B
 simulate_tick host-A
 simulate_tick host-B
-assert_eq "1" "$(created_count)" "(1) exactly one PR created across two sequential (non-racing) ticks"
-assert_eq "host-A" "$(created_contents)" "(1) the first host's tick is the one that created the PR"
+assert_eq "$(created_count)" "1" "(1) exactly one PR created across two sequential (non-racing) ticks"
+assert_eq "$(created_contents)" "host-A" "(1) the first host's tick is the one that created the PR"
 assert_grep "host-B: Step 1 found open PR" "$EVENT_LOG" \
     "(1) the second host's Step 1 check alone caught the already-open PR (Step 5 never needed to fire)"
 
@@ -304,37 +343,40 @@ assert_grep "host-B: Step 1 found open PR" "$EVENT_LOG" \
 # store is still empty (interleaved starts), but host A reaches Step 5 (and
 # creates) BEFORE host B's own Step 5 recheck runs -- the realistic shape
 # the #5615 fix targets (near-simultaneous starts, staggered finishes, see
-# "Scope" above). Modeled by NOT resetting the store between host A's full
-# tick and host B's Step-1-already-passed continuation.
+# "Scope" above).
 # ============================================================================
 echo ""
 echo "--- Scenario 2: interleaved starts, staggered finishes -- host A wins ---"
 reset_state
+add_host s2 host-A
+add_host s2 host-B
 
 # Both hosts' Step 1 checks run back-to-back while the store is still empty
 # (this models the near-simultaneous start -- store genuinely has nothing
 # open yet for EITHER read).
-OPEN_DOCS_PR=""; eval "$STEP1_LINE"; STEP1_A="$OPEN_DOCS_PR"
-OPEN_DOCS_PR=""; eval "$STEP1_LINE"; STEP1_B="$OPEN_DOCS_PR"
-assert_eq "" "$STEP1_A" "(2) host A's Step 1 check finds nothing (store still empty at start)"
-assert_eq "" "$STEP1_B" "(2) host B's Step 1 check ALSO finds nothing (genuine interleaved start, not sequential)"
+STEP1_A="$(step1)"
+STEP1_B="$(step1)"
+assert_eq "$STEP1_A" "" "(2) host A's Step 1 check finds nothing (store still empty at start)"
+assert_eq "$STEP1_B" "" "(2) host B's Step 1 check ALSO finds nothing (genuine interleaved start, not sequential)"
 
-# Host A now completes the rest of its tick first: Step 5 recheck (still
-# empty) + create.
-OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-assert_eq "" "$OPEN_DOCS_PR_RECHECK" "(2) host A's Step 5 recheck also finds nothing -- proceeds to create"
-n="$(next_pr_number)"; create_pr_entry "$n"
-echo "host-A" >> "$CREATED_LOG"
-echo "host-A: Step 1 and Step 5 both empty -- created PR #$n" >> "$EVENT_LOG"
+# Host A now completes the rest of its tick first: the verb's recheck (still
+# empty) and its create, which lands on the shared store the moment it runs.
+step5 host-A
+assert_eq "$GDP_RC" "0" "(2) host A's Step 5 succeeds"
+assert_not_contains "$GDP_OUT" "appeared (likely another fleet host's tick)" \
+    "(2) host A's Step 5 recheck also finds nothing -- proceeds to create"
+N="$(printf '%s' "$(( 1000 - 1 + $(created_count) ))")"
+assert_eq "$(created_count)" "1" "(2) host A's create landed on the forge"
 
-# Host B's Step 5 recheck runs AFTER host A's create has landed on the
-# (shared) store -- this is the #5615 mitigation actually firing.
-OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-assert_eq "$n" "$OPEN_DOCS_PR_RECHECK" \
+# Host B's Step 5 runs AFTER host A's create has landed on the (shared)
+# store -- this is the #5615 mitigation actually firing, inside the verb.
+step5 host-B
+assert_eq "$GDP_RC" "0" "(2) host B's Step 5 ends the tick cleanly"
+assert_contains "$GDP_OUT" "Docs PR #$N appeared (likely another fleet host's tick) since Step 1's check." \
     "(2) host B's Step 5 recheck now sees host A's just-created PR (the uncached #5615 recheck catching the race)"
 
-assert_eq "1" "$(created_count)" "(2) exactly one PR created across the whole race (not zero, not two)"
-assert_eq "host-A" "$(created_contents)" "(2) the surviving create belongs to the winner (host A) only"
+assert_eq "$(created_count)" "1" "(2) exactly one PR created across the whole race (not zero, not two)"
+assert_eq "$(created_contents)" "host-A" "(2) the surviving create belongs to the winner (host A) only"
 
 # ============================================================================
 # Scenario 3: same race, reversed winner -- proves the outcome depends on
@@ -343,23 +385,24 @@ assert_eq "host-A" "$(created_contents)" "(2) the surviving create belongs to th
 echo ""
 echo "--- Scenario 3: interleaved starts, staggered finishes -- host B wins ---"
 reset_state
+add_host s3 host-A
+add_host s3 host-B
 
-OPEN_DOCS_PR=""; eval "$STEP1_LINE"; STEP1_A="$OPEN_DOCS_PR"
-OPEN_DOCS_PR=""; eval "$STEP1_LINE"; STEP1_B="$OPEN_DOCS_PR"
-assert_eq "" "$STEP1_A" "(3) host A's Step 1 check finds nothing"
-assert_eq "" "$STEP1_B" "(3) host B's Step 1 check also finds nothing"
+STEP1_A="$(step1)"
+STEP1_B="$(step1)"
+assert_eq "$STEP1_A" "" "(3) host A's Step 1 check finds nothing"
+assert_eq "$STEP1_B" "" "(3) host B's Step 1 check also finds nothing"
 
 # This time host B finishes first.
-OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-n="$(next_pr_number)"; create_pr_entry "$n"
-echo "host-B" >> "$CREATED_LOG"
-echo "host-B: Step 1 and Step 5 both empty -- created PR #$n" >> "$EVENT_LOG"
+step5 host-B
+assert_eq "$(created_contents)" "host-B" "(3) host B's tick created the PR"
 
-OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-assert_eq "$n" "$OPEN_DOCS_PR_RECHECK" "(3) host A's Step 5 recheck now sees host B's just-created PR"
+step5 host-A
+assert_contains "$GDP_OUT" "Docs PR #1000 appeared (likely another fleet host's tick) since Step 1's check." \
+    "(3) host A's Step 5 recheck now sees host B's just-created PR"
 
-assert_eq "1" "$(created_count)" "(3) exactly one PR created (not zero, not two) -- winner determined by finish order, not identity"
-assert_eq "host-B" "$(created_contents)" "(3) the surviving create belongs to the winner (host B) only"
+assert_eq "$(created_count)" "1" "(3) exactly one PR created (not zero, not two) -- winner determined by finish order, not identity"
+assert_eq "$(created_contents)" "host-B" "(3) the surviving create belongs to the winner (host B) only"
 
 # ============================================================================
 # Scenario 4: three-host interleave on the same debounce-eligible delta --
@@ -370,10 +413,13 @@ assert_eq "host-B" "$(created_contents)" "(3) the surviving create belongs to th
 echo ""
 echo "--- Scenario 4: three-host interleave -- still exactly one winner ---"
 reset_state
+add_host s4 host-A
+add_host s4 host-B
+add_host s4 host-C
 
 for h in host-A host-B host-C; do
-    OPEN_DOCS_PR=""; eval "$STEP1_LINE"
-    if [[ -n "$OPEN_DOCS_PR" ]]; then
+    STEP1_H="$(step1)"
+    if [[ -n "$STEP1_H" ]]; then
         fail "(4) $h's Step 1 check unexpectedly found an open PR before any host has created one"
     else
         pass "(4) $h's Step 1 check finds nothing (store still empty)"
@@ -381,19 +427,18 @@ for h in host-A host-B host-C; do
 done
 
 # host-B reaches Step 5 first among the three (arbitrary finish order).
-OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-n="$(next_pr_number)"; create_pr_entry "$n"
-echo "host-B" >> "$CREATED_LOG"
-echo "host-B: Step 1 and Step 5 both empty -- created PR #$n" >> "$EVENT_LOG"
+step5 host-B
+assert_eq "$(created_count)" "1" "(4) host-B's Step 5 created the PR"
 
-# host-A and host-C's Step 5 rechecks both run after host-B's create landed.
+# host-A and host-C's Step 5 both run after host-B's create landed.
 for h in host-A host-C; do
-    OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-    assert_eq "$n" "$OPEN_DOCS_PR_RECHECK" "(4) $h's Step 5 recheck sees host-B's already-created PR and would skip"
+    step5 "$h"
+    assert_contains "$GDP_OUT" "Docs PR #1000 appeared (likely another fleet host's tick) since Step 1's check." \
+        "(4) $h's Step 5 recheck sees host-B's already-created PR and skips"
 done
 
-assert_eq "1" "$(created_count)" "(4) exactly one PR created across a 3-host interleave (not zero, not three)"
-assert_eq "host-B" "$(created_contents)" "(4) the surviving create belongs to the single winner (host-B) only"
+assert_eq "$(created_count)" "1" "(4) exactly one PR created across a 3-host interleave (not zero, not three)"
+assert_eq "$(created_contents)" "host-B" "(4) the surviving create belongs to the single winner (host-B) only"
 
 # ============================================================================
 # Scenario 5 (#7354): search-index propagation lag -- the actual #7352/#7353
@@ -402,28 +447,26 @@ assert_eq "host-B" "$(created_contents)" "(4) the surviving create belongs to th
 # eventually-consistent search/issues backend) has not been synced yet. The
 # PRE-#7354 --search-based recheck (OLD_STEP5_LINE) reads the lagging store
 # and comes back empty even though a PR already exists -- reproducing the
-# duplicate-create bug. The FIXED recheck (STEP5_LINE) reads the live store
-# directly and catches it immediately. Finally, once the search index is
-# synced, the OLD line does find the PR too -- confirming this was a timing
-# bug in the query shape, not a logic bug in the recheck.
+# duplicate-create bug. The verb's recheck reads the live store directly
+# (a plain `pr list --state open`, never `--search`) and catches it
+# immediately. Finally, once the search index is synced, the OLD line does
+# find the PR too -- confirming this was a timing bug in the query shape,
+# not a logic bug in the recheck.
 # ============================================================================
 echo ""
 echo "--- Scenario 5: search-index lag reproduces #7352/#7353 with the OLD --search line; the #7354 fix closes it ---"
 reset_state
-LOOM_TEST_SEARCH_STORE="$STUB_DIR/search-index.json"
-export LOOM_TEST_SEARCH_STORE
-echo '[]' > "$LOOM_TEST_SEARCH_STORE"
+add_host s5 host-A
+add_host s5 host-B
+export LOOM_TEST_SEARCH_STORE="$SEARCH_STORE"
 
-# Host A: Step 1 empty, Step 5 (fixed line) empty -- proceeds to create. The
-# live store is updated immediately; the search-index copy is deliberately
-# NOT synced (models real propagation lag).
-OPEN_DOCS_PR=""; eval "$STEP1_LINE"
-assert_eq "" "$OPEN_DOCS_PR" "(5) host A's Step 1 check finds nothing"
-OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-assert_eq "" "$OPEN_DOCS_PR_RECHECK" "(5) host A's Step 5 (fixed, non-search) recheck finds nothing -- proceeds to create"
-n="$(next_pr_number)"; create_pr_entry "$n"
-echo "host-A" >> "$CREATED_LOG"
-echo "host-A: created PR #$n (search index deliberately NOT yet synced)" >> "$EVENT_LOG"
+# Host A: Step 1 empty, Step 5 recheck empty -- proceeds to create. The live
+# store is updated immediately; the search-index copy is deliberately NOT
+# synced (models real propagation lag).
+STEP1_A="$(step1)"
+assert_eq "$STEP1_A" "" "(5) host A's Step 1 check finds nothing"
+step5 host-A
+assert_eq "$(created_contents)" "host-A" "(5) host A's Step 5 found nothing and created a PR (search index deliberately NOT yet synced)"
 
 # Host B started before host A's create landed (models the ~2m28s
 # #7352/#7353 interleave) and is now at its own Step 5 moment. Run the OLD
@@ -431,24 +474,61 @@ echo "host-A: created PR #$n (search index deliberately NOT yet synced)" >> "$EV
 # EMPTY, because the search index it reads has not caught up -- reproducing
 # the bug that shipped #7352/#7353.
 OPEN_DOCS_PR_RECHECK=""; eval "$OLD_STEP5_LINE"
-assert_eq "" "$OPEN_DOCS_PR_RECHECK" \
+assert_eq "$OPEN_DOCS_PR_RECHECK" "" \
     "(5) OLD --search-based recheck returns EMPTY even though host A already created (unsynced search index) -- reproduces #7352/#7353"
 
-# Now run the FIXED (#7354) recheck at the identical point in the timeline:
-# it reads the live store directly and finds host A's PR immediately.
-OPEN_DOCS_PR_RECHECK=""; eval "$STEP5_LINE"
-assert_eq "$n" "$OPEN_DOCS_PR_RECHECK" \
-    "(5) FIXED recheck (plain pr list, client-side headRefName filter) finds host A's PR immediately -- #7354 closes the gap"
+# Now the verb's recheck at the identical point in the timeline: it reads
+# the live store directly and finds host A's PR immediately.
+step5 host-B
+assert_contains "$GDP_OUT" "Docs PR #1000 appeared (likely another fleet host's tick) since Step 1's check." \
+    "(5) the verb's recheck (plain pr list, client-side headRefName filter) finds host A's PR immediately -- #7354 closes the gap"
+if grep -v -- '--jq' "$GH_CALLS" | grep -q -- '--search'; then
+    fail "(5) the verb's forge listings must never pass --search (#7354)"
+else
+    pass "(5) none of the verb's forge listings passes --search (#7354)"
+fi
+assert_eq "$(created_count)" "1" "(5) still exactly one PR created"
 
 # Sync the search index (as GitHub eventually would) and confirm the OLD line
 # WOULD have caught the PR once it caught up -- proving this is an
 # index-propagation timing bug, not a query-logic bug.
 cp "$STORE" "$LOOM_TEST_SEARCH_STORE"
 OPEN_DOCS_PR_RECHECK=""; eval "$OLD_STEP5_LINE"
-assert_eq "$n" "$OPEN_DOCS_PR_RECHECK" \
+assert_eq "$OPEN_DOCS_PR_RECHECK" "1000" \
     "(5) OLD --search-based recheck DOES find the PR once the search index catches up (confirms lag, not a logic bug)"
 
 unset LOOM_TEST_SEARCH_STORE
+
+# ============================================================================
+# Scenario 6 (#15841): a docs PR at rank 101 -- invisible to a --limit 100
+# read, found by Step 1's paged helper AND by the verb's paged recheck.
+# ============================================================================
+echo ""
+echo "--- Scenario 6 (#15841): a docs PR at rank 101 is found by both guards ---"
+reset_state
+add_host s6 host-A
+jq -n '[range(1; 101) | {number: ., headRefName: "feature/issue-\(.)"}] + [{number: 777, headRefName: "docs/guide-update-20261128-000001"}]' > "$STORE"
+assert_eq "$(step1)" "777" "(6) Step 1's paged helper finds the docs PR at rank 101"
+step5 host-A
+assert_contains "$GDP_OUT" "Docs PR #777 appeared (likely another fleet host's tick) since Step 1's check." \
+    "(6) the verb's paged recheck finds the docs PR at rank 101"
+assert_eq "$(created_count)" "0" "(6) nothing was created"
+
+# ============================================================================
+# Scenario 7 (#15841): an unreadable page is "unknown" -- the verb pushes and
+# creates nothing, and the lock is released.
+# ============================================================================
+echo ""
+echo "--- Scenario 7 (#15841): an unreadable later page defers the verb ---"
+reset_state
+add_host s7 host-A
+jq -n '[range(1; 101) | {number: ., headRefName: "feature/issue-\(.)"}]' > "$STORE"
+touch "$STUB_DIR/fail-page-2"
+step5 host-A
+assert_contains "$GDP_OUT" "Could not re-read the whole open-PR listing before pushing" \
+    "(7) a failed page 2 is reported as an unverified check"
+assert_eq "$(created_count)" "0" "(7) nothing was created on an unverified check"
+rm -f "$STUB_DIR/fail-page-2"
 
 # ============================================================================
 echo ""

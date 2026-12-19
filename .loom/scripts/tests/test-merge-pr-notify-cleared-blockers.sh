@@ -80,12 +80,23 @@ D="${LOOM_TEST_STUB_DIR:?stub gh: LOOM_TEST_STUB_DIR not set}"
 LOG="$D/gh-calls.log"
 printf '%s\n' "$*" >>"$D/all-calls.log"
 
+# Answer the write-scope probe for this managed fixture only.
+if [[ "$*" == "api repos/owner/repo --jq .permissions // {}" ]]; then
+  echo '{"push":true}'
+  exit 0
+fi
+
 case "${1:-}:${2:-}" in
   pr:view)
     if [[ " $* " == *" closingIssuesReferences "* ]]; then
       cat "$D/pr-${3:-}.json" 2>/dev/null || echo '{}'
       exit 0
     fi
+    ;;
+  issue:edit)
+    # An unpark's label edit (#13331). Logged, and answered as a success.
+    echo "$*" >> "$LOG"
+    exit 0
     ;;
   issue:comment|pr:comment)
     entity="$1" num="${3:-}"
@@ -263,6 +274,10 @@ read_comment_body() { cat "$STUB_DIR/comment-body-issue-$1.txt" 2>/dev/null || t
 # `std::env::current_dir()` default (no --repo-root is passed by the shell
 # wrapper) resolves to a plain, harmless directory rather than this checkout.
 cd "$STUB_DIR"
+git init -q
+git remote add origin https://github.com/owner/repo.git
+mkdir -p .loom
+export LOOM_WRITE_SCOPE_CACHE_DIR="$STUB_DIR/write-scope"
 
 echo "Testing _notify_cleared_blockers behavior..."
 
@@ -472,6 +487,86 @@ FORGE_CLOSE_TARGETS="200"
 run_notify
 assert_contains "$(read_log)" "issue comment 208" \
   "A partially cleared block is still notified"
+
+# T12 (#17442): a `loom:epic-phase` child parked on the just-closed #200
+# opens its body with `**Epic**: #7`, the parent epic, which stays open until
+# every phase closes. The parent is not a blocker: the child is notified for
+# #200 alone, and the posted reason no longer reads `200:CLOSED, 7:OPEN`
+# (iapyx#8's live report).
+phase_child_fixture() { # <number> <park-record-line>
+  cat > "$STUB_DIR/issue-$1.json" <<EOF2
+{"body":"**Epic**: #7 — Conformance and differential infrastructure\n\nPart of epic #7. Phase 1, no blocking dependencies inside the epic.\n\n$2","comments":[],"closedByPullRequestsReferences":[],"labels":["loom:epic-phase"]}
+EOF2
+}
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":209,"title":"[Epic #7] Conformance runner"}]
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-7.json" <<'EOF'
+{"state":"OPEN"}
+EOF
+phase_child_fixture 209 '<!-- loom:park Blocked by: #200 by=builder -->'
+FORGE_CLOSE_TARGETS="200"
+run_notify
+assert_contains "$(read_log)" "issue comment 209" \
+  "An epic-phase child is notified for its park record's blocker"
+assert_contains "$(read_comment_body 209)" "<!-- loom:blocker-cleared:#200 -->" \
+  "The comment carries #200's marker"
+assert_contains "$(read_comment_body 209)" "200:CLOSED" \
+  "The posted reason names the cleared blocker"
+assert_not_contains "$(read_comment_body 209)" "7:OPEN" \
+  "The open parent epic is not listed as a cited blocker (#17442)"
+assert_not_contains "$(read_log)" "issue edit" \
+  "A builder's park is comment-only, as ever"
+assert_no_view "T12"
+
+# T13 (#17442): only the PARENT EPIC closed. No phase child cites it as a
+# blocker, so nothing is read for it and nobody is notified.
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":209,"title":"[Epic #7] Conformance runner"}]
+EOF
+cat > "$STUB_DIR/issue-7.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"OPEN"}
+EOF
+phase_child_fixture 209 '<!-- loom:park Blocked by: #200 by=builder -->'
+FORGE_CLOSE_TARGETS="7"
+run_notify
+assert_eq "" "$(read_log)" \
+  "A closing parent epic does not select its phase children"
+assert_no_view "T13"
+
+# T14 (#17442): the same child under a CURATOR park. With the parent no longer
+# counted, every cited blocker has resolved, so the park unparks to
+# loom:curated — before #17442 the open parent kept it unpark-ineligible.
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":210,"title":"[Epic #7] Curator park"}]
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-7.json" <<'EOF'
+{"state":"OPEN"}
+EOF
+phase_child_fixture 210 '<!-- loom:park Blocked by: #200 by=curator at=2026-09-20T00:00:00Z -->'
+FORGE_CLOSE_TARGETS="200"
+run_notify
+assert_contains "$(read_log)" "issue edit 210 --remove-label loom:blocked --add-label loom:curated --repo owner/repo" \
+  "A curator-parked phase child unparks once its real blocker cleared"
+assert_contains "$(read_log)" "issue comment 210" \
+  "The unparked child is also notified"
+assert_contains "$(read_comment_body 210)" "Unparked" \
+  "The comment records the unpark"
+assert_not_contains "$(read_comment_body 210)" "7:OPEN" \
+  "The open parent epic is not listed as a cited blocker (#17442)"
+assert_no_view "T14"
 
 # --- Invariant guard: merge-pr.sh actually wires this pass in at the
 # confirmed-merge choke point, right after the loom:building cleanup ---

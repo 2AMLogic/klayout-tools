@@ -1,4 +1,5 @@
-"""xschemrc PDK-root and symbol-path env helpers for ``netlist`` (size split)."""
+"""PDK-root, symbol-path and ``HOME`` env helpers for the xschem child
+of ``netlist`` (size split)."""
 
 from __future__ import annotations
 
@@ -74,6 +75,28 @@ def _with_symbol_path_env(
         [*resolved, *([existing] if existing else [])]
     )
     return env
+
+
+def _with_writable_home(
+    xschem_env: dict[str, str] | None, work_dir: str
+) -> dict[str, str] | None:
+    """Point an unusable ``HOME`` at the run's scratch directory (issue #9734).
+
+    xschem creates ``$HOME/.xschem`` in ``Tcl_AppInit()``, before it reads
+    any rc file, and exits when the directory cannot be made -- so an unset,
+    missing or unwritable ``HOME`` ends the export with "produced no fresh
+    netlist file". Returns ``xschem_env`` unchanged when ``HOME`` is a
+    writable directory, so a user's ``~/.xschem/xschemrc`` is still read;
+    otherwise returns a copy with ``HOME`` set to ``work_dir``, which
+    :func:`klayout_tools.netlist.run_netlist` removes with the run. Only the
+    child's copy is touched: ``os.environ`` and a caller-supplied
+    ``xschem_env`` are never mutated.
+    """
+    base = os.environ if xschem_env is None else xschem_env
+    home = base.get("HOME")
+    if home and os.path.isdir(home) and os.access(home, os.W_OK | os.X_OK):
+        return xschem_env
+    return {**base, "HOME": work_dir}
 
 
 def _pdk_env_note(rcfile: str | None, exported_env: dict[str, str] | None) -> str:

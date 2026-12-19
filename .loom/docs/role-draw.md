@@ -84,9 +84,34 @@ candidate (set a candidate to `0` to switch it off on that host).
    `w / Σw` over the available ones.
 3. With no table, `rolePreference` / `preference` / static resolution decide,
    unchanged.
-4. A table that is **empty after exclusions** is a non-blocking warning (daemon
-   log and the explain view). The stage has nothing to run on, so its tick is
-   a pre-spawn skip whose diagnostic says so, like a wholly unavailable list.
+4. A table that is **empty after exclusions** does not stall the tick: the
+   draw falls through to the next configured attempt's table, and the first
+   non-empty one decides (#11782's no-stall guarantee). The explain view
+   flags every configured empty table with a non-blocking warning, whether
+   or not a later table serves the tick; the daemon log stays quiet in that
+   case. Only when every remaining table is empty too does the stage have
+   nothing to run on: the tick is then a pre-spawn skip whose diagnostic says
+   so and which logs the daemon-log warning, like a wholly unavailable list,
+   carried on the originally configured (empty) table so the skip still has
+   its record and EMPTY diagnostic.
+
+A Builder **step** whose issue has two failed attempts on the GLM route
+(OpenCode) behind it is pinned to Codex ahead of rules 2–4 (#16802): the
+walk runs over that one tap alone, so no table or list can offer it Claude.
+With no Codex headroom the step is refused `codex_unavailable` before any
+claim and is drawn again after the ledger's refusal cooldown, still pinned.
+A verdict on the issue, or a new issue body or PR head, resets the count;
+an operator pin (rule 1) still outranks the pin.
+
+An empty table is not a pilot lock. Pilots, and per-host provider
+restrictions generally, are enforced upstream of the draw:
+`autonomous.workFinder.extraSkipLabels` (#13891) keeps a host's work finder
+off the issues a pilot is parked behind, and the host-affinity constraint
+(`loom:host:<host-id>` labels and `<!-- loom:requires-host=<host-id> -->`
+body markers, #7456) pins an issue to the hosts that can run it — both
+documented in [daemon-reference.md](daemon-reference.md). Configuring a
+table empty on a host locks nothing: rule 4's fall-through just routes the
+tick to the next attempt's table.
 
 The backstop ceiling (`runtimes.backstopCeiling.appliesFrom`) is positional: it
 governs tier N of the drawn order, so a drawn first pick is ungoverned and only
@@ -105,7 +130,15 @@ toolless launch, a non-zero exit and a timeout. A success resets it to 1. A
 pre-spawn skip counts neither way. The count lives in daemon memory, so a
 restart starts every role at attempt 1.
 
-Sweep dispatch and `worker run` phases draw attempt 1.
+Sweep dispatch and `worker run` phases draw attempt 1. So do stage steps
+(Curator, Builder, Judge, Doctor, Champion): nothing feeds a step's failure
+into the count today, so `loom.role_draw.attempt` on a `loom.dispatch.step`
+span reads `1`. Only role ticks feed it, and the count is keyed by workspace
+and role. A step failure feed is a separate design (#14235).
+
+Do not confuse it with `loom.step.draw_attempt` on the same span: that is the
+1-based count of item redraws within one dispatch slot, and has nothing to do
+with the role draw's attempt.
 
 ### Which launch paths honor the drawn `/<model>` (#12748)
 
@@ -153,7 +186,18 @@ What reaches SigNoz (#11726 follow-up):
   `loom.step.model_selected` (the model the draw's pick named) and
   `loom.step.model_launched` (the `--model` the child was given). Selected is a
   fact about the draw record only; launched is what ran. Either is absent when
-  there is none.
+  there is none. For a spawned step decided by a draw, `loom.role_draw.pick`
+  is the winning key, `.first_pick` is the first roll, and `.attempt`,
+  `.table_attempt` and `.layer` identify the table. `.table` is a compact JSON
+  array of candidate-key and decimal-weight pairs in declaration order.
+  `.passed_over` is a compact JSON array of candidate-key and reason pairs
+  in walk order. Its reasons are `not-admitted`, `no-credential`,
+  `launch-hold`, `ceiling` and `runtime-unavailable` (missing executable).
+  A walk with no skips has no `.passed_over` attribute. An unsafe or
+  oversized first pick, table or skip list is omitted as a whole. A missing
+  table, or a missing skip list when the first and final picks differ, is
+  unavailable for comparison.
+  Steps without a draw carry none of these fields.
 
 ## Explain view
 
@@ -167,6 +211,44 @@ candidate's weight and probability before availability, the tier that set the
 table, the entries `excludeProviders` or weight 0 removed, and an empty-table
 warning. A stage without `roleDraw` shows the `rolePreference` list or static
 binding that still decides it.
+
+Each candidate of a table is also marked **admitted or not on this host for
+this workspace**, with the full refusal reason (#14027): the real spawn
+path's per-candidate question — capability admission, with a
+containment-eligible refusal retried through the real private-clone
+preparer exactly as a launch would retry it, then credential availability
+and the backstop ceiling, in the walk's order — asked one candidate at a
+time (the walk itself short-circuits on the first admitted tap). The text
+and `--json` forms both carry the verdict; the effective table after
+unavailable and unadmitted candidates are dropped prints renormalised, and
+an attempt nothing can serve prints `no runtime can serve this role here`
+(distinct from the `empty after exclusions` warning, which is about the
+configured table).
+
+The verdict is a probe: nothing is launched, and any account lease
+containment preparation takes is released before the view returns —
+`Preparer::release` drops the selection, which finishes its lease and rolls
+back its admission record, so lease state before and after a run is
+identical. The preparer has no dry mode: a containment-eligible candidate is
+genuinely prepared (a transient lease plus Docker validation), which is what
+makes the view truthful about a runtime the host can never admit (#13983).
+Candidates that `excludeProviders` or weight 0 removed are not probed (they
+were never drawable), and stages without a table are not probed either;
+their `rolePreference` / static fallback is unchanged.
+
+The view also reports the workspace's **seat writer** (#14936), measured by
+the same lookup a seat preparation runs: a `writer` object under `--json`
+and a `writer for …` line in text. It names the repository and owner, the
+primary root consulted and which source named it, and the state — `published`
+(with the directory and source, `ageSeconds` from the token file's publish
+time and the sidecar's remaining lifetime), `missing` (no writer published
+for the owner), `expired` (each directory passed over, and how long ago its
+token died), `unreadable` (a directory matched but `gh auth token` yielded
+nothing), `ambient` (a token already in the process environment, whose age
+is not measurable), `not-github`, or `unresolved` (no readable origin). Each
+fact the lookup cannot measure says so rather than guessing. A Builder or
+Doctor row refused for it carries the cause; the line ends with whether a
+writer job can be admitted.
 
 ## Compatibility
 

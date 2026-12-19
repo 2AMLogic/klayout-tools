@@ -1,86 +1,101 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:11:32.396704+00:00",
+  "generated_at": "2026-12-03T01:21:46.955475+00:00",
   "slug": "sg13g2-stdcells",
   "name": "Sg13G2 Stdcells",
   "description": "8-Track Standard-Cell Library on IHP SG13G2 \u2014 2AM Logic canary block",
   "pdk": "sg13g2",
+  "layer_count": 8,
+  "cell_count": 1,
+  "instance_count": 0,
+  "layout_file": "sg13g2_inv_1.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "Activ.drawing": "renders/1_0.png",
+    "GatPoly.drawing": "renders/5_0.png",
+    "Cont.drawing": "renders/6_0.png",
+    "nSD.drawing": "renders/7_0.png",
+    "Metal1.drawing": "renders/8_0.png",
+    "Metal1.text": "renders/8_25.png",
+    "pSD.drawing": "renders/14_0.png",
+    "NWell.drawing": "renders/31_0.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
   "spec_summary": {
     "rows": [
       {
         "parameter": "Row height",
         "target": "3.36 um (8 tracks)",
-        "ez130_8t_reference": "3.36 um"
+        "ez130_8t_eth_zurich_s_reference": "3.36 um"
       },
       {
         "parameter": "Routing grid",
         "target": "0.42 um x 0.42 um",
-        "ez130_8t_reference": "0.42 um x 0.42 um"
+        "ez130_8t_eth_zurich_s_reference": "0.42 um x 0.42 um"
       },
       {
         "parameter": "Intra-cell routing",
         "target": "Metal1 only",
-        "ez130_8t_reference": "Metal1 only"
+        "ez130_8t_eth_zurich_s_reference": "Metal1 only"
       },
       {
         "parameter": "Pin access",
         "target": "every pin on a grid point",
-        "ez130_8t_reference": "every pin on grid"
+        "ez130_8t_eth_zurich_s_reference": "every pin on grid"
       },
       {
         "parameter": "Combinational cells",
         "target": "40",
         "stretch": "120",
-        "ez130_8t_reference": "~180"
+        "ez130_8t_eth_zurich_s_reference": "220 total, all cell types (ETH paper; library page); split not published"
       },
       {
         "parameter": "Sequential cells",
         "target": "0 (out of scope, see Status)",
         "stretch": "8",
-        "ez130_8t_reference": "~40"
+        "ez130_8t_eth_zurich_s_reference": "included in the 220 total; split not published"
       },
       {
         "parameter": "DRC",
         "target": "clean, `klt drc`, sg13g2 deck",
-        "ez130_8t_reference": "Calibre clean"
+        "ez130_8t_eth_zurich_s_reference": "Calibre (ETH's physical verification tool; \"clean\" is not stated)"
       },
       {
         "parameter": "LVS",
         "target": "layout-vs-schematic match, `klt lvs`",
-        "ez130_8t_reference": "Calibre clean"
+        "ez130_8t_eth_zurich_s_reference": "Calibre (ETH's physical verification tool; \"clean\" is not stated)"
       },
       {
         "parameter": "Liberty corners",
         "target": "TT/1.20 V/25 C",
         "stretch": "+ FF/1.32 V/-40 C, SS/1.08 V/125 C",
-        "ez130_8t_reference": "all three"
+        "ez130_8t_eth_zurich_s_reference": "all three"
       },
       {
         "parameter": "Benchmark cell area vs `sg13g2_stdcell`",
         "target": "<= 1.00x",
         "stretch": "<= 0.80x",
-        "ez130_8t_reference": "0.65x reported"
+        "ez130_8t_eth_zurich_s_reference": "0.65x (ETH paper) / 0.67x (ETH library page)"
       },
       {
         "parameter": "Benchmark energy vs `sg13g2_stdcell`",
         "target": "<= 1.00x",
         "stretch": "<= 0.80x",
-        "ez130_8t_reference": "0.61x reported"
+        "ez130_8t_eth_zurich_s_reference": "0.61x (ETH paper) / 0.67x (ETH library page)"
       },
       {
         "parameter": "Benchmark clock period vs `sg13g2_stdcell`",
-        "target": "within 10%",
-        "stretch": "within 5%",
-        "ez130_8t_reference": "\"virtually the same\""
+        "target": "<= 1.10x",
+        "stretch": "<= 1.05x",
+        "ez130_8t_eth_zurich_s_reference": "\"virtually the same\" (ETH)"
       }
-    ],
-    "status_note": "DRAFT \u2014 engineering to ratify, see issue #1"
+    ]
   },
   "source": {
     "repo": "2AMLogic/sg13g2-stdcells",
-    "ref": "f450813c6a5eecf3cf67aaf899db90d11f4ee68c",
-    "path": "."
+    "ref": "d3136ae2176f6db358b9cf675cb3d8530c36061b",
+    "path": "layout/gds/sg13g2_inv_1.gds"
   },
   "downloadable": true,
-  "status": "in design \u2014 simulation evidence"
+  "status": "ok"
 }

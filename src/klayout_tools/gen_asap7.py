@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .gen_base import GenError
 from .gen_spec import _GeneratorSpec
 
 ASAP7_DBU_UM = 0.00025
@@ -43,6 +44,7 @@ GATE_X0 = 68  # first (dummy) gate left edge
 ACTIVE_Y0 = 108
 V0_SIZE = 72
 V0_INSET = 12
+ACT_INSET = 16  # ACTIVE inset inside an S/D column
 M1_MIN_LEN = 112  # 72 dbu wide x 112 dbu = 504 nm^2 (M1.A.1)
 M1_RAIL_GAP = 72
 M1_TIP_GAP = 124  # M1.S.4 tip-to-tip 31 nm
@@ -100,8 +102,8 @@ def finfet_layout(device: str, nfin: int, nf: int, vt: str = "rvt") -> dict[str,
     width = GATE_PITCH * (nf + 2)
     act_y0 = ACTIVE_Y0
     act_y1 = act_y0 + FIN_PITCH * nfin
-    act_x0 = SD_X0 + 16
-    act_x1 = _col_x(nf) + SD_W - 16
+    act_x0 = SD_X0 + ACT_INSET
+    act_x1 = _col_x(nf) + SD_W - ACT_INSET
 
     # Gate ends sit inside a GCut band, as in the pinned INVx2 cell.
     cut_lo = (-88, 88)
@@ -185,37 +187,49 @@ def all_boxes(info: dict[str, Any]) -> list[tuple[str, Box]]:
 # --------------------------------------------------------------------------- #
 
 
-def asap7_finfet_validate(params: dict[str, Any]) -> None:
-    from .gen import GenError
-
-    problems = validate_finfet_params(
-        params["device"], params["nfin"], params["nf"], params["vt"]
-    )
+def _raise_param_problems(generator_name: str, problems: list[str]) -> None:
+    """Turn a validator's problem list into the generator's :class:`GenError`."""
     if problems:
-        raise GenError("generator 'asap7_finfet': " + "; ".join(problems))
+        raise GenError(f"generator '{generator_name}': " + "; ".join(problems))
 
 
-def asap7_finfet_layer_params(
-    pdk_info: dict[str, Any], params: dict[str, Any]
+def asap7_finfet_validate(params: dict[str, Any]) -> None:
+    _raise_param_problems(
+        "asap7_finfet",
+        validate_finfet_params(
+            params["device"], params["nfin"], params["nf"], params["vt"]
+        ),
+    )
+
+
+def _asap7_layer_params(
+    generator_name: str, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
     """No hidden layer params (ASAP7 layers are fixed in
     :data:`ASAP7_LAYERS`); only gates the PDK family."""
-    from .gen import GenError
     from .pdk_families import pdk_variant_family
 
     if pdk_variant_family(pdk_info["variant"]) != "asap7":
         raise GenError(
-            "generator 'asap7_finfet': needs an ASAP7 PDK (resolved variant "
+            f"generator '{generator_name}': needs an ASAP7 PDK (resolved variant "
             f"'{pdk_info['variant']}'); pass pdk.variant/root for an asap7 "
             "process tree"
         )
     return {}
 
 
-def asap7_finfet_describe(
-    params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
+def asap7_finfet_layer_params(
+    pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
-    info = finfet_layout(params["device"], params["nfin"], params["nf"], params["vt"])
+    return _asap7_layer_params("asap7_finfet", pdk_info)
+
+
+def _describe_asap7_layout(
+    info: dict[str, Any], *, note: str, expected: dict[str, Any]
+) -> dict[str, Any]:
+    """``describe`` payload both ASAP7 generators share: one M1 port per
+    ``info["ports"]`` entry, the fixed ASAP7 ``drc_hints`` with ``note`` as the
+    generator-specific second hint, and the generator's ``expected`` block."""
     m1 = ASAP7_LAYERS["m1"]
     layer = {"layer": m1[0], "datatype": m1[1], "name": None}
     ports = []
@@ -243,19 +257,32 @@ def asap7_finfet_describe(
             "notes": [
                 "all coordinates are integer dbu at 0.00025 um on the ASAP7 "
                 "fin (108 dbu) / gate (216 dbu) grids",
-                "nfin is per gate finger; extracted nfin is the total over "
-                "parallel fingers (nfin * nf)",
+                note,
             ],
         },
         "warnings": [],
-        "expected": {
+        "expected": expected,
+    }
+
+
+def asap7_finfet_describe(
+    params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
+) -> dict[str, Any]:
+    info = finfet_layout(params["device"], params["nfin"], params["nf"], params["vt"])
+    return _describe_asap7_layout(
+        info,
+        note=(
+            "nfin is per gate finger; extracted nfin is the total over "
+            "parallel fingers (nfin * nf)"
+        ),
+        expected={
             "device_class": f"{'nmos' if params['device'] == 'nfet' else 'pmos'}"
             f"_{params['vt']}",
             "nfin_per_finger": params["nfin"],
             "fingers": params["nf"],
             "nfin_total": info["nfin_total"],
         },
-    }
+    )
 
 
 ASAP7_FINFET_SPEC = _GeneratorSpec(

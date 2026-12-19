@@ -1,12 +1,13 @@
-"""``klt route`` command: route between labelled pins of a placed layout.
+"""``klt route`` command: route between the pins of a placed layout.
 
 Output goes through the shared envelope helpers in :mod:`.output` -- see
 ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/route.md``):
     0 - every net routed with no foreign overlaps
-    1 - application error (unreadable layout/request, unknown instance or
-        label, unsupported orientation, ...) -- returned by ``emit_error``
+    1 - application error (unreadable layout/request, unknown instance, label
+        or pin position, ambiguous pin, unsupported orientation, ...) --
+        returned by ``emit_error``
     2 - usage error (from argparse)
     3 - a report was emitted but ``unrouted_nets[]`` or ``overlaps[]`` is
         non-empty
@@ -66,18 +67,18 @@ def add_parser(
     subparsers: argparse._SubParsersAction,
     _add_format_arg: Callable[[argparse.ArgumentParser], None],
 ) -> None:
-    """Register the ``route`` verb: route labelled pins in a placed layout."""
+    """Register the ``route`` verb: route pins in a placed layout."""
     parser = subparsers.add_parser(
         "route",
-        help="route between labelled pins of an already-placed layout",
+        help="route between the pins of an already-placed layout",
         description=(
             "Read a request document naming a placed layout, derive endpoints "
-            "from text labels on direct child instances of its top cell, and "
-            "route each two-pin net with the gen-compose router (unchanged). "
-            "Reports every positive-area overlap of a drawn route with foreign "
-            "metal; optionally writes the routed layout. A diagnostic like "
-            "gen-compose's own checks -- run `klt drc` for sign-off. "
-            "See docs/cli/route.md."
+            "from text labels or positions on direct child instances of its top "
+            "cell, and route each two-or-more-pin net with the gen-compose "
+            "router (unchanged). Reports every positive-area overlap of a drawn "
+            "route with foreign metal; optionally writes the routed layout. A "
+            "diagnostic like gen-compose's own checks -- run `klt drc` for "
+            "sign-off. See docs/cli/route.md."
         ),
     )
     parser.add_argument("request", help="path to a klt route request JSON file")

@@ -6,22 +6,29 @@ issue #5407).
 ``_circuit_findings`` walks one circuit pair of the cross-reference and
 delegates to the per-kind ``_device_findings`` / ``_net_findings`` /
 ``_pin_findings``; the labels and the ``Match``/``MatchWithWarning`` pair
-grade live here too. The verdict rules themselves (``_classify``,
-``read_lvsdb_verdict``) stay in :mod:`klayout_tools.lvs_runset`, which
-imports this module at module scope; this module never imports that one at
-module scope (``_circuit_findings`` pulls ``CATEGORY_RUNSET_INCOMPLETE``
-from it lazily, mirroring the deferred-import discipline of
-``lvs_mismatch.py``).
+grade live here too, as do ``_net_correspondence`` (moved for #8560),
+``_first_circuit_name`` (moved for #9438) and ``top_pin_coverage`` (added
+for #9438: the compared top pair's own pin counts, the trigger of the
+zero-layout-pin disclosure in :mod:`klayout_tools.lvs_runset_label_layers`).
+The final verdict (``read_lvsdb_verdict``) stays in
+:mod:`klayout_tools.lvs_runset`, which imports this module at module scope;
+this module never imports that one at module scope (``_circuit_findings``
+pulls ``CATEGORY_RUNSET_INCOMPLETE`` from it lazily, mirroring the
+deferred-import discipline of ``lvs_mismatch.py``).
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
+from .lvs_base import CATEGORY_DEVICE_CONNECTIVITY, CATEGORY_DEVICE_PROPERTY, LvsError
 from .lvs_mismatch import _mismatch
+from .netlist_digest import header_port_tokens
+from .netlist_normalize_scan import read_subckt_headers, spice_name_key
 
 if TYPE_CHECKING:
-    pass
+    import klayout.db as kdb
 
 
 def _status_name(status: Any) -> str:
@@ -76,6 +83,60 @@ def _paired_ok(pair: Any) -> bool:
     )
 
 
+def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
+    """The report's ``counts`` over every circuit pair of the cross-reference:
+    per kind, how many pairs each side has and how many are a ``Match``.
+
+    Moved here from :mod:`klayout_tools.lvs_runset` for issue #9316 -- beside
+    the :func:`_paired_ok` it grades with, as :func:`_net_correspondence` was
+    for #8560 -- because that module's file-size ratchet admits no growth."""
+    counts = {
+        k: {"layout": 0, "reference": 0, "matched": 0}
+        for k in ("nets", "devices", "pins")
+    }
+    for cp in xref.each_circuit_pair():
+        for key, pairs in (
+            ("nets", xref.each_net_pair(cp)),
+            ("devices", xref.each_device_pair(cp)),
+            ("pins", xref.each_pin_pair(cp)),
+        ):
+            bucket = counts[key]
+            for pair in pairs:
+                bucket["layout"] += pair.first() is not None
+                bucket["reference"] += pair.second() is not None
+                bucket["matched"] += _paired_ok(pair)
+    return counts
+
+
+def _first_circuit_name(xref: Any, side: str) -> str | None:
+    """Name of the first top circuit on the given side of the comparison.
+    Moved from :mod:`klayout_tools.lvs_runset` for issue #9438 -- the same
+    file-size-ratchet reason as :func:`_pair_counts` -- beside
+    :func:`top_pin_coverage`, which keys on that circuit."""
+    netlist = xref.netlist_a() if side == "first" else xref.netlist_b()
+    tops = list(netlist.top_circuits()) if netlist is not None else []
+    return tops[0].name if tops else None
+
+
+def top_pin_coverage(xref: Any, layout_top: str | None) -> dict[str, int] | None:
+    """Issue #9438: ``{"layout": n, "reference": m}`` -- the pin counts of
+    the compared circuit pair whose layout circuit is ``layout_top``, or
+    ``None`` when that circuit is not paired on both sides (an unpaired
+    circuit's ``topology`` finding then already explains the report, and a
+    text-layer disclosure would misattribute it). The top's own interface is
+    what the runset's strict-port check grades; ``counts.pins`` sums every
+    circuit pair, so a pinless top under a hierarchy whose children carry
+    pins would otherwise read as covered."""
+    if layout_top is None:
+        return None
+    for cp in xref.each_circuit_pair():
+        first, second = cp.first(), cp.second()
+        if first is None or second is None or first.name != layout_top:
+            continue
+        return {"layout": first.pin_count(), "reference": second.pin_count()}
+    return None
+
+
 def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for dp in xref.each_device_pair(cp):
@@ -102,17 +163,23 @@ def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str
                 )
             )
         else:
+            layout_params = _device_params(d1)
+            reference_params = _device_params(d2)
+            category = CATEGORY_DEVICE_PROPERTY
+            reason = "were paired but do not compare equal"
+            if layout_params == reference_params:
+                category = CATEGORY_DEVICE_CONNECTIVITY
+                reason = "were paired but their terminal connectivity differs"
             out.append(
                 _mismatch(
-                    "device.property",
+                    category,
                     "error",
-                    f"devices '{_device_label(d1)}' / '{_device_label(d2)}' "
-                    "were paired but do not compare equal",
+                    f"devices '{_device_label(d1)}' / '{_device_label(d2)}' {reason}",
                     "both",
                     device=dev_echo,
                     details={
-                        "layout_parameters": _device_params(d1),
-                        "reference_parameters": _device_params(d2),
+                        "layout_parameters": layout_params,
+                        "reference_parameters": reference_params,
                     },
                     circuit=cname,
                 )
@@ -150,10 +217,48 @@ def _net_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, A
     return out
 
 
-def _pin_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, Any]]:
+def _declared_pins(path: str, reference_top: str) -> list[str]:
+    """Read one name per declared terminal before the deck synthesizes pins."""
+    import klayout.db as kdb
+
+    reader = kdb.NetlistSpiceReaderDelegate()
+    tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    if tokens is None:
+        if reference_top == ".TOP":  # KLayout's implicit top has no port declaration.
+            return []
+        raise LvsError(
+            f"could not locate the pin declaration for reference top '{reference_top}'"
+        )
+    return [reader.translate_net_name(spice_name_key(token)) for token in tokens]
+
+
+def _missing_top_pin(
+    cname: dict[str, Any], reference: str, layout: str | None
+) -> dict[str, Any]:
+    return _mismatch(
+        "pin.unmatched",
+        "error",
+        f"declared pin '{reference}' of reference top '{cname['reference']}' "
+        "has no matched layout pin",
+        "reference" if layout is None else "both",
+        net={"layout": layout, "reference": reference},
+        circuit=cname,
+    )
+
+
+def _pin_findings(
+    xref: Any, cp: Any, cname: dict[str, Any], required: list[str] | None = None
+) -> list[dict[str, Any]]:
     out = []
+    unseen = Counter(required or ())
     for pp in xref.each_pin_pair(cp):
         p1, p2 = pp.first(), pp.second()
+        ref_name = _name(p2)
+        if ref_name is not None and unseen[ref_name] > 0:
+            unseen[ref_name] -= 1
+            if not _paired_ok(pp):
+                out.append(_missing_top_pin(cname, ref_name, _name(p1)))
+            continue
         if _paired_ok(pp):
             continue
         side = (
@@ -179,14 +284,18 @@ def _pin_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, A
                 "warning" if warn else "error",
                 what,
                 side,
-                net={"layout": _name(p1), "reference": _name(p2)},
+                net={"layout": _name(p1), "reference": ref_name},
                 circuit=cname,
             )
         )
+    # A deck may also drop a declared pin before writing its reference netlist.
+    out.extend(_missing_top_pin(cname, pin, None) for pin in sorted(unseen.elements()))
     return out
 
 
-def _circuit_findings(xref: Any, cp: Any) -> tuple[list[dict[str, Any]], bool]:
+def _circuit_findings(
+    xref: Any, cp: Any, pin_reference_path: str | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     """Findings for one circuit pair and whether the runset left it
     uncompared."""
     import klayout.db as kdb
@@ -219,10 +328,13 @@ def _circuit_findings(xref: Any, cp: Any) -> tuple[list[dict[str, Any]], bool]:
                 circuit=cname,
             )
         ], True
+    required = (
+        _declared_pins(pin_reference_path, second.name) if pin_reference_path else None
+    )
     found = (
         _device_findings(xref, cp, cname)
         + _net_findings(xref, cp, cname)
-        + _pin_findings(xref, cp, cname)
+        + _pin_findings(xref, cp, cname, required)
     )
     if (
         not any(f["severity"] == "error" for f in found)
@@ -242,3 +354,60 @@ def _circuit_findings(xref: Any, cp: Any) -> tuple[list[dict[str, Any]], bool]:
             )
         )
     return found, False
+
+
+def _classify(
+    xref: kdb.NetlistCrossReference,
+    layout_top: str | None = None,
+    pin_reference_path: str | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Walk the cross-reference. Returns ``(mismatches, any_error,
+    any_not_compared)``."""
+    from .lvs_runset import CATEGORY_RUNSET_INCOMPLETE
+
+    mismatches: list[dict[str, Any]] = []
+    not_compared = False
+    for cp in xref.each_circuit_pair():
+        check_top = pin_reference_path and _name(cp.first()) == layout_top
+        found, skipped = _circuit_findings(
+            xref, cp, pin_reference_path if check_top else None
+        )
+        mismatches.extend(found)
+        not_compared = not_compared or skipped
+    any_error = any(
+        m["severity"] == "error" and m["category"] != CATEGORY_RUNSET_INCOMPLETE
+        for m in mismatches
+    )
+    return mismatches, any_error, not_compared
+
+
+def _net_correspondence(xref: Any) -> list[dict[str, Any]]:
+    """Every net the runset's compare paired successfully, in ``klt lvs``'s
+    documented ``net_correspondence[]`` shape (issue #2870).
+    Item 11's LVS half proves a supply "took part in the compare" by finding
+    it paired here (``signoff_power_delivery._lvs_reference_carries_supplies``),
+    so this lists only *matched* nets -- same rule as the curated engine's
+    ``_build_net_correspondence``. Deduplicated on ``(circuit, layout,
+    reference)`` and sorted for a deterministic report."""
+    from .lvs import _name_or_none
+
+    rows: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
+    for cp in xref.each_circuit_pair():
+        circuit = cp.first() if cp.first() is not None else cp.second()
+        scope = circuit.name if circuit is not None else ""
+        for pair in xref.each_net_pair(cp):
+            if not _paired_ok(pair):
+                continue
+            layout_net = pair.first()
+            key = (scope, _name_or_none(layout_net), _name_or_none(pair.second()))
+            rows.setdefault(
+                key,
+                {
+                    "layout": key[1],
+                    "reference": key[2],
+                    "pin": bool(layout_net.pin_count() > 0),
+                },
+            )
+    return sorted(
+        rows.values(), key=lambda r: (r["reference"] or "", r["layout"] or "")
+    )

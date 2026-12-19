@@ -7,6 +7,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import place_and_route_via_pad as via_pad
 from klayout_tools.place_and_route_via_pad import trim_via_pads
 
 M1 = (19, 0)
@@ -129,6 +130,96 @@ def test_other_via_pad_does_not_count_as_wire():
     top.insert(kdb.CellInstArray(other.cell_index(), kdb.Trans(0, 0)))
     report = _run(layout, top)
     assert report["pads_trimmed"] == 0
+
+
+@pytest.mark.parametrize("far_boxes", [0, 4096])
+def test_coverage_booleans_only_receive_nearby_wire(monkeypatch, far_boxes):
+    placement_count = 64
+    layout, top, via, metal = _layout([(-15, -15, 15, 15)], layer=M2)
+    top.insert(
+        kdb.CellInstArray(
+            via.cell_index(),
+            kdb.Trans(50, 0),
+            kdb.Vector(50, 0),
+            kdb.Vector(0, 0),
+            placement_count - 1,
+            1,
+        )
+    )
+    for i in range(1, placement_count):
+        x = i * 50
+        top.shapes(metal).insert(kdb.Box(x - 15, -15, x + 15, 15))
+    for i in range(far_boxes):
+        top.shapes(metal).insert(kdb.Box(30 * i, 1000, 30 * i + 15, 1020))
+
+    operand_sizes = []
+    split_pads = via_pad._split_pads
+    difference = kdb.Region.__sub__
+
+    def record_difference(pad, wire):
+        operand_sizes.append(wire.count())
+        return difference(pad, wire)
+
+    def record_split(*args, **kwargs):
+        with monkeypatch.context() as mp:
+            mp.setattr(kdb.Region, "__sub__", record_difference)
+            return split_pads(*args, **kwargs)
+
+    monkeypatch.setattr(via_pad, "_split_pads", record_split)
+    report = _run(layout, top, lef_to_gds={"M2": M2})
+    assert report["pads_trimmed"] == 1
+    assert operand_sizes == [1] * placement_count
+
+
+@pytest.mark.parametrize(("right_wire", "shrinks"), [(110, True), (120, False)])
+def test_shrink_preserves_edge_contact_in_every_placement(right_wire, shrinks):
+    layout, top, via, metal = _layout(
+        [(-50, -10, -10, 10), (right_wire, -10, 150, 10)],
+        pad=(-20, -20, 20, 20),
+        layer=M2,
+    )
+    _with_cut(layout, via, layer=V2)
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans(100, 0)))
+
+    report = _run(layout, top, lef_to_gds={"M2": M2, "V2": V2})
+    assert report["pads_shrunk"] == int(shrinks)
+    assert report["pads_left"] == int(not shrinks)
+    half_side = 10 if shrinks else 20
+    expected = kdb.Region(kdb.Box(-half_side, -half_side, half_side, half_side))
+    assert (kdb.Region(via.shapes(metal)) ^ expected).is_empty()
+
+
+@pytest.mark.parametrize("cap", [4, 5])
+def test_via_placement_cap_counts_array_elements(monkeypatch, cap):
+    monkeypatch.setattr(via_pad, "_MAX_VIA_PLACEMENTS", cap, raising=False)
+    layout, top, via, metal = _layout([(-50, -10, 100, 50)])
+    top.insert(
+        kdb.CellInstArray(
+            via.cell_index(),
+            kdb.Trans(30, 0),
+            kdb.Vector(30, 0),
+            kdb.Vector(0, 40),
+            2,
+            2,
+        )
+    )
+    top_before = str(kdb.Region(top.shapes(metal)))
+    pad_before = str(kdb.Region(via.shapes(metal)))
+    report = _run(layout, top)
+
+    if cap == 5:
+        assert report["status"] == "trimmed"
+        assert via.shapes(metal).is_empty()
+    else:
+        assert report["status"] == "skipped"
+        assert report["reason"] == "top-level via placement count 5 exceeds cap 4"
+        assert report["tip_check"]["status"] == "skipped"
+        assert report["tip_check"]["reason"] == report["reason"]
+        assert [
+            report[key] for key in ("pads_trimmed", "pads_shrunk", "pads_left")
+        ] == [0, 0, 0]
+        assert str(kdb.Region(top.shapes(metal))) == top_before
+        assert str(kdb.Region(via.shapes(metal))) == pad_before
 
 
 def test_non_asap7_is_untouched_noop():
@@ -279,11 +370,17 @@ def test_routed_def_scan_attributes_a_patch_tip_hit():
     entry = next(e for e in tip_check["rules"] if e["rule"] == "M3.S.5")
     assert entry["violations"] == 1
     assert entry["router_fill"] == 1 and entry["via_pads"] == 0
+    assert tip_check["router_fill_scan"] == {
+        "status": "scanned",
+        "reason": None,
+        "unresolved": 0,
+    }
 
 
 def test_without_a_def_path_the_same_hit_is_unattributed():
     """No DEF handed in means no patch region and no guesswork: the same
-    violation counts in the total but in neither attribution subset."""
+    violation counts in the total but in neither attribution subset, and
+    ``router_fill_scan`` is ``None`` -- no scan was attempted (issue #6100)."""
     layout, top = _wire_facing_the_real_patch()
     report = _run(layout, top, lef_to_gds=FULL_LEF_TO_GDS)
     tip_check = report["tip_check"]
@@ -291,3 +388,94 @@ def test_without_a_def_path_the_same_hit_is_unattributed():
     assert entry["violations"] == 1
     assert entry["router_fill"] == 0 and entry["via_pads"] == 0
     assert tip_check["router_fill_violations"] == 0
+    assert tip_check["router_fill_scan"] is None
+
+
+def test_non_asap7_leaves_router_fill_scan_null():
+    """A non-ASAP7 family never attempts the scan (the pass itself is a
+    documented no-op there), so ``router_fill_scan`` is ``None`` and the
+    skipped state is ``tip_check``'s own ``status``/``reason`` to state."""
+    layout, top = _wire_facing_the_real_patch()
+    report = _run(
+        layout,
+        top,
+        variant="sky130A",
+        lef_to_gds=FULL_LEF_TO_GDS,
+        def_path=str(_ROUTED_DEF),
+    )
+    tip_check = report["tip_check"]
+    assert tip_check["status"] == "skipped"
+    assert "not ASAP7" in tip_check["reason"]
+    assert tip_check["router_fill_scan"] is None
+
+
+# --------------------------------------------------------------------------
+# router_fill_scan: the scan's own self-report beside the zero (issue #6100)
+# --------------------------------------------------------------------------
+
+
+def test_drcfill_free_def_scans_clean_and_says_so(tmp_path):
+    """A scanned DEF whose router wrote no DRCFILL must read as *measured,
+    zero patches* -- ``router_fill_scan`` carries ``"scanned"`` with
+    ``unresolved`` 0 -- not share a bare ``router_fill`` 0 with the
+    never-measured case."""
+    text = "\n".join(
+        line
+        for line in _ROUTED_DEF.read_text(encoding="utf-8").splitlines()
+        if "+ SHAPE DRCFILL" not in line
+    )
+    stripped = tmp_path / "stripped.def"
+    stripped.write_text(text, encoding="utf-8")
+    layout, top = _wire_facing_the_real_patch()
+    report = _run(layout, top, lef_to_gds=FULL_LEF_TO_GDS, def_path=str(stripped))
+    tip_check = report["tip_check"]
+    assert tip_check["status"] == "violations"  # the wire's own tip hit
+    assert tip_check["router_fill_violations"] == 0
+    assert tip_check["router_fill_scan"] == {
+        "status": "scanned",
+        "reason": None,
+        "unresolved": 0,
+    }
+
+
+def test_skipped_scan_reports_its_reason_not_a_bare_zero(tmp_path):
+    """A DEF without a ``UNITS DISTANCE MICRONS`` statement: the scan skips
+    with its own reason, so ``router_fill`` 0 is readable as *never
+    measured* instead of indistinguishable from a clean scan."""
+    path = tmp_path / "nounits.def"
+    path.write_text("VERSION 5.8 ;\nDESIGN top ;\nEND DESIGN\n", encoding="utf-8")
+    layout, top = _wire_facing_the_real_patch()
+    report = _run(layout, top, lef_to_gds=FULL_LEF_TO_GDS, def_path=str(path))
+    scan = report["tip_check"]["router_fill_scan"]
+    assert scan["status"] == "skipped"
+    assert "UNITS DISTANCE MICRONS" in scan["reason"]
+    assert scan["unresolved"] == 0
+    assert report["tip_check"]["router_fill_violations"] == 0
+
+
+def test_unresolved_items_surface_beside_the_zero(tmp_path):
+    """A width-less ``NETS``-section DRCFILL item (this pass never supplies
+    ``lef_layer_widths_dbu``): the scan runs but cannot reconstruct the
+    item, so ``router_fill`` 0 now carries ``unresolved`` 1 with it instead
+    of silently reading as a clean scan."""
+    path = tmp_path / "nets.def"
+    path.write_text(
+        "VERSION 5.8 ;\n"
+        "DESIGN top ;\n"
+        "UNITS DISTANCE MICRONS 1000 ;\n"
+        "NETS 1 ;\n"
+        "  - n1 ( inst1 A )\n"
+        "    NEW M3 ( 0 -200 ) ( 0 0 ) + SHAPE DRCFILL ;\n"
+        "END NETS\n"
+        "END DESIGN\n",
+        encoding="utf-8",
+    )
+    layout, top = _wire_facing_the_real_patch()
+    report = _run(layout, top, lef_to_gds=FULL_LEF_TO_GDS, def_path=str(path))
+    tip_check = report["tip_check"]
+    assert tip_check["router_fill_violations"] == 0
+    assert tip_check["router_fill_scan"] == {
+        "status": "scanned",
+        "reason": None,
+        "unresolved": 1,
+    }

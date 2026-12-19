@@ -28,7 +28,7 @@ distribution:
     VERSION = "0.2.1.dev3+g<sha>"  # the distribution version chosen above
 
 ``DECK_HASHES`` (issue #2451) records the content hash of every built-in deck
-module (``src/klayout_tools/decks/*.py``, keyed by module stem) *as built*.
+and its declared rule sources, keyed by primary module stem, *as built*.
 :mod:`klayout_tools.decks.history` lets a release build vouch for its own
 decks only when a queried hash equals the hash recorded here -- never the
 current on-disk bytes, which a post-install edit could change while the
@@ -64,12 +64,17 @@ Design notes:
   the checkout live in that case instead.
 - **The sdist gets one too.** ``uv build`` builds the wheel from the sdist,
   where no ``.git`` exists -- so the sdist must carry the record forward or a
-  real PyPI release wheel would report an unknown identity. When git facts
-  are unavailable the hook writes nothing at all rather than overwriting a
-  record the sdist already carries.
-- **Never fails the build.** Any git problem degrades to "no record" and a
-  ``X.Y.Z.dev0+unknown`` version -- honest, and never mistakable for a
-  release.
+  real PyPI release wheel would report an unknown identity. The hook preserves
+  a record the sdist already carries.
+- **Action archives.** When Git and an sdist record are both absent, a full
+  commit pin supplied by the composite action identifies the source. Without
+  that pin the distribution version falls back to ``X.Y.Z.dev0+unknown``.
+- **The release build swaps in a tag-generated deck history (issue #5005).**
+  When ``KLT_DECK_HISTORY_PATH`` names a file outside the build root (the
+  release build writes ``$RUNNER_TEMP``), it is force-included as the
+  packaged ``decks/_history.json`` in wheel and sdist, replacing the tracked
+  copy in the artifact only: editing the tracked file would dirty the
+  checkout and turn the release version into ``X.Y.(Z+1).dev…+dirty``.
 - **Untracked files never count as dirty (issue #2248).** ``git_identity()``'s
   ``dirty`` probe ignores untracked files on purpose -- a package manager
   building a ``git+...@<sha>`` install clones into a scratch checkout that it
@@ -82,12 +87,13 @@ Design notes:
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any
 
 try:  # pragma: no cover - hatchling is present only in the build environment
@@ -100,6 +106,19 @@ _RELATIVE_PATHS = {
     "wheel": "klayout_tools/_build_info.py",
     "sdist": "src/klayout_tools/_build_info.py",
 }
+
+#: Path of the packaged deck-history table inside each distribution target
+#: (issue #5005): same layout as the tracked file, but the CONTENT comes from
+#: ``KLT_DECK_HISTORY_PATH`` when the release build sets it.
+_HISTORY_RELATIVE_PATHS = {
+    "wheel": "klayout_tools/decks/_history.json",
+    "sdist": "src/klayout_tools/decks/_history.json",
+}
+
+#: Environment variable ``publish.yml``'s build job sets to swap in the
+#: tag-generated deck-history table without touching a tracked file (which
+#: would dirty the checkout and corrupt the release version, issue #5005).
+_HISTORY_PATH_ENV = "KLT_DECK_HISTORY_PATH"
 
 _GIT_TIMEOUT_S = 15
 
@@ -155,17 +174,16 @@ def deck_hashes(root: str) -> dict[str, str] | None:
         names = sorted(os.listdir(directory))
     except OSError:
         return None
+    # Load the dependency-free digest by path in the isolated Hatch environment.
+    source_file_hash = runpy.run_path(
+        str(Path(__file__).parent / "src/klayout_tools/_deck_hash.py")
+    )["source_file_hash"]
     hashes: dict[str, str] = {}
     for filename in names:
-        if not filename.endswith((".py", ".drc")):
-            continue
-        try:
-            with open(os.path.join(directory, filename), "rb") as handle:
-                digest = hashlib.sha256(handle.read()).hexdigest()
-        except OSError:
-            return None
-        key = filename[: -len(".py")] if filename.endswith(".py") else filename
-        hashes[key] = f"sha256:{digest}"
+        if filename.endswith((".py", ".drc")):
+            digest = source_file_hash(os.path.join(directory, filename))
+            if digest is not None:
+                hashes[filename.removesuffix(".py")] = digest
     return hashes or None
 
 
@@ -288,6 +306,16 @@ def recorded_version(root: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _archive_commit(root: str) -> str | None:
+    """A full action pin, usable only when the source has no build record."""
+    ref = os.environ.get("KLT_BUILD_ACTION_REF", "")
+    if re.fullmatch(r"[0-9a-fA-F]{40}", ref) and not os.path.isfile(
+        os.path.join(root, _RELATIVE_PATHS["sdist"])
+    ):
+        return ref.lower()
+    return None
+
+
 def distribution_version(root: str, base: str) -> str:
     """The PEP 440 version a build of ``root`` declares (issue #2823).
 
@@ -295,8 +323,8 @@ def distribution_version(root: str, base: str) -> str:
     unpacked sdist (no ``.git``): the version the sdist's own record carries
     forward, so the sdist-to-wheel path preserves the originating checkout's
     version (hatchling also reuses ``PKG-INFO``'s version in that case; this
-    is the belt to that brace). Neither: ``<base>.dev0+unknown`` -- never the
-    bare release.
+    is the belt to that brace). With neither, render the action archive's
+    commit if available, otherwise ``<base>.dev0+unknown``.
     """
     scheme = load_version_scheme(root)
     facts = scheme.probe(root, base)
@@ -304,7 +332,7 @@ def distribution_version(root: str, base: str) -> str:
         carried = recorded_version(root)
         if carried:
             return carried
-        return scheme.render(base, None, None, None, None, None)
+        return scheme.render(base, _archive_commit(root), None, None, None, None)
     return scheme.render(base, **facts)
 
 
@@ -338,14 +366,39 @@ class BuildIdentityHook(BuildHookInterface):  # type: ignore[misc,valid-type]
         self._tmp_dir: str | None = None
 
         relative_path = _RELATIVE_PATHS.get(self.target_name)
-        if relative_path is None or version == "editable":
+        history_relative = _HISTORY_RELATIVE_PATHS.get(self.target_name)
+        if version == "editable":
+            return
+
+        # The release build's deck history (issue #5005): publish.yml checks
+        # out the tag, generates the table from that real tag into
+        # $RUNNER_TEMP and points this hook at it. The forced source lives
+        # OUTSIDE the build root, which is what makes hatchling treat the
+        # target path as reserved and skip the tracked file there -- the
+        # generated table replaces it in the artifact while the checkout (and
+        # so the version this build declares) stays clean. Applied before the
+        # git-identity early return so the wheel built from the sdist (no
+        # .git, identity None) keeps getting it too.
+        history_source = os.environ.get(_HISTORY_PATH_ENV)
+        if history_relative and history_source:
+            if not os.path.isfile(history_source):
+                raise RuntimeError(
+                    f"{_HISTORY_PATH_ENV}={history_source!r} does not exist;"
+                    " unset it or generate the table first"
+                )
+            build_data.setdefault("force_include", {})[history_source] = (
+                history_relative
+            )
+
+        if relative_path is None:
             return
 
         identity = git_identity(self.root)
         if identity is None:
-            # No git facts to record. Leave whatever the source tree already
-            # carries (an sdist-provided record) untouched.
-            return
+            commit = _archive_commit(self.root)
+            if commit is None:
+                return
+            identity = {"commit": commit, "tag": None, "dirty": None}
 
         self._tmp_dir = tempfile.mkdtemp(prefix="klt-build-info-")
         generated = os.path.join(self._tmp_dir, "_build_info.py")

@@ -154,7 +154,14 @@ Phase timing has three explicit forms, distinguished by `loom.timing_source`
   so parallel builders in one wave each complete their own. A re-dispatch of
   the same phase closes the earlier still-open begin as `loom.result=superseded`
   (`worked` absent); a begin never followed by its checkpoint is closed at
-  execution end as `exit_unobserved` / `terminal_observed` (`worked` absent).
+  execution end with `loom.timing_source=terminal_observed` (`worked` absent).
+  When that close saw the step end (a step-dispatched attempt closed by
+  `SweepRegistry::close_step_span`, #14407) the phase and attempt mirror it:
+  the same `loom.result` as the step's `loom.sweep` root, plus the launch's
+  `loom.runtime` and, for a known engine, `loom.engine`. When the close saw
+  nothing (a kill, orphan recovery, host loss), a step a roll stopped, or a step
+  that exited with no observed status and no outcome line, the result is
+  `exit_unobserved` and no runtime is stamped.
 - **Completion only** (`checkpoint_write_observed` / `checkpoint_poll_observed`):
   a checkpoint with no observed start — an older orchestrator prompt or binary
   without `begin`, a phase skipped without a dispatch (e.g. an already-curated
@@ -225,6 +232,51 @@ target, so its `loom.role_attempt` root — present only when the tick launched
 (#9303). All of this is best-effort after the tick's child has exited; it
 never fails the tick.
 
+Every `loom.role_attempt` also carries `loom.model` (#16148), however it
+closes: the model its launch resolved, copied by the journal at the attempt's
+close off the `loom.runtime.run` child the launcher opened under the attempt —
+the profile's model for a native harness (OpenCode, Pi, Kimi), the `--model`
+or env-tier model for a Claude or Codex adapter. That is a role-runner tick's
+own root, the attempt a step's `loom.sweep` close sweeps
+(`loom.timing_source=terminal_observed`, #14407 — every Builder step), and an
+attempt recovery closes (`process_lost`) alike; the first cut (#16175) copied
+it in the role runner's close alone, so a step-dispatched attempt exported
+with no model. It is the same key
+the run and usage spans carry, so `GROUP BY loom.model` on `loom.role_attempt`
+splits outcomes by model with no join. Absent, never empty, when the launch
+named none (an adapter left on its CLI's own default) or the attempt's run
+spans disagree; `loom.role_draw.model` beside it stays the draw's *selection*,
+not the launch.
+
+Every `loom.role_attempt` also carries `loom.pool.key` (#16598) whenever its
+launch selected an API-key pool account: the account's label, copied at the
+same close off the same `loom.runtime.run` child and on the same rule — the
+attempt's run spans must agree on one label, and the key is absent when they
+name none or disagree. It is narrower than `llm.account`
+([`telemetry-schema.md`](telemetry-schema.md#pool-seat-15291-15418)), which
+also names a Claude or Codex subscription seat, so `GROUP BY loom.pool.key` on
+`loom.role_attempt` — with `loom.failure_class = step-provider-exhausted` —
+counts repeat discoveries per account with no join. The label is read on its
+own: it does not depend on the attempt naming a model. Absent for a credential
+from the environment, the LLM gateway or a subscription.
+
+When a launch is confirmed to have reached a runtime session (#16652), its
+`loom.runtime.run` child (when present) and its parent `loom.role_attempt` also
+carry `loom.runtime.session_id` (the Claude Code session UUID, Codex rollout
+session id, or OpenCode `session.id` row key) and `loom.runtime.session_store`
+(a path-free store label: `claude-projects`, `claude-seat:<name>`,
+`codex-profile:<name>`, `codex-sessions`, `opencode-db:<ver>`,
+`opencode-seat:<name>`, `opencode-db`, or `opencode-db:ephemeral`). For
+attempts with a `loom.runtime.run` child, the journal copies the agreed pair on
+attempt close via `role_session::by_parent` (the same parentage rule as
+`loom.model`); attempts without a run span attach it directly from their
+isolated launch evidence. The worker records the span context at launch so a
+sibling attempt cannot inherit this session. Both keys stay unset on a preflight
+refusal, an ambiguous launch, or an explicit Codex home outside the ambient
+store and the direct children of the configured profile root. An OpenCode
+database pin must point to a known store layout for its session to be recorded.
+The default archive covers `~/.local/share/opencode/opencode.db`.
+
 A launched **Judge** role-runner `loom.role_attempt` (#12362) also says whether
 the tick did anything, from local state only (its pick journal and role log;
 no forge read):
@@ -291,7 +343,8 @@ instead, from what the launch site observed:
 | `launch-failed` | the launcher could not be spawned; no child ran |
 | `wait-failed` | polling the child for its exit failed |
 | `timeout-ceiling` | the role timeout fired and the child was terminated (a load-saturated ceiling is `skipped_load` instead) |
-| `killed-by-signal` | the child was ended by a signal; the message names it |
+| `killed-by-signal` | the child was ended by a signal; the message names it. Not when its scope ran into its `MemoryMax`: that is `memory-ceiling` |
+| `memory-ceiling` | a SIGKILL-shaped death (signal 9, or 137) whose scope the kernel OOM-killed, or that had a limit and touched it (#16273), read from the scope's cgroup at the death (else its last sample); the close also carries `loom.scope.peak_bytes` and `loom.scope.limit_bytes`, the `scope.memory` record's own keys. Deterministic, so it counts toward the launch-failure hold |
 | `toolless-launch`, `sandbox-unavailable` | exit 0, but the launch offered no `loom_*` tools (#8448) or the sandbox refused every tool call (#10003) |
 | `session-down`, `session-mount-stale` | a `session-exec` refusal (#10455, #10364) named in the adapter's terminal record; it outranks `preflight-no-cli-start` and matches `loom.admission.reason` |
 | `preflight-auth-failed`, `preflight-mcp-failed`, `preflight-token-selection-failed`, `preflight-no-cli-start` | the adapter died before its CLI started (`# LOOM_CLI_START` never written) |
@@ -340,7 +393,11 @@ session exit: `loom.result` is the same `success`/`failure` its
 `loom.exit_code` when known, `loom.story_points` when the item is sized
 (#12957), and on a failure a `loom.failure_class` of
 `timeout-ceiling`, `cancelled`, `step-outcome-failed` (the session's
-`LOOM_STEP_OUTCOME class=failed`), `exit-<code>` or `exit-unobserved`. A step a
+`LOOM_STEP_OUTCOME class=failed`), `exit-<code>` or `exit-unobserved`. A step
+that exited 137 behind a scope the kernel OOM-killed, or that touched its
+`MemoryMax`, closes as `memory-ceiling` instead (#16273) — never `exit-137` —
+with `loom.scope.peak_bytes` and `loom.scope.limit_bytes` beside the class,
+and its `role_tick.outcome` says the same. A step a
 roll stopped closes as `interrupted_by_roll`. Orphan recovery leaves a step's
 span alone while the step's claim lock still names it and its leader or its
 process group lives, so `process_lost` on a step means the step really died
@@ -361,14 +418,20 @@ record before accepting new work. Queue failures
 retain the cursor and context. After every child and root completion is durably
 queued, the daemon retires that execution's context and journal.
 
-The queue remains bounded: its existing drop-oldest policy and drop counter still
-apply under sustained overload. A crash between queue persistence and cursor
+The queue remains bounded: its drop-oldest policy and drop counter still
+apply under sustained overload, but a full queue gives up the oldest record
+that is not a role outcome/usage span first — `loom.role_attempt`,
+`loom.runtime.run`, `loom.runtime.usage` and `loom.dispatch.step` go only when
+nothing else is queued (#13538). A crash between queue persistence and cursor
 persistence can replay a span with the same IDs. Backends may retain duplicate
 rows; count distinct execution/trace identities when comparing accepted issues.
 
 Parent process completion, cancellation and reaping close observed work. An exit
 that Loom could not observe stays `exit_unobserved`; it does not inherit a
-successful sweep result. A separately persisted supervisor identity protects
+successful sweep result. The one exception is a step's own end (#14407): the
+close that records the step's `loom.sweep` result also sets the same result and
+the launch's `loom.runtime` / `loom.engine` on that step's phase and attempt
+spans, since the step's end *was* observed. A separately persisted supervisor identity protects
 execution results between worker exit, reaping, and independent verification.
 Lock-based restart adoption renews that supervisor using the authoritative sweep
 ID before exposing the registry to telemetry. Recovery checks identities and

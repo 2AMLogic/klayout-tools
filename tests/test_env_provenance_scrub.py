@@ -76,3 +76,45 @@ def test_round_trip_clears_lint() -> None:
     assert ep.find_absolute_path_fields(payload)
     out = ep.scrub_payload(payload, [("/tmp/run1", "<WORK>"), ("/var/lib/z", "<Z>")])
     assert ep.find_absolute_path_fields(out) == []
+
+
+# Issue #6280: `klt drc --engine klayout` records `environment.klayout_binary`
+# on every run, so a committed envelope needs the documented scrub remedy.
+def test_drc_klayout_binary_envelope_scrub_is_lint_clean() -> None:
+    envelope = {"environment": {"klayout_binary": "/usr/bin/klayout"}}
+    fields = ep.find_absolute_path_fields(envelope)
+    assert [(f["field"], f["match"]) for f in fields] == [
+        ("environment.klayout_binary", "/usr/bin/klayout")
+    ]
+    clean = ep.scrub_payload(envelope, [("/usr/bin", "<KLAYOUT_BIN_DIR>")])
+    assert clean == {"environment": {"klayout_binary": "<KLAYOUT_BIN_DIR>/klayout"}}
+    assert ep.find_absolute_path_fields(clean) == []
+    assert (
+        ep.find_absolute_path_fields({"environment": {"klayout_binary": "klayout"}})
+        == []
+    )
+
+
+def test_drc_klayout_binary_digest_is_neither_a_path_nor_scrubbed() -> None:
+    """Issue #8141: `environment.klayout_binary_sha256` rides beside the path.
+    A hex digest is not a path -- lint finds nothing in it -- and the scrub
+    that rewrites the path carries it through unchanged."""
+    digest = "1e67b171e2582f584cff1e719244bc14a9f24dda04d3228cab1a1c0af4005395"
+    envelope = {
+        "environment": {
+            "klayout_binary": "/usr/bin/klayout",
+            "klayout_binary_sha256": digest,
+        }
+    }
+
+    assert [f["field"] for f in ep.find_absolute_path_fields(envelope)] == [
+        "environment.klayout_binary"
+    ]
+    clean = ep.scrub_payload(envelope, [("/usr/bin", "<KLAYOUT_BIN_DIR>")])
+    assert clean == {
+        "environment": {
+            "klayout_binary": "<KLAYOUT_BIN_DIR>/klayout",
+            "klayout_binary_sha256": digest,
+        }
+    }
+    assert ep.find_absolute_path_fields(clean) == []
