@@ -1,0 +1,325 @@
+{
+  "schema_version": 1,
+  "case_id": "interlock",
+  "units": "nm",
+  "source": {
+    "generator": "make_interlock.py",
+    "path": "interlock.gds",
+    "sha256": "e05dc9224521390366e0c574bda922264570ab0edcd4445151d54700c2151886"
+  },
+  "core_nm": [
+    0,
+    0,
+    62,
+    62
+  ],
+  "regions_nm": {},
+  "clearance_nm": 2,
+  "target": {
+    "open_fraction_max": [
+      2,
+      5
+    ],
+    "comparison": "strict"
+  },
+  "pins": [
+    {
+      "net": "CTL_B",
+      "block": "ctl",
+      "port": "B"
+    },
+    {
+      "net": "DLL_A",
+      "block": "dll",
+      "port": "A"
+    },
+    {
+      "net": "ANA_A",
+      "block": "ana",
+      "port": "A"
+    },
+    {
+      "net": "ANA_B",
+      "block": "ana",
+      "port": "B"
+    }
+  ],
+  "footprints": {
+    "ctl": {
+      "kind": "flexible_group",
+      "width_nm": 30,
+      "height_nm": 32,
+      "flexible": true,
+      "orientations": [
+        "none"
+      ],
+      "layout": {
+        "gds_path": "interlock.gds",
+        "cell_name": "ctl_open_tr"
+      },
+      "leaves": [
+        {
+          "id": "inv",
+          "rect_nm": [
+            0,
+            0,
+            30,
+            10
+          ]
+        },
+        {
+          "id": "cap",
+          "rect_nm": [
+            0,
+            12,
+            10,
+            32
+          ]
+        }
+      ],
+      "ports": [
+        {
+          "name": "A",
+          "x_nm": 0,
+          "y_nm": 5,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "B",
+          "x_nm": 30,
+          "y_nm": 5,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        }
+      ],
+      "variants": [
+        {
+          "name": "open_tl",
+          "width_nm": 30,
+          "height_nm": 32,
+          "orientations": [
+            "none"
+          ],
+          "layout": {
+            "gds_path": "interlock.gds",
+            "cell_name": "ctl_open_tl"
+          },
+          "leaves": [
+            {
+              "id": "inv",
+              "rect_nm": [
+                0,
+                0,
+                30,
+                10
+              ]
+            },
+            {
+              "id": "cap",
+              "rect_nm": [
+                20,
+                12,
+                30,
+                32
+              ]
+            }
+          ],
+          "ports": [
+            {
+              "name": "A",
+              "x_nm": 0,
+              "y_nm": 5,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 180
+            },
+            {
+              "name": "B",
+              "x_nm": 30,
+              "y_nm": 5,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 0
+            }
+          ]
+        }
+      ]
+    },
+    "dll": {
+      "kind": "flexible_group",
+      "width_nm": 30,
+      "height_nm": 30,
+      "flexible": true,
+      "orientations": [
+        "mirror_x"
+      ],
+      "layout": {
+        "gds_path": "interlock.gds",
+        "cell_name": "dll_a"
+      },
+      "leaves": [
+        {
+          "id": "inv",
+          "rect_nm": [
+            0,
+            20,
+            30,
+            30
+          ]
+        },
+        {
+          "id": "cap",
+          "rect_nm": [
+            0,
+            0,
+            10,
+            20
+          ]
+        }
+      ],
+      "ports": [
+        {
+          "name": "A",
+          "x_nm": 0,
+          "y_nm": 25,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "B",
+          "x_nm": 30,
+          "y_nm": 25,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        }
+      ],
+      "variants": [
+        {
+          "name": "open_br",
+          "width_nm": 30,
+          "height_nm": 30,
+          "orientations": [
+            "mirror_x"
+          ],
+          "layout": {
+            "gds_path": "interlock.gds",
+            "cell_name": "dll_b"
+          },
+          "leaves": [
+            {
+              "id": "inv",
+              "rect_nm": [
+                0,
+                20,
+                30,
+                30
+              ]
+            },
+            {
+              "id": "cap",
+              "rect_nm": [
+                20,
+                0,
+                30,
+                20
+              ]
+            }
+          ],
+          "ports": [
+            {
+              "name": "A",
+              "x_nm": 0,
+              "y_nm": 25,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 180
+            },
+            {
+              "name": "B",
+              "x_nm": 30,
+              "y_nm": 25,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 0
+            }
+          ]
+        }
+      ]
+    },
+    "ana": {
+      "kind": "analog",
+      "orientations": [
+        "none"
+      ],
+      "width_nm": 16,
+      "height_nm": 8,
+      "layout": {
+        "gds_path": "interlock.gds",
+        "cell_name": "ana_pair_small"
+      },
+      "leaves": [
+        {
+          "id": "pa",
+          "rect_nm": [
+            0,
+            0,
+            8,
+            8
+          ]
+        },
+        {
+          "id": "pb",
+          "rect_nm": [
+            8,
+            0,
+            16,
+            8
+          ]
+        }
+      ],
+      "ports": [
+        {
+          "name": "A",
+          "x_nm": 0,
+          "y_nm": 4,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "B",
+          "x_nm": 16,
+          "y_nm": 4,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        }
+      ]
+    }
+  }
+}

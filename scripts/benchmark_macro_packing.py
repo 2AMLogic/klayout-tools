@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import tempfile
 import time
 from collections.abc import Callable
 from functools import partial
@@ -200,6 +201,156 @@ def floorplan_benchmark(seed: int, work_limit: int) -> dict:
     }
 
 
+#: The Phase 3 fixtures (#9985) and the three searches compared on each.
+INTERLOCK = DATA / "interlock"
+FIXTURES = ("interlock", "snug", "exchange")
+MODES = ("flat", "fixed_hierarchy", "flexible_hierarchy")
+SCORE_KEYS = (
+    "bbox_nm",
+    "occupied_area_nm2",
+    "enclosing_area_nm2",
+    "open_area_nm2",
+    "open_fraction",
+    "target_met",
+)
+
+
+def opened(doc: dict) -> dict:
+    """The fixture as a flat case: a flexible group's default leaves are footprints."""
+    out = json.loads(json.dumps(doc))
+    out["case_id"] += "-flat"
+    flat = {}
+    for name, fp in doc["footprints"].items():
+        if fp.get("flexible") and name not in doc.get("fixed_nm", {}):
+            for leaf in fp["leaves"]:
+                x0, y0, x1, y1 = leaf["rect_nm"]
+                flat[f"{name}.{leaf['id']}"] = {
+                    "kind": "leaf",
+                    "width_nm": x1 - x0,
+                    "height_nm": y1 - y0,
+                }
+        else:
+            flat[name] = fp
+    out["footprints"] = flat
+    out["pins"] = [p for p in doc.get("pins", []) if p["block"] in flat]
+    return out
+
+
+def sealed(doc: dict) -> dict:
+    """The fixture as a fixed hierarchy: every group is one rectangle, so every
+    boundary between two is a straight cut."""
+    out = json.loads(json.dumps(doc))
+    out["case_id"] += "-fixed"
+    for fp in out["footprints"].values():
+        fp.pop("flexible", None)
+    return out
+
+
+def leaf_score(
+    case: verifier.Case, rows: list[verifier.Placement], selection: dict[str, str]
+) -> dict:
+    """The oracle's area block with every group read at its leaves, flexible or not.
+
+    ``selection`` names the rectangle each row places, as a saved CSV would.
+    """
+    rects = []
+    for placed in rows:
+        row = verifier.Placement(
+            placed.id,
+            placed.x,
+            placed.y,
+            placed.width,
+            placed.height,
+            selection[placed.id],
+        )
+        fp = case.footprints[row.id]
+        shape = fp.shape(row)
+        rects += [rect for _, rect in fp.leaves_at(row)] or [
+            verifier.Rect(row.x, row.y, row.x + shape.width, row.y + shape.height)
+        ]
+    return {
+        key: value
+        for key, value in verifier.score(rects, case.target, True).items()
+        if key in SCORE_KEYS
+    }
+
+
+def _tally(rows: list[dict], mode: str) -> dict:
+    mine = [row for row in rows if row["mode"] == mode]
+    return {
+        "cases": len(mine),
+        "target_hits": sum(
+            bool(row["leaf_score"] and row["leaf_score"]["target_met"]) for row in mine
+        ),
+        "exhausted": sum(row["outcome"] == "budget_exhausted" for row in mine),
+        "infeasible": sum(row["outcome"] == "proven_infeasible" for row in mine),
+        "elapsed_ns": sum(row["elapsed_ns"] for row in mine),
+    }
+
+
+def hierarchy_benchmark(seed: int, work_limit: int) -> dict:
+    """Compare flat, fixed-hierarchy and flexible-hierarchy searches.
+
+    The three run on identical fixtures under the same seed and work limit;
+    wall time is an observation, never a cutoff. Every result is scored leaf
+    to outer box, so the searches are compared alike whatever a group's
+    rectangle is worth to the oracle.
+    """
+    rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for stem in FIXTURES:
+            manifest = INTERLOCK / f"{stem}-case.json"
+            doc = json.loads(manifest.read_text(encoding="utf-8"))
+            for mode, derive in zip(MODES, (opened, sealed, lambda d: d), strict=True):
+                derived = Path(tmp) / f"{stem}-{mode}.json"
+                derived.write_text(json.dumps(derive(doc)), encoding="utf-8")
+                case = verifier.load_case(derived)
+                t0 = time.monotonic_ns()
+                result = floorplan.search(case, seed=seed, work_limit=work_limit)
+                rows.append(
+                    {
+                        "case_id": case.case_id,
+                        "fixture": manifest.name,
+                        "fixture_sha256": sha256(manifest),
+                        "mode": mode,
+                        "seed": seed,
+                        "work_limit": work_limit,
+                        "elapsed_ns": time.monotonic_ns() - t0,
+                        "outcome": result.outcome,
+                        "proof": result.proof,
+                        "best_trial": result.best_trial,
+                        "variants": result.plan.selection if result.plan else None,
+                        "oracle_target_met": (
+                            result.verification["target_met"]
+                            if result.verification
+                            else None
+                        ),
+                        "leaf_score": leaf_score(
+                            case, result.rows, result.plan.selection
+                        )
+                        if result.rows
+                        else None,
+                        "placement_sha256": hashlib.sha256(
+                            floorplan.placement_csv(result.rows).encode()
+                        ).hexdigest()
+                        if result.rows
+                        else None,
+                    }
+                )
+    return {
+        "schema_version": 1,
+        "seed": seed,
+        "work_limit": work_limit,
+        "modes": list(MODES),
+        "runner_sha256": sha256(Path(__file__)),
+        "search_sha256": sha256(Path(floorplan.__file__)),
+        "column_sha256": sha256(Path(gen_compose_compact.__file__)),
+        "verifier_sha256": sha256(Path(verifier.__file__)),
+        "summary": {mode: _tally(rows, mode) for mode in MODES},
+        "rows": rows,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -207,6 +358,11 @@ def main() -> None:
         "--floorplan",
         action="store_true",
         help="run the two 45-macro work-limited comparisons",
+    )
+    mode.add_argument(
+        "--hierarchy",
+        action="store_true",
+        help="run the three searches on the interlock fixtures",
     )
     parser.add_argument(
         "--work-limit", type=int, default=256, help="attempts per floorplan search"
@@ -223,11 +379,12 @@ def main() -> None:
         parser.error("--budget-ns must be nonnegative")
     if args.work_limit < 0:
         parser.error("--work-limit must be nonnegative")
-    result = (
-        floorplan_benchmark(args.seed, args.work_limit)
-        if args.floorplan
-        else benchmark(args.budget_ns)
-    )
+    if args.floorplan:
+        result = floorplan_benchmark(args.seed, args.work_limit)
+    elif args.hierarchy:
+        result = hierarchy_benchmark(args.seed, args.work_limit)
+    else:
+        result = benchmark(args.budget_ns)
     print(json.dumps(result, indent=2))
 
 

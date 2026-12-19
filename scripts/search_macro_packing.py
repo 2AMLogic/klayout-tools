@@ -8,13 +8,14 @@ import csv
 import json
 import random
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from fractions import Fraction
 from functools import partial
 from io import StringIO
 from pathlib import Path
 
 import macro_packing_hierarchy as hierarchy
+import macro_packing_refine as refine
 import verify_macro_packing as verifier
 from macro_packing_hierarchy import SearchResult, case_orientations
 from verify_macro_packing import DEFAULT_VARIANT, Case, Placement, Rect
@@ -89,102 +90,6 @@ def _frame(case: Case, rng: random.Random, trial: int) -> Rect:
     return Rect(x, y, xmax + width, ymax + height)
 
 
-def _contains(outer: Rect, inner: Rect) -> bool:
-    return (
-        outer.x0 <= inner.x0
-        and outer.y0 <= inner.y0
-        and outer.x1 >= inner.x1
-        and outer.y1 >= inner.y1
-    )
-
-
-def _split(free: Rect, used: Rect) -> Iterable[Rect]:
-    if verifier.gap(free, used) >= 0:
-        yield free
-        return
-    if free.x0 < used.x0:
-        yield Rect(free.x0, free.y0, used.x0, free.y1)
-    if used.x1 < free.x1:
-        yield Rect(used.x1, free.y0, free.x1, free.y1)
-    if free.y0 < used.y0:
-        yield Rect(free.x0, free.y0, free.x1, used.y0)
-    if used.y1 < free.y1:
-        yield Rect(free.x0, used.y1, free.x1, free.y1)
-
-
-def _reserve(spaces: list[Rect], box: Rect, gap: int) -> list[Rect]:
-    # Each object owns its right/top gap. Padding the bin on those sides
-    # allows a footprint to touch the outline while preserving inter-object gaps.
-    used = Rect(box.x0, box.y0, box.x1 + gap, box.y1 + gap)
-    pieces = dict.fromkeys(piece for space in spaces for piece in _split(space, used))
-    return [
-        r
-        for r in pieces
-        if not any(r is not other and _contains(other, r) for other in pieces)
-    ]
-
-
-def _choose(spaces: list[Rect], width: int, height: int, rule: int) -> Rect | None:
-    def rank(r: Rect) -> tuple[int, ...]:
-        dx, dy = r.x1 - r.x0 - width, r.y1 - r.y0 - height
-        if rule == 0:
-            return r.y0, r.x0
-        if rule == 1:
-            return r.x0, r.y0
-        return min(dx, dy), max(dx, dy), r.y0, r.x0
-
-    fits = (r for r in spaces if r.x1 - r.x0 >= width and r.y1 - r.y0 >= height)
-    return min(fits, key=rank, default=None)
-
-
-def _maxrects(
-    case: Case, frame: Rect, anchors: list[Placement], order: list[str], rule: int
-) -> list[Placement] | None:
-    gap = case.clearance
-    spaces = [Rect(frame.x0, frame.y0, frame.x1 + gap, frame.y1 + gap)]
-    rows = anchors.copy()
-    for rect in case.regions.values():
-        spaces = _reserve(spaces, rect, gap)
-    for row in anchors:
-        spaces = _reserve(spaces, case.footprints[row.id].at(row.x, row.y), gap)
-    for name in order:
-        fp = case.footprints[name]
-        fit = _choose(spaces, fp.width + gap, fp.height + gap, rule)
-        if fit is None:
-            return None
-        rows.append(_at(case, name, fit.x0, fit.y0))
-        spaces = _reserve(spaces, fp.at(fit.x0, fit.y0), gap)
-    return rows
-
-
-def _slide(case: Case, rows: list[Placement], vertical: bool) -> list[Placement]:
-    """Slide along one axis up to the nearest blocking edge, preserving clearance."""
-
-    def axes(r: Rect) -> Rect:
-        return Rect(r.y0, r.x0, r.y1, r.x1) if vertical else r
-
-    boxes = {p.id: axes(case.footprints[p.id].at(p.x, p.y)) for p in rows}
-    origin = axes(case.core).x0 if case.core else min(r.x0 for r in boxes.values())
-    obstacles = [axes(r) for r in case.regions.values()]
-    obstacles.extend(boxes[name] for name in case.fixed)
-    for name in sorted(boxes, key=lambda i: (boxes[i].x0, i)):
-        if name in case.fixed:
-            continue
-        r = boxes[name]
-        # Only rectangles on the approach side with overlapping clearance
-        # bands can stop this block. Fixed obstacles may lie on either side.
-        stops = (
-            b.x1 + case.clearance
-            for b in obstacles
-            if b.x1 + case.clearance <= r.x0
-            and max(r.y0 - b.y1, b.y0 - r.y1) < case.clearance
-        )
-        left = max(origin, max(stops, default=origin))
-        boxes[name] = Rect(left, r.y0, left + r.x1 - r.x0, r.y1)
-        obstacles.append(boxes[name])
-    return [_at(case, name, axes(r).x0, axes(r).y0) for name, r in boxes.items()]
-
-
 def _restart(
     case: Case,
     initial: list[Placement],
@@ -194,19 +99,14 @@ def _restart(
 ) -> list[Placement] | None:
     if best and trial % 8 == 0:
         vertical = trial % 16 == 0
-        return _slide(case, _slide(case, best, vertical), not vertical)
+        return refine.slide(case, refine.slide(case, best, vertical), not vertical)
     frame = _frame(case, rng, trial)
     anchors = [_at(case, i, *xy) for i, xy in sorted(case.fixed.items())]
     order = sorted(case.footprints.keys() - case.fixed.keys())
     if best and order and trial % 2:
         # Repack a neighbourhood of the incumbent in the spaces left by
         # its other blocks. Fixed instances always stay anchored.
-        frame = Rect(
-            min(p.x for p in best),
-            min(p.y for p in best),
-            max(p.x + p.width for p in best),
-            max(p.y + p.height for p in best),
-        )
+        frame = refine.enclosure(case, best)
         order = rng.sample(order, rng.randint(1, len(order)))
         held = set(case.footprints) - set(order) - case.fixed.keys()
         anchors.extend(row for row in best if row.id in held)
@@ -237,7 +137,7 @@ def _restart(
                     frame.x0 + rng.randint(min_width, frame.x1 - frame.x0),
                     frame.y1,
                 )
-    return _maxrects(case, frame, anchors, order, trial % 3)
+    return refine.maxrects(case, frame, anchors, order, trial % 3)
 
 
 def _validate_search(case: Case, work_limit: int, engine: str) -> None:
@@ -291,8 +191,14 @@ def _search_fixed(
     tie_break: Callable[[list[Placement]], int] | None = None,
     engine: str = "maxrects",
 ) -> SearchResult:
-    """The Phase 1 search over one fixed rectangle per footprint."""
-    area = sum(fp.width * fp.height for fp in case.footprints.values())
+    """The Phase 1 search over one fixed rectangle per footprint.
+
+    A flexible group is refined as its leaves (#9985), which is what lets it
+    interlock; the area proof then counts the leaves, not the box around them.
+    """
+    area = sum(
+        hierarchy.covered_area(fp, fp.default) for fp in case.footprints.values()
+    )
     if case.core and area > case.core.area:
         return SearchResult(
             [], None, "proven_infeasible", proof="footprint area exceeds core area"
@@ -342,11 +248,16 @@ def _exchange(
     ]
 
 
-def placement_csv(rows: list[Placement]) -> str:
+def placement_csv(rows: list[Placement], variants: dict[str, str] | None = None) -> str:
+    """A witness CSV; given ``variants``, every row also names its rectangle."""
     stream = StringIO()
     writer = csv.writer(stream, lineterminator="\n")
-    writer.writerow(verifier.CSV_COLUMNS)
-    writer.writerows((p.id, p.x, p.y, p.width, p.height) for p in rows)
+    names = variants or {}
+    writer.writerow(verifier.CSV_COLUMNS + (("variant",) if variants else ()))
+    writer.writerows(
+        (p.id, p.x, p.y, p.width, p.height, *([names[p.id]] if names else []))
+        for p in rows
+    )
     return stream.getvalue()
 
 
@@ -440,7 +351,12 @@ def main() -> None:
         plan = result.plan
         replay = hierarchy.explicit(plan.case if plan else case, result.rows)
         if args.csv:
-            args.csv.write_text(placement_csv(result.rows), encoding="utf-8")
+            args.csv.write_text(
+                placement_csv(
+                    result.rows, plan.selection if plan and case.has_variants else None
+                ),
+                encoding="utf-8",
+            )
         if args.compose_request:
             if plan is None:
                 raise ValueError("no legal placement to replay")

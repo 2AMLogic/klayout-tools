@@ -136,3 +136,108 @@ def test_deadline_includes_verification(
         assert row["score"] is None
         assert row["first_legal_ns"] is None
         assert row["first_target_ns"] is None
+
+
+# --- flat, sealed and flexible searches on the interlock fixtures (#9985) ----------
+
+INTERLOCK = DATA / "interlock"
+MODES = ["flat", "fixed_hierarchy", "flexible_hierarchy"]
+TARGETS = {"interlock-case.json": 0.4, "snug-case.json": 0.4, "exchange-case.json": 0.2}
+
+
+def _steady(run: dict) -> dict:
+    """The run without what the clock decides: row and summary timings."""
+    rows = [{k: v for k, v in row.items() if k != "elapsed_ns"} for row in run["rows"]]
+    summary = {
+        mode: {k: v for k, v in tally.items() if k != "elapsed_ns"}
+        for mode, tally in run["summary"].items()
+    }
+    return {**run, "rows": rows, "summary": summary}
+
+
+def test_hierarchy_rows_reproduce_the_checked_in_benchmark():
+    published = json.loads((INTERLOCK / "results.json").read_text())
+    for run in (_run("--hierarchy"), _run("--hierarchy"), published):
+        assert _steady(run) == _steady(published)
+        assert (run["seed"], run["work_limit"], run["modes"]) == (9278, 256, MODES)
+        assert [row["mode"] for row in run["rows"]] == MODES * 3
+        for row in run["rows"]:
+            assert 0 <= row["elapsed_ns"]
+            if row["leaf_score"] is None:
+                # Nothing legal to score: the budget ran out or a proof rules it out.
+                assert row["outcome"] in ("budget_exhausted", "proven_infeasible")
+                assert row["placement_sha256"] is None
+                continue
+            score = row["leaf_score"]
+            assert (
+                score["open_area_nm2"]
+                == score["enclosing_area_nm2"] - score["occupied_area_nm2"]
+            )
+            # Leaf to outer box is the one metric all three searches answer to.
+            assert score["target_met"] == (
+                score["open_fraction"] < TARGETS[row["fixture"]]
+            )
+        assert [tally["cases"] for tally in run["summary"].values()] == [3, 3, 3]
+        assert sum(t["elapsed_ns"] for t in run["summary"].values()) == sum(
+            row["elapsed_ns"] for row in run["rows"]
+        )
+
+
+def test_flexible_groups_hit_where_straight_cuts_miss():
+    published = json.loads((INTERLOCK / "results.json").read_text())
+    rows = {(row["fixture"], row["mode"]): row for row in published["rows"]}
+    summary = published["summary"]
+    # Under one budget the flexible groups hit every target; sealed into
+    # rectangles the same groups hit one and are proved out of another.
+    assert [(summary[m]["target_hits"], summary[m]["infeasible"]) for m in MODES] == [
+        (3, 0),
+        (1, 1),
+        (3, 0),
+    ]
+    assert [summary[m]["exhausted"] for m in MODES] == [0, 0, 0]
+    for fixture in ("interlock-case.json", "snug-case.json"):
+        flexible = rows[fixture, "flexible_hierarchy"]
+        assert flexible["outcome"] == "verified_geometry"
+        assert flexible["leaf_score"]["open_fraction"] == (1344 - 1128) / 1344
+    sealed = rows["interlock-case.json", "fixed_hierarchy"]
+    assert sealed["outcome"] == "verified_geometry"
+    assert sealed["leaf_score"]["occupied_area_nm2"] == 1128
+    assert sealed["leaf_score"]["target_met"] is False
+    tight = rows["snug-case.json", "fixed_hierarchy"]
+    assert (tight["outcome"], tight["leaf_score"]) == ("proven_infeasible", None)
+    for mode in MODES:
+        assert rows["exchange-case.json", mode]["leaf_score"]["target_met"] is True
+
+
+def test_each_fixture_is_run_flat_sealed_and_flexible(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import benchmark_macro_packing as bench
+
+    doc = json.loads((INTERLOCK / "interlock-case.json").read_text())
+    flat = bench.opened(doc)
+    assert set(flat["footprints"]) == {
+        "ana",
+        "ctl.inv",
+        "ctl.cap",
+        "dll.inv",
+        "dll.cap",
+    }
+    assert all(
+        "flexible" not in fp and "variants" not in fp
+        for fp in flat["footprints"].values()
+    )
+    assert flat["case_id"] == "interlock-flat"
+    sealed = bench.sealed(doc)
+    assert not any(fp.get("flexible") for fp in sealed["footprints"].values())
+    # Sealing keeps the alternatives: the same assignments are searched.
+    assert [v["name"] for v in sealed["footprints"]["ctl"]["variants"]] == ["open_tl"]
+    assert doc["footprints"]["ctl"]["flexible"] is True
+    exchange = json.loads((INTERLOCK / "exchange-case.json").read_text())
+    assert set(bench.opened(exchange)["footprints"]) == {
+        "ana",
+        "west.da",
+        "west.db",
+        "east.dc",
+        "east.dd",
+    }
+    assert bench.opened(exchange)["fixed_nm"] == {"ana": [68, 0]}

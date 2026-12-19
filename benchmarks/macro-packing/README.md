@@ -7,6 +7,9 @@ chip. The target for both is strictly less than 3% open area.
 
 The 45-macro CryoChar comparison adds seeded flat search, explicit-coordinate
 replay and pin-based wirelength. [Search inputs and results](cryochar/README.md)
+[Physical variants](variants/README.md) carry a child's alternative rectangles
+through the hierarchy, and [flexible group boundaries](interlock/README.md)
+let adjacent groups interlock or trade blocks (#9985).
 
 The [held-out routed benchmark](routed/README.md) records placement,
 physical routing and required checks on its frozen corpus.
@@ -121,7 +124,7 @@ integer conversion limit, the verifier exits `2` with the error code
 | `clearance_nm` | Minimum axis-aligned gap between every pair of footprints and from a reserved region. Equality passes. |
 | `target.open_fraction_max` | Exact `[numerator, denominator]`; never a float, so the verdict stays in integer arithmetic. |
 | `target.comparison` | `"strict"` (default) requires an open fraction below the cap. `"inclusive"` also accepts equality. |
-| `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint, and [variants](variants/README.md): further rectangles, each with the layout that realizes it. |
+| `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint, and [variants](variants/README.md): further rectangles, each with the layout that realizes it. A group may declare `flexible: true`. |
 
 A declared footprint is one axis-aligned rectangle. A complete hard macro --
 a MIM macro included -- is one footprint whatever its internal hierarchy:
@@ -135,8 +138,14 @@ rectangles its author realized, each with a layout reference, allowed
 transforms, pin geometry and leaf occupancy. The parent search then selects
 one variant per child alongside placement, and the same verifier judges the
 result. A footprint without variants is one fixed rectangle, so a matched
-group stays atomic unless its author supplies alternatives. Two further
-optional fields serve the replay of a selection: `pins[]` names the parent's
+group stays atomic unless its author supplies alternatives. A group marked
+`flexible` is placed and judged by the leaves of the rectangle it takes
+(#9985): its neighbours may interlock with it, and a group's alternatives
+may trade leaves with an adjacent group's as long as every selection holds
+each leaf exactly as often as the default rectangles do. Every rectangle a
+flexible group may take needs `leaves`, and a group that is not flexible
+stays one rectangle whatever its leaves declare. Two further optional fields
+serve the replay of a selection: `pins[]` names the parent's
 top-level pins as `klt gen-compose` `pins[]` does (`{net, block, port}`,
 every port declared by every variant of its block), and `pdk` is the
 `{variant, root}` object the replay request carries.
@@ -149,6 +158,12 @@ Placement is by translation alone. The declaration decides every rectangle,
 and a row's `width_nm` and `height_nm` only have to agree with the footprint's
 own or one of its declared variants. Swapped sides are reported as a quarter
 turn, any other disagreement as a resized footprint.
+
+An optional last column, `variant`, names the rectangle its row places; the
+search writes it for a case with variants, since two rectangles of one
+footprint may share a size and differ only in their leaves. A named row must
+carry that rectangle's size. A row without the column takes the first
+declared rectangle of its size.
 
 ## Result
 
@@ -176,7 +191,7 @@ verifier produces this output for a single placement.
 | `geometry_legal` | `violations` is empty. |
 | `violations` | Every failed check, in the kind order of the table below, then by footprint ID. |
 | `bbox_nm` | Tight box of the placed rectangles, or `null` when nothing is placed. |
-| `occupied_area_nm2` | Union of the placed rectangles: an overlap is counted once. |
+| `occupied_area_nm2` | Union of the placed rectangles: an overlap is counted once. A flexible group contributes its leaves. |
 | `enclosing_area_nm2` | Area of `bbox_nm`. |
 | `open_area_nm2` | `enclosing_area_nm2 - occupied_area_nm2`. |
 | `open_fraction` | `open_area_nm2 / enclosing_area_nm2`, or `null` when the box is empty. |
@@ -190,13 +205,20 @@ strings:
 | `unknown_footprint` | | A row whose ID the case does not declare. |
 | `duplicate_footprint` | `count` | Several rows for one declared ID; the first is scored. |
 | `missing_footprint` | | A declared ID with no row. |
+| `unknown_variant` | `variant` | The row names a rectangle its footprint does not declare. |
 | `orientation_changed` | `declared_nm`, `placed_nm` | The row's sides are the declared ones transposed, and no variant has that shape. |
-| `dimension_mismatch` | `declared_nm`, `placed_nm` | Any other `[width, height]` that no declared variant has. |
-| `clearance` | `measured_nm`, `required_nm` | The ID pair is closer than `clearance_nm`. |
-| `core_containment` | `measured_nm`, `required_nm` | Outside the core; `measured_nm` is the smallest margin to a core edge, negative when it escapes, `required_nm` is `0`. |
-| `reserved_region` | `region`, `measured_nm`, `required_nm` | Closer than `clearance_nm` to that reserved region. |
+| `dimension_mismatch` | `declared_nm`, `placed_nm` | Any other `[width, height]` that the rectangle the row places does not have. |
+| `duplicate_leaf` | `leaf` | The selected rectangles hold that leaf more often than the default rectangles do. |
+| `missing_leaf` | `leaf` | The selected rectangles hold that leaf less often than the default rectangles do. |
+| `clearance` | `measured_nm`, `required_nm`, `leaves` | The ID pair is closer than `clearance_nm`. `leaves` names the two rectangles when either is a flexible group's leaf. |
+| `core_containment` | `measured_nm`, `required_nm`, `leaf` | Outside the core; `measured_nm` is the smallest margin to a core edge, negative when it escapes, `required_nm` is `0`. |
+| `reserved_region` | `region`, `measured_nm`, `required_nm`, `leaf` | Closer than `clearance_nm` to that reserved region. |
 | `fixed_position` | | A footprint moved from its required lower-left corner. |
 | `aspect_ratio` | | The tight enclosure falls outside the width-to-height range. |
+
+`leaf` and `leaves` appear only when a flexible group's leaf is a rectangle
+at fault. A group's own leaves are its author's arrangement and are never
+compared with one another.
 
 For two rectangles the measured gap is
 `max(a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1)`: positive when

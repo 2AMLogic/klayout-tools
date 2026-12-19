@@ -26,7 +26,11 @@ The case manifest (``schema_version`` 1), the placement CSV (header
 placement by translation alone) and every violation kind are documented in
 ``benchmarks/macro-packing/README.md``. A footprint may declare further
 rectangles as variants (#9395): a row's ``width_nm``/``height_nm`` then
-select one of its declared shapes, and anything else is rejected.
+select one of its declared shapes, and anything else is rejected. A group
+declared ``flexible`` contributes the leaves of the shape it takes instead
+of one rectangle (#9985): its open area runs from leaf to outer box, a
+neighbour may interlock with it, and the selected shapes must together hold
+every leaf exactly as often as the default rectangles do.
 
 Result: one flat JSON object on stdout, indented, with a trailing newline
 (the success shape ``docs/json-contract.md`` prescribes; this script owns
@@ -47,8 +51,9 @@ it)::
 
 ``violations`` entries carry ``kind`` and ``ids`` (the affected footprint
 IDs, strings with leading zeroes preserved), plus ``measured_nm`` and
-``required_nm`` for a gap failure. ``occupied_area_nm2`` is the union of the
-placed rectangles -- a complete hard macro is one rectangle whatever its
+``required_nm`` for a gap failure, and ``leaf`` or ``leaves`` when a flexible
+group's leaf is the rectangle at fault. ``occupied_area_nm2`` is the union of
+the placed rectangles -- a complete hard macro is one rectangle whatever its
 internal hierarchy, never the wrapper expansion of ``economy_leaves.py`` --
 and ``enclosing_area_nm2`` is their tight box. ``target_met`` is decided as
 an integer comparison of ``denominator * open`` and ``numerator * enclosing``.
@@ -106,6 +111,11 @@ def gap(a: Rect, b: Rect) -> int:
     return max(a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1)
 
 
+#: One placed rectangle: the footprint it belongs to, the leaf it is (``None``
+#: for a whole footprint) and the rectangle itself.
+Occupied = tuple[str, str | None, Rect]
+
+
 def _violation(kind: str, ids: list[str], **fields: Any) -> dict[str, Any]:
     return {"kind": kind, "ids": ids, **fields}
 
@@ -130,14 +140,18 @@ def _check_ids(case: Case, rows: list[Placement]) -> list[dict[str, Any]]:
 
 
 def _check_shape(declared: Footprint, row: Placement) -> dict[str, Any] | None:
-    """Dimension agreement of one row with a rectangle its footprint declares.
+    """Dimension agreement of one row with the rectangle it places.
 
     A row may carry the ``(width, height)`` of any variant the footprint
-    declares (#9395). Sides swapped is a quarter turn only when no variant has
-    that shape; anything else is a resized footprint.
+    declares (#9395), or name one (#9985), which then decides its size. Sides
+    swapped is a quarter turn only when no variant has that shape; anything
+    else is a resized footprint.
     """
-    expected, placed = (declared.width, declared.height), (row.width, row.height)
-    if placed == expected or placed in declared.sizes:
+    shape = declared.shape(row)
+    if row.variant and shape.name != row.variant:
+        return _violation("unknown_variant", [row.id], variant=row.variant)
+    expected, placed = (shape.width, shape.height), (row.width, row.height)
+    if placed == expected or (not row.variant and placed in declared.sizes):
         return None
     turned = placed == expected[::-1] and declared.width != declared.height
     return _violation(
@@ -148,42 +162,83 @@ def _check_shape(declared: Footprint, row: Placement) -> dict[str, Any] | None:
     )
 
 
-def _placed_rect(declared: Footprint, row: Placement) -> Rect:
-    """The rectangle a row places: its variant's, or the default when the row
-    disagrees with every declaration."""
-    placed = (row.width, row.height)
-    if placed == (declared.width, declared.height) or placed in declared.sizes:
-        return Rect(row.x, row.y, row.x + row.width, row.y + row.height)
-    return declared.at(row.x, row.y)
+def _leaf(leaf: str | None) -> dict[str, Any]:
+    """The extra field naming a leaf, when the rectangle at fault is one."""
+    return {"leaf": leaf} if leaf else {}
 
 
-def _check_pairs(rects: list[tuple[str, Rect]], clearance: int) -> list[dict[str, Any]]:
-    """Every unordered pair closer than ``clearance`` on both axes."""
+def _check_leaves(case: Case, placed: dict[str, Placement]) -> list[dict[str, Any]]:
+    """Leaf bookkeeping across an exchange: the default rectangles are the reference.
+
+    Adjacent groups may trade blocks through their variants (#9985), but
+    together they must hold every leaf exactly as often as the default
+    rectangles do: one held more often is duplicated, one held less often is
+    missing.
+    """
+    reference: Counter[str] = Counter()
+    home: dict[str, list[str]] = {}
+    for footprint_id, fp in sorted(case.footprints.items()):
+        reference.update(leaf.id for leaf in fp.leaves)
+        for leaf in fp.leaves:
+            home.setdefault(leaf.id, []).append(footprint_id)
+    held: dict[str, list[str]] = {}
+    for footprint_id, row in sorted(placed.items()):
+        for leaf in case.footprints[footprint_id].shape(row).leaves:
+            held.setdefault(leaf.id, []).append(footprint_id)
+    return [
+        _violation("duplicate_leaf", ids, leaf=leaf)
+        for leaf, ids in sorted(held.items())
+        if len(ids) > reference[leaf]
+    ] + [
+        _violation("missing_leaf", home[leaf], leaf=leaf)
+        for leaf in sorted(reference)
+        if len(held.get(leaf, ())) < reference[leaf]
+    ]
+
+
+def _check_pairs(rects: list[Occupied], clearance: int) -> list[dict[str, Any]]:
+    """Every unordered pair closer than ``clearance`` on both axes.
+
+    A flexible group's own leaves are its author's arrangement and are never
+    compared with one another.
+    """
     out = []
-    for (id_a, a), (id_b, b) in combinations(rects, 2):
+    for (id_a, leaf_a, a), (id_b, leaf_b, b) in combinations(rects, 2):
         measured = gap(a, b)
-        if measured < clearance:
-            out.append(_gap_failure("clearance", [id_a, id_b], measured, clearance))
+        if id_a != id_b and measured < clearance:
+            out.append(
+                _gap_failure(
+                    "clearance",
+                    [id_a, id_b],
+                    measured,
+                    clearance,
+                    **({"leaves": [leaf_a, leaf_b]} if leaf_a or leaf_b else {}),
+                )
+            )
     return out
 
 
-def _check_core(core: Rect, rects: list[tuple[str, Rect]]) -> list[dict[str, Any]]:
-    """Footprints escaping the core; ``measured_nm`` is the smallest margin."""
+def _check_core(core: Rect, rects: list[Occupied]) -> list[dict[str, Any]]:
+    """Rectangles escaping the core; ``measured_nm`` is the smallest margin."""
     out = []
-    for footprint_id, rect in rects:
+    for footprint_id, leaf, rect in rects:
         measured = min(
             rect.x0 - core.x0, rect.y0 - core.y0, core.x1 - rect.x1, core.y1 - rect.y1
         )
         if measured < 0:
-            out.append(_gap_failure("core_containment", [footprint_id], measured, 0))
+            out.append(
+                _gap_failure(
+                    "core_containment", [footprint_id], measured, 0, **_leaf(leaf)
+                )
+            )
     return out
 
 
-def _check_regions(case: Case, rects: list[tuple[str, Rect]]) -> list[dict[str, Any]]:
-    """Footprints closer than the clearance to a reserved region."""
+def _check_regions(case: Case, rects: list[Occupied]) -> list[dict[str, Any]]:
+    """Rectangles closer than the clearance to a reserved region."""
     out = []
     for name, region in sorted(case.regions.items()):
-        for footprint_id, rect in rects:
+        for footprint_id, leaf, rect in rects:
             measured = gap(rect, region)
             if measured < case.clearance:
                 out.append(
@@ -193,6 +248,7 @@ def _check_regions(case: Case, rects: list[tuple[str, Rect]]) -> list[dict[str, 
                         measured,
                         case.clearance,
                         region=name,
+                        **_leaf(leaf),
                     )
                 )
     return out
@@ -263,7 +319,8 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
     Violations come out grouped by check in the order the README lists the
     kinds, each group ordered by footprint ID. The declaration decides every
     rectangle: a row only supplies the translation and, for a footprint with
-    variants, which declared rectangle it places.
+    variants, which declared rectangle it places. A flexible group is then
+    read as that rectangle's leaves.
     """
     violations = _check_ids(case, rows)
     placed = {}
@@ -275,9 +332,14 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
         for footprint_id, row in sorted(placed.items())
         if (problem := _check_shape(case.footprints[footprint_id], row)) is not None
     ]
+    violations += _check_leaves(case, placed)
     rects = sorted(
-        ((i, _placed_rect(case.footprints[i], row)) for i, row in placed.items()),
-        key=lambda item: item[0],
+        (
+            (footprint_id, leaf, rect)
+            for footprint_id, row in placed.items()
+            for leaf, rect in case.footprints[footprint_id].occupied(row)
+        ),
+        key=lambda item: (item[0], item[1] or ""),
     )
     violations += _check_pairs(rects, case.clearance)
     if case.core is not None:
@@ -288,7 +350,9 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
         for name, xy in sorted(case.fixed.items())
         if name in placed and (placed[name].x, placed[name].y) != xy
     ]
-    metrics = score([r for _, r in rects], case.target, not violations, case.inclusive)
+    metrics = score(
+        [rect for _, _, rect in rects], case.target, not violations, case.inclusive
+    )
     if case.aspect and metrics["bbox_nm"]:
         x0, y0, x1, y1 = metrics["bbox_nm"]
         if not case.aspect[0] <= Fraction(x1 - x0, y1 - y0) <= case.aspect[1]:

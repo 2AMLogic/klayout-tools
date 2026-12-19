@@ -87,3 +87,10 @@ verifier exits `2` with `invalid_variants`, `invalid_ports`, `invalid_leaves`,
 
 A pin CSV (`--pins`) describes the declared rectangles' offsets and is
 refused for a case with variants.
+
+For a case with variants the search's witness CSV carries a last `variant`
+column naming the rectangle each row places (#9985), and the verifier accepts
+that header: two rectangles of one footprint may share a size and differ only
+in their leaves, which a size alone cannot tell apart. A group declared
+`flexible` is placed and judged by those leaves; see
+[flexible group boundaries](../interlock/README.md).
