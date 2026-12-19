@@ -11,11 +11,13 @@ import time
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING
 
+from .sim_batch_contract import BatchError
 from .sim_batch_observer import report_awaiting_retry
+from .sim_batch_transport import _RETRYABLE_LAUNCH_CODES
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
-    from .sim_batch_contract import BatchError
+    from .sim_batch_capacity import CapacityWaitObserved
 
 
 def _progress(line: str) -> None:
@@ -50,7 +52,7 @@ class _CapacityWatch:
 
     Each shard's :func:`launch_job` retries on its own thread; this folds
     their refusals into one stderr line -- ``K of M shards pending`` and the
-    last refusal's code -- printed when the number of waiting shards changes
+    last refusal's code -- printed when the set of waiting shards changes
     and otherwise at most once per :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S`.
     """
 
@@ -66,9 +68,10 @@ class _CapacityWatch:
         self._emit = emit if emit is not None else _progress
         self._lock = threading.Lock()
         self._waiting: set[int] = set()
+        self._named: dict[int, tuple[str, str, float | None]] = {}
         self._finished = 0
         self._last_emit: float | None = None
-        self._last_waiting = 0
+        self._last_waiting: set[int] = set()
         self._states: dict[int, str] = {}
         self._launch_events = 0
         self._first_launch_at: float | None = None
@@ -155,25 +158,98 @@ class _CapacityWatch:
         hours, mins = divmod(max(1, round(remaining / rate)), 60)
         return f"{hours}h {mins}m" if hours else f"{mins}m"
 
-    def refused(self, index: int, exc: BatchError) -> None:
+    def refused(
+        self,
+        index: int,
+        exc: BatchError,
+        *,
+        job_id: str | None = None,
+        capacity_wait_s: float | None = None,
+    ) -> None:
+        """Report a refusal the shard is about to wait out.
+
+        The line prints when the set of waiting shards is not the one last
+        printed -- a shard's first refusal prints at once, even when it only
+        takes the place of a waiter that launched, leaving the count unchanged
+        -- and otherwise at most once per
+        :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S`.
+
+        ``job_id`` and ``capacity_wait_s`` name the shard's job and the wait
+        budget its launch draws on (issue #9976); the line then lists every
+        named waiter, each with its own refusal code. A run that names none,
+        as the corner fleet does, gets the line as before."""
         with self._lock:
             self._waiting.add(index)
+            code = exc.code or str(exc).splitlines()[0]
+            if job_id is not None:
+                self._named[index] = (job_id, code, capacity_wait_s)
             now = self._monotonic()
             if (
                 self._last_emit is not None
-                and len(self._waiting) == self._last_waiting
+                and self._waiting == self._last_waiting
                 and now - self._last_emit < _heartbeat_interval_s()
             ):
                 return
             self._last_emit = now
-            self._last_waiting = len(self._waiting)
-            reason = exc.code or str(exc).splitlines()[0]
+            self._last_waiting = self._waiting.copy()
             self._emit(
                 "klt sim: waiting for capacity: "
                 f"{self._total - self._finished} of {self._total} shards "
                 f"pending, {len(self._waiting)} waiting on a launch "
-                f"(last refusal: {reason})"
+                f"(last refusal: {code}){self._named_waiting_text()}"
             )
+
+    def _named_waiting_text(self) -> str:
+        """The tail of the waiting line that lists the named waiters, each
+        with its job, its own refusal code and its budget (issue #9976);
+        empty when no named shard is waiting."""
+        named = [
+            (index, *self._named[index])
+            for index in sorted(self._waiting)
+            if index in self._named
+        ]
+        if not named:
+            return ""
+        return "; waiting: " + ", ".join(
+            f"shard {index} ({job}) [{code}"
+            + (f", capacity wait budget {budget:g}s" if budget is not None else "")
+            + "]"
+            for index, job, code, budget in named
+        )
+
+    def launch(
+        self,
+        config: BatchConfig,
+        job_id: str,
+        index: int,
+        *,
+        on_phase: Callable[[str], None],
+    ) -> CapacityWaitObserved:
+        """:func:`sim_batch.launch_job` for shard ``index`` of job ``job_id``,
+        with this watch's capacity reporting wired in (issue #9976).
+
+        A refusal the launch waits out feeds :meth:`refused`, which names the
+        shard, its job, the code and the ``capacity_wait_s`` its launch draws
+        on; one that ends the launch prints :meth:`launch_abandoned`; a
+        launch clears the shard's waiting membership. Any other failure
+        raises as it is, with neither capacity message."""
+        from .sim_batch import launch_job
+
+        def on_refusal(exc: BatchError, _attempts: int) -> None:
+            self.refused(
+                index, exc, job_id=job_id, capacity_wait_s=config.capacity_wait_s
+            )
+
+        try:
+            observed = launch_job(
+                config, job_id, on_refusal=on_refusal, on_phase=on_phase
+            )
+        except BatchError as exc:
+            if exc.code in _RETRYABLE_LAUNCH_CODES:
+                self.launch_abandoned(index, job_id, exc, config)
+            raise
+        self.launched(index)
+        return observed
 
     def launch_abandoned(
         self, index: int, job_id: str, exc: BatchError, config: BatchConfig
@@ -188,7 +264,10 @@ class _CapacityWatch:
         the shard, its job id, the refusal code, and why nothing was waited
         for (:func:`refusal_reason`, read off the run's ``config``). The shard
         stays ``submitted`` in the shard map, so a later ``--resume`` launches
-        it."""
+        it, and is no longer waiting: a heartbeat printed after this line
+        does not count it."""
+        with self._lock:
+            self._forget_waiting(index)
         reason = refusal_reason(exc, config.capacity_wait_s)
         self._emit(
             f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}] "
@@ -234,7 +313,7 @@ class _CapacityWatch:
 
     def launched(self, index: int) -> None:
         with self._lock:
-            self._waiting.discard(index)
+            self._forget_waiting(index)
 
     def start_retry_pass(self, refused: Collection[int]) -> None:
         """Re-base the pending count for a ``--capacity-retries`` pass (#6535).
@@ -251,10 +330,17 @@ class _CapacityWatch:
         with self._lock:
             self._finished = self._total - len(set(refused))
             self._waiting.clear()
+            self._named.clear()
+
+    def _forget_waiting(self, index: int) -> None:
+        """The shard is no longer waiting on a launch (its caller holds the
+        lock): drop its membership and what it was named by."""
+        self._waiting.discard(index)
+        self._named.pop(index, None)
 
     def finished(self, index: int) -> None:
         with self._lock:
-            self._waiting.discard(index)
+            self._forget_waiting(index)
             self._finished += 1
             if self._states.get(index) == "launched":
                 self._states[index] = "collected"

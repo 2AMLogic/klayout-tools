@@ -2195,14 +2195,23 @@ made. Things worth knowing:
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
   `--resume` to launch. While any shard
   waits, stderr (never stdout) carries `klt sim: waiting for capacity: K of M
-  shards pending, W waiting on a launch (last refusal: <code>)` whenever W
-  changes and at least every 5 minutes. **Every refusal that ends a shard's
+  shards pending, W waiting on a launch (last refusal: <code>)` whenever the
+  set of waiting shards changes and at least every 5 minutes. A shard that
+  starts waiting in the place of one that launched -- under a cap, the next
+  shard does, and W stays the same -- is reported at once
+  ([#9976](https://github.com/2AMLogic/klayout-tools/issues/9976)). For a
+  split `decks` request the same line ends by naming each waiting slice with
+  its own refusal code and the budget its launch draws on: `... (last
+  refusal: <code>); waiting: shard <i> (<job id>) [<code>, capacity wait
+  budget <N>s], ...`. **Every refusal that ends a shard's
   launch is named on stderr**, including one raised with no budget left to
   wait: `klt sim: shard <i> (<job id>): launch refused [<code>] -- <why nothing
   was waited for>; shard left submitted, not launched` -- and a run that ends
   with such shards closes its launch progress with `klt sim: shards N/M
   launched, ..., K never launched, ...` instead of a line that reads `0
-  pending`.
+  pending`. A split `decks` request prints the heartbeat and that terminal
+  line (a refused slice is still reported on its own decks, and the other
+  slices' units are kept), not the launch-progress lines.
 - **Interrupting a sharded run still reports.** SIGINT/SIGTERM while shards
   run (or wait) writes the report for the shards that finished; every other
   shard is a `lost_shard` ("interrupted by client"), `environment.remote.interrupted`

@@ -192,9 +192,10 @@ def run_split(
     Every slice is staged and validated before the first S3 write. A shard
     that fails (transport error, failed or timed-out job) is reported on its
     own units and in ``environment.remote.shards[]``; the other shards'
-    units are kept. ``capacity_wait_flag`` is ``--wait-for-capacity`` as the
-    CLI gave it, so each launched shard's ``capacity_wait.source`` says
-    ``flag`` (issue #9944)."""
+    units are kept. A slice waiting out a capacity refusal, or lost to one,
+    is named on stderr (issue #9976). ``capacity_wait_flag`` is
+    ``--wait-for-capacity`` as the CLI gave it, so each launched shard's
+    ``capacity_wait.source`` says ``flag`` (issue #9944)."""
     prepared = []
     for index, chunk in enumerate(slices):
         ids = [unit["id"] for unit in chunk]
@@ -234,6 +235,7 @@ def run_split(
     )
 
     refusal = RunnerVersionRefusal()
+    watch = sim_batch._CapacityWatch(len(prepared))
 
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
         index, ids, config, spec, worker = item
@@ -246,6 +248,7 @@ def run_split(
                 state="failed",
                 runner_version_refusal=message,
             )
+            watch.finished(index)
             return held_back_report(worker, message, outdir), _shard_summary(
                 index, ids, job_id, "failed"
             )
@@ -253,8 +256,8 @@ def run_split(
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.submit_job(config, job_id, spec)
                 manifest.mark(index, "submitted")
-                observed = sim_batch.launch_job(
-                    config, job_id, on_phase=partial(manifest.mark, index)
+                observed = watch.launch(
+                    config, job_id, index, on_phase=partial(manifest.mark, index)
                 )
             manifest.mark(index, "launched")
             report = sim_decks_collect.collect(
@@ -277,6 +280,8 @@ def run_split(
                 outdir=outdir,
             )
             state = "failed"
+        finally:
+            watch.finished(index)
         return report, _shard_summary(index, ids, job_id, state)
 
     cap = (config0.max_concurrent_jobs or len(prepared)) if prepared else 1
