@@ -37,6 +37,11 @@ FORMS = pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
         [R, C],
         [C, R],
         [L],
+        ["R1 a b 4K7"],
+        ["C1 a b 4n7"],
+        ["L1 a b 2n2"],
+        ["R1 a b 4K7", "C1 a b 4n7"],
+        ["C1 a b 4n7", "R1 a b 4K7"],
         ["R1 a b '1k * 2'", 'C1 a b "100p * 2"', "L1 a b '10n-2n'"],
         ["R1 a b (1k * 2)", "C1 a b (100p * 2)", "L1 a b (10n * 2)"],
         ["R1 a b 1k*2", "C1 a b 100p*2", "L1 a b 10n*2"],
@@ -71,6 +76,7 @@ def test_cli_names_each_unbound_card_before_launch(
     ("resistance", "capacitance"),
     [
         ("1k", "100p"),
+        ("4K7", "4n7"),
         ("'1k * 2'", '"100p * 2"'),
         ("(1k * 2)", "(100p * 2)"),
         ("1k*2", "100p*2"),
@@ -147,10 +153,13 @@ def test_net_ties_rewrite_bound_resistor_nodes_and_replay(tmp_path, fake_klayout
     [
         (R, {**CAPACITOR, "substrate": "0"}, "model"),
         (C, RESISTOR, "model"),
+        (R, {**RESISTOR, "model": "res_metal1"}, "model"),
+        (C, {**CAPACITOR, "model": "rfcmim"}, "model"),
         (L, CAPACITOR, "inductor"),
         (R, {"model": "rppd", "w": "1u", "l": "1u"}, "substrate"),
         (C, {"model": "cap_cmim", "w": "1u"}, "l"),
         (R, {**RESISTOR, "w": "-1u"}, "w"),
+        (R, {**RESISTOR, "w": "4K7"}, "w"),
         (R, {**RESISTOR, "substrate": "sub\n.ends"}, "substrate"),
         (C, {**CAPACITOR, "m": "8"}, "m"),
     ],
@@ -230,6 +239,27 @@ def test_native_cdl_passives_with_model_separator(tmp_path, form):
     assert capacitances == pytest.approx(
         {"1": 0.0, "2": 74.620e-15, "3": 74.620e-15}, rel=1e-12, abs=0
     )
+
+
+@FORMS
+def test_cdl_model_separator_with_optional_positional_value(tmp_path, form):
+    cards = [
+        "Rm1 a b / $[res_metal1] 22m l=1u w=5u",
+        "Rm2 a b 22m / res_metal2 l=1u w=5u",
+        "Rm3 a b / res_topmetal2 l=1u w=5u",
+        "Rm4 a b 3.6m / $[res_topmetal1] l=1u w=5u",
+        "Rp1 a b 0 / rppd 260 l=0.5u w=0.5u",
+        "C1 a b / $[cap_cmim] 74.620f w=6.99u l=6.99u",
+        "C2 a b 0 / rfcmim w=7u l=7u wfeed=3u",
+    ]
+    request = ref._sg13g2_request(
+        tmp_path, ".subckt TOP a b\n" + "\n".join(cards) + "\n.ends\n"
+    )
+    request["reference"]["form"] = form
+    path = convert_reference(
+        request["reference"]["netlist"], request, str(tmp_path), request["deck_file"]
+    )
+    assert Path(path).read_text().splitlines()[1:-1] == cards
 
 
 def test_modeled_controls_and_other_runset_pass_through(tmp_path):

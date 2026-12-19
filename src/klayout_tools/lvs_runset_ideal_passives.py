@@ -50,6 +50,9 @@ def _bindings(value: Any) -> dict[tuple[str, str], Any]:
 
 
 _OPERATORS = "*/+%^-"
+# KLayout reads the numeric prefix of scalars such as 4K7. Preflight only
+# identifies the value; binding geometry still requires a complete NUMBER_RE.
+_NUMBER_START = re.compile(r"[+-]?(?:\d|\.\d)")
 
 
 def _is_value(token: str) -> bool:
@@ -62,27 +65,32 @@ def _is_value(token: str) -> bool:
     if len(token) > 1 and token[0] in "'\"" and token[-1] == token[0]:
         token = token[1:-1].strip()
     return (
-        NUMBER_RE.fullmatch(token) is not None
-        or (token.startswith("{") and token.endswith("}"))
+        (token.startswith("{") and token.endswith("}"))
         or (token.startswith("(") and token.endswith(")"))
         or any(char in token for char in "*/+%^")
         or token[:1] == "-"
-        or any(NUMBER_RE.fullmatch(part) for part in token.split("-") if part)
+        or any(_NUMBER_START.match(part) for part in token.split("-"))
     )
 
 
-def _has_cdl_model(positional: list[str], params: dict[str, str], element: str) -> bool:
-    """Recognize a CDL slash before a native model in its terminal position."""
-    if positional[-2] != "/":
+def _has_cdl_model(positional: list[str], element: str) -> bool:
+    """Distinguish a pins/model separator from division in a two-node value."""
+    if "/" not in positional[2:-1]:
         return False
-    model = sg13g2_model_name(positional[-1], element)
-    terminals = len(positional) - 2
-    # Native CDL cap_cmim cards can carry a value after their two nodes.
-    if model == "CAP_CMIM" and terminals == 3:
-        terminals -= 1
-    if element == "R" and terminals == 2 and params.keys() & {"sub", "$sub"}:
-        terminals += 1
-    return PASSIVE_CARD_SHAPES.get(model) == (element, terminals)
+    slash = positional.index("/", 2)
+    token = positional[slash + 1]
+    # No left operand after the two pins, or an explicitly marked CDL model.
+    if slash == 2 or (token.startswith("$[") and token.endswith("]")):
+        return True
+    # A preceding scalar can also be a value or a numeric substrate. Resolve
+    # ambiguous bare names using the native families the IHP reader handles.
+    model = sg13g2_model_name(token, element).removeprefix("$")
+    if element == "R" and model.startswith(("RES_METAL", "RES_TOPMETAL")):
+        return True
+    if element == "C" and model == "RFCMIM":
+        return True
+    shape = PASSIVE_CARD_SHAPES.get(model)
+    return shape is not None and shape[0] == element
 
 
 def _value_only(positional: list[str], params: dict[str, str], element: str) -> bool:
@@ -93,7 +101,7 @@ def _value_only(positional: list[str], params: dict[str, str], element: str) -> 
         return element.lower() in params
     if len(positional) < 3 or not _is_value(positional[2]):
         return False
-    if _has_cdl_model(positional, params, element):
+    if _has_cdl_model(positional, element):
         return False
     # An operator continues the value in cards like ``R1 a b 1k / 2``. A model
     # can directly follow a numeric substrate as in ``R1 a b 0 rppd``.
