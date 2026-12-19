@@ -24,7 +24,9 @@
 //! point estimate (one sample, a confidence of 0 or 1) is an **error**, not
 //! a warning -- see `docs/cli/yield.md`, "Never a bare point estimate".
 
+mod analytic;
 mod contract;
+mod counts;
 mod estimate;
 mod sensitivity;
 mod sigma_target;
@@ -148,6 +150,69 @@ mod tests {
         }"#;
         let err = run_json(request).unwrap_err();
         assert!(err.contains("confidence interval"), "{err}");
+    }
+
+    /// Issue #9989: a count entry -- an operating point whose binary counts
+    /// are graded per named criterion -- travels through the same JSON
+    /// boundary, and its criteria are spelled with the operator itself.
+    #[test]
+    fn count_entries_round_trip_through_json() {
+        let request = r#"{
+            "measurements": [],
+            "operating_points": [
+                {
+                    "name": "tt",
+                    "seed": 20261219,
+                    "stop": {"outcome": "capped", "cap": 1000},
+                    "criteria": [
+                        {"name": "error_rate", "unit": "trial", "numerator": 1,
+                         "denominator": 40, "statistic": "upper_bound",
+                         "comparator": "<", "threshold": 0.05},
+                        {"name": "loss", "unit": "transaction", "numerator": 2,
+                         "denominator": 100, "statistic": "observed",
+                         "comparator": "<=", "threshold": 0.02}
+                    ],
+                    "negative_control": {"unit": "trial", "numerator": 0, "denominator": 10}
+                }
+            ]
+        }"#;
+        let response = run_json(request).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["status"], "fail");
+        let point = &parsed["operating_points"][0];
+        assert_eq!(point["seed"], 20261219);
+        assert_eq!(point["stop"]["cap"], 1000);
+        assert_eq!(point["criteria"][0]["comparator"], "<");
+        assert_eq!(point["criteria"][0]["verdict"], "fail");
+        assert_eq!(point["criteria"][1]["comparator"], "<=");
+        assert_eq!(point["criteria"][1]["verdict"], "pass");
+        assert_eq!(point["negative_control"]["estimate"]["n"], 10);
+
+        // A sample-only request is byte-for-byte what it was: the key is
+        // omitted rather than emitted empty.
+        let samples = r#"{
+            "measurements": [
+                {"name": "vref", "samples": [1.2, 1.21, 1.19], "limits": {"min": 1.15, "max": 1.25}}
+            ]
+        }"#;
+        let parsed: serde_json::Value = serde_json::from_str(&run_json(samples).unwrap()).unwrap();
+        assert!(parsed.get("operating_points").is_none());
+
+        // An invalid count pair is an error, never a graded verdict.
+        let invalid = r#"{
+            "measurements": [],
+            "operating_points": [
+                {"name": "tt", "criteria": [
+                    {"name": "loss", "unit": "trial", "numerator": 0, "denominator": 0,
+                     "statistic": "observed", "comparator": "<=", "threshold": 0.02}
+                ]}
+            ]
+        }"#;
+        let err = run_json(invalid).unwrap_err();
+        assert!(
+            err.contains("criterion 'loss' has a zero denominator"),
+            "{err}"
+        );
     }
 
     #[test]

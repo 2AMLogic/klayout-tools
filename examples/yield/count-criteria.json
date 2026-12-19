@@ -1,0 +1,35 @@
+{
+  "measurements": [
+    {
+      "name": "link_tt_1p80V_27C",
+      "seed": 20261219,
+      "stop": {"outcome": "capped", "cap": 1000},
+      "criteria": [
+        {
+          "name": "delivery",
+          "unit": "packet",
+          "numerator": 39,
+          "denominator": 40,
+          "statistic": "lower_bound",
+          "comparator": ">=",
+          "threshold": 0.975
+        },
+        {
+          "name": "transaction_loss",
+          "unit": "transaction",
+          "numerator": 2,
+          "denominator": 100,
+          "statistic": "observed",
+          "comparator": "<=",
+          "threshold": 0.02
+        }
+      ],
+      "negative_control": {
+        "unit": "packet",
+        "numerator": 0,
+        "denominator": 10,
+        "description": "ack gated off: no control packet is delivered"
+      }
+    }
+  ]
+}
