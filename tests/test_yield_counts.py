@@ -96,8 +96,12 @@ def test_two_count_criteria_grade_through_the_cli_on_their_own_denominators(
     assert payload["measurements"] == []
     assert payload["measurement_count"] == 0
     assert payload["source"]["sample_count"] == 140
-    assert "no measurement declared a target_yield" not in payload["warnings"]
-    assert "no measurement declared a negative_control" not in payload["warnings"]
+    assert not any(
+        "no measurement declared a target_yield" in w for w in payload["warnings"]
+    )
+    assert not any(
+        "no measurement declared a negative_control" in w for w in payload["warnings"]
+    )
 
     (point,) = payload["operating_points"]
     assert point["name"] == POINT
@@ -336,6 +340,9 @@ def test_an_invalid_criterion_is_rejected_by_the_native_core(
 def test_a_count_entry_with_a_not_applicable_control_keeps_the_verdict(
     tmp_path, capsys
 ):
+    """A ``not_applicable`` control keeps its verdict and reason, but supplies
+    no counted control population, so the run still warns that no measurement
+    declared a negative_control -- as the sample-array path does."""
     code, payload = _run_json(
         tmp_path,
         capsys,
@@ -348,7 +355,9 @@ def test_a_count_entry_with_a_not_applicable_control_keeps_the_verdict(
         "verdict": "not_applicable",
         "reason": "by design",
     }
-    assert "no measurement declared a negative_control" not in payload["warnings"]
+    assert any(
+        "no measurement declared a negative_control" in w for w in payload["warnings"]
+    )
 
 
 @requires_native
