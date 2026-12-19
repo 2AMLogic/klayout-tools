@@ -19,7 +19,10 @@ klt yield <samples> [--limits <file>] [--confidence <c>]
 ```
 
 - `<samples>` — a `klt sim --format json` **Monte Carlo report**, or a plain
-  **sample-set document**. Auto-detected; see "Input" below.
+  **sample-set document**. Auto-detected; see "Input" below. A sample-set
+  entry may also be a **count entry** — an operating point whose binary
+  counts are graded as given, each against a named criterion; see
+  ["Count entries"](#count-entries-per-operating-point-binary-counts).
 - `--limits` — a **spec-limits file** supplying (or overriding) each
   measurement's `min`/`max`/`target_yield`, plus optional run-level defaults.
   Required when the sample document carries no limits of its own.
@@ -189,6 +192,140 @@ which gives them the identical treatment (excluded from both the numerator
 and denominator of the control's `yield.empirical`, never counted as a design
 failure), and the two original counts are disclosed in that document's
 `derivation` block.
+
+### Count entries (per-operating-point binary counts)
+
+Issue [#9989](https://github.com/2AMLogic/klayout-tools/issues/9989). A
+seeded simulation often reports the result at one operating point as
+**counts** — 39 packets delivered out of 40, 2 transactions lost out of 100 —
+and the specifications on those counts are not all the same comparison. One
+requires the confidence upper bound on an error rate to be *strictly* below a
+limit; another qualifies the same point with an inclusive ceiling on the
+*observed* loss fraction over a second denominator. Neither can be stated on
+a sample array. Expanding each point's counts into binary samples preserves
+the exact (Clopper-Pearson) interval, but `limits.target_yield` always
+compares the **lower** bound with `>=`, and `exclusive_min`/`exclusive_max`
+apply to individual samples. Treating a completed point's rate as one sample
+instead changes `N` to the number of operating points.
+
+A sample-set entry that carries `criteria` instead of `samples` is therefore
+a **count entry**: an operating point whose counts are graded as given —
+supplied by the caller, never derived — with each criterion naming the
+statistic it compares and how.
+
+```json
+{
+  "measurements": [
+    {
+      "name": "link_tt_1p80V_27C",
+      "seed": 20261219,
+      "stop": {"outcome": "capped", "cap": 1000},
+      "criteria": [
+        {
+          "name": "delivery",
+          "unit": "packet",
+          "numerator": 39,
+          "denominator": 40,
+          "statistic": "lower_bound",
+          "comparator": ">=",
+          "threshold": 0.975
+        },
+        {
+          "name": "transaction_loss",
+          "unit": "transaction",
+          "numerator": 2,
+          "denominator": 100,
+          "statistic": "observed",
+          "comparator": "<=",
+          "threshold": 0.02
+        }
+      ],
+      "negative_control": {
+        "unit": "packet",
+        "numerator": 0,
+        "denominator": 10,
+        "description": "ack gated off: no control packet is delivered"
+      }
+    }
+  ]
+}
+```
+
+That is `examples/yield/count-criteria.json`: one operating point held to a
+delivery claim on its lower confidence endpoint and, over a second
+denominator, to an observed loss ceiling.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | string | The operating point. Required. |
+| `criteria` | array\<object\> | Required and non-empty: one entry per specification on this point's counts. Criteria at one point may count different events over different denominators. |
+| `criteria[].name` | string | Required; unique within the operating point. |
+| `criteria[].unit` | string | The **sample unit** — what one trial is (`"packet"`, `"transaction"`). Required, echoed back so a reader knows what the fraction is over. |
+| `criteria[].numerator` | integer | The trials in which the counted event occurred. |
+| `criteria[].denominator` | integer | The trials. Must be positive, with `numerator` no larger than it — otherwise an error (exit `1`), never a graded verdict. |
+| `criteria[].statistic` | string | What is compared: `"observed"` (the fraction `numerator / denominator`), `"lower_bound"` or `"upper_bound"` (an endpoint of the two-sided exact binomial interval on that count pair). |
+| `criteria[].comparator` | string | `"<"`, `"<="`, `">"` or `">="` — strict or inclusive, spelled as the operator itself. |
+| `criteria[].threshold` | number | The literal target, a fraction in `[0, 1]`. |
+| `seed` | integer \| string | Optional; the simulation seed, carried through to the report. |
+| `stop` | object | Optional; the trial sequence's stopping/cap outcome: `outcome` (a non-empty string — by convention `"completed"`, `"stopped"` when a stopping rule fired, or `"capped"`) and an optional `cap` on the number of trials. Carried through, never graded. |
+| `negative_control` | object | Optional; a second count population with its own `unit`, `numerator` and `denominator` (the same validity rule) and an optional `description`. It is reported as a **distinct population with its own denominator** and its own interval, never merged into the criteria. A `{"not_applicable": true, "reason": "..."}` disposition (issue #4523) is accepted here too. |
+
+What governs a count entry:
+
+- **The selected statistic is compared at full precision** — no tolerance in
+  either direction. For 1 error in 40 trials, a strict `upper_bound < limit`
+  criterion **fails** when the limit equals the endpoint that calculation
+  emits and passes once the limit is above it. For 2 losses in 100 attempted
+  transactions, an observed ceiling of `0.02` **passes on equality** and a
+  ceiling of `0.019` fails.
+- **Same exact interval as the expanded sample.** A criterion's fraction is
+  the same `clopper-pearson` computation `yield.empirical` runs, so 39/40
+  grades to the interval `[0.8684141415172346, 0.9993672550679507]` — exactly
+  what the 40 binary samples `[1, ..., 1, 0]` against `min: 1` produce. The
+  exact interval is defined from a single trial, so the two-sample floor a
+  *sample standard deviation* needs does not apply; only a positive
+  denominator does.
+- **Precision is judged on each criterion's own denominator.** Every
+  criterion carries the run's `target_ci_halfwidth` evaluated at its own `n`,
+  as a precision-only `sample_size` block (`required_n_for_target` is `null`
+  — the criterion itself is the claim). A shortfall warns and never fails the
+  criterion, exactly as for a sample measurement.
+- **`--limits` does not apply to a count entry**: each criterion carries its
+  own threshold. `--measurement` selects an operating point by name like any
+  other entry, and both entry kinds may share one document.
+- A count entry is read from a **sample-set document**. `klt sim` never
+  writes one; the count input grades simulation results supplied by the
+  caller.
+
+```bash
+klt yield examples/yield/count-criteria.json
+```
+
+```
+samples: examples/yield/count-criteria.json
+source: sample-set  samples_analyzed: 140
+confidence: 0.95  target_ci_halfwidth: 0.01
+status: fail  measurements: 0  operating_points: 1
+
+link_tt_1p80V_27C  status: fail  criteria: 2
+  seed: 20261219
+  stop: capped (cap 1000)
+  criterion delivery [packet]: 39/40 lower_bound=0.868414 >= 0.975 -> NOT met
+    interval [0.868414, 0.999367] at 95%, N=40; precision insufficient (+/-0.065477 vs target +/-0.01)
+  criterion transaction_loss [transaction]: 2/100 observed=0.020000 <= 0.02 -> met
+    interval [0.002431, 0.070384] at 95%, N=100; precision insufficient (+/-0.033976 vs target +/-0.01)
+  negative control (ack gated off: no control packet is delivered) [packet]: 0/10 = 0.000000 [0.000000, 0.308497] at 95%, N=10
+  warning: operating point 'link_tt_1p80V_27C' criterion 'delivery': N = 40 resolves the fraction only to +/-0.0655 at 95% confidence; 937 trials are needed for the requested +/-0.01
+  warning: operating point 'link_tt_1p80V_27C' criterion 'transaction_loss': N = 100 resolves the fraction only to +/-0.0340 at 95% confidence; 753 trials are needed for the requested +/-0.01
+```
+
+The run exits `3`: the observed delivery rate is `0.975`, but what 39 of 40
+support at 95% confidence is *at least 0.8684*, which does not reach the
+declared `0.975`. The loss ceiling, an inclusive comparison on the observed
+fraction, is met on equality. Each criterion is reported where it was
+specified, so a consumer can re-check every target and its
+confidence/precision qualification — the populated shape is under
+[`operating_points[]`](#operating_points-entries).
 
 ### Deriving a sample set from two `klt sim` reports (`klt yield-samples`)
 
@@ -652,6 +789,13 @@ is `reported`: it can never fail, exactly as an unlimited measurement in `klt
 sim` is reported and never failed. A measurement may additionally declare a
 [`target_sigma` and/or `min_converged_samples`](#sigma-target-and-converged-n),
 which can fail it or leave it `insufficient_evidence`.
+
+That lower-bound comparison is inclusive and unchanged: a `target_yield`
+equal to the emitted lower bound passes. A
+[count entry](#count-entries-per-operating-point-binary-counts) is graded the
+way each of its criteria says — the statistic it names against its literal
+threshold, strictly or inclusively — and passes only when every criterion
+does; one failed criterion fails the run.
 
 ### Sigma target and converged-N
 
@@ -1428,13 +1572,14 @@ worked example declares no `sampling` strategy — see "Sampling strategies
 | `schema_version` | integer | Version of this command's JSON shape (starts at `1`; per-command, per [`docs/json-contract.md`](../json-contract.md)). |
 | `samples` | string | Echo of the `<samples>` argument. |
 | `limits` | string \| null | Echo of `--limits`, or `null`. |
-| `source` | object | `kind` (`"sim-report"` or `"sample-set"`), `netlist` (string \| `null`), `monte_carlo` (echoed from a sim report, else `null`), `provenance` (the echoed [run provenance](#run-provenance-and-spec_row) block, else `null`), `sample_count` (usable samples analysed across every reported measurement), and `native` (`{"module": "klt_yield_native", "version": <installed `klt-yield-native` distribution version, or `null` when no distribution metadata exists, e.g. a `maturin develop` build>}` -- which native build produced the report; additive, no `schema_version` bump). |
+| `source` | object | `kind` (`"sim-report"` or `"sample-set"`), `netlist` (string \| `null`), `monte_carlo` (echoed from a sim report, else `null`), `provenance` (the echoed [run provenance](#run-provenance-and-spec_row) block, else `null`), `sample_count` (usable samples analysed across every reported measurement, plus the `denominator` of every count criterion), and `native` (`{"module": "klt_yield_native", "version": <installed `klt-yield-native` distribution version, or `null` when no distribution metadata exists, e.g. a `maturin develop` build>}` -- which native build produced the report; additive, no `schema_version` bump). |
 | `confidence` | number | Effective two-sided confidence level. |
 | `target_ci_halfwidth` | number | Effective sample-size target. |
 | `min_samples` | integer | Effective per-measurement minimum. |
-| `status` | string | `"pass"`, `"fail"`, `"insufficient_evidence"` or `"reported"` (no measurement declared a `target_yield`, `target_sigma` or `min_converged_samples`). Precedence `fail` > `insufficient_evidence` > `pass` > `reported`. |
+| `status` | string | `"pass"`, `"fail"`, `"insufficient_evidence"` or `"reported"` (no measurement declared a `target_yield`, `target_sigma` or `min_converged_samples`, and no count entry was graded). Precedence `fail` > `insufficient_evidence` > `pass` > `reported`. |
 | `measurement_count` | integer | `== len(measurements)`. |
 | `measurements` | array\<object\> | One entry per analysed measurement, in input order. |
+| `operating_points` | array\<object\> | **Only when [count entries](#count-entries-per-operating-point-binary-counts) were graded:** one entry per count entry, in input order — see [`operating_points[]` entries](#operating_points-entries). Omitted, not emitted empty, from a sample-array report (additive, no `schema_version` bump). |
 | `warnings` | array\<string\> | Run-level warnings (skipped measurements, no `target_yield` declared, no measurement declared a `negative_control`, one that did not detect degradation, one that [excluded errored samples](#errored-samples-and-conditional-yield) from its denominator, one that [counted `failed_unmeasurable` draws as failures](#errored-samples-and-conditional-yield), or one that [excluded `censored` or `inconclusive` draws](#errored-samples-and-conditional-yield) from its denominator), followed by the core's own. |
 
 > **`source.netlist` is always a plain string (or `null`).** From `klt sim`'s
@@ -1470,6 +1615,35 @@ worked example declares no `sampling` strategy — see "Sampling strategies
 | `converged_n` | object | **Only when `limits.min_converged_samples` is declared:** `n_requested`, `n_converged`, `min_converged_samples`, `verdict` (`"sufficient"`/`"insufficient"`). |
 | `status` | string | `"pass"`, `"fail"`, `"insufficient_evidence"` or `"reported"`. |
 | `warnings` | array\<string\> | Per-measurement warnings (non-normal fit, a one-sided interval, an insufficient `n`, [excluded errored samples and the conditional yield](#errored-samples-and-conditional-yield), [`failed_unmeasurable` draws counted as failures](#errored-samples-and-conditional-yield), [`censored`/`inconclusive` draws excluded from the denominator](#errored-samples-and-conditional-yield), pooled corners, a corner failing or not evaluable under a per-corner `target_sigma`, a negative control that did not degrade, an inconsistent analytic cross-check). |
+
+### `operating_points[]` entries
+
+Present only when [count entries](#count-entries-per-operating-point-binary-counts)
+were graded — the report of `examples/yield/count-criteria.json` above:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | string | Echoed from the input. |
+| `seed` | integer \| string \| null | The supplied simulation seed, carried through verbatim; `null` when none was supplied. |
+| `stop` | object \| null | The supplied stopping/cap outcome: `outcome` and, when supplied, `cap`. `null` when none was supplied. Never graded. |
+| `criteria` | array\<object\> | One entry per declared criterion, in input order — see below. |
+| `negative_control` | object \| null | `null` unless one was supplied. A count population carries `unit`, `numerator`, `denominator`, `description` and `estimate` (`{method, estimate, confidence, confidence_interval, n}` with the control's **own denominator** as `n`) — a distinct population, never merged into the criteria. A `not_applicable` disposition carries `verdict: "not_applicable"` and `reason`. |
+| `status` | string | `"pass"` when every criterion passed, else `"fail"`. |
+| `warnings` | array\<string\> | Per-criterion precision shortfalls (each names its criterion and denominator). |
+
+Each `criteria[]` entry reports the comparison where it was specified:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name`/`unit` | string | Echoed from the input; `unit` is the sample unit the fraction is over. |
+| `numerator`/`denominator` | integer | The graded count pair. |
+| `statistic` | string | Echoed: `"observed"`, `"lower_bound"` or `"upper_bound"`. |
+| `value` | number | The selected statistic at full precision — the observed fraction, or the interval endpoint `statistic` names. |
+| `comparator` | string | Echoed: `"<"`, `"<="`, `">"` or `">="`. |
+| `threshold` | number | Echoed literal target. |
+| `verdict` | string | `"pass"` when `value comparator threshold` holds, else `"fail"`. |
+| `estimate` | object | `{"method": "clopper-pearson", "estimate", "confidence", "confidence_interval": {"low", "high"}, "n"}` for the count pair: `n` is `denominator`, and the interval is the two-sided exact binomial interval at the run's `confidence` — the same one the expanded binary sample produces. |
+| `sample_size` | object | The precision qualification evaluated on this criterion's **own** denominator: `n`, `observed_ci_halfwidth`, `target_ci_halfwidth`, `required_n`, `verdict` (`"sufficient"`/`"insufficient"`), `method`, `required_n_for_target` (always `null` — the criterion is the claim) and `variance_reduced` (`null`) — see "Sample-size verdict". |
 
 ## Why Rust
 
@@ -1770,10 +1944,10 @@ whole epic:
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Analysis ran; every declared criterion (`target_yield`, `target_sigma`, `min_converged_samples`) was met at the stated confidence (or none was declared). |
-| `1` | Failed to run: input file not found/unreadable, an unrecognised document shape, no measurement with spec limits, a sample set too small to carry a confidence interval, a degenerate `--confidence`, or the `klt_yield_native` extension is not installed. |
+| `0` | Analysis ran; every declared criterion (`target_yield`, `target_sigma`, `min_converged_samples`, and each [count criterion](#count-entries-per-operating-point-binary-counts)) was met at the stated confidence (or none was declared). |
+| `1` | Failed to run: input file not found/unreadable, an unrecognised document shape, no measurement with spec limits, a sample set too small to carry a confidence interval, a degenerate `--confidence`, an invalid count pair or criterion threshold, or the `klt_yield_native` extension is not installed. |
 | `2` | Usage error (argparse) — missing/invalid arguments. |
-| `3` | Analysis ran; at least one measurement's yield or sigma claim was not supported at the stated confidence (`status: "fail"`). |
+| `3` | Analysis ran; at least one measurement's yield or sigma claim, or at least one operating point's count criterion, was not supported at the stated confidence (`status: "fail"`). |
 | `4` | Analysis ran; nothing failed but the evidence cannot decide (`status: "insufficient_evidence"` — fewer converged samples than `min_converged_samples`, or a `target_sigma` that is not evaluable). Only emitted for a spec that declares one of those keys. |
 
 Exit `3` matches [`klt sim`](sim.md#exit-codes)'s "ran successfully, a limit

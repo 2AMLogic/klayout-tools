@@ -61,6 +61,7 @@ fn request(draws: &[(&str, Vec<f64>)], limits: Limits, min_samples: Option<usize
             analytic_cross_check: None,
             sampling: None,
         }],
+        operating_points: vec![],
     }
 }
 

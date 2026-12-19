@@ -1720,6 +1720,7 @@
         "klayout_tools.yield_analysis",
         "klayout_tools.yield_base",
         "klayout_tools.yield_csv_control",
+        "klayout_tools.yield_counts",
         "klayout_tools.yield_csv_reader",
         "klayout_tools.yield_provenance",
         "klayout_tools.yield_readers",
