@@ -42,6 +42,7 @@ from typing import Any, cast
 from . import _json_pointer
 from . import _report_verify_hints as hints
 from . import signoff_foundry_cell as foundry_cell
+from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
 from . import signoff_reference_drift as reference_drift
@@ -373,13 +374,16 @@ from .signoff_unmet_reasons import (
     _REASON_PARTIAL_COVERAGE,
     _REASON_STALE_ARTIFACT,
     _REASON_STALE_EVIDENCE,
-    _REASON_TIER_NOT_SUPPORTED,
     _REASON_UNANCHORED_EVIDENCE,
     _REASON_UNREADABLE_EVIDENCE,
     _REASON_UNRECOGNIZED_ENVELOPE,
     _REASON_UNVERIFIABLE_PROVENANCE,
     _REASON_WRONG_KIND,
+    ladder_report_rows,
     unmet_reason_counts,
+)
+from .signoff_unmet_reasons import (
+    _REASON_TIER_NOT_SUPPORTED as _REASON_TIER_NOT_SUPPORTED,
 )
 from .signoff_unmet_reasons import (
     _REASON_UNGRADEABLE_BY_BUILD as _REASON_UNGRADEABLE_BY_BUILD,
@@ -3126,6 +3130,8 @@ def build_tier_report(
       #2049, never having recorded) that run's own
       ``provenance.spec.content_hash``. See
       :func:`_erc_supply_spec_hash_reason`.
+    - ``"layout_stream_mismatch"`` (issue #9884, item 2 only) -- see
+      :mod:`.signoff_layout_stream`.
     - ``"nothing_checked"`` (issue #1996) -- the evidence resolved to a
       recognised, *passing* envelope whose own ``coverage`` block states that
       the run checked nothing at all (``coverage.nothing_checked: true``,
@@ -3346,56 +3352,61 @@ def build_tier_report(
     met_count = 0
     not_applicable_count = 0
     total = 0
+    sinks = layout_stream.resolution_sinks(partitions)  # issue #9884
     for t1_item in doc["t1_items"]:
         graded_by_build = _is_graded_by_build(t1_item["id"], build_item_ids)
         for partition in partitions:
-            if t1_item["id"] in _ITEMS_GRADED_AS_POWER_DELIVERY:
-                # Item 11 (issue #2025) is the one T1 item no single
-                # artifact proves -- graded against the *set* of evidence
-                # entries cited for it, not one envelope. See
-                # :func:`_grade_power_delivery`.
-                entry = _build_power_delivery_item(
-                    tier="T1",
-                    item_id=t1_item["id"],
-                    title=t1_item["title"],
-                    text=_t1_item_text(t1_item, partition),
-                    notes=list(t1_item["notes"]),
-                    partition=partition if kind == "mixed-signal" else None,
-                    partition_kind=partition,
-                    partition_boundary=partition_boundary.get(partition),
-                    evidence=evidence,
-                    graded_by_build=graded_by_build,
-                    power_port_policy=power_port_policy,
-                    repo_root=repo_root,
-                )
-            else:
-                entry = _build_tier_item(
-                    tier="T1",
-                    item_id=t1_item["id"],
-                    title=t1_item["title"],
-                    text=_t1_item_text(t1_item, partition),
-                    notes=list(t1_item["notes"]),
-                    partition=partition if kind == "mixed-signal" else None,
-                    partition_kind=partition,
-                    partition_boundary=partition_boundary.get(partition),
-                    evidence=evidence,
-                    allowed_kinds=_allowed_kinds_for(t1_item["id"], partition),
-                    require_post_layout=(
-                        t1_item["id"] in _ITEMS_REQUIRING_POST_LAYOUT_EVIDENCE
-                    ),
-                    graded_by_build=graded_by_build,
-                    repo_root=repo_root,
-                    corner_box=read_corner_box(manifest, t1_item["id"], partition),
-                    **_resolve_spec_rows(spec_rows_by_item, t1_item["id"], partition),
-                    na_scope=na_scope
-                    if t1_item["id"] == 6 and partition == "digital"
-                    else None,
-                    require_derived_rows=require_derived,
-                    require_derived_rows_invalid=require_derived_invalid,
-                    require_coverage_disclosure=require_coverage,
-                    require_coverage_disclosure_invalid=require_coverage_invalid,
-                    generator_exec=generator_exec,
-                )
+            # Issue #9884: collect what this row resolves, for the check below.
+            with layout_stream.collecting(sinks, t1_item["id"], partition):
+                if t1_item["id"] in _ITEMS_GRADED_AS_POWER_DELIVERY:
+                    # Item 11 (issue #2025) is the one T1 item no single
+                    # artifact proves -- graded against the *set* of evidence
+                    # entries cited for it, not one envelope. See
+                    # :func:`_grade_power_delivery`.
+                    entry = _build_power_delivery_item(
+                        tier="T1",
+                        item_id=t1_item["id"],
+                        title=t1_item["title"],
+                        text=_t1_item_text(t1_item, partition),
+                        notes=list(t1_item["notes"]),
+                        partition=partition if kind == "mixed-signal" else None,
+                        partition_kind=partition,
+                        partition_boundary=partition_boundary.get(partition),
+                        evidence=evidence,
+                        graded_by_build=graded_by_build,
+                        power_port_policy=power_port_policy,
+                        repo_root=repo_root,
+                    )
+                else:
+                    entry = _build_tier_item(
+                        tier="T1",
+                        item_id=t1_item["id"],
+                        title=t1_item["title"],
+                        text=_t1_item_text(t1_item, partition),
+                        notes=list(t1_item["notes"]),
+                        partition=partition if kind == "mixed-signal" else None,
+                        partition_kind=partition,
+                        partition_boundary=partition_boundary.get(partition),
+                        evidence=evidence,
+                        allowed_kinds=_allowed_kinds_for(t1_item["id"], partition),
+                        require_post_layout=(
+                            t1_item["id"] in _ITEMS_REQUIRING_POST_LAYOUT_EVIDENCE
+                        ),
+                        graded_by_build=graded_by_build,
+                        repo_root=repo_root,
+                        corner_box=read_corner_box(manifest, t1_item["id"], partition),
+                        **_resolve_spec_rows(
+                            spec_rows_by_item, t1_item["id"], partition
+                        ),
+                        na_scope=na_scope
+                        if t1_item["id"] == 6 and partition == "digital"
+                        else None,
+                        require_derived_rows=require_derived,
+                        require_derived_rows_invalid=require_derived_invalid,
+                        require_coverage_disclosure=require_coverage,
+                        require_coverage_disclosure_invalid=require_coverage_invalid,
+                        generator_exec=generator_exec,
+                    )
             # Issue #6953: replaces only the bare "nothing was cited"
             # reason on a graded row -- never a native verdict, no credit.
             entry = apply_disclosed_evidence(
@@ -3409,27 +3420,14 @@ def build_tier_report(
             not_applicable_count += entry["status"] == STATUS_NOT_APPLICABLE
             items.append(entry)
 
+    # Issue #9884: item 2 must attest the stream the physical reports hashed.
+    met_count -= layout_stream.withhold_mismatched_layouts(items, sinks, kind)
     composed_count = compose_rows(items, manifest, tiers_doc, repo_root, generator_exec)
     # Issue #5599: justified gaps are counted at the top level; one naming
     # no issue is a finding (operator ruling on #5858, 2026-11-17).
     justified_gap_count, findings = report_findings(items, evidence, doc, partitions)
 
-    for ladder_row in doc["ladder"]:
-        if ladder_row["tier"] == "T1":
-            continue  # T1 is the itemized checklist above, not a ladder row
-        items.append(
-            {
-                "tier": ladder_row["tier"],
-                "id": None,
-                "title": f"{ladder_row['tier']} — {ladder_row['name']}",
-                "partition": None,
-                "text": f"{ladder_row['claim']} ({ladder_row['demonstrated_by']})",
-                "notes": [],
-                "status": "unmet",
-                "reason": _REASON_TIER_NOT_SUPPORTED,
-                "citation": None,
-            }
-        )
+    items.extend(ladder_report_rows(doc["ladder"]))
 
     tier = "T1" if total > 0 and met_count + not_applicable_count == total else None
 
@@ -5050,7 +5048,8 @@ def _resolve_evidence(
         "input_members": input_members,
     }
     resolution = with_sim_closure(resolution, local_file, repo_root)  # issue #7860
-    return reference_drift.with_entry(resolution, repo_root), None  # issue #9684
+    resolution = reference_drift.with_entry(resolution, repo_root)  # issue #9684
+    return layout_stream.recorded(resolution), None  # issue #9884
 
 
 def _citation(

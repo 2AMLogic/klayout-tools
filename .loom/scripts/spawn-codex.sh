@@ -1271,6 +1271,17 @@ if [[ "$CODEX_DROP_PINNED_MODEL" == "true" ]]; then
 else
     CODEX_ARGS+=(${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"})
 fi
+if [[ "$HAS_PROMPT" == "true" && -f "${_SCRIPT_DIR}/lib/expand-role-prompt.sh" ]]; then
+    # shellcheck source=lib/expand-role-prompt.sh
+    source "${_SCRIPT_DIR}/lib/expand-role-prompt.sh"
+    _codex_prof_role="$(loom_extract_prompt_role "$PROMPT")"
+    _codex_prof_req="$(loom_read_configured_prompt_profile "${WORKSPACE:-$(pwd)}" "$_codex_prof_role")"
+    _codex_prof_eff="$(loom_resolve_effective_prompt_profile "$_codex_prof_req" "codex" "${EFFECTIVE_MODEL:-${EXPLICIT_MODEL:-${LOOM_MODEL:-}}}" "$PROMPT")"
+    if [[ "$_codex_prof_eff" == "minimal" ]]; then
+        PROMPT="$(loom_expand_role_prompt "$PROMPT" "${WORKSPACE:-$(pwd)}" "minimal")"
+    fi
+    unset _codex_prof_role _codex_prof_req _codex_prof_eff
+fi
 [[ "$HAS_PROMPT" != "true" ]] || CODEX_ARGS+=(${LOOM_RESUME_SESSION_ID:+"$LOOM_RESUME_SESSION_ID"} "$PROMPT")
 # The resume identity is consumed (argv above); a nested spawn must not inherit it (#10830).
 unset LOOM_RESUME_SESSION_ID LOOM_RESUME_PROMPT
@@ -1330,6 +1341,44 @@ if [[ "$CODEX_SESSION_EXEC" == "true" ]]; then
 fi
 CODEX_INVOKE+=(codex ${CODEX_ARGS[@]+"${CODEX_ARGS[@]}"})
 
+# Landlock write confinement (#17187, phase 2 of #17182), opt-in:
+# `runtimes.sandbox.enabled` (env `LOOM_SWEEP_SANDBOX`). Bare-metal dispatch
+# only: a session-exec dispatch runs `codex` inside its own container, which is
+# that boundary (the launcher would only confine the `docker exec` client).
+# Off (the default): SANDBOX_WRAP stays empty and CODEX_INVOKE is unchanged.
+# shellcheck source=lib/sandbox-wrap.sh
+if [[ -r "${_SCRIPT_DIR}/lib/sandbox-wrap.sh" ]]; then
+    source "${_SCRIPT_DIR}/lib/sandbox-wrap.sh"
+else
+    # An installed tree not yet resynced has no lib/sandbox-wrap.sh: fail soft
+    # (no wrap) so the refusal paths and exit codes below stay as designed. An
+    # operator who turned the sandbox on, by the env flag or by
+    # `runtimes.sandbox.enabled`, still must not get an unconfined session
+    # (#17322). The config tier is read only when lib/config-resolver.sh is
+    # readable and the read succeeds: refuse (78) on a positive read, pass on
+    # unknown, as lib/sandbox-wrap.sh treats an unreadable config as off. Kept
+    # inline: the lib is the thing that may be missing.
+    loom_sandbox_wrap() {
+        local _sb_flag="${LOOM_SWEEP_SANDBOX:-}" _sb_resolver="${_SCRIPT_DIR}/lib/config-resolver.sh"
+        SANDBOX_WRAP=()
+        if [[ -z "$_sb_flag" && -r "$_sb_resolver" ]]; then
+            # Subshell: sourcing the resolver must not leak into this script.
+            _sb_flag="$(source "$_sb_resolver" 2>/dev/null &&
+                loom_config_get "${1:-}" "runtimes.sandbox.enabled" "" 2>/dev/null)" || _sb_flag=""
+        fi
+        case "$_sb_flag" in
+            1 | true | yes)
+                echo "sandbox-wrap: LOOM_SWEEP_SANDBOX is on but lib/sandbox-wrap.sh is missing; update Loom (resync) or disable the sandbox." >&2
+                return 78 ;;
+        esac
+        return 0
+    }
+fi
+if [[ "$CODEX_SESSION_EXEC" != "true" ]]; then
+    loom_sandbox_wrap "$WORKSPACE" || { log_error "spawn-codex: sandbox launcher unavailable (see above)"; exit 78; }
+    CODEX_INVOKE=(${SANDBOX_WRAP[@]+"${SANDBOX_WRAP[@]}"} "${CODEX_INVOKE[@]}")
+fi
+
 # --- Test/CI hook: surface the resolved argv without touching the real CLI ---
 # Checked BEFORE the binary check so the mocked test can assert argv assembly on
 # a host with no `codex` (or `docker`) installed at all.
@@ -1347,17 +1396,22 @@ fi
 # spawn-claude.sh answers with 127.
 [[ "$CODEX_SESSION_EXEC" != "true" ]] || "${LOOM_DAEMON_SELF_BIN:-loom-daemon}" session-exec protocol >/dev/null 2>&1 || { _session_exec_floor="$(_codex_session_exec_floor)"; log_error "Session dispatch requires an updated loom-daemon${_session_exec_floor:+ (>= $_session_exec_floor)} with session-exec supervision; update Loom before retrying."; exit 78; }
 if [[ "$CODEX_SESSION_EXEC" != "true" ]] && ! command -v codex >/dev/null 2>&1; then
-    log_error "'codex' command not found in PATH. Install the OpenAI Codex CLI (>= 0.146.0), e.g.: npm install -g @openai/codex  # or: brew install codex"
+    log_error "'codex' command not found in PATH. Install the OpenAI Codex CLI (>= 0.146.0), e.g.: curl -fsSL https://chatgpt.com/codex/install.sh | sh"
     exit 127
 fi
 
 # --- Dispatch ---
+# A managed launch reaches Codex only after session-exec admits the worker.
+_cli_transport=direct
+[[ "$CODEX_SESSION_EXEC" != "true" ]] || _cli_transport=session-exec
+_cli_start_marker="# LOOM_CLI_START runtime=codex transport=$_cli_transport"
+
 # Interactive runs (no prompt) and an explicit LOOM_CODEX_NO_CAPTURE keep a
 # plain pid-preserving `exec`. Note stdin is NOT redirected in the interactive
 # case — an operator at the keyboard needs it. A prompt run with
 # LOOM_CODEX_NO_CAPTURE is headless, so it gets /dev/null like the capture path.
 if [[ "$HAS_PROMPT" != "true" || -n "${LOOM_CODEX_NO_CAPTURE:-}" ]]; then
-    echo "# LOOM_CLI_START runtime=codex" >&2; [[ "$HAS_PROMPT" == "true" ]] && exec </dev/null
+    echo "$_cli_start_marker" >&2; [[ "$HAS_PROMPT" == "true" ]] && exec </dev/null
     exec "${CODEX_INVOKE[@]}"
 fi
 
@@ -1391,7 +1445,7 @@ trap "rm -f '$_stderr_file' '$_stderr_file.cancel'" EXIT
 # same line: a nested spawn's watcher would overwrite this session's handle.
 [[ -z "${LOOM_RESUME_HANDLE_FILE:-}" ]] || LOOM_CODEX_SANDBOX_MODE="${SANDBOX_MODE:-}" exec "$(loom_resolve_self_daemon_bin)" agent-resume capture-codex --stderr-file "$_stderr_file" --handle-file "$LOOM_RESUME_HANDLE_FILE" --watch-pid $$ --codex-home "${CODEX_HOME:-}" --account "${CODEX_PROFILE_NAME:-}" --container "${CODEX_SESSION_CONTAINER:-}" </dev/null >/dev/null 2>&1 & unset LOOM_RESUME_HANDLE_FILE
 set +e
-echo "# LOOM_CLI_START runtime=codex" >&2
+echo "$_cli_start_marker" >&2
 if [[ "$CODEX_SESSION_EXEC" == "true" ]]; then
     # The Rust transport tees stderr itself. Keep this shell alive until its
     # cleanup acknowledgement, including signals arriving during child startup.

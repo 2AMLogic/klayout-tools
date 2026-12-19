@@ -28,7 +28,9 @@ pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _VARIANT = "sky130A"
 _LI1 = (67, 20)
+_MCON = (67, 44)
 _MET1 = (68, 20)
+_VIA1 = (68, 44)
 _MET2 = (69, 20)
 _DBU = 0.001
 
@@ -65,10 +67,10 @@ def _pin_gds(tmp_path, q_gap_um):
 _ISSUE_ROUTING = {"layer_role": "metal2", "width_um": 0.3}
 
 
-def _compose(pdk_root, work, routing, access=None, q_gap_um=0.17):
+def _compose(pdk_root, work, routing, access=None, q_gap_um=0.17, gds=None):
     """The issue's step 2: two instances 3um apart, net ``N`` a.P -- b.P."""
     work.mkdir(parents=True, exist_ok=True)
-    gds = _pin_gds(work, q_gap_um)
+    gds = _pin_gds(work, q_gap_um) if gds is None else gds
     from_labels = {"layers": [{"layer": 67, "datatype": 5}], "names": ["P"]}
     if access is not None:
         from_labels["access"] = access
@@ -366,3 +368,131 @@ def _mixed_request(pdk_root, pins):
         "routing": {"layer_role": "metal3", "width_um": 0.300, "minimal_ladder": True},
         "options": {"cell_name": "top", "output": pins.rsplit("/", 1)[0] + "/top.gds"},
     }
+
+
+def _mcon_pin_gds(work, *, with_mcon=True, li1_x1=0.70, met1_x1=0.75, extra=()):
+    output = str(work / "mcon_pin.gds")
+    shapes = [
+        {"layer": [67, 20], "rect_um": [0.30, 0.30, li1_x1, 0.70]},
+        {"layer": [68, 20], "rect_um": [0.25, 0.25, met1_x1, 0.75]},
+        *extra,
+    ]
+    if with_mcon:
+        shapes.append({"layer": [67, 44], "rect_um": [0.415, 0.415, 0.585, 0.585]})
+    draw(
+        {
+            "schema": _DRAW_SCHEMA,
+            "params": {
+                "shapes": shapes,
+                "labels": [{"layer": [67, 5], "text": "P", "at_um": [0.50, 0.50]}],
+            },
+            "options": {"cell_name": "pin", "output": output},
+        }
+    )
+    return output
+
+
+def _compose_mcon_pin(
+    pdk_root, work, *, up_to, with_mcon=True, li1_x1=0.70, met1_x1=0.75, extra=()
+):
+    work.mkdir(parents=True, exist_ok=True)
+    gds = _mcon_pin_gds(
+        work, with_mcon=with_mcon, li1_x1=li1_x1, met1_x1=met1_x1, extra=extra
+    )
+    routing = {"layer_role": up_to, "width_um": 0.3, "minimal_ladder": True}
+    return _compose(pdk_root, work, routing, {"up_to": up_to}, gds=gds)
+
+
+def test_existing_mcon_pin_starts_on_connected_met1_for_metal3(pdk_root, tmp_path):
+    report, gds = _compose_mcon_pin(pdk_root, tmp_path / "m3", up_to="metal3")
+    assert _routed(report) == [("N", True, True)]
+    for block in report["blocks"]:
+        derived = block["derived_ports"][0]
+        assert derived["layer"] == {"layer": 68, "datatype": 20}
+        landing = derived["landing"]
+        assert landing["layer"] == {"layer": 68, "datatype": 20}
+        assert landing["up_to"] == "metal3"
+        assert landing["via_count"] == 1
+        assert landing["pad_sides_um"] == {
+            "68/20": pytest.approx(0.32),
+            "69/20": pytest.approx(_BASELINE),
+        }
+    boxes = _top_boxes(gds)
+    top_layers = {layer for layer, _, _ in boxes}
+    assert _MCON not in top_layers
+    assert _LI1 not in top_layers
+    via1_boxes = [
+        b for (layer, _, _), bs in boxes.items() if layer == _VIA1 for b in bs
+    ]
+    assert len(via1_boxes) == 2
+    for block in report["blocks"]:
+        lx = block["derived_ports"][0]["landing"]["x_composed_um"]
+        ly = block["derived_ports"][0]["landing"]["y_composed_um"]
+        (met1_pad,) = boxes[(_MET1, round(lx, 3), round(ly, 3))]
+        (met2_pad,) = boxes[(_MET2, round(lx, 3), round(ly, 3))]
+        assert _side(met1_pad) == pytest.approx(0.32)
+        assert _side(met2_pad) == pytest.approx(_BASELINE)
+    drc = _drc(gds)
+    assert drc["status"] == "clean", drc["violations"]
+    assert drc["violation_count"] == 0
+
+
+def test_overlapping_separate_net_met1_is_not_used_and_label_layer_wins(
+    pdk_root, tmp_path
+):
+    with pytest.raises(GenComposeError, match="no legal landing for port 'P'"):
+        _compose_mcon_pin(
+            pdk_root, tmp_path / "separate", up_to="metal3", with_mcon=False
+        )
+    report, gds = _compose_mcon_pin(
+        pdk_root, tmp_path / "precedence", up_to="metal3", li1_x1=1.50, met1_x1=1.55
+    )
+    assert _routed(report) == [("N", True, True)]
+    for block in report["blocks"]:
+        derived = block["derived_ports"][0]
+        assert derived["layer"] == {"layer": 67, "datatype": 20}
+        landing = derived["landing"]
+        assert landing["layer"] == {"layer": 67, "datatype": 20}
+        assert landing["via_count"] == 2
+        assert set(landing["pad_sides_um"]) == {"67/20", "68/20", "69/20"}
+    drc = _drc(gds)
+    assert drc["status"] == "clean", drc["violations"]
+
+
+def test_existing_mcon_pin_lands_with_zero_cuts_when_met1_is_target(pdk_root, tmp_path):
+    report, gds = _compose_mcon_pin(pdk_root, tmp_path / "m2", up_to="metal2")
+    assert _routed(report) == [("N", True, True)]
+    for block in report["blocks"]:
+        derived = block["derived_ports"][0]
+        assert derived["layer"] == {"layer": 68, "datatype": 20}
+        landing = derived["landing"]
+        assert landing["layer"] == {"layer": 68, "datatype": 20}
+        assert landing["up_to"] == "metal2"
+        assert landing["via_count"] == 0
+        assert landing["pad_sides_um"] == {"68/20": 0.0}
+    boxes = _top_boxes(gds)
+    top_layers = {layer for layer, _, _ in boxes}
+    assert _MCON not in top_layers
+    assert _LI1 not in top_layers
+    drc = _drc(gds)
+    assert drc["status"] == "clean", drc["violations"]
+    assert drc["violation_count"] == 0
+
+
+def test_higher_layer_failure_reports_both_layers_and_climbs_to_met2(
+    pdk_root, tmp_path
+):
+    met2_box = {"layer": [69, 20], "rect_um": [0.25, 0.25, 0.75, 0.75]}
+    with pytest.raises(GenComposeError, match=r"67/20.*higher layer 68/20"):
+        _compose_mcon_pin(
+            pdk_root, tmp_path / "blocked", up_to="metal3", extra=[met2_box]
+        )
+    via1_box = {"layer": [68, 44], "rect_um": [0.425, 0.425, 0.575, 0.575]}
+    report, _gds = _compose_mcon_pin(
+        pdk_root, tmp_path / "climb", up_to="metal3", extra=[via1_box, met2_box]
+    )
+    for block in report["blocks"]:
+        derived = block["derived_ports"][0]
+        assert derived["layer"] == {"layer": 69, "datatype": 20}
+        assert derived["landing"]["via_count"] == 0
+        assert derived["landing"]["pad_sides_um"] == {"69/20": 0.0}

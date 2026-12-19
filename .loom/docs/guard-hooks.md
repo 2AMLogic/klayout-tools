@@ -662,6 +662,16 @@ unit-tested per capability:
 | `forge-secrets` | `gh secret`, `gh variable`, `gh auth token/login/refresh/logout/setup-git`, `gh auth status --show-token`, `gh api …/secrets` or `…/variables`, also behind leading options (`gh -R o/r secret list`) |
 | `credential-store` | any word, redirect target or Edit/Write path is under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.git-credentials`, `~/.kube`, `~/.azure`, `~/.config/gh`, `~/.config/gcloud`, `~/.docker/config.json`, `~/.loom/tokens` or `~/.claude/.credentials.json` |
 
+**Heredoc bodies** are data only when every command on the heredoc's line is a
+recognised non-executing reader (`cat`, `tee`, `printf`, `echo`, `git commit`) and any file it writes
+is a data file (`.md`, `.txt`, `.json`, `.yml`, `.log`), so a review body that
+starts a line with `ssh` or `kubectl` can be written with `cat > f.md <<'EOF'`.
+Everything else is live and scanned like commands: a shell or interpreter
+(`bash`, `sh -s`, `python`, `ssh host`), a pipe into one (`cat <<'EOF' | bash`),
+an unknown consumer, a `.sh`, extensionless or other-extension target, and a
+line the lexer cannot classify. An unquoted delimiter's `$( )`/backtick bodies
+are scanned regardless of the target.
+
 A command word is found the way the shell would find it. Quotes and backslashes
 are honoured, so `"s"sh` is `ssh` and `gh pr comment --body "use ssh"` is not a
 command. `;`, `&&`, `|` and newlines separate commands. `$(…)`, backticks and
@@ -1451,10 +1461,10 @@ DEST=/tmp/scratch; echo hi > $DEST/file.txt
 This reuses the write-confinement scan's own same-command resolver
 (`record_assign()` / `resolve_var()`, #4881) — no new guard logic, and no
 bespoke annotation syntax (`# loom:write-root <path>` and similar were
-considered and rejected in ADR-0016). A `NAME=value` assignment earlier in
-the *same* command's text is captured into `varmap`, and a later `$NAME` /
-`${NAME}` token in that same command is substituted with the captured
-literal before the deny/allow decision is made.
+considered and rejected in ADR-0016). The scan records a `NAME=value`
+assignment in the scope of the shell that makes it. A later `$NAME` or
+`${NAME}` in the same tool call resolves to the recorded literal when the
+writing shell holds that binding (#16923).
 
 **Soundness argument.** Declaring the variable literally only removes
 *ambiguity* about what the write target resolves to — it never weakens
@@ -1477,7 +1487,14 @@ cannot expand what a known target is permitted to do.
 |---|---|---|
 | Nested loops, loop-bound variables at all, shadowed loop names, multiple bindings via a loop construct | **Deny** for every `$VAR`-rooted or directory-bearing path, and whenever any whole-command binding is non-literal, `/`-bearing, or a `.`/`..` component, any suffix carries `/` or `..`, or `ln` appears in the command — **except** the narrow `/tmp` scratch-loop leaf exception below (#12285, ratified by ADR-0016's 2026-12-02 amendment, #15453). Root/directory path inference and `do...done` body-boundary scanning remain permanently barred; `resolve_var()` itself never resolves loop bindings. | `wt_write_tmp_cwd_loop_var_safe()` checks bindings across the whole command. Its segment numbers establish order only within a single input line. |
 | Unresolvable reassignment: command substitution (`$(...)`, backticks), `read`, a chained unresolved `$OTHER` | **Deny.** `resolve_var()` returns the token unchanged when the mapped value itself is not a plain literal (starts with `$`, or was never captured because `read`/pipelines don't produce a `NAME=value` token at all). | Verified directly (table above); Phase 2 adds this as a *named, tested* contract rather than an implicit one. |
-| Multiple/conflicting same-name assignments in one command | **Deny.** `record_assign()` poisons to `AMBIG` on the second differing assignment to the same name. | Verified directly (table above). |
+| A command prefix, subshell, pipeline or background job | The writing shell must hold the binding. A command with a temporary environment prefix opens its redirections with the caller’s values. A child shell reading a quoted heredoc can use its prefix binding until the delimiter. A declaration such as `OUT=src export OUT` can retain its named prefix. A final foreground pipeline stage can retain a binding with Bash’s `lastpipe` enabled and job control off. When that mode is uncertain, the scan keeps a literal for an affected name only if the caller and the final stage agree. | The #16923 suite pairs child writes with reads of the same name in the parent. |
+| Function definitions and calls | A call cannot establish a path from the spelling of an assignment in the definition. A function can change values or attributes in its caller. Subsequent variable-derived paths in that shell stay unresolved. A local declaration can inherit caller attributes at each invocation. Its directory stays unresolved when the input can call the function. The scanner still checks literal locals in a standalone function definition. | The #16923 suite covers direct calls, child calls, and uppercase variables. |
+| Assignments in conditional arms and lists | An assignment inside an `if`, `case`, loop or conditionally entered group cannot establish a directory for a later command. A direct literal established before the arm remains usable if the arm leaves it intact. An assignment-only command can use its proven scalars in its own redirections. A conditional simple command can supply its binding through the entire compound command on its successful `&&` continuation and into subsequent `&&` operands. A fresh unconditional assignment can establish a literal after that binding expires. Uncertainty about value-changing attributes persists. | The #16923 suite covers assignment-only redirections, writes inside arms, writes after joins, and direct AND lists. |
+| Declarations that transform values | A declaration such as `declare -u OUT` makes subsequent values of `OUT` uncertain even if their source is literal. The guard applies the unresolved-variable rule to a target rooted at that name. | The #16923 suite covers uppercase, lowercase, integer and nameref declarations. |
+| Scalar and compound array assignments in the same simple command | Literal elements, positional-argument copies, and ordinary filename globs preserve adjacent scalar assignments. The array name remains unresolved. Expansions and arithmetic indices that may change shell bindings also leave adjacent assignments unresolved. | The #16923 suite covers both word orders, declaration operands, positional copies, globs, assigning expansions, and a guarded array append. |
+| Conflicting assignments to the same name in the same shell | **Deny.** Different values leave the binding unresolved. | Verified directly (table above). |
+| Heredoc body assignments | A quoted heredoc can use exported values and shell command prefixes when the reader’s startup preserves them. For Bash, the scan checks whether `BASH_ENV` is absent or empty in the launching scope after prefix assignments and `env` edits. For zsh and ksh, the scan leaves incoming paths unresolved. Shell-managed variables such as `PWD` and `SHLVL` stay unresolved when the launch value is the only evidence. An `env` wrapper preserves unaffected exports when the scan can prove the edited names and argument boundaries. A cleared, removed, or replaced entry cannot establish the caller’s directory in the child. The caller expands unquoted input before the body runs. A child’s assignments and shell option changes expire at the delimiter. A quoted stdin script uses the reader’s launch options, including POSIX mode for `sh` or `bash --posix`. A proven `source`, `.` or captured `eval` body can update caller bindings. If ownership is uncertain, changed caller facts become unresolved. | The masker classifies each visible body by physical line. The write scanner maps those boundaries onto the segments produced by `qsplit()`. The #16890 tests cover nested bodies, redirected input and partially consumed input. |
+| Shell variable attributes | A subshell inherits variable attributes. A new interpreter receives its environment at launch, including the command prefix and variables exported on the path that reached the command. Readonly restrictions end at that boundary. Assignments made with `set -a` retain their export attribute when the option is cleared. When a heredoc may run in the caller, a value-changing declaration can affect a later assignment even if the name was previously unset. | The #16923 and #17007 tests cover attribute-only declarations, export removal, unset and interpreter entry. |
 | No assignment found for the referenced name | **Deny.** Baseline #4921 behavior, unchanged. | Verified directly (table above). |
 | Anything the bounded per-idiom tokenizer cannot classify (unrecognized command shape, unterminated/unbalanced quote, an idiom wrapped in a pipe/subshell the extractor does not specifically model) | **Deny**, via the existing fallback: an unclassified/unresolved token is emitted raw and cwd-prefixed into a candidate absolute path, which is then judged by the same containment test as every other target. "I don't understand this command" never falls through to an allow. | Existing #4921 fallback contract, unchanged by this design. |
 
@@ -2639,7 +2656,7 @@ contamination, preserved for investigation." The pop happened to conflict, so
 nothing was lost this time (the Judge ran `git reset --hard` to discard the
 partial application and verified the stash stack was intact afterward) — but a
 **clean** pop would have silently dropped the preserved entry with no recovery
-path. See `defaults/roles/judge.md`'s "Rebase Check" section for the
+path. See `defaults/.claude/commands/loom/judge-merge-conflicts.md` (ex-`judge.md`'s "Rebase Check" section, issue #13957) for the
 prescribed alternative (merge `origin/main` into the PR branch inside an
 isolated worktree, never a main-checkout test-merge).
 

@@ -29,9 +29,9 @@ failure — the safe degradation for a caller older than a new code.
 |---|---|---|---|
 | `0` | — | Merged. | Done. |
 | `1` | no | Everything else: a real refusal or failure, including a merge the forge refused as unmergeable (conflict, not allowed), a red required context (#10688; `--allow-red-required <context>` overrides one named context), and — with `--release-hold` only — a newest successful required check that predates the base tip (#16144; `--allow-stale-checks` overrides). | Failure handling (Champion's "Merge Failed" comment). |
-| `3` | yes | The PR's head moved between the fresh head-SHA read and the merge call (#5579) — someone else moved it. | Re-queue; the verdict does not carry to the new head (#5686). |
+| `3` | yes | A fresh read found that the PR head moved during the merge call (#5579) or the pinned strict-base update (#17231). | Re-queue; the verdict does not carry to the new head (#5686). |
 | `4` | yes | Retired (#12063): never emitted. Was the #8508 re-date push. | Re-queue if seen from an older script. |
-| `5` | yes | Held: a required context is missing or pending on this head (#10688, caught before the call so a bypass-capable token cannot walk past it; attended operator override: `--allow-missing-required <context>`, #17273), or the forge refused the merge call because a required status check is pending or red (#12063). `merge-pr.sh` waits for nothing. Nobody moved the head. | Re-queue. |
+| `5` | yes | Held: a required context is missing or pending on this head (#10688, caught before the call so a bypass-capable token cannot walk past it; attended operator override: `--allow-missing-required <context>`, #17273), or the forge refused the merge call because a required status check is pending or red (#12063). On a strict base, a BEHIND head can trigger one SHA-pinned branch update before the hold (#17231). | Re-queue. |
 | `7` | yes | `merge-pr.sh`: the PR carries `loom:pr` + `loom:sequenced` and no other blocker; stdout carries `LOOM-SEQUENCED-HOLD pr=<N> after=<M>` (#11330). Or *(Champion Step 3 only)* `forge merge-queue step` gave no `LOOM-MERGE-QUEUE-DIRECT` verdict (#10256, #10628). | Re-queue, like 6. The sequencing hold clears when `<M>` lands (`merge-pr sequence-eval`); a queue stall is surfaced by Step 3. |
 | `8` | no, re-evaluate | Only with `--expected-head <sha>` (#11859): the PR head is not the SHA the caller evaluated, on the first uncached read or the merge precondition read. stdout carries `LOOM-EXPECTED-HEAD-MISMATCH pr=<N> expected=<sha> actual=<sha\|unknown>`. Nothing was merged or written. | Not a failure comment. The caller's evaluation describes another tree: re-run the evaluation on the current head (a targeted Champion ends its step with `outcome=head-moved`). Never retry the same `--expected-head`. |
 | `10` | yes | *(Champion Step 3 only)* `loom-daemon champion-hold classify` did not answer `state=clear`: a Champion hold, another actor's `loom:blocked` park, a verdict contradiction, a PR whose base is a Loom stack branch (`feature/issue-N` or `feature/harness-ops-N`), open parent or not (#12761), or an unreadable state (#11932). `merge-pr.sh` never ran. | No "Merge Failed"; skip silently. A park is someone's decision, not a failure. |
@@ -186,13 +186,80 @@ red, the script exits **5**: nothing merged, the head did not move, the verdict
 stands, so the next pass simply retries. It is the same shape as exit 3 and
 must never reach Champion's "Merge Failed" path. A repo that hits it every pass
 has a required check that does not finish before Champion looks; fix the check
-or the required set, not this script.
+or the required set, not this script — unless the base is strict, which is the
+recovery below and clears on its own.
 
 What exit 5 deliberately is **not**:
 
-- **Not a head move.** Nothing pushed, so exit 3's #5686 caveat does not apply.
+- **Not a head move.** Nothing pushed, so exit 3's #5686 caveat does not apply
+  — except for the strict-base recovery directly below, which is the one exit 5
+  that moves the head, on purpose and by the forge's own hand.
 - **Not a bypass.** The forge refused; nothing was merged.
 - **Not a wait.** The script never polls; a caller that wants to wait re-runs it.
+
+### Exit 5 on a strict base — the branch is updated once (#17231)
+
+A base branch whose `required_status_checks` rule sets
+`strict_required_status_checks_policy: true` requires PR branches to be up to
+date before merging. GitHub then refuses a BEHIND head with the same wording as
+a pending check — `405 Repository rule violations found` / `4 of 4 required
+status checks are expected.` — even when every required check is green on that
+head ("expected" means "not reported against an up-to-date tree"). Through
+2026-11 that wording landed in the ordinary exit-5 hold: `merge-pr.sh` exited 5,
+Champion re-queued silently, and every BEHIND PR on a strict repo stalled until
+an operator rolled strict back — 56 chip repositories on 2026-11-15, the
+incident #17231 records.
+
+The script now tells the two apart by the PR's live merge state rather than by
+guessing from the text:
+
+- GitHub reports `mergeable_state: "behind"` (`mergeStateStatus: BEHIND`)
+  **only** under a strict base; a PR that is merely behind a non-strict base
+  reads `clean` or `blocked`. Verified 2026-12-07: nine PRs 7–66 commits behind
+  `2AMLogic/loom#main` (strict off) all read `CLEAN`/`BLOCKED`.
+- Required-check refusal **and** `behind` is a strict-base refusal
+  (`merge_pr::response::StrictBaseStale`, chosen by `classify_with_state`).
+  Anything else keeps the ordinary hold, so a non-strict repo never updates a
+  branch (#12063 stands there).
+
+On that one kind `loom-daemon merge-pr merge-exec` checks that the gated
+head SHA is available and that Loom may write both the base repository and
+the repository owning the head. It then asks the forge to merge the
+base into the head **once** — `PUT pulls/{n}/update-branch`, pinned to the head
+the merge was gated on — re-reads the head up to five times two seconds apart
+(the forge answers 202 and merges asynchronously), and **still exits 5**, so the
+caller re-queues and the new head's required checks run. Nothing is merged in
+that pass. It never loops: one update per run, and the next pass either merges
+(green and up to date) or holds on its own merits.
+
+The approval survives the head move: the update is the clean automatic merge of
+the base into the approved head, which `verdict-staleness-guard.sh` and the
+daemon's reconcile pass already carry a verdict across (`clean-merge`
+equivalence, #9416) — the same lineage `--release-hold` accepts (#16907). No
+fresh Judge pass is needed; CI does re-run on the new head.
+
+**A refused update triggers one fresh head read.** If the head moved, the
+script reports both SHAs and exits 3. Otherwise it exits 1 with
+`Merge blocked: PR #N is behind its base branch … the branch update was
+refused: …` and names `gh pr update-branch N`. That is deliberate: exit 5 is
+silent, and a strict stall that re-queues forever is exactly the failure this
+recovery exists to end. Champion's ordinary "Merge Failed" handling (once per
+head) puts it in front of a human.
+
+An upgraded daemon running with an installed helper that lacks
+`forge_update_branch_pinned` keeps the exit-5 hold and asks the operator to
+resync the workspace's Loom files. The recovery sends no update in that case.
+
+Caller notes:
+
+- After a 5 on a strict repo the head may differ from the one the pass
+  evaluated. Re-read it on the next pass; never carry `--expected-head` over.
+- The recovery does not apply on Gitea (its PR read carries no merge state),
+  and older daemons and the legacy shell loop keep the ordinary hold. On a merge-queue base Champion's Step 3 enqueues instead of
+  calling `merge-pr.sh`, so the queue — not this arm — keeps the branch
+  current.
+- Repos that want up-to-date merging without anyone updating branches should
+  use a merge queue; strict plus this recovery is the no-queue path.
 
 ## Exit 7 — the merge-queue step withheld the direct merge (#10256, #10628)
 

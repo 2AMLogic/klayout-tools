@@ -378,7 +378,7 @@ def _run_klayout_compare(
     # follows.
     netgen_binary = None
     net_correspondence = lvs._build_net_correspondence(
-        logger, reference.supply_universe
+        logger, reference.supply_universe, layout_net_locations
     )
     counts = {
         "nets": {

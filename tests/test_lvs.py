@@ -8015,8 +8015,8 @@ def test_combine_incomplete_entry_carries_circuit_device_and_net(tmp_path, monke
     assert warning["device"]["layout"] == "1"
     assert warning["device"]["reference"] is None
     assert warning["device"]["class"] == "NFET"
-    # ...gate G wired to net A; #5833/#9342: id keys present, null (pre-compare).
-    sides, kinds = ("layout", "reference"), ("id", "structural_id")
+    # ...gate G wired to net A; #5833/#9342/#9810: these keys present (pre-compare).
+    sides, kinds = ("layout", "reference"), ("id", "structural_id", "circuit", "anchor")
     assert set(warning["net"]) == {*sides, *(f"{s}_{k}" for s in sides for k in kinds)}
     assert [warning["net"][k] for k in ("layout", "reference")] == ["A", None]
     # The raw KLayout message is still available verbatim.
@@ -14212,16 +14212,14 @@ def _stub_netgen_subprocess(
     stdout: str = _NETGEN_STDOUT_BANNER,
     side_effect: BaseException | None = None,
     captured_cmds: list | None = None,
+    captured_scripts: list[str] | None = None,
     which_map: dict[str, str | None] | None = None,
 ):
     """Stub `lvs_netgen.subprocess.run` for the netgen engine path
     (`_run_netgen_lvs` lives in `klayout_tools.lvs_netgen`, issue #1803) --
     mirrors `tests/test_sim.py`'s `_stub_subprocess_run` for the ngspice wrap.
 
-    The real `_run_netgen_lvs` derives its log path itself (a temp dir it
-    owns), so the fake reads it back off `cmd[-1]` (the last positional
-    argument `_run_netgen_lvs` passes to `netgen -batch lvs`) rather than
-    an `-o`-style flag (ngspice's convention, not netgen's).
+    Netgen writes `comp.out` alongside the generated comparison script.
 
     Also stubs binary resolution (`_stub_netgen_which`, issue #2373) --
     `_resolve_netgen_binary` now runs a `shutil.which` precheck before the
@@ -14233,12 +14231,14 @@ def _stub_netgen_subprocess(
     def fake_run(cmd, capture_output, text, timeout):
         if captured_cmds is not None:
             captured_cmds.append(cmd)
+        script_path = Path(cmd[-1])
+        if captured_scripts is not None:
+            captured_scripts.append(script_path.read_text())
         if side_effect is not None:
             raise side_effect
         if log_text is not None:
-            log_path = cmd[-1]
-            with open(log_path, "w", encoding="utf-8") as handle:
-                handle.write(log_text)
+            script_path.with_name("comp.out").write_text(log_text, encoding="utf-8")
+            script_path.with_name("pins.tsv").touch()
         return fake_completed(stdout)
 
     monkeypatch.setattr(lvs_netgen.subprocess, "run", fake_run)
@@ -15017,18 +15017,14 @@ def test_netgen_engine_parameter_tolerance_null_is_accepted(tmp_path, monkeypatc
 
 def test_netgen_engine_passes_setup_file_argument(tmp_path, monkeypatch):
     setup_path = _write(tmp_path / "sky130A_setup.tcl", "# netgen setup\n")
-    captured: list = []
-    _stub_netgen_subprocess(
-        monkeypatch, log_text=_NETGEN_MATCH_LOG, captured_cmds=captured
-    )
+    captured: list[str] = []
+    _stub_netgen_subprocess(monkeypatch, captured_scripts=captured)
     path = _netgen_request(tmp_path, options={"netgen_setup": str(setup_path)})
 
     run_lvs(path)
 
-    (cmd,) = captured
-    assert cmd[0] == _STUB_NETGEN_PATH
-    assert cmd[1:3] == ["-batch", "lvs"]
-    assert cmd[5] == str(setup_path)
+    (script,) = captured
+    assert f" {lvs_netgen._tcl_word(setup_path)} " in script
 
 
 def test_netgen_engine_missing_setup_file_raises(tmp_path, monkeypatch):
@@ -15045,16 +15041,14 @@ def test_netgen_engine_omitted_setup_passes_empty_string(tmp_path, monkeypatch):
     """No `options.netgen_setup` given -- netgen's own documented "trivial
     default setup" behaviour, passed as an empty-string positional arg
     (verified against the real `netgen::lvs` Tcl proc for this issue)."""
-    captured: list = []
-    _stub_netgen_subprocess(
-        monkeypatch, log_text=_NETGEN_MATCH_LOG, captured_cmds=captured
-    )
+    captured: list[str] = []
+    _stub_netgen_subprocess(monkeypatch, captured_scripts=captured)
     path = _netgen_request(tmp_path)
 
     run_lvs(path)
 
-    (cmd,) = captured
-    assert cmd[5] == ""
+    (script,) = captured
+    assert '] "" ' in script
 
 
 def test_netgen_engine_default_engine_still_klayout(tmp_path, monkeypatch):
@@ -21165,7 +21159,7 @@ def test_run_lvs_gate_level_verilog_pin_order_files_merge_into_the_lookup(tmp_pa
     sources = report["provenance"]["pin_order_sources"]
     # The explicit file belongs to no named library, and is read last.
     assert sources[-1]["library"] is None
-    assert os.path.basename(sources[-1]["path"]) == "macro.spice"
+    assert sources[-1]["path"] == {"path": "macro.spice", "scope": "repo"}  # #9778
 
 
 def test_run_lvs_gate_level_verilog_pin_order_files_alone_needs_no_pdk(tmp_path):
@@ -23130,11 +23124,13 @@ def test_placeholder_netgen_generated_setup_stubbed(tmp_path, monkeypatch):
     seen: dict = {}
 
     def fake_run(cmd, capture_output, text, timeout):
-        seen["setup"] = Path(cmd[-2]).read_text()
-        seen["dir"] = os.path.dirname(cmd[-1])
+        script = Path(cmd[-1])
+        seen["setup"] = script.with_name("klt_setup.tcl").read_text()
+        seen["dir"] = str(script.parent)
         if seen.get("fail"):
             raise subprocess.TimeoutExpired(cmd, timeout)
-        Path(cmd[-1]).write_text(_NETGEN_MATCH_LOG)
+        script.with_name("comp.out").write_text(_NETGEN_MATCH_LOG)
+        script.with_name("pins.tsv").touch()
         return fake_completed(_NETGEN_STDOUT_BANNER)
 
     _stub_netgen_which(monkeypatch)
@@ -23165,10 +23161,11 @@ def test_placeholder_netgen_generated_setup_stubbed(tmp_path, monkeypatch):
 
 
 def test_placeholder_netgen_no_exclusion_leaves_setup_untouched(tmp_path, monkeypatch):
-    captured: list = []
-    _stub_netgen_subprocess(monkeypatch, captured_cmds=captured)
+    captured: list[str] = []
+    _stub_netgen_subprocess(monkeypatch, captured_scripts=captured)
     run_lvs(_netgen_request(tmp_path))
-    assert captured[0][-2] == ""
+    assert '] "" ' in captured[0]
+    assert "klt_setup.tcl" not in captured[0]
 
 
 def test_tcl_word_quotes_special_characters():
@@ -23252,8 +23249,10 @@ def test_rerun_replays_subckt_call_placeholder_netgen_stubbed(
     seen: list[str] = []
 
     def fake_run(cmd, capture_output, text, timeout):
-        seen.append(Path(cmd[-2]).read_text())
-        Path(cmd[-1]).write_text(_NETGEN_MATCH_LOG)
+        script = Path(cmd[-1])
+        seen.append(script.with_name("klt_setup.tcl").read_text())
+        script.with_name("comp.out").write_text(_NETGEN_MATCH_LOG)
+        script.with_name("pins.tsv").touch()
         return fake_completed(_NETGEN_STDOUT_BANNER)
 
     _stub_netgen_which(monkeypatch)
@@ -23339,7 +23338,7 @@ def test_rerun_replays_gate_level_verilog_reference(tmp_path, with_library):
     assert echo["form"] == "gate-level-verilog"
     assert echo["library"] == ("sky130_fd_sc_hd" if with_library else None)
     assert echo["pdk"] == ("sky130A" if with_library else None)
-    assert all(os.path.isabs(path) for path in echo["pin_order_files"])
+    assert [p["scope"] for p in echo["pin_order_files"]] == ["repo"]  # #9778
     result = rerun_lvs_report(_commit_report(tmp_path, report))
     assert result["status"] == "match", result
 
@@ -24091,7 +24090,7 @@ def test_bare_layout_netlist_resistor_x_card_with_layout_deck_still_matches(tmp_
 
 def test_bare_layout_netlist_resistor_x_card_without_reference_deck_unchanged(tmp_path):
     report = run_lvs(_bare_res_request(tmp_path, _BARE_RES_LAYOUT, ref_deck=None))
-    assert report["status"] == "mismatch"
+    assert report["status"] == "mismatch"  # issue #9923: plus device.deck_missing
 
 
 def test_bare_layout_netlist_two_terminal_r_card_unaffected(tmp_path):

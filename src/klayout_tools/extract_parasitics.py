@@ -101,7 +101,10 @@ from .extract_parasitics_emit import (
     emit_reduced_branch,
     emit_star_topology,
 )
+from .extract_parasitics_roles import _build_non_metal_roles
+from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
+from .extract_star_gate_poly import poly_dominance_fields
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -145,8 +148,8 @@ if TYPE_CHECKING:
 #: per merged net); ``2`` is 0.7.0's (squares counted per conductor fragment,
 #: #2392); ``3`` keys coupling by net id, so overlap between two nets that
 #: share a label is a coupling capacitor rather than ground capacitance
-#: (#9516).
-PARASITICS_MODEL_REVISION = 3
+#: (#9516); ``4`` gives a mixed net's dead-end gate poly to its MOS gate legs (#9918).
+PARASITICS_MODEL_REVISION = 4
 
 
 def _drawn_region(
@@ -421,6 +424,8 @@ class _GroundMeasurements:
     net_role_r_ohm: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_role_c_ff: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_metal_r_ohm: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
+    # Dead-end share of a mixed net's poly R (issue #9918), only for nets measured.
+    net_poly_dead_end_ohm: dict[kdb.Net, float] = field(default_factory=dict)
     # `--parasitics-top-cell-only` (issue #1704): each net's top-cell-drawn
     # share of its ground R/C. Both stay empty when the flag is off, so a
     # lookup misses rather than reporting a computed `0.0`.
@@ -429,68 +434,6 @@ class _GroundMeasurements:
 
     def __post_init__(self) -> None:
         self.metal_regions = [dict() for _ in range(self.num_metals)]
-
-
-def _build_non_metal_roles(
-    deck: ExtractionDeck, layer_index: dict[str, int], parasitics_deck: ParasiticsDeck
-) -> list[tuple[str, Any, list[int], list[int]]]:
-    """``(role name, LayerRC, [include indices], [subtract indices])`` for
-    every non-metal role that has both a coefficient set and at least one
-    present layer -- ``diffusion`` then ``poly``, neither when the deck
-    curates no such coefficient. The subtract list is empty except for the
-    poly role, which removes the transistor gate regions. Metal roles are
-    handled separately in :func:`_measure_metal_roles` since they participate
-    in the vertical-overlap coupling pass.
-
-    Every declared MOS flavour's own SD/gate registrations (issue #1111,
-    ``layer_index[f"nfet_sd_{flavour}"]`` etc. -- see ``_extract_netlist``'s
-    own registration loop) are folded in alongside the default ``nfet_sd``/
-    ``pfet_sd``/``nfet_gate``/``pfet_gate`` indices, so a flavoured
-    transistor's own diffusion/gate geometry is measured (or excluded from
-    the poly role) exactly like an unflavoured one -- neither role would
-    otherwise "see" it at all, silently under-measuring a net that happens
-    to carry a flavoured device."""
-    flavour_sd_indices: list[int] = []
-    flavour_gate_indices: list[int] = []
-    for flavour in deck.mos_flavours:
-        flavour_sd_indices.append(layer_index[f"nfet_sd_{flavour.flavour}"])
-        flavour_sd_indices.append(layer_index[f"pfet_sd_{flavour.flavour}"])
-        flavour_gate_indices.append(layer_index[f"nfet_gate_{flavour.flavour}"])
-        flavour_gate_indices.append(layer_index[f"pfet_gate_{flavour.flavour}"])
-
-    # Each tuple's leading `str` is the role name reported in a net's
-    # `by_layer[]` breakdown (issue #1701) -- `"diffusion"`/`"poly"`, matching
-    # the `ParasiticsDeck` field name the coefficient came from.
-    non_metal_roles: list[tuple[str, Any, list[int], list[int]]] = []
-    if parasitics_deck.diffusion is not None:
-        non_metal_roles.append(
-            (
-                "diffusion",
-                parasitics_deck.diffusion,
-                [layer_index["nfet_sd"], layer_index["pfet_sd"], *flavour_sd_indices],
-                [],
-            )
-        )
-    if parasitics_deck.poly is not None:
-        # Exclude the transistor gate regions from the poly role (issue #226):
-        # gate poly sits over the channel (not the substrate these coefficients
-        # describe) and its capacitance is already in the device model, so the
-        # nfet/pfet gate shapes are subtracted from the net's poly shapes before
-        # measuring. These registrations back the device connectivity too and
-        # are left untouched -- only the parasitic measurement subtracts them.
-        non_metal_roles.append(
-            (
-                "poly",
-                parasitics_deck.poly,
-                [layer_index["poly"]],
-                [
-                    layer_index["nfet_gate"],
-                    layer_index["pfet_gate"],
-                    *flavour_gate_indices,
-                ],
-            )
-        )
-    return non_metal_roles
 
 
 def _select_parasitic_nets(
@@ -627,9 +570,21 @@ def _measure_non_metal_roles(
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
         role_drawn = drawn.get(role_name)
+        frag_sq: list[float] = []
         role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
-            role_region, dbu, port_region=net_contacts, drawn_region=role_drawn
+            role_region,
+            dbu,
+            port_region=net_contacts,
+            drawn_region=role_drawn,
+            fragment_squares=frag_sq,
         )
+        if role_name == "poly" and subtract:  # dead-end gate poly, issue #9918
+            dead_ohm = poly_dead_end_ohm(
+                l2n, net, dbu, layer_rc.sheet_res_ohm_sq, role_region, role_r_ohm,
+                frag_sq, subtract, net_contacts, role_drawn,
+            )  # fmt: skip
+            if dead_ohm is not None:
+                state.net_poly_dead_end_ohm[net] = dead_ohm
         graph_collector.add_role(
             net, role_name, layer_rc.sheet_res_ohm_sq, role_region, role_drawn
         )
@@ -1265,6 +1220,10 @@ def _build_ground_entries(
                 ),
             }
         )
+        if net in state.net_poly_dead_end_ohm:
+            results[-1]["poly_dead_end_ohm"] = round(
+                state.net_poly_dead_end_ohm[net], 4
+            )
         graph_collector.attach(results[-1], net, dbu)
 
     results.sort(key=lambda entry: (entry["net"], entry["net_id"]))
@@ -1477,7 +1436,7 @@ def _inject_parasitics(
     ``emit_selected_resistance``) writes the Kron-reduced terminal network
     of :func:`klayout_tools.extract_resistance_network` in place of the star
     for every net whose graph solved ``ok`` with three or more terminals
-    and whose device terminals map one-to-one onto its graph terminals; two
+    and whose graph ports can be reduced onto its emitted terminals. Two-
     terminal graph nets keep the ``emit_selected_resistance`` scalar, and
     every other net keeps the star/Gamma-shunt model, reported per net in
     the additive ``resistance_graph.network`` block. Requires
@@ -1516,10 +1475,10 @@ def _inject_parasitics(
     distributed across its terminals by
     :func:`~klayout_tools.extract_terminal_topology._terminal_star_weights` -- a
     terminal farther from the net's other connections gets more of the total, and the
-    weights always sum to ``1.0`` so a net's leg resistances sum back to its total. A
-    net with no device terminal at all (real geometry with nothing electrically
-    attached) falls back to exactly the pre-#592 Gamma-shunt: one resistor from the net
-    to a fresh internal node, with the capacitor on that node.
+    weights always sum to ``1.0`` so a net's legs sum back to its total; on a net that
+    mixes MOS gates with non-gate terminals the dead-end gate poly sits on the gate legs
+    (issue #9918). A net with no device terminal falls back to the pre-#592 Gamma-shunt:
+    one resistor from the net to a fresh internal node, the capacitor on that node.
 
     **Distributed (multi-segment) RC ladder (``--distributed-rc``, issue
     #977, Epic #709 Phase 2b):** for a ``parasitic_nets`` entry named in
@@ -1802,15 +1761,12 @@ def _emit_single_net_parasitics(
     net: kdb.Net,
     instance_name: str,
     options: _NetOptions,
-) -> tuple[NetEmission, bool, bool]:
-    """Emit one ``parasitic_nets`` entry's network and return
-    ``(emission, drop_r, drop_c)``.
-
-    The model is chosen in this order: the distributed ladder, then the
-    ``--resistance-network`` reduced network, then the star, then the
-    Gamma-shunt fallback. A lumped net then gets its ground capacitor.
-    ``_distributed_rc_segments`` is looked up here so the corrupted-ladder
-    canary can patch it on this module.
+) -> tuple[NetEmission, bool, bool, dict[str, Any]]:
+    """Emit one ``parasitic_nets`` entry's network as ``(emission, drop_r,
+    drop_c, dominance)``: the distributed ladder, the ``--resistance-network``
+    reduced network, the star or the Gamma-shunt fallback, in that order; a
+    lumped net then gets its ground capacitor. ``_distributed_rc_segments`` is
+    looked up here for the ladder canary; ``dominance`` is #9918's keywords.
     """
     # The original net this entry's whole chain descends from (issue #2245).
     origin_id = int(entry["net_id"])
@@ -1845,11 +1801,21 @@ def _emit_single_net_parasitics(
         variant_dropped_c=drop_c,
         emit_selected_resistance=options.emit_selected_resistance,
     )
-    if (
+    ladder = (
         options.distributed_rc_nets is not None
         and net_escaped in options.distributed_rc_nets
         and len(site.terminal_refs) >= 2
-    ):
+    )
+    # The census is of the legs this net emits: a star leaves its `hub_only`
+    # terminals on the hub with no leg; the ladder has no such terminals.
+    dominance = poly_dominance_fields(
+        entry.get("by_layer"),
+        site.terminal_refs,
+        entry.get("poly_dead_end_ohm"),
+        frozenset() if ladder else hub_only,
+    )
+    tail = (drop_r, drop_c, dominance)
+    if ladder:
         return (
             emit_distributed_ladder(
                 ctx,
@@ -1860,11 +1826,10 @@ def _emit_single_net_parasitics(
                     entry["capacitance_ff"],
                 ),
             ),
-            drop_r,
-            drop_c,
+            *tail,
         )
     if network is not None:
-        return emit_reduced_branch(ctx, site, network, mapping), drop_r, drop_c
+        return emit_reduced_branch(ctx, site, network, mapping), *tail
     if site.terminal_refs:
         emission = emit_star_topology(ctx, site, hub_only)
     else:
@@ -1876,7 +1841,7 @@ def _emit_single_net_parasitics(
         drop_c=drop_c,
         mom_rlc_inductor=options.mom_rlc_inductor,
     )
-    return emission, drop_r, drop_c
+    return emission, *tail
 
 
 def _record_injected_net(
@@ -1886,10 +1851,10 @@ def _record_injected_net(
     emission: NetEmission,
     drop_r: bool,
     drop_c: bool,
+    dominance: dict[str, Any],
 ) -> None:
-    """Fold one emitted net into ``acc``. This tags and maps its hub, adds
-    to the totals, declares its topology to the integrity record (issue
-    #2764), and appends its ``parasitics.nets[]`` report entry."""
+    """Fold one emitted net into ``acc``: hub tag and map, the totals, the
+    integrity declaration (issues #2764 and #9918) and the report entry."""
     origin_id = int(entry["net_id"])
     # The hub is the net's coupling/ground-capacitor attachment point, and
     # the node a sliced sub-circuit promotes to a pin (issue #2245).
@@ -1918,6 +1883,7 @@ def _record_injected_net(
         tuple(emission.leg_uids),
         emitted_c_ff,
         network_dropped=r_dropped and c_dropped,
+        **dominance,
     )
     acc.report_nets.append(
         {

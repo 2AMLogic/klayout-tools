@@ -1,6 +1,7 @@
 """``[left, bottom, right, top]`` micrometre-box spec entries refuse a
-non-finite coordinate (issue #9086). Split from ``test_erc.py`` to respect
-the file-size ratchet."""
+non-finite coordinate (issue #9086) and report a finite one the layout grid
+cannot hold through the error envelope (issue #9829). Split from
+``test_erc.py`` to respect the file-size ratchet."""
 
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ import re
 import klayout.db as kdb
 import pytest
 
+from helpers.erc_substrate_fixtures import _ptie, _run, _spec, _two_rails
+from klayout_tools.cli import main
 from klayout_tools.erc import ErcError, run_erc, validate_erc_spec
 
 DBU = 0.001
@@ -147,3 +150,95 @@ def test_finite_coordinates_still_parse(tmp_path, box):
     is still a valid declaration."""
     _, spec_path = _write(tmp_path, _tie_spec(tap_boxes=[box]))
     assert validate_erc_spec(spec_path)["status"] == "valid"
+
+
+def _write_with_geometry(tmp_path, spec: dict) -> tuple[str, str]:
+    """:func:`_write` plus a gate, an li1 strap and a ``VDD`` label. An empty
+    cell stops the run at "no circuit named 'TOP'", before any box is
+    converted, so it cannot reach the code under test."""
+    gds, spec_path = _write(tmp_path, spec)
+    layout = kdb.Layout()
+    layout.read(gds)
+    top = layout.top_cell()
+    top.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 1000, 1000))
+    top.shapes(layout.layer(3, 0)).insert(kdb.Box(0, 0, 2000, 1000))
+    top.shapes(layout.layer(3, 5)).insert(kdb.Text("VDD", 500, 500))
+    layout.write(gds)
+    return gds, spec_path
+
+
+def _net_box(box) -> dict:
+    return {
+        "stackup": _STACKUP,
+        "nets": [{"name": "VDD", "roles": ["li1"], "unlabelled_allowed_boxes": [box]}],
+    }
+
+
+#: One spec per box key that reaches a ``kdb.Box`` conversion. ``ties[]``
+#: keys share ``_boxes_region``; ``unlabelled_allowed_boxes`` and
+#: ``anchor.box`` convert on their own.
+_OVERFLOW_SPECS = {
+    "unlabelled_allowed_boxes": _net_box,
+    "tap_boxes": lambda box: _tie_spec(tap_boxes=[box]),
+    "well_boxes": lambda box: _tie_spec(well_layer=None, well_boxes=[box]),
+    "well_requires_boxes": lambda box: _tie_spec(well_requires_boxes=[box]),
+    "well_excludes_boxes": lambda box: _tie_spec(well_excludes_boxes=[box]),
+    "anchor.box": lambda box: _tie_spec(anchor={"role": "li1", "box": box}),
+}
+
+
+@pytest.mark.parametrize("extent", [1e300, 1e12], ids=["1e300", "1e12"])
+@pytest.mark.parametrize("key", _OVERFLOW_SPECS)
+def test_out_of_range_box_exits_through_the_error_envelope(
+    tmp_path, capsys, key, extent
+):
+    """A finite coordinate the layout grid cannot hold is a spec error, not a
+    traceback. KLayout reports ``1e300`` as a bare ``RuntimeError`` wrapping an
+    ``OverflowError`` and ``1e12`` as a ``TypeError``; both used to escape
+    ``klt erc`` with an empty stdout and no envelope (issue #9829)."""
+    gds, spec_path = _write_with_geometry(
+        tmp_path, _OVERFLOW_SPECS[key]([0.0, 0.0, extent, extent])
+    )
+    with pytest.raises(ErcError, match="exceeds the layout grid range"):
+        run_erc(gds, spec_path)
+
+    assert main(["erc", gds, spec_path, "--format", "json"]) == 1
+    streams = capsys.readouterr()
+    assert streams.out == ""
+    envelope = json.loads(streams.err)
+    assert "schema_version" in envelope
+    assert envelope["error"]["command"] == "erc"
+    assert "exceeds the layout grid range" in envelope["error"]["message"]
+
+
+def test_out_of_range_box_error_names_the_box_and_the_key(tmp_path):
+    """The message must say which box to shrink: its coordinates, and the
+    key where the call site knows it."""
+    gds, spec_path = _write_with_geometry(tmp_path, _net_box([0.0, 0.0, 1e12, 1e12]))
+    with pytest.raises(ErcError) as caught:
+        run_erc(gds, spec_path)
+    message = str(caught.value)
+    assert "[0.0, 0.0, 1000000000000.0, 1000000000000.0]" in message
+    assert "unlabelled_allowed_boxes" in message
+
+
+def test_box_just_inside_the_grid_still_runs(tmp_path):
+    """The guard reports only what the grid cannot hold: 1e6 um is 1e9 dbu at
+    a 0.001 um grid, inside KLayout's 32-bit coordinate range, so a very
+    large box keeps working."""
+    gds, spec_path = _write_with_geometry(tmp_path, _net_box([0.0, 0.0, 1e6, 1e6]))
+    report = run_erc(gds, spec_path)
+    assert report["nets"][0]["name"] == "VDD"
+
+
+@pytest.mark.parametrize("extent", [1e300, 1e12], ids=["1e300", "1e12"])
+def test_out_of_range_isolation_box_is_an_erc_error(tmp_path, extent):
+    """``ties[].isolation_boxes`` converts only for a live (non-degenerate)
+    tie, so it needs the substrate fixture rather than the one-cell layout
+    above. It shares ``_boxes_region`` with the other ``ties[]`` keys."""
+    layout, _ = _two_rails()
+    spec = _spec(
+        [_ptie("p1", "VSS"), _ptie("p2", "VSS2", isolation_boxes=[[-1, 4, extent, 7]])]
+    )
+    with pytest.raises(ErcError, match="exceeds the layout grid range"):
+        _run(tmp_path, layout, spec, deck="sky130")

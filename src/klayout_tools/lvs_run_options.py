@@ -31,6 +31,7 @@ from .lvs_compare_parameters import parse_compare_parameters
 from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_finfet import prepare_finfet_request
+from .lvs_ignore_devices import parse_ignore_devices_in_cells
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
@@ -39,6 +40,7 @@ from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
+from .lvs_resistor_offset import parse_apply_resistor_fixed_offset
 from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
 from .lvs_runset import RUNSET_ENGINE, RUNSET_ONLY_OPTIONS
 from .lvs_source_cards import parse_source_cards
@@ -69,6 +71,7 @@ _REQUEST_SECTION_FIELDS = {
         "device_map",
         "file",
         "form",
+        "ignore_devices_in_cells",
         "join_same_named_nets",
         "label_layers",
         "label_scope",
@@ -93,6 +96,7 @@ _REQUEST_SECTION_FIELDS = {
     ),
     "options": (
         "anchor_top_level_pins",
+        "apply_resistor_fixed_offset",
         "combine_devices",
         "combine_devices_max_attempts",
         "combine_devices_per_circuit",
@@ -151,6 +155,7 @@ class _LvsRunOptions:
     label_layers: Any
     join_same_named_nets: bool
     layout_abstraction: Any
+    ignore_devices_in_cells: tuple[str, ...]
     def_net_names: Any
     def_pins: Any
     def_pins_echo: Any
@@ -164,6 +169,7 @@ class _LvsRunOptions:
     combine_devices_enabled: Any
     combine_devices_max_attempts: Any
     combine_devices_per_circuit: Any
+    apply_resistor_fixed_offset: bool
     parameter_tolerance: Any
     compare_parameters: Any
     device_class_pairs: Any
@@ -185,6 +191,7 @@ class _LvsRunOptions:
     layout_short_nets: Any
     layout_conversion_echo: Any
     source_cards: dict[str, str] | None
+    engine: str = "klayout"
 
 
 def _parse_flatten_reference(
@@ -285,6 +292,7 @@ def _parse_lvs_run_options(
     # inline-extraction only; `abstract_cell_lef` is also accepted alone on
     # the `layout.netlist` shape, disclosure-only (#5842) -- see the parser.
     layout_abstraction = _parse_layout_abstract_cells(layout_spec, request_dir)
+    ignore_devices_in_cells = parse_ignore_devices_in_cells(layout_spec)
     # Issue #4347: `layout.def_net_names`/`def_pins` mirror `klt extract
     # --def-net-names`/`--def-pins` for inline extraction only.
     def_net_names = _parse_layout_def_net_names(layout_spec)
@@ -343,6 +351,12 @@ def _parse_lvs_run_options(
             'catch-all `"*": true` glob included, if that is the intent) '
             "instead of also setting the whole-request combine_devices"
         )
+    # Issue #9923: `apply_resistor_fixed_offset` (default `true`) switches
+    # off the layout deck's post-combine resistor `fixed_offset_ohm`
+    # correction without giving up the deck's device-class recovery. Parsed
+    # unconditionally so a malformed value is a clean request error for every
+    # shape; see `lvs_resistor_offset` for what the two call sites do with it.
+    apply_resistor_fixed_offset = parse_apply_resistor_fixed_offset(options)
     parameter_tolerance = _parse_parameter_tolerance(options)
     # Issue #1928: the resolved `{<device-class>: [<parameter>, ...]}`
     # mapping, or `None` when the option was omitted -- see
@@ -422,6 +436,7 @@ def _parse_lvs_run_options(
         label_layers=label_layers,
         join_same_named_nets=_parse_join_same_named_nets(layout_spec),
         layout_abstraction=layout_abstraction,
+        ignore_devices_in_cells=ignore_devices_in_cells,
         def_net_names=def_net_names,
         def_pins=def_pins,
         def_pins_echo=def_pins_echo,
@@ -435,6 +450,7 @@ def _parse_lvs_run_options(
         combine_devices_enabled=combine_devices_enabled,
         combine_devices_max_attempts=combine_devices_max_attempts,
         combine_devices_per_circuit=combine_devices_per_circuit,
+        apply_resistor_fixed_offset=apply_resistor_fixed_offset,
         parameter_tolerance=parameter_tolerance,
         compare_parameters=compare_parameters,
         device_class_pairs=device_class_pairs,
@@ -456,6 +472,7 @@ def _parse_lvs_run_options(
         layout_short_nets=layout_short_nets,
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
         source_cards=source_cards,
+        engine=engine,
     )
 
 

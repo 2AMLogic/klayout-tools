@@ -97,6 +97,7 @@ from .drc_check_kinds import (
     rule_threshold_fields,
 )
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
+from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
     cell_other_region,
@@ -104,10 +105,7 @@ from .drc_layer_selection import (
     select_other_region,
     selection_empties_every_top_cell,
 )
-from .drc_report_check import (
-    report_checks,
-    resolve_report_deck,
-)
+from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
@@ -2750,7 +2748,7 @@ def _run_check(
             raise DrcError(f"rule '{rule.id}': check '{check}' requires other_layer")
         if check == "enclosing_adjacent":
             return _run_enclosing_adjacent_check(region, other_region, d)
-        edge_pairs = getattr(region, f"{check}_check")(other_region, d)
+        edge_pairs = two_layer_edge_pairs(check, region, other_region, d)
 
         outside_region = None
         if check in _OUTSIDE_CHECKS and rule.report_escapes:

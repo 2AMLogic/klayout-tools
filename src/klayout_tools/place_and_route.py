@@ -297,15 +297,11 @@ from .place_and_route_sta import _spef_sta_script_lines as _spef_sta_script_line
 from .place_and_route_sta import _sweep_macro_libs as _sweep_macro_libs
 from .place_and_route_sta import def_pin_names as def_pin_names
 
-# The OpenROAD stage-output subsystem (issue #8224 split) lives in
-# `place_and_route_stage_output.py`: the per-stage engine-failure message and
-# multicycle check, the antenna-violation count, the placement-routability
-# carry-forward and the `stages[]` entry builder. The five names below are the
-# ones `run_place_and_route` calls itself; they are imported (not called via a
-# qualified `place_and_route_stage_output.<name>`) so
-# `klayout_tools.place_and_route.<name>` keeps resolving for the test suite,
-# same convention as the blocks above and below.
+# Stage-output helpers live in place_and_route_stage_output (#8224). Keep the
+# individual imports so callers of klayout_tools.place_and_route can still
+# access the engine diagnostics and stage metrics they use.
 from .place_and_route_stage_output import (
+    _check_detailed_placement,
     _check_multicycle_error,
     _count_antenna_violations,
     _engine_error_message,
@@ -315,6 +311,7 @@ from .place_and_route_stage_output import (
 from .place_and_route_stage_root import preflight_output_dir
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_unconstrained import unconstrained_warnings
+from .place_and_route_verilog import audit_verilog_port_bindings
 from .place_and_route_warnings import (
     _antenna_repair_warnings as _antenna_repair_warnings,
 )
@@ -698,18 +695,18 @@ def run_place_and_route(
     request = place_and_route_batch_job.with_capacity_wait_override(
         request, capacity_wait_s, selected
     )
+    assert _ownership is not None  # supplied by `owns_run`
     if selected == "batch":
-        assert _ownership is not None
         return place_and_route_batch_single.run_batch(
             request_path,
             request,
             rebuild_corners,
             resume=resume,
             pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
             ownership=_ownership,
         )
     if rebuild_corners is not None:
-        assert _ownership is not None  # supplied by `owns_run`
         return _run_rebuild_corners(
             request_path,
             request,
@@ -996,7 +993,13 @@ def _run_single_corner(
         multicycle,
         post_route_sdf_time_unit,
         timing_margins,
-    ) = _validate_request_level(request, request_dir, corner_override=corner_override)
+    ) = _validate_request_level(
+        request,
+        request_dir,
+        corner_override=corner_override,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+    )
 
     liberty_path, corner, pdk_info = _resolve_liberty(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
@@ -1027,11 +1030,12 @@ def _run_single_corner(
         )
 
         # Size the floorplan using the same masters that OpenROAD will load.
+        cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
             tech_lef=tech_lef,
-            cell_lefs=[cell_lef, *(macro["lef"] for macro in macros)],
+            cell_lefs=cell_lefs,
             netlist_path=netlist_path,
             hdl_toplevel=hdl_toplevel,
         )
@@ -1107,6 +1111,7 @@ def _run_single_corner(
         # Issue #4411: reuse a committed stage under `--resume`; always drop
         # a stale record before (re)running so a crash mid-stage leaves none.
         stage_hash = _resume.stage_input_hash(
+            stage=stage,
             previous_hash=previous_hash,
             request=request,
             script_lines=lines,
@@ -1156,6 +1161,7 @@ def _run_single_corner(
         )
         _check_multicycle_error(completed)
         with completed.diagnostics(PlaceAndRouteError):
+            _check_detailed_placement(stage, completed)
             if completed.returncode != 0:
                 raise PlaceAndRouteError(
                     _engine_error_message(
@@ -1321,6 +1327,7 @@ def _run_single_corner(
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         gds_path = os.path.join(output_dir, f"{hdl_toplevel}.gds")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
+        audit_verilog_port_bindings(def_path, verilog_path, hdl_toplevel, cell_lefs)
         merge_info = _merge_def_to_gds(
             def_path=def_path,
             tech_lef=tech_lef,
@@ -1724,13 +1731,7 @@ def _run_single_corner(
         # -- the tech LEF's native dbu unless `request.output_dbu_um` refined
         # it. `null` unless `stage_reached` is `"route"`, mirroring `gds_path`.
         "gds_dbu_um": gds_dbu_um,
-        # Additive field (issue #996): the `write_verilog`-produced, *as-built*
-        # gate-level netlist -- the design as CTS/timing repair/antenna repair
-        # actually left it, i.e. the netlist the routed `def_path`/`gds_path`
-        # above genuinely implement. `null` unless `stage_reached` is `"route"`,
-        # mirroring those two fields. This is the artifact a golden-reference
-        # digital LVS run should build its reference from; `klt synthesize`'s own
-        # netlist is pre-CTS and is *expected* to diverge from the routed layout.
+        # The as-built LVS reference includes CTS and route-stage repairs (#996).
         "verilog_path": verilog_path,
         # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
         # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
@@ -1828,19 +1829,12 @@ def _run_rebuild_corners(
     pdk_root: str | None,
     ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """Run :func:`_run_single_corner` serially once per ``corners`` entry and
-    aggregate the results into one ``corner_runs`` report (issue #3507).
+    """Run :func:`_run_single_corner` serially per ``corners`` entry into
+    ``corner_runs`` (issues #3507, #7538).
 
-    Request-level problems raise before any unit starts (issue #7538):
-    :func:`_validate_request_level` runs once, before the corner loop, over
-    every corner-independent field (netlist readability, ``hdl_toplevel``,
-    the ``pdk`` shape, ``floorplan``/``library``/``io``/``macros``/
-    ``instance_groups``/``power``/``constraints``, ``seed``,
-    ``target_stage``, the routing/placement knobs, ``post_route_spef``/
-    ``post_route_sdf``, ``portable_paths``, ``output_dbu_um``), and each
-    ``corners`` name is resolved against the cell library's shipped corners
-    below. A unit that then fails is recorded in its own entry and does not
-    stop the others; the top-level ``status`` is ``"failed"`` if any did.
+    :func:`_validate_request_level` runs once before the loop so request-level
+    defects raise a single error; each corner resolves below, and per-corner
+    failures are recorded in their own entries without stopping peers.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     netlist_path = _resolve_netlist(request["netlist"], request_dir)
@@ -1849,9 +1843,10 @@ def _run_rebuild_corners(
     if not isinstance(cell_library, str) or not cell_library:
         raise PlaceAndRouteError("request.pdk.cell_library is required")
 
-    # Issue #7538: one request-level defect, one raised error -- never N
-    # identical `corner_runs[].error` entries.
-    _validate_request_level(request, request_dir)
+    # Issue #7538: fail once on request-level defects before the corner loop.
+    _validate_request_level(
+        request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
 
     deck_hashes: dict[str, str | None] = {}
     for name in corners:

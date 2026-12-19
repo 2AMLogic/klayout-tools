@@ -29,7 +29,8 @@ GIB = 1024**3
 #: MiB unit: on 32 GiB that is a pool of 6, where eight ran before.
 CONSTRAINED_MB = 4.84e9 / mc.MB
 #: The deck report's ``environment`` keys before #8373 (origin/main), for
-#: the unset-option control.
+#: the unset-option control, plus the two launch fields every local deck
+#: run carries since #9908 (``threads_per_worker``, ``ngspice_init``).
 ORIGIN_MAIN_ENVIRONMENT = {
     "engine",
     "engine_host",
@@ -37,6 +38,8 @@ ORIGIN_MAIN_ENVIRONMENT = {
     "klt_version",
     "max_workers",
     "ngspice_binary",
+    "threads_per_worker",
+    "ngspice_init",
 }
 
 

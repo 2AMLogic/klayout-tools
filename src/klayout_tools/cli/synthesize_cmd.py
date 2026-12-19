@@ -401,6 +401,12 @@ def _print_preplacement_repair(stage: dict | None) -> None:
     path = stage["repaired_netlist_path"]
     if path is not None:
         print(f"  repaired_netlist_path: {render_path_field(path)}")
+    if (checks := stage.get("verification")) is not None:
+        instances = checks["deltas"]["instances"]
+        print(
+            "  verified: connectivity, scope, equivalence, determinism; "
+            f"{instances['after'] - instances['before']:+d} instances"
+        )
     print(f"  {stage['disclosure']}")
 
 
@@ -465,6 +471,7 @@ def _print_arithmetic(arithmetic: dict) -> None:
                 _cell(measured.get("area_um2")),
                 _cell(measured.get("delay_ns")),
                 _cell(measured.get("meets_constraint")),
+                _cell(measured.get("scope")),
                 candidate["disqualified_reason"] or "-",
             )
         )
@@ -477,10 +484,11 @@ def _print_arithmetic(arithmetic: dict) -> None:
             "area_um2",
             "delay_ns",
             "meets",
+            "scope",
             "disqualified",
         ),
         rows,
-        left_aligned={0, 7},
+        left_aligned={0, 7, 8},
     )
 
 

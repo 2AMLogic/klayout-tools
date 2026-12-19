@@ -8,6 +8,9 @@ the request (issue #3564), so a committed report could not say whether the
 submit was asked to wait for fleet capacity, for how long, or by whom -- a
 flag, the request file, or nothing at all -- nor what the waiting cost. A
 ``0`` that was asked for read exactly like a setting that was never given.
+Since issue #9930 a ``klt sim`` launch can also take the budget from an
+environment-wide default (``$KLT_BATCH_CAPACITY_WAIT_S``), and ``source``
+says so.
 
 Split out of :mod:`klayout_tools.sim_batch` (file-size ratchet):
 
@@ -16,7 +19,9 @@ Split out of :mod:`klayout_tools.sim_batch` (file-size ratchet):
   ``capacity_wait_s`` that a shard may have had reduced under a shared
   deadline;
 * :meth:`CapacityWait.resolve <CapacityWait.resolve>` -- how the folded request
-  and the CLI flag resolve to it;
+  and the CLI flag resolve to it and, for a ``klt sim`` launch that gave
+  neither, the environment default
+  (:func:`klayout_tools.sim_batch_knobs._resolve_capacity_wait_env`);
 * :class:`CapacityWaitObserved` -- what a job waited through, and
   :class:`CapacityWaitLedger` -- the per-job running total that carries it
   across the ``launch_job`` calls of one invocation (``--capacity-retries``
@@ -34,6 +39,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .sim_batch_contract import _CAPACITY_BACKOFF_BASE_S, _CAPACITY_BACKOFF_CAP_S
+from .sim_batch_knobs import _resolve_capacity_wait_env
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable
@@ -47,9 +53,10 @@ class CapacityWait:
 
     ``requested_s`` is the budget in seconds, before any shard's share of a
     run-wide deadline. ``source`` is ``"flag"`` (``--wait-for-capacity``),
-    ``"request"`` (``batch.capacity_wait_s`` in the request file) or
-    ``"default"`` (neither was given): a ``0`` is a setting that was asked
-    for under the first two and means "not asked" only under the third.
+    ``"request"`` (``batch.capacity_wait_s`` in the request file),
+    ``"env"`` (``$KLT_BATCH_CAPACITY_WAIT_S``, issue #9930) or ``"default"``
+    (none was given): a ``0`` is a setting that was asked for under the
+    first three and means "not asked" only under the last.
     """
 
     requested_s: float = 0.0
@@ -57,7 +64,11 @@ class CapacityWait:
 
     @classmethod
     def resolve(
-        cls, batch_spec: dict[str, Any], requested_s: float, flag: float | None
+        cls,
+        batch_spec: dict[str, Any],
+        requested_s: float,
+        flag: float | None,
+        env: bool = False,
     ) -> CapacityWait:
         """The setting for a request whose flag is already folded in.
 
@@ -66,11 +77,21 @@ class CapacityWait:
         passed): it wins over the request field even at ``0``, a request value
         is ``"request"`` even at ``0``, and with neither the source is
         ``"default"``.
+
+        ``env`` says the request is a ``klt sim`` launch, the one verb whose
+        budget falls back to ``$KLT_BATCH_CAPACITY_WAIT_S`` (issue #9930):
+        with neither flag nor request field, that variable is read -- only
+        then, so it is validated only when it is the value selected -- and a
+        set value is the ``"env"`` budget. Dry runs and operations on
+        existing jobs leave ``env`` off.
         """
         if flag is not None:
             return cls(requested_s, "flag")
         if "capacity_wait_s" in batch_spec:
             return cls(requested_s, "request")
+        selected = _resolve_capacity_wait_env() if env else None
+        if selected is not None:
+            return cls(selected, "env")
         return cls(requested_s, "default")
 
 

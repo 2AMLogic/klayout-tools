@@ -96,18 +96,17 @@ def test_landing_overlapping_own_island_stays_legal(tmp_path):
 
 
 def test_no_legal_landing_lists_self_space(tmp_path):
-    # The only candidate is the fallback point at the strip's centre (3.0,
-    # 0.17): a 1 um strip between via-stitched islands 0.04 um off the pad.
+    li1, mcon = (67, 20), (67, 44)
     gds = _make_macro(
         tmp_path,
         [
-            (MET1, (2.5, 0.0, 3.5, 0.34)),
-            (VIA1, (2.525, 0.095, 2.675, 0.245)),
-            (VIA1, (3.325, 0.095, 3.475, 0.245)),
-            (MET2, (0.0, 0.0, 2.75, 0.34)),
-            (MET2, (3.25, 0.0, 10.0, 0.34)),
+            (li1, (1.0, 0.0, 1.84, 0.34)),
+            (mcon, (1.085, 0.085, 1.255, 0.255)),
+            (mcon, (1.585, 0.085, 1.755, 0.255)),
+            (MET1, (1.0, 0.0, 1.34, 0.34)),
+            (MET1, (1.5, 0.0, 1.84, 0.34)),
         ],
-        [(MET1_PIN, "A", 3.0, 0.17)],
+        [(MET1_PIN, "A", 1.17, 0.17)],
     )
     with pytest.raises(GenComposeError, match=r"no legal landing.*self_space: [1-9]"):
         _blocks(gds, _spec(["A"], {"up_to": "metal3", "grid_um": 5.0}))

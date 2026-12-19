@@ -37,9 +37,21 @@ vocabulary of issues #5747/#2983 and adding only ``terminal_mismatch``,
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from .extract_base import _MIN_PARASITIC_R_OHM
+from .extract_network_mapping import (
+    TerminalMapping,
+    _map_extracted_terminals,
+)
+from .extract_network_mapping import (
+    map_device_terminals as map_device_terminals,
+)
+from .extract_network_mapping import (
+    parse_graph_terminal_position as parse_graph_terminal_position,
+)
 
 #: Conductances below this fraction of the largest are numerically zero
 #: (terminal pairs the reduction left essentially disconnected) and are
@@ -52,20 +64,14 @@ _ZERO_CONDUCTANCE_REL = 1e-9
 #: ``singular_system`` instead of emitting a negative resistor.
 _NEGATIVE_CONDUCTANCE_REL = 1e-6
 
-#: Two device-to-graph-terminal distances closer than this (micrometres) are
-#: a tie. Graph terminal names round positions to 1e-4 um
-#: (``extract_parasitics``), so no finer difference is observable.
-_POSITION_TIE_TOL_UM = 1e-4
-
-
 #: The additive ``parasitics.model.resistance_network`` disclosure text
 #: (issue #6899), set on the report when the reduced-network emission is on
 #: so an ``extraction.model`` citation (e.g. ``klt signoff --manifest``)
 #: can tell a graph-derived network extraction from a series-sum one.
 RESISTANCE_NETWORK_MODEL_NOTE = (
     "opt-in (klt pex --resistance-network): every net whose resistance "
-    "graph solved ok with 3+ terminals and whose device terminals map "
-    "one-to-one onto its graph terminals carries the Kron-reduced terminal "
+    "graph solved ok with 3+ terminals and whose graph ports map to "
+    "its emitted terminals carries the Kron-reduced terminal "
     "network in place of the star (per net: resistance_graph.network); all "
     "other nets keep the model this block describes"
 )
@@ -86,136 +92,6 @@ class ReducedNetwork:
 
     resistors: tuple[NetworkResistor, ...]
     dropped_conductances: int
-
-
-@dataclass(frozen=True)
-class TerminalMapping:
-    """The device-terminal -> graph-terminal assignment of one net:
-    ``graph_indices[i]`` is the graph terminal of device terminal ``i``."""
-
-    graph_indices: tuple[int, ...]
-
-
-def parse_graph_terminal_position(name: str) -> tuple[float, float] | None:
-    """The ``(x_um, y_um)`` encoded in a ``"<kind>@<x>,<y>"`` terminal name,
-    or ``None`` for a name that does not encode a position."""
-    if "@" not in name:
-        return None
-    try:
-        x_s, y_s = name.rsplit("@", 1)[1].split(",")
-        return (float(x_s), float(y_s))
-    except ValueError:
-        return None
-
-
-def _graph_span(positions: Sequence[tuple[float, float]]) -> float:
-    """The largest pairwise distance among ``positions`` (0.0 for one)."""
-    return max(
-        (
-            math.hypot(ax - bx, ay - by)
-            for i, (ax, ay) in enumerate(positions)
-            for bx, by in positions[i + 1 :]
-        ),
-        default=0.0,
-    )
-
-
-def _has_tied_competitor(
-    candidates: Sequence[tuple[float, int, int]],
-    start: int,
-    graph_of: Mapping[int, int],
-    taken: set[int],
-) -> bool:
-    """Whether the candidate at ``start`` is accepted only because of an
-    index tie-break: a later candidate within :data:`_POSITION_TIE_TOL_UM`
-    of the same distance that shares its device (with a still-free graph
-    terminal) or its graph terminal (with a still-unassigned device)."""
-    distance, device_index, graph_index = candidates[start]
-    for other_distance, other_device, other_graph in candidates[start + 1 :]:
-        if other_distance - distance > _POSITION_TIE_TOL_UM:
-            return False
-        if other_device == device_index and other_graph not in taken:
-            return True
-        if other_graph == graph_index and other_device not in graph_of:
-            return True
-    return False
-
-
-def map_device_terminals(
-    graph_terminals: Sequence[str],
-    device_positions: Sequence[tuple[float, float]],
-    *,
-    assigned: Collection[tuple[int, int]] = (),
-) -> tuple[TerminalMapping | None, str | None]:
-    """Keep extracted (device index, graph index) pairs fixed and match the
-    remaining terminals by nearest placement. Refuse conflicts, geometric
-    ties, or placements farther away than the full graph's span.
-    """
-    if not graph_terminals or len(graph_terminals) != len(device_positions):
-        return None, "terminal_mismatch"
-    graph_of = dict(assigned)
-    taken = set(graph_of.values())
-    if not (len(graph_of) == len(taken) == len(assigned)):
-        return None, "terminal_mismatch"
-    if not (graph_of.keys() | taken) <= set(range(len(graph_terminals))):
-        return None, "terminal_mismatch"
-    positions = [parse_graph_terminal_position(name) for name in graph_terminals]
-    if any(p is None for p in positions):
-        return None, "terminal_mismatch"
-    terminal_positions = [p for p in positions if p is not None]
-    span = _graph_span(terminal_positions)
-    candidates = sorted(
-        (
-            math.hypot(gx - dx, gy - dy),
-            device_index,
-            graph_index,
-        )
-        for device_index, (dx, dy) in enumerate(device_positions)
-        if device_index not in graph_of
-        for graph_index, (gx, gy) in enumerate(terminal_positions)
-        if graph_index not in taken
-    )
-    for position, (distance, device_index, graph_index) in enumerate(candidates):
-        if device_index in graph_of or graph_index in taken:
-            continue
-        if distance > span or _has_tied_competitor(
-            candidates, position, graph_of, taken
-        ):
-            return None, "terminal_mismatch"
-        graph_of[device_index] = graph_index
-        taken.add(graph_index)
-    if len(graph_of) != len(device_positions):
-        return None, "terminal_mismatch"
-    return (
-        TerminalMapping(tuple(graph_of[i] for i in range(len(device_positions)))),
-        None,
-    )
-
-
-def _map_extracted_terminals(
-    graph_terminals: Sequence[str],
-    refs: list[Any],
-    owners: Sequence[tuple[int, int, str]],
-) -> tuple[TerminalMapping | None, str | None]:
-    from .extract_terminal_topology import _terminal_star_positions_um
-
-    assigned: set[tuple[int, int]] = set()
-    if owners:
-        ref_indices = {
-            (ref.device().id(), ref.terminal_id()): i for i, ref in enumerate(refs)
-        }
-        port_indices = {name: i for i, name in enumerate(graph_terminals)}
-        try:
-            assigned = {
-                (ref_indices[device, pin], port_indices[name])
-                for device, pin, name in owners
-            }
-        except KeyError:
-            # A face's owner or its port is absent from the emitted net.
-            return None, "terminal_mismatch"
-    return map_device_terminals(
-        graph_terminals, _terminal_star_positions_um(refs), assigned=assigned
-    )
 
 
 def _invert_spd(matrix: list[list[float]]) -> list[list[float]] | None:
@@ -301,7 +177,7 @@ def _reduced_laplacian(
 
 
 def reduce_terminal_network(
-    pair_resistance_ohm: Sequence[Sequence[float | None]],
+    pair_resistance_ohm: Sequence[Sequence[float | None]], *, minimum_ohm: float = 0.0
 ) -> tuple[ReducedNetwork | None, str | None]:
     """The Kron-reduced terminal network of one solved pair matrix.
 
@@ -312,7 +188,7 @@ def reduce_terminal_network(
     terminal subspace (a degenerate matrix, e.g. duplicate terminals, or
     one that is not conditionally negative semidefinite and would demand a
     negative resistor). The returned resistors are in sorted ``(a, b)``
-    index order, ``1 / g`` ohm each.
+    index order. DC verification includes the optional SPICE resistor floor.
     """
     n = len(pair_resistance_ohm)
     if n < 2 or _pair_matrix_unavailable(pair_resistance_ohm):
@@ -328,7 +204,68 @@ def reduce_terminal_network(
     largest = max(g for _i, _j, g in conductances)
     if largest <= 0.0:
         return None, "singular_system"
-    return _resistors_from_conductances(conductances, largest, finite)
+    return _resistors_from_conductances(conductances, largest, finite, minimum_ohm)
+
+
+def _short_device_ports(
+    matrix: list[list[float]], groups: Sequence[Sequence[int]]
+) -> bool:
+    """Update the effective resistances for the ideal shorts within each group."""
+    for group in groups:
+        a = group[0]
+        for b in group[1:]:
+            r_ab = matrix[a][b]
+            if r_ab == 0:
+                continue
+            if r_ab < 0:
+                return False
+            # Store the columns before updating any entry in-place.
+            delta = [row[a] - row[b] for row in matrix]
+            for i in range(len(matrix)):
+                for j in range(i):
+                    voltage = 0.5 * delta[i] - 0.5 * delta[j]
+                    r = matrix[i][j] - voltage * (voltage / r_ab)
+                    matrix[i][j] = matrix[j][i] = r
+    return True
+
+
+def _reduce_mapped_network(
+    pairs: Sequence[Sequence[float | None]], mapping: TerminalMapping
+) -> tuple[ReducedNetwork | None, str | None]:
+    """Short each card's ports and eliminate open landings before Kron reduction.
+
+    For unit current from i to j, V(a)-V(b) is half the difference of
+    R_ib + R_ja and R_ia + R_jb (reciprocity). Shorting a to b subtracts
+    (V(a)-V(b))² / R_ab from R_ij. Apply each short to the updated matrix.
+    An open port draws zero current, so removing its row/column from an
+    effective-resistance matrix already eliminates it electrically.
+    """
+    keep = list(mapping.graph_indices)
+    if mapping.pin_index is not None:
+        keep.append(mapping.pin_index)
+    keep.sort()
+    if len(keep) == len(pairs):
+        return reduce_terminal_network(pairs, minimum_ohm=_MIN_PARASITIC_R_OHM)
+    if _pair_matrix_unavailable(pairs):
+        return None, "pair_resistance_unavailable"
+    if len(keep) < 2:
+        return None, "terminal_mismatch"
+    matrix = [[float(v or 0.0) for v in row] for row in pairs]
+    if not _short_device_ports(matrix, mapping.device_groups):
+        return None, "singular_system"
+    projected = [[matrix[i][j] for j in keep] for i in keep]
+    reduced, reason = reduce_terminal_network(
+        projected, minimum_ohm=_MIN_PARASITIC_R_OHM
+    )
+    if reduced is None:
+        return None, reason
+    return ReducedNetwork(
+        tuple(
+            NetworkResistor(keep[r.terminal_a], keep[r.terminal_b], r.resistance_ohm)
+            for r in reduced.resistors
+        ),
+        reduced.dropped_conductances,
+    ), None
 
 
 def _verify_pair_resistances(
@@ -362,6 +299,7 @@ def _resistors_from_conductances(
     conductances: list[tuple[int, int, float]],
     largest: float,
     expected: Sequence[Sequence[float]],
+    minimum_ohm: float,
 ) -> tuple[ReducedNetwork | None, str | None]:
     """Drop numerically zero conductances, then verify the surviving network."""
     resistors: list[NetworkResistor] = []
@@ -372,7 +310,7 @@ def _resistors_from_conductances(
         if g < _ZERO_CONDUCTANCE_REL * largest:
             dropped += 1
             continue
-        resistors.append(NetworkResistor(i, j, 1.0 / g))
+        resistors.append(NetworkResistor(i, j, max(minimum_ohm, 1.0 / g)))
     if not resistors:
         return None, "singular_system"
     refusal = _verify_pair_resistances(resistors, expected)
@@ -473,27 +411,28 @@ def reduced_network_plan(
         reason = "mom_rlc_override"
     elif variant_dropped_r or variant_dropped_c:
         reason = "parasitic_variant"
-    elif isinstance(graph_report, dict):
-        if graph_report.get("status") == "ok" and terminal_refs:
-            if graph_report.get("resistance_source_reason") == "terminal_count_not_two":
-                mapping, reason = _map_extracted_terminals(
-                    graph_report["terminals"],
-                    terminal_refs,
-                    entry.get("_device_port_owners", ()),
-                )
-                if mapping is not None:
-                    network, reason = reduce_terminal_network(
-                        graph_report["pair_resistance_ohm"]
-                    )
-            else:
-                reason = None  # not a multi-terminal candidate: legacy below
-        else:
-            reason = None  # unsupported/skipped: legacy with its own reason
+    elif (
+        isinstance(graph_report, dict)
+        and graph_report.get("status") == "ok"
+        and graph_report.get("resistance_source_reason") == "terminal_count_not_two"
+        and terminal_refs
+    ):
+        mapping, reason = _map_extracted_terminals(
+            graph_report["terminals"],
+            terminal_refs,
+            entry.get("_device_port_owners", ()),
+            entry.get("_network_external_pins", 0),
+        )
+        if mapping is not None:
+            network, reason = _reduce_mapped_network(
+                graph_report["pair_resistance_ohm"], mapping
+            )
     if isinstance(graph_report, dict):
         reduced_network_report(
             graph_report,
             network,
             reason,
-            emit_selected_resistance=emit_selected_resistance,
+            emit_selected_resistance=emit_selected_resistance
+            and not (entry.get("mom_rlc_r_override") or variant_dropped_r),
         )
     return network, mapping

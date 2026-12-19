@@ -37,9 +37,14 @@ first_stmt() {
 
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not installed"; exit 0; }
 
-for copy in "defaults/.claude/commands/loom/guide-documents.md" "defaults/.agents/skills/loom-guide-documents/SKILL.md"; do
-    f="$REPO_ROOT/$copy"; echo "Copy: $copy"
-    [[ -f "$f" ]] || { fail "$copy exists"; continue; }
+GUIDE_DOCS_SKILL_TMP="$(mktemp)"
+trap 'rm -f "$GUIDE_DOCS_SKILL_TMP"' EXIT
+cat "$REPO_ROOT/defaults/.agents/skills/loom-guide/references"/guide-documents*.md > "$GUIDE_DOCS_SKILL_TMP"
+
+for copy in "defaults/.claude/commands/loom/guide-documents.md" "defaults/.agents/skills/loom-guide/references/guide-documents*.md"; do
+    if [[ "$copy" == *"*"* ]]; then f="$GUIDE_DOCS_SKILL_TMP"; else f="$REPO_ROOT/$copy"; fi
+    echo "Copy: $copy"
+    [[ -s "$f" ]] || { fail "$copy exists"; continue; }
 
     # 1. Placeholder gone; key named.
     grep_lacks "$f" 'tracked separately' "$copy: 'tracked separately' placeholder removed"

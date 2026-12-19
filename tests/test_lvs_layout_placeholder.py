@@ -52,10 +52,12 @@ def _stub_netgen_lvs(monkeypatch, setups: list[str]) -> None:
     real_run = lvs_netgen.subprocess.run
 
     def fake_run(cmd, *args, **kwargs):
-        if cmd[1:3] != ["-batch", "lvs"]:
+        if cmd[1:3] != ["-batch", "source"]:
             return real_run(cmd, *args, **kwargs)
-        setups.append(Path(cmd[-2]).read_text())
-        Path(cmd[-1]).write_text(_NETGEN_MATCH_LOG)
+        script = Path(cmd[-1])
+        setups.append(script.with_name("klt_setup.tcl").read_text())
+        script.with_name("comp.out").write_text(_NETGEN_MATCH_LOG)
+        script.with_name("pins.tsv").touch()
         return fake_completed(_NETGEN_STDOUT_BANNER)
 
     _stub_netgen_which(monkeypatch)
@@ -302,13 +304,10 @@ def test_netgen_direct_source_route_writes_no_layout_exclusion(tmp_path, monkeyp
     def fake_run(cmd, *args, **kwargs):
         if cmd[1:3] != ["-batch", "source"]:
             return real_run(cmd, *args, **kwargs)
-        # The compare's log path is the last word of the script's own `lvs`
-        # line.
-        script = Path(cmd[-1]).read_text()
-        scripts.append(script)
-        Path(script.splitlines()[-1].split()[-1].strip("{}")).write_text(
-            _NETGEN_MATCH_LOG
-        )
+        script = Path(cmd[-1])
+        scripts.append(script.read_text())
+        script.with_name("comp.out").write_text(_NETGEN_MATCH_LOG)
+        script.with_name("pins.tsv").touch()
         return fake_completed(_NETGEN_STDOUT_BANNER)
 
     _stub_netgen_which(monkeypatch)
@@ -325,7 +324,11 @@ def test_netgen_direct_source_route_writes_no_layout_exclusion(tmp_path, monkeyp
     report = run_lvs(json.dumps(request))
 
     (source_script,) = [s for s in scripts if "klt_find_cell" in s]
-    lvs_line = source_script.splitlines()[-1]
+    lvs_line = next(
+        line
+        for line in source_script.splitlines()
+        if line.startswith("set results [lvs ")
+    )
     assert "setup.tcl" in lvs_line
     assert "klt_setup.tcl" not in lvs_line
     assert not _entries(report, "device.placeholder_value")

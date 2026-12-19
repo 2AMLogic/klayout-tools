@@ -458,8 +458,8 @@ carries a top-level `engine`, `deck_file` and `deck_vars`, plus
 PDK resolution ran. Every field the default engine documents keeps its
 meaning, and a **default-engine report is byte-identical** to one produced
 before the flag existed — it does not even carry `engine`. So **no
-`schema_version` bump** (`klt extract` stays at 4). A consumer that wants to
-tell the two apart reads `engine`, whose absence means the curated engine.
+`schema_version` bump**. A consumer that wants to tell the two apart reads
+`engine`, whose absence means the curated engine.
 See `docs/cli/extract.md`'s "Engine" section.
 
 **An opt-in echo field, absent when its flag is, is additive.** Issue #5513
@@ -470,9 +470,8 @@ the report carries a top-level `device_params`
 it is not, the key is **absent** rather than `null`, so a report without the
 flag is byte-identical to one produced before it existed. `warnings[]`'s
 per-class dropped-parameter entries then name only what is *still* not
-carried. Every existing field keeps its meaning: **no `schema_version` bump**
-(`klt extract` stays at 4). See `docs/cli/extract.md`'s "Carrying measured
-parameters".
+carried. Every existing field keeps its meaning, so **no `schema_version` bump**.
+See `docs/cli/extract.md`'s "Carrying measured parameters".
 
 **A diagnostic field present only when it has a finding is additive the
 same way.** Issue #9407 added `klt extract --parasitics`'s
@@ -486,17 +485,43 @@ documented field changes, so **no `schema_version` bump**. A consumer must
 treat the key as optional. See `docs/cli/extract.md`'s "Leg-resistance
 spread across matched devices".
 
+**A new per-net integrity finding and its summary counter are additive; the
+leg-value change they accompany is disclosed by the revision field.** Issue
+#9918 added `poly_dominance` to every `klt extract --parasitics`
+`parasitics.nets[].integrity` block (a status object in the `open` /
+`capacitance` manner: `status` (`flagged`, `expected`, `pass` or
+`not_applicable`), `cause`, `poly_resistance_ohm`, `metal_resistance_ohm`,
+`poly_dead_end_ohm`, `gate_terminal_count`, `non_gate_terminal_count`,
+`non_gate_terminals` -- a census of the legs the net emits, so a terminal
+left on the hub by `drop-r` / `drop-r-body` is in neither count --
+`details_truncated`, `reason`) and `poly_dominant_nets` to the
+`parasitics.integrity` summary — and, through `klt pex`'s verbatim
+propagation, to `extraction.parasitic_integrity` and its summed multi-top
+form. No field was removed, renamed or retyped, so **no `schema_version`
+bump**; a consumer must treat the counter as optional on reports written
+before the change (`klt pex`'s multi-top sum emits it only when a leg's
+report carries it). For a mixed net, a `null` `poly_dead_end_ohm` means no
+measurement was available. Zero means the analysis found no removable
+dead-end poly. The same change moves the dead-end part of a lumped
+star's poly term onto its MOS gate legs, which alters the leg values in
+`parasitics.nets[].terminals[]` (`resistance_ohm`) — not a net's
+`resistance_ohm`, `by_layer[]` or any capacitance — on a net that mixes gate
+and non-gate terminals, and that is what `parasitics.model_revision` `4`
+discloses, per "a change to extracted *values* is disclosed by a revision
+field" below. See `docs/cli/extract.md`'s "The model: a star topology" and
+"Parasitic network integrity" sections.
+
 **An identity key added to an already-shipped per-entry list is additive;
 the value change it exists to disambiguate is disclosed by the revision
 field.** Issue #9516 added `net_id` to every `klt extract --parasitics`
 `parasitics.nets[].coupled[]` entry: the counterpart's own
 `parasitics.nets[].net_id`, which tells two same-labelled islands apart
 where `net` alone names both. No field was removed, renamed or retyped, so
-**no `schema_version` bump** (`klt extract` stays at 4); the key is absent
-only from reports written before the change. The same change moved the
+**no `schema_version` bump**. The key is absent only from reports written
+before the change. The same change moved the
 overlap between two same-labelled nets from ground capacitance to a real
 coupling capacitor, which alters extracted values on such layouts, and that
-is what `parasitics.model_revision` (now `3`) discloses, per "a change to
+is what `parasitics.model_revision` (now `4`) discloses, per "a change to
 extracted *values* is disclosed by a revision field" below; a layout without
 a repeated label reports the same values as before. See
 `docs/cli/extract.md`'s "Vertical-overlap coupling capacitance" section.
@@ -560,8 +585,9 @@ Issue #5747 likewise adds `fallback_reason` (`string | null`) to each
 `extraction.resistance_graph.nets[]` entry of `klt pex --resistance-graph`:
 `null` when `resistance_source` is `graph`, otherwise the reason the legacy
 scalar was kept (the first diagnostic `code` of an `unsupported` graph, else
-`resistance_source_reason`). Output without the flag is unchanged; no
-`schema_version` bump.
+`resistance_source_reason`). `terminal_mismatch` covers a two-port scalar
+candidate whose ports have the same owner or conflicting ownership. The
+field is opt-in and the `schema_version` stays the same.
 Issue #6964 likewise adds `caps` (`{max_terminals, max_cells, max_nodes,
 max_edges}`, integers) to `extraction.resistance_graph` of `klt pex
 --resistance-graph`: present only when a `--resistance-graph-max-*` flag was
@@ -828,6 +854,23 @@ Every other request's report is byte-identical to before;
 `docs/schemas/lvs-response.schema.json` describes both fields. See
 `docs/cli/lvs.md`'s "Reference net ties: `hints.short_nets.nets`".
 
+`klt lvs`'s `abstracted_cells[].resolution_source` value set grows by two
+(issue #9929), an additive widening with no `schema_version` bump. A cell
+whose pins `layout.abstract_cell_pins` declared (issue #9145) used to
+report `in_cell_labels`, the value of a cell that draws those labels in the
+file: inline extraction draws the declared texts into the loaded layout
+before they are read, which lost their provenance. It now reports `request`
+when the request drew every label the cell resolves and
+`in_cell_labels+request` when the file draws some too. `in_cell_labels` and
+`lef_abstract` keep their meaning, a declared point that only repeats a
+label the cell draws changes nothing, and the LEF merge stays disclosed by
+`lef_path`. `klt extract` declares no pins and never emits the new values.
+`--check --rerun` of a report committed before this change for a declared
+cell is `drifted` on `abstracted_cells[].resolution_source` alone: the
+corrected value, with the verdict unchanged.
+`docs/schemas/lvs-response.schema.json` does not enumerate the field. See
+`docs/cli/lvs.md`, "Mixed-level LVS".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,
@@ -845,7 +888,13 @@ delay operands does not count — it is removed as `iopath_empty_delay`, issue
 #9644), the run is refused before the build (exit 1) and
 `error.sdf.dropped.iopath_cond_expression` carries `count` and `arcs` for
 those twinless arcs only, so a success report's class always has delay-bearing
-`IOPATH` coverage for each arc it lists. A run with no such
+`IOPATH` coverage for each arc it lists. Issue #9917 corrects the premise that
+Icarus binds a simple `COND D` / `COND D==1'b1` or `CONDELSE` entry to the
+`specify` `if` (it applies none of them), adds the `iopath_cond_unsupported`
+class for those entries with `count`, `reason` and `arcs` the same way, and
+extends the refusal to them: a conditional arc with no twin is refused under
+each class it carries, and `error.sdf.dropped` holds a per-class `count` and
+`arcs`. A run with no such
 arc never carries the class, so **no `schema_version` bump**. A consumer
 must keep treating `dropped` as an open map and read `arcs` as optional. See
 `docs/cli/functional-verification.md`'s "SDF back-annotation" section.
@@ -1221,6 +1270,39 @@ launch made during `--resume` reports its own values. Additive fields only; no
 `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md), "Three budgets, and
 the fleet's whole-job ceiling".
 
+A `mode: "decks"` batch report carries the same object (issue #9944): on the
+`environment.remote` of the one job the reporting client launched, whichever
+way the job ended, and on each `shards[]` entry of a split run for the slice
+this client launched -- a slice held back or never launched has no key. The
+precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_s`
+> `$KLT_BATCH_CAPACITY_WAIT_S` > unset, and `source` says `flag`, `request`,
+`env` or `default` accordingly. A report collected with `--attach` omits the
+key. Additive field only; no `schema_version` bump.
+
+**Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
+carries, for every run that launched units, the launch configuration a
+corner report does:
+`environment.threads_per_worker` (the pin klt launched each pending unit
+with; absent when the ambient environment decided) and
+`environment.ngspice_init` (`{source, lines, sha256}` of the init klt
+generated -- `thread_pin` for the pin alone, `request` when declared
+`options.ngspice_init` lines follow it; `null` when klt generated none, since
+what ngspice then read, a unit's own staged `.spiceinit` or the host's
+`~/.spiceinit`, is not observed). A single-job `batch` report -- the worker's
+own, collected -- exposes both through
+`environment.remote.worker_environment` (`threads_per_worker`, a
+positive integer or `null`; `ngspice_init`, the same bounded shape as a
+corner job's or `null`), read from the collected worker report -- for a
+failed job that left a usable one too. A split report keeps each shard's own
+`threads_per_worker` and `ngspice_init` beside its `unit_ids` on every
+`environment.remote.shards[]` entry, on `--attach` as well, and carries
+neither at the top level: one shard pins where another does not. Missing
+evidence stays `null` -- an older runner, a job whose units are reported from
+their completion records, a shard that collected nothing -- and the client's
+own request is never the fallback. The fields describe the launch
+configuration; a caller init line or a netlist `.control` command can override
+the pin afterwards. Additive fields only; no `schema_version` bump.
+
 `klt sim --backend batch --dry-run`'s `published_runner.images[]` entries
 (issue #5851) gain the additive `ngspice_version` and `pdk_snapshot` fields
 each AMI-manifest image publishes, `null` for a legacy entry — the same
@@ -1316,10 +1398,19 @@ omitted entirely (never an empty list) for every reference form that reads no
 pin-order source. A file under the resolved PDK root is recorded as the
 string `"$PDK_ROOT/<relative>"` (issue #5812) rather than an absolute host
 path, so a committed report does not leak where the PDK is installed (the PDK
-identity is in `provenance.pdk`); a `reference.pin_order_files` entry outside
-the PDK root stays absolute unless the request sets `portable_paths: true`.
-Same field and type, no `schema_version` bump. See
-[`docs/cli/lvs.md`](cli/lvs.md)'s "Digital gate-level LVS".
+identity is in `provenance.pdk`); a file inside the request's checkout is the
+`{"path": "<repo-relative>", "scope": "repo"}` envelope every other input path
+of the report uses (issue #9778), which `klt lvs --check` resolves from the
+committed report's own repository, so the report verifies from any clone. A
+file in neither scope (or with no checkout at all) stays absolute unless the
+request sets `portable_paths: true`, which records it as
+`{"path": null, "scope": "external"}`; that digest is then `unverifiable`
+under `klt lvs --check` unless `--pin-order-file INDEX=PATH` supplies the file
+or `--skip-external-pin-order` waives it (issue #9886). Both
+`reference_conversion.pin_order_files`
+and the library's hashed `includes[].path` entries follow these rules. The
+schema accepts both string and envelope paths at these fields. See
+"Digital gate-level LVS" in the [LVS CLI reference](cli/lvs.md).
 
 Since issue #8493 the same token is how `klt drc --engine klayout` records the
 deck it ran (`deck`, `native_deck.deck_file`) and `klt lvs --engine
@@ -3434,10 +3525,10 @@ once, it is a public, versioned contract in its own right, because the
 envelope `--attest` emits pins its raw-byte hash and a fleet of block repos
 depends on its meaning staying fixed:
 
-- The inventory carries its own `schema_version` (currently `1`),
-  independent of `klt signoff`'s output `schema_version`. A build refuses
-  (exit `1`) any version it does not read rather than guessing at its
-  semantics.
+- The inventory carries its own `schema_version`, independent of `klt signoff`'s
+  output `schema_version`. New inventories use version `2`, and this build
+  reads versions `1` and `2`. A build refuses (exit `1`) any version it does
+  not read rather than guessing at its semantics.
 - Within a version, the inventory is **closed**: unknown top-level fields
   are refused, so a typo cannot silently drop a check. Adding a new optional
   field or a new item therefore lands as a new inventory `schema_version`,
@@ -3621,6 +3712,7 @@ attest`'s stream checks.
   | `drc` | `klayout_unavailable` | `--engine klayout` (issue #3076): the standalone `klayout` application binary is missing or could not be launched (run or `--min-klayout-version` probe) — the second opinion could not run. Exit `1`, never a verdict; not a bad-input error. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `negative_control_failed` | `--negative-control` (both engines): the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. Any other error of the fixture run keeps its own code and is prefixed `negative control '<path>': ` (issue #8218). See [docs/cli/drc.md](cli/drc.md) "Negative control". |
+  | `drc` | `batch_job_failed`, `batch_job_timeout` | `--backend batch`: the job failed (the runner's own `timeout` killed `klt drc`, exit 124) or the fleet stopped it, so no report came back. Nothing ran locally. When at least one rule had completed, `error` also carries `partial_report` (the path of a `klt.drc.partial/1` artifact holding the completed rules' findings, the pending rule ids and a `--rules` continuation) and `partial_rules` (`completed`, `skipped`, `pending` counts and the `interrupted` rule id), or `partial_report_error` when it could not be written (issue #9786, additive; absent otherwise). See [docs/cli/drc.md](cli/drc.md#partial-results-after-a-timeout). |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
   | `cut` | `nothing_removed` | The `--remove-layer` rules (narrowed by `--remove-box`) matched no shape in the edited cell, so nothing was removed and no output file was written — an unchanged copy must not be committed as a negative control. Not retryable: the request's cell, layers or box must change. Every other `klt cut` error (unknown cell or layer, a malformed box, an `--output` that is the input) carries no code. See [docs/cli/cut.md](cli/cut.md) (issue #9567). |
@@ -4077,21 +4169,29 @@ extraction-to-simulation loop: the lumped `resistance_ohm` a `legacy` net
 keeps is a series sum of *all* the net's fragments, so a tree-routed net's
 total overstates the terminal-to-terminal path (stub arms to terminals
 carrying no DC current are summed in), and nets with three or more terminals
-always keep `legacy` — the pair matrix is what a caller reads for the path
-resistance between two named terminals there. No existing field changes
+keep the `legacy` scalar. The pair matrix gives the path resistance between
+two named terminals there. With the graph flag alone, PEX uses that scalar
+in the netlist even when the multi-terminal graph solved. No existing field changes
 name, type or meaning, output without the flag stays byte-identical, so
 **no `schema_version` bump**. See [`cli/pex.md`](cli/pex.md) and
 [`cli/extract.md`](cli/extract.md)'s "Terminal-aware resistance graph"
 section.
+
+With `--resistance-graph`, `extraction.resistance_graph.graph_derived_nets`
+and `legacy_nets` count entries in `nets[]`, including skipped and
+unsupported graphs (#9965). The graph flag alone counts the scalar
+`resistance_source`. Network mode counts `network.written`, with both
+`scalar` and `reduced` contributing to `graph_derived_nets`. The same
+rule applies to the combined extraction and to each `tops[].extraction`.
 
 ### `klt pex --resistance-network` per-net network disclosure (issue #6899)
 
 `--resistance-network` (requires `--resistance-graph`) writes the
 Kron-reduced terminal network of the solved graph in place of the star for
 every net whose graph solved `ok` with three or more terminals and whose
-device terminals map one-to-one onto its graph terminals, so a tree-routed
-net's stub arms stop adding series resistance to the current path. The
-additive fields, all absent without the flag (byte-identical output):
+graph ports can be mapped to its emitted terminals. Several owned faces or
+landings can share a card terminal. Other one-sided landings can remain
+internal to the reduction. The flag adds the following fields.
 
 - `parasitics.nets[].resistance_graph.network` (from `klt extract`, echoed
   verbatim into `extraction.resistance_graph.nets[].network`):
@@ -4101,13 +4201,12 @@ additive fields, all absent without the flag (byte-identical output):
   two-terminal graph net kept issue #4037's `selected_resistance_ohm`) or
   `legacy`. `fallback_reason` reuses issue #5747's vocabulary
   (`resistance_source_reason`, first `unsupported` diagnostic `code`) and
-  adds only `terminal_mismatch` (the one-to-one device-terminal mapping
-  failed, or position cannot decide it: two terminals of one device on the
-  net share that device's single position), `mom_rlc_override` (a
+  uses `terminal_mismatch` when ownership, pin location or the remaining
+  placement match prevents reduction. It also reports `mom_rlc_override` (a
   `--mom-rlc-resistance-ohm` substitution won) and `parasitic_variant` (a
-  `--parasitic-variant` drop kept the star), which it cannot express. A
-  written reduced network reproduces every `pair_resistance_ohm` entry within
-  1e-6 relative tolerance. A disconnected filtered network reports
+  `--parasitic-variant` drop kept the star) for emission-time overrides. A
+  written reduced network reproduces the pair resistances between retained
+  terminals after applying their ownership ties, within 1e-6 relative tolerance. A disconnected filtered network reports
   `pair_resistance_unavailable`, and an inaccurate connected reduction reports
   `singular_system`. Both keep the existing fallback model. The net's ground
   capacitance splits equally across its terminal nodes (the documented
@@ -4226,7 +4325,7 @@ comparer still paired. The key is **omitted, never `null`**, when nothing
 was located, on every other category, for a pre-extracted `layout.netlist`
 compare (no layout was read), and on `"engine": "netgen"` /
 `"klayout-runset"`; an entry that carries none is byte-identical to its
-pre-issue shape, so **no `schema_version` bump** (`klt lvs` stays at `2`).
+pre-issue shape, so **no `schema_version` bump**.
 `status`, `mismatch_count`, `category_counts` and every existing entry field
 are unchanged; the shipped `lvs-response` schema describes the field.
 `klt lvs --check --rerun` compares it like any other field, except against
@@ -4236,6 +4335,33 @@ database (`.lyrdb`) beside the report and changes nothing in the envelope
 (never combinable with `--check`; an unwritable `PATH` is the usual error
 envelope at exit `1`). See [`cli/lvs.md`](cli/lvs.md), "`net.merged` /
 `net.split`: layout locations and `--markers`".
+
+### `klt lvs` net rows: owning circuit and layout anchor (issue #9810)
+
+Every pair-shaped net object of the `"klayout"` engine -- each
+`mismatches[].net` and each `net_correspondence[]` row -- gains four optional
+keys beside the ids of #5833/#9342: `layout_circuit` and `reference_circuit`
+(string or `null`, the name of the circuit that side's net belongs to, read off
+the compare scope the pairing was logged in), `layout_anchor` (object or
+`null`) and `reference_anchor` (always `null`). `layout_anchor` is the
+`{cell, layer, datatype, bbox_um: {left, bottom, right, top}}` payload of a
+`layout_locations` item without its `net` name: one deterministic conductor
+bounding box **of that very net**, in top-cell coordinates, in micrometres, so
+nets that share a name, a `layout_id` and a circuit still get different
+anchors. It is `null` for a missing layout net, a net with no conductor shape
+(a substrate net), and every row of a run whose layout was not extracted inline
+(`layout.netlist` reads no layout); `reference_anchor` is `null` because the
+reference input is a netlist. The anchor is a position in this run's extraction,
+not an identity across extractions (issue #5735). The keys are **omitted** on
+`"engine": "klayout-runset"` and `"netgen"`, whose rows keep their own shapes,
+and every `"klayout"` row carries all four, `null` where a side has nothing to
+say -- including the producers that name nets only (`hints.rejected`,
+`net.supply_fragmented`, the pre-compare `device.combine_incomplete`). All four
+are declared as optional properties in the shipped `lvs-response` schema and the
+`schema_version` is unchanged (additive, **no bump**). `klt lvs --check --rerun`
+tolerates a version-3 report that lacks them (a key the committed row never
+carried cannot have drifted) and compares a key it does carry like any other
+field. See [`cli/lvs.md`](cli/lvs.md), "`net_correspondence[]` entries".
 
 ### `klt render --preset` / `--pdk` (issue #9383)
 

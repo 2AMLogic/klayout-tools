@@ -2298,6 +2298,7 @@ a second resync at the same release writes nothing.
 | `.gitignore` | only the Loom-managed block is merged (as `loom-daemon update-gitignore` does), and only when the file exists. The file is never listed in `installed_files` |
 | `.github/labels.yml` | only the block between `# BEGIN LOOM LABELS` and `# END LOOM LABELS` is replaced from the release (#11033); every byte outside it is kept, so a consumer's own labels above or below survive. With no markers the block is appended; with no file the release's file is written. Malformed markers (a second BEGIN or END, END before BEGIN, a lone or near-miss marker) leave the file untouched, log a warning, and make `resync-payload` and `resync-installed.sh` exit 1. The file is never listed in `installed_files`. Live forge labels are never deleted here: that is `loom-daemon labels migrate --apply` |
 | `.claude/settings.json` | missing project-level Loom hook entries are added (#13793) for each hook script under `.loom/hooks/`, from a table in `loom-daemon/src/init/hook_wiring.rs` that a test keeps equal to `scripts/install/provision-hooks.sh`. A hook counts as wired only when a command under the same event contains `.loom/hooks/<name>` (a Repo Skills path does not). Additive and idempotent: nothing is removed or reordered. A file that is not a JSON object, or whose `hooks` shape is unexpected, is left as it is and reported. Never listed in `installed_files` |
+| `.agents/hooks.json` | when `.loom/hooks/guard-agy-bridge.sh` is staged, creates the file if absent or idempotently merges only the top-level `"loom-guards"` bundle (wiring `PreToolUse` and `Stop` to `../.loom/hooks/guard-agy-bridge.sh`, #17277, #17375) while preserving sibling top-level keys. Invalid JSON, non-objects, non-UTF-8 files, symlinks (`.agents` or `.agents/hooks.json`), pinned paths, and gitignored paths are left untouched; unreadable or invalid files are skipped and reported. Never listed in `installed_files` |
 | `.loom/CLAUDE.md`, `.loom/AGENTS.md` | written as the release's template renders, which depends on nothing per install (#16398: the templates carry no placeholder and their link targets are already relative to `.loom/`), so an unchanged template changes nothing. Only when the file exists; a guide installed from an older template, date line included, is brought up to it |
 | files in `defaults/.loom-retired.list` | removed when present, whether or not `installed_files` lists them |
 | `installed_files` entries whose file is already gone and for which the resync staged nothing | dropped from the manifest (#16309), on the surfaces a resync records ownership of. This is the daemon's form of `resync-installed.sh`'s #14012 prune, which never runs when the script hands the run to `resync-payload` for want of a source tree. Eligibility is read off what the resync staged, not off what the release ships (#16336): a listed file gone from disk that the resync stages is a copy gap it restores, and its entry stays; an entry for a `.claude/README.md` or `.github/CONFIGURATION.md` the repo removed, or under a `.claude/agents/` directory it no longer has, is dropped, because no resync stages or recreates those (copied only when present), while an agent missing from a directory that is there is restored and kept. The shell prune keeps such an entry (it asks whether the `defaults/` source is gone). A pinned path, a marker-gated skill and a guide are never pruned. The prune alone makes a run non-empty (the metadata is re-stamped; `--dry-run` names each entry and exits 2) |
@@ -2354,7 +2355,7 @@ a release with these surfaces is the fleet floor.
 The daemon merges its own `chore(loom): resync installed Loom to vX` PR, with no
 Judge or Champion, when a **strict** proof holds and checks are green on the
 same head: every changed file is an added/modified byte-copy (blob SHA) of its
-`defaults/` counterpart at tag `vX`, except the four paths with no counterpart
+`defaults/` counterpart at tag `vX`, except the five paths with no counterpart
 listed below (`.loom/roles/<f>` maps to `defaults/roles/<f>`,
 `.agents/skills/<f>` to `defaults/.agents/skills/<f>`), the single-file surfaces
 `resync-installed.sh` copies one `sync_one` each included (#16131): each has an
@@ -2367,7 +2368,7 @@ read through the link, to its target's blob (#16338): `resync-installed.sh`
 copies it dereferenced, while the forge reports the link as a file carrying
 the link's own blob, which never equals the copy's. A target outside
 `defaults/`, absent, itself a symlink, or an unreadable link or target holds,
-naming the path. `waiver.rs::prove` checks four paths that have no counterpart to
+naming the path. `waiver.rs::prove` checks five paths that have no counterpart to
 byte-compare. Removing or renaming any of them holds the PR.
 
 - For `.claude/settings.json`, the daemon reads the release's declaration in
@@ -2380,6 +2381,23 @@ byte-compare. Removing or renaming any of them holds the PR.
   replaced by the tag's block (`labels_block`, #16325).
 - `.gitignore` may only add lines from the daemon's `EPHEMERAL_PATTERNS`
   (`gitignore_additions`, #16325).
+- For `.agents/hooks.json`, the Antigravity hook registration (#17427), the head
+  must be the base with only its top-level `loom-guards` key replaced by the
+  bundle the release generates, or that bundle alone when the PR adds the file;
+  every sibling key and value must be the base's. The bundle is read from the
+  tag's own `defaults/scripts/resync-installed.sh` (`ensure_agents_hooks_json`'s
+  `jq -nc` object literal, parsed as data and never executed), so a daemon older
+  than the tag proves the release's bundle rather than its own, the way
+  `resync_pr_scope` does (`_resync_agents_hooks_wiring`, #17377). The head's
+  `.loom/hooks/guard-agy-bridge.sh` must be byte-identical to the tag's
+  `defaults/hooks/guard-agy-bridge.sh`, as the installer writes nothing without
+  it (`hooks_json_wiring`). A registration that is not refreshed, an edited or
+  extra guard entry, a changed, added or removed sibling key, a status the base
+  disagrees with, a base or head that is not a JSON object, a missing or
+  different bridge, or a tag that does not declare its bundle as data holds.
+  Like the two co-owned files, the proof runs in both the strict and the
+  non-strict waiver; `resync_surface_parity_tests.rs` holds the installer's
+  surfaces to this install set, so a new one cannot ship refused.
 - `.loom/install-metadata.json` may be added or modified in place. `prove`
   checks that the head's `loom_version` matches the version in the PR title.
 
@@ -2405,18 +2423,43 @@ the non-strict proof still byte-checks only the kept set. `forge resync-waiver
 the same fields and `retired_removed`.
 
 A **removal** lands on the strict proof only as a retirement the installer
-itself makes (#16535), and only for the Loom kind. `resync-installed.sh`'s
-`remove_retired_files` deletes a path when `defaults/.loom-retired.list` names
-it. The proof requires an entry in the list **at the tag** that resolves to
+itself makes (#16535), and only for the Loom kind. Two installer mechanisms
+retire files: `resync-installed.sh`'s `remove_retired_files`, which deletes a
+path when `defaults/.loom-retired.list` names it, and `retire_agent_skills`
+(#12507), which derives retired `.agents/skills/loom-<name>/SKILL.md` mirrors
+from the `<!-- loom-managed-skill -->` ownership marker without listing them in
+`defaults/.loom-retired.list` (#16670). For a listed payload path, the proof
+requires an entry in `defaults/.loom-retired.list` **at the tag** that resolves to
 the exact installed destination (for example,
-`commands/loom/<f>` maps to `.claude/commands/loom/<f>`). A complete Git tree
-listing at the tag must confirm the absence of its `defaults/` counterpart,
-and the PR **base** must have held a **regular file** at the destination (git mode `100644` or `100755`, read
+`commands/loom/<f>` maps to `.claude/commands/loom/<f>`), a complete Git tree
+listing at the tag confirming the absence of its `defaults/` counterpart,
+and a **regular file** at the destination in the PR **base** (git mode `100644` or `100755`, read
 from the tree — the contents API follows a symlink and calls it a file).
-Everything else refuses, fail closed: a path the list does not name, a
-counterpart still at the tag, a list that is absent or unreadable at the tag, a
+For a `.agents/skills/loom-<name>/SKILL.md` removal, the proof requires a
+complete Git tree listing at the tag confirming `defaults/.agents/skills` is
+present while `defaults/.agents/skills/loom-<name>` is absent, and a regular
+file at the destination in the PR base whose content carries
+`<!-- loom-managed-skill -->` (leaving consumer-authored or detached `SKILL.md`
+files refused). The installer retires nothing unless the release ships at least
+one readable `loom-*/SKILL.md` carrying that marker, so the proof also reads
+the tag's `defaults/.agents/skills/loom-*/SKILL.md` files (once per proof) and
+refuses when none carries it.
+
+**Mode-only changes.** GitHub's `/pulls/{number}/files` omits `"sha"` (`null`)
+for an executable-bit-only update (`100644 -> 100755`). The proof then resolves
+the head blob from the PR head after verifying, from `git/trees`, that the head
+entry is a regular file (never a symlink). Because git gives both modes the same
+blob, it also compares the head's executable bit with what the installer
+produces: the native resync copies the tag file's mode (so a `100755` base
+becomes `100644` when the tag's file is `100644`) and then adds `+x` to every
+`*.sh` under `.loom/hooks`, `.loom/scripts` and `.loom/bin`. The expected result
+is executable when the tag's file is `100755` (a symlink is judged by its
+target) or the path is such a shell script, and the base mode is not consulted. A head
+whose executable bit differs refuses.
+Everything else refuses, fail closed: a path neither mechanism covers, a
+counterpart still at the tag, a list or tree that is absent or unreadable at the tag, a
 rename, a path with no `defaults/` mapping (the installer retires nothing
-else), and a base the proof cannot verify — **absent, unreadable, a submodule,
+else), a `SKILL.md` without the marker, and a base the proof cannot verify — **absent, unreadable, a submodule,
 or a symlink**. A symlink is the case that matters: the installer skips one
 (`-L`) and keeps the consumer's link to a file the release retired, so a PR
 deleting it is a hand removal. A **merge-gate path is never admitted as a
@@ -2424,7 +2467,8 @@ removal** (`*judge*`, `*champion*`, `merge-pr.sh`, …): a gate cannot vouch for
 its own deletion, so `scripts/experiments/judge-fanout-corpus-runner.sh`, which
 the list names, keeps the human hold, while `.loom/scripts/tests/` decides
 nothing at merge time and its retirements land like any other. A retired path
-pinned in `.loom/resync-ignore` holds, as every pinned path does. A verified
+pinned in `.loom/resync-ignore` (including `agents-skills/loom-<name>/SKILL.md`)
+holds, as every pinned path does. A verified
 kept-set retirement can be the PR's only change. The merge comment lists
 each admitted removal as an exception to the byte-identical
 claim and says what proved it instead; a removal is never a `path: sha`
@@ -6439,17 +6483,6 @@ concurrency ceiling 5" and share it with the team:
       "archiveDir": "~/.loom/transcript-archives",
       "sinks": ["local"]
     },
-    "ciTelemetry": {
-      "enabled": true,
-      "org": "2amlogic",
-      "intervalSecs": 120,
-      "excludedRepos": [],
-      "logCaptureEnabled": false,
-      "logCaptureMaxBytes": 5242880,
-      "logCaptureExcludedRepos": [],
-      "journalRotateBytes": 268435456,
-      "journalRotateKeep": 2
-    },
     "sweepOutcomeWriteback": {
       "enabled": false
     }
@@ -6516,7 +6549,7 @@ knobs not yet audited here.
 | `autonomous.workFinder.gatherConcurrency` | — | `8` | How many repos the step gather lists at once (#12256). The forge half of each repo's gather (the item and open-PR listings, hold markers, blocker states, the landed pre-filter, CI at a Judge head) runs on up to this many threads; each keeps the tick's read deadline (`tickDeadlineSecs`) and its starvation rules, and repos are taken in walk order, so a deadline still skips from the end. Stage-entry lookups, weighing and the draw stay serial and run in walk order, so the draw does not depend on which listing answered first. `1` restores the serial gather. Positive integer, at most 32; anything else uses the default. **Direct backend only (#12307, #12312):** the direct backend is the default (a daemon with no `forge.mirror` block always uses it); with `forge.mirror.discovery = "worklist"` the gather reads the tick's one in-memory snapshot, so the key is ignored (the gather is serial) and a one-time warning says so. **Hot-applies** (read at each tick) |
 | `autonomous.workFinder.spawnConcurrency` | — | `4` | How many step spawns the work finder's draw runs at once, each in a different repo (#12298). The draw fills its slots in rounds: each round draws one candidate for up to this many open slots, never two in one repo, runs the one-merge-per-repo gate for them in draw order, then spawns them together, so their resolvers, pre-claims and account-selection polls overlap. The child launches themselves stay serialised host-wide, at least `dispatchStaggerMs` apart across all repos (the #3887 startup-race gap, which is otherwise kept per repo), so a round never starts several children within milliseconds. Results are applied in draw order, and a refused slot draws again in the next round. Within one repo, claims and step-ledger writes stay one at a time and in order; `workFinder.maxConcurrent` and the free slots bound the tick. Before each round the shared GitHub rate-limit breaker is checked: when it has tripped since the tick started, the round is not spawned, its drawn candidates wait for a later tick (`deferred_capacity`, detail `rate_limit_breaker`), and the tick span records `loom.dispatch.spawn_hold`. `1` restores the serial spawns. Positive integer, at most 16; anything else uses the default. **Hot-applies** (read at each tick) |
 | `champion.mergeConcurrencyPerRepo` | `LOOM_CHAMPION_MERGE_CONCURRENCY` | `1` | How many Champion merge steps (`champion_merge` and `champion_hold_reevaluate`, which spawn the same role) may run at once in one repo (#13026). `1` is the serial lane of design §6: a second merge step in the repo leaves the draw pool as `merge_in_flight`. With N > 1 the repo defers its merge steps only once this host and the peers together have N merges in flight, and one tick spawns at most the free slots. `merge-pr.sh`'s head/base re-check and required-check freshness guard remain the only merge gate: a merge whose base moved re-validates or refuses. Set it in fleet `config.defaults` or per repo. Positive integer; zero, negative, fractional or non-numeric values use the default. Peers' merges count through the peer claim view, so the limit is fleet-wide only while peers are reachable (best effort, as before). The tick span records `loom.champion.merge_concurrency` (the largest value among the tick's repos) and `loom.champion.merges_in_flight`. **Queue-mode repos scale it with demand (#13367):** with `champion.mergeMode: queue` the effective limit is `clamp(ceil(eligible / laneK), configured value, 5)`, where `eligible` is the repo's `champion_merge` pool this tick, `laneK` is `autonomous.roleRunner.demandWidth.laneK` (default 10) and `5` is GitHub's default `max_entries_to_build` (the ruleset is not read per tick); the configured value is the floor, and a direct-mode repo keeps it unchanged. An approved PR flagged `loom:merge-conflict` is excluded before spawn as `PassReason::Conflicting` (Doctor's conflict queue owns it) and shows in `pick.decision` `excluded` with reason `conflicting`; the span's `loom.champion.merge_concurrency` is the effective limit. `loom.champion.merge_eligible` is the eligible `champion_merge` count summed across the tick's repos (`0`, not absent, when none). **Why is the merge queue half empty?** Group the tick spans (`loom.dispatch.draws` present) by `loom.champion.merge_eligible`, `loom.champion.merge_concurrency` and `loom.champion.merges_in_flight`: eligible high with in-flight below concurrency means the draw is the bottleneck (see `loom.dispatch.passes`); in-flight at concurrency means the limit is; eligible near zero means the debt is not approved yet. **Hot-applies** (read at each tick) |
-| `forge.mirror.discovery` | — | `"direct"` | The discovery chain a daemon walks each step tick (#12311). **No `forge.mirror` block: the chain is `gh` only** (today's behaviour with the installation's own credential; nothing to set). With a `forge.mirror` block: `"direct"` (the default, and what the retired `"per_call"` now reads as, #12307) lists per repo and never asks the mirror; `"worklist"` is mirror, then gateway, then `gh`: one `GET /v1/mirror/worklist` per tick, conditional on the last `ETag` (a `304` reuses the one in-memory `(etag, body)`, which is replaced every tick, dropped on restart and never persisted or merged with change events); `"direct"` is also the break-glass for a mirror that is wrong rather than down: gateway, then `gh`, never the mirror. On `"worklist"`, a failed request (transport, 5xx, auth, malformed body) sends every repo to the gateway tier, and a repo whose `status` is not `ok` (`unknown`, `backfilling`, `error`, or omitted) goes alone. The fallback tiers are outage modes and **capped**: a repo is listed at most once per work-finder interval (the backstop pace; between listings the tick draws from that repo's last listing, held in memory only), and a gateway reserve `429` ends the tick's discovery with `loom.discovery.fallback_reason = reserve`, draws from the last listing and leaves `rate_limit_breaker` alone. A repo no tier answers for is tier `none`: nothing is drawn from it that tick, and running sessions are unaffected. There is never a writer tier. Which tier answered is on the `loom.dispatch.tick` span (`loom.discovery.tier`; see `telemetry-schema.md`). On a worklist host the step gather's per-item reads follow the snapshot too (#12317): CI at a Judge head comes from the PR's check summary (pending, started inside the 6-hour window, holds the step), and stage-entry time from the row's `labels_at`; `pr_planning` and `stage_entry.events` reads happen only for a head with no summary (counted in `loom.discovery.live_reads.ci`) or a row with no `labels_at`. Two reads remain live because the mirror holds neither merged-PR closes nor comments: the landed pre-filter's closes-graph (`loom.discovery.live_reads.landed`) and the hold markers of `loom:blocked` PRs (`loom.discovery.live_reads.markers`), both tagged `purpose = discovery`. The direct backend is unchanged. Claim, lease, label-transition and merge reads never read the snapshot. Replaces #12306's `autonomous.workFinder.discovery`, still read as an alias when this key is unset (`"mirror"` is `"worklist"`). **Hot-applies** (read at each tick) |
+| `forge.mirror.discovery` | — | `"direct"` | The discovery chain a daemon walks each step tick (#12311). Without `forge.mirror`, the worker lists per repo. A configured `forge.gateway` can still route listings for owners with a live gateway profile. With both blocks unset, the worker uses its own `gh` credential. With a `forge.mirror` block, `"direct"` (the default, including the retired `"per_call"` spelling, #12307) lists per repo. `"worklist"` uses one `GET /v1/mirror/worklist` per tick, conditional on the last `ETag` (a `304` reuses the one in-memory `(etag, body)`, which is replaced every tick, dropped on restart and never persisted or merged with change events). Select `"direct"` to bypass the worklist while keeping the change stream. On `"worklist"`, a failed request sends every requested repo to the fallback listing. If the response omits a repo, its status is not `ok`, or its watermark cannot vouch for it, only that repo falls back. The fallback tiers are outage modes and **capped**: a repo is listed at most once per work-finder interval (the backstop pace; between listings the tick draws from that repo's last listing, held in memory only), and a gateway reserve `429` ends the tick's discovery with `loom.discovery.fallback_reason = reserve`, draws from the last listing and leaves `rate_limit_breaker` alone. A repo no tier answers for is tier `none`: nothing is drawn from it that tick, and running sessions are unaffected. There is never a writer tier. The `loom.dispatch.tick` span records `loom.discovery.tier`. The `gateway` tier identifies the configured listing tier. Use `route` on `loom.forge.calls` to see the path each request took (see `telemetry-schema.md`). On a worklist host the step gather's per-item reads follow the snapshot too (#12317): CI at a Judge head comes from the PR's check summary (pending, started inside the 6-hour window, holds the step), and stage-entry time from the row's `labels_at`; `pr_planning` and `stage_entry.events` reads happen only for a head with no summary (counted in `loom.discovery.live_reads.ci`) or a row with no `labels_at`. Examples of calls that can still reach GitHub in worklist mode include the landed pre-filter's closes-graph (`loom.discovery.live_reads.landed`) and the hold markers of `loom:blocked` PRs (`loom.discovery.live_reads.markers`), both tagged `purpose = discovery`. The direct backend is unchanged. Claim, lease, label-transition and merge reads never read the snapshot. Replaces #12306's `autonomous.workFinder.discovery`, still read as an alias when this key is unset (`"mirror"` is `"worklist"`). **Hot-applies** (read at each tick) |
 | `autonomous.workFinder.landedPrefilter` | — | `false` | The landed pre-filter (#11853): before a `loom:issue` candidate without an open PR is dispatched, one batched GraphQL closes-graph query per workspace asks whether a PR that closes it has merged while it stays open, and routes such an issue to Curator (`loom:triage`) instead of a Builder. **Off by default since #12205** (it cost about 1.5k dispatch-App GraphQL calls an hour fleet-wide). Off, it makes no forge call and every candidate is dispatched as before #11853: a landed-but-open issue can reach a Builder again, bounded by the #11429 journal check, the 2.5 closed-issue guard and the no-op cooldown. On, the query asks only candidates without an open linked PR, at most once per half `LANDED_RECHECK` (15 min) per workspace, backs off 5 min after an unanswered query, and is a repo-targeted Hygiene read (reader pool or gateway; shed, never moved to the writer, when the readers are out of budget). `true` turns it on; anything else is off. **Hot-applies** (read on every call) |
 | `fleetDispatch.enabled` / `fleetDispatch.url` | — | `false` / unset | Captain-assigned dispatch, Phase 1 (#12450): with both set (normally in the per-host tier the fleet state store renders), each step claim first asks the captain's fleet-dispatch server at `url`. A refusal (`held`, `not_eligible`, `cap`) is a pass with no forge call; a grant runs today's pre-claim unchanged; `grace`, or no answer within 2 s (unreachable, a non-2xx, `403` included, logged at ERROR), claims as today. Three failed calls in a row enter fallback (no captain calls, one round per tick, no free `claim_lost`) until the heartbeat, which rides the reaper's 30 s tick, has succeeded for 5 minutes. If a repo's reaper stops refreshing its live steps, another repo's reaper tick drops them from the heartbeat once they exceed the stale window (three reaper intervals, at least 90 s) and releases their grants as `failed`. Off, nothing is called and dispatch is unchanged. **Hot-applies** (read on every use) |
 | `fleetDispatch.request.initialBackoffSecs` / `.maxBackoffSecs` / `.jitter` / `.startupSecs` | — | `30` / `120` / `0.5` / `30` | Captain work requests (#12817): a fleet-mode host asks the captain's `POST /v1/next` for work when capacity becomes available, with **no fixed polling interval**. One request in flight at a time; capacity notifications coalesce. An **empty** answer (not an error) schedules the next request after `min(initial·2ⁿ, max)` seconds (30, 60, 120, 120, …) × `(1 − jitter·u)`, `u` uniform in `[0,1)` drawn per host and per delay: so the actual delay never exceeds `maxBackoffSecs` and keeps its spread at the cap (defaults: 15–30, 30–60, then 60–120 s). Receiving work resets the streak and asks again at once while capacity remains; repeated capacity checks do not reset it; no free slots stops requests. A *rise* in free slots wakes the pending request early, never closer than `initial·(1 − jitter)` (15 s) to the previous request, so a storm of slots freeing and filling cannot defeat the herd protection. The first request after start waits a random `[0, startupSecs)`. A failed call (no answer, non-2xx) is not an empty answer: the streak is kept, the retry waits the current delay, and the fallback hysteresis above applies unchanged. Validation: `initialBackoffSecs` > 0 and finite, `maxBackoffSecs` ≥ initial, `jitter` in `0..=1`, `startupSecs` in `0..=maxBackoffSecs`; an invalid block is logged and the last good one stays. A reload keeps the streak and the scheduled instant (pulled in to at most the new max from now) and applies the new values to the next delay drawn. Local capacity scheduling; it is not a dashboard or event-wake mechanism (the captain's queue follows the Cloudflare mirror, #12816). An assignment is a candidate: it still passes the worker's gates, live pre-check and forge pre-claim. The step tick is the wake: it reports its free slots every tick and a request goes out at the first tick on or after the schedule's due time. An offered item that is in the tick's gated pool spawns first (it holds a slot, is not a draw, and uses the `next` grant as its claim); one the gates left out is never spawned and is refused back to the captain (`not_eligible`) at the end of the tick. **Hot-applies** (read on every use) |
@@ -6615,16 +6648,7 @@ knobs not yet audited here.
 | `autonomous.autoUpdate.pauseRoll.resumeBudgetSecs` | `LOOM_AUTO_UPDATE_PAUSE_ROLL_RESUME_BUDGET_SECS` | `120` | Pause-and-roll H5 resume budget (#10832): how long the relaunch of the paused agents may take once probation has passed. An agent not reached by then is requeued with `resume-timeout`. Read at startup. |
 | `autonomous.autoUpdate.pauseRoll.minResumableAgeSecs` | `LOOM_AUTO_UPDATE_PAUSE_ROLL_MIN_RESUMABLE_AGE_SECS` | `300` (5 min) | Pause-and-roll (#10830, design `docs/design/daemon-roll-pause-resume.md` §2): an agent whose session first started less than this long ago is reset (killed and requeued with reason `young-agent-reset`) at a roll instead of being paused and resumed. The age is measured from the session's first start, carried across earlier roll resumes. `0` disables the rule. Resolved now but **not yet consumed**: no roll pauses agents until #10831/#10832 land |
 | ~~`autonomous.autoUpdate.rollWindowSecs`~~, ~~`autonomous.autoUpdate.rollWindowOffsetSecs`~~, ~~`autonomous.autoUpdate.launchdLiveReload`~~ | ~~`LOOM_AUTO_UPDATE_ROLL_WINDOW_SECS`~~, ~~`LOOM_AUTO_UPDATE_ROLL_WINDOW_OFFSET_SECS`~~, ~~`LOOM_AUTO_UPDATE_LAUNCHD_LIVE_RELOAD`~~ | — | **Removed by #10885.** They scheduled the roll window (#9132), which no longer exists: a roll is a short pause, so nothing batches rolls into a window, and the fleet floor decides when a fleet host moves. All six are accepted and ignored; a host that still sets any of them logs one `auto_update: ignored: …` WARN at startup naming them. Remove them from host configs and the fleet store |
-| `autonomous.ciTelemetry.enabled` | `LOOM_CI_TELEMETRY_ENABLED` | `false` | Periodic GitHub Actions run/job capture (#8824, phase 2 #8825). Read-only observer: it can never change a dispatch, claim, or merge decision. **Restart required** — `spawn_task` resolves the whole block once, before the poller task is spawned; it is never re-read inside the poll loop. See [`ci-observability.md`](ci-observability.md) |
-| `autonomous.ciTelemetry.owners` | `LOOM_CI_TELEMETRY_OWNERS` (comma-separated) | `["2amlogic"]` | Orgs **and user accounts** whose repos are auto-discovered and polled (#9188). Each kind comes from `GET /users/{owner}`, probed once per daemon lifetime. Wins over `org` at the same tier. Empty → unset. **Restart required** — same one-time `spawn_task` resolution as `enabled` |
-| `autonomous.ciTelemetry.org` | `LOOM_CI_TELEMETRY_ORG` | — | Deprecated single-owner alias of `owners`: one declared organization, not probed. Empty → unset. **Restart required** |
-| `autonomous.ciTelemetry.intervalSecs` | `LOOM_CI_TELEMETRY_INTERVAL_SECS` | `120` | Poll cadence. Zero/invalid → default. **Restart required** — the resolved `Duration` is baked into the `tokio::time::interval` ticker at spawn time |
-| `autonomous.ciTelemetry.excludedRepos` | *(config only)* | `[]` | **Log-capture-only** exclusions (phase 2, #8825); each entry needs `repo` **and** a non-empty `reason` — a refused entry logs a `warn!` naming why and excludes nothing. Run/job records and duration metrics are never excludable (#8827's standing policy). **Restart required** — read once by `spawn_task` |
-| `autonomous.ciTelemetry.logCaptureEnabled` | `LOOM_CI_TELEMETRY_LOG_CAPTURE_ENABLED` | `false` | Phase 2 (#8825) gate. **Restart required** — resolved once by `spawn_task` before the poll loop starts |
-| `autonomous.ciTelemetry.logCaptureMaxBytes` | `LOOM_CI_TELEMETRY_LOG_CAPTURE_MAX_BYTES` | `5242880` (5 MiB) | Per-job cap on captured log text. Zero/invalid → default. **Restart required** |
-| `autonomous.ciTelemetry.logCaptureExcludedRepos` | *(config only)* | `[]` | Repos excluded from **log capture only** — their `ci.run`/`ci.job` records and duration metrics are still captured unconditionally, same admission rule (`repo` + non-empty `reason`) as `excludedRepos`. Distinct key from `excludedRepos` deliberately: excluding a repo there would also drop its metrics, which the ci-observability policy forbids. **Restart required** |
-| `autonomous.ciTelemetry.journalRotateBytes` | `LOOM_CI_TELEMETRY_JOURNAL_ROTATE_BYTES` | `268435456` (256 MiB) | Rotate `.loom/logs/ci-telemetry.jsonl` once the export cursor has passed this many bytes **and** every line is exported (#11045). The observability export pass rotates it under `poll.lock`. Zero/invalid → default. Read on every export pass, no restart needed. See [`ci-observability.md`](ci-observability.md#journal-rotation-11045) |
-| `autonomous.ciTelemetry.journalRotateKeep` | `LOOM_CI_TELEMETRY_JOURNAL_ROTATE_KEEP` | `2` | Rotated journals kept (`ci-telemetry.jsonl.1` newest … `.N` oldest; capped at 32). `0` deletes the journal at rotation instead of keeping it. Read on every export pass |
+| `ciTelemetry` (under `autonomous`) | — | — | **Retired by #17199** with the CI telemetry poller it configured: CI telemetry reaches the store through the github-events webhook path. A host config that still carries the block is ignored — nothing reads it, so no restart is owed on its account; delete it. |
 | `autonomous.sweepOutcomeWriteback.enabled` | `LOOM_SWEEP_OUTCOME_WRITEBACK` | `false` | Post-`Success` issue write-back comment (#9056). Opt-in, unlike the safety backstops above — it posts a forge-visible comment, not a dispatch decision. Env truthy (`1`/`true`/`yes`/`on`) enables, any other value disables; wins over config. Resolved fresh at each terminal `Success` transition (not cached at startup), so a config edit takes effect on the very next sweep to finish with no daemon restart. See "Sweep-outcome issue write-back (#9056)" below |
 
 ### Post-roll check: is the work finder on? (#11934)
@@ -6837,8 +6861,8 @@ timeout, or missing repo context
 is logged and swallowed, exactly like the single issue read the record's
 `story_points` rides on (`sweep_registry::outcome_journal::complexity_signal`).
 
-**Deliberately excludes CI minutes.** `loom-daemon ci-telemetry`'s `ci.run`/
-`ci.job` records (see [`ci-observability.md`](ci-observability.md)) are keyed
+**Deliberately excludes CI minutes.** CI records (see
+[`ci-observability.md`](ci-observability.md)) are keyed
 by repo + run id with no existing join to a `sweep_id`/issue/PR — building that
 join is real, separate follow-up work, not yet implemented. The write-back
 comment says so explicitly rather than fabricating or omitting the field
@@ -8458,23 +8482,18 @@ prevent, while one that is late is merely late.
 #8848 shipped the mechanism with no real consumer and no durable
 cross-process arm reporting; #8901 closed both gaps.
 
-**First real job**: [`crate::ci_telemetry`]'s daemon-integrated poller
-(`autonomous.ciTelemetry.enabled`) now re-evaluates
-`fleet_captain::arm_singleton_job("ci-telemetry-poll", …)` every tick and
-skips the cycle when refused — a genuine "forge-wide queue check" (one GitHub
-Actions org, exactly one poller) in this module's own example vocabulary.
-**Any host that enables `ciTelemetry`, single-host setups included, must now
-also declare `fleet.captain`, or the poller runs nowhere.** The original note
-here said "multi-host fleet", which was wrong: `NoCaptainDeclared` refuses on
-every host (#9014). The refusal is not silent: each refused tick is recorded
-in `.loom/state/ci-telemetry/status.json`, so `ci-telemetry status` reads
-`refused` with the reason; a no-captain refusal also appears in
-`host.health.captainless_singleton_jobs` and as a non-green `ci_telemetry`
-section in `loom-daemon health`. See
-`defaults/docs/ci-observability.md`'s "Multiple hosts" note for the full
-migration rationale (this replaced an earlier "runs on every host, dedup by
-stable record identity" posture — that dedup stays as a second line of
-defense, not the primary mechanism).
+**First real job**: #8901's was the CI telemetry poller — a genuine
+"forge-wide queue check" (one GitHub Actions org, exactly one poller) in this
+module's own example vocabulary. It re-evaluated
+`fleet_captain::arm_singleton_job(…)` every tick and skipped the cycle when
+refused. **Any host that enables a singleton job, single-host setups included,
+must also declare `fleet.captain`, or the job runs nowhere.** The original
+note here said "multi-host fleet", which was wrong: `NoCaptainDeclared`
+refuses on every host (#9014). The refusal is not silent: a no-captain refusal
+appears in `host.health.captainless_singleton_jobs`. That poller was retired
+(#17199; CI telemetry reaches the store through the github-events webhook
+path); the intake-reconcile singleton (`fleet.intakeReconcile.singleton`) is
+the live in-daemon consumer.
 
 **Durable shell-arm registry**: a `loom-daemon fleet-captain <job>`
 invocation is its own short-lived process, so it cannot use the
@@ -9114,12 +9133,12 @@ flips spend. A read never goes to it, whatever its class or cause:
   and restores it only on a host with no reader pool, where it is the right
   owner's writer and the only credential there is. A credential declared a
   reader's (`identity_role(Reader)`, a site that routes its own reads, such
-  as the ETag store or `ci_telemetry`) is kept. Two argv shapes are not
+  as the ETag store) is kept. Two argv shapes are not
   forge reads and keep their credential: a command `gh` answers locally
   (`--version`, `auth`, `config`, …) and `gh api rate_limit`, which is free
   and reports the asking credential's own bucket. Reads whose argv names no
   repository the facade can derive (GraphQL, search, `release`) name it
-  with `reader_repo(slug)`; `ci_telemetry`'s owner listings
+  with `reader_repo(slug)`; owner listings
   (`orgs/<o>/repos`, `users/<o>…` and their page links) are routed for the
   owner. The fleet store transport (`fleet_store::gh`) picks its own reader
   and never falls back to the writer: a rate-limited or refused reader is
@@ -13538,8 +13557,8 @@ domain (see "launchd domain resolution" under #3972 above).
 **The daemon's legitimate working set never needs a protected folder.** Audited
 surfaces — the daemon core (Rust) and `.loom/scripts/*` — only ever touch
 `~/GitHub/*` (or wherever a workspace lives), `~/.loom`, `~/.claude*`, and
-`/private/tmp`; disk-headroom checks use `df -Pk <workspace>`, not a directory
-walk. `defaults/scripts/claude-wrapper.sh`'s crash-recovery path
+`/private/tmp`. Disk-headroom checks probe the filesystem containing the
+workspace directly. `defaults/scripts/claude-wrapper.sh`'s crash-recovery path
 (`recover_cwd()`, used when a worktree is deleted out from under a running
 sweep child, e.g. by `loom-clean` or `merge-pr.sh`) previously fell back to
 `cd "$HOME"` as a last resort before `/tmp` — landing a respawned `claude`

@@ -25,7 +25,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from .lvs_base import CATEGORY_NET_MERGED, CATEGORY_NET_SPLIT
-from .lvs_net_identity import _name_or_none
+from .lvs_net_identity import _name_or_none, circuit_anchor_rerun_excludes
 
 if TYPE_CHECKING:
     from .extract_net_locations import LayoutNetLocations
@@ -166,6 +166,20 @@ def layout_locations_rerun_excludes(
         for index, entry in enumerate(fresh_mismatches)
         if isinstance(entry, Mapping) and "layout_locations" in entry
     }
+
+
+def net_location_rerun_excludes(
+    committed: Mapping[str, Any], fresh: Mapping[str, Any]
+) -> set[tuple[str, ...]]:
+    """Every path a rerun diff skips because the committed report predates a
+    net-location field: ``layout_locations`` (issue #9502,
+    :func:`layout_locations_rerun_excludes`) and the owning-circuit and anchor
+    keys of ``mismatches[].net``/``net_correspondence[]`` (issue #9810,
+    :func:`~klayout_tools.lvs_net_identity.circuit_anchor_rerun_excludes`).
+    """
+    return layout_locations_rerun_excludes(
+        committed, fresh
+    ) | circuit_anchor_rerun_excludes(committed, fresh)
 
 
 def _marker_units(value: float) -> int:

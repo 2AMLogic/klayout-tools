@@ -181,9 +181,13 @@ def test_ids_join_to_net_correspondence(tmp_path):
             "layout",
             "layout_id",
             "layout_structural_id",
+            "layout_circuit",
+            "layout_anchor",
             "reference",
             "reference_id",
             "reference_structural_id",
+            "reference_circuit",
+            "reference_anchor",
             "pin",
         }
         # Issue #9342: every klayout-engine row carries the attachment-list
@@ -246,9 +250,13 @@ def test_null_id_on_absent_side_and_key_set_unchanged(tmp_path):
             "layout",
             "layout_id",
             "layout_structural_id",
+            "layout_circuit",
+            "layout_anchor",
             "reference",
             "reference_id",
             "reference_structural_id",
+            "reference_circuit",
+            "reference_anchor",
         }
 
     layout_side = next(n for n in _net_entries(report) if n["layout"] == "\\$0")
@@ -291,9 +299,13 @@ def test_supply_fragmented_names_a_group_so_ids_stay_null():
         "layout": "VDD",
         "layout_id": None,
         "layout_structural_id": None,
+        "layout_circuit": None,
+        "layout_anchor": None,
         "reference": None,
         "reference_id": None,
         "reference_structural_id": None,
+        "reference_circuit": None,
+        "reference_anchor": None,
     }
 
 
@@ -408,9 +420,13 @@ def test_structural_ids_are_null_without_a_net_a_terminal_or_an_each_terminal():
         "layout": None,
         "layout_id": None,
         "layout_structural_id": None,
+        "layout_circuit": None,
+        "layout_anchor": None,
         "reference": "FLOATING",
         "reference_id": None,
         "reference_structural_id": None,
+        "reference_circuit": None,
+        "reference_anchor": None,
     }
     row = pair(None, _NamedOnly("\\$0"), None, (None, None))
     assert row["layout_structural_id"] is None

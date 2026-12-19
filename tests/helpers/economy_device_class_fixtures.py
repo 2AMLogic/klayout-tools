@@ -121,6 +121,7 @@ BASE_REPORT_KEYS = frozenset(
         "cells",
         "row_utilization",
         "annotation_layers_excluded",
+        "content_layers",
         "provenance",
     }
 )

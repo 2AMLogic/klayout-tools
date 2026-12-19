@@ -29,6 +29,8 @@ from ._openroad_mount_hint import mount_namespace_hint
 from .place_and_route_base import (
     _ANTENNA_VIOLATIONS_BEGIN,
     _ANTENNA_VIOLATIONS_END,
+    DETAILED_PLACEMENT_STAGES,
+    PlaceAndRouteError,
 )
 from .place_and_route_hints import grt_hint, null_unconstrained_fmax
 from .place_and_route_multicycle import MulticycleConstraintError
@@ -40,6 +42,10 @@ from .post_route_sta_multicycle import multicycle_request_error
 #: ``"[INFO ANT-0002] Found 3 net violations."`` -- see
 #: :func:`_count_antenna_violations`.
 _ANTENNA_VIOLATION_COUNT_RE = re.compile(r"Found (\d+) net violations")
+
+_PLACEMENT_NONCONVERGENCE_RE = re.compile(
+    r"\[WARNING DPL-0701\][^\r\n]*?\bViolations remain:[ \t]*(\d+)\b"
+)
 
 #: Matches TritonRoute's own constant-tie rejection, e.g. ``"[ERROR
 #: DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute.
@@ -54,6 +60,21 @@ def _check_multicycle_error(completed: OpenRoadResult) -> None:
     if completed.returncode and (message := multicycle_request_error(completed.stdout)):
         with completed.diagnostics(MulticycleConstraintError):
             raise MulticycleConstraintError(message)
+
+
+def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:
+    """Reject the legalizer's final nonconvergence verdict on either stream."""
+    if stage not in DETAILED_PLACEMENT_STAGES:
+        return
+    for stream in (completed.stdout, completed.stderr):
+        if match := _PLACEMENT_NONCONVERGENCE_RE.search(stream):
+            raise PlaceAndRouteError(
+                f"openroad '{stage}' stage failed: {match[0]}",
+                details={
+                    "stage": stage,
+                    "placement": {"remaining_violation_count": int(match[1])},
+                },
+            )
 
 
 def _engine_error_message(

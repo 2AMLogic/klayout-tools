@@ -1,8 +1,12 @@
 """Arithmetic auto trials use their own ABC statistics after a missing stime log."""
 
+import json
+from pathlib import Path
+
 import pytest
 
-from klayout_tools import synthesize
+from klayout_tools import synthesize, synthesize_arithmetic
+from klayout_tools.cli import main
 from klayout_tools.synthesize_abc_timing import (
     ABC_STATS_DUMP_FILENAME,
     ABC_STIME_CAPTURE_SCRIPT,
@@ -13,6 +17,7 @@ from test_synthesize_abc_capture_cwd import (
     _capture_stub_yosys,
     _mapping_cwd,
     _native_stub_yosys,
+    _prepared_repo,
     _record_spawns,
 )
 from test_synthesize_abc_stime_capture import (
@@ -99,3 +104,42 @@ def test_trial_keeps_precise_log_timing(tmp_path, monkeypatch):
     log = _SINGLE_REGION_BANNER + _ABC_STIME_LINE + "\n"
     delay_ns, _ = _trial(tmp_path, monkeypatch, "trial", _SINGLE_REGION_DUMP, log)
     assert delay_ns == pytest.approx(2.48593)
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+def test_sweep_reports_stats_file_scope_for_trials_and_winner(
+    tmp_path, monkeypatch, capsys
+):
+    path = Path(_prepared_repo(tmp_path, monkeypatch))
+    request = json.loads(path.read_text())
+    request["constraints"] = {"clock_period_ns": 2}
+    request["arithmetic"] = {
+        "adders": "auto",
+        "candidates": ["ripple"],
+        "verify_adders": False,
+    }
+    path.write_text(json.dumps(request))
+    monkeypatch.setattr(synthesize_arithmetic, "_probe_add_widths", lambda **kw: [16])
+    monkeypatch.setattr(synthesize, "_read_sta_timing", lambda *args: (None, "absent"))
+    _capture_stub_yosys(
+        monkeypatch, abc_log_text=_SINGLE_REGION_BANNER, stats_dump=_SINGLE_REGION_DUMP
+    )
+
+    assert main(["synthesize", str(path), "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    timing = report["timing"]
+    assert timing["source"] == "abc_stime_stats_file"
+    arithmetic = report["arithmetic"]
+    trials = [row["measured"] for row in arithmetic["candidates"]]
+    assert len(trials) == 2
+    for measured in [*trials, arithmetic["selected_measured"]]:
+        assert measured["delay_source"] == "abc_stime"
+        assert measured["meets_constraint"] is True
+        assert measured["scope"] == timing["scope"] == "region_local"
+        assert measured["scope_note"] == timing["scope_note"]
+
+    assert main(["synthesize", str(path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    for name in ("default", "ripple"):
+        row = next(line for line in lines if line.startswith(name + " "))
+        assert row.split()[-3:] == ["True", "region_local", "-"]

@@ -548,7 +548,7 @@ KEPT_REAL_PATHS=(
     defaults/roles/judge.json defaults/roles/judge-reference.md defaults/roles/judge-ci-red.md
     defaults/.claude/agents/loom-champion.md defaults/.claude/agents/loom-judge.md
     defaults/.agents/skills/loom-champion/SKILL.md defaults/.agents/skills/loom-judge/SKILL.md
-    defaults/.agents/skills/loom-judge-ci-red/SKILL.md defaults/.agents/skills/loom-judge-reference/SKILL.md
+    defaults/.agents/skills/loom-judge/references/judge-ci-red.md defaults/.agents/skills/loom-judge/references/judge-reference.md
     loom-daemon/src/judge_backstop.rs defaults/scripts/judge-fallback-guard.sh
     .github/workflows/loom-champion.yml .github/workflows/loom-judge.yml
     loom-daemon/src/daemon_update/mod.rs loom-daemon/src/daemon_update/provision/txn.rs
@@ -566,6 +566,8 @@ KEPT_REAL_PATHS=(
     loom-daemon/src/cli/labels_migrate.rs loom-daemon/src/cli/labels_migrate_holds.rs
     loom-daemon/src/cli/worktree_remove.rs defaults/scripts/cleanup-branches.sh
     loom-daemon/src/claim_reconciliation.rs
+    loom-daemon/src/forge_grant_widening.rs loom-daemon/src/forge_grant_widening_tests.rs
+    loom-daemon/src/forge_revert_safety.rs
 )
 
 kept_set_hit() {

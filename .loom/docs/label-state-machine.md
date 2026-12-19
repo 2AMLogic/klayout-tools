@@ -313,6 +313,79 @@ A released hold drops out of the Held-PR Census count but is listed on its
 `Released holds, not yet merged` line until it merges (#11416), and it becomes
 visible to Doctor's Priority-1 `CONFLICTING` queue again.
 
+### The operator's one-cycle Doctor grant (#17447)
+
+A human operator can authorize one scoped Doctor pass at the current head of
+a PR parked by the sweep's Doctor-cycle cap or the multi-reviewer thrash bound.
+On a Champion-held PR, the Capped-PR Recovery Pass can also route the cap to
+the operator inbox with `loom:operator`.
+
+- **Authority.** Only an **operator** may grant: a human account with
+  authority over the repository (`comment_trust::TrustPolicy::is_operator`,
+  #14399 — `OWNER`/`MEMBER`/`COLLABORATOR`, or the fleet admin roster). An
+  outsider's marker is prose; a trusted automation identity's — a fleet
+  App's, the daemon's own — is trusted prose and still **not** a grant.
+- **Syntax.** One PR comment whose first line is the marker and whose rest
+  is the scope:
+
+  ```text
+  <!-- loom:doctor-cycle-grant head=<sha> -->
+  Fix only the ee key's finding on the bias relay; leave the digital block alone.
+  ```
+
+  `<sha>` is the PR's current head (`gh pr view <N> --json headRefOid`), in full
+  (40 hex characters). The scope can contain up to 4,000 characters. An empty scope is Doctor's ordinary scope for the PR's
+  outstanding findings.
+- **Scope.** The scope travels to the Doctor session in its prompt
+  (`/loom:doctor <N> --cycle-grant`, `doctor.md` → "Operator cycle grant")
+  and nowhere else: it narrows the pass, it never widens a gate. Fixing
+  something outside it waits for the ordinary flow.
+- **Eligibility.** The PR must have `loom:changes-requested` and `loom:blocked`
+  at a trusted cap on a GitHub repository with exclusive PR leases. A sweep
+  park with `by=sweep` and reason `doctor cycle exhausted` or `doctor cap`
+  qualifies with or without a Champion hold. Independent parks, frozen labels
+  and linked-issue holds keep their authority.
+- **Consumption.** With the Doctor lease held, the dispatcher checks the current
+  grant ID, operator, scope, head, PR and linked-issue holds. Removing inbox
+  routing requires a live label application attributable to the recovery record.
+  The dispatcher posts a receipt naming the grant comment and its original head
+  before spawning the wrapper and holds that reservation through preflight.
+  A confirmed launch refusal records cancellation under the lease. If routing
+  restoration fails, the next gather completes it before retrying the grant.
+  The initial receipt remains recoverable until its dispatcher acknowledges
+  the forge comment ID. A lost response can be settled under the next Doctor
+  lease. A managed worker reports a confirmed pre-launch refusal through its
+  host even if the Docker client already started.
+  Once the CLI starts, the receipt spends the grant across ticks, hosts and
+  restarts. An unverified launch keeps its reservation.
+- **After the pass.** Doctor supplies its grant ID to `forge doctor-handback`.
+  The command records the verified head as `result=<sha>` on the dispatch's
+  receipt before routing it for review. Repeating handback at that head is
+  idempotent. A completed receipt still identifies that head if the operator
+  deletes the original grant. Judge and eligible ratification keys review it under
+  their ordinary rules. A later unrelated push cannot use this receipt.
+- **Expiration.** A grant expires unconsumed when the PR's head is no longer
+  the granted head (a push, including one unrelated to the pass, or a pass
+  the cap did not need) or when a newer grant stands; the cap and the hold
+  stay as they were, and nothing is written. A grant is never consulted on
+  a PR the cap no longer stops.
+- **Return to the park.** A blocking review of the head the pass produced
+  excludes Doctor on that same tick, including when writing the cap record fails.
+  An eligible EE rejection retains the blocked ratification park as Champion
+  moves the PR from approval to changes requested.
+  The thrash bound posts its own record for a streak it
+  completes, and for any other close the step gather posts the cap record
+  (`Parked: the granted Doctor cycle ended in a blocking review`). The
+  operator routing the consumption took off goes back on, once (the record
+  then reads `routing=restored`, so a human's later removal is never
+  undone). A trusted `doctor-no-fix` completion at the granted head also
+  restores the inbox once. Another pass needs a fresh grant. Champion checks
+  this cycle before applying its forward-progress exception, including on a
+  sweep-capped PR that never carried a Champion hold or an inbox label.
+
+Each lifecycle transition is one span (`telemetry-schema.md`:
+`doctor_grant.issued`, `doctor_grant.consumed`, `doctor_grant.expired`).
+
 ### The stale-PR route out of `loom:pr` (#5802, #6720, #6852)
 
 Champion's stale-PR policy swaps `loom:pr` → `loom:changes-requested` on a PR

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 
 _BELOW_TOP_IDS = "klt_below_top_pin_clusters"
+_TOP_CELL_PIN_NAMES = "klt_top_cell_pin_names"
 
 
 def _label_probe_targets(
@@ -82,6 +83,36 @@ def _label_layer_strings(
     return strings
 
 
+def _top_cell_label_nets(
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    poly: kdb.Region,
+    nwell: kdb.Region,
+    tap: kdb.Region,
+    metals: list[kdb.Region],
+) -> dict[int, set[str]]:
+    """Map ``cluster_id`` -> top-cell text strings drawn directly in ``top_cell``."""
+    import klayout.db as kdb
+
+    nets: dict[int, set[str]] = {}
+    for layer_pair, probe_regions in _label_probe_targets(
+        deck, poly, nwell, tap, metals
+    ):
+        if layer_pair is None:
+            continue
+        layer_index = layout.find_layer(*layer_pair)
+        if layer_index is None:
+            continue
+        for text in kdb.Texts(top_cell.shapes(layer_index)).each():
+            for region in probe_regions:
+                net = l2n.probe_net(region, kdb.Point(text.x, text.y))
+                if net is not None:
+                    nets.setdefault(net.cluster_id, set()).add(text.string)
+    return nets
+
+
 def _top_cell_label_net_ids(
     l2n: kdb.LayoutToNetlist,
     layout: kdb.Layout,
@@ -95,37 +126,10 @@ def _top_cell_label_net_ids(
     """``cluster_id`` of every net a label drawn *directly* in ``top_cell``
     sits on (issue #8236) -- the positional counterpart of
     ``_label_layer_strings(recursive=False)``.
-
-    Each text on ``deck``'s own label layers in ``top_cell.shapes`` is
-    probed at its own origin (``LayoutToNetlist.probe_net`` on the label
-    layer's conductor region(s), the pairing :func:`_label_probe_targets`
-    gives every other label probe) -- the rule KLayout itself applies when
-    it turns a text into a net name, so a label whose origin lies off every
-    conductor names nothing here either. Every conductor's net at the origin
-    is recorded (a well label can sit on both ``nwell`` and ``tap``): erring
-    towards "labelled in the top cell" can only keep a pin that is promoted
-    today, never drop one.
-
-    A net whose id is in the result carries a top-cell label of its own and
-    is never demoted by identity, whatever other nets are called.
     """
-    import klayout.db as kdb
-
-    net_ids: set[int] = set()
-    for layer_pair, probe_regions in _label_probe_targets(
-        deck, poly, nwell, tap, metals
-    ):
-        if layer_pair is None:
-            continue
-        layer_index = layout.find_layer(*layer_pair)
-        if layer_index is None:
-            continue
-        for text in kdb.Texts(top_cell.shapes(layer_index)).each():
-            for region in probe_regions:
-                net = l2n.probe_net(region, kdb.Point(text.x, text.y))
-                if net is not None:
-                    net_ids.add(net.cluster_id)
-    return net_ids
+    return set(
+        _top_cell_label_nets(l2n, layout, top_cell, deck, poly, nwell, tap, metals)
+    )
 
 
 def _below_top_only_net_ids(
@@ -214,20 +218,72 @@ def _remove_pins(circuit: kdb.Circuit, nets: Iterable[kdb.Net]) -> None:
             circuit.remove_pin(pin_id)
 
 
+def _top_pin_name_map(circuit: kdb.Circuit) -> dict[int, str]:
+    raw = circuit.property(_TOP_CELL_PIN_NAMES)
+    if not raw:
+        return {}
+    return {int(pair[0]): str(pair[1]) for pair in raw}
+
+
+def _top_pin_aliases(
+    circuit: kdb.Circuit, below_top_ids: set[int]
+) -> dict[int, tuple[kdb.Net, str]]:
+    top_names = _top_pin_name_map(circuit)
+    if not top_names:
+        return {}
+    non_below_top_internal = {
+        net.expanded_name().casefold()
+        for net in circuit.each_net()
+        if not net.pin_count() and net.cluster_id not in below_top_ids
+    }
+    renames: dict[int, tuple[kdb.Net, str]] = {}
+    for net in circuit.each_net():
+        if not net.pin_count() or net.cluster_id not in top_names:
+            continue
+        target = top_names[net.cluster_id]
+        if target.casefold() in non_below_top_internal:
+            continue
+        if net.name != target:
+            renames[net.cluster_id] = (net, target)
+    return renames
+
+
 def _spice_aliases(
     circuit: kdb.Circuit,
     below_top_ids: set[int],
     *,
     all_duplicates: bool,
     reserved_ports: Set[str],
+    top_pin_names: bool = False,
 ) -> Iterator[tuple[kdb.Net, str]]:
     """Reserve port names before assigning disambiguated internal SPICE nodes."""
-    pinned = {net.name.casefold() for net in circuit.each_net() if net.pin_count()}
-    used = {net.expanded_name().casefold() for net in circuit.each_net()}
+    pin_renames = _top_pin_aliases(circuit, below_top_ids) if top_pin_names else {}
+    pinned = {
+        (
+            pin_renames[net.cluster_id][1]
+            if net.cluster_id in pin_renames
+            else net.name
+        ).casefold()
+        for net in circuit.each_net()
+        if net.pin_count()
+    }
+    used = {
+        (
+            pin_renames[net.cluster_id][1]
+            if net.cluster_id in pin_renames
+            else net.expanded_name()
+        ).casefold()
+        for net in circuit.each_net()
+    }
     used.update(name.casefold() for name in reserved_ports)
+    for net, target in pin_renames.values():
+        yield net, target
     seen: set[str] = set()
     next_suffix: dict[str, int] = {}
     for net in circuit.each_net():
+        if net.cluster_id in pin_renames:
+            seen.add(pin_renames[net.cluster_id][1])
+            continue
         name = net.expanded_name()
         key = name.casefold()
         shadows_port = (
@@ -250,6 +306,7 @@ def spice_net_aliases(
     *,
     all_duplicates: bool = False,
     reserved_ports: Set[str] = frozenset(),
+    top_pin_names: bool = False,
 ) -> list[tuple[kdb.Net, str]]:
     """Give ports priority over below-top islands in every circuit. For a safe
     deck, also explicitly name every duplicate so its physical net and deck
@@ -257,13 +314,15 @@ def spice_net_aliases(
     aliases: list[tuple[kdb.Net, str]] = []
     for circuit in netlist.each_circuit():
         ids = circuit.property(_BELOW_TOP_IDS)
-        if ids or all_duplicates:
+        has_top_names = top_pin_names and bool(circuit.property(_TOP_CELL_PIN_NAMES))
+        if ids or all_duplicates or has_top_names:
             aliases.extend(
                 _spice_aliases(
                     circuit,
                     set(ids or ()),
                     all_duplicates=all_duplicates,
                     reserved_ports=reserved_ports,
+                    top_pin_names=top_pin_names,
                 )
             )
     return aliases
@@ -293,11 +352,14 @@ def circuit_spice_aliases(
 
 @contextmanager
 def spice_port_names(
-    netlist: kdb.Netlist, *, aliases: list[tuple[kdb.Net, str]] | None = None
+    netlist: kdb.Netlist,
+    *,
+    aliases: list[tuple[kdb.Net, str]] | None = None,
+    top_pin_names: bool = False,
 ) -> Iterator[None]:
     """Apply the selected aliases only while serializing the netlist."""
     if aliases is None:
-        aliases = spice_net_aliases(netlist)
+        aliases = spice_net_aliases(netlist, top_pin_names=top_pin_names)
     originals = [(net, net.name) for net, _ in aliases]
     try:
         for net, alias in aliases:
@@ -306,6 +368,27 @@ def spice_port_names(
     finally:
         for net, name in originals:
             net.name = name
+
+
+def _record_top_cell_pin_names(
+    circuit: kdb.Circuit | None, top_labels_by_id: dict[int, set[str]]
+) -> None:
+    if circuit is None or not top_labels_by_id:
+        return
+    pairs: list[list[object]] = []
+    seen_ids: set[int] = set()
+    for pin in circuit.each_pin():
+        net = circuit.net_for_pin(pin.id())
+        if net is None or net.cluster_id in seen_ids:
+            continue
+        labels = top_labels_by_id.get(net.cluster_id)
+        if labels and len(labels) == 1:
+            (label,) = labels
+            if net.name != label:
+                pairs.append([net.cluster_id, label])
+                seen_ids.add(net.cluster_id)
+    if pairs:
+        circuit.set_property(_TOP_CELL_PIN_NAMES, pairs)
 
 
 def _reconcile_below_top_pins(
@@ -332,19 +415,20 @@ def _reconcile_below_top_pins(
     demotion inspects the labels attached to each physical net.
     """
     below_top_ids = None
+    top_labels_by_id: dict[int, set[str]] = {}
     if demote and not top_cell.is_leaf() and label_strings:
-        top_ids = _top_cell_label_net_ids(
+        top_labels_by_id = _top_cell_label_nets(
             l2n, layout, top_cell, deck, poly, nwell, tap, metals
         )
         below_top_ids = _below_top_only_net_ids(
             netlist.circuit_by_name(top_cell.name),
-            top_ids,
+            set(top_labels_by_id),
             label_strings,
             l2n,
             label_indexes,
             substrate_taps,
         )
-    return _reconcile_top_pins(
+    affected = _reconcile_top_pins(
         netlist,
         top_cell.name,
         below_top_labels,
@@ -352,3 +436,8 @@ def _reconcile_below_top_pins(
         unresolved=unresolved,
         below_top_ids=below_top_ids,
     )
+    if demote and top_labels_by_id:
+        _record_top_cell_pin_names(
+            netlist.circuit_by_name(top_cell.name), top_labels_by_id
+        )
+    return affected

@@ -7,6 +7,7 @@ import pytest
 
 from klayout_tools import lvs_runset_census
 from klayout_tools.coverage import coverage_validation_error
+from klayout_tools.lvs_runset_reference import reference_spice_reader
 
 
 def _netlist_with_classes(*names: str) -> kdb.Netlist:
@@ -299,3 +300,144 @@ def test_folding_parallel_cards_never_hides_a_lost_subcircuit_call(tmp_path):
         "reference_source": {"CAP_CMIM": 2, "PDK__FET": 1},
         "reference_source_subcircuits": {"PDK__FET": 1},
     }
+
+
+def _clamp_reference(tmp_path, *cards: str, pins: str = "vdd pad vss") -> str:
+    """A pad cell holding ``cards``, as the issue's ``* SG13G2 clamp`` file."""
+    body = "".join(card + "\n" for card in cards)
+    return _write_spice(
+        tmp_path / "ref.spice",
+        f"* SG13G2 clamp\n.subckt pad_cell {pins}\n{body}.ends\n",
+    )
+
+
+@pytest.mark.parametrize("deck_name", ["sg13g2.lvs", "sg13cmos5l.lvs"])
+@pytest.mark.parametrize(
+    ("cards", "expected"),
+    [
+        (["D1 vdd pad vss diodevdd_2kv m=1"], {"DIODEVDD_2KV": 1}),
+        (["D1 vdd pad vss diodevss_2kv m=1"], {"DIODEVSS_2KV": 1}),
+        (
+            ["D1 vdd pad vss diodevdd_2kv m=1", "D2 vdd pad vss diodevss_2kv m=1"],
+            {"DIODEVDD_2KV": 1, "DIODEVSS_2KV": 1},
+        ),
+        # CDL spells the pin/model separator as a standalone slash, and SPICE
+        # is case-insensitive; neither changes the class.
+        (["D1 Vdd PAD vss / DiodeVdd_2kV m=1"], {"DIODEVDD_2KV": 1}),
+        (["D1 Vdd PAD vss / $[DiodeVdd_2kV] m=1"], {"DIODEVDD_2KV": 1}),
+        (["D1 vdd pad vss $[diodevss_2kv] m=1"], {"DIODEVSS_2KV": 1}),
+    ],
+)
+def test_native_three_terminal_esd_clamps_count_as_their_own_class(
+    tmp_path, deck_name, cards, expected
+):
+    """Issue #9814: the foundry reader keeps these cards; the source census
+    used to raise ``'D' element must have two nodes`` and report ``None``."""
+    deck = _write_spice(tmp_path / deck_name, _DECK_TEXT)
+    ref = _clamp_reference(tmp_path, *cards)
+
+    assert lvs_runset_census._reference_source_census(ref, deck) == expected
+
+
+def test_esd_clamp_keeps_all_three_nets_on_the_circuits_own_pins(tmp_path):
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
+    ref = _clamp_reference(tmp_path, "D1 Vdd pad vss diodevdd_2kv m=1")
+    netlist = kdb.Netlist()
+
+    netlist.read(ref, reference_spice_reader(deck))
+
+    circuit = netlist.circuit_by_name("PAD_CELL")
+    (device,) = circuit.each_device()
+    terminals = device.device_class().terminal_definitions()
+    assert device.device_class().name == "DIODEVDD_2KV"
+    assert [device.net_for_terminal(t.id()).expanded_name() for t in terminals] == [
+        "VDD",
+        "PAD",
+        "VSS",
+    ]
+    assert sorted(net.expanded_name() for net in circuit.each_net()) == [
+        "PAD",
+        "VDD",
+        "VSS",
+    ]
+
+
+@pytest.mark.parametrize("model", ["diodevdd_2kv", "diodevss_2kv"])
+@pytest.mark.parametrize(
+    ("deck_name", "deck_vars", "expected"),
+    [
+        ("sg13g2.lvs", {}, 4),
+        ("sg13cmos5l.lvs", {}, 4),
+        ("sg13g2.lvs", {"no_simplify": "true"}, 5),
+        ("sg13g2.lvs", {"no_simplify": "true", "combine_devices": "true"}, 4),
+    ],
+)
+def test_only_identical_parallel_clamps_fold(
+    tmp_path, model, deck_name, deck_vars, expected
+):
+    deck = _write_spice(tmp_path / deck_name, _DECK_TEXT)
+    ref = _clamp_reference(
+        tmp_path,
+        f"D1 vdd pad vss {model} m=1",
+        f"D2 vdd pad vss $[{model}] m=1",
+        f"D3 vdd other vss {model} m=1",
+        f"D4 vss pad vdd {model} m=1",
+        f"D5 vdd pad vss {model} m=2",
+        pins="vdd pad vss other",
+    )
+
+    counts = lvs_runset_census._reference_source_census(ref, deck, deck_vars=deck_vars)
+
+    assert counts == {model.upper(): expected}
+
+
+@pytest.mark.parametrize(
+    ("cards", "expected"),
+    [
+        (["D1 pad vss control_diode"], {"CONTROL_DIODE": 1}),
+        # Two nodes make an ordinary diode whatever the model is called.
+        (["D1 pad vss diodevdd_2kv"], {"DIODEVDD_2KV": 1}),
+        (
+            ["D1 pad vss control_diode", "D2 vdd pad vss diodevss_2kv m=1"],
+            {"CONTROL_DIODE": 1, "DIODEVSS_2KV": 1},
+        ),
+    ],
+)
+def test_ordinary_two_terminal_diode_still_counts_beside_a_clamp(
+    tmp_path, cards, expected
+):
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
+    ref = _clamp_reference(tmp_path, *cards)
+
+    assert lvs_runset_census._reference_source_census(ref, deck) == expected
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        # An unknown model is not guessed at, whatever its terminal count.
+        "D1 vdd pad vss diodefoo m=1",
+        "D1 vdd pad vss $[diodefoo] m=1",
+        # A known model on another terminal count is not the clamp shape.
+        "D1 vdd pad vss x diodevdd_2kv m=1",
+        # A card KLayout cannot split still raises its own error.
+        "D1 a b dmod area={",
+    ],
+)
+def test_unsupported_d_card_still_fails_closed(tmp_path, card):
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
+    ref = _clamp_reference(
+        tmp_path, "D0 vdd pad vss diodevdd_2kv m=1", card, pins="vdd pad vss x a b"
+    )
+
+    assert lvs_runset_census._reference_source_census(ref, deck) is None
+    with pytest.raises(RuntimeError):
+        kdb.Netlist().read(ref, reference_spice_reader(deck))
+
+
+def test_other_decks_keep_refusing_the_clamp_card(tmp_path):
+    """Only the SG13G2-family reader knows the clamp shape."""
+    deck = _write_spice(tmp_path / "other.lvs", _DECK_TEXT)
+    ref = _clamp_reference(tmp_path, "D1 vdd pad vss diodevdd_2kv m=1")
+
+    assert lvs_runset_census._reference_source_census(ref, deck) is None

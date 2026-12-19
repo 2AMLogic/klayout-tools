@@ -974,7 +974,11 @@ GH_MERGE_ARGS_FILE=$(mktemp)
 cat > "$GH_MERGE_STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_MERGE_ARGS_FILE"
-echo '{"merged":true}'
+if [[ "$*" == "api repos/owner/repo/pulls/42" ]]; then
+  printf '%s\n' "${GH_BRANCH_SNAPSHOT:?}"
+else
+  echo '{"merged":true}'
+fi
 exit 0
 STUB
 chmod +x "$GH_MERGE_STUB_DIR/gh"
@@ -1001,10 +1005,82 @@ else
     echo -e "  ${RED}FAIL${NC}: forge_merge_pr (GitHub) default-method behavior regressed (argv: $(cat "$GH_MERGE_ARGS_FILE"))"
 fi
 
+# The pinned update addresses the base PR but modifies the head repository.
+gated_sha="aaaa1111bbbb2222cccc3333dddd4444eeee5555"
+: > "$GH_MERGE_ARGS_FILE"
+GH_MERGE_ARGS_FILE="$GH_MERGE_ARGS_FILE" PATH="$GH_MERGE_STUB_DIR:$PATH" \
+  forge_update_branch_pinned owner/repo 42 owner/repo "$gated_sha" >/dev/null
+assert_contains "$(cat "$GH_MERGE_ARGS_FILE")" \
+  "api repos/owner/repo/pulls/42/update-branch -X PUT -f expected_head_sha=$gated_sha" \
+  "the update targets the base PR and pins the gated SHA"
+
+for head_repo in foreign/fork ""; do
+  : > "$GH_MERGE_ARGS_FILE"
+  if GH_MERGE_ARGS_FILE="$GH_MERGE_ARGS_FILE" PATH="$GH_MERGE_STUB_DIR:$PATH" \
+      forge_update_branch_pinned owner/repo 42 "$head_repo" "$gated_sha" >/dev/null 2>&1; then
+    fail "accepted an unmanaged or unknown head repository ($head_repo)"
+  else
+    pass "declined an unmanaged or unknown head repository ($head_repo)"
+  fi
+  assert_not_contains "$(cat "$GH_MERGE_ARGS_FILE")" "update-branch" "no update for head repo '$head_repo'"
+done
+
+test_github_update_branch() {
+  : > "$GH_MERGE_ARGS_FILE"
+  GH_BRANCH_SNAPSHOT="$1" GH_MERGE_ARGS_FILE="$GH_MERGE_ARGS_FILE" PATH="$GH_MERGE_STUB_DIR:$PATH" \
+    forge_update_branch owner/repo 42
+}
+
+snapshot=$(jq -nc --arg sha "$gated_sha" '{head:{repo:{full_name:"Owner/Repo"},sha:$sha}}')
+if test_github_update_branch "$snapshot" >/dev/null; then
+  pass "forge_update_branch (GitHub) accepts the two-argument call"
+else
+  fail "forge_update_branch (GitHub) refused the two-argument call"
+fi
+pr_read="api repos/owner/repo/pulls/42"
+assert_eq "$pr_read
+$pr_read/update-branch -X PUT -f expected_head_sha=$gated_sha" "$(cat "$GH_MERGE_ARGS_FILE")" \
+  "forge_update_branch (GitHub) reads once and sends one PUT pinned to that snapshot"
+
+for invalid_head in 'del(.head.sha)' 'del(.head.repo)' '.head.repo.full_name = "foreign/fork"'; do
+  if test_github_update_branch "$(jq -c "$invalid_head" <<<"$snapshot")" >/dev/null 2>&1; then
+    fail "forge_update_branch (GitHub) accepted $invalid_head"
+  else
+    pass "forge_update_branch (GitHub) declined $invalid_head"
+  fi
+  assert_not_contains "$(cat "$GH_MERGE_ARGS_FILE")" "update-branch" "no PUT for $invalid_head"
+done
+
 rm -rf "$GH_MERGE_STUB_DIR"; rm -f "$GH_MERGE_ARGS_FILE"
 
-# --- Gitea: repo allows only rebase (squash disabled) ---
+# --- Gitea: server-side branch update for wave revalidation ---
 FORGE_TYPE="gitea"
+
+test_gitea_update_branch() (
+  local head_repo="$1"
+  gitea_api() {
+    case "$*" in
+      "GET repos/owner/repo/pulls/42")
+        printf '{"head":{"repo":{"full_name":"%s"}}}\n' "$head_repo" ;;
+      "POST repos/owner/repo/pulls/42/update")
+        printf '%s\n' "$*" ;;
+      *) return 1 ;;
+    esac
+  }
+  forge_update_branch owner/repo 42
+)
+gitea_update_result=$(test_gitea_update_branch owner/repo) || gitea_update_result="branch update failed"
+assert_eq "POST repos/owner/repo/pulls/42/update" "$gitea_update_result" \
+  "forge_update_branch (Gitea) updates the PR for wave revalidation"
+for head_repo in foreign/fork ""; do
+  gitea_update_result=$(test_gitea_update_branch "$head_repo" 2>/dev/null) || {
+    assert_eq "" "$gitea_update_result" "forge_update_branch (Gitea) sends no update for head repo '$head_repo'"
+    continue
+  }
+  fail "forge_update_branch (Gitea) accepted unmanaged or unknown head repo '$head_repo'"
+done
+
+# --- Gitea: repo allows only rebase (squash disabled) ---
 GITEA_MM_SHIM_DIR=$(mktemp -d)
 cat > "$GITEA_MM_SHIM_DIR/curl" <<'SHIM'
 #!/usr/bin/env bash

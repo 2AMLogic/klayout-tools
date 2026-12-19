@@ -48,6 +48,7 @@ from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_cells import default_variant_shipping
+from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route import (
     _ALLOWED_REQUEST_KEYS,
     _TECH_LEF_CORNERS,
@@ -97,7 +98,13 @@ def _load_merge_request(request_path: str) -> dict[str, Any]:
     return request
 
 
-def _merge_request_fields(request: dict[str, Any], request_dir: str) -> dict[str, Any]:
+def _merge_request_fields(
+    request: dict[str, Any],
+    request_dir: str,
+    *,
+    pdk_variant: str | None = None,
+    pdk_root: str | None = None,
+) -> dict[str, Any]:
     """Validate the request fields the merge consumes, returning them as a
     dict (``hdl_toplevel``, ``cell_library``, ``interconnect_corner``,
     ``macros``, ``output_dbu_um``, ``portable_paths``).
@@ -145,7 +152,14 @@ def _merge_request_fields(request: dict[str, Any], request_dir: str) -> dict[str
         "hdl_toplevel": hdl_toplevel,
         "cell_library": cell_library,
         "interconnect_corner": interconnect_corner,
-        "macros": _validate_macros(request.get("macros"), request_dir, None),
+        "macros": _validate_macros(
+            request.get("macros"),
+            request_dir,
+            None,
+            pdk_root=lazy_pdk_root_for_cell_library(
+                cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
+            ),
+        ),
         "output_dbu_um": _validate_output_dbu_um(request.get("output_dbu_um")),
         "portable_paths": _validate_portable_paths(request.get("portable_paths")),
     }
@@ -194,7 +208,9 @@ def run_merge_from_def(
         raise PlaceAndRouteError(f"--from-def DEF not found: {from_def}")
     from_def = os.path.abspath(from_def)
 
-    fields = _merge_request_fields(request, request_dir)
+    fields = _merge_request_fields(
+        request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
     hdl_toplevel = fields["hdl_toplevel"]
     cell_library = fields["cell_library"]
     macros = fields["macros"]

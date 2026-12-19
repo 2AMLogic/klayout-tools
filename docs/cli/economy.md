@@ -9,7 +9,8 @@ area is unit cost) before it gates anything.
 
 ```
 klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
-                    [--max-empty-regions N] [--budget-um2 <area>]
+                    [--max-empty-regions N] [--content-layers L/D[,L/D...]]
+                    [--budget-um2 <area>]
                     [--reference-area-um2 <area>]
                     [--area-eff-max-dead-margin-um <um>]
                     [--area-eff-min-utilization <fraction>]
@@ -31,6 +32,13 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
 - `--max-empty-regions` — cap on how many of the largest exact empty regions
   to report (default `10`). `empty_region_count` always reports the full
   count before capping.
+- `--content-layers` — the layer set the top-level drawn-area, utilization,
+  tightness, dead-margin, whitespace-grid and empty-region figures are
+  computed on, as comma-separated `layer/datatype` pairs (e.g.
+  `68/20,69/20,70/20`; issue #9940). Omitted, every non-annotation layer of
+  the stream counts, as before. The full top-cell bbox stays the measurement
+  frame either way, and the report echoes the normalized set and its digest
+  in `content_layers`. See "Content layers" below.
 - `--budget-um2` — an area budget in square micrometres. When given, adds a
   `budget` block reporting PASS/FAIL against the top cell's bbox area with
   the margin. Absent a budget, the top-level `bbox_area_um2`/`bbox_area_mm2`
@@ -121,6 +129,12 @@ exit codes).
   ],
   "row_utilization": null,
   "annotation_layers_excluded": [],
+  "content_layers": {
+    "source": "default",
+    "layers": ["64/20", "65/20", "66/20", "67/20", "68/20", "69/20", "70/20"],
+    "missing": [],
+    "digest": "sha256:9d3f1c..."
+  },
   "provenance": {
     "klt_version": "0.2.0",
     "klayout_version": "0.30.10",
@@ -147,9 +161,9 @@ additionally present (see "Budget and reference blocks" below); with
 | `bbox_area_um2`                | number (float)          | `bbox_um`'s area, in square micrometres. |
 | `bbox_area_mm2`                | number (float)          | Same, in square millimetres — a budget-setting reference for larger blocks. |
 | `aspect_ratio`                 | number (float) \| null  | `bbox_um.width / bbox_um.height`; `null` if height is `0`. |
-| `drawn_area_um2`               | number (float)          | Merged (non-overlap-double-counted), non-annotation-layer drawn area, hierarchy-flattened under `top`. |
+| `drawn_area_um2`               | number (float)          | Merged (non-overlap-double-counted) drawn area, hierarchy-flattened under `top`, over the content layers (`--content-layers`, default every non-annotation layer). |
 | `utilization`                  | number (float)          | `drawn_area_um2 / bbox_area_um2`; `0.0` if `bbox_area_um2` is `0`. |
-| `tight_bbox_um`                 | object \| null           | The minimal enclosing rectangle of the drawn (non-annotation) geometry — `null` only when the top cell draws no non-annotation geometry at all. |
+| `tight_bbox_um`                 | object \| null           | The minimal enclosing rectangle of the drawn content geometry — `null` only when the content layers draw nothing at all under `top`. |
 | `tight_bbox_area_um2`           | number (float)          | `tight_bbox_um`'s area. |
 | `bbox_tightness`                | number (float)          | `tight_bbox_area_um2 / bbox_area_um2` — `1.0` means drawn geometry already touches every `bbox` edge somewhere (see "Bounding-box tightness vs. dead margins" below). |
 | `dead_margins_um`               | object                   | `{left, right, bottom, top}` — grid-band-walked dead-margin width per edge (see below). |
@@ -161,6 +175,7 @@ additionally present (see "Budget and reference blocks" below); with
 | `cells`                         | array\<object\>          | Per-cell local (non-flattened) utilization — see below. |
 | `row_utilization`               | object \| null           | Best-effort std-cell-row utilization, or `null` when the top cell's placement doesn't look row-based. See below. |
 | `annotation_layers_excluded`    | array\<string\>          | `"layer/datatype"` strings excluded from every drawn-area computation (reserved 990-999 annotation range; see `klt layers`). |
+| `content_layers`               | object                   | The layer set the top-level drawn-area and whitespace figures were computed on, and its digest — `{source, layers, missing, digest}`. Always present; see "Content layers" below. |
 | `provenance`                    | object                   | The shared provenance block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`docs/json-contract.md`](../json-contract.md). `pdk`/`deck` are always `null` (this command resolves neither); `input.content_hash` is the input file's own SHA-256. |
 | `budget`                        | object (optional)        | Present only with `--budget-um2`. See below. |
 | `leases`                        | object (optional)        | Present only with `--leases`. Per-gap named-clearance verdicts; see "Named-clearance leases" below. |
@@ -705,7 +720,10 @@ optional-block convention as `budget`/`reference`).
 | `--area-eff-require-bbox-tightness` | `bbox_tightness` | `required` (always `1.0`), `actual` | `actual` (= the top-level `bbox_tightness` field) `== 1.0` exactly. |
 
 `area_eff.status` is `"pass"` only when every *requested* check passes —
-absent checks (their flag not given) do not count against it.
+absent checks (their flag not given) do not count against it. Every check
+reads the top-level figures as measured, so with `--content-layers` (see
+"Content layers" below) it judges the filtered union — the way to keep the
+bounds meaningful on a block that must carry a full-bbox boundary.
 
 **Hard bounds vs. a calibrated bound.** `dead_margins`,
 `largest_empty_region_fraction`, and `bbox_tightness` are **hard bounds on
@@ -793,13 +811,79 @@ Both are reported because they're both useful: `bbox_tightness` is a cheap
 one-number tightness signal; `dead_margins_um` names which edge(s) actually
 have room to pull geometry inward, and by how much.
 
+Both, like every top-level drawn-area and whitespace figure, are measured
+on the content layers — see "Content layers" below.
+
+## Content layers (`--content-layers`)
+
+The top-level figures — `drawn_area_um2`, `utilization`, `tight_bbox_um`,
+`bbox_tightness`, `dead_margins_um`, `whitespace_area_um2`,
+`whitespace_fraction`, `whitespace_grid`, `largest_empty_regions` and
+`empty_region_count` — and the `area_eff` checks built on them all describe
+one merged region: the union of the **content layers** under `top`. By
+default that is every layer of the stream outside the reserved 990-999
+annotation range.
+
+That default saturates for a macro that carries a boundary or `areaid`
+rectangle over its whole bounding box, or a blanket well/implant layer
+(issue #9940): the union equals the bbox, so `utilization` reads `1.0`, no
+empty region exists, and every AREA-EFF bound passes trivially — a sprawled
+block and a tight one report the same numbers. `--content-layers` names the
+layers that union is taken over instead, per process:
+
+```
+klt economy macro.gds \
+    --content-layers 65/20,65/44,66/20,67/20,68/20,69/20,70/20,71/20 \
+    --area-eff-min-utilization 0.4 --format json
+```
+
+**The measurement frame does not change.** `bbox_um`/`bbox_area_um2` stay
+the full top-cell bounding box over every layer, so a boundary on a layer
+that is left out of the content still defines the footprint, and
+`whitespace_area_um2` remains `bbox_area_um2 - drawn_area_um2` over that
+frame. A 10 x 10 µm boundary on 81/2 around an inset 6 x 6 µm rectangle on
+68/20 reads `utilization` `1.0` by default and `0.36` with `--content-layers
+68/20` (one 64 µm² empty region, failing a 0.5 utilization floor).
+
+Rules:
+
+- Entries are `layer/datatype` pairs of non-negative integers joined by
+  commas; surrounding whitespace, repeated entries and order are tolerated
+  (the selection is normalized: sorted and de-duplicated).
+- A malformed entry, a reserved annotation layer (990-999, which never
+  enters a drawn-area figure) or an empty list is a usage error (exit `2`).
+- A named layer the stream does not define is **not** an error: it
+  contributes no geometry and is listed under `content_layers.missing`, so
+  one selection can be reused across blocks that do not all draw every
+  layer.
+
+`content_layers` echoes what was counted:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `source` | string | `"default"` (flag omitted) or `"explicit"`. |
+| `layers` | array\<string\> | The normalized selection as sorted `"layer/datatype"` strings; with `source` `"default"`, every non-annotation layer the stream defines. |
+| `missing` | array\<string\> | Selected layers the stream does not define (always `[]` when `source` is `"default"`). |
+| `digest` | string | `sha256:`-prefixed SHA-256 of the version tag `klt-economy-content-layers/1` followed by one `layer/datatype` line per `layers` entry. It depends on the normalized set alone: equivalent spellings (any order, repeats, or the default spelling of the same set) give the same digest and a different selection gives a different one, so a digest recorded next to an AREA-EFF verdict pins the layers it was measured on. |
+
+`provenance.input.content_hash` is untouched: it stays the SHA-256 of the
+source stream, never of the selection.
+
+What `--content-layers` does **not** change: `cells[]` keeps its own
+annotation-excluded, all-layer selection (each entry measures a library
+cell's local geometry, not the top-level union), and `row_utilization`,
+`budget`, `reference`, `attribution` (with its gap drawn coverage),
+`device_classes`, `leases` and `cell_footprint` are instance-, deck- or
+bbox-based and read no content layers.
+
 ## Determinism
 
 Areas are computed via `klayout.db` `Region` boolean/merge operations over
 the input's own geometry; the same input always produces the same output
 (deterministic engine, no RNG). `cells` is sorted by name;
 `largest_empty_regions` by descending `area_um2`; `rows[]` within
-`row_utilization` by ascending `bbox_um.bottom`.
+`row_utilization` by ascending `bbox_um.bottom`; `content_layers.layers` by
+`(layer, datatype)`.
 
 ## Text format
 
@@ -815,6 +899,7 @@ top: bandgap_core_routed
 dbu_um: 0.001
 bbox_um: (-10, -10) - (318.2, 215.44)  328.2 x 225.44  (73989.408 um2 / 0.073989 mm2)
 aspect_ratio: 1.455819730305181
+content_layers: default 1/0, 3/0, ...
 utilization: 0.3805
 bbox_tightness: 1.0000
 dead_margins_um: left=41.025 right=41.025 bottom=37.573 top=0.000
@@ -853,7 +938,7 @@ total      3200.000       100.00
 | --------- | ------- |
 | `0`       | Success — report written to stdout. |
 | `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive, or the `--leases` file is missing, malformed or holds a lease that cannot be resolved (see "Named-clearance leases"). A *failing* lease is not an error: it is a recorded verdict with exit `0`. With `--device-classes`: `--deck` names no registered extraction deck, or the `--device-class-map` file is unreadable, not a JSON object, or misses or malforms a field. |
-| `2`       | Usage error — from argparse (missing argument, bad `--format` value), or detected by the command itself: `--flatten-wrappers` without `--attribute`, `--device-classes` with neither or both of `--deck`/`--device-class-map`, or `--deck`/`--device-class-map` without `--device-classes`. |
+| `2`       | Usage error — from argparse (missing argument, bad `--format` value), or detected by the command itself: `--flatten-wrappers` without `--attribute`, `--device-classes` with neither or both of `--deck`/`--device-class-map`, `--deck`/`--device-class-map` without `--device-classes`, or a malformed `--content-layers` entry (not a `layer/datatype` pair of non-negative integers), a reserved annotation layer (990-999) or an empty list named there. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer

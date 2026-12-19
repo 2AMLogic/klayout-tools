@@ -10,12 +10,14 @@ from . import _openroad_engine
 from ._jsonnum import is_int
 from ._openroad_io import format_engine_error, write_script
 from ._paths import reject_unknown_keys
+from ._report_verify import get_path
 from ._tcl import tcl_literal
 from .env_provenance import repo_relative_path
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_request import _resolve_lef
 from .synthesize_abc_stages import SynthesizeError
+from .synthesize_preplacement_verify import session_files, verify_repair
 
 
 def validate_request(request: dict[str, Any], request_path: str) -> None:
@@ -94,11 +96,10 @@ def _session(
     clocks: list[dict[str, Any]],
     repair_commands: list[str],
     repo_root: str | None,
+    threads: int | None = None,
 ) -> str | None:
     """Run one fresh process and return its first violating row, if any."""
-    directory = netlist.parent
-    script = directory / f"preplacement_{stage}.tcl"
-    report = script.with_suffix(".rpt")
+    script, report, metrics = session_files(netlist.parent, stage)
     lines = [
         *(f"read_liberty {tcl_literal(path)}" for path in libraries),
         *(f"read_lef {tcl_literal(path)}" for path in lefs),
@@ -121,8 +122,9 @@ def _session(
     write_script(str(script), lines, label=label, error_cls=SynthesizeError)
     result = _openroad_engine.run_openroad(
         str(script),
-        str(script.with_suffix(".json")),
+        str(metrics),
         error_cls=SynthesizeError,
+        threads=threads,
         repo_root=repo_root,
     )
     with result.diagnostics(SynthesizeError):
@@ -137,6 +139,35 @@ def _session(
             ) from exc
 
 
+def without_run_evidence(view: dict[str, Any]) -> dict[str, Any]:
+    """``view`` less the verification proof's duration and evidence files.
+
+    The sequential engine mints its files, some of them (transition and
+    blacklist paths) unknown to the shared bookkeeping keys, under every run, so
+    they cannot take part in a ``--rerun`` comparison. ``view`` is edited in
+    place, as the other proof durations are.
+    """
+    proof = get_path(view, ("preplacement_repair", "verification", "equivalence"))
+    if isinstance(proof, dict):
+        proof.pop("elapsed_s", None)
+        proof.pop("artifacts", None)
+    return view
+
+
+def _repair_commands(
+    config: dict[str, Any], dont_use: tuple[str, ...], export: Path
+) -> list[str]:
+    """The repair, writing its netlist to ``export``; repeat runs reuse it."""
+    commands = [f"set candidate {tcl_literal(str(export))}"]
+    # After the liberty load, before any resizer step. The pattern regex bars
+    # braces, so brace-quoting passes each glob through Tcl unchanged.
+    commands.extend(f"set_dont_use {{{glob}}}" for glob in dont_use)
+    if "max_fanout" in config:
+        commands.append(f"set_max_fanout {config['max_fanout']} [current_design]")
+    commands.append(_SCOPE_REPAIR)
+    return commands
+
+
 def repair_fields(
     config: dict[str, Any],
     *,
@@ -149,6 +180,7 @@ def repair_fields(
     macro_inputs: list[dict[str, str]],
     dont_use: tuple[str, ...],
     repo_root: str | None,
+    equiv_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     """Repair violating nets and publish the repaired netlist when needed.
 
@@ -156,6 +188,9 @@ def repair_fields(
     The resizer picks its own buffers and drivers, so it must not choose a cell
     the request excludes from mapping. The argument is required so a caller
     cannot forget it.
+
+    A repaired export is published only after :func:`verify_repair` passes;
+    ``equiv_timeout_s`` bounds its ``klt equiv`` proof.
     """
     if not config.get("enabled"):
         return {}
@@ -167,13 +202,7 @@ def repair_fields(
         *(entry["path"] for entry in macro_inputs if entry["source"] == "liberty"),
     ]
     design_lefs = [*lefs, *(macro["lef"] for macro in macros if macro["lef"])]
-    commands = [f"set candidate {tcl_literal(str(candidate))}"]
-    # After the liberty load, before any resizer step. The pattern regex bars
-    # braces, so brace-quoting passes each glob through Tcl unchanged.
-    commands.extend(f"set_dont_use {{{glob}}}" for glob in dont_use)
-    if "max_fanout" in config:
-        commands.append(f"set_max_fanout {config['max_fanout']} [current_design]")
-    commands.append(_SCOPE_REPAIR)
+    commands = _repair_commands(config, dont_use, candidate)
     run_session = partial(
         _session,
         libraries=libraries,
@@ -199,6 +228,18 @@ def repair_fields(
                 "preplacement reload still has a max-capacitance or max-slew "
                 f"violator: {remaining}"
             )
+        verification = verify_repair(
+            run_session=run_session,
+            repair_commands=partial(_repair_commands, config, dont_use),
+            original=mapped,
+            candidate=candidate,
+            violators=session_files(mapped.parent, "repair")[1],
+            libraries=libraries,
+            liberty_path=liberty_path,
+            macro_inputs=macro_inputs,
+            top=hdl_toplevel,
+            equiv_timeout_s=equiv_timeout_s,
+        )
         try:
             candidate.replace(repaired)
         except OSError as exc:
@@ -209,5 +250,6 @@ def repair_fields(
             status="repaired",
             repaired_netlist_path=repo_relative_path(repaired, repo_root=repo_root),
             reload_violations=0,
+            verification=verification,
         )
     return {"preplacement_repair": stage}

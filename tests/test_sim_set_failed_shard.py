@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim_batch, sim_set
+from klayout_tools import sim_batch, sim_set, sim_set_runtime
 from klayout_tools.sim_batch_contract import DEFAULT_POLL_INTERVAL_S
 from test_sim_batch import (
     _batch_request,
@@ -18,6 +18,7 @@ from test_sim_batch import (
     _envelope,
     _FakeRunner,
     _install_fake_batch_transport,
+    _SbTime,
     _status,
     _write_body,
     _write_request,
@@ -26,6 +27,50 @@ from test_sim_batch import (
 from test_sim_set_shard_grace import _FakeClock, _scheduler
 
 _CAUSE = "pinned simulator unavailable: request requires ngspice 47"
+
+
+class _SetClock:
+    def __init__(self, shards: int) -> None:
+        self._lock = threading.Lock()
+        self.now = 0.0
+        self._first_sleep = threading.Barrier(shards, timeout=10.0)
+        self._slept_threads: set[int] = set()
+
+    def monotonic(self) -> float:
+        with self._lock:
+            return self.now
+
+    def sleep(self, seconds: float) -> None:
+        tid = threading.get_ident()
+        first = False
+        with self._lock:
+            if tid not in self._slept_threads:
+                self._slept_threads.add(tid)
+                first = True
+        if first:
+            self._first_sleep.wait()
+        with self._lock:
+            self.now += seconds
+
+    def install(self, monkeypatch) -> None:
+        clock = self
+        tracker_cls = sim_set_runtime._ShardTracker
+        poll_status = sim_batch.poll_status
+
+        class _Tracker(tracker_cls):
+            def __init__(self) -> None:
+                super().__init__(clock=clock.monotonic)
+
+        def _poll_status(*args, **kwargs):
+            kwargs.setdefault("monotonic", clock.monotonic)
+            return poll_status(*args, **kwargs)
+
+        fleet_time = _SbTime(self)
+        fleet_time.sleep = lambda seconds: None
+        monkeypatch.setattr(sim_set_runtime, "_ShardTracker", _Tracker)
+        monkeypatch.setattr(sim_batch, "time", fleet_time)
+        monkeypatch.setattr(sim_batch, "_abortable_sleep", lambda abort: self.sleep)
+        monkeypatch.setattr(sim_batch, "poll_status", _poll_status)
 
 
 class _MissingShardStatus(_FakeRunner):
@@ -37,11 +82,15 @@ class _MissingShardStatus(_FakeRunner):
         self.member_dir = member_dir
         self.evidence = evidence
         self.output_reads = Counter()
+        self.status_reads = Counter()
+        self._lock = threading.Lock()
 
     def __call__(self, argv, timeout_s):
         if argv[-1] == "-" and argv[-2].endswith("/status.json"):
+            job_id = job_id_of(argv[-2])
+            with self._lock:
+                self.status_reads[job_id] += 1
             if self.evidence == "receipt":
-                job_id = job_id_of(argv[-2])
                 receipt_path = self.member_dir / f"batch-receipt-{job_id}.json"
                 receipt = json.loads(receipt_path.read_text())
                 receipt["state"] = "failed"
@@ -51,10 +100,10 @@ class _MissingShardStatus(_FakeRunner):
             return fake_completed("", returncode=1)
         if "get-object" in argv:
             key = argv[argv.index("--key") + 1]
-            self.output_reads[key] += 1
-            if self.output_reads[key] == 1 or not key.endswith(
-                f"/outputs/{self.evidence}"
-            ):
+            with self._lock:
+                self.output_reads[key] += 1
+                reads = self.output_reads[key]
+            if reads == 1 or not key.endswith(f"/outputs/{self.evidence}"):
                 return fake_completed("", returncode=1)
             error = _envelope(_CAUSE, code="engine_version_unmet")
             if self.evidence == "stderr.log":
@@ -69,6 +118,8 @@ def test_batch_set_surfaces_failed_shards_without_status(
     tmp_path, monkeypatch, evidence
 ):
     out = tmp_path / "out"
+    clock = _SetClock(shards=2)
+    clock.install(monkeypatch)
     runner = _MissingShardStatus(out / "request", evidence)
     _install_fake_batch_transport(monkeypatch, runner=runner)
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
@@ -87,7 +138,14 @@ def test_batch_set_surfaces_failed_shards_without_status(
     assert "requires ngspice 47" in entry["error"]["message"]
     assert len(entry["shards"]) == 2
     assert {shard["last_state"] for shard in entry["shards"]} == {"failed"}
-    if evidence != "receipt":
+    if evidence == "receipt":
+        assert clock.monotonic() == 0.0
+        assert not any("/outputs/" in key for key in runner.output_reads)
+        assert all(
+            runner.status_reads[shard["job_id"]] == 1 for shard in entry["shards"]
+        )
+    else:
+        assert 0.5 <= clock.monotonic() < 1.0
         assert all(
             runner.output_reads[f"jobs/{shard['job_id']}/outputs/{evidence}"] == 2
             for shard in entry["shards"]

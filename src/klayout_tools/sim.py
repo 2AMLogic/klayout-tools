@@ -599,6 +599,7 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "budget_exceeded",
         "orphaned",
         "lost_shard",
+        "batch_launch_credentials",
         "timeout_budget_unreachable",
         "batch_job_failed",
         "batch_job_timeout",
@@ -628,9 +629,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         sim_mc_frozen_stat.FROZEN_STAT_CODE,
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
-        # Report-level (top-level `diagnostics[]`): a `corners.supply_v` key
-        # that is a near-miss of a readable voltage source over an unresolved
-        # include closure (issue #9463); a warning, emitted in `--dry-run` too.
+        # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
+        # unresolved include closure; a warning, emitted in `--dry-run` too.
         SUPPLY_V_NEAR_MISS_CODE,
     }
 )
@@ -1798,8 +1798,7 @@ def _dispatch_deck_request(
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
     _check_capacity_wait_applies(capacity_wait_s, resolved_backend, attach_job_id)
-    # Issue #4543: the CLI value wins over `batch.capacity_wait_s`, and is
-    # validated before any S3 write.
+    # Issue #4543: folded in and validated before any S3 write; #9944 passes it on.
     request = _with_capacity_wait_override(request, capacity_wait_s)
     if dry_run and (submit_only or attach_job_id is not None):
         raise SimError("--dry-run cannot be combined with --submit-only or --attach")
@@ -1845,6 +1844,7 @@ def _dispatch_deck_request(
         attach_job_id=attach_job_id,
         dry_run=dry_run,
         collect_partial=collect_partial,
+        capacity_wait_flag=capacity_wait_s,
     )
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only

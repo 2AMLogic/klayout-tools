@@ -1001,6 +1001,72 @@ proves, append the evidence links to this document, and leave `mcp`,
 `subagents`, and `skills` untouched. `subagents` stays `no` regardless — native
 Codex agents remain prohibited (gap 9).
 
+### 2am replay launch qualification
+
+The pinned 2am replay supervisor can request a **qualification-only** check
+for one Linux Builder or Judge process. It sets `LOOM_2AM_REPLAY=qualify-v1`
+and execs the packaged `spawn-worker.sh` in the disposable clone. The worker
+arguments are `-p PROMPT` (or `--prompt PROMPT`), optionally followed by the
+stage runner's `--dangerously-skip-permissions` flag. The qualification check
+exits 78 before starting an adapter. A matching record produces
+`replay qualification: launch record verified; replay admission is pending`.
+Refusals identify the failed check without echoing record contents. An unset
+mode selects the ordinary worker path. Any other supplied value exits 78.
+
+**Issuer responsibilities.** The host provisions a dedicated Ed25519 key for
+the pinned supervisor. Its private key stays outside the stage's readable
+paths and inherited descriptors. Loom reads the raw 32-byte public key from
+`/etc/loom/2am-replay/supervisor.pub`. The file and every ancestor must be
+root-owned, free of symlinks and free of group/other write permission.
+
+Before signing, the supervisor checks the planned runtime archive's SHA-256,
+the job's exclusive workspace and account reservation, the loaded confinement
+policy, isolation from peer jobs' files and processes, the scoped loopback
+forge and the host's proxy-only egress policy. It
+takes identities from the actual staged files and its own child process. It
+hashes the provisioned Codex OAuth credential file before releasing the child.
+These are issuer attestations. The selector independently checks the live
+bindings described below. The supervisor must keep the job's mount and
+network policy, reservation and trusted launch inputs under its control.
+
+**Wire format.** File descriptor 3 carries a Linux memfd of at most 16 KiB.
+Its first 64 bytes are an Ed25519 signature over the ASCII bytes
+`loom.2am-replay.launch.v1`, one NUL byte and the exact remaining bytes of
+the file (a UTF-8 JSON object). Seal it with all of `F_SEAL_WRITE`,
+`F_SEAL_GROW`, `F_SEAL_SHRINK` and `F_SEAL_SEAL` before releasing the child
+to exec. A supervisor can create the memfd before fork, synchronize after
+the clone and child exist, then sign and seal its retained descriptor. The
+child preserves descriptor 3 and its PID through the selector's exec chain.
+The verifier reopens the descriptor at offset zero. Unknown record fields
+are refused.
+
+| V1 fields | Contents and checks |
+| --- | --- |
+| `version`, `job`, `attempt`, `role` | Integer 1, supervisor job and attempt identifiers, and `builder` or `judge`. Match `LOOM_REPLAY_JOB`, `LOOM_REPLAY_ATTEMPT`, `LOOM_ROLE` and `LOOM_RUNTIME=codex`. Job and attempt use 1–128 ASCII letters, digits, periods, underscores or hyphens, excluding `.` and `..`. |
+| `issued_at`, `expires_at`, `reservation_expires_at` | Unix seconds. The launch interval includes issuance, excludes expiry, spans at most 120 seconds and ends within the seat reservation. |
+| `process`, `stage_uid` | Process object with `boot_id`, `pid`, `start_ticks` (field 22 of proc stat), and inode numbers `pid_namespace`, `mount_namespace`, `net_namespace`. All must match the verifier. Its kernel label must be `eda-replay-model-v1 (enforce)`, with all four UIDs equal to the nonzero stage UID, zero permitted, effective and ambient capabilities, and `NoNewPrivs` set. |
+| `workspace`, `git_dir`, `forge_port`, `repository`, `base` | Locations of the cwd and its own `.git` directory, a nonzero TCP port, `owner/name` and a lowercase 40-hex commit. Check the top level, common directory, HEAD and the sole effective fetch and push origin against `http://127.0.0.1:<port>/<owner>/<name>.git`. The clone must own its object store. V1 allows no object alternates or object directory overrides. The supervisor sets `LOOM_FORGE_TYPE=gitea` and `GITEA_URL=http://127.0.0.1:<port>` with an optional trailing slash. |
+| `account`, `codex_home`, `auth_file`, `auth_sha256` | Reserved account name, process-mode profile directory outside all checkouts, the location of its `auth.json`, and the SHA-256 of the exact credential bytes as 64 lowercase hex digits. Both paths require owner-only permissions. Match `LOOM_ACCOUNT_NAME`, the canonical `CODEX_HOME`, and the opened file's identity and digest. The verifier accepts a file from 1 byte to 1 MiB. Omit alternative profile selectors, private leases and `LOOM_SPAWN_NO_EXPORT`. |
+| `bundle_sha256`, `daemon`, `selector`, `adapter` | Supervisor-verified archive digest (64 lowercase hex digits) and locations of the running daemon, packaged `spawn-worker.sh` and `spawn-codex.sh`. These three files require the same protected ancestry as the public key. |
+
+Each location is an object with the canonical absolute `path` and numeric
+`device` and `inode` from stat. Keep the credential digest in the sealed
+launch record and exclude it from logs. The record carries no credential bytes.
+The supervisor must invoke the protected selector with a clean environment
+and the packaged daemon pinned. The scripts-directory argument lets Loom
+compare the selected files, while the supervisor controls what executed
+before Loom started. The downstream profile needs read access to the public
+key, sealed descriptor, its own kernel identity and protected bundle.
+Clone checks use system Git with global and system config disabled. A future
+admitted launch must retain the verified Git transport and account bindings.
+
+Process-mode admission still requires downstream packaged-stage evidence
+that the same invocation retains these bindings through exec, protects the
+selected account and all consumed hook controls throughout the session, and
+runs the managed hook under pinned Codex for both roles. Track that handoff
+in [Loom #17399](https://github.com/2AMLogic/loom/issues/17399) and
+[2am #9668](https://github.com/2AMLogic/2am/issues/9668).
+
 ## Verified private-clone containment (issue #8787)
 
 **This section describes an execution-specific admission, not a capability

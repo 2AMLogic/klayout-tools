@@ -14,10 +14,18 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+ROLE_TMP="$(mktemp -d)"
+trap 'rm -rf "$ROLE_TMP" "${TMPROOT:-}"' EXIT
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-unblocking.md" ]]; then
+    GUIDE_MD="$ROLE_TMP/guide.md"
+    cat "$REPO_ROOT/.claude/commands/loom/guide.md" \
+        "$REPO_ROOT/.claude/commands/loom/guide-unblocking.md" \
+        "$REPO_ROOT/.claude/commands/loom/guide-unblocking-pr.md" > "$GUIDE_MD"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$ROLE_TMP/guide.md"
+    cat "$REPO_ROOT/defaults/.claude/commands/loom/guide.md" \
+        "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking.md" \
+        "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking-pr.md" > "$GUIDE_MD"
 fi
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
@@ -44,7 +52,7 @@ FN="$(awk '/^check_and_unblock\(\) \{/{f=1} f{print} /^\}/{if(f){exit}}' "$GUIDE
 if [[ -z "$FN" ]]; then
     fail "could not extract check_and_unblock() from guide.md"
 else
-    TMPROOT="$(mktemp -d)"; trap 'rm -rf "$TMPROOT"' EXIT
+    TMPROOT="$(mktemp -d)"
     GH_STUB="$TMPROOT/gh"
     cat > "$GH_STUB" <<'STUB'
 #!/usr/bin/env bash
@@ -92,13 +100,13 @@ fi
 echo ""
 echo "Test 4: the parked PR sweep reaches older PRs and respects current holds"
 (
-    TMPROOT="$(mktemp -d)"; trap 'rm -rf "$TMPROOT"' EXIT
+    TMPROOT="$(mktemp -d)"
     DOC="$REPO_ROOT/defaults/docs/park-record.md"
     for fn in check_and_unblock_prs pr_has_superseding_block pr_trusted_marker pr_conflict_snapshot pr_has_reason_only_park pr_park_episode route_parked_pr_conflict previous_review_label; do
         eval "$(sed -n "/^$fn() {\$/,/^}\$/p" "$DOC")"
     done
     # #15193: the PR twin's all-or-nothing gate, shared with guide.md's issue side.
-    eval "$(sed -n "/^deps_fully_resolved() {\$/,/^}\$/p" "$REPO_ROOT/defaults/.claude/commands/loom/guide.md")"
+    eval "$(sed -n "/^deps_fully_resolved() {\$/,/^}\$/p" "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking.md")"
     cd "$TMPROOT" || exit 1
     mkdir -p .loom/scripts
     export WRITES="$PWD/writes" COMMENTS="$PWD/comments"

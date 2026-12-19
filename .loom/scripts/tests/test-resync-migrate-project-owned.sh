@@ -387,7 +387,7 @@ if [[ "$(cat "$stage/.claude/commands/team/tools/alias.md")" == "namespaced role
 else
     fail "staged migration broke a command link outside the loom namespace"
 fi
-recipe="$(sed -n '/git add --/p' <<<"$OUT")"
+recipe="$(sed -n '/git --literal-pathspecs add --/p' <<<"$OUT")"
 if [[ "$recipe" == *"ordinary.md"* && "$recipe" != *"ordinary.sh"* && "$recipe" != *"local.sh"* ]]; then
     pass "the recipe stages an independent role and keeps the locally registered hook layout intact"
 else
@@ -413,7 +413,7 @@ git -C "$REPO" commit -qm 'Track consumer files and ignore two destinations'
 git -C "$REPO" config status.showUntrackedFiles no
 stage="$WORKDIR/ignored-destinations"
 OUT="$(cd "$REPO" && bash "$SCRIPT" --output "$stage" 2>&1)"
-recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
 if [[ -n "$recipe" ]] && (cd "$stage" && bash -c "$recipe"); then
     pass "the printed git add command succeeds in the staging worktree"
 else
@@ -502,7 +502,7 @@ for layout in pin settings file-link directory-link movable; do
     if [[ "$layout" == movable ]]; then
         if [[ -x "$REPO/.loom-project/hooks/post-worktree.sh" && ! -e "$hooks/setup.sh" ]]; then
             pass "a hook and its movable helper migrate together"
-            recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+            recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
             if [[ "$OUT" != *"./.loom/scripts/land-resync-commit.sh"* && -n "$recipe" ]] &&
                (cd "$REPO" && bash -c "$recipe") &&
                git -C "$REPO" ls-files --error-unmatch -- .loom-project/hooks/{setup,post-worktree}.sh >/dev/null &&
@@ -549,7 +549,7 @@ else
 fi
 OUT="$(cd "$invoker" && bash "$SCRIPT" --output "$stage" 2>&1)"
 stage_rc=$?
-recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
 if [[ $stage_rc == 0 && -n "$recipe" ]] && (cd "$stage" && bash -c "$recipe" && git commit -qm 'Resync consumer files') &&
    staged_commit="$(git -C "$stage" rev-parse HEAD)" &&
    git -C "$REPO" cherry-pick "$staged_commit" >/dev/null && git -C "$invoker" cherry-pick "$staged_commit" >/dev/null &&
@@ -571,7 +571,7 @@ printf 'tracked prompt\n' > "$REPO/.loom/roles/team.md"
 git -C "$REPO" add -- .gitignore .loom/roles/team.md
 git -C "$REPO" commit -qm 'Ignore local extensions and track the team role'
 OUT="$(run_resync "$REPO")"
-recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
 if [[ -n "$recipe" ]] && (cd "$REPO" && bash -c "$recipe") &&
    [[ "$(git -C "$REPO" diff --cached --name-only -- .loom-project)" == ".loom-project/roles/team.md" ]]; then
     pass "the printed git add stages only the public role under .loom-project"
@@ -637,7 +637,7 @@ for mode in in-place output; do
     fi
     rc=0
     OUT="$(cd "$REPO" && bash "$SCRIPT" "${args[@]}" 2>&1)" || rc=$?
-    recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+    recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
     if [[ "$rc" == 0 && -n "$recipe" ]] && (cd "$stage" && bash -c "$recipe" && git commit -qm 'Migrate team extensions'); then
         for path in hooks/team.sh roles/team.md; do
             original="$(git -C "$stage" ls-tree --format='%(objectmode) %(objectname)' HEAD^ -- ".loom/$path")"
@@ -721,7 +721,7 @@ printf 'local-role\n' > "$invoker/.loom-project/roles/team.md"
 printf '[manual]: </.loom/roles/manual.md>\nUse the [manual].\n' > "$invoker/LOCAL.markdown"
 stage="$WORKDIR/destination-stage"
 OUT="$(cd "$invoker" && bash "$SCRIPT" --output "$stage" 2>&1)"
-recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
 if [[ -n "$recipe" ]] && (cd "$stage" && bash -c "$recipe" && git commit -qm 'Apply staged resync') &&
    commit="$(git -C "$stage" rev-parse HEAD)" &&
    git -C "$REPO" merge --ff-only "$commit" >/dev/null && git -C "$invoker" merge --ff-only "$commit" >/dev/null &&
@@ -790,7 +790,7 @@ for mode in output in-place; do
     fi
     rc=0
     OUT="$(cd "$REPO" && bash "$SCRIPT" "${args[@]}" 2>&1)" || rc=$?
-    recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+    recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
     if [[ "$rc" == 0 && -n "$recipe" ]] &&
        (cd "$target" && bash -c "$recipe" && git commit -qm 'Resync with Markdown links') &&
        git -C "$REPO" merge --ff-only "$(git -C "$target" rev-parse HEAD)" >/dev/null &&
@@ -842,7 +842,7 @@ for mode in output in-place; do
     fi
     rc=0
     OUT="$(cd "$REPO" && bash "$SCRIPT" "${args[@]}" 2>&1)" || rc=$?
-    recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+    recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
     if [[ "$rc" == 0 && -n "$recipe" ]] &&
        (cd "$target" && bash -c "$recipe" && git commit -qm 'Resync with registrations') &&
        git -C "$REPO" merge --ff-only "$(git -C "$target" rev-parse HEAD)" >/dev/null &&
@@ -874,7 +874,7 @@ for mode in output in-place; do
     OUT="$(cd "$REPO" && bash "$SCRIPT" "${args[@]}" 2>&1)"
     RC=$?
     if [[ "$mode" == output && "$RC" -eq 0 ]]; then
-        recipe="$(sed -n 's/^    \(git add -- .*\)$/\1/p' <<<"$OUT")"
+        recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
         if [[ -n "$recipe" ]] && (cd "$target" && bash -c "$recipe" && git commit -qm 'Resync with encoded links'); then
             git -C "$REPO" merge --ff-only "$(git -C "$target" rev-parse HEAD)" >/dev/null || RC=1
         else
@@ -986,6 +986,35 @@ if [[ "$(git -C "$REPO" hook run post-commit 2>&1)" == post-commit-ran ]] &&
     pass "staged: a hooks directory named by another checkout keeps its files"
 else
     fail "staged: the hook shared between worktrees stopped running"
+fi
+
+echo "Test group 27: a checkout-hook duplicate cannot strand a tracked role"
+REPO="$(make_fixture)"
+legacy=.loom/roles/team.md
+replacement=.loom-project/roles/team.md
+printf 'team role\n' > "$REPO/$legacy"
+git -C "$REPO" add -- "$legacy"
+git -C "$REPO" commit -qm 'Track the team role'
+cat > "$REPO/.git/hooks/post-checkout" <<'HOOK'
+#!/bin/sh
+mkdir -p .loom-project/roles
+cp .loom/roles/team.md .loom-project/roles/team.md
+HOOK
+chmod +x "$REPO/.git/hooks/post-checkout"
+git -C "$REPO" config core.hooksPath "$REPO/.git/hooks"
+stage="$WORKDIR/checkout-hook-duplicate"
+OUT="$(cd "$REPO" && bash "$SCRIPT" --output "$stage" 2>&1)"
+RC=$?
+recipe="$(sed -n 's/^    \(git --literal-pathspecs add -- .*\)$/\1/p' <<<"$OUT")"
+if [[ $RC -eq 0 && "$OUT" == *"migration path already dirty before resync"* \
+    && "$OUT" == *"OUTSIDE the resync-managed surfaces"* && -n "$recipe" ]] \
+    && (cd "$stage" && bash -c "$recipe" && git commit -qm 'Apply staged resync') \
+    && [[ "$(git -C "$stage" show "HEAD:$legacy")" == 'team role' \
+       && "$(git -C "$stage" status --porcelain -uall -- "$replacement")" == "?? $replacement" ]] \
+    && cmp -s "$stage/$legacy" "$stage/$replacement"; then
+    pass "applying the recipe keeps the role tracked and leaves the checkout-hook copy unstaged"
+else
+    fail "the recipe did not preserve the tracked role and the checkout-hook copy (rc=$RC, out=$OUT)"
 fi
 
 # --- summary -----------------------------------------------------------------

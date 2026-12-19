@@ -257,6 +257,7 @@ from .evidence_canonicalize import rerun_result_for
 from .liberty_parse import LibertyParseError, parse_liberty_text
 from .macro_blackbox import verilog_declared_modules
 from .pdk_cells import resolve_liberty_for_cell_library
+from .pdk_root_token import PdkRootSource, lazy_pdk_root_for_cell_library
 from .request_paths import RequestPaths, resolve_readable_files
 from .restructure import RestructureError, restructure_for_timing
 from .sta import StaError, compute_critical_path
@@ -975,18 +976,17 @@ def run_synthesize(
         raise SynthesizeError("request.constraints must be a JSON object")
     delay_target_ps = _resolve_delay_target_ps(constraints)
     sta_constraints = mapped_sta_constraints(constraints)
-    # Issue #2382: request shape is validated here -- before any PDK
-    # resolution or run-directory creation -- so a malformed exclusion list
-    # fails as cheaply as a malformed `clock_period_ns` does. The
-    # liberty-dependent half (zero-match rejection) necessarily waits for the
-    # resolved liberty, just below.
+    # Issue #2382: shape-validate exclusions here; zero-match waits for liberty.
     dont_use_requested, dont_use_mode = _resolve_dont_use_request(constraints)
     expected_latches = _resolve_expected_latches(request)
     latch_map_request = _resolve_latch_map(request)
-    # Issue #2635: the shared hard-macro declaration. Shape-validated here,
-    # with everything else that needs no PDK resolution; the one
-    # corner-dependent half waits for `_resolve_liberty` below.
-    macros = _validate_macros(request.get("macros"), request_dir)
+    macros = _validate_macros(
+        request.get("macros"),
+        request_dir,
+        pdk_root=lazy_pdk_root_for_cell_library(
+            cell_library, SynthesizeError, variant=pdk_variant, root=pdk_root
+        ),
+    )
     sta_macros = mapped_sta_macros(sta_constraints, macros)
 
     liberty_path, corner, pdk_info = _resolve_liberty(
@@ -1484,6 +1484,7 @@ def run_synthesize(
             macro_inputs=macro_inputs,
             dont_use=dont_use_globs,
             repo_root=out_root,
+            equiv_timeout_s=equiv_timeout_s,
         )
     )
     _attach_latch_map_report(
@@ -1877,18 +1878,16 @@ def _resolve_sources(sources: Any, request_dir: str) -> list[str]:
     )
 
 
-def _validate_macros(macros: Any, request_dir: str) -> list[dict[str, Any]]:
-    """Validate the optional ``request.macros`` array (issue #2635) -- the
-    shared, placement-free hard-macro declaration documented once in
-    :mod:`klayout_tools.macros` and accepted identically by ``klt sta``.
-
-    Returns ``[]`` when the field is omitted, so a request written before
-    this field existed synthesizes byte-for-byte as it did. A thin wrapper:
-    the only per-verb differences are the error class and, here alone, the
-    LEF-less relaxation (issue #5612).
-    """
+def _validate_macros(
+    macros: Any, request_dir: str, *, pdk_root: PdkRootSource = None
+) -> list[dict[str, Any]]:
+    """Validate optional ``request.macros`` (issue #2635; LEF-less #5612)."""
     return macro_spec.validate_macros(
-        macros, request_dir, error_cls=SynthesizeError, allow_missing_lef=True
+        macros,
+        request_dir,
+        error_cls=SynthesizeError,
+        allow_missing_lef=True,
+        pdk_root=pdk_root,
     )
 
 
@@ -3940,10 +3939,9 @@ def _canonicalize_synthesize_report_for_rerun_diff(
     """Drop run bookkeeping and proof durations from the replay comparison."""
     view = strip_keys(report, RERUN_BOOKKEEPING_KEYS)
     for path in (("equivalence",), ("restructuring", "equivalence")):
-        proof = get_path(view, path)
-        if isinstance(proof, dict):
+        if isinstance(proof := get_path(view, path), dict):
             proof.pop("elapsed_s", None)
-    return view
+    return preplacement.without_run_evidence(view)
 
 
 def _synthesize_provenance_hashes(

@@ -18,9 +18,11 @@ import json
 import re
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from helpers.extract_lvs_net_names_fixtures import (
+    _PITCH_NM,
     _SIBLING_OUTPUTS,
     device_cards,
     lvs_report,
@@ -87,6 +89,35 @@ def test_lvs_pairs_the_siblings_and_the_identity_names_each_one(siblings):
     # The reference side is identified the same way, off its own devices.
     assert len({row["reference_structural_id"] for row in rows}) == 6
     assert all(row["pin"] for row in rows)
+
+
+def test_siblings_share_a_circuit_and_each_anchors_its_own_output(siblings):
+    """#9810: what the ids cannot say. The six ``y`` rows still share one
+    layout circuit -- the ordinal and the name collapse them -- but each row's
+    ``layout_anchor`` is a drawn shape of *its own* net: the drain contact of
+    the inverter whose reference name the row pairs it with, six distinct
+    boxes one stage pitch apart. The reference is a netlist, so it has none."""
+    rows = sorted(_sibling_rows(siblings["lvs"]), key=lambda row: row["reference"])
+    assert [row["reference"] for row in rows] == sorted(_SIBLING_OUTPUTS)
+    assert {(row["layout_circuit"], row["reference_circuit"]) for row in rows} == {
+        ("TOP", "TOP")
+    }
+    assert all(row["reference_anchor"] is None for row in rows)
+
+    anchors = [row["layout_anchor"] for row in rows]
+    assert len({json.dumps(anchor, sort_keys=True) for anchor in anchors}) == 6
+    for index, anchor in enumerate(anchors):
+        # Stage ``index``'s drain: a li1 strip from its NMOS to its PMOS pad.
+        x0 = index * _PITCH_NM
+        drain = kdb.Box(x0 + 1600, 200, x0 + 2000, 2800)
+        box = kdb.Box(
+            *(
+                round(anchor["bbox_um"][side] * 1000)
+                for side in ("left", "bottom", "right", "top")
+            )
+        )
+        assert (anchor["cell"], anchor["layer"], anchor["datatype"]) == ("TOP", 66, 44)
+        assert box.inside(drain), (index, anchor)
 
 
 def test_same_named_siblings_take_their_own_reference_names(siblings):

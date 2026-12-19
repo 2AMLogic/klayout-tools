@@ -902,7 +902,9 @@ The existing `sta` field measures native, SDC-free delay. The `timing` and
 An omitted or empty list skips this analysis and leaves `constrained_timing`
 absent. With entries, an unavailable timing engine or a selector that matches
 nothing fails synthesis with exit 1. The run directory retains the mapped netlist
-and `constrained_sta_request.json` for diagnosis.
+and `constrained_sta_request.json`. Replay the analysis with `klt sta` on the
+saved request using the same PDK selection. Resolved macro paths containing a
+literal `$` are saved as local `file:///` URIs so the replay opens the same files.
 
 ## `timing`: ABC's own pre-layout estimate, **not** signoff STA
 
@@ -1222,6 +1224,50 @@ and a `{path, scope}` in `repaired_netlist_path` for
 uses escaped hierarchical names. The top-level `netlist_path` and its
 digests continue to describe the original mapped netlist.
 
+### Verification of the repaired netlist
+
+The reload check proves the limits hold; it does not prove the repair left the
+rest of the netlist alone. A repaired export is therefore published only after
+every check below passes. A failing check fails synthesis with an error that
+names it, and no `<top>_preplacement.v` is written (the unverified export stays
+beside it as `<top>_preplacement.pending.v`). When `status` is `"skipped"` there
+is nothing to verify and `verification` is absent, like `reload_violations`.
+
+```json
+"verification": {
+  "connectivity": {"status": "passed", "repaired_nets": 1, "inserted_buffers": 18,
+                   "sinks": 256, "unchanged_endpoints": 1337},
+  "scope": {"status": "passed", "violating_nets": 1, "inserted_buffers": 18,
+            "resized_drivers": 1},
+  "equivalence": {"status": "equivalent", "engine": "yosys-sequential",
+                  "engine_version": "0.67+post", "timeout_s": 60.0,
+                  "elapsed_s": 0.9, "artifacts": {"...": "..."}},
+  "deltas": {
+    "instances": {"before": 266, "after": 284,
+                  "by_type": {"sky130_fd_sc_hd__buf_12": {"before": 0, "after": 18}}},
+    "area_um2": {"before": 7940.12, "after": 8302.96, "delta": 362.84},
+    "driver_resizes": [{"instance": "u_en", "from": "sky130_fd_sc_hd__and2_1",
+                        "to": "sky130_fd_sc_hd__and2_4"}],
+    "timing": {"worst_arrival_ns": {"before": 5.78575, "after": 0.591706, "delta": -5.194},
+               "setup_slack_ns": {"before": null, "after": null, "delta": null},
+               "hold_slack_ns": {"before": null, "after": null, "delta": null}}
+  },
+  "determinism": {"status": "identical", "threads": [1, 2], "sha256": "4c35f2a8..."}
+}
+```
+
+| Field | What it checks or reports |
+| --- | --- |
+| `connectivity` | The check compares the pins and ports each net joins and preserves the value of every constant tie-off. Every original instance must survive. Each added instance must be a Liberty buffer with one input and one output whose function is the input. Merging the nets joined by added buffers must reproduce the original connectivity, with every sink below its original driver. `repaired_nets` counts violating nets that were buffered, had their driver resized, or both. `sinks` counts their input pins, including Liberty bus bits. `unchanged_endpoints` counts pins and ports outside those nets. |
+| `scope` | The diff is confined to the violating nets' trees and their drivers. Each buffered net must contain a pin the first check reported as violating, and each instance whose cell changed must drive such a net and be a drive-strength variant of its old cell (same pins, directions and output functions). |
+| `equivalence` | `klt equiv` with the `yosys-sequential` engine proves the mapped netlist and the export equivalent, each read with the mapping Liberty and the request's macro declarations. Anything but `equivalent`, a timeout included, fails synthesis; `--equiv-timeout-s` bounds the proof. Its evidence is under `preplacement_equiv/.klt/equiv/` beside the mapped netlist, apart from synthesis's own RTL proof. |
+| `deltas` | `instances.by_type` counts cells in the two flat netlists and lists only the types whose count changed; `driver_resizes` names each resized driver. `area_um2` and `timing` are measured by OpenROAD sessions that give both netlists the same Liberty, LEF and clocks; `area_um2` is OpenROAD's design area. `worst_arrival_ns` is the latest arrival at the sink pins of the repaired nets; `setup_slack_ns` and `hold_slack_ns` are the design's worst slacks under `constraints.clocks`. A figure OpenSTA reports as infinity is unconstrained and is `null`, with no `delta`; a design without input and output delays on its paths usually has none. These compare the two netlists with pin capacitances only. They do not predict post-placement timing. |
+| `determinism` | The repair is repeated at `-threads 1` and `-threads 2`, and each export must be byte-identical to the one published. `sha256` is that export's digest. |
+
+OpenROAD's flat export of the mapped netlist, `<top>_preplacement.original.v`,
+is what `connectivity` and `scope` compare against; it and each session's
+script and report stay beside the mapped netlist, like the repair's own.
+
 ## Timing-driven restructuring
 
 [Epic #704](https://github.com/2AMLogic/klayout-tools/issues/704) Phase 3
@@ -1396,9 +1442,8 @@ only a real claim if the measurement is reproducible afterwards.
 
 The winner is then, in order:
 
-1. Among candidates that **met** `constraints.clock_period_ns`: the one with
-   the smallest `area_um2` (ties broken on delay). This is the issue's "keeps
-   the one meeting `clock_period_ns` at least area".
+1. Among candidates whose measured delay meets `constraints.clock_period_ns`,
+   select the one with the smallest `area_um2` (ties broken on delay).
 2. With **no** target given: the fastest candidate (ties broken on area). A
    caller who stated no period asked for the best structure available, not
    for "whatever the default did".
@@ -1415,12 +1460,18 @@ the response's own `instance_count`/`area_um2`/`timing`/`sta` describe the
 selected architecture. `arithmetic.selected_measured` restates that final
 measurement in the same comparable shape the candidate rows use.
 
-**`delay_ns` prefers the native `sta` worst path and falls back to ABC's own
-`stime` estimate**, recording which in `delay_source`. The two are *not*
-interchangeable numbers (see "`timing`" and "`sta`" above), so a caller
-comparing two reports must check they came from the same source. Every
-candidate within one sweep is measured the same way, so the *ranking* inside
-a single report is always consistent.
+`delay_ns` uses the native `sta` worst path when available. When it falls
+back to ABC, both the log and stats-file estimates have
+`delay_source: "abc_stime"`. The trial's `measured` and the final run's
+`selected_measured` each copy `scope: "region_local"` and `scope_note`
+from their own ABC timing report. ABC applies the configured output load
+at each region boundary in place of the actual sink load. The selector uses
+this region-local delay to compare candidates against the clock period.
+A `true` value for `meets_constraint` on an ABC row therefore means the
+slowest measured region met the period under that load. Design-wide timing
+closure requires a separate check. Measurements from native STA or without
+a delay omit both scope fields. When comparing delays across runs, check
+that the measurements use the same `delay_source`.
 
 With an explicit architecture there is nothing to select: **no trials are
 run at all**, the one requested architecture is substituted directly, and the
@@ -1478,6 +1529,8 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
         "area_um2": 28525.9968,
         "delay_ns": 23.79036,
         "delay_source": "abc_stime",
+        "scope": "region_local",
+        "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
         "meets_constraint": false,
         "label": "default",
         "netlist_path": { "path": ".klt/synthesize/<run_id>/arith/default/modexp_synth.v", "scope": "repo" },
@@ -1491,7 +1544,7 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
       "max_fanout": 8,
       "adder_equivalence": [{"width": 18, "status": "equivalent", "detail": null}],
       "disqualified_reason": null,
-      "measured": {"instance_count": 728, "area_um2": 27083.7504, "delay_ns": 21.99447, "delay_source": "abc_stime", "meets_constraint": true, "...": "..."}
+      "measured": {"instance_count": 728, "area_um2": 27083.7504, "delay_ns": 21.99447, "delay_source": "abc_stime", "scope": "region_local", "meets_constraint": true, "...": "..."}
     }
   ],
   "selected_measured": {
@@ -1499,6 +1552,8 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
     "area_um2": 27083.7504,
     "delay_ns": 21.99447,
     "delay_source": "abc_stime",
+    "scope": "region_local",
+    "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
     "meets_constraint": true
   }
 }
@@ -1518,7 +1573,7 @@ The `arithmetic` field, `null` unless `request.arithmetic` was given:
 | `candidates[].prefix_cells` / `.logic_levels` / `.max_fanout` | integer \| null | The generated network's structural metrics, summed/maximised over every substituted width. `null` on the `"default"` row — Yosys's own expansion has no cell map. |
 | `candidates[].adder_equivalence` | array | `{width, status, detail}` per proven adder. Empty when `verify_adders` is `false` or on the `"default"` row. `status` is `klt equiv`'s own verdict, plus `"error"` when the proof could not be attempted at all. |
 | `candidates[].disqualified_reason` | string \| null | Why this candidate was excluded from selection (an unproven adder). `null` for an eligible candidate. |
-| `candidates[].measured` | object \| null | `{instance_count, area_um2, delay_ns, delay_source, meets_constraint, label, netlist_path, script_path}` from that candidate's own trial synthesis — `netlist_path`/`script_path` are the same `{path, scope}` shape as the top-level fields (issue #1844). `null` when the candidate was disqualified, when its trial synthesis failed outright (one architecture Yosys cannot map is not a reason to abandon the others), or in explicit mode. |
+| `candidates[].measured` | object \| null | `{instance_count, area_um2, delay_ns, delay_source, meets_constraint, label, netlist_path, script_path}` from that candidate's own trial synthesis, plus `scope` and `scope_note` for ABC delay estimates. The `netlist_path`/`script_path` are the same `{path, scope}` shape as the top-level fields (issue #1844). `null` when the candidate was disqualified, when its trial synthesis failed outright (one architecture Yosys cannot map is not a reason to abandon the others), or in explicit mode. |
 | `selected_measured` | object \| null | The **real** run's own measurement in the same comparable shape (without the trial-specific `label`/paths) — always present when `arithmetic` is non-`null` and a netlist was produced. |
 
 ### Worked example: `modexp` at `WIDTH=16`
@@ -1536,21 +1591,20 @@ sensitive, per the note under `constraints.clock_period_ns` above; the
 arithmetic: mode=auto requested=auto status=ok selected=sklansky
   substituted $add widths: 18
 
-architecture  cells  levels  instances    area_um2  delay_ns  meets  disqualified
-------------  -----  ------  ---------  ----------  --------  -----  ------------
-default           -       -        706  28525.9968   23.7904  False  -
-ripple           17      17        726  27351.8784   21.9945   True  -
-brent-kung       29       6        721  27095.0400   21.9945   True  -
-han-carlson      38       5        725  27349.0560   21.9945   True  -
-sklansky         35       5        728  27083.7504   21.9945   True  -
-kogge-stone      59       5        744  27509.9328   21.8305   True  -
+architecture  cells  levels  instances    area_um2  delay_ns  meets  scope         disqualified
+------------  -----  ------  ---------  ----------  --------  -----  ------------  ------------
+default           -       -        706  28525.9968   23.7904  False  region_local  -
+ripple           17      17        726  27351.8784   21.9945   True  region_local  -
+brent-kung       29       6        721  27095.0400   21.9945   True  region_local  -
+han-carlson      38       5        725  27349.0560   21.9945   True  region_local  -
+sklansky         35       5        728  27083.7504   21.9945   True  region_local  -
+kogge-stone      59       5        744  27509.9328   21.8305   True  region_local  -
 ```
 
-This is issue #1722's acceptance criterion 2 in one table: **Yosys's own
-expansion missed the 22 ns constraint (23.79 ns); every prefix architecture
-met it**, and the selection rule kept `sklansky` — the smallest of the ones
-that met it — rather than the fastest. Tightening the constraint to 6 ns (a
-target nothing reaches on this design) instead produces
+The slowest ABC region in Yosys's default expansion exceeded the 22 ns
+target (23.79 ns). Every prefix architecture met the region-local target,
+and `sklansky` had the smallest area among them. Tightening the constraint
+to 6 ns (a target none of the candidates reaches) produces
 `status: "ok"`, `selected_architecture: "kogge-stone"`, and
 
 ```
@@ -2580,8 +2634,9 @@ drift on `equivalence.engine`.
 Run-scoped bookkeeping is dropped from **both** sides before the diff:
 `run_id`, `netlist_path`, `script_path`, `run_script_path`,
 `restructuring.restructured_netlist_path`, `preplacement_repair.repaired_netlist_path`,
-`arithmetic.candidates[].measured.{netlist_path,script_path}`, and
-`equivalence.artifacts.*`. Each is minted fresh per invocation (every run gets
+`arithmetic.candidates[].measured.{netlist_path,script_path}`,
+`equivalence.artifacts.*`, and
+`preplacement_repair.verification.equivalence.{artifacts,elapsed_s}`. Each is minted fresh per invocation (every run gets
 its own `.klt/synthesize/<run_id>/`), so leaving them in would make `--rerun`
 report `"drifted"` unconditionally. The embedded `fresh` report in the
 response is never canonicalized — read the real paths off it.

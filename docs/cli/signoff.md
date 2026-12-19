@@ -3256,6 +3256,81 @@ single-stream item-2 envelope (a committed GDS, no `--generator` claim) with
   reading the JSON, not the exit code.
 
 
+#### Item 2's stream must be the one the physical checks ran on (issue #9884)
+
+Each T1 item of a `--manifest` report is graded on its own evidence. That let
+item 2 read `met` for a stream the block's physical checks never saw: the
+attestation bound `layout_a.gds`, while the `klt drc`, `klt lvs` or `klt erc`
+report cited for item 3, 4 or 11 hashed `layout_b.gds`. Envelope-aggregation
+mode refuses exactly that pairing ("Provenance consistency" above); the tier
+report credited both rows.
+
+Once every T1 row is graded, each `met` item-2 row is therefore compared with
+the physical reports its own partition cited: the `drc` report of item 3, the
+`lvs` reports of item 4 (every list member), and the `erc` and `lvs` parts of
+item 11 (every group's). A report that hashed a layout stream outside the ones
+item 2 attests makes item 2 `unmet`:
+
+```json
+{
+  "id": 2,
+  "status": "unmet",
+  "reason": "layout_stream_mismatch",
+  "citation": null,
+  "detail": {
+    "layout_stream_mismatch": {
+      "attested": ["sha256:…a…"],
+      "conflicts": [
+        {"item": 3, "kind": "drc", "citation": "drc_b.json", "content_hash": "sha256:…b…"}
+      ]
+    },
+    "hint": "item 2 attests a layout stream the cited physical reports did not run on: …"
+  }
+}
+```
+
+- **Which streams item 2 attests.** The stream itself: the single
+  `provenance.input.content_hash` of a one-stream attestation, or the
+  individual member digests of a `provenance.input.paths` set — its
+  `role: "stream"` members under an inventory `inputs` binding, or the
+  members of an entirely untagged stream-only attestation. The aggregate
+  set digest and the hashes of the generator `inputs` are not streams and are
+  never compared; they serve the provenance checks above.
+- **What a report contributes.** Its layout-role
+  `provenance.input.content_hash`, a missing `role` reading as `"layout"`. A
+  report that records no layout digest — no `provenance.input`, an empty
+  `content_hash`, or a `role` such as `"netlist"` — supplies nothing to
+  compare.
+- **Nothing to compare is not a mismatch.** With no physical citation in the
+  partition, or no comparable digest on either side, item 2 keeps its grade
+  and each physical row keeps its own. The check only ever turns a `met` item
+  2 `unmet`: an item 2 that already failed keeps its own reason. A report
+  that resolved and then failed its own item (`check_failed`) is still a
+  cited report, and still counts.
+- **Nothing is resolved twice.** The comparison reads the resolutions grading
+  already made, so a command-backed entry runs exactly once and no report is
+  re-selected from the manifest. Item 11 resolves each part even when an
+  earlier part has a stale pin or cannot be read. Item 11 still reports its
+  first failure. A command-backed item-2 citation is judged the same way as a
+  file-backed one.
+- **Partitions are kept apart.** A `mixed-signal` block grades two item-2
+  rows, and each is compared only with the physical citations its own lookup
+  selected — `3.analog` beside `2.analog`. A bare-key report is selected for
+  both rows (see the manifest `evidence` field above), so both are compared
+  with it.
+- **The roll-up follows.** The withheld credit leaves `t1_met_count`, the row
+  is counted under its reason in `unmet_reason_counts`, and the block is
+  `tier: null` while any item-2 row is `unmet`. `--format text` prints the
+  attested streams and each conflicting report under the item's `reason:`.
+  When a citation selects a nested report, its conflict row includes the
+  JSON `pointer` and the text output appends it to the source, as in
+  `bundle.json#/checks/lvs`. A command citation with a working directory
+  includes `cwd` in JSON and displays it as `[cwd=cell-b]` in text.
+  A committed report that credited such a row reads `drifted` under
+  `--check` once re-graded.
+
+Additive; no `schema_version` change.
+
 #### How manifest `file` paths resolve
 
 A relative `evidence.<n>.file` in a `--manifest` is resolved against the
@@ -5840,8 +5915,9 @@ functional-verification` envelope reports what it dropped in
 ([`functional-verification.md`](functional-verification.md#sdf-back-annotation-optionssdf)):
 `timingcheck` and the four `zero_delay_*_interconnect` classes cannot change
 a simulated delay, while `iopath_cond_expression`,
-`iopath_ifnone_edge_modpath`, `iopath_bus_bit_modpath` and
-`iopath_empty_delay` mean the run omitted SDF module-path delay detail
+`iopath_cond_unsupported`, `iopath_ifnone_edge_modpath`,
+`iopath_bus_bit_modpath` and `iopath_empty_delay` mean the run omitted SDF
+module-path delay detail
 (`iopath_interconnect_only` is the requested net-delay-only mode, which sets
 aside every `IOPATH`). By default none of that is graded: a run that dropped
 `iopath_cond_expression` renders item 7 `met` exactly like one whose
@@ -8001,6 +8077,7 @@ actually ran and failed):
 | `"unanchored_evidence"`   | yes | **(issue #2718)** **Items 1, 2, 9 and 10 only.** The evidence resolved to a *passing* `generic` envelope, but it is not bound to an audited artifact. Either the envelope declares no `t1_item` (or a non-integer one), or it names no usable `provenance.input.path`, or the manifest entry pins no `content_hash`. The envelope's `status` is then only its author's word. Add the binding; there is nothing to re-run. A non-integer `t1_item` renders this for item 8 too. See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
 | `"coverage_undisclosed"`  | no  | **(issue #5789)** **Item 3 only, and only under `require_coverage_disclosure`.** The cited `klt drc` report graded `met` on `status: "clean"`, but the claim's `coverage_disclosed` declaration is not set-equal to the coverage the report itself states: `detail.coverage_undisclosed` names per field the `missing` entries (reported, not claimed) and `extra` entries (claimed, no longer reported — deck drift), or carries `reason: "no_coverage_block"` for pre-#2002 evidence that states no coverage at all. The item also carries `detail.cited_evidence` (the citation a `met` item would have had). Fix the declaration, or regenerate against the deck the claim describes. See "DRC coverage is reported, not graded" above. |
 | `"stale_artifact"`        | no  | **(issue #2887)** **Items 1 and 2 only.** An artifact-anchored `generic` attestation carries a `provenance.regeneration` claim whose `regenerated_hash` (the hash the attester's own CI got by re-running the generator) differs from the hash the bound artifact re-hashes to. The attested bytes are intact, but they are not what the generator produces: the committed netlist or stream is out of date with its sources, or the generator is nondeterministic. Distinct from `"stale_evidence"`, which means the artifact changed *after* it was attested. `klt signoff` never runs the generator. Regenerate and commit the artifact, then re-attest. See "Items 1 and 2: attesting that the artifact was regenerated" above. |
+| `"layout_stream_mismatch"` | no  | **(issue #9884)** **Item 2 only.** A physical report in the same partition hashed a layout stream outside those item 2 attests. Each physical row keeps its own grade and reason. `detail.layout_stream_mismatch` carries `attested` and one `conflicts[]` row per conflicting report with `item`, `kind`, `citation`, and `content_hash`, plus `pointer` or `cwd` when present. The `detail.hint` suggests re-running the named reports against the attested stream or attesting the stream they ran on. See "Item 2's stream must be the one the physical checks ran on" above. |
 | `"wrong_item"`            | yes | **(issue #2718)** The evidence resolved to a *passing* `generic` envelope whose declared `t1_item` names a different item than the one it is cited for: an attestation replayed across items. Rendered for every item that accepts `generic` (1, 2, 8, 9, 10). An item-8 envelope with no `t1_item` is unaffected. Cite the attestation made for this item. |
 | `"not_applicable_wrong_partition"` | yes | **(issue #2865)** **Item 6 only.** The `not_applicable` form was used on an analog partition (or a pure `analog` block); only a digital partition may. |
 | `"not_applicable_spec_unratified"` | yes | **(issue #2865)** The cited spec's `status` is not `"ratified"`. `detail.spec_status` echoes it. |

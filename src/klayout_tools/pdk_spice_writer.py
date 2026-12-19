@@ -184,6 +184,19 @@ def _write_bound_device(
         delegate.emit_line(f"X{name} {pins} {subckt}")
         return
 
+    if binding.states_area_perim:
+        # sky130's diode wrappers take the junction's own area and perimeter
+        # (issue #9882): state what the extractor measured, in the family's
+        # geometry style, rather than an equivalent rectangle's sides.
+        area_um2 = _device_param(device, "A") or 0.0
+        perim_um = _device_param(device, "P") or 0.0
+        delegate.emit_line(
+            f"X{name} {pins} {subckt} "
+            f"{binding.length_param}={format_um2(area_um2, style)} "
+            f"{binding.width_param}={format_um(perim_um, style)}"
+        )
+        return
+
     length_um, width_um = _card_geometry_um(device, binding.kind)
     subckt = _apply_narrow_fallback(binding, subckt, name, length_um, width_um, notes)
     delegate.emit_line(

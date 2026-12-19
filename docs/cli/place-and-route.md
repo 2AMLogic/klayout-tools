@@ -527,6 +527,19 @@ IHP-Open-PDK v0.3.0 and `--pdk-root` pointed at it. The `request.power`
 `Metal1` followpin geometry needs no different width/via strategy on this
 platform.
 
+#### Straps that reach the die boundary (issue #9946)
+
+Run 2026-12-16 with OpenROAD `26Q3-1510-g6cb3f2b704` and the same install,
+on the same GCD worked example with every signal port an edge pin and
+`straps[].extend_to_boundary` on the `TopMetal1`/`TopMetal2` straps: with
+the opt-in both supply nets' `TopMetal2` stripes run the die's full width
+and their `TopMetal1` stripes its full height (`( 0 102960 ) ( 127725
+102960 )`, `( 99720 0 ) ( 99720 127725 )`), `route_drc_violation_count: 0`,
+`klt drc --deck sg13g2` clean, and a 2 × 2 assembly of four abutted copies
+grades `power_connectivity.status: "match"` under `klt lvs`. The request,
+the comparison against the same run without the opt-in, and the commands
+are under "Reaching the die boundary" in "Power delivery" below.
+
 ### Hard macro with `post_route_spef` (issue #9312)
 
 Run 2026-12-07 with OpenROAD `26Q3-1510-g6cb3f2b704` (the pinned
@@ -636,6 +649,20 @@ The `"place"` stage's `global_placement` call runs with `-routability_driven
 requires a linked `create_clock`, which is already in effect by this point in
 every non-floorplan stage script.
 
+During `place` and `cts`, OpenROAD can exit zero even when `detailed_placement`
+reports unresolved violations. If it emits `DPL-0701`, `klt` exits 1 before
+committing that stage or starting the next. With `--format json`, the
+single-corner error on stderr identifies the stage in `error.stage` and gives
+the legalizer's integer count in `error.placement.remaining_violation_count`.
+The invocation record in `error.message` points to the retained OpenROAD logs.
+`DPL-0700` is a progress warning. The stage can still succeed if recovery
+places the remaining cells.
+
+If repair inserts cells too wide for the available row sites, put the
+offending wide cells in `library.dont_use`. Keep the patterns narrow so
+repair can use other buffers. When the floorplan has room to spread cells,
+try lowering `placement_density`.
+
 The `"route"` stage runs `repair_antennas <diode_cell>` immediately after
 `detailed_route`, followed by a second `detailed_route` pass (issue #759, P&R
 survey §2.7/§3.3 Priority 3) — inserting a diode instance on a violating net
@@ -665,7 +692,10 @@ each stage in order is skipped iff its record exists, its input hash matches,
 and every listed artifact is still on disk. The first stage that fails the
 check — and every stage after it — runs normally. If every stage up to
 `target_stage` is reusable, only the DEF→GDS merge (and any `post_route_spef`
-pass) and response assembly run.
+pass) and response assembly run. When upgrading from a version that accepted
+placements without checking for `DPL-0701`, the first resume can reuse the
+floorplan. It re-runs `place` and each subsequent stage up to the requested
+target. Later resumes can reuse those successful checkpoints.
 
 The input hash covers the previous stage's hash (so a change invalidates all
 later stages), the request document except `target_stage` and `threads`, the stage's
@@ -3083,9 +3113,10 @@ live re-measurement above.
 | `power` | object \| omitted | Power delivery (tapcell/PDN/fillers) — see "Power delivery" below. Omitted (the default) preserves prior behavior exactly for this full PDN: no tapcells/fillers. `sky130_fd_sc_hd` runs still emit a small, separate row-rail obstruction regardless (issue #1442) — see "Row-rail fallback" below. |
 | `power.power_net` / `.ground_net` | string \| omitted | Power/ground net names. Default `"VDD"`/`"VSS"`. Must differ from each other. |
 | `power.preset` | string \| omitted | Additive field (issue #2123). Names a shipped, per-platform PDN recipe — `"gf180mcu_7t_6M"`, `"gf180mcu_9t_6M"`, `"sg13g2"` (issue #2447), `"sky130hd"`, `"asap7sc7p5t"` (issue #4494) — supplying `power.straps`/`power.connects` in place of hand-transcribed ones. **Mutually exclusive with explicit `power.straps`** (supplying both is a validation error, not a per-field override). An explicit `power.connects` (issue #4348) is allowed and *replaces* the preset's connect entries wholesale (`[]` = no via tuning); the response then sets `power.connects_overridden: true`. The preset's own standard-cell library must match `pdk.cell_library` (the `asap7sc7p5t` recipe accepts the ORFS key `asap7sc7p5t_28` plus the RVT keys `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`; both RVT keys also support post-route SPEF/SDF). An unknown name is a validation error listing the supported set. Resolved before any other validation runs, so the recipe is checked and emitted exactly as an equivalent hand-written block would be — and echoed back in `power.straps[]`/`power.connects[]`, plus `power.preset`. See "Platform PDN presets" below for each recipe's upstream provenance and exact geometry. |
-| `power.straps` | array\<object\> | Required when `power` is given **unless** `power.preset` supplies it (issue #2123), non-empty. Each entry: `layer` (string, required), `width_um`/`pitch_um` (positive numbers, required), `offset_um` (number, default `0`), `spacing_um` (positive number, omitted by default — issue #1133), `followpins` (boolean, default `false`). Listed bottom-to-top; each consecutive pair is connected by an `add_pdn_connect` call. |
+| `power.straps` | array\<object\> | Required when `power` is given **unless** `power.preset` supplies it (issue #2123), non-empty. Each entry: `layer` (string, required), `width_um`/`pitch_um` (positive numbers, required), `offset_um` (number, default `0`), `spacing_um` (positive number, omitted by default — issue #1133), `followpins` (boolean, default `false`), `extend_to_boundary` (boolean, default `false` — issue #9946). Listed bottom-to-top; each consecutive pair is connected by an `add_pdn_connect` call. |
 | `power.tapcell` | object \| omitted | Set `distance_um` to a positive finite number (µm) to override the `tapcell -distance` pitch (issue #3051). Omitting `power.tapcell` uses `library.tapcell.distance_um` when declared, otherwise the built-in library pitch. For both 5 V gf180mcu libraries, the built-in pitch changed from 100 µm to 15 µm in #9238. An effective pitch above 15 µm adds a `warnings[]` entry for these libraries (#7311). The response echoes the placement pitch as `power.tapcell_distance_um`. Measure diffusion-to-tap distance on the resulting stream. See “Tapcell pitch” below for the deck limits and measurements. Validation rejects a non-object, an unknown key, an invalid distance, or a pitch override for a library that places no tapcells. |
 | `power.straps[].spacing_um` | number \| omitted | Additive field (issue #1133) → `add_pdn_stripe -spacing`. The paired power/ground stripe spacing on this strap's own layer (used when a grid draws power and ground as an adjacent pair on one layer rather than on a single pitch). Omitted (the default) emits no `-spacing` flag, byte-identical to before this field existed. Not tied to having a second strap — describes this stripe alone. |
+| `power.straps[].extend_to_boundary` | boolean \| omitted | Additive field (issue #9946) → `add_pdn_stripe -extend_to_boundary`, appended as that strap's own last token. Draws the strap out to the **die** bounds instead of stopping at the core, so identical copies of a block abutted on a grid share one supply with no stitching step. Per strap, opt-in: omitted or `false` emits no flag and leaves the Tcl and the preset geometry byte-identical. A non-boolean is a request error naming `request.power.straps[i].extend_to_boundary`. Measured on the two top-metal straps of the `sg13g2` recipe, not on a `followpins` rail. See "Reaching the die boundary" below. |
 | `power.connects` | array\<object\> \| omitted | Additive field (issue #1133). With `power.preset` (issue #4348) it replaces the preset's connect entries entirely (no per-entry merge). Per-pair `add_pdn_connect` via-stack tuning. Omitted (the default, `[]`) preserves this command's prior plain `add_pdn_connect -grid {grid} -layers {lower upper}` call for every consecutive `power.straps` pair. A pair with no matching entry here still gets that plain call — only pairs named in `power.connects` get the extra flags below. |
 | `power.connects[].layers` | array\<string\> | Required, exactly 2 entries: `[lower_layer, upper_layer]`. Must name one of `power.straps`'s own consecutive pairs, in that pair's own order — an unmatched or duplicated pair is a validation error. |
 | `power.connects[].max_columns` | integer \| omitted | → `add_pdn_connect -max_columns`. Positive integer when given. |
@@ -3723,6 +3754,22 @@ The `"route"` stage writes an OpenROAD `write_verilog` netlist to
 `<output_dir>/<hdl_toplevel>.v`, immediately after its `write_def`, from the
 same linked design. `verilog_path` names it.
 
+Before returning `verilog_path`, the command checks routed DEF pins whose
+`+ NET` name differs from the pin name. For example, if the DEF connects
+input `in_a[0]` to `bus_w[2]`, the Verilog must show that `in_a[0]` drives
+`bus_w[2]`. For an output, the internal net must drive the port. This catches
+connections OpenROAD can drop when flattening a feedthrough submodule.
+The audit checks each port bit's declared direction and follows continuous
+assignments through to the DEF net. A competing driver anywhere on that path
+invalidates the binding. The audit counts supply nets and treats instance
+pins as possible drivers unless the loaded cell or macro LEF identifies them
+as inputs of an external cell. A one-way assignment cannot establish a
+bidirectional binding.
+If the command cannot verify a renamed binding, it exits 1 with
+`error.step` set to `verilog_port_bindings` and lists the affected pins and
+their DEF nets in `error.message`. The audit also runs on resumed routes.
+The exported Verilog is left as written by OpenROAD.
+
 **Why it exists.** This command inserts and modifies cells: TritonCTS builds
 a clock tree (`clock_tree_synthesis`), `repair_design`/`repair_timing` insert
 buffers and swap gates for higher-drive-strength variants, and
@@ -3791,7 +3838,8 @@ all need power delivery first.
 The optional `request.power` block closes this gap. Net names for the
 power/ground rails (`power_net`/`ground_net`, default `"VDD"`/`"VSS"`) plus
 the PDN strap geometry (`straps[]` — `layer`/`width_um`/`pitch_um`, plus
-optional `offset_um`/`spacing_um`/`followpins`, listed bottom-to-top) drive,
+optional `offset_um`/`spacing_um`/`followpins`/`extend_to_boundary`, listed
+bottom-to-top) drive,
 at the end of the `"floorplan"` stage (immediately after
 `place_macro`/`make_tracks`, before that stage's own `write_db`):
 
@@ -3806,7 +3854,8 @@ at the end of the `"floorplan"` stage (immediately after
    power/ground net.
 3. `set_voltage_domain` + `define_pdn_grid` + `add_pdn_stripe` (one per
    requested strap, plus `-spacing` when that strap's own `spacing_um` was
-   given) + `add_pdn_connect` (between each consecutive strap pair, plus
+   given and `-extend_to_boundary` when its `extend_to_boundary` is set) +
+   `add_pdn_connect` (between each consecutive strap pair, plus
    `-max_columns`/`-ongrid`/`-split_cuts` for any pair named in
    `power.connects[]` — see "Strap spacing and via-stack tuning" below) +
    `pdngen` — the strap/rail grid itself.
@@ -4005,6 +4054,165 @@ tables. Declare `null` for a library documented to ship no tap cells, or
 supply a named master and distance to place them. Omitting the field uses
 the built-in default, including SG13G2's tapless declaration. A powered
 request for an unknown library must supply the declaration for preflight.
+
+### Reaching the die boundary: `straps[].extend_to_boundary` (issue #9946)
+
+Every strap above is laid out inside the **core**: a horizontal strap spans
+the core's x-range and stops one core margin short of the east and west die
+edges, and a vertical strap ends at its last same-net rail connection plus
+a fixed overrun, short of the north and south core edges. That is right for
+a block whose supplies arrive through its own pins, and wrong for a block
+that has to abut copies of itself on a grid (a tile of a regular fabric):
+neighbouring copies then share no supply shape, and `klt lvs` on the
+assembly reports `power_connectivity.status: "mismatch"` with one
+`power.inconsistent_pin_net` finding per supply pin.
+
+A zero core margin is not a workaround (the reporting run's observation,
+issue #9946): `place_pins` needs the die margin for its pin slots, and
+`pdngen` trims each vertical strap to the rails of its own net, so at a
+horizontal edge only the net of the edge rail ever reaches the boundary.
+`straps[].extend_to_boundary` is: set `true` on a
+strap to append `-extend_to_boundary` to its `add_pdn_stripe` call, which
+makes `pdngen` draw that strap to the **die** bounds. The explicit `sg13g2`
+recipe with the opt-in on the two top metals is:
+
+```json
+"power": {
+  "power_net": "VDD",
+  "ground_net": "VSS",
+  "straps": [
+    { "layer": "Metal1",    "width_um": 0.44, "pitch_um":  7.56, "offset_um": 0,    "followpins": true },
+    { "layer": "TopMetal1", "width_um": 2.2,  "pitch_um": 75.6,  "offset_um": 13.6, "spacing_um": 4.0, "extend_to_boundary": true },
+    { "layer": "TopMetal2", "width_um": 2.2,  "pitch_um": 75.6,  "offset_um": 13.6, "spacing_um": 4.0, "extend_to_boundary": true }
+  ]
+}
+```
+
+The rail keeps the row's extent (`-followpins` places it); only the two
+straps change. The preset is unchanged: `"preset": "sg13g2"` still draws
+core-bounded straps, because a request cannot combine a preset with
+explicit straps and a tile is the less common case. A preset-driven block
+that must abut copies therefore writes the recipe out as above. Omitting
+the field, or setting it `false`, emits the same Tcl as before the field
+existed.
+
+**What `pdngen` does with the flag, measured.** OpenROAD selects the die
+bounds for a boundary-mode stripe in a core grid, and its default trim pass
+(`pdngen` without `-skip_trim`) keeps the length of shapes connected to a
+pin layer but may shorten stripes on other layers. This command's grid names
+only its topmost strap layer with `define_pdn_grid -pins`, so the vertical
+strap below it is the one to check. Run 2026-12-16 with OpenROAD
+`26Q3-1510-g6cb3f2b704` and a real IHP-Open-PDK v0.3.0 install
+(`ihp-sg13g2`), on the GCD worked example (`klt synthesize`, `seed: 1`,
+`utilization_pct: 38`, `aspect_ratio: 1.0`, `core_margin_um: 4.0`, `site:
+"CoreSite"`, `io.layer_h`/`layer_v` `Metal3`/`Metal2`,
+`clock_period_ns: 10.0`) with every signal port an edge pin:
+
+```json
+"io": {
+  "layer_h": "Metal3",
+  "layer_v": "Metal2",
+  "pin_constraints": [
+    { "pins": ["clk", "rst_n", "start", "a_in[*]", "b_in[*]"], "edge": "west" },
+    { "pins": ["done", "result[*]"], "edge": "south" }
+  ]
+}
+```
+
+The die is `( 0 0 ) ( 127725 127725 )` at 1000 DBU/µm (127.725 µm square),
+the core's lower-left corner snapped to (4.32, 7.56) µm (`[WARNING IFP-0028]`
+on the requested 4.0 µm margin), and the 52 signal pins sit on the west and
+south die edges. Both runs finished with `status: "ok"`, `stage_reached:
+"route"`, `route_drc_violation_count: 0` and `antenna_violation_count: 0`.
+The final geometry, read from each routed DEF's `SPECIALNETS` stripe wires
+and confirmed on the merged GDS:
+
+| straps | net | `TopMetal2` (horizontal), x-range | `TopMetal1` (vertical), y-range |
+|---|---|---|---|
+| `extend_to_boundary` on both | `VDD` | 0 → 127.725 (die west → east) | 0 → 127.725 (die south → north) |
+| `extend_to_boundary` on both | `VSS` | 0 → 127.725 (die west → east) | 0 → 127.725 (die south → north) |
+| omitted | `VDD` | 4.32 → 123.36 (the core's x-range) | 10.71 → 117.81 |
+| omitted | `VSS` | 4.32 → 123.36 (the core's x-range) | 6.93 → 121.59 |
+
+The DEF evidence for the opt-in run, one wire per net per layer (`VDD`
+first, then `VSS`):
+
+```text
++ ROUTED TopMetal2 2200 + SHAPE STRIPE ( 0 102960 ) ( 127725 102960 )
+NEW TopMetal1 2200 + SHAPE STRIPE ( 99720 0 ) ( 99720 127725 )
++ ROUTED TopMetal2 2200 + SHAPE STRIPE ( 0 96760 ) ( 127725 96760 )
+NEW TopMetal1 2200 + SHAPE STRIPE ( 93520 0 ) ( 93520 127725 )
+```
+
+So the trim pass left the vertical `TopMetal1` stripes, which are not on
+the grid's pin layer, at the die bounds: this command needs no `-skip_trim`
+and no second `-pins` layer for the opt-in to hold. Re-running the same
+floorplan through `pdngen` with `-pins` omitted, with both top metals named
+in `-pins`, and with `-skip_trim` gave the same stripe endpoints in all
+three cases. KLayout's DEF reader draws each stripe rectangle over exactly
+its centreline span, so an opted-in stripe ends flush with the die edge and
+the identical stripe of an abutting copy, placed one die width away, meets
+it edge to edge. On the merged 2 × 2 assembly described next, each of the
+eight vertical stripes spans the full two-tile height and each of the eight
+horizontal stripes the full two-tile width.
+
+**Abutting copies.** Four identical copies of the opt-in tile were abutted
+at a 127.725 µm pitch in both axes with KLayout (four cell instances of the
+routed top cell, no stitching and no other edit). `klt extract
+--abstract-cells 'sg13g2_*'` on that assembly puts all 1472 `VDD` pin
+connections of its 10184 standard-cell instances on one net and all 10184
+`VSS` pin connections on another. The assembly built the same way from the
+run with the opt-in omitted has four nets per supply (`VDD`, `VDD$1`,
+`VDD$2`, `VDD$3`, likewise `VSS`), one per copy.
+
+```bash
+klt extract tile2x2.gds --deck sg13g2 --pdk ihp-sg13g2 --abstract-cells 'sg13g2_*' \
+  --top tile2x2 -o tile2x2.gate.spice --format json
+klt lvs lvs_request.json --format json
+klt drc gcd.gds --deck sg13g2 --pdk ihp-sg13g2 --format json
+```
+
+The LVS reference is the tile's own as-built `verilog_path` behind a
+gate-level wrapper that instantiates `gcd` four times:
+
+```json
+{
+  "layout": { "netlist": "tile2x2.gate.spice", "top": "tile2x2" },
+  "reference": {
+    "netlist": "tile2x2.v",
+    "top": "tile2x2",
+    "form": "gate-level-verilog",
+    "library": "sg13g2_stdcell",
+    "pdk": "ihp-sg13g2"
+  }
+}
+```
+
+| assembly | `power_connectivity.status` | findings |
+|---|---|---|
+| opt-in on both straps | `"match"` | none (`power_pins: ["VDD", "VSS"]`, 10184 instances) |
+| opt-in omitted | `"mismatch"` | `power.inconsistent_pin_net` for `VDD` and for `VSS`, each "reaches 4 distinct nets across 10184 instance(s)" |
+
+The compare's signal half is `"mismatch"` for both assemblies and is not
+what this check grades: the wrapper reference connects the four copies'
+signal ports to one another, while the assembly leaves each copy's edge
+pins as separate boundary pins. `power_connectivity` is computed from the
+layout netlist on its own.
+
+**DRC.** `klt drc --deck sg13g2` reports `status: "clean"` with
+`violation_count: 0` on the opt-in run's merged `gds_path`, on the run with
+the opt-in omitted, and on the 2 × 2 assembly.
+
+Automated as
+`tests/test_place_and_route_pdn_boundary.py::test_integration_real_openroad_pdn_extend_to_boundary_sg13g2`,
+behind the same `_find_real_ihp_pnr_variant()` gate as the other
+`sg13g2_stdcell` integration runs (skipped where `openroad` or the PDK
+install is absent): it runs the tile with the opt-in and without it and
+reads the stripe endpoints out of each routed DEF. The assembly, the LVS
+grade and the deck run above are manual; they are not automated.
+
+Measured on `sg13g2_stdcell` only. The flag reaches OpenROAD verbatim for
+every platform, and the other presets' strap layers were not run with it.
 
 ### Minimum core width for a PDN grid (issue #2170)
 
@@ -4867,10 +5075,10 @@ The aggregated report keeps the shape above and adds:
 | `corner_runs[].job_id` | string | The unit's batch job. |
 | `corner_runs[].error_code` | string | Failed batch units only, when the transport or the runner's klt set one (`batch_no_capacity`, `batch_poll_timeout`, `batch_job_timeout`, `batch_deck_mismatch`, ...). |
 
-`corner_runs[].deck_content_hash` is the hash of the liberty deck the runner
-used; if this host can resolve the same corner's deck and the hashes differ,
-the unit fails with `batch_deck_mismatch` (the fleet image's PDK does not match
-this host's).
+`corner_runs[].deck_content_hash` is the hash of the Liberty deck the runner
+used. If the submitter can resolve the same corner's deck from the selected
+PDK install, collection compares the submit-time hash with the runner's hash.
+A difference fails the unit with `batch_deck_mismatch`.
 
 #### OpenROAD threads
 
@@ -4970,24 +5178,33 @@ the bucket, region and profile it resolves.
 **The manifest** is the only state the two sessions share, so a new session
 needs nothing but it and the request file. It holds `schema_version`, `job_id`,
 `bucket`, `region`, `jobs_prefix`, `launched_at`, `request` (the request's file
-name), `request_sha256`, `hdl_toplevel` and `target_stage`. It lives under
-`.klt/place-and-route/`, which the upload excludes, and is left in place after
-a collect (attaching again re-collects the same job). A submit that cannot
+name), `request_sha256`, `deck_content_hash`, `hdl_toplevel` and `target_stage`.
+It lives under `.klt/place-and-route/`, which the upload excludes, and stays in
+place after collection (attaching again re-collects the same job). A submit that cannot
 write it fails with `par_manifest_write_failed`, naming the launched job id
 (`--job-status` reads it; `klt sim --cancel JOB_ID` stops it).
 
-`--attach` refuses to install a job's artifacts next to a request that did not
-produce them. `request_sha256` is the sha256 of the staged unit request
-(sorted-key JSON) **without** the submit-side keys `batch` and `threads`, so a
-different `--threads`, `--wait-for-capacity`, poll interval or job timeout
-never makes a finished job uncollectable, while any change to the flow itself
-(`seed`, `netlist`, `floorplan`, `pdk`, ...) does. A manifest's bucket, region
-and jobs prefix must also equal what this host's fleet config resolves.
+`deck_content_hash` is the submitter's selected Liberty deck hash, or `null`
+when the submitter could not resolve or hash the deck. `--attach` uses that
+saved value even if PDK discovery on the attaching host would find another
+install. For older manifests without the field, attach resolves the deck
+locally using the supplied `--pdk-root` or normal PDK discovery.
+
+`--attach` matches a job to the request that submitted it. To reproduce
+`request_sha256`, start with the caller's request. Remove `backend`, `batch`
+and `threads`, replace a one-entry `pdk.rebuild_corners` with `pdk.corner`,
+and make absolute `netlist`, macro `lef` and `gds`, and floorplan `def_path`
+values relative to the request directory using their real paths. Hash the
+UTF-8 bytes of `json.dumps(unit, sort_keys=True)` with SHA-256. This uses the
+original macro spellings before upload rewrites them to archive members.
+Changing the thread count, capacity wait, poll interval or job timeout leaves
+the digest unchanged. The manifest's bucket, region and jobs prefix must
+also match the attaching host's fleet config.
 
 | `error.code` | When |
 | --- | --- |
 | `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
-| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a field, or names a job id outside `[A-Za-z0-9._-]`. |
+| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, or names a job id outside `[A-Za-z0-9._-]`. |
 | `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. |
 | `par_manifest_write_failed` | The job launched but its manifest could not be written. |
 | `batch_poll_timeout` | `--attach` waited out `request.batch.poll_timeout_s`; the job may still finish and the manifest stays valid, so attach again later. |
@@ -5295,6 +5512,7 @@ report:
 
 | `error.step` | What stopped |
 | --- | --- |
+| `verilog_port_bindings` | The as-built Verilog audit could not verify the routed DEF's renamed port bindings. |
 | `def_to_gds_merge` | The DEF→GDS merge outside the passes below: reading the DEF/LEF/GDS views, the cell and `DIEAREA` checks, writing the stream. |
 | `min_area_repair`, `power_stack_repair`, `m4_grid_repair`, `via_pad_trim` | That merge-time repair pass (the pass, not "the merge"). |
 | `route_artifacts` | The merge reported success but the merged GDS is missing or empty. Checked before the pin connectivity audit, which would otherwise record the unreadable stream as `unchecked` and let the run succeed with a `gds_path` naming nothing. |

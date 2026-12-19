@@ -111,12 +111,22 @@ the tracked file.
   "source unknown" above and skip straight to the GitHub check in step 2. Never
   report it as a missing/broken source repo.
 
-**Loom's sidecar is named differently, but still conforms to C6's ladder.**
-Where C6 step 1 names the sidecar `<tool-root>/.install-local.json`, Loom's
-actual sidecar is the plain-text `.loom/loom-source-path` (a single path, not
-JSON) — check that file, not `.install-local.json`, when resolving Loom's
-source in step 2, and treat its presence as a resolved sidecar for step 3's
-`sidecar missing` status below.
+**Loom.** Look for a local clone in C6 order: read the single path in
+`.loom/loom-source-path`, then try the legacy inline source, then the primary
+checkout's `.loom/loom-source-path` in a linked worktree. Skip missing paths
+and use the first usable clone for step 2. Keep track of any sidecar whose
+recorded directory is missing for the report in step 3.
+
+If these lookups yield no clone, read `loom_source_remote` from the tracked
+`.loom/install-metadata.json`. Parse the GitHub remote (for example,
+`https://github.com/<owner>/<repo>.git` or `git@github.com:<owner>/<repo>`).
+Require the host to be `github.com` and the path to be a valid `owner/repo`
+after stripping an optional trailing `.git`. Verify the
+candidate with `gh api repos/<owner>/<repo> --jq .full_name`. Use the
+returned `owner/repo` for step 2's GitHub version-file lookup and for
+`$repo-followups` routing. If the field is absent, the URL is invalid or
+non-GitHub, or verification fails to return a valid slug, leave the target
+`UNKNOWN`. Commit drift stays unknown without a clone.
 
 Known family members: Loom (`.loom/`), Anvil (`.anvil/`), Repo Skills
 (`.claude/skills/repo/`), squad (`.claude/skills/squad/`), kicad-tools, and
@@ -242,8 +252,8 @@ git -C <source> log --oneline <installed-commit>..origin/HEAD | wc -l
 **Verify the slug the remote gives you before using it — a repo move leaves
 the old URL redirecting, and nothing else in this step notices.** The
 `<owner>/<repo>` the version check (and any issue filing in `$repo-followups`)
-reads comes from the source clone's `origin` remote. When the upstream repo
-has moved owners, the old remote URL still works — `git fetch` succeeds
+reads on the local-clone path comes from that clone's `origin` remote. When
+the upstream repo has moved owners, the old remote URL still works — `git fetch` succeeds
 through the redirect — so the check would silently compare and file against
 the stale owner forever. After reading the slug off the remote, ask the API
 what it resolves to:
@@ -430,10 +440,12 @@ The last two rows are **different** failure modes, so report them distinctly:
 `source repo missing` means the recorded source clone path no longer exists on
 disk, while `sidecar missing` is the signature check above (installed here once,
 but the machine-local pointer is gone — typically deleted by pulling an
-untracking commit, repo#96). For Loom, that pointer is `.loom/loom-source-path`
-(step 1's C6 exception), not `.install-local.json` — report `sidecar missing`
-for Loom only when `.loom/loom-source-path` is also absent, never on the
-absence of `.install-local.json` alone (Loom never writes that file).
+untracking commit, repo#96). For Loom, report `source repo missing` for a stale
+`.loom/loom-source-path` and tell the user to refresh that sidecar with the
+current clone path. If the sidecar is absent and C6's signature applies, append
+C6's missing-sidecar suggestion. Include the applicable diagnostic alongside
+the version result even when the GitHub lookup succeeds. On the metadata
+fallback, include `commit drift unknown — no source clone` for every result.
 
 **A dev-mode tool (step 1) always gets its own `dev (symlinked to <source>)`
 status row — never `current`, never `STALE`, and never the commit-drift or

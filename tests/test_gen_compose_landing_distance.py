@@ -17,7 +17,7 @@ import pytest
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.extract import run_extract
-from klayout_tools.gen_compose import compose
+from klayout_tools.gen_compose import GenComposeError, compose
 from klayout_tools.gen_compose_landing_warning import _far_landing_warning
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_port_derivation import (
@@ -147,12 +147,9 @@ def test_landing_within_one_footprint_adds_no_warning(tmp_path):
     [(5.0, 0.0), (5.003, 0.002)],
     ids=["on-grid", "off-grid"],
 )
-def test_ladder_free_landing_is_never_far(tmp_path, label_x, expected_um):
-    """No ladder (``up_to`` is the label's own metal): every grid point is
-    legal, so the landing is the label's nearest manufacturing-grid point --
-    the label itself, or one 5 nm step from it -- and ``pad_sides_um`` is
-    ``0.0``. There is no footprint to be off, so a grid offset of a few
-    nanometres is not a far landing."""
+def test_ladder_free_landing_within_manufacturing_grid_is_quiet(
+    tmp_path, label_x, expected_um
+):
     gds = _make_macro(
         tmp_path, [(MET1, (0.0, 0.0, 10.0, 1.0))], [(MET1_PIN, "A", label_x, 0.5)]
     )
@@ -182,6 +179,20 @@ def test_keepout_blocked_pad_lands_far_and_warns(tmp_path):
     assert landing["distance_from_label_um"] > _footprint(landing)
     assert len(blocks["m"]["derived_port_warnings"]) == 1
     assert FAR in blocks["m"]["derived_port_warnings"][0]
+
+
+def test_ladder_free_landing_respects_keepout_layers(tmp_path):
+    gds = _keepout_macro(tmp_path)
+    access = {**KEEPOUT_ACCESS, "up_to": "metal2", "grid_um": 0.25}
+    landing = _report(_blocks(gds, _spec(["A"], access)))["landing"]
+    assert landing["via_count"] == 0
+    # The keep-out ends at x=5.0, including the grid point on its edge.
+    assert (landing["x_um"], landing["y_um"]) == pytest.approx((5.25, 0.5))
+
+    # Naming the landing metal itself covers every remaining candidate.
+    access["keepout_layers"] = [{"layer": 68, "datatype": 20}]
+    with pytest.raises(GenComposeError, match=r"no legal landing.*keep_out: [1-9]"):
+        _blocks(gds, _spec(["A"], access))
 
 
 def test_far_landing_warns_naming_block_port_and_distance(tmp_path):
@@ -232,8 +243,27 @@ def test_landing_at_or_within_one_footprint_is_not_far(distance):
     assert _far_landing_warning("m", "A", _landing(distance, 0.42)) is None
 
 
-def test_landing_without_a_ladder_has_no_footprint_to_be_far_from():
-    assert _far_landing_warning("m", "A", _landing(0.224, 0.0)) is None
+@pytest.mark.parametrize("label_x, warn", [(4.5, False), (4.499, True)])
+def test_ladder_free_warning_uses_effective_grid_step(
+    tmp_path, pdk_root, label_x, warn
+):
+    # The 0.503 um request snaps to 0.5 um. No grid row crosses the strip,
+    # so its centre is the only candidate, either 0.500 or 0.501 um away.
+    gds = _make_macro(
+        tmp_path, [(MET1, (0.0, 0.1, 10.0, 0.4))], [(MET1_PIN, "A", label_x, 0.25)]
+    )
+    request = _request(gds, {"up_to": "metal2", "grid_um": 0.503})
+    request["pdk"]["root"] = str(pdk_root)
+    request["options"]["output"] = str(tmp_path / "top.gds")
+    response = compose(request)
+    landing = response["blocks"][0]["derived_ports"][0]["landing"]
+    assert landing["via_count"] == 0
+    assert landing["distance_from_label_um"] == pytest.approx(5.0 - label_x)
+    if warn:
+        (warning,) = response["warnings"]
+        assert FAR in warning and "grid step, 0.5 um" in warning
+    else:
+        assert response["warnings"] == []
 
 
 def test_landing_beyond_one_footprint_is_far():

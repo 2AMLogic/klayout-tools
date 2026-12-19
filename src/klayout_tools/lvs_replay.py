@@ -17,7 +17,7 @@ from typing import Any
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
-from .lvs_portable import portable_lvs_response
+from .lvs_portable import explicit_pdk_root, portable_lvs_replay
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
 
@@ -58,23 +58,12 @@ def _reference_conversion_echo(
     pin_order_files: list[str] | None = None,
     source_cards: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """``{"reference_conversion": {...}}`` for a ``subckt-call`` or
-    ``gate-level-verilog`` reference, else ``{}`` (issues #2673, #4353).
+    """Record the conversion settings needed to replay the original reference.
 
-    The conversion is a function of the reference file *and* this context, so
-    a report that records only the file cannot be replayed: ``--rerun`` would
-    re-read the simulation-form SPICE / structural Verilog as plain-element
-    SPICE. ``subckt-call`` echoes ``deck``/``device_map``; ``gate-level-
-    verilog`` echoes ``library``/``pdk``/``pdk_root`` and the *resolved*
-    ``pin_order_files`` (``null`` when omitted). Values are echoed as the
-    caller gave them.
-
-    ``source_cards`` (issue #9183) is the resolved ``request.reference.
-    source_cards`` policy, echoed as ``source_cards`` inside the block so
-    ``--rerun`` re-applies it -- without it a reference that only parses
-    because its source cards were filtered would fail the plain re-read. A
-    ``plain-element`` report also records device_bulk and SG13G2 ideal_passives
-    when either mapping is applied.
+    Subcircuit calls need the deck and device map. Gate-level Verilog needs
+    the library, PDK settings and resolved pin-order files. Plain-element
+    SPICE carries this echo when replay needs a source-card policy, a device
+    bulk map or SG13G2 ideal-passive bindings.
     """
     echo: dict[str, Any]
     device_bulk = reference_spec.get("device_bulk")
@@ -194,7 +183,7 @@ def rerun_with_conversion_paths(
     if any(is_pdk_root_token(path) for path in paths):
         resolved_variant = variant or get_path(committed, ("provenance", "pdk", "name"))
         try:
-            install = find_pdk(variant=resolved_variant)
+            install = find_pdk(variant=resolved_variant, root=explicit_pdk_root(root))
             pdk_root = install["root"]
             ref["pdk"] = install["variant"]
         except PdkNotFoundError as exc:
@@ -215,8 +204,9 @@ def rerun_with_conversion_paths(
         # Keep the original request echo. The selected library variant is
         # independently recorded and compared in provenance.pdk.name.
         fresh["reference_conversion"]["pdk"] = variant
-    return portable_lvs_response(
+    return portable_lvs_replay(
         fresh,
+        committed,
         request_dir=os.path.dirname(os.path.abspath(report_path)),
         pdk_root=pdk_root,
     )

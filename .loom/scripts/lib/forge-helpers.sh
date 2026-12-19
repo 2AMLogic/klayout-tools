@@ -441,20 +441,51 @@ forge_merge_pr() {
   fi
 }
 
-# Update a PR branch (rebase on base branch).
+# Update a PR branch from its base for sweep overlap revalidation.
 # Usage: forge_update_branch NWO PR_NUMBER
-# GitHub: PUT /repos/{nwo}/pulls/{n}/update-branch
-# Gitea: POST /repos/{owner}/{repo}/pulls/{n}/update
 forge_update_branch() {
-  local nwo="$1"
-  local pr_number="$2"
-
-  if [[ "$FORGE_TYPE" == "gitea" ]]; then
-    forge_split_nwo "$nwo"
-    gitea_api POST "repos/$FORGE_OWNER/$FORGE_REPO/pulls/$pr_number/update"
-  else
-    gh api "repos/$nwo/pulls/$pr_number/update-branch" -X PUT 2>&1
+  local nwo="$1" pr_number="$2" snapshot head sha head_lc nwo_lc
+  if [[ "$FORGE_TYPE" != gitea && "$FORGE_TYPE" != github ]]; then
+    echo "Unsupported forge for branch update: $FORGE_TYPE" >&2
+    return 1
   fi
+  nwo="$(loom_write_repo "$nwo")" || return 1
+  snapshot="$(forge_get_pr_nocache "$nwo" "$pr_number")" || return 1
+  if ! head="$(jq -er '.head.repo.full_name | strings' <<<"$snapshot")" ||
+     [[ ! "$head" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
+    echo "Cannot establish which repository owns the head of $nwo#$pr_number." >&2
+    return 1
+  fi
+  if [[ "$FORGE_TYPE" == github ]]; then
+    sha="$(jq -r '.head.sha | strings' <<<"$snapshot")" || return 1
+    forge_update_branch_pinned "$nwo" "$pr_number" "$head" "$sha"
+    return $?
+  fi
+  head_lc="$(printf '%s' "$head" | tr '[:upper:]' '[:lower:]')"
+  nwo_lc="$(printf '%s' "$nwo" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$head_lc" != "$nwo_lc" ]]; then
+    loom_write_repo "$head" >/dev/null || return 1
+  fi
+  forge_split_nwo "$nwo"
+  gitea_api POST "repos/$FORGE_OWNER/$FORGE_REPO/pulls/$pr_number/update"
+}
+
+# Update a GitHub PR at the caller's expected SHA. Strict-base recovery
+# passes its original gated head here directly. A distinct helper means
+# older installed files cannot silently drop that pin (#17231).
+forge_update_branch_pinned() {
+  local base="${1:-}" pr="${2:-}" head="${3:-}" sha="${4:-}" head_lc base_lc
+  if [[ "$FORGE_TYPE" != github || -z "$base" || -z "$head" || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "A pinned branch update requires GitHub, both repositories, and the gated head SHA." >&2
+    return 1
+  fi
+  base="$(loom_write_repo "$base")" || return 1
+  head_lc="$(printf '%s' "$head" | tr '[:upper:]' '[:lower:]')"
+  base_lc="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$head_lc" != "$base_lc" ]]; then
+    loom_write_repo "$head" >/dev/null || return 1
+  fi
+  forge_gh_perm_safe api "repos/$base/pulls/$pr/update-branch" -X PUT -f expected_head_sha="$sha" 2>&1
 }
 
 # Get PR details.
@@ -1608,6 +1639,43 @@ _forge_review_read_run() {
     return $?
   fi
   bounded_run "$_LOOM_FORGE_REVIEW_READ_TIMEOUT" "$@"
+}
+
+# Print the matching full head of an open PR that permits verdict writes.
+# The compatibility writer calls this again before every mutation.
+forge_reviewed_head() {
+  local repo="$1" pr="$2" expected="$3" require_approval="${4:-}"
+  local pull snapshot live open held approved rc=0
+  pull="$(_forge_review_read_run gh api "repos/$repo/pulls/$pr?verify=$RANDOM-$RANDOM-$$" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 124 ]]; then
+    echo "forge: the final head read (gh api repos/$repo/pulls/$pr) timed out after ${LOOM_FORGE_REVIEW_READ_TIMEOUT:-60}s (LOOM_FORGE_REVIEW_READ_TIMEOUT, #14169)." >&2
+  fi
+  if [[ "$rc" -ne 0 ]] || ! snapshot="$(jq -er '
+    select(.head.sha | strings | test("^[0-9a-f]{40}$"))
+    | select(.labels | type == "array" and all(.[]; .name | type == "string" and test("\\S")))
+    | [.head.sha, (.state == "open"),
+       any(.labels[].name; . == "loom:frozen" or startswith("loom:operator")),
+       (any(.labels[].name; . == "loom:pr") and
+        (any(.labels[].name; IN("loom:review-requested", "loom:reviewing", "loom:changes-requested", "loom:ci-failure")) | not))]
+    | @tsv
+  ' <<< "$pull")"; then
+    echo "forge: could not read the live PR head and labels for PR #$pr." >&2
+    return 1
+  fi
+  IFS=$'\t' read -r live open held approved <<< "$snapshot"
+  if [[ "$live" != "$expected"* ]]; then
+    echo "forge: PR head moved to $live after review of $expected." >&2
+    return 1
+  fi
+  if [[ "$open" != true || "$held" != false ]]; then
+    echo "forge: PR #$pr is closed, frozen or held by the operator." >&2
+    return 1
+  fi
+  if [[ "$require_approval" == approved && "$approved" != true ]]; then
+    echo "forge: PR #$pr does not have a verified approval label transition." >&2
+    return 1
+  fi
+  echo "$live"
 }
 
 # jq filter shared by both forges' review reads. Emits one compact JSON record

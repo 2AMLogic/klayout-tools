@@ -60,7 +60,9 @@ from .lvs_mismatch_tolerance import (  # noqa: F401  (re-exported)
     _parse_parameter_tolerance,
     _tolerance_disclosure,
 )
+from .lvs_net_correspondence import _build_net_correspondence  # noqa: F401
 from .lvs_net_identity import (
+    NetIdRegistry,
     name_key,
     new_registry,
     pair,
@@ -68,7 +70,7 @@ from .lvs_net_identity import (
 )
 from .lvs_net_merge_split import paired_layout_nets, with_layout_locations
 from .lvs_resistor_bends import shared_parameter_definitions
-from .lvs_supply_universe import (
+from .lvs_supply_universe import (  # noqa: F401  (re-exported)
     _is_unverified_supply_correspondence,
     _SupplyPinUniverse,
 )
@@ -100,81 +102,6 @@ if TYPE_CHECKING:
 #: Deliberately *not* the same thing as "secondary" (``is_primary == False``):
 #: see :func:`_param_pair_is_comparable`.
 ExcludedParameters = AbstractSet[tuple[str, str]]
-
-
-def _build_net_correspondence(
-    logger: Any, supply_universe: _SupplyPinUniverse | None = None
-) -> list[dict[str, Any]]:
-    """Turn ``logger.net_matches`` (every successful net pairing the
-    comparer produced -- unambiguous and ambiguous alike) into the
-    documented ``net_correspondence[]`` response field (issue #311).
-
-    Each entry names the layout net and its reference counterpart via
-    :func:`_name_or_none` (``expanded_name()``, the same helper
-    ``mismatches[].net`` already uses -- so a label-merged net's ``A|B``
-    alias join is represented identically here), plus a ``pin`` boolean:
-    whether the *layout* net is one of the circuit's declared pins
-    (``Net.pin_count() > 0``). Issue #5833 adds each side's per-report
-    stable net id as ``layout_id``/``reference_id`` (cross-circuit display-
-    name collisions stay joinable) and #9342 the net's own attachment list as
-    ``*_structural_id`` (which also separates same-named nets of one circuit).
-    ``same_circuits`` pins the layout/reference
-    top circuits together before the compare runs (see ``run_lvs``), so a
-    matched pair's declared-pin status agrees on both sides by
-    construction -- reading it off the layout side is not a side/bias
-    choice.
-
-    A net can only be matched once per circuit, but the comparer logs one
-    event per circuit scope; deduplicated on ``(scope, layout name,
-    reference name)`` -- the same ``scope``-qualified identity
-    ``_net_key`` uses elsewhere in this class. Scoping the key by circuit
-    is essential: two distinct subcircuits routinely share a local net
-    name (an internal ``MID``/``OUT``/``A``), and a name-only key would
-    silently merge those unrelated nets into one entry -- dropping the
-    other's correspondence and reporting the wrong ``pin`` flag for
-    whichever won the dedup race (issue #311). Sorted by ``(reference,
-    layout)`` so repeated runs against the same inputs diff clean,
-    matching this module's existing determinism guarantee for
-    ``mismatches[]`` (see ``_sort_key``).
-
-    ``supply_universe`` (issue #2136, ``None`` for every ``reference.form``
-    other than ``"gate-level-verilog"`` and for any run whose library
-    pin orders could not be resolved) adds a ``heuristic`` boolean to every
-    entry: ``True`` for a pairing that puts a layout supply net opposite a
-    reference net that is not itself a supply pin (see
-    :func:`_is_unverified_supply_correspondence`), ``False`` otherwise. The
-    key is **omitted entirely** when ``supply_universe`` is ``None``, so a
-    caller can tell "checked, and this pairing is genuine" (``False``) apart
-    from "no supply universe was derivable, so nothing here was checked"
-    (absent) -- and so every other reference form's output stays
-    byte-identical to what it was before this issue.
-    """
-    from .lvs import _name_or_none
-
-    net_ids = getattr(logger, "net_ids", None)
-    seen: dict[tuple[int, str | None, str | None], dict[str, Any]] = {}
-    for scope, layout_net, reference_net in logger.net_matches:
-        layout_name = _name_or_none(layout_net)
-        reference_name = _name_or_none(reference_net)
-        key = (scope, layout_name, reference_name)
-        if key in seen:
-            continue
-        entry = pair(
-            net_ids,
-            layout_net,
-            reference_net,
-            (name_key(scope, layout_net), name_key(scope, reference_net)),
-        )
-        entry["pin"] = bool(layout_net is not None and layout_net.pin_count() > 0)
-        if supply_universe is not None:
-            entry["heuristic"] = _is_unverified_supply_correspondence(
-                layout_name, reference_name, supply_universe
-            )
-        seen[key] = entry
-    return sorted(
-        seen.values(),
-        key=lambda entry: (entry["reference"] or "", entry["layout"] or ""),
-    )
 
 
 def _make_compare_logger(
@@ -1146,7 +1073,13 @@ def _build_mismatches(
                 "warning",
                 description,
                 "both",
-                net=pair(net_ids, a, b, (name_key(scope, a), name_key(scope, b))),
+                net=pair(
+                    net_ids,
+                    a,
+                    b,
+                    (name_key(scope, a), name_key(scope, b)),
+                    layout_net_locations,
+                ),
             )
         )
 
@@ -1720,7 +1653,7 @@ def _classify_net_mismatches(
     explained_reference_nets: frozenset[_NetKey] = frozenset(),
     hint_reported_pairs: frozenset[tuple[_NetKey, _NetKey]] = frozenset(),
     matched_net_keys: Sequence[tuple[_NetKey, _NetKey]] = (),
-    net_ids: dict[tuple[str, int, str], int] | None = None,
+    net_ids: NetIdRegistry | None = None,
     layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
     """Classify raw ``net_mismatch`` events into ``net.unmatched``/
@@ -1788,7 +1721,7 @@ def _classify_net_mismatch_pool(
     explained_layout_nets: frozenset[_NetKey],
     explained_reference_nets: frozenset[_NetKey],
     hint_reported_pairs: frozenset[tuple[_NetKey, _NetKey]],
-    net_ids: dict[tuple[str, int, str], int] | None = None,
+    net_ids: NetIdRegistry | None = None,
     layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
     """Apply the merge/split pattern match to one pool of co-located
@@ -1800,6 +1733,11 @@ def _classify_net_mismatch_pool(
     comparer paired; for a merge the layout net that absorbed the leftover
     reference nets. Nothing is attached (the key stays absent) when no net
     of the pool could be located.
+
+    Issue #9810: every layout net a pool's ``net`` object names -- the
+    unmatched and split ones, and both-sided ``topology`` conflicts -- also
+    carries its own ``layout_anchor`` (a lookup on the same handle, so a net
+    named by both a ``layout_locations`` item and an anchor is scanned once).
     """
 
     one_sided_layout = [
@@ -1826,7 +1764,7 @@ def _classify_net_mismatch_pool(
                         "error",
                         "a reference net's role is divided across multiple layout nets",
                         "layout",
-                        net=pair(net_ids, a, None, key),
+                        net=pair(net_ids, a, None, key, layout_net_locations),
                     ),
                     layout_net_locations,
                     (a, *paired_layout),
@@ -1843,7 +1781,7 @@ def _classify_net_mismatch_pool(
                     if explained
                     else "layout net has no reference counterpart",
                     "layout",
-                    net=pair(net_ids, a, None, key),
+                    net=pair(net_ids, a, None, key, layout_net_locations),
                 )
             )
 
@@ -1894,7 +1832,7 @@ def _classify_net_mismatch_pool(
                     "error",
                     "nets were paired despite a name/identity conflict",
                     "both",
-                    net=pair(net_ids, a, b, key),
+                    net=pair(net_ids, a, b, key, layout_net_locations),
                 )
             )
 

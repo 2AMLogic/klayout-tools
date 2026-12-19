@@ -8,6 +8,7 @@ from typing import Any
 #: The four stages ``target_stage`` names, in execution order. See
 #: "Stage granularity and invocation shape" in docs/cli/place-and-route.md.
 STAGE_ORDER = ("floorplan", "place", "cts", "route")
+DETAILED_PLACEMENT_STAGES = ("place", "cts")
 
 
 #: Per-cell-library ``klt extract --deck`` name (issue #948, Epic #700

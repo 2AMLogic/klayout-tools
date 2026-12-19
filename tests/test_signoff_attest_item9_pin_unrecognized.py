@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from helpers.signoff_item9 import OK_ARGV, PINS, make_inventory, make_repo
+from klayout_tools import signoff_attest_command as command_module
 from klayout_tools.cli import main
 from klayout_tools.signoff_attest import build_attestation, render_envelope
 from klayout_tools.signoff_attest_text import attestation_check_line
@@ -314,6 +316,35 @@ def test_text_line_shows_the_key_as_one_ascii_line(key, shown):
     assert len(line.splitlines()) == 1
 
 
+class _SteppedClock:
+    """Stand-in for the ``time`` module: ``monotonic`` advances ``step`` seconds
+    per reading, so a command timed with a start and an end reading lasts
+    exactly ``step`` -- a rounded ``duration_s`` that does not depend on the
+    host."""
+
+    def __init__(self, step: float) -> None:
+        self._now = 0.0
+        self._step = step
+
+    def monotonic(self) -> float:
+        self._now += self._step
+        return self._now
+
+
+#: The text drift report prints each fresh check as a dict repr, so the rounded
+#: cold-start wall time appears as ``'duration_s': 0.1``.
+_DURATION_S = re.compile(rb"('duration_s': )\d+(?:\.\d+)?")
+
+
+def _without_wall_time(report: bytes) -> bytes:
+    """``report`` with the numeric ``duration_s`` replaced by a placeholder and
+    every other byte untouched. It fails if the field is absent, so the
+    comparison cannot pass by the field having disappeared from the report."""
+    blanked, count = _DURATION_S.subn(rb"\1<seconds>", report)
+    assert count, "the fresh cold-start check carries no duration_s"
+    return blanked
+
+
 def _klt_ascii(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """``klt signoff ARGS`` from ``repo`` under a C-locale, non-UTF-8-mode
     interpreter: stdout is ASCII with the ``surrogateescape`` handler, which
@@ -329,13 +360,17 @@ def _klt_ascii(repo: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_check_of_old_envelope_with_non_ascii_pin_on_ascii_stdout(tmp_path, capsys):
+def test_check_of_old_envelope_with_non_ascii_pin_on_ascii_stdout(
+    tmp_path, capsys, monkeypatch
+):
     key = "r\u00e9vision"
     repo, inventory = _inventory(tmp_path, **{key: _EXCEPTIONS})
     committed = _write_pre_note_envelope(repo, inventory)
     argv = ["--attest", "9", "--inventory", inventory, "--check", str(committed)]
     capsys.readouterr()
-    assert main(["signoff", *argv]) == 3
+    with monkeypatch.context() as clock:
+        clock.setattr(command_module, "time", _SteppedClock(0.7))
+        assert main(["signoff", *argv]) == 3
     reference = capsys.readouterr().out
     assert "status: drifted" in reference
     assert "  attestation.checks:" in reference
@@ -345,8 +380,13 @@ def test_check_of_old_envelope_with_non_ascii_pin_on_ascii_stdout(tmp_path, caps
 
     assert run.returncode == 3, run.stderr.decode("utf-8", "replace")
     assert b"Traceback" not in run.stderr
-    # Compare the complete report, including the nested fresh check list.
-    assert run.stdout == reference.encode("ascii", "backslashreplace")
+    # Compare the complete report, including the nested fresh check list. The
+    # cold-start ``duration_s`` is the one measured value in it, and the two
+    # runs time their own launch (the reference above reads 0.7 s from the
+    # stepped clock), so only that number is blanked on both sides.
+    assert _without_wall_time(run.stdout) == _without_wall_time(
+        reference.encode("ascii", "backslashreplace")
+    )
 
     json_run = _klt_ascii(repo, *argv, "--format", "json")
     assert json_run.returncode == 3, json_run.stderr.decode("utf-8", "replace")

@@ -55,6 +55,20 @@ def test_removes_complete_entries_and_counts_instances(tmp_path):
     assert path.read_text() == original
 
 
+@pytest.mark.parametrize(
+    "empty", ["( IOPATH a y)", "(IOPATH a y )", "(IOPATH\n a\n y\n)"]
+)
+def test_whitespace_after_the_opening_paren_still_reads_as_empty(tmp_path, empty):
+    """Issue #9926: the shared `IOPATH` head matcher tolerates the whitespace
+    an SDF writer may put after the opening parenthesis."""
+    path = tmp_path / "in.sdf"
+    path.write_text(_sdf(_cell("u", f"{empty}\n(IOPATH a y (1:1:1))")))
+    normalized, count, arcs = steps._drop_sdf_empty_delay_iopaths(str(path))
+    assert count == 1
+    assert arcs == [{"celltype": "probe", "from": "a", "to": "y"}]
+    assert normalized == _sdf(_cell("u", "\n(IOPATH a y (1:1:1))"))
+
+
 @SKIP_NO_ICARUS
 @pytest.mark.parametrize(
     ("with_empty", "malformed"), [(False, False), (True, False), (True, True)]

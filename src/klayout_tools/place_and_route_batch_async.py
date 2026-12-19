@@ -8,20 +8,15 @@ never collects the runner's ``.klt/place-and-route/``. Three entry points split
 that run the way ``klt sim`` and ``klt pex`` split theirs:
 
 * :func:`submit_only` -- the same preflight, upload and launch as the blocking
-  run (:func:`~klayout_tools.place_and_route_batch_single.submit_single`), then
-  a small manifest, ``.klt/place-and-route/par-submit.json``, and return. It
-  never polls and never collects.
+  run, then write ``.klt/place-and-route/par-submit.json`` and return.
 * :func:`job_status` -- one ``status.json`` read by job id
   (:func:`klayout_tools.sim_batch_async.read_job_status`).
-* :func:`attach` -- read the manifest, poll its job to a terminal state and
-  collect it exactly as the blocking run would
-  (:func:`~klayout_tools.place_and_route_batch_single.collect_single`), so the
-  report and the installed artifacts are the ones a blocking run produces.
+* :func:`attach` -- poll the job in the manifest and collect its report and
+  artifacts as a blocking run would.
 
-The manifest is the only state the two sessions share. It records the job's
-identity and a digest of the flow-defining request the job was submitted from,
-so a later session that finds a different request, or a different fleet
-config, is refused by name instead of installing someone else's artifacts.
+The manifest records the job identity, the flow-defining request digest and
+the submitter's Liberty deck hash. Attach uses the saved hash and rejects a
+different request or fleet configuration.
 
 Refused with ``par_async_unsupported``, before anything is uploaded: a
 multi-corner ``pdk.rebuild_corners``, ``--resume``, ``request.outputs.dir``,
@@ -146,8 +141,7 @@ def _refuse_unsupported(
 
 
 def request_digest(unit: dict[str, Any]) -> str:
-    """sha256 of the flow-defining part of the staged unit request: what a
-    later session must present again for ``--attach`` to accept the manifest."""
+    """Hash the caller's unit request before rewriting macro paths for upload."""
     identity = {k: v for k, v in unit.items() if k not in _SUBMIT_SIDE_KEYS}
     encoded = json.dumps(identity, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -208,6 +202,12 @@ def read_manifest(path: str) -> dict[str, Any]:
     for field in _MANIFEST_STRING_FIELDS:
         if not isinstance(manifest.get(field), str) or not manifest[field]:
             raise invalid(f"has no `{field}`")
+    deck_hash = manifest.get("deck_content_hash")
+    if deck_hash is not None and (
+        not isinstance(deck_hash, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", deck_hash)
+    ):
+        raise invalid("has an invalid `deck_content_hash`")
     if not _JOB_ID_RE.match(manifest["job_id"]):
         raise invalid(f"names an invalid job id {manifest['job_id']!r}")
     return manifest
@@ -253,6 +253,7 @@ def submit_only(
     corner: str | None,
     *,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -270,13 +271,17 @@ def submit_only(
             request,
             corner,
             pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
             scratch=scratch,
             runner=runner,
             sleep=sleep,
         )
     config, job_id = submitted.config, submitted.job_id
     launched_at = _utc_now()
-    digest = request_digest(submitted.unit)
+    # Attach compares the caller's request without reopening submit-host inputs.
+    digest = request_digest(
+        _single.single_unit_request(request, corner, submitted.request_dir)
+    )
     manifest_path = os.path.join(submitted.unit_dir, MANIFEST_NAME)
     _write_manifest(
         manifest_path,
@@ -289,6 +294,7 @@ def submit_only(
             "launched_at": launched_at,
             "request": os.path.basename(request_path),
             "request_sha256": digest,
+            "deck_content_hash": submitted.deck_content_hash,
             "hdl_toplevel": request.get("hdl_toplevel"),
             "target_stage": request.get("target_stage", "route"),
         },
@@ -315,12 +321,11 @@ def attach(
     manifest_path: str,
     *,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Collect the job ``manifest_path`` records: wait for it (bounded by the
-    request's ``batch.poll_timeout_s``), install its artifacts and return the
-    report a blocking run would have returned. Never launches a job."""
+    """Wait for the manifest's job, install its artifacts and return its report."""
     # Deferred for the same reason as in `submit_only`: both modules reach
     # `klayout_tools.sim` through `place_and_route_batch`.
     from . import place_and_route_batch as _par_batch
@@ -334,21 +339,24 @@ def attach(
         _par_batch._job_timeout_s(request),
         _par_batch._NO_FALLBACK,
     )
-    _check_manifest_matches(
-        manifest,
-        manifest_path,
-        _single.single_unit_request(request, corner, request_dir),
-        config,
-    )
+    unit = _single.single_unit_request(request, corner, request_dir)
+    _check_manifest_matches(manifest, manifest_path, unit, config)
+    if "deck_content_hash" in manifest:
+        deck_hash = manifest["deck_content_hash"]
+    else:
+        # Older manifests have no submit-time deck identity.
+        deck_hash = _par_batch._local_deck_hash(
+            unit["pdk"]["cell_library"],
+            unit["pdk"].get("corner"),
+            pdk_variant,
+            pdk_root=pdk_root,
+        )
     with tempfile.TemporaryDirectory(prefix="klt-par-batch-") as scratch:
         return _single.collect_single(
             config,
             manifest["job_id"],
-            request=request,
             request_dir=request_dir,
-            cell_library=request["pdk"]["cell_library"],
-            corner=corner,
-            pdk_variant=pdk_variant,
+            deck_content_hash=deck_hash,
             scratch=scratch,
             runner=runner,
             sleep=sleep,
@@ -395,6 +403,7 @@ def run_async(
     backend: str | None,
     capacity_wait_s: float | None,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """The ``--submit-only`` / ``--attach`` branch of ``run_place_and_route``:
     resolve the backend, refuse what the async forms cannot represent, then
@@ -418,9 +427,16 @@ def run_async(
     corner = rebuild_corners[0] if rebuild_corners else None
     if attach_manifest is not None:
         return attach(
-            request_path, request, corner, attach_manifest, pdk_variant=pdk_variant
+            request_path,
+            request,
+            corner,
+            attach_manifest,
+            pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
         )
-    return submit_only(request_path, request, corner, pdk_variant=pdk_variant)
+    return submit_only(
+        request_path, request, corner, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
 
 
 @output_lock.owns_run
@@ -430,6 +446,7 @@ def run_place_and_route_async(
     submit_only: bool = False,
     attach: str | None = None,
     pdk_variant: str | None = None,
+    pdk_root: str | None = None,
     backend: str | None = None,
     threads: int | str | None = None,
     resume: bool = False,
@@ -460,6 +477,7 @@ def run_place_and_route_async(
         backend=backend,
         capacity_wait_s=capacity_wait_s,
         pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
     )
 
 

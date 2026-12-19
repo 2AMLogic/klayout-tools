@@ -29,7 +29,8 @@ from .lvs_combine import (
 from .lvs_coverage import _implausible_dimensions
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
-from .lvs_flatten import root_selected_circuit
+from .lvs_flatten import resolved_keep, root_selected_circuit
+from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
 from .lvs_mos_options import split_layout_mos_flavours
@@ -85,6 +86,12 @@ class _LayoutStage(NamedTuple):
     #: entries can read layout locations back after the compare; `None` for
     #: the pre-extracted `layout.netlist` shape, which reads no layout.
     layout_net_locations: LayoutNetLocations | None
+    layout_ignored_device_cells: list[dict[str, Any]]
+    ignore_devices_warnings: list[dict[str, Any]]
+    #: Issue #9923: the `device.deck_missing` warnings for a pre-extracted
+    #: netlist read without a `layout.deck` whose `X` cards a curated deck
+    #: would recover (`[]` for every other request).
+    deck_missing_warnings: list[dict[str, Any]]
 
 
 def _resolve_layout_stage(
@@ -106,6 +113,8 @@ def _resolve_layout_stage(
     # locations; there is no layout to read back for the `layout.netlist`
     # shape, so it never gets one.
     net_locations = None if "netlist" in layout_spec else LayoutNetLocations()
+    ignored_device_cells: list[dict[str, Any]] = []
+    deck_missing_warnings: list[dict[str, Any]] = []
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -137,6 +146,14 @@ def _resolve_layout_stage(
         coverage,
         join_same_named_nets=opts.join_same_named_nets,
         net_locations=net_locations,
+        engine=opts.engine,
+        ignore_devices_in_cells=opts.ignore_devices_in_cells,
+        ignored_device_cells_out=ignored_device_cells,
+        apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
+        deck_missing_findings_out=deck_missing_warnings,
+    )
+    ignored_warnings = ignore_devices_warnings(
+        opts.ignore_devices_in_cells, ignored_device_cells
     )
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
@@ -337,6 +354,9 @@ def _resolve_layout_stage(
         layout_declared_cell_pins,
         layout_placeholder_classes,
         net_locations,
+        ignored_device_cells,
+        ignored_warnings,
+        deck_missing_warnings,
     )
 
 
@@ -398,9 +418,13 @@ def _stack_normalise(
         warning = _flatten_netlist_safely(
             reference_netlist,
             "reference",
-            keep=opts.flatten_reference
-            if isinstance(opts.flatten_reference, list)
-            else None,
+            # Issue #9935: the same keep-list the reference stage resolves.
+            keep=resolved_keep(
+                opts.flatten_reference,
+                reference_netlist,
+                layout_netlist,
+                reference_spec.get("form") == "gate-level-verilog",
+            ),
         )
         if warning is not None:
             flatten_warnings.append(warning)

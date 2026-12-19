@@ -135,7 +135,8 @@ def test_gds_to_lvs_with_abstract_leaf_stubs(
     or mirrored; a physical gap splits it. Issue #9145: with the leaf text
     stripped, `layout.abstract_cell_pins` declares it instead. The stream on
     disk keeps its bytes, the report carries its digest, and `--check --rerun`
-    replays the declaration."""
+    replays the declaration. A declared leaf names the request as its pin
+    source (issue #9929)."""
     (tmp_path / ".git").mkdir()
     gds = tmp_path / "array.gds"
     _write_array(gds, mode, leaf_labels=() if declared else (_WORDLINE_LABEL,))
@@ -157,7 +158,10 @@ def test_gds_to_lvs_with_abstract_leaf_stubs(
         "role": "layout",
     }
     (entry,) = report["abstracted_cells"]
-    assert (entry["pin_count"], entry["resolution_source"]) == (1, "in_cell_labels")
+    assert (entry["pin_count"], entry["resolution_source"]) == (
+        1,
+        "request" if declared else "in_cell_labels",
+    )
     if not declared:
         assert "abstract_cell_pins" not in report
         return
@@ -190,7 +194,9 @@ def test_declared_metal_pin_resolves_like_in_cell_labels(
     """A metal pin with two access points binds through the one the parent
     route reaches, and a pin declared on the isolated pad alone stays
     unconnected. Declared points give the same verdict and counts as the
-    same texts drawn in the leaf (#9145)."""
+    same texts drawn in the leaf (#9145); only the pin source differs: the
+    leaf still draws `WL`, so the report names the file and the request
+    (issue #9929)."""
     gds = tmp_path / "array.gds"
     reference = _write_reference(
         tmp_path / "reference.spice", ("WL", "SEL"), ("BUS", "SEL")
@@ -214,7 +220,10 @@ def test_declared_metal_pin_resolves_like_in_cell_labels(
     assert declared["status"] == expected_status
     assert declared["counts"] == labelled["counts"]
     assert declared["mismatches"] == labelled["mismatches"]
-    assert declared["abstracted_cells"] == labelled["abstracted_cells"]
+    assert declared["abstracted_cells"] == [
+        {**entry, "resolution_source": "in_cell_labels+request"}
+        for entry in labelled["abstracted_cells"]
+    ]
 
 
 def test_declared_pin_label_creates_a_missing_label_layer_in_memory():

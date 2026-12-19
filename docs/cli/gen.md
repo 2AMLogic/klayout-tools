@@ -1370,10 +1370,11 @@ say on this cell are `SB.1`/`SB.2` (SAB width and space), `SB.4`,
 gf180mcu` reports `clean` on the same cells. (`generic` still reports
 `PRES.1`/`PRES.5`/`PRES.6`/`PP.9`, which are not salicide-block rules, and
 every flavour the deck's die-level density rules, as any bare cell does.)
-sky130 and sg13g2 output is unchanged.
+sky130 output is unchanged; sg13g2's `SalBlock` follows rules of its own,
+described under the sg13g2 flavour table below.
 
-| `flavor` | sg13g2 device class | Sheet ρ | Masks drawn over each body |
-| -------- | ------------------- | ------- | -------------------------- |
+| `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
+| -------- | ------------------- | ------- | -------------------- |
 | `"generic"` (default), or `"rsil"` (issue #5288) | `rsil` | 7 Ω/□ | `EXTBlock` `(111, 0)` + `Res` `(24, 0)` |
 | `"rppd"` | `rppd` | 260 Ω/□ | `EXTBlock` + `pSD` `(14, 0)` + `SalBlock` `(28, 0)` |
 | `"rhigh"` | `rhigh` | 1360 Ω/□ | `EXTBlock` + `pSD` + `nSD` `(7, 0)` + `SalBlock` |
@@ -1383,16 +1384,40 @@ excludes `pSD`/`SalBlock`/`nSD` and `rppd` excludes `nSD`, so drawing exactly
 one flavour's `requires` set can only ever extract as that flavour. Flavour
 names are per-family: requesting a sky130-only name (`"high"`/`"xhigh"`) on
 gf180mcu or sg13g2 — or an sg13g2-only name on sky130 — raises a clear error
-listing the flavours that family does expose. As with the marker, no curated
-*DRC* deck checks these masks, so they never affect `klt drc` status.
+listing the flavours that family does expose.
 
-sg13cmos5l (issue #1462) exposes the identical three classes with the
-identical mask sets, transcribed byte-for-byte from `sg13g2`'s own table
-(cmos5l's resistor LVS rules are themselves symlinks into the pinned sibling
-`ihp-sg13g2` checkout) — with one difference: this family's lowest-sheet-rho
-class is reachable by *either* `"generic"` (the cross-family default every
-other family uses) or `"rsil"` (its own literal device-class name), both
-resolving to the identical `EXTBlock` + `Res` mask set.
+The masks do not all sit over the body alone (issue #9799). The PDK's
+`sg13g2_maximal.drc` measures each resistor as `GatPoly | PolyRes` — end heads
+*and* body — so `EXTBlock`, `pSD` and `nSD` cover the whole unit, heads
+included, at no less than `0.18` µm enclosure (`Rsil.e`, `Rppd.b`/`Rppd.d`,
+`Rhi.c`/`Rhi.e`, `pSD.n`), with `nSD` identical to `pSD` (`Rhi.b`); adjacent
+units' masks abut and merge. `SalBlock` stays on the body, `0.20` µm past its
+long edges (`Sal.c`), and each end contact sits *exactly* `0.20` µm from the
+`SalBlock` end — `Sal.e` is the minimum and `Rppd.c`/`Rhi.d` the maximum — so
+the `rppd`/`rhigh` end heads are `0.56` µm long (the PDK's fixed `0.16` µm
+contact plus `0.20` µm either side) rather than `0.42` µm. The body, the
+`PolyRes` marker and so the extracted `L`/`R` are unchanged, and `generic`
+keeps its `0.42` µm head and only gains the `EXTBlock` enclosure. Against the
+PDK's own decks (`klt drc --engine klayout`, IHP-Open-PDK `0.3.0`, KLayout
+`0.30.12`, run 2026-12-11) a `4.0` × `1.0` µm stripe of each flavour reports no
+violation on the main deck and on `sg13g2_maximal.drc`; before the change the
+maximal deck reported `Rsil.e` ×2 (`generic`), `Rppd.b`/`pSD.n` ×4 each and
+`Sal.c`/`Sal.e` ×2 each (`rppd`), and `Rhi.c`/`Sal.c`/`Sal.e` ×2 each
+(`rhigh`). A `0.5` µm-wide body, a three-unit row, a folded 2 × 2 array with
+dummies and `series=true` are clean there too, and `klt drc --deck sg13g2`
+stays `clean`. `Rppd.c`/`Rhi.d` only see the contacts once the masks reach the
+heads, so the old geometry never exercised them. A cell's `bbox_um` now
+includes the mask halo (with the default spacing it starts at `-0.25`, `-0.20`
+µm), as for sky130's precision flavours.
+
+SG13CMOS5L supports the same three resistor classes and mask enclosures.
+`"generic"` and `"rsil"` both select the silicided resistor with `EXTBlock`
+and `RES`. Its 0.42 µm heads center a 0.16 µm square contact 0.13 µm from
+`RES`, clearing the 0.12 µm minimum (`Rsil.b`). The `rppd` and `rhigh`
+heads are 0.56 µm long, placing the same square cut exactly 0.20 µm from
+`SalBlock`. For a single 4.0 × 1.0 µm stripe with no dummies, all three
+flavors report zero violations on `sg13cmos5l_maximal.drc` (IHP-Open-PDK
+`f7bca326`, KLayout 0.30.12, flat mode).
 
 `metal_level` (issue #1639, default `0`) switches this generator entirely off
 the poly-body path above: `1`..`5` on sky130 instead draws that level's
@@ -2768,9 +2793,11 @@ it as an exclusion, so an ESD-flagged diode would not extract as `diode_*`.
 Ports are `ANODE`/`CATHODE` on `li1`.
 
 **gf180mcu** draws the `diode_mk` (115/5) mark over the junction and one
-`Dualgate` (55/0) box over the whole cell. The deck recognises only the two
-6V (`Dualgate`) flavours, so *without `Dualgate` the diode extracts as no
-device at all*; the 3.3V and deep-nwell (`_dn`) flavours are not drawn.
+`Dualgate` (55/0) box over the whole cell, which is what makes it the 6V
+flavour. The deck also recognises the 3.3V flavours, so *without `Dualgate`
+the diode extracts as `diode_nd2ps_03v3` / `diode_pd2nw_03v3`* rather than as
+no device; the generator draws only the 6V flavour, and the deep-nwell
+(`_dn`) flavours are not drawn.
 `Nwell` is drawn for `p_nwell` only, and never `DNWELL`, `Poly2`, `RES_MK` or
 `DRC_BJT` (the deck's exclusions). Ports are `ANODE`/`CATHODE` on `Metal1`.
 `Dualgate` and `Nwell` margins beyond the diffusion (0.4 µm and 0.6 µm) are

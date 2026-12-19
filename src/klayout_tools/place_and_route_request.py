@@ -46,6 +46,7 @@ from .netlist_construct_scan import (
 )
 from .pdk import descriptor_views, lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
+from .pdk_root_token import PdkRootSource
 from .place_and_route_asap7 import RVT_LIBRARIES, RVT_LIBRARY_DEFAULTS
 from .place_and_route_base import STAGE_ORDER
 from .place_and_route_base import PlaceAndRouteError as PlaceAndRouteError
@@ -417,61 +418,27 @@ def _validate_pin_range(span: Any, where: str) -> list[Any]:
 
 
 def _validate_macros(
-    macros: Any, request_dir: str, netlist_path: str | None = None
+    macros: Any,
+    request_dir: str,
+    netlist_path: str | None = None,
+    *,
+    pdk_root: PdkRootSource = None,
 ) -> list[dict[str, Any]]:
-    """Validate the optional ``request.macros`` array (issue #438). Each
-    entry fixes one hard-macro instance at a caller-given location during
-    the ``"floorplan"`` stage. See "Hard-macro placement" in
-    ``docs/cli/place-and-route.md``. Returns ``[]`` when the field is
-    omitted/``None`` (unchanged behavior -- purely additive).
+    """Validate optional ``request.macros`` placement entries (issues #438/#2635).
 
-    ``netlist_path`` (issue #464) additionally cross-checks each macro's LEF
-    pins with no ``PORT`` geometry at all against the netlist's own wiring --
-    see "Macro-pin routability cross-check" in ``docs/cli/place-and-route.md``.
-    ``None`` (the default, used by this module's own direct unit tests below
-    that exercise validation in isolation, with no netlist in hand) skips
-    that cross-check entirely -- it is purely additive to the pre-existing
-    validation this function already performed.
-
-    Issue #2635 made the non-placement half of this entry shape a **shared**
-    concept across ``klt synthesize``/``klt sta``/``klt place-and-route``
-    (:mod:`klayout_tools.macros`), and this function now composes that
-    module's helpers for ``lef``/``cell``/``gds`` rather than keeping a
-    separate implementation. Placement adds the fields below.
-
-    ``halo``
-        A keep-out margin around the macro, in microns: either one
-        non-negative number (uniform on all four sides) or an object with
-        any of ``left``/``right``/``top``/``bottom`` (each defaulting to
-        ``0``). Honored in the ``"floorplan"`` stage as a ``create_blockage``
-        placement blockage over the macro's own footprint expanded by the
-        halo, and -- when ``request.power`` is also given -- as a
-        ``define_pdn_grid -macro ... -halo`` macro PDN grid. See
-        :func:`_macro_blockage_lines` / :func:`_macro_pdn_grid_lines`, and
-        "Power delivery" in ``docs/cli/place-and-route.md`` for the original
-        v1 exclusion of macro PDN grids that this closes.
-    ``keepout`` (issue #5313)
-        Same shape and validation as ``halo``, but a *placement-only* keep-out:
-        it widens the ``create_blockage`` rectangle (per-side ``max(halo,
-        keepout)``) and never reaches ``define_pdn_grid``, so it can exceed
-        pdngen's halo limit and needs neither ``request.power`` nor a LEF
-        power pin.
-    ``lib`` (alias ``liberty``)
-        The macro's per-corner liberty map, exactly as ``klt synthesize``/
-        ``klt sta`` take it. Read alongside the standard-cell liberty in
-        every stage and in the ``post_route_spef`` session (issue #9322), so
-        this verb's timing-driven steps, ``-metrics`` and ``spef_sta`` see the
-        macro's real arcs, not an untimed blackbox. Omitted adds no `read_liberty` line.
-
-    ``cell`` names the netlist module, defaulting to the LEF master.
-    ``instance`` names the instance to place."""
+    Composes :mod:`klayout_tools.macros` helpers for ``lef``/``cell``/``gds``/
+    ``lib`` (alias ``liberty``) with placement fields ``instance``, ``x_um``,
+    ``y_um``, ``orientation``, ``halo``, and ``keepout`` (#5313). Cross-checks
+    PORT-less pins against ``netlist_path`` when given (#464). ``pdk_root``
+    expands leading ``$PDK_ROOT``/``${PDK_ROOT}`` tokens.
+    """
     if macros is None:
         return []
     if not isinstance(macros, list):
         raise PlaceAndRouteError("request.macros must be a list")
 
     validated = [
-        _validate_macro_entry(macro, i, request_dir, netlist_path)
+        _validate_macro_entry(macro, i, request_dir, netlist_path, pdk_root=pdk_root)
         for i, macro in enumerate(macros)
     ]
 
@@ -488,6 +455,8 @@ def _validate_macro_entry(
     i: int,
     request_dir: str,
     netlist_path: str | None,
+    *,
+    pdk_root: PdkRootSource = None,
 ) -> dict[str, Any]:
     """Validate one ``request.macros[i]`` entry and return its validated
     record; see :func:`_validate_macros` for the entry shape."""
@@ -507,6 +476,7 @@ def _validate_macro_entry(
         label=label,
         request_dir=request_dir,
         error_cls=PlaceAndRouteError,
+        pdk_root=pdk_root,
     )
     macro_cell_name = macro_spec.resolve_macro_cell_name(
         macro,
@@ -554,6 +524,7 @@ def _validate_macro_entry(
             label=label,
             request_dir=request_dir,
             error_cls=PlaceAndRouteError,
+            pdk_root=pdk_root,
         ),
         # Issue #2635.
         "lib": macro_spec.resolve_macro_lib(
@@ -561,6 +532,7 @@ def _validate_macro_entry(
             label=label,
             request_dir=request_dir,
             error_cls=PlaceAndRouteError,
+            pdk_root=pdk_root,
         ),
         "halo": validate_macro_margin(
             macro.get("halo"), label=label, error_cls=PlaceAndRouteError

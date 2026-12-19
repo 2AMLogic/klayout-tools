@@ -54,6 +54,21 @@ def add_economy_parser(
         help="cap on how many largest empty regions to report (default: 10)",
     )
     economy_parser.add_argument(
+        "--content-layers",
+        default=None,
+        dest="content_layers",
+        metavar="L/D[,L/D...]",
+        help=(
+            "layer set for the top-level drawn area, utilization, tightness, "
+            "dead margins, whitespace and AREA-EFF figures: comma-separated "
+            "layer/datatype pairs (e.g. 68/20,69/20), so a boundary or blanket "
+            "well layer covering the whole bbox no longer saturates them; the "
+            "full top-cell bbox stays the measurement frame and the selection "
+            "is echoed in 'content_layers' (default: every non-annotation "
+            "layer; issue #9940)"
+        ),
+    )
+    economy_parser.add_argument(
         "--budget-um2",
         type=float,
         default=None,

@@ -32,11 +32,16 @@ root = Path(os.environ['LOOM_CLAUDE_SEAT_ROOT'])
 seats = {'alpha': 'a'*64, 'beta': 'b'*64}
 if any('fixture-oauth-' in arg for arg in args):
     sys.exit('OAuth credential appeared in Docker argv')
+if args[0] == 'run':
+    with open(root / 'run-args', 'w') as log:
+        log.write('\n'.join(args) + '\n')
+    sys.exit(0)
 if args[0] == 'inspect':
     name = args[-1].removeprefix('loom-claude-session-')
     seat = next(k for k, v in seats.items() if name in (k, v))
     home = str(root / ('alpha' if (root / seat / 'wrong-home').exists() else seat) / 'home')
-    state = {'Id': seats[seat], 'Image': 'sha256:'+'c'*64,
+    identity = 'd'*64 if (root / seat / 'replaced').exists() else seats[seat]
+    state = {'Id': identity, 'Image': 'sha256:'+'c'*64,
              'State': {'Running': not (root / seat / 'stopped').exists()},
              'Config': {'Image': 'operator/session:test', 'Labels': {
                  'loom.session-runtime': 'claude', 'loom.containment': 'claude-session',
@@ -61,7 +66,10 @@ while args[0].startswith('-'):
     else:
         assert opt == '-i', opt
 target = args.pop(0)
-seat = next(k for k, v in seats.items() if target in (v, 'loom-claude-session-'+k))
+with open(root / 'execs', 'a') as log:
+    log.write(target + '\n')
+seat = next(k for k, v in seats.items() if target == v or
+            (target == 'd'*64 and (root / k / 'replaced').exists()))
 home = str(root / seat / 'home')
 # Like the real image: HOME is the user's home, the mounted seat home is only
 # the Claude config dir (/home/loom/.claude), never HOME itself.
@@ -116,6 +124,8 @@ run() {
         LOOM_SWEEP_CPU_QUOTA=0 LOOM_SWEEP_NICE=0 LOOM_SWEEP_CONTAINERIZED="$LOOM_SWEEP_CONTAINERIZED" \
         LOOM_SWEEP_CREDENTIAL_PROXY="${LOOM_SWEEP_CREDENTIAL_PROXY:-0}" \
         LOOM_SHARED_TOKENS_DIR="$LOOM_SHARED_TOKENS_DIR" LOOM_CLAUDE_SEAT_ROOT="$LOOM_CLAUDE_SEAT_ROOT" \
+        LOOM_CLAUDE_EXPECTED_CONTAINER_ID="${LOOM_CLAUDE_EXPECTED_CONTAINER_ID:-}" \
+        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-}" CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-}" \
         LOOM_TOKEN_NAME="${LOOM_TOKEN_NAME:-}" CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-}" \
         "${SUBJECT:-$scripts}/spawn-claude.sh" "$@" -p "/loom:builder 42" >out 2>log || status=$?
     [[ "$status" = "$expected" ]] || { cat log >&2; echo "expected exit $expected, got $status" >&2; exit 1; }
@@ -146,6 +156,15 @@ check_seat() {
     grep -qx '/loom:builder 42' "$LOOM_CLAUDE_SEAT_ROOT/$1/home/transcript"
 }
 printf 'beta|available\nalpha|available\n' > "$LOOM_SHARED_TOKENS_DIR/.ranking"
+printf -v admitted_id '%064d' 0
+admitted_id="${admitted_id//0/b}"
+LOOM_CLAUDE_EXPECTED_CONTAINER_ID="$admitted_id" check_seat beta bbbbbbbb
+: > "$LOOM_CLAUDE_SEAT_ROOT/execs"
+touch "$LOOM_CLAUDE_SEAT_ROOT/beta/replaced"
+LOOM_CLAUDE_EXPECTED_CONTAINER_ID="$admitted_id" run 78
+grep -q 'changed after command admission' log
+[[ ! -s "$LOOM_CLAUDE_SEAT_ROOT/execs" && ! -e result.txt ]]
+rm "$LOOM_CLAUDE_SEAT_ROOT/beta/replaced"
 check_seat beta bbbbbbbb
 rm "$LOOM_SHARED_TOKENS_DIR/.ranking"
 echo alpha > "$LOOM_SHARED_TOKENS_DIR/.allowlist"
@@ -213,6 +232,9 @@ run 78
 grep -q 'category=SESSION_DOWN' log
 # A mixed pool keeps an unadopted account on its configured transport.
 rm "$LOOM_CLAUDE_SEAT_ROOT/beta/.session-managed.json"
+LOOM_CLAUDE_EXPECTED_CONTAINER_ID="$admitted_id" run 78
+grep -q 'no longer registered for this account' log
+[[ ! -e result.txt ]]
 run 0
 grep -q 'mode=bare-metal' log
 # Unadopted account on a seat-bearing host: the wrapper marks it bad directly
@@ -225,5 +247,29 @@ rm fail "$LOOM_SHARED_TOKENS_DIR/.bad_tokens" "$LOOM_SHARED_TOKENS_DIR/.ranking"
 rm "$LOOM_SHARED_TOKENS_DIR/"*.token
 run 78
 grep -q 'Token selection failed' log
+
+# The real adapter uses the daemon's mount plan for ephemeral steps. An
+# external Cargo bind can carry their user command store at its original path.
+printf '[workspace]\n' > Cargo.toml
+target="$scratch/external-target"
+config="$target/claude-config"
+mkdir -p "$config/commands/loom"
+printf 'User Builder role\n' > "$config/commands/loom/builder.md"
+cat > "$scratch/bin/mount-daemon" <<SH
+#!/usr/bin/env bash
+if [[ "\${1:-}" == worker && "\${2:-}" == claude-ephemeral-mounts ]]; then
+    touch "$scratch/mount-plan-used"
+fi
+exec "$daemon" "\$@"
+SH
+chmod +x "$scratch/bin/mount-daemon"
+LOOM_SWEEP_CONTAINERIZED=1 CARGO_TARGET_DIR="$target" CLAUDE_CONFIG_DIR="$config" \
+    CLAUDE_CODE_OAUTH_TOKEN=fixture-ephemeral LOOM_TOKEN_NAME=host-account \
+    SELF_BIN="$scratch/bin/mount-daemon" run 0
+[[ -e "$scratch/mount-plan-used" ]]
+grep -Fxq "$target:$target" "$LOOM_CLAUDE_SEAT_ROOT/run-args"
+grep -Fxq "CARGO_TARGET_DIR=$target" "$LOOM_CLAUDE_SEAT_ROOT/run-args"
+grep -Fxq 'CLAUDE_CONFIG_DIR' "$LOOM_CLAUDE_SEAT_ROOT/run-args"
+
 if grep -r -F 'fixture-oauth-' "$LOOM_CLAUDE_SEAT_ROOT" out log; then exit 1; fi
 echo 'PASS Claude seat dispatch, selection, transcript isolation, classifier and exit status'
