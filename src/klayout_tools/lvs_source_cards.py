@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from ._spice_text import strip_spice_inline_comment
@@ -186,28 +186,37 @@ def _logical_line(lines: Sequence[str], start: int, strip: bool) -> tuple[int, s
     return end, " ".join(map(strip_spice_inline_comment, parts) if strip else parts)
 
 
-def _track_scope(scope: list[str], card: str) -> None:
-    """Keep ``scope`` holding the enclosing ``.subckt`` names, as written."""
-    keyword = card.split(None, 1)[0].lower()
-    if keyword == ".subckt":
-        names = tokenize(card)
-        scope.append(names[1] if len(names) > 1 else "")
-    elif keyword.startswith(".ends") and scope:
-        scope.pop()
+def scoped_element_cards(
+    lines: Sequence[str], *, strip_comment_letters: Container[str] = ()
+) -> Iterator[tuple[int, int, str | None, str]]:
+    """Yield scoped card spans, stripping selected letters' comments before folding."""
+    scope: list[str] = []
+    start = 0
+    while start < len(lines):
+        selected = lines[start].lstrip()[:1].upper() in strip_comment_letters
+        end, card = _logical_line(lines, start, selected)
+        first = card[:1]
+        if first == ".":
+            keyword = card.split(None, 1)[0].lower()
+            if keyword == ".subckt":
+                names = tokenize(card)
+                scope.append(names[1] if len(names) > 1 else "")
+            elif keyword.startswith(".ends") and scope:
+                scope.pop()
+        elif first not in ("", "*", "+"):
+            yield start, end, scope[-1] if scope else None, card
+        start = end
 
 
 def _take_source_card(
     card: str,
     policy: Mapping[str, str],
-    scope: list[str],
+    circuit: str | None,
     line: int,
     path: str,
     records: list[SourceCard],
 ) -> bool:
-    """Record ``card`` in ``records`` when its element letter is selected.
-
-    A line :func:`tokenize` reads as no tokens -- a full-line ``$`` comment
-    (issue #9747) -- names no element: nothing is recorded."""
+    """Record selected elements, skipping tokenless ``$`` comments (#9747)."""
     tokens = tokenize(card)
     if not tokens:
         return False
@@ -224,7 +233,7 @@ def _take_source_card(
             letter,
             tokens[0],
             (tokens[1], tokens[2]),
-            scope[-1] if scope else None,
+            circuit,
             line,
             policy[letter],
         )
@@ -251,19 +260,10 @@ def strip_source_cards(
     """
     lines = text.split("\n")
     records: list[SourceCard] = []
-    scope: list[str] = []
-    start = 0
-    while start < len(lines):
-        selected = lines[start].strip()[:1].upper() in policy
-        end, card = _logical_line(lines, start, selected)
-        first = card[:1]
-        if first == ".":
-            _track_scope(scope, card)
-        elif first not in ("", "*", "+") and _take_source_card(
-            card, policy, scope, start + 1, path, records
-        ):
+    cards = scoped_element_cards(lines, strip_comment_letters=policy)
+    for start, end, circuit, card in cards:
+        if _take_source_card(card, policy, circuit, start + 1, path, records):
             lines[start:end] = [""] * (end - start)
-        start = end
     return "\n".join(lines), records
 
 

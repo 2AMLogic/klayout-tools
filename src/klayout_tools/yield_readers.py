@@ -9,6 +9,9 @@ reader ``klt yield`` applies to a sim report directly, so which corners count
 as draws, how a ``null`` maps to ``errored`` and how ``inconclusive`` is
 screened is decided in exactly one place. Behaviour is unchanged, and every
 name is still importable from ``klayout_tools.yield_analysis``.
+
+An entry carrying ``criteria`` instead of ``samples`` is a **count entry**
+(issue #9989), read by :mod:`klayout_tools.yield_counts`.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from typing import Any
 
 from ._jsonnum import is_finite_number, is_int, is_number
 from .yield_base import _SIM_INCONCLUSIVE_STATUS, YieldError
+from .yield_counts import _not_applicable_control_from, _operating_point_from
 from .yield_provenance import _spec_row_from
 from .yield_sampling_fields import (
     _analytic_cross_check_from,
@@ -171,35 +175,6 @@ def _parse_samples(
             raise YieldError(f"{subject} has a non-numeric sample value")
         samples.append(float(value))
     return samples, count
-
-
-def _not_applicable_control_from(
-    raw: dict[str, Any], name: str, where: str
-) -> dict[str, Any]:
-    """Validate a ``negative_control`` that declares ``not_applicable``.
-
-    Issue #4523: a declared "control not applicable" disposition -- the
-    seeded defect cannot degrade this measurement by construction. It
-    carries a required reason and no samples; it never reaches the native
-    core (see ``run_yield``).
-    """
-    if raw["not_applicable"] is not True:
-        raise YieldError(
-            f"{where}: measurement '{name}' negative_control.not_applicable "
-            "must be true"
-        )
-    reason = raw.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        raise YieldError(
-            f"{where}: measurement '{name}' negative_control declares "
-            "not_applicable but no non-empty string 'reason'"
-        )
-    if "samples" in raw:
-        raise YieldError(
-            f"{where}: measurement '{name}' negative_control cannot declare "
-            "both not_applicable and samples"
-        )
-    return {"not_applicable": True, "reason": reason.strip()}
 
 
 def _negative_control_from(raw: Any, name: str, where: str) -> dict[str, Any] | None:
@@ -432,6 +407,11 @@ def _measurements_from_sample_set(doc: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
             raise YieldError("sample set has a malformed 'measurements' entry")
         name = entry["name"]
+        # Issue #9989: a count entry is graded on its own counts, never
+        # expanded into a draw (which would make N the number of points).
+        if "criteria" in entry:
+            out.append(_operating_point_from(entry, "sample set"))
+            continue
         samples, errored = _parse_samples(
             entry.get("samples"),
             entry.get("errored"),

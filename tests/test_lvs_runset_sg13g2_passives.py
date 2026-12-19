@@ -127,7 +127,7 @@ def test_passive_hierarchy_and_explicit_device_map_take_precedence(tmp_path, dec
         "Xchild a b cap_cmim w=1u l=1u\n"
         "XR1 a b sub rppd w=1u l=1u\n"
         ".ends SCHEM\n"
-        ".subckt cap_cmim a b w=1u l=1u\nR1 a b 1k\n.ends cap_cmim\n"
+        ".subckt cap_cmim a b w=1u l=1u\nR1 a b 0 rsil w=1u l=1u\n.ends cap_cmim\n"
     )
     # A circuit the file defines under the primitive's name is hierarchy.
     converted = _sg13g2_text(tmp_path, text, deck=deck).splitlines()
@@ -277,8 +277,9 @@ def test_a_circuit_named_like_the_primitive_does_not_claim_a_native_card(
 ):
     # For a call, a circuit the file defines under the primitive's name is
     # hierarchy; a card cannot instantiate it, so the card is still kept.
-    text = ".subckt cap_cmim a b w=1u l=1u\nR1 a b 1k\n.ends cap_cmim\n" + _schem(
-        "XC1 a b cap_cmim w=1u l=1u\nC2 a b cap_cmim w=1u l=1u m=1"
+    text = (
+        ".subckt cap_cmim a b w=1u l=1u\nR1 a b 0 rsil w=1u l=1u\n.ends cap_cmim\n"
+        + _schem("XC1 a b cap_cmim w=1u l=1u\nC2 a b cap_cmim w=1u l=1u m=1")
     )
     converted = _sg13g2_text(tmp_path, text, deck=deck).splitlines()
     assert "XC1 a b cap_cmim w=1u l=1u" in converted
