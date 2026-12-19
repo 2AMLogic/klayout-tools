@@ -2387,13 +2387,13 @@ class _ShardManifest:
         one written for a different request, raises :class:`SimError` --
         never a silent restart that would re-bill every shard (the shard
         count is not compared, issue #4821: resume re-splits under the new
-        count)."""
+        count). The recorded request identity is kept through this run's
+        rewrites (issue #9983)."""
         from . import sim_batch_shard_map
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
-        manifest = cls(path, fingerprint, hosts, location=location)
         if not resume or not os.path.isfile(path):
-            return manifest
+            return cls(path, fingerprint, hosts, location=location)
         try:
             with open(path, encoding="utf-8") as handle:
                 data = json.load(handle)
@@ -2420,8 +2420,8 @@ class _ShardManifest:
             from . import sim_batch_shards
 
             raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
-        manifest.prior = shards
-        return manifest
+        location = sim_batch_shard_map.retained_identity(data, location)
+        return cls(path, fingerprint, hosts, prior=shards, location=location)
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
         from . import sim_batch_shard_map
