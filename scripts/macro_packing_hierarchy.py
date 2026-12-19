@@ -185,6 +185,17 @@ def _rank(result: SearchResult) -> tuple[bool, int]:
     return (not verdict["target_met"], verdict["enclosing_area_nm2"])
 
 
+def _witness_rows(
+    case: Case, plan: VariantPlan, rows: list[Placement]
+) -> list[Placement]:
+    """Name the selection when dimensions alone cannot replay the placement."""
+    for row in rows:
+        shapes = case.footprints[row.id].shapes
+        if sum((v.width, v.height) == (row.width, row.height) for v in shapes) > 1:
+            return [replace(p, variant=plan.selection[p.id]) for p in rows]
+    return rows
+
+
 def search(
     case: Case,
     *,
@@ -200,9 +211,8 @@ def search(
 
     Each assignment gets an equal share of ``work_limit`` and its own seed
     derived from ``seed``. A supplied ``initial`` seeds the assignment whose
-    rectangles it carries. The smallest variant of every footprint exceeding
-    the core area together is the Phase 1 proof, reported as
-    ``proven_infeasible``; otherwise the outcome is the best result's own.
+    rectangles it carries. An area proof can rule out the whole case at once
+    or each admissible assignment in turn.
     """
     proof = infeasibility_proof(case)
     if proof is not None:
@@ -211,6 +221,7 @@ def search(
     budget = slices(work_limit, len(assignments))
     seeds = _assignment_seeds(case, assignments, initial)
     spent = 0
+    proven = 0
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
         result = flat(
@@ -221,16 +232,27 @@ def search(
             tie_break=tie_break,
             engine=engine,
         )
+        if result.proof is not None:
+            proven += 1
+            continue
         if result.rows and (best is None or _rank(result) < _rank(best[0])):
             assert result.best_trial is not None
             result.attempts_to_best = spent + result.best_trial
             best = (result, plan)
-        if result.proof is None:
-            spent += budget[index]
+        spent += budget[index]
+    if proven == len(assignments):
+        return SearchResult(
+            [],
+            None,
+            "proven_infeasible",
+            proof="footprint area exceeds core area for every admissible assignment",
+        )
     if best is None:
         return SearchResult([], None, "budget_exhausted")
-    best[0].plan = best[1]
-    return best[0]
+    result, plan = best
+    result.plan = plan
+    result.rows = _witness_rows(case, plan, result.rows)
+    return result
 
 
 # --- replay --------------------------------------------------------------------

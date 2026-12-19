@@ -50,15 +50,15 @@ attempts. [Measured rows](results.json)
 
 | Case | Search | Enclosure (nm) | Open area | Target | Attempts to best | Time (ms) |
 |---|---|---:|---:|:---:|---:|---:|
-| Interlock | Flat | 42 x 32 | 16.07% | Hit | 75 | 49 |
-| Interlock | Fixed hierarchy | 62 x 40 | 54.52% | Miss | 2 | 22 |
-| Interlock | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 195 | 79 |
-| Snug | Flat | 42 x 32 | 16.07% | Hit | 205 | 53 |
+| Interlock | Flat | 42 x 32 | 16.07% | Hit | 75 | 73 |
+| Interlock | Fixed hierarchy | 62 x 40 | 54.52% | Miss | 2 | 46 |
+| Interlock | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 195 | 81 |
+| Snug | Flat | 42 x 32 | 16.07% | Hit | 205 | 54 |
 | Snug | Fixed hierarchy | — | — | Proven infeasible | — | 0.1 |
-| Snug | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 24 | 66 |
-| Exchange | Flat | 98 x 64 | 13.90% | Hit | 1 | 57 |
-| Exchange | Fixed hierarchy | 98 x 64 | 13.90% | Hit | 129 | 27 |
-| Exchange | Flexible hierarchy | 98 x 64 | 13.90% | Hit | 129 | 54 |
+| Snug | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 24 | 64 |
+| Exchange | Flat | 98 x 64 | 13.90% | Hit | 1 | 48 |
+| Exchange | Fixed hierarchy | 98 x 64 | 13.90% | Hit | 129 | 19 |
+| Exchange | Flexible hierarchy | 98 x 64 | 13.90% | Hit | 129 | 37 |
 
 Time measures wall time on the build host. `attempts_to_best` counts budgeted
 attempts through the first occurrence of the reported placement, including

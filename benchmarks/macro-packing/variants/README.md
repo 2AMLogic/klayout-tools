@@ -54,9 +54,11 @@ the stream and the manifest, not from the search's report.
 Each assignment of one variant per child is a Phase 1 case with fixed
 rectangles. The search visits every assignment, all-default first, and gives
 each an equal share of `--work-limit` and its own seed. A supplied `--initial`
-seeds the assignment whose rectangles it carries. The smallest variant of
-every footprint exceeding the core area together is the `proven_infeasible`
-proof. Otherwise the best result wins, and one that meets the target
+seeds the assignment whose rectangles it carries. If even the smallest
+variant of each footprint would exceed the core area in total, the search
+reports `proven_infeasible`. It also reports this outcome when every
+leaf-conserving assignment separately exceeds the core area.
+Otherwise the best result wins, and one that meets the target
 outranks a smaller box that misses it, since variants occupy different
 areas. The outcome is then that result's own, `verified_geometry` or
 `budget_exhausted`, as in Phase 1. A case without variants is one assignment
@@ -88,9 +90,10 @@ verifier exits `2` with `invalid_variants`, `invalid_ports`, `invalid_leaves`,
 A pin CSV (`--pins`) describes the declared rectangles' offsets and is
 refused for a case with variants.
 
-For a case with variants the search's witness CSV carries a last `variant`
-column naming the rectangle each row places (#9985), and the verifier accepts
-that header: two rectangles of one footprint may share a size and differ only
-in their leaves, which a size alone cannot tell apart. A group declared
-`flexible` is placed and judged by those leaves; see
-[flexible group boundaries](../interlock/README.md).
+The witness CSV uses five columns when each row's size identifies its
+rectangle, as it does for the pair and pad in this fixture. If a selected
+size matches multiple rectangles of one footprint, the search adds a sixth
+`variant` column naming the selection for every row. The verifier matches
+each name exactly, including any surrounding spaces. A group declared
+`flexible` is placed and judged by the leaves of that selection.
+[Flexible group boundaries](../interlock/README.md)

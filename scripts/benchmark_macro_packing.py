@@ -263,7 +263,7 @@ def floorplan_benchmark(seed: int, work_limit: int) -> dict:
                     "initial_hpwl_nm": scorer(initial),
                     "initial_verification": verifier.verify(case, initial),
                     "placement_sha256": hashlib.sha256(
-                        floorplan.witness_csv(case, result).encode()
+                        floorplan.placement_csv(result.rows).encode()
                     ).hexdigest()
                     if result.rows
                     else None,
@@ -426,7 +426,7 @@ def hierarchy_benchmark(seed: int, work_limit: int) -> dict:
                         if result.rows
                         else None,
                         "placement_sha256": hashlib.sha256(
-                            floorplan.witness_csv(case, result).encode()
+                            floorplan.placement_csv(result.rows).encode()
                         ).hexdigest()
                         if result.rows
                         else None,

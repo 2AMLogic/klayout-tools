@@ -177,13 +177,59 @@ def test_variant_outcomes_classify_as_the_flat_search_does(tmp_path):
             "b": {"kind": "leaf", "width_nm": 10, "height_nm": 10},
         },
     }
-    rescued = search(manifest(tmp_path / "fits.json", fits), "--work-limit", 16)
+    fits_path = manifest(tmp_path / "fits.json", fits)
+    blocked = manifest(
+        tmp_path / "blocked.json", dict(fits, regions_nm={"guard": fits["core_nm"]})
+    )
+    unplaced = search(blocked, "--work-limit", 0)
+    assert (unplaced["outcome"], unplaced["proof"]) == ("budget_exhausted", None)
+    rescued = search(fits_path, "--work-limit", 16)
     assert rescued["outcome"] == "verified_geometry"
     assert rescued["variants"] == {"a": "small", "b": "default"}
     assert rescued["verification"]["enclosing_area_nm2"] == 150
     del fits["footprints"]["a"]["variants"]
     still = search(manifest(tmp_path / "nofit.json", fits), "--work-limit", 16)
     assert still["outcome"] == "proven_infeasible"
+
+
+@pytest.mark.parametrize("budget", [0, 64])
+def test_area_proof_covers_every_leaf_conserving_assignment(tmp_path, budget):
+    def shape(*ids):
+        return {
+            "width_nm": 10 * len(ids),
+            "height_nm": 10,
+            "leaves": [
+                {"id": leaf, "rect_nm": [10 * i, 0, 10 * (i + 1), 10]}
+                for i, leaf in enumerate(ids)
+            ],
+        }
+
+    doc = {
+        "schema_version": 1,
+        "case_id": "exchange",
+        "core_nm": [0, 0, 20, 10],
+        "clearance_nm": 0,
+        "regions_nm": {},
+        "target": {"open_fraction_max": [1, 5]},
+        "footprints": {
+            "west": dict(
+                shape("a", "b"),
+                kind="group",
+                flexible=True,
+                variants=[dict(shape("a"), name="give_b")],
+            ),
+            "east": dict(
+                shape("c"),
+                kind="group",
+                flexible=True,
+                variants=[dict(shape("c", "b"), name="take_b")],
+            ),
+        },
+    }
+    result = search(manifest(tmp_path / "case.json", doc), "--work-limit", budget)
+    assert result["placement"] is None
+    assert result["outcome"] == "proven_infeasible"
+    assert "area" in result["proof"]
 
 
 def test_a_target_hit_outranks_a_denser_miss(tmp_path):

@@ -232,6 +232,40 @@ def test_adjacent_groups_exchange_blocks_but_never_a_fixed_one(tmp_path, monkeyp
 # --- naming the rectangle ----------------------------------------------------------
 
 
+def test_search_rows_verify_reseed_and_round_trip(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    import search_macro_packing as floorplan
+    import verify_macro_packing as oracle
+
+    case = oracle.load_case(INTERLOCK / "interlock-case.json")
+    result = floorplan.search(case, seed=9278, work_limit=64)
+    assert oracle.verify(case, result.rows) == result.verification
+    replay = floorplan.search(case, seed=9278, work_limit=0, initial=result.rows)
+    assert replay.best_trial == 0
+    assert replay.rows == result.rows
+
+    witness = tmp_path / "placement.csv"
+    fixtures.search(
+        INTERLOCK / "interlock-case.json", "--work-limit", 64, "--csv", witness
+    )
+    rows = oracle.load_placement(witness)
+    assert rows == result.rows
+    assert floorplan.placement_csv(rows).encode() == witness.read_bytes()
+
+
+@pytest.mark.parametrize("name", [" open_tl ", "open\rtl"])
+def test_variant_names_round_trip_verbatim_through_cli(tmp_path, name):
+    doc = fixtures.interlock()
+    doc["footprints"]["ctl"]["variants"][0]["name"] = name
+    case = fixtures.manifest(tmp_path / "case.json", doc)
+    witness = tmp_path / "placement.csv"
+    result = fixtures.search(case, "--work-limit", 64, "--csv", witness)
+    assert result["variants"]["ctl"] == name
+    checked = fixtures.verify(case, witness)
+    assert checked.returncode == 0, checked.stdout or checked.stderr
+    assert json.loads(checked.stdout) == result["verification"]
+
+
 def test_a_named_row_selects_between_rectangles_of_one_size(tmp_path):
     case = INTERLOCK / "interlock-case.json"
     result = fixtures.search(case, "--work-limit", 64, "--csv", tmp_path / "named.csv")

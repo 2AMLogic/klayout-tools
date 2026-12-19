@@ -18,14 +18,14 @@ the budget above 3% on both cases. [Measured rows and placement digests](results
 
 | Population | Engine | Starting placement | Enclosure (µm) | Open area | HPWL (m) | Time (s) |
 |---|---|---|---:|---:|---:|---:|
-| Original | MaxRects | Column | 1,834.60 × 2,276.36 | 5.39524% | 1.69816 | 15.21 |
-| Original | MaxRects | Witness | 1,591.80 × 2,556.12 | 2.89858% | 1.59978 | 15.35 |
-| Original | MaxRects | Expanded witness | 1,591.80 × 2,556.12 | 2.89858% | 1.59978 | 17.51 |
-| Original | Pair exchange | Witness | 1,591.98 × 2,556.12 | 2.90956% | 1.60480 | 3.95 |
-| Revised | MaxRects | Column | 1,884.00 × 2,237.80 | 5.11313% | 1.55223 | 15.62 |
-| Revised | MaxRects | Witness | 1,591.80 × 2,589.52 | 2.94888% | 1.86975 | 15.14 |
-| Revised | MaxRects | Expanded witness | 1,591.80 × 2,589.52 | 2.94888% | 1.86975 | 14.54 |
-| Revised | Pair exchange | Witness | 1,591.80 × 2,589.52 | 2.94888% | 1.87299 | 3.86 |
+| Original | MaxRects | Column | 1,834.60 × 2,276.36 | 5.39524% | 1.69816 | 12.47 |
+| Original | MaxRects | Witness | 1,591.80 × 2,556.12 | 2.89858% | 1.59978 | 13.69 |
+| Original | MaxRects | Expanded witness | 1,591.80 × 2,556.12 | 2.89858% | 1.59978 | 14.22 |
+| Original | Pair exchange | Witness | 1,591.98 × 2,556.12 | 2.90956% | 1.60480 | 2.80 |
+| Revised | MaxRects | Column | 1,884.00 × 2,237.80 | 5.11313% | 1.55223 | 11.17 |
+| Revised | MaxRects | Witness | 1,591.80 × 2,589.52 | 2.94888% | 1.86975 | 10.12 |
+| Revised | MaxRects | Expanded witness | 1,591.80 × 2,589.52 | 2.94888% | 1.86975 | 10.47 |
+| Revised | Pair exchange | Witness | 1,591.80 × 2,589.52 | 2.94888% | 1.87299 | 2.66 |
 
 The raw column seeds extended beyond the core and measured 5.46077 m and
 4.11190 m HPWL respectively. Each result CSV passed the independent verifier

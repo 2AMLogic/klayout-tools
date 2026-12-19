@@ -250,27 +250,24 @@ def _exchange(
     ]
 
 
+def _csv_record(fields: tuple) -> str:
+    # The standard CSV dialect quotes both CR and LF inside fields. Change only
+    # the record terminator to keep the published LF-delimited witness format.
+    stream = StringIO(newline="")
+    csv.writer(stream).writerow(fields)
+    return stream.getvalue().removesuffix("\r\n") + "\n"
+
+
 def placement_csv(rows: list[Placement], variants: dict[str, str] | None = None) -> str:
-    """A witness CSV; given ``variants``, every row also names its rectangle."""
-    stream = StringIO()
-    writer = csv.writer(stream, lineterminator="\n")
-    names = variants or {}
-    writer.writerow(verifier.CSV_COLUMNS + (("variant",) if variants else ()))
-    writer.writerows(
-        (p.id, p.x, p.y, p.width, p.height, *([names[p.id]] if names else []))
-        for p in rows
-    )
-    return stream.getvalue()
-
-
-def witness_csv(case: Case, result: SearchResult) -> str:
-    """Serialize the selection, naming variants only for ambiguous row sizes."""
-    for row in result.rows:
-        shapes = case.footprints[row.id].shapes
-        if sum((v.width, v.height) == (row.width, row.height) for v in shapes) > 1:
-            assert result.plan is not None
-            return placement_csv(result.rows, result.plan.selection)
-    return placement_csv(result.rows)
+    """Write row variant names verbatim, including a column when any is supplied."""
+    named = bool(variants) or any(row.variant for row in rows)
+    records = [_csv_record(verifier.CSV_COLUMNS + (("variant",) if named else ()))]
+    for row in rows:
+        fields = (row.id, row.x, row.y, row.width, row.height)
+        if named:
+            fields += (variants[row.id] if variants else row.variant,)
+        records.append(_csv_record(fields))
+    return "".join(records)
 
 
 def load_nets(path: Path) -> list[list[tuple[str, int, int]]]:
@@ -364,8 +361,9 @@ def main() -> None:
         replay = hierarchy.explicit(plan.case if plan else case, result.rows)
         if args.csv:
             args.csv.write_text(
-                witness_csv(case, result),
+                placement_csv(result.rows),
                 encoding="utf-8",
+                newline="",
             )
         if args.compose_request:
             if plan is None:

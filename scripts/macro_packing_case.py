@@ -404,7 +404,7 @@ def _row(fields: dict[str | None], where: str) -> Placement:
         y,
         width,
         height,
-        (fields.get(VARIANT_COLUMN) or "").strip(),
+        fields.get(VARIANT_COLUMN) or "",
     )
 
 
