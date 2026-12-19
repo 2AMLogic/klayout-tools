@@ -12974,8 +12974,13 @@ What does *not* get the startup message:
   same analysis and the operating point was then found anyway;
 - `Transient op failed` in an analysis whose own log block holds no `source
   stepping failed` — with `.options srcsteps=0`, for instance, which skips
-  source stepping. The message then stays the generic one, and narration
-  from an earlier analysis in the same log is never borrowed to explain it;
+  source stepping. The message then stays the generic one only for a
+  transient or an analysis that cannot be identified; an identified `dc`,
+  `ac` or other non-transient analysis gets the operating-point message
+  instead (`could not find the operating point for the <kind> analysis`;
+  the paragraph below covers how the analysis is identified). Either way,
+  narration from an earlier analysis in the same log is never borrowed to
+  explain it;
 - a run that recovered from stepping, including one that also prints a
   model's thermal NaN warning: it has no `timestep_too_small` at all (see
   the recovered-stepping rule above).
