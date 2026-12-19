@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 import test_lvs_runset_reference as ref
@@ -41,6 +42,7 @@ FORMS = pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
         ["R1 a b 2*1k", "C1 a b 1p/2", "L1 a b 1n+2n"],
         ["R1 a b 1k-2", "C1 a b 2**3", "L1 a b 'rval*2'"],
         ["R1 a b 1k * 2", "C1 a b 100p *2", "L1 a b 10n* 2"],
+        ["R1 a b 1k / 2", "C1 a b 100p / 2", "L1 a b 10n / 2"],
         ["R1 a b 1k - 2", "C1 a b 100p -2", "L1 a b 10n + 2"],
         ["R1 a b 1k*2", "C1 a b 100p*2"],
         ["C1 a b 100p*2", "R1 a b 1k*2"],
@@ -73,6 +75,7 @@ def test_cli_names_each_unbound_card_before_launch(
         ("1k*2", "100p*2"),
         ("1k-2", "2**3"),
         ("1k * 2", "100p * 2"),
+        ("1k / 2", "100p / 2"),
     ],
 )
 def test_bound_cards_reach_runset_and_replay(
@@ -176,6 +179,45 @@ def test_instance_binding_is_scoped_before_top_rename(tmp_path):
             str(tmp_path / "ref.sp"), request, str(tmp_path), request["deck_file"]
         )
     assert "line 5" not in str(exc.value)
+
+
+@FORMS
+def test_native_cdl_passives_with_model_separator(tmp_path, form):
+    cards = [
+        "R1 a b 0 / rppd w=1u l=2u",
+        "R2 a b 0 / rhigh w=1u l=2u",
+        "R3 a b 0 / rsil w=1u l=2u",
+        "R4 a b / $[rppd] $SUB=007 R=1k",
+        "C1 a b / cap_cmim w=1u l=2u",
+        "L1 a b 0 / inductor w=5u",
+    ]
+    request = ref._sg13g2_request(
+        tmp_path, ".subckt TOP a b\n" + "\n".join(cards) + "\n.ends\n"
+    )
+    request["reference"]["form"] = form
+    path = convert_reference(
+        request["reference"]["netlist"], request, str(tmp_path), request["deck_file"]
+    )
+    staged_cards = Path(path).read_text().splitlines()
+    assert all(card in staged_cards for card in cards)
+    netlist = kdb.Netlist()
+    netlist.read(path, tolerant_spice_reader())
+    devices = {}
+    for device in netlist.circuit_by_name("TOP").each_device():
+        device_class = device.device_class()
+        nodes = [
+            device.net_for_terminal(terminal.id()).name
+            for terminal in device_class.terminal_definitions()
+        ]
+        devices[device_class.name, device.name] = nodes
+    assert devices == {
+        ("RPPD", "1"): ["A", "B", "0"],
+        ("RHIGH", "2"): ["A", "B", "0"],
+        ("RSIL", "3"): ["A", "B", "0"],
+        ("RPPD", "4"): ["A", "B", "007"],
+        ("CAP_CMIM", "1"): ["A", "B"],
+        ("INDUCTOR", "1"): ["A", "B", "0"],
+    }
 
 
 def test_modeled_controls_and_other_runset_pass_through(tmp_path):

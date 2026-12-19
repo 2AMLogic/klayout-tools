@@ -11,7 +11,11 @@ from ._spice_number import NUMBER_RE, parse
 from ._spice_text import strip_spice_inline_comment
 from ._spice_tokens import split_spice_tokens
 from .lvs_base import LvsError
-from .lvs_runset_sg13g2_cards import passive_card
+from .lvs_runset_sg13g2_cards import (
+    PASSIVE_CARD_SHAPES,
+    passive_card,
+    sg13g2_model_name,
+)
 from .lvs_source_cards import scoped_element_cards
 from .netlist_normalize import split_params
 
@@ -67,6 +71,17 @@ def _is_value(token: str) -> bool:
     )
 
 
+def _has_cdl_model(positional: list[str], params: dict[str, str], element: str) -> bool:
+    """Recognize a CDL slash before a native model in its terminal position."""
+    if positional[-2] != "/":
+        return False
+    model = sg13g2_model_name(positional[-1], element)
+    terminals = len(positional) - 2
+    if element == "R" and terminals == 2 and params.keys() & {"sub", "$sub"}:
+        terminals += 1
+    return PASSIVE_CARD_SHAPES.get(model) == (element, terminals)
+
+
 def _value_only(positional: list[str], params: dict[str, str], element: str) -> bool:
     """Distinguish a value or expression from a model, including CDL's MODEL=."""
     if "model" in params or "$model" in params:
@@ -75,9 +90,10 @@ def _value_only(positional: list[str], params: dict[str, str], element: str) -> 
         return element.lower() in params
     if len(positional) < 3 or not _is_value(positional[2]):
         return False
-    # ``R1 a b 1k * 2``: KLayout reads the first token as the value and ignores
-    # the rest. A model follows a substrate node (``R1 a b 0 rppd``), never an
-    # operator, so only a tail that continues the expression stays value-only.
+    if _has_cdl_model(positional, params, element):
+        return False
+    # An operator continues the value in cards like ``R1 a b 1k / 2``. A model
+    # can directly follow a numeric substrate as in ``R1 a b 0 rppd``.
     tail = positional[3:]
     return not tail or tail[0][0] in _OPERATORS or positional[2][-1] in _OPERATORS
 
