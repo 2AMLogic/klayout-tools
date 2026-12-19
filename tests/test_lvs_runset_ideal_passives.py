@@ -1,4 +1,8 @@
-"""Reference-side diagnosis and native SG13G2 bindings for ideal passive cards."""
+"""Reference-side diagnosis and native IHP bindings for ideal passive cards.
+
+The stub-runset cases run under both IHP runset file names (issue #9779):
+``sg13g2.lvs`` and ``sg13cmos5l.lvs`` read through one model-keyed delegate.
+"""
 
 import hashlib
 import json
@@ -26,8 +30,19 @@ L = "L1 a b 10n"
 RESISTOR = {"model": "rppd", "w": "0.5u", "l": "1.675u", "substrate": "0"}
 CAPACITOR = {"model": "cap_cmim", "w": "1u", "l": "2u"}
 FORMS = pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
+RUNSETS = pytest.mark.parametrize("runset", ["sg13g2.lvs", "sg13cmos5l.lvs"])
 
 
+def _request(tmp_path, spice, runset="sg13g2.lvs", **reference):
+    """``ref._sg13g2_request`` for either IHP runset's stub file name."""
+    request = ref._mim_request(tmp_path, form="subckt-call", **reference)
+    (tmp_path / "ref.sp").write_text(spice)
+    request["deck_file"] = str(tmp_path / runset)
+    (tmp_path / runset).write_text("# IHP native runset\n")
+    return request
+
+
+@RUNSETS
 @FORMS
 @pytest.mark.parametrize(
     "cards",
@@ -57,21 +72,23 @@ FORMS = pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
     ],
 )
 def test_cli_names_each_unbound_card_before_launch(
-    tmp_path, fake_klayout, capsys, cards, form
+    tmp_path, fake_klayout, capsys, cards, form, runset
 ):
     spice = ".subckt dut a b\n* ideal passives\n" + "\n".join(cards) + "\n.ends\n"
-    request = ref._sg13g2_request(tmp_path, spice)
+    request = _request(tmp_path, spice, runset)
     request["reference"]["form"] = form
     assert main(["lvs", "--format", "json", json.dumps(request)]) == 1
     streams = capsys.readouterr()
     assert streams.out == ""
     message = json.loads(streams.err)["error"]["message"]
+    assert message.startswith(f"{runset} reference ")
     for line, card in enumerate(cards, 3):
         assert f"line {line}, circuit dut, {card[:2]} ({card[0]})" in message
     assert "PDK model" in message
     assert "cmd" not in fake_klayout
 
 
+@RUNSETS
 @FORMS
 @pytest.mark.parametrize(
     ("resistance", "capacitance"),
@@ -87,7 +104,7 @@ def test_cli_names_each_unbound_card_before_launch(
     ],
 )
 def test_bound_cards_reach_runset_and_replay(
-    tmp_path, fake_klayout, form, resistance, capacitance
+    tmp_path, fake_klayout, form, resistance, capacitance, runset
 ):
     source = (
         f".subckt TOP\nR1 a b {resistance} ; ohms\n+ M = 2\n"
@@ -95,10 +112,10 @@ def test_bound_cards_reach_runset_and_replay(
     )
     policy = {"top": {"r1": RESISTOR, "C1": CAPACITOR}}
     fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
-    request = ref._sg13g2_request(tmp_path, source, ideal_passives=policy)
+    request = _request(tmp_path, source, runset, ideal_passives=policy)
     request["reference"]["form"] = form
     if form == "subckt-call":
-        request["reference"]["deck"] = "sg13g2"
+        request["reference"]["deck"] = runset.removesuffix(".lvs")
     report, seen = ref._capture_reference(request)
     assert seen["path"] != request["reference"]["netlist"]
     assert "R1 a b 0 rppd w=0.5u l=1.675u m=2" in seen["text"].splitlines()
@@ -149,6 +166,7 @@ def test_net_ties_rewrite_bound_resistor_nodes_and_replay(tmp_path, fake_klayout
     assert replay["fresh"]["hints"] == hints
 
 
+@RUNSETS
 @pytest.mark.parametrize(
     ("card", "binding", "why"),
     [
@@ -165,11 +183,12 @@ def test_net_ties_rewrite_bound_resistor_nodes_and_replay(tmp_path, fake_klayout
         (C, {**CAPACITOR, "m": "8"}, "m"),
     ],
 )
-def test_bad_binding_names_the_card(tmp_path, fake_klayout, card, binding, why):
+def test_bad_binding_names_the_card(tmp_path, fake_klayout, card, binding, why, runset):
     name = card.split()[0]
-    request = ref._sg13g2_request(
+    request = _request(
         tmp_path,
         f".subckt TOP\n{card}\n.ends\n",
+        runset,
         ideal_passives={"top": {name: binding}},
     )
     with pytest.raises(LvsError) as exc:
@@ -265,7 +284,8 @@ def test_cdl_model_separator_with_optional_positional_value(tmp_path, form):
     assert Path(path).read_text().splitlines()[1:-1] == cards
 
 
-def test_modeled_controls_and_other_runset_pass_through(tmp_path):
+@RUNSETS
+def test_modeled_controls_and_other_runset_pass_through(tmp_path, runset):
     source = (
         ".subckt dut a b\nR1 a b 0 rppd w=1u l=1u\nC1 a b cap_cmim w=1u l=1u\n"
         "L1 a b sub inductor w=5u\nR2 a b (1k * 2) model=rhigh\n"
@@ -273,14 +293,14 @@ def test_modeled_controls_and_other_runset_pass_through(tmp_path):
         "R4 a b 0 res-hi w=1u l=1u\nC3 a b cap-hi w=1u l=1u\n"
         "C4 a b 'cap-hi' w=1u l=1u\n.ends\n"
     )
-    request = ref._sg13g2_request(tmp_path, source)
+    request = _request(tmp_path, source, runset)
     request["reference"]["form"] = "plain-element"
     path = str(tmp_path / "ref.sp")
     assert convert_reference(path, request, str(tmp_path), request["deck_file"]) == path
     Path(path).write_text(".subckt dut a b\n" + R + "\n.ends\n")
     assert convert_reference(path, request, str(tmp_path), "other.lvs") == path
     request["reference"]["ideal_passives"] = {"dut": {"R1": RESISTOR}}
-    with pytest.raises(LvsError, match="sg13g2.lvs"):
+    with pytest.raises(LvsError, match="sg13g2.lvs or sg13cmos5l.lvs"):
         convert_reference(path, request, str(tmp_path), "other.lvs")
 
 
