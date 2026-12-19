@@ -8,7 +8,11 @@ from helpers.subprocess_fakes import _stub_subprocess_run
 from helpers.tool_probes import SKIP_NO_NGSPICE
 from klayout_tools import sim
 from test_sim import _write_request
-from test_sim_transient_startup import _REPORTED_LOG, _TWO_ANALYSIS_STARTUP_ABORT_LOG
+from test_sim_transient_startup import (
+    _NO_SOURCE_STEPPING_LOG,
+    _REPORTED_LOG,
+    _TWO_ANALYSIS_STARTUP_ABORT_LOG,
+)
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
@@ -33,6 +37,25 @@ def test_nontransient_log_does_not_report_a_transient_abort(trailer):
     assert timestep["code"] == "timestep_too_small"
     assert "ngspice aborted the transient" not in timestep["message"]
     assert "operating point" in timestep["message"]
+
+
+@pytest.mark.parametrize("kind", ["dc", "ac"])
+def test_classify_diagnostics_startup_line_without_source_stepping_names_analysis(
+    kind,
+):
+    # The same log as the `run`-trailer case in test_sim_transient_startup.py,
+    # but the engine trailer identifies a non-transient analysis: still no
+    # startup message, and the generic one gives way to the operating-point
+    # message that names that analysis.
+    trailer = f"{kind} simulation(s) aborted"
+    log = _NO_SOURCE_STEPPING_LOG.replace("run simulation(s) aborted", trailer)
+    (timestep, _) = sim.classify_diagnostics(log)
+
+    assert timestep["severity"] == "error"
+    assert timestep["message"] == (
+        f"ngspice could not find the operating point for the {kind} analysis "
+        "(engine log: Error: Transient op failed, timestep too small)."
+    )
 
 
 def test_first_failure_in_shared_banner_deck_belongs_to_op():

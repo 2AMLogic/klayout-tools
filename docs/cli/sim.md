@@ -1725,6 +1725,16 @@ submits and launches **every shard** and exits `0` with a different payload
 | `manifest_path` | The `batch-shards.json` shard map written under the artifacts dir (the `--resume` shard map, plus the top-level `request_sha256`) |
 | `request_sha256`, `unit_count`, `job_ceiling`, `bucket`, `region`, `jobs_prefix`, `launched_at`, `diagnostics[]` | As above (the last only under the same condition); there is no single `job_id` |
 
+With `--format text` (the default) the same receipt prints one
+`shard <index>: <job_id>  <job_uri>` line per shard, then the `manifest_path`,
+then the `--attach` command that collects the shards
+([#9977](https://github.com/2AMLogic/klayout-tools/issues/9977)). The command
+repeats the submit-time flags `--attach` needs (`--backend`, `--hosts`,
+`--max-units-per-job`, `--capacity-retries`, `--max-workers`, `--budget-s`,
+`--pdk-root`, `--timeout-s`, `--require-pdk-match` and `-o`, each only as it
+was given), so run it as printed: it never carries `--wait-for-capacity`, which
+`--attach` refuses, or `--max-concurrent-jobs`, which is not compared.
+
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The shard
 map's basename must be exactly `batch-shards.json` — the fixed name the
@@ -12964,8 +12974,13 @@ What does *not* get the startup message:
   same analysis and the operating point was then found anyway;
 - `Transient op failed` in an analysis whose own log block holds no `source
   stepping failed` — with `.options srcsteps=0`, for instance, which skips
-  source stepping. The message then stays the generic one, and narration
-  from an earlier analysis in the same log is never borrowed to explain it;
+  source stepping. The message then stays the generic one only for a
+  transient or an analysis that cannot be identified; an identified `dc`,
+  `ac` or other non-transient analysis gets the operating-point message
+  instead (`could not find the operating point for the <kind> analysis`;
+  the paragraph below covers how the analysis is identified). Either way,
+  narration from an earlier analysis in the same log is never borrowed to
+  explain it;
 - a run that recovered from stepping, including one that also prints a
   model's thermal NaN warning: it has no `timestep_too_small` at all (see
   the recovered-stepping rule above).

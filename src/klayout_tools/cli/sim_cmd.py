@@ -55,6 +55,7 @@ from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
+from .sim_job_text import print_sharded_submit_text
 from .sim_measurement_text import print_measurement_head, print_monte_carlo
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
@@ -192,7 +193,10 @@ def _run_sweep(args: argparse.Namespace) -> int:
         return write_failure
     if report.get("status") == "submitted" and getattr(args, "submit_only", False):
         # Issue #3073: submitted, not run -- there is no verdict to grade.
-        emit_success(report, args.format, _print_submitted_text)
+        submit_renderer = _print_submitted_text
+        if report.get("sharded"):  # no single job to name (#9977)
+            submit_renderer = partial(print_sharded_submit_text, args=args)
+        emit_success(report, args.format, submit_renderer)
         return EXIT_PASS
 
     if report.get("dry_run"):
