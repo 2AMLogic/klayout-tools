@@ -341,7 +341,10 @@ def test_sg13g2_defined_native_name_keeps_reachable_child(
     ref_dir = tmp_path / "customer's reference"
     ref_dir.mkdir()
     call = f"Xchild a b c d {model}{params}"
-    definition = f".subckt {model} a b c d{params}\nR1 a b 1k\nR2 c d 2k\n.ends\n"
+    definition = (
+        f".subckt {model} a b c d{params}\n"
+        "R1 a b 0 rppd w=1u l=1u\nR2 c d 0 rppd w=1u l=2u\n.ends\n"
+    )
     if included:
         (ref_dir / "cells.sp").write_text(definition)
         definition = ".include 'cells.sp'\n"
@@ -354,10 +357,7 @@ def test_sg13g2_defined_native_name_keeps_reachable_child(
     (child,) = top.each_subcircuit()
     child_circuit = child.circuit_ref()
     assert child_circuit.name.partition("(")[0] == model.upper()
-    assert [device.device_class().name for device in child_circuit.each_device()] == [
-        "RES",
-        "RES",
-    ]
+    assert [d.device_class().name for d in child_circuit.each_device()] == ["RPPD"] * 2
 
 
 def test_sg13g2_native_primitives_ignore_other_decks(tmp_path, fake_klayout):

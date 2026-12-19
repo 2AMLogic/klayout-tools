@@ -6,12 +6,15 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/yield.md`` for the full table):
     0 - analysis ran; every declared criterion (target_yield, target_sigma,
-        min_converged_samples) was met (or none was declared)
+        min_converged_samples, and each count criterion of an operating
+        point) was met (or none was declared)
     1 - failed to run (bad/missing input, no spec limits, a sample set too
-        small to carry a confidence interval, native extension not built) --
+        small to carry a confidence interval, an invalid count pair, native
+        extension not built) --
         returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
-    3 - analysis ran; at least one measurement's yield or sigma claim was not
-        met at the stated confidence (status "fail")
+    3 - analysis ran; at least one measurement's yield or sigma claim, or at
+        least one operating point's count criterion, was not met at the
+        stated confidence (status "fail")
     4 - analysis ran; nothing failed but the evidence is insufficient to
         decide (status "insufficient_evidence": fewer converged samples than
         min_converged_samples, or a target_sigma that is not evaluable)
@@ -115,6 +118,56 @@ def _print_negative_control(nc: dict | None) -> None:
         )
 
 
+def _print_operating_point(p: dict) -> None:
+    """Print one count entry's report (issue #9989): the operating point's
+    carried-through provenance, then one comparison line per criterion with
+    the exact interval and precision verdict it was graded against."""
+    print()
+    print(f"{p['name']}  status: {p['status']}  criteria: {len(p['criteria'])}")
+    if p.get("seed") is not None:
+        print(f"  seed: {p['seed']}")
+    stop = p.get("stop")
+    if stop is not None:
+        cap = stop.get("cap")
+        print(
+            f"  stop: {stop['outcome']}" + (f" (cap {cap})" if cap is not None else "")
+        )
+    for c in p["criteria"]:
+        ci = c["estimate"]["confidence_interval"]
+        ss = c["sample_size"]
+        print(
+            f"  criterion {c['name']} [{c['unit']}]: "
+            f"{c['numerator']}/{c['denominator']} "
+            f"{c['statistic']}={c['value']:.6f} "
+            f"{c['comparator']} {_fmt(c['threshold'])} -> "
+            f"{_MET_TEXT[c['verdict'] == 'pass']}"
+        )
+        print(
+            f"    interval [{ci['low']:.6f}, {ci['high']:.6f}] "
+            f"at {c['estimate']['confidence']:.0%}, N={c['denominator']}; "
+            f"precision {ss['verdict']} "
+            f"(+/-{ss['observed_ci_halfwidth']:.6f} vs target "
+            f"+/-{ss['target_ci_halfwidth']})"
+        )
+    nc = p.get("negative_control")
+    if nc is None:
+        print("  negative control: none declared")
+    elif nc.get("verdict") == "not_applicable":
+        print(f"  negative control: not_applicable -- {nc['reason']}")
+    else:
+        estimate = nc["estimate"]
+        ci = estimate["confidence_interval"]
+        desc = f" ({nc['description']})" if nc.get("description") else ""
+        print(
+            f"  negative control{desc} [{nc['unit']}]: "
+            f"{nc['numerator']}/{nc['denominator']} = "
+            f"{estimate['estimate']:.6f} [{ci['low']:.6f}, {ci['high']:.6f}] "
+            f"at {estimate['confidence']:.0%}, N={nc['denominator']}"
+        )
+    for warning in p["warnings"]:
+        print(f"  warning: {warning}")
+
+
 def print_yield_report(report: dict) -> None:
     """The text form of a yield report -- shared with ``klt yield-campaign``,
     which prints its own ``campaign`` header and then delegates here."""
@@ -127,10 +180,20 @@ def print_yield_report(report: dict) -> None:
         f"confidence: {report['confidence']}  "
         f"target_ci_halfwidth: {report['target_ci_halfwidth']}"
     )
-    print(f"status: {report['status']}  measurements: {report['measurement_count']}")
+    operating_points = report.get("operating_points") or []
+    status_line = (
+        f"status: {report['status']}  measurements: {report['measurement_count']}"
+    )
+    # Issue #9989: the count line is appended only when count entries were
+    # graded, so a sample-array report's text is byte-for-byte unchanged.
+    if operating_points:
+        status_line += f"  operating_points: {len(operating_points)}"
+    print(status_line)
 
     for m in report["measurements"]:
         _print_measurement(m)
+    for p in operating_points:
+        _print_operating_point(p)
 
     warnings = report.get("warnings") or []
     if warnings:

@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::analytic::{AnalyticCrossCheckReport, AnalyticCrossCheckRequest};
 use crate::sigma_target::{SigmaScope, SigmaTarget};
 
 /// Default two-sided confidence level for every interval this crate reports.
@@ -40,6 +41,10 @@ pub struct YieldRequest {
     #[serde(default)]
     pub min_samples: Option<usize>,
     pub measurements: Vec<MeasurementRequest>,
+    /// Count entries -- operating points whose binary counts are graded per
+    /// named criterion (issue #9989); see `counts.rs`.
+    #[serde(default)]
+    pub operating_points: Vec<crate::counts::OperatingPointRequest>,
 }
 
 fn default_confidence() -> f64 {
@@ -154,40 +159,6 @@ pub struct NegativeControlRequest {
     pub description: Option<String>,
 }
 
-/// One closed-form distribution `klt yield` can check a measurement's
-/// empirical mean/stddev against. Deliberately data-driven rather than a
-/// PDK-specific model lookup: the caller supplies the physical parameters (or
-/// the sigma itself), and this crate does the closed-form arithmetic and the
-/// statistical comparison.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AnalyticCrossCheckRequest {
-    /// Thermal (`kT/C`) sampled-capacitor noise: `sigma = sqrt(kB * T / C)`,
-    /// zero-mean unless `analytic_mean` overrides it (e.g. a known offset
-    /// riding on top of the noise floor).
-    KtcNoise {
-        /// Sampling capacitance, in farads.
-        capacitance_f: f64,
-        /// Absolute temperature, in kelvin.
-        #[serde(default = "default_temperature_k")]
-        temperature_k: f64,
-        #[serde(default)]
-        analytic_mean: Option<f64>,
-    },
-    /// A mismatch-dominated offset/spread with a known sigma (e.g. a
-    /// Pelgrom-model prediction the caller has already evaluated), in the
-    /// measurement's own units.
-    MismatchOffset {
-        sigma: f64,
-        #[serde(default)]
-        mean: Option<f64>,
-    },
-}
-
-fn default_temperature_k() -> f64 {
-    300.0
-}
-
 /// How a measurement's `samples` were drawn -- Phase 2b of the
 /// statistical/yield epic #710 (issue #907). Makes a rare-event (high-sigma)
 /// yield question answerable without brute-forcing millions of plain-random
@@ -297,11 +268,18 @@ pub struct YieldResponse {
     pub min_samples: usize,
     /// `"pass"` / `"fail"` / `"insufficient_evidence"` / `"reported"` --
     /// `"reported"` when no measurement declared a `target_yield`,
-    /// `target_sigma` or `min_converged_samples`, so nothing could pass or
-    /// fail. `"insufficient_evidence"` (issue #2873) never masks a `"fail"`.
+    /// `target_sigma` or `min_converged_samples` and no count entry was
+    /// graded, so nothing could pass or fail. `"insufficient_evidence"`
+    /// (issue #2873) never masks a `"fail"`.
     pub status: String,
+    /// `== measurements.len()`; count entries are reported separately.
     pub measurement_count: usize,
     pub measurements: Vec<MeasurementReport>,
+    /// One entry per count entry graded (issue #9989), in input order.
+    /// Omitted -- never emitted empty -- from a sample-array report, whose
+    /// JSON is unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub operating_points: Vec<crate::counts::OperatingPointReport>,
     pub warnings: Vec<String>,
 }
 
@@ -416,32 +394,6 @@ pub struct NegativeControlReport {
     /// a lower point estimate.
     pub degradation_detected: bool,
     /// `"detected"` / `"not_detected"`.
-    pub verdict: String,
-}
-
-/// The analytic model's prediction, the sample's own empirical mean/stddev,
-/// and the discrepancy between them.
-#[derive(Debug, Serialize)]
-pub struct AnalyticCrossCheckReport {
-    /// `"ktc_noise"` / `"mismatch_offset"`.
-    pub kind: String,
-    pub analytic_mean: f64,
-    pub analytic_stddev: f64,
-    pub empirical_mean: f64,
-    pub empirical_stddev: f64,
-    /// Confidence interval for the empirical stddev (same confidence level
-    /// as the rest of the report), via the same asymptotic
-    /// `Var(sigma_hat) = sigma^2/(2n)` approximation `yield.normal`'s
-    /// delta-method interval uses.
-    pub empirical_stddev_confidence_interval: Interval,
-    /// Confidence interval for the empirical mean (`Var(mu_hat) = sigma^2/n`).
-    pub empirical_mean_confidence_interval: Interval,
-    /// `(empirical_stddev - analytic_stddev) / analytic_stddev`.
-    pub stddev_relative_delta: f64,
-    /// `empirical_mean - analytic_mean`, in the measurement's own units.
-    pub mean_delta: f64,
-    /// `"consistent"` when both the analytic mean and stddev fall inside
-    /// their empirical confidence intervals; `"inconsistent"` otherwise.
     pub verdict: String,
 }
 

@@ -36,7 +36,8 @@ measurement readers live in :mod:`klayout_tools.yield_readers`, ``klt
 yield-samples`` (:func:`derive_sample_set`, issue #2563) in
 :mod:`klayout_tools.yield_samples`, ``klt yield-csv``
 (:func:`derive_sample_set_from_csv`, issue #2931) in
-:mod:`klayout_tools.yield_csv_control`, and the shared vocabulary
+:mod:`klayout_tools.yield_csv_control`, the count-entry readers (issue
+#9989) in :mod:`klayout_tools.yield_counts`, and the shared vocabulary
 (:class:`YieldError`, :data:`SAMPLE_SET_SCHEMA_VERSION`,
 :data:`_SIM_INCONCLUSIVE_STATUS`) in the leaf :mod:`klayout_tools.yield_base`;
 every moved name is re-exported here under its existing name. ``klt
@@ -65,6 +66,13 @@ from .yield_base import (
     SAMPLE_SET_SCHEMA_VERSION as SAMPLE_SET_SCHEMA_VERSION,
 )
 from .yield_base import YieldError
+from .yield_counts import (  # noqa: F401 -- re-exports for existing Python callers
+    _count_control_from,
+    _criterion_from,
+    _operating_point_from,
+    _seed_from,
+    _stop_from,
+)
 from .yield_csv_control import (  # noqa: F401 -- re-exports for existing Python callers
     _csv_reader,
     _csv_row_group,
@@ -269,12 +277,15 @@ def _strip_not_applicable(
 def _patch_not_applicable(
     response: dict[str, Any], not_applicable: dict[str, str]
 ) -> None:
-    """Write the declared ``not_applicable`` verdicts into the core response."""
-    for m in response.get("measurements") or []:
-        if m.get("name") in not_applicable:
-            m["negative_control"] = {
+    """Write the declared ``not_applicable`` verdicts into the core response
+    -- on a sample measurement or a count operating point alike."""
+    for entry in (response.get("measurements") or []) + (
+        response.get("operating_points") or []
+    ):
+        if entry.get("name") in not_applicable:
+            entry["negative_control"] = {
                 "verdict": "not_applicable",
-                "reason": not_applicable[m["name"]],
+                "reason": not_applicable[entry["name"]],
             }
 
 
@@ -342,6 +353,12 @@ def run_yield(
     restricts the analysis to the named measurements -- an explicitly named
     measurement with no limits is an error rather than a silent skip.
 
+    A sample-set entry that carries ``criteria`` instead of ``samples`` is a
+    count entry (issue #9989): an operating point whose per-criterion binary
+    counts are graded as given and reported under ``operating_points``. A
+    criterion carries its own threshold, so ``limits_path`` never applies to
+    one; ``measurements`` selects it by name like any other entry.
+
     Returns this command's JSON payload (see ``docs/cli/yield.md``); raises
     :class:`YieldError` for anything that makes the analysis unrunnable.
     """
@@ -365,10 +382,20 @@ def run_yield(
     else:
         selected = entries
 
+    # Issue #9989: a count entry (it carries `criteria`) is an operating
+    # point whose counts are graded as given, so it bypasses the sample
+    # entries' limit merging entirely -- each criterion carries its own
+    # threshold, and `--limits` has nothing to merge into it.
+    operating_points = [e for e in selected if "criteria" in e]
+    selected = [e for e in selected if "criteria" not in e]
+
     request_measurements, warnings, not_applicable = _prepare_request_measurements(
         selected, spec_limits, spec_defaults, measurements
     )
-    if not request_measurements:
+    request_points = [
+        _strip_not_applicable(p, not_applicable) for p in operating_points
+    ]
+    if not request_measurements and not request_points:
         raise YieldError(
             "no measurement has spec limits to estimate a yield against -- supply "
             "them via --limits (see docs/cli/yield.md)"
@@ -386,6 +413,8 @@ def run_yield(
         ),
         "measurements": _request_without_spec_rows(request_measurements),
     }
+    if request_points:
+        request["operating_points"] = request_points
     resolved_min = _resolve(
         min_samples, spec_defaults.get("min_samples"), ABSOLUTE_MIN_SAMPLES
     )
@@ -405,7 +434,10 @@ def run_yield(
         "source": {
             **source,
             "kind": kind,
-            "sample_count": sum(len(m["samples"]) for m in request_measurements),
+            # A count criterion's denominator is the number of trials it was
+            # graded on -- the count input's own notion of "samples analysed".
+            "sample_count": sum(len(m["samples"]) for m in request_measurements)
+            + sum(c["denominator"] for p in request_points for c in p["criteria"]),
             "native": native_provenance("klt_yield_native", "klt-yield-native"),
         },
     }
