@@ -36,6 +36,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ._c_stdout import read_layout
 from .layout_plan import LayoutPlanError, validate_layout_plan_document
 
 SCHEMA_VERSION = 1
@@ -71,7 +72,7 @@ def _load_group_bboxes(
 
     layout = kdb.Layout()
     try:
-        layout.read(gds_path)
+        read_layout(layout, gds_path)
     except Exception as exc:  # pya raises RuntimeError for unreadable streams
         raise LayoutPlanCheckError(
             f"could not read layout '{gds_path}': {exc}"
@@ -172,13 +173,23 @@ def _row_spacing_checks(
         if left not in live or right not in live:
             continue
         gap = bboxes[right]["x0"] - bboxes[left]["x1"]
-        ok = abs(gap - row["spacing_um"]) <= tol
+        if row["spacing_um"] is None:
+            # Omitted (#8613): `execute` derived each pair's gap from the two
+            # groups' declared clearance, which `check` never regenerates, so
+            # it can only hold the layout to "the neighbours do not overlap"
+            # -- the same relaxation `_row_stack_checks` makes for an omitted
+            # `margin_um`.
+            ok = gap >= -tol
+            expected: str | float = ">= 0 (auto spacing_um)"
+        else:
+            ok = abs(gap - row["spacing_um"]) <= tol
+            expected = _num(row["spacing_um"])
         out.append(
             _row(
                 CHECK_ROW_SPACING,
                 "pass" if ok else "violation",
                 {**subject, "pair": [left, right]},
-                expected=_num(row["spacing_um"]),
+                expected=expected,
                 observed=_num(gap),
             )
         )

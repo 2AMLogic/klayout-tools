@@ -52,11 +52,11 @@ Front end responsibilities (new code, no routing logic):
   the same label-to-net and optional `access` landing search `gen-compose`
   uses, so a label means the same thing in both verbs. Label layers and names
   come from the request (`pins[].label`, `pins[].layers`).
-- Resolve the route layer with `_resolve_route_layer`
+- Resolve the route layer with `resolve_route_layer`
   (`gen_compose_routing.py`) and the extraction deck via `get_extraction_deck`,
   exactly as `gen-compose` does.
 - Call `route_two_pin`; if it returns a route, draw it with the same
-  `kdb.Path`/via-drop construction (`_drawn_leg_footprint_region` already
+  `kdb.Path`/via-drop construction (`drawn_leg_footprint_region` already
   defines the footprint, so drawing and checking cannot disagree).
 
 **Why not extend `gen-compose`:** its request is organised around
@@ -161,7 +161,7 @@ emitted but `unrouted_nets[]` or `overlaps[]` is non-empty. `status` is the
 verdict of record (`"clean"`, `"unrouted"`, `"overlaps"`), consumers gate on it.
 
 **Foreign-geometry definition.** For each routed net, build the drawn
-footprint with `_drawn_leg_footprint_region` (backbone, via-drop pads,
+footprint with `drawn_leg_footprint_region` (backbone, via-drop pads,
 stub-widen boxes) and intersect it, per layer the leg draws on, with the
 flattened layout region on that layer minus the routed net's own shapes. The
 net's own shapes are those in the connected component of each endpoint label,

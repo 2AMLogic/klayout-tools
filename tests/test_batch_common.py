@@ -17,7 +17,7 @@ from klayout_tools import netlist_batch as nb
 from klayout_tools import place_and_route_batch as par_batch
 from klayout_tools import signoff_generator_batch as sgb
 from klayout_tools import sim_commands as sc
-from klayout_tools.extract import ExtractError
+from klayout_tools.extract import SCHEMA_VERSION, ExtractError
 from klayout_tools.sim import SimError
 
 
@@ -30,7 +30,7 @@ def _write_report(collected: Path, payload) -> None:
 
 
 def test_job_timeout_adds_the_per_job_overhead():
-    expected = int(sim_batch._default_batch_job_timeout_s(1, 100.0) + 0.999999)
+    expected = int(sim_batch.default_batch_job_timeout_s(1, 100.0) + 0.999999)
     got = _batch_common.job_timeout_seconds(100.0)
     assert isinstance(got, int)
     assert got > 100
@@ -107,8 +107,27 @@ def test_extract_read_report_rejects_a_non_extract_report(tmp_path):
 
 
 def test_extract_read_report_accepts_an_extract_report(tmp_path):
-    _write_report(tmp_path, {"netlist_path": "/x"})
-    assert eb._read_report(str(tmp_path), "job1") == {"netlist_path": "/x"}
+    # `_read_report` requires a positive integer `schema_version` (issue #9639),
+    # so a runner report without one is not an accepted report.
+    payload = {"schema_version": SCHEMA_VERSION, "netlist_path": "/x"}
+    _write_report(tmp_path, payload)
+    report = eb._read_report(str(tmp_path), "job1")
+    assert report == payload
+    assert report["schema_version"] == SCHEMA_VERSION
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"schema_version": None}, {"schema_version": 0}, {"schema_version": True}],
+    ids=["missing", "none", "non-positive", "bool"],
+)
+def test_extract_read_report_rejects_a_report_without_a_valid_version(tmp_path, fields):
+    _write_report(tmp_path, {"netlist_path": "/x", **fields})
+    with pytest.raises(
+        ExtractError, match="missing or invalid extract schema_version"
+    ) as err:
+        eb._read_report(str(tmp_path), "job1")
+    assert err.value.code == _batch_common.BATCH_JOB_FAILED_CODE
 
 
 def test_extract_timeout_must_be_positive():
@@ -206,7 +225,7 @@ _TIMEOUT_S = 60.0
 def _backends(client_version: str | None = "0.9.0") -> dict[str, object]:
     """``name -> () -> BatchJobSpec`` for every batch backend, through each
     module's real ``build_job_spec``. ``client_version=None`` makes all five
-    fall back to ``_provenance._klt_version()`` (what ``place_and_route_batch``
+    fall back to ``_provenance.klt_version()`` (what ``place_and_route_batch``
     always does), so a test can patch one version for the whole set."""
     tree = nb.BatchTree(
         root="/repo",
@@ -315,7 +334,7 @@ def test_an_unpinnable_client_version_becomes_each_modules_error_class(monkeypat
     untranslated and nothing on the ``klt signoff`` path caught it, so it
     escaped as a Python traceback instead of ``docs/json-contract.md``'s
     error envelope."""
-    monkeypatch.setattr(_provenance, "_klt_version", lambda: "not a version!!")
+    monkeypatch.setattr(_provenance, "klt_version", lambda: "not a version!!")
     expected = {
         "extract": ExtractError,
         "netlist": nb.NetlistError,
@@ -403,3 +422,38 @@ def test_an_extra_tail_with_a_stdout_target_is_kept():
         extra_tail="; cp a b",
     )
     assert "; cp a b; exit $rc" in cmd
+
+
+def test_par_declared_inputs_includes_floorplan_def(tmp_path):
+    (tmp_path / "top.v").write_text("module top; endmodule\n")
+    abs_def = tmp_path / "abs.def"
+    base = {"netlist": "top.v"}
+    rel = par_batch._declared_inputs(
+        {**base, "floorplan": {"method": "def", "def_path": "fp.def"}},
+        str(tmp_path),
+    )
+    assert rel == [str(tmp_path / "top.v"), str(tmp_path / "fp.def")]
+    ab = par_batch._declared_inputs(
+        {**base, "floorplan": {"method": "def", "def_path": str(abs_def)}},
+        str(tmp_path),
+    )
+    assert ab[-1] == str(abs_def)
+
+
+@pytest.mark.parametrize(
+    "floorplan",
+    [
+        None,
+        "fp.def",
+        {"method": "auto", "def_path": "fp.def"},
+        {"method": "def"},
+        {"method": "def", "def_path": ""},
+        {"method": "def", "def_path": 3},
+    ],
+)
+def test_par_declared_inputs_ignores_non_def_floorplan(tmp_path, floorplan):
+    (tmp_path / "top.v").write_text("module top; endmodule\n")
+    request = {"netlist": "top.v", "floorplan": floorplan}
+    assert par_batch._declared_inputs(request, str(tmp_path)) == [
+        str(tmp_path / "top.v")
+    ]

@@ -647,9 +647,9 @@ mod tests {
     use approx::assert_relative_eq;
 
     fn plate(name: &str, z: f64) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![BoxRequest {
+        ConductorRequest::from_boxes(
+            name.to_string(),
+            vec![BoxRequest {
                 x0_um: 0.0,
                 y0_um: 0.0,
                 x1_um: 10.0,
@@ -657,8 +657,8 @@ mod tests {
                 z0_um: z,
                 z1_um: z,
             }],
-            conductivity_s_per_m: None,
-        }
+            None,
+        )
     }
 
     #[test]
@@ -808,9 +808,9 @@ mod tests {
         let mut conductors: Vec<ConductorRequest> = (0..count)
             .map(|i| {
                 let x0 = i as f64 * pitch_um;
-                ConductorRequest {
-                    name: format!("finger{i}"),
-                    boxes: vec![BoxRequest {
+                ConductorRequest::from_boxes(
+                    format!("finger{i}"),
+                    vec![BoxRequest {
                         x0_um: x0,
                         y0_um: 0.0,
                         x1_um: x0 + side_um,
@@ -818,14 +818,14 @@ mod tests {
                         z0_um: gap_um,
                         z1_um: gap_um,
                     }],
-                    conductivity_s_per_m: None,
-                }
+                    None,
+                )
             })
             .collect();
         let total_x = count as f64 * pitch_um;
-        conductors.push(ConductorRequest {
-            name: "ground".to_string(),
-            boxes: vec![BoxRequest {
+        conductors.push(ConductorRequest::from_boxes(
+            "ground".to_string(),
+            vec![BoxRequest {
                 x0_um: -pitch_um,
                 y0_um: -pitch_um,
                 x1_um: total_x + pitch_um,
@@ -833,8 +833,8 @@ mod tests {
                 z0_um: 0.0,
                 z1_um: 0.0,
             }],
-            conductivity_s_per_m: None,
-        });
+            None,
+        ));
         conductors
     }
 
@@ -1589,9 +1589,9 @@ mod tests {
         z0: f64,
         z1: f64,
     ) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![BoxRequest {
+        ConductorRequest::from_boxes(
+            name.to_string(),
+            vec![BoxRequest {
                 x0_um: x0,
                 y0_um: y0,
                 x1_um: x1,
@@ -1599,8 +1599,8 @@ mod tests {
                 z0_um: z0,
                 z1_um: z1,
             }],
-            conductivity_s_per_m: None,
-        }
+            None,
+        )
     }
 
     /// The FastCap oracle's largest fixture verbatim (coupled lines over a

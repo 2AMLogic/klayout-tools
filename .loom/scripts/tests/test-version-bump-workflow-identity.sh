@@ -39,12 +39,14 @@
 #   2. Least privilege: the workflow-level default token is read-only, no
 #      `permissions:` block grants `contents: write`, and `id-token: write`
 #      appears exactly once, in the `publish` job.
-#   3. No direct push path remains: no `git push`, no `secrets.GITHUB_TOKEN` /
-#      `github.token`, no `github-actions[bot]` -- the publisher is the only
-#      way a bump reaches main, with no fallback when it refuses.
+#   3. No direct push path remains: no `git push`, no `secrets.GITHUB_TOKEN`,
+#      no `github.token` in `bump-version` or `publish`, no
+#      `github-actions[bot]` -- the publisher is the only way a bump reaches
+#      main, with no fallback when it refuses.
 #   4. The minting job is minimal: `publish` runs no action (no `uses:`), needs
 #      `bump-version`, and runs only when the gate said bump; the toolchain
-#      actions are in `bump-version`, which has no id-token.
+#      actions are in `bump-version`, which has no id-token; every checkout
+#      sets `persist-credentials: false`.
 #   5. Failure behaviour and credentials: every run: script starts with
 #      `set -euo pipefail`; both bearer values reach curl on stdin
 #      (`--config -`), never as an argv `-H` header; the minted token is
@@ -67,6 +69,19 @@
 #  10. The publisher's response contract: 200 is success, a 409 and a 503
 #      upstream_ambiguous re-read main and re-run the gate, and anything not
 #      named fails red.
+#  11. A minor release is dispatch-only and needs force (#14577): the `level`
+#      dispatch input is a `choice` of exactly patch|minor defaulting to patch;
+#      in the `id: bump` step LEVEL is read only on `workflow_dispatch` (else
+#      'patch'), FORCE is dispatch-gated, `inputs.level`/`inputs.force` reach a
+#      shell only through `env:`, and the step runs `version.sh bump "$LEVEL"`.
+#      The step's `case "$LEVEL"` guard is extracted from the workflow under
+#      test and run over the level x force matrix (patch always accepted, minor
+#      only with force=true, anything else rejected).
+#  12. Failure notification (`notify-failure`, #16320): separate job with
+#      `needs: [bump-version, publish]` and `if: failure()`, its own
+#      `issues: write` + `actions: read` permissions (no `id-token`, no
+#      `contents: write`), no third-party actions, passing `GH_TOKEN` to
+#      `scripts/version-bump-notify-failure.sh`.
 #   8. Mutation controls (durable, not ad-hoc): the suite re-runs itself
 #      against mutated copies of the workflow and requires each one to FAIL on
 #      the specific assertion that guards it. The unmodified workflow is the
@@ -266,6 +281,7 @@ echo ""
 
 PUBLISH_JOB="$(job_block publish)"
 BUMP_JOB="$(job_block bump-version)"
+NOTIFY_JOB="$(job_block notify-failure)"
 
 # ---------------------------------------------------------------------------
 # Case 1: publisher wiring
@@ -341,8 +357,13 @@ assert_absent_from_code 'git push' \
 assert_absent_from_code 'secrets.GITHUB_TOKEN' \
     "Case 3: no executable reference to secrets.GITHUB_TOKEN"
 
-assert_absent_from_code 'github.token' \
-    "Case 3: no executable reference to github.token"
+TOKEN_IN_BUMP_OR_PUBLISH="$(printf '%s\n%s\n' "$BUMP_JOB" "$PUBLISH_JOB" | grep -nF 'github.token' || true)"
+if [[ -z "$TOKEN_IN_BUMP_OR_PUBLISH" ]]; then
+    pass "Case 3: no executable reference to github.token in bump-version or publish"
+else
+    fail "Case 3: no executable reference to github.token in bump-version or publish" \
+        "Unexpected github.token in bump-version/publish:" "$TOKEN_IN_BUMP_OR_PUBLISH"
+fi
 
 assert_absent_from_code 'github-actions[bot]' \
     "Case 3: the github-actions[bot] identity is gone entirely"
@@ -388,8 +409,14 @@ for tool in 'uses: dtolnay/rust-toolchain@' 'uses: actions/setup-node@' 'uses: a
     fi
 done
 
-assert_present 'persist-credentials: false' \
-    "Case 4: checkout does not persist a token (nothing in the run pushes)"
+CHECKOUT_COUNT="$(workflow_code | grep -c 'uses: actions/checkout@' || true)"
+PERSIST_FALSE_COUNT="$(workflow_code | grep -cF 'persist-credentials: false' || true)"
+if [[ "$CHECKOUT_COUNT" -gt 0 && "$PERSIST_FALSE_COUNT" -eq "$CHECKOUT_COUNT" ]]; then
+    pass "Case 4: checkout does not persist a token (nothing in the run pushes)"
+else
+    fail "Case 4: checkout does not persist a token (nothing in the run pushes)" \
+        "found $PERSIST_FALSE_COUNT persist-credentials: false for $CHECKOUT_COUNT actions/checkout steps"
+fi
 
 echo ""
 
@@ -441,21 +468,21 @@ echo "Case 6: no-self-trigger invariant"
 assert_present 'branches: [main]' \
     "Case 6: trigger is restricted to pushes on main"
 
-# The release paths: defaults/ plus the two workspace crates that compile
-# into the release binaries (#13452). The gate's RELEASE_PATHS must be the
+# The release paths: defaults/ plus the workspace crate that compiles
+# into the release binary (#13452). The gate's RELEASE_PATHS must be the
 # same set, so a scheduled or dispatched run sees what a push would have.
-EXPECTED_PATHS=$'"defaults/**"\n"loom-daemon/**"\n"loom-api/**"'
+EXPECTED_PATHS=$'"defaults/**"\n"loom-daemon/**"'
 TRIGGER_PATHS="$(workflow_code | awk '/^ +paths:/{found=1; next} found {if ($1 == "-") print $2; else exit}')"
 if [[ "$TRIGGER_PATHS" == "$EXPECTED_PATHS" ]]; then
-    pass "Case 6: path filter is exactly defaults/**, loom-daemon/**, loom-api/** (three entries)"
+    pass "Case 6: path filter is exactly defaults/**, loom-daemon/** (two entries)"
 else
-    fail "Case 6: path filter is exactly defaults/**, loom-daemon/**, loom-api/** (three entries)" \
+    fail "Case 6: path filter is exactly defaults/**, loom-daemon/** (two entries)" \
         "Parsed path list was: '${TRIGGER_PATHS:-<none>}'" \
         "Widening this filter past the release paths lets the bump commit re-trigger the workflow." \
         "Publisher App commits DO trigger workflows, so this is the real loop guard."
 fi
 GATE_PATHS="$(sed -n 's/^RELEASE_PATHS=(\(.*\))$/\1/p' "$REPO_ROOT/scripts/version-bump-gate.sh")"
-if [[ "$GATE_PATHS" == "defaults/ loom-daemon/ loom-api/" ]]; then
+if [[ "$GATE_PATHS" == "defaults/ loom-daemon/" ]]; then
     pass "Case 6: the gate's RELEASE_PATHS is the same set as the push path filter"
 else
     fail "Case 6: the gate's RELEASE_PATHS is the same set as the push path filter" \
@@ -470,9 +497,9 @@ SET_COUNT="$(grep -c 'files=(' <<<"$FILE_SETS" || true)"
 if [[ "$SET_COUNT" -ne 2 ]]; then
     fail "Case 6: version-file sets stage no release path" \
         "expected 2 files=(...) sets (bump-version, publish), found $SET_COUNT"
-elif grep -qE 'defaults/|loom-daemon/|loom-api/' <<<"$FILE_SETS"; then
+elif grep -qE 'defaults/|loom-daemon/' <<<"$FILE_SETS"; then
     fail "Case 6: version-file sets stage no release path" \
-        "A defaults/, loom-daemon/ or loom-api/ path would make the bump commit re-trigger the workflow:" "$FILE_SETS"
+        "A defaults/ or loom-daemon/ path would make the bump commit re-trigger the workflow:" "$FILE_SETS"
 else
     pass "Case 6: version-file sets stage no release path (cannot re-trigger itself)"
 fi
@@ -658,6 +685,215 @@ fi
 echo ""
 
 # ---------------------------------------------------------------------------
+# Case 11: a minor release is dispatch-only and needs force (#14577)
+# ---------------------------------------------------------------------------
+# #14563 added a `level` (patch|minor) dispatch input. Two one-token edits
+# would let a push/schedule run or an unforced dispatch cut an X.(Y+1).0:
+# dropping `github.event_name == 'workflow_dispatch' &&` from LEVEL, or the
+# `[ "$FORCE" = "true" ]` test from the guard's minor arm.
+#
+# Scoping matters: FORCE is bound in three steps, so a matching line elsewhere
+# must not satisfy the bump-step assertions. The input checks read only the
+# `workflow_dispatch:` declaration, the env/command checks only the step with
+# `id: bump`, and everything runs on the comment-stripped view.
+echo "Case 11: minor release is dispatch-only and needs force"
+
+DISPATCH_BLOCK="$(workflow_code | awk '
+    /^  workflow_dispatch:$/ { f = 1; next }
+    f && NF && match($0, /^ */) && RLENGTH <= 2 { exit }
+    f { print }
+')"
+LEVEL_INPUT="$(awk '
+    /^      level:$/ { f = 1; next }
+    f && NF && match($0, /^ */) && RLENGTH <= 6 { exit }
+    f { print }
+' <<<"$DISPATCH_BLOCK")"
+
+if grep -qxF '        type: choice' <<<"$LEVEL_INPUT"; then
+    pass "Case 11: the dispatch input level is type: choice"
+else
+    fail "Case 11: the dispatch input level is type: choice" \
+        "level input block was: '${LEVEL_INPUT:-<none>}'"
+fi
+
+LEVEL_OPTIONS="$(sed -n 's/^        options: //p' <<<"$LEVEL_INPUT")"
+if [[ "$LEVEL_OPTIONS" == "[patch, minor]" ]]; then
+    pass "Case 11: the dispatch input level offers exactly patch and minor"
+else
+    fail "Case 11: the dispatch input level offers exactly patch and minor" \
+        "options was: '${LEVEL_OPTIONS:-<none>}' (expected the single line '[patch, minor]')"
+fi
+
+LEVEL_DEFAULT="$(sed -n 's/^        default: //p' <<<"$LEVEL_INPUT")"
+if [[ "$LEVEL_DEFAULT" == "patch" ]]; then
+    pass "Case 11: the dispatch input level defaults to patch"
+else
+    fail "Case 11: the dispatch input level defaults to patch" \
+        "default was: '${LEVEL_DEFAULT:-<none>}'"
+fi
+
+# The step with `id: bump`, up to the next step or job.
+BUMP_STEP="$(workflow_code | awk '
+    /^        id: bump$/ { f = 1; next }
+    f && /^      - / { exit }
+    f && /^  [A-Za-z0-9_-]+:$/ { exit }
+    f { print }
+')"
+if [[ -n "$BUMP_STEP" ]]; then
+    pass "Case 11: the bump step (id: bump) is found"
+else
+    fail "Case 11: the bump step (id: bump) is found" "no executable lines after 'id: bump'"
+fi
+
+BUMP_LEVEL_LINE="          LEVEL: \${{ github.event_name == 'workflow_dispatch' && inputs.level || 'patch' }}"
+if grep -qxF -- "$BUMP_LEVEL_LINE" <<<"$BUMP_STEP"; then
+    pass "Case 11: LEVEL is read only on dispatch and falls back to patch (bump step env)"
+else
+    fail "Case 11: LEVEL is read only on dispatch and falls back to patch (bump step env)" \
+        "expected this exact line inside the id: bump step:" "$BUMP_LEVEL_LINE" \
+        "LEVEL lines found there: $(grep -E '^ +LEVEL:' <<<"$BUMP_STEP" || echo '<none>')"
+fi
+
+BUMP_FORCE_LINE="          FORCE: \${{ github.event_name == 'workflow_dispatch' && inputs.force == true }}"
+if grep -qxF -- "$BUMP_FORCE_LINE" <<<"$BUMP_STEP"; then
+    pass "Case 11: FORCE is dispatch-gated in the bump step env"
+else
+    fail "Case 11: FORCE is dispatch-gated in the bump step env" \
+        "expected this exact line inside the id: bump step:" "$BUMP_FORCE_LINE" \
+        "FORCE lines found there: $(grep -E '^ +FORCE:' <<<"$BUMP_STEP" || echo '<none>')"
+fi
+
+# Like inputs.reason: a dispatch input expanded inside a run: script is
+# template injection, so each may appear only as an env: value.
+for input in level force; do
+    upper="$(tr '[:lower:]' '[:upper:]' <<<"$input")"
+    INPUT_HITS="$(workflow_code | grep -nF "inputs.$input" || true)"
+    INPUT_BAD="$(grep -vE "^[0-9]+: +${upper}: \\\$\\{\\{ [^}]*inputs\\.${input}[^}]* \\}\\}\$" <<<"$INPUT_HITS" || true)"
+    if [[ -z "$INPUT_HITS" ]]; then
+        fail "Case 11: inputs.$input reaches a shell only through env:" "inputs.$input is never passed"
+    elif [[ -n "$INPUT_BAD" ]]; then
+        fail "Case 11: inputs.$input reaches a shell only through env:" \
+            "template injection: inputs.$input used outside its ${upper}: env entry" "$INPUT_BAD"
+    else
+        pass "Case 11: inputs.$input reaches a shell only through env:"
+    fi
+done
+
+BUMP_CMDS="$(grep -F 'version.sh bump' <<<"$BUMP_STEP" || true)"
+if [[ "$BUMP_CMDS" =~ ^\ +\./scripts/version\.sh\ bump\ \"\$LEVEL\"$ ]]; then
+    pass "Case 11: the bump step runs version.sh bump \"\$LEVEL\" (one bump, quoted)"
+else
+    fail "Case 11: the bump step runs version.sh bump \"\$LEVEL\" (one bump, quoted)" \
+        "version.sh bump lines in the id: bump step: ${BUMP_CMDS:-<none>}"
+fi
+
+# Behavioural: run only the `case "$LEVEL" in ... esac` guard, extracted from
+# the workflow under test, over the level x force matrix. env -i: the guard
+# needs nothing from the caller's environment.
+LEVEL_GUARD="$(awk '
+    /^ +case "\$LEVEL" in$/ { f = 1 }
+    f { print }
+    f && /^ +esac$/ { exit }
+' <<<"$BUMP_STEP")"
+if [[ "$LEVEL_GUARD" == *"esac" ]]; then
+    pass "Case 11: the bump step's level guard (case \"\$LEVEL\" ... esac) is extractable"
+    while IFS='|' read -r g_level g_force g_want; do
+        g_rc=0
+        env -i PATH="$PATH" LEVEL="$g_level" FORCE="$g_force" \
+            bash -c "set -euo pipefail"$'\n'"$LEVEL_GUARD" >/dev/null 2>&1 || g_rc=$?
+        g_msg="Case 11: level guard LEVEL=${g_level:-<empty>} FORCE=${g_force:-<empty>} exits $g_want"
+        if [[ "$g_rc" -eq "$g_want" ]]; then
+            pass "$g_msg"
+        else
+            fail "$g_msg" "exited $g_rc"
+        fi
+    done <<'MATRIX'
+patch|true|0
+patch|false|0
+minor|true|0
+minor|false|1
+minor||1
+bogus|true|1
+bogus|false|1
+major|true|1
+|true|1
+|false|1
+MATRIX
+else
+    fail "Case 11: the bump step's level guard (case \"\$LEVEL\" ... esac) is extractable" \
+        "no case \"\$LEVEL\" in ... esac block inside the id: bump step"
+fi
+
+echo ""
+
+# ---------------------------------------------------------------------------
+# Case 12: failure notification (notify-failure, #16320)
+# ---------------------------------------------------------------------------
+echo "Case 12: failure notification (notify-failure)"
+
+if [[ -n "$NOTIFY_JOB" ]]; then
+    pass "Case 12: notify-failure job exists"
+else
+    fail "Case 12: notify-failure job exists" "no 'notify-failure' job found under jobs:"
+fi
+
+if grep -qxF '    needs: [bump-version, publish]' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure needs [bump-version, publish]"
+else
+    fail "Case 12: notify-failure needs [bump-version, publish]" \
+        "expected '    needs: [bump-version, publish]' in notify-failure"
+fi
+
+if grep -qxF '    if: failure()' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure runs only on failure() (deferred/green/cancelled skipped)"
+else
+    fail "Case 12: notify-failure runs only on failure() (deferred/green/cancelled skipped)" \
+        "expected '    if: failure()' in notify-failure"
+fi
+
+if grep -qE '^ +issues: write$' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure grants issues: write"
+else
+    fail "Case 12: notify-failure grants issues: write" "missing 'issues: write' in notify-failure"
+fi
+
+if grep -qE '^ +actions: read$' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure grants actions: read"
+else
+    fail "Case 12: notify-failure grants actions: read" "missing 'actions: read' in notify-failure"
+fi
+
+if grep -qE '^ +id-token:' <<<"$NOTIFY_JOB"; then
+    fail "Case 12: notify-failure has no id-token permission" \
+        "$(grep -nE '^ +id-token:' <<<"$NOTIFY_JOB")"
+else
+    pass "Case 12: notify-failure has no id-token permission"
+fi
+
+THIRD_PARTY_USES="$(grep -E '^ *(- )?uses:' <<<"$NOTIFY_JOB" | grep -vF 'uses: actions/checkout@' || true)"
+if [[ -z "$THIRD_PARTY_USES" ]]; then
+    pass "Case 12: notify-failure runs no third-party action with write scope"
+else
+    fail "Case 12: notify-failure runs no third-party action with write scope" "$THIRD_PARTY_USES"
+fi
+
+if grep -qxF '          GH_TOKEN: ${{ github.token }}' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure passes GH_TOKEN via github.token"
+else
+    fail "Case 12: notify-failure passes GH_TOKEN via github.token" \
+        "missing 'GH_TOKEN: \${{ github.token }}' in notify-failure"
+fi
+
+if grep -qxF '          bash scripts/version-bump-notify-failure.sh' <<<"$NOTIFY_JOB"; then
+    pass "Case 12: notify-failure invokes scripts/version-bump-notify-failure.sh"
+else
+    fail "Case 12: notify-failure invokes scripts/version-bump-notify-failure.sh" \
+        "missing 'bash scripts/version-bump-notify-failure.sh' in notify-failure"
+fi
+
+echo ""
+
+# ---------------------------------------------------------------------------
 # Case 8: mutation controls -- the suite must FAIL on each injected regression
 # ---------------------------------------------------------------------------
 # Parent mode only. Each control writes a mutated copy of the workflow, re-runs
@@ -741,6 +977,10 @@ if [[ "$RUN_MUTATION_CONTROLS" -eq 1 ]]; then
         fi
         expect_child_fails "$expected_fail" "Case 8: commented anchor rejected: $anchor"
     done <<'ANCHORS'
+type: choice|Case 11: the dispatch input level is type: choice
+options: [patch, minor]|Case 11: the dispatch input level offers exactly patch and minor
+LEVEL: ${{|Case 11: LEVEL is read only on dispatch and falls back to patch
+./scripts/version.sh bump|Case 11: the bump step runs version.sh bump
 PUBLISH_URL: https://|Case 1: the publish job targets an https /v1/publish_version_bump URL
 &audience=https://|Case 1: the OIDC token is requested with the publisher's origin as audience
 id-token: write|Case 2: id-token: write is granted exactly once, to the publish job
@@ -762,6 +1002,9 @@ filter: blob:none|Case 9: the full-history checkout is a blob:none partial clone
 id: gate|Case 9: the gate step runs scripts/version-bump-gate.sh
 message+=|Case 9: a forced bump's message records the actor and the reason
 503:upstream_ambiguous|Case 10: 409, 503 upstream_ambiguous and an unknown outcome re-read main
+needs: [bump-version, publish]|Case 12: notify-failure needs [bump-version, publish]
+if: failure()|Case 12: notify-failure runs only on failure()
+bash scripts/version-bump-notify-failure.sh|Case 12: notify-failure invokes scripts/version-bump-notify-failure.sh
 ANCHORS
 
     # --- 8d: structural regressions ---
@@ -808,15 +1051,15 @@ ANCHORS
 
     # Widen the trigger path filter past the release paths (would let a
     # bump commit, or anything else, re-trigger).
-    awk '/- "loom-api\/\*\*"/ { print; sub(/"loom-api\/\*\*"/, "\"docs/**\""); print; next } { print }' \
+    awk '/- "loom-daemon\/\*\*"/ { print; print "      - \"docs/**\""; next } { print }' \
         "$WORKFLOW" >"$MUTANT"
-    expect_child_fails "Case 6: path filter is exactly defaults/**, loom-daemon/**, loom-api/** (three entries)" \
+    expect_child_fails "Case 6: path filter is exactly defaults/**, loom-daemon/** (two entries)" \
         "Case 8: widened paths: filter is rejected"
 
     # Narrow it back to defaults/** alone (the #13452 defect: a Rust-only
     # daemon change never releases).
-    grep -vE '^      - "(loom-daemon|loom-api)/\*\*"$' "$WORKFLOW" >"$MUTANT"
-    expect_child_fails "Case 6: path filter is exactly defaults/**, loom-daemon/**, loom-api/** (three entries)" \
+    grep -vE '^      - "loom-daemon/\*\*"$' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 6: path filter is exactly defaults/**, loom-daemon/** (two entries)" \
         "Case 8: narrowed paths: filter (defaults/** alone) is rejected"
 
     # Grant contents: write at workflow level.
@@ -905,6 +1148,107 @@ ANCHORS
         "$WORKFLOW" >"$MUTANT"
     expect_child_fails "Case 9: no gh call" \
         "Case 8: an added gh call is rejected"
+
+    # --- 8f: minor-release regressions (#14577) ---
+
+    # The dispatch condition dropped from LEVEL: a push or schedule run would
+    # read inputs.level (empty there, but a one-token edit from a real minor).
+    sed "s/LEVEL: \${{ github.event_name == 'workflow_dispatch' \&\& inputs.level || 'patch' }}/LEVEL: \${{ inputs.level || 'patch' }}/" \
+        "$WORKFLOW" >"$MUTANT"
+    cmp -s "$WORKFLOW" "$MUTANT" && echo "  (stale mutation control: LEVEL edit changed nothing)"
+    expect_child_fails "Case 11: LEVEL is read only on dispatch and falls back to patch" \
+        "Case 8: LEVEL without the dispatch condition is rejected"
+
+    # The minor arm accepts an unforced dispatch.
+    sed 's/minor) \[ "\$FORCE" = "true" \] ||/minor) true ||/' "$WORKFLOW" >"$MUTANT"
+    cmp -s "$WORKFLOW" "$MUTANT" && echo "  (stale mutation control: minor arm edit changed nothing)"
+    expect_child_fails "Case 11: level guard LEVEL=minor FORCE=false exits 1" \
+        "Case 8: a guard that allows an unforced minor is rejected"
+
+    # An unsupported level accepted.
+    sed 's/^\( *\)\*) echo "ERROR: level must be patch or minor.*$/\1*) ;;/' "$WORKFLOW" >"$MUTANT"
+    cmp -s "$WORKFLOW" "$MUTANT" && echo "  (stale mutation control: catch-all edit changed nothing)"
+    expect_child_fails "Case 11: level guard LEVEL=bogus FORCE=true exits 1" \
+        "Case 8: a guard that accepts an unsupported level is rejected"
+
+    # The bump goes back to a hard-coded patch (the level is ignored).
+    sed 's|version.sh bump "\$LEVEL"|version.sh bump patch|' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 11: the bump step runs version.sh bump" \
+        "Case 8: a hard-coded bump patch is rejected"
+
+    # The level input gains a third option.
+    sed 's/options: \[patch, minor\]/options: [patch, minor, major]/' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 11: the dispatch input level offers exactly patch and minor" \
+        "Case 8: an extra level option is rejected"
+
+    # The level input's default becomes minor.
+    awk '/^      level:$/ { f = 1 } f && /^        default: patch$/ { sub(/patch/, "minor"); f = 0 } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 11: the dispatch input level defaults to patch" \
+        "Case 8: a level default other than patch is rejected"
+
+    # inputs.level expanded inside a run: script (template injection).
+    awk '/^ +set -euo pipefail$/ && !done { print; print "          echo \"${{ inputs.level }}\""; done=1; next } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 11: inputs.level reaches a shell only through env:" \
+        "Case 8: \${{ inputs.level }} inside run: is rejected"
+
+    # A matching LEVEL/FORCE binding left in a DIFFERENT step must not satisfy
+    # the bump-step assertions: move both out of the bump step into the gate
+    # step's env.
+    awk -v level_line="$BUMP_LEVEL_LINE" -v force_line="$BUMP_FORCE_LINE" '
+        /^        id: bump$/ { in_bump = 1 }
+        in_bump && /^          (LEVEL|FORCE): / { next }
+        { print }
+        /^          EVENT_NAME: / && !done { print level_line; print force_line; done = 1 }
+    ' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 11: LEVEL is read only on dispatch and falls back to patch" \
+        "Case 8: LEVEL bound in another step does not satisfy the bump-step check"
+
+    # FORCE alone dropped from the bump step while the other steps keep theirs.
+    awk '
+        /^        id: bump$/ { in_bump = 1 }
+        in_bump && /^          FORCE: / { next }
+        { print }
+    ' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 11: FORCE is dispatch-gated in the bump step env" \
+        "Case 8: FORCE bound only in other steps does not satisfy the bump-step check"
+
+    # The guard disappears (renamed variable): extraction must fail, not skip.
+    sed 's/case "\$LEVEL" in/case "$LVL" in/' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 11: the bump step's level guard" \
+        "Case 8: a missing level guard is rejected, not skipped"
+
+    # --- 8g: failure-notification regressions (#16320) ---
+
+    # id-token: write granted to notify-failure.
+    awk '/^  notify-failure:$/ { nf = 1 } nf && /^      issues: write$/ { print; print "      id-token: write"; nf = 0; next } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 2: id-token: write is granted exactly once, to the publish job" \
+        "Case 8: id-token: write in notify-failure is rejected"
+
+    # contents: write granted to notify-failure.
+    awk '/^  notify-failure:$/ { nf = 1 } nf && /^      contents: read$/ { sub(/read/, "write"); nf = 0 } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 2: no permissions: block grants contents: write" \
+        "Case 8: contents: write in notify-failure is rejected"
+
+    # notify-failure runs unconditionally (would notify on deferred/green runs).
+    sed 's/^    if: failure()$/    if: always()/' "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 12: notify-failure runs only on failure()" \
+        "Case 8: notify-failure with if: always() is rejected"
+
+    # A third-party action added to notify-failure (which holds issues: write).
+    awk '/name: Open or update failure tracking issue/ && !done { print "      - uses: some-third-party/action@0000000000000000000000000000000000000000"; done = 1 } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 12: notify-failure runs no third-party action with write scope" \
+        "Case 8: a third-party action in notify-failure is rejected"
+
+    # github.token leaked into publish.
+    awk '/PUBLISH_URL: https:/ && !done { print; print "          GH_TOKEN: ${{ github.token }}"; done = 1; next } { print }' \
+        "$WORKFLOW" >"$MUTANT"
+    expect_child_fails "Case 3: no executable reference to github.token in bump-version or publish" \
+        "Case 8: github.token inside publish is rejected"
 
     echo ""
 fi

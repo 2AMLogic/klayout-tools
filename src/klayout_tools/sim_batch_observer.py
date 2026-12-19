@@ -11,7 +11,7 @@ import contextlib
 import contextvars
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 
@@ -26,6 +26,14 @@ class JobObserver:
     #: Called as ``on_state(job_id, state)`` on each observed state change
     #: (issue #5014: lets ``--batch-set`` summarise per-shard history).
     on_state: Callable[[str, str], None] | None = None
+    on_failure: Callable[[str, dict[str, Any]], None] | None = None
+    #: Called as ``on_awaiting_retry(job_id, awaiting)``: ``True`` when the
+    #: fleet refused the job's launch for capacity and a capacity-retry pass
+    #: can still re-launch it, ``False`` once it launched (issue #9725). A
+    #: job in that state is waiting on the retry, not stalled.
+    on_awaiting_retry: Callable[[str, bool], None] | None = None
+    #: Time the set scheduler allows a submitted shard to stay pending.
+    launch_budget_s: float | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -64,8 +72,50 @@ def report_submitted(job_id: str) -> None:
     report_progress(job_id, "submitted", observer)
 
 
-def state_hook(job_id: str) -> Callable[[str], None]:
-    """``on_state`` callback for the poller (bound to this thread's observer)."""
+def retry_observer(retries: int) -> JobObserver | None:
+    """This thread's observer, for a sharded run making ``retries``
+    capacity-retry passes (issue #9725). Only such a run has a retry to
+    await, so a run with none drops ``on_awaiting_retry`` and a refused shard
+    stays an ordinary pending job, as before ``capacity_retries`` defaulted on."""
+    observer = current_job_observer()
+    if retries > 0 or observer is None or observer.on_awaiting_retry is None:
+        return observer
+    return replace(observer, on_awaiting_retry=None)
+
+
+def report_awaiting_retry(job_id: str, awaiting: bool) -> None:
+    """Tell this thread's observer whether ``job_id`` awaits a capacity retry."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_awaiting_retry is not None:
+        observer.on_awaiting_retry(job_id, awaiting)
+
+
+def report_failure(job_id: str, error: dict[str, Any] | None) -> None:
+    """Forward the runner's structured error to the batch set."""
+    observer = current_job_observer()
+    if error is not None and observer is not None and observer.on_failure is not None:
+        observer.on_failure(job_id, error)
+
+
+def state_hook(
+    job_id: str, on_state: Callable[[str], None] | None = None
+) -> Callable[[str], None]:
+    """``on_state`` callback for the poller, bound to this thread's observer:
+    calls ``on_state(state)`` first when given (issue #8518: a fleet run
+    stamps ``interrupted_at`` into its shard map), then this thread's
+    observer and progress line."""
+    progress = _progress_hook(job_id)
+    if on_state is None:
+        return progress
+
+    def _hook(state: str) -> None:
+        on_state(state)
+        progress(state)
+
+    return _hook
+
+
+def _progress_hook(job_id: str) -> Callable[[str], None]:
     observer = current_job_observer()
 
     def _hook(state: str) -> None:

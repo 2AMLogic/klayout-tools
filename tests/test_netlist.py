@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import netlist as netlist_module
+from klayout_tools import netlist_xschem
 from klayout_tools.cli import main
 from klayout_tools.netlist import (
     FORCED_XSCHEM_FLAGS,
@@ -448,13 +449,10 @@ def test_signal_group_never_signals_our_own_group(tmp_path, monkeypatch):
     run itself if a child ever shared our group."""
     sent: list[tuple[int, int]] = []
     monkeypatch.setattr(
-        netlist_module.os, "getpgid", lambda _pid: os.getpgrp(), raising=True
+        netlist_xschem.os, "getpgid", lambda _pid: os.getpgrp(), raising=True
     )
     monkeypatch.setattr(
-        netlist_module.os,
-        "killpg",
-        lambda pgid, sig: sent.append(("killpg", pgid, sig)),
-        raising=True,
+        netlist_xschem.os, "killpg", lambda pgid, sig: sent.append(sig), raising=True
     )
 
     class _FakeProc:
@@ -463,7 +461,7 @@ def test_signal_group_never_signals_our_own_group(tmp_path, monkeypatch):
         def send_signal(self, sig):
             sent.append(("send_signal", sig))
 
-    netlist_module._signal_group(_FakeProc(), signal.SIGTERM)
+    netlist_xschem._signal_group(_FakeProc(), signal.SIGTERM)
 
     assert sent == [("send_signal", signal.SIGTERM)]
 

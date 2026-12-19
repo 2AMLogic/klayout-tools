@@ -104,7 +104,12 @@ fresh claim, CI, dependency and merge guards remain mandatory before acting.
 pre-check releases a PR whose checks are still running, so serving one buys only
 a claim, a spawn and a release. `pr-queue --role judge` and the Judge spawn gate
 (the role runner's demand probe calls it) therefore skip a PR whose head has
-pending CI, and serve it once CI concludes. Both go through one admission helper,
+pending CI, and serve it once CI concludes. A head that already has a completed
+failing check whose job a Judge can read mid-run is served too (#15946): its
+`wait-checks --settle-red` snapshot settles RED on that failure and the verdict
+reads the job's log through the API, so holding it until the sibling checks end
+only delayed a verdict whose evidence was final; a failing check with no
+Actions run id holds the PR as before. Both go through one admission helper,
 so the queue and the gate agree row for row. "Pending" is the no-verdict
 backstop's rule: a check run or legacy commit status not yet concluded that
 started under 6 h ago. A run stuck longer, or one with no start stamp, does not

@@ -14,7 +14,8 @@ naming the issue that landed each increment and the flag that enables it:
   deck that curates `PARASITICS.metal_overlaps`.
 - **Stage 2b** — lateral sidewall coupling + fringe shielding: **partial**
   (#976) — computed only for a same-layer net pair naming a declared
-  `--critical-net` net, sky130 is the only deck curating the coefficients, and
+  `--critical-net` net and only on a deck curating the coefficients
+  (sky130, gf180mcu (#5742) and sg13g2 (#9653)), and
   the fringe-shielding deduction this stage names is *not* implemented.
 - **Stage 2c** — edge-to-lower-plane fringe (`defaultsideoverlap`): **not
   started** — no coefficient field on `ParasiticsDeck`, no deck data, no
@@ -24,7 +25,12 @@ naming the issue that landed each increment and the flag that enables it:
   lumped totals along a terminal-position proxy, not the geometry-decomposed
   segment graph this stage describes. Its §3.D terminal-aware resistance-graph
   design is separately **shipped** behind `--resistance-graph` /
-  `--resistance-graph-r-cut` (#2982, #2983), consumed by `klt pex` (#4037).
+  `--resistance-graph-r-cut` (#2982, #2983), consumed by `klt pex` (#4037), and
+  the Stage 3 netlist step is **shipped for the multi-terminal case** as
+  `klt pex --resistance-network` (#6899): the Kron-reduced terminal network
+  written in place of the star per solved 3+-terminal net (see §3.D3's
+  "Stage 3 netlist step" note). A graph-aware ladder and per-node capacitance
+  from the graph remain open.
 - **Stage 4** — quasi-static field solve: **partial** — `klt mom` ships the
   quasi-static capacitance solve (#718) with closed-form and
   convergence-under-refinement validation (#719) plus PEEC partial
@@ -174,7 +180,7 @@ of this table; `docs/cli/extract.md` → "Parasitic model scope"):
 |---|---|---|
 | Net-to-substrate **area** capacitance | ✅ modelled, per conductor layer | `model.capacitance` |
 | Net-to-substrate **perimeter/fringe** capacitance | ✅ modelled, isolated-edge coefficient applied to the net's whole perimeter | `model.capacitance` |
-| **Lateral** net-to-net coupling (same layer, sidewall) | ⚠️ **partial** (#976) — computed only for a same-layer pair naming a declared `--critical-net` net, and only on a deck curating `metal_sidewalls` (sky130 and gf180mcu today, #5742); exactly zero for every other pair | `model.coupling` |
+| **Lateral** net-to-net coupling (same layer, sidewall) | ⚠️ **partial** (#976) — computed only for a same-layer pair naming a declared `--critical-net` net, and only on a deck curating `metal_sidewalls` (sky130, gf180mcu and sg13g2 today, #5742 / #9653); exactly zero for every other pair | `model.coupling` |
 | **Vertical** net-to-net coupling (crossover / plate overlap on adjacent layers) | ✅ **modelled** (#760) — overlap area charged between the two distinct nets and deducted from both nets' own ground area term, unconditionally under `--parasitics` wherever the deck curates `metal_overlaps` | `model.coupling` |
 | **Fringe shielding** (an edge facing a neighbour does not also see full substrate fringe) | ❌ not modelled — full substrate fringe charged regardless of neighbours | implied by `model.capacitance` |
 | Distributed RC (per-segment ladder) | ⚠️ **partial** (#977) — `--distributed-rc` (requires `--critical-net`) emits a multi-segment ladder for a declared critical net, ordered by terminal position rather than by decomposed routed geometry; every other net keeps one lumped R, star-apportioned | `model.resistance` |
@@ -182,7 +188,7 @@ of this table; `docs/cli/extract.md` → "Parasitic model scope"):
 | Via / contact resistance | ⚠️ **partial** (#2983) — modelled inside `--resistance-graph` as one `r_cut / n_cut` edge per landing, from the caller-supplied `--resistance-graph-r-cut` value, because `klt extract` does not yet consume the decks' curated per-cut `cuts` table (#3053); in the default lumped path vias still carry connectivity only, with no `sheet_res` term (`vias` is not a `PARASITICS` role) | `_compute_parasitics` roles list, `extract.py:4124-4149` |
 | Self / mutual **inductance** | ❌ never computed — the geometry pass has no inductance term; an externally-solved value can be spliced in as a series L via `--mom-rlc-net --mom-rlc-inductance-nh` (#988), and `klt mom` can solve one (#797), but nothing in `--parasitics` derives it | `model.frequency` |
 | Frequency dependence (skin effect, distributed T-line behaviour) | ❌ quasi-static, one frequency-independent R and C | `model.frequency` |
-| Temperature / corner dependence of R and C | ❌ single nominal coefficient set per PDK; no corner axis | `decks/sky130.py:951` (one `LayerRC` per level) |
+| Temperature / corner dependence of R and C | GF180MCU supports four interconnect RC corners. Other decks use nominal coefficients. Temperature-dependent scaling remains open. | [GF180MCU corner selection](../cli/extract.md#selecting-a-gf180mcu-interconnect-corner) |
 | Device junction capacitance | ✅ **delegated** to the device model via `AS`/`AD`/`PS`/`PD`; deliberately not double-counted here (#226, #695) | `docs/cli/extract.md` → conductor roles |
 
 Two of these deserve emphasis because they are easy to misread:
@@ -215,7 +221,7 @@ of the five (#760, #976), with the scoping each carries given in the table:
 |---|---|---|---|
 | `defaultareacap` | area cap to the substrate plane | `allm1 metal1 25.78` aF/µm² | ✅ `cap_area_ff_um2` |
 | `defaultperimeter` | fringe cap from an edge to the substrate plane | `allm1 metal1 40.57` aF/µm | ✅ `cap_perim_ff_um` |
-| `defaultsidewall` | **lateral** coupling between same-plane conductors | `allm1 metal1 44 0.25` | ⚠️ **first parameter only**, as `metal_sidewalls` (#976) — sky130 and gf180mcu decks (#5742), and only for `--critical-net` pairs; the second parameter is still unread (see the caution below) |
+| `defaultsidewall` | **lateral** coupling between same-plane conductors | `allm1 metal1 44 0.25` | ⚠️ **first parameter only**, as `metal_sidewalls` (#976) — sky130, gf180mcu (#5742) and sg13g2 (#9653) decks, and only for `--critical-net` pairs; the second parameter is still unread (see the caution below) |
 | `defaultoverlap` | **vertical** plate coupling to a specific lower plane | `allm1 metal1 allli locali 114.20` aF/µm² | ✅ `metal_overlaps` (#760) — read unconditionally under `--parasitics` |
 | `defaultsideoverlap` | fringe from an edge down onto a specific lower plane | `allm1 metal1 allli locali 59.50` aF/µm | ❌ — Stage 2c, not started |
 
@@ -267,6 +273,47 @@ minimum itself because a `separation_check(d)` only reports edges *closer
 than* `d`, so a lookback of exactly the legal minimum could only ever
 fire on a DRC-illegal layout; the measured `gcd` corpus evidence behind
 the 2× choice is recorded on sky130's own table (`decks/sky130.py`).
+
+#### sg13g2 transcription (#9653)
+
+The sg13g2 `metal_sidewalls` table (in `decks/sg13g2_parasitics.py`) is
+transcribed from `ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech` in
+IHP-GmbH/IHP-Open-PDK (Apache License 2.0) at `sg13g2.py`'s pinned commit
+`_IHP_OPEN_PDK_COMMIT`, `5cccb161f7492697cfa52eb14dc03beb00bdca9e` (the
+v0.3.0 tag) — the same source and nominal `variants ()` corner block
+(lines 189-502) the deck's `metals` and `metal_overlaps` entries are cited
+from. The file's other two corner blocks (`variants (hrhc),(lrhc)` at lines
+503-812 and `variants (hrlc),(lrlc)` at lines 813-1120) repeat the same
+aliases with different numbers and are deliberately not read, the corner
+discipline `metal_overlaps` already follows:
+
+| `EXTRACTION_DECK.metals` level | magic alias | `.tech` line | `defaultsidewall` (aF/µm) |
+|---|---|---|---|
+| Metal1 | `allm1 metal1` | 212 | 28.735 |
+| Metal2 | `allm2 metal2` | 238 | 40.981 |
+| Metal3 | `allm3 metal3` | 269 | 37.679 |
+| Metal4 | `allm4 metal4` | 305 | 49.526 |
+| Metal5 | `allm5 metal5` | 346 | 53.129 |
+| TopMetal1 | `allm6 metal6` | 392 | 162.172 |
+| TopMetal2 | `allm7 metal7` | 443 | 227.323 |
+
+Magic's `metal6`/`metal7` are this deck's TopMetal1/TopMetal2. Only the
+first parameter is transcribed (aF/µm ÷ 1000 → fF/µm, the
+`cap_perim_ff_um` convention); the second parameter remains the open
+question above. No level is left without a coefficient: the pinned release
+publishes a row for each of the seven.
+
+The lookback distances follow the same **2× each level's own same-layer
+minimum-spacing rule** convention, read from this deck's own rules
+(`sg13g2.DECK`; upstream `M1.b`, `Mn.b`, `TM1.b`, `TM2.b`) rather than from
+magic's second parameter: `metal1.space.1` 0.18 µm → 0.36 µm,
+`metal2-5.space.1` 0.21 µm → 0.42 µm, `topmetal1.space.1` 1.64 µm →
+3.28 µm and `topmetal2.space.1` 2.00 µm → 4.00 µm.
+
+A 2× lookback still misses a bus drawn at several times the minimum spacing
+on purpose (matched or phase buses, a quiet analog net kept away from a
+switching one). That is a property of the lookback model shared with sky130
+and gf180mcu, not of this table, and is outside #9653.
 
 ### 1.5 What the measurements say the model *is* **[REPO-RUN]**
 
@@ -496,6 +543,23 @@ claims an improvement it cannot grade.
 feature, not a stepping stone, and `--parasitics` must stay opt-in and
 additive per #216's accepted interface decision **[REPO]**.
 
+**Stage 0 refinement — status: landed (#9918).** On a lumped net whose legs
+mix MOS gates with non-gate terminals, Pass 1 measures the dead-end part of
+the poly term from the geometry. It traces paths between non-gate ports through
+continuous poly, including gate stripes, then measures only poly outside the
+channels. The star keeps dead-end poly off the non-gate legs: the rest of the total keeps the position weights over every leg
+and the dead-end part is re-weighted over the gate legs alone. Poly that
+carries current between two non-gate ports stays on the backbone. The legs
+still sum to `resistance_ohm`, which is still the series sum; the ladder still
+conserves it; every other net's legs are byte-identical. The per-net
+`parasitics.nets[].integrity.poly_dominance` block reports every net with a
+non-gate terminal whose poly term exceeds its metal term, as `flagged` gate
+poly or `expected` resistor routing. The test is topological and one-sided:
+a branch is dropped only when it hangs off a single mesh cell of the path, so a
+branch with a wider neck, or a fragment that cannot be meshed, stays on the
+backbone; the geometry-derived answer to those cases remains the resistance
+graph (§3.D) and `klt pex --resistance-network`.
+
 ### Stage 1 — the measurement scaffolding (prerequisite, not this document's to build)
 
 **Shipped as `klt pex` (Epic #709 Phase 1a; Epic #709 closed, 2026-11-13
@@ -678,7 +742,9 @@ flag), and increment 4's cross-level scalar substitution landed as #2983
 consumed by `klt pex` in #4037. Increment 4's remaining items — graph-aware
 ladder segments, per-node capacitance, and the magic `extresist` measurement —
 were not traced for this status pass. The text below is the original design
-record, unchanged.
+record, unchanged. A later update: the multi-terminal netlist step landed as
+`klt pex --resistance-network` (#6899, §3.D3's "Stage 3 netlist step" note);
+graph-aware ladder segments and per-node capacitance are still open.
 
 **Status at filing: design and fixture specification only (2026-10-06).** No solver is
 implemented by this section and no extraction number changes. Verified against
@@ -931,6 +997,9 @@ test-only). The solve is `solve_ir_drop`'s pure-Python sparse CG over
 adjacency lists, and its default iteration cap is `max(500, 10*n)`.
 Exceeding a bound yields diagnostic `graph_too_large` (with the counts) and
 the legacy scalar stands; the builder never truncates silently.
+Since #6964 a caller raises any of these four bounds for one run with `klt
+extract` / `klt pex --resistance-graph-max-{terminals,cells,nodes,edges}`;
+the defaults above are unchanged and the diagnostic names the value applied.
 
 **Failure behaviour.** Geometry or coefficient problems never raise and never
 change the legacy output. Each produces a diagnostic with a stable code and
@@ -1000,6 +1069,31 @@ scalar is the series sum, the ladder inherits the bias. If a graph-derived
 scalar is later substituted, the ladder consumes it unchanged and its
 conservation tests stay valid; a graph-aware ladder (segments taken from graph
 edges) is the later Stage 3 netlist step, not part of the DC increments.
+
+**Stage 3 netlist step — status: landed for the multi-terminal case
+(#6899).** `klt pex --resistance-network` (requires `--resistance-graph`)
+writes the **Kron-reduced terminal network** of the solved graph in place
+of the star for every net whose graph solved `ok` with three or more
+terminals and whose device terminals map one-to-one onto its graph
+terminals (`extract_resistance_network.reduce_terminal_network`: with `R`
+the pair matrix and `J = I - 11^T/T`, the reduced Laplacian is
+`pinv(-0.5 J R J)`, one resistor per surviving terminal pair — dense, at
+most `T(T-1)/2` = 2016 at the 64-terminal cap, only numerically-zero
+conductances dropped and a drop that would disconnect the terminals refused
+as `pair_resistance_unavailable`, so every written network reproduces every
+pair value; terminals of one device share its position and fall back as
+`terminal_mismatch`).
+This is deliberately *not* a graph-aware ladder: it replaces the star, not
+the `--distributed-rc` chain (the `--resistance-graph` +
+`--distributed-rc` refusal still stands; per-segment ladders taken from
+graph edges remain open). Two-terminal graph nets keep #4037's
+`selected_resistance_ohm` scalar; every other net keeps its established
+model with a per-net reason in `resistance_graph.network` (the #5747
+vocabulary plus `terminal_mismatch` / `mom_rlc_override` /
+`parasitic_variant`). Ground capacitance splits equally across the
+terminal nodes (first increment; per-node capacitance from the graph is
+still the open question below). Per-node capacitance and a graph-aware
+ladder remain the residual gaps of this step.
 
 ##### 3.D4 Fixture matrix
 
@@ -1237,7 +1331,8 @@ Each increment is separately mergeable; none changes default output.
 
 ### Summary
 
-State column as of 2026-11-13 (`main` @ `d9bc36811`); it matches the per-stage
+State column as of 2026-11-13 (`main` @ `d9bc36811`), except the 2b row, which
+was re-verified 2026-12-10 (`main` @ `f65c2f695`); it matches the per-stage
 sections above and the status block at the top of this document.
 
 | Stage | State | Enabled by | Fidelity gain over Stage 0 | Cost | Primary measurement | Blocked on |
@@ -1245,7 +1340,7 @@ sections above and the status block at the top of this document.
 | **0** lumped ground C + star R | **shipped** | `klt extract --parasitics` | baseline | — | — | — |
 | **1** measurement scaffolding | **shipped** (Epic #709 Phase 1a) | `klt pex` | none (enables all) | owned by #709 | is the measurement | — |
 | **2a** vertical overlap C | **shipped** (#760) | `--parasitics` (unconditional, decks curating `metal_overlaps`) | 2.1× on the crossover term; first non-zero coupling path | **low** | magic `ext2spice` cross-check + re-sim delta | — |
-| **2b** lateral sidewall C + fringe shielding | **partial** (#976) — critical nets only, sky130 only, no fringe-shielding deduction | `--critical-net` (with `--parasitics`) | **largest** — touches 93.5% of reported C | medium | magic cross-check + crosstalk bench | 2a's plumbing |
+| **2b** lateral sidewall C + fringe shielding | **partial** (#976) — critical nets only, on decks curating `metal_sidewalls` (sky130, gf180mcu (#5742) and sg13g2 (#9653)), no fringe-shielding deduction | `--critical-net` (with `--parasitics`) | **largest** — touches 93.5% of reported C | medium | magic cross-check + crosstalk bench | 2a's plumbing |
 | **2c** side-overlap fringe | **not started** | — | small refinement; completes the coefficient set | low (after 2a/2b) | per-net total-C agreement with magic | 2a, 2b |
 | **3** distributed RC | **partial** (#977) — ladder from existing lumped totals, critical nets only; §3.D resistance graph shipped (#2982, #2983) | `--distributed-rc` (requires `--critical-net`); `--resistance-graph` / `--resistance-graph-r-cut` | removes ~2× single-section delay bias; fixes branch-count R bias | **high** | node-solve + `extresist` cross-check; R-bound canary row | 2 (ordering), #709 for re-sim claims |
 | **4** quasi-static field solve | **partial** — solver shipped as its own verb (#718, #719, #797), plus an opt-in single-net ground-C cross-check/replacement in `klt extract`; not an automatic or whole-layout oracle for Stages 2–3 | `klt mom`; `klt extract --mom-net` for one net's ground C (#798); `klt pex --mom-rlc-net` to splice a solved net's R/L/C (#988) | bounded error; the oracle for 2–3 | highest | #719's closed-form + convergence criteria | #718 |
@@ -1413,6 +1508,14 @@ leaves 2b as a pure geometry-and-coefficients follow-on.
   exactly. `tests/test_extract.py::test_gcd_parasitics_coupling_magnitude`
   therefore asserts the rigorous ceiling and the measured band, not the
   provisional floor.
+
+  **Corrected by #9516:** the "collapse to one node downstream" premise was
+  wrong — KLayout's SPICE writer keeps same-labelled islands apart as
+  `VGND`, `VGND$1`, … — and keying pairs by name silently merged distinct
+  islands' capacitors. Pairs are now keyed by `net_id`, so the same-named
+  share is a real coupling capacitor between two distinct nodes instead of
+  being left on ground; see `docs/cli/extract.md`'s "Coupling is per net
+  *object*" bullet for the current model.
 - **Independent geometry cross-check:** per-net coupling capacitance compared
   against magic `ext2spice`'s own coupling caps on the identical GDS, with
   the agreement tolerance stated and the circularity caveat from §4 recorded

@@ -7,7 +7,10 @@ the manifest-entry plumbing (:func:`select_entry`, :func:`hash_file`,
 
 Re-hashes manifest entries against files under a root -- no broker call, no
 network, no credential; the semantics and exit codes are documented in
-``docs/cli/artifact.md`` (§ Local verification).
+``docs/cli/artifact.md`` (§ Local verification). :func:`entry_path_under_root`,
+the check that keeps a manifest ``name`` inside that root, is shared with the
+whole-manifest restore of ``klt artifact get --all``
+(:mod:`artifact_restore`, issue #9017).
 """
 
 from __future__ import annotations
@@ -28,13 +31,34 @@ def _local_root_for(path: str) -> str:
     )
 
 
+def entry_path_under_root(
+    name: str, root: str, root_real: str, *, what: str = "verify root"
+) -> str:
+    """The file a manifest entry ``name`` names under ``root``: ``root/name``
+    normalized. A ``name`` that would resolve outside the root (an absolute
+    path, a ``..`` climb, a symlink escape) is refused with
+    ``name_escapes_root`` before anything is read or written there; ``what``
+    names the root in the refusal. ``klt artifact get --all`` shares the
+    check for its output directory (:mod:`artifact_restore`, issue #9017)."""
+    candidate = os.path.normpath(os.path.join(root, name))
+    resolved = os.path.realpath(candidate)
+    if os.path.isabs(name) or (
+        resolved != root_real and not resolved.startswith(root_real + os.sep)
+    ):
+        raise ArtifactError(
+            f"manifest entry name {name!r} resolves outside the {what}",
+            "name_escapes_root",
+            {"name": name, "root": root_real, "resolved": resolved},
+        )
+    return candidate
+
+
 def _verify_entry_local(
     entry: dict[str, Any], root: str, root_real: str
 ) -> dict[str, Any]:
     """Re-hash one entry in place under ``root``. An entry with no ``name``
     cannot resolve to a file and is reported as ``no_name``; a ``name`` that
-    would resolve outside the root (an absolute path, a ``..`` climb, a
-    symlink escape) refuses the run before anything is read."""
+    would resolve outside the root refuses the run before anything is read."""
     result: dict[str, Any] = {
         "sha256": entry["sha256"],
         "name": entry.get("name"),
@@ -43,16 +67,7 @@ def _verify_entry_local(
     name = entry.get("name")
     if not name:
         return {**result, "status": "no_name"}
-    candidate = os.path.normpath(os.path.join(root, name))
-    resolved = os.path.realpath(candidate)
-    if os.path.isabs(name) or (
-        resolved != root_real and not resolved.startswith(root_real + os.sep)
-    ):
-        raise ArtifactError(
-            f"manifest entry name {name!r} resolves outside the verify root",
-            "name_escapes_root",
-            {"name": name, "root": root_real, "resolved": resolved},
-        )
+    candidate = entry_path_under_root(name, root, root_real)
     result["path"] = candidate
     if not os.path.isfile(candidate):
         return {**result, "status": "absent"}

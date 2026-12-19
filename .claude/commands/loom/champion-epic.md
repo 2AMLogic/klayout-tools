@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Champion: Epic Evaluation Context
 
 This file contains epic evaluation instructions for the Champion role. **Read this file when Priority 4 work is found (epic proposals).**
@@ -355,20 +358,37 @@ THIS_REPO=$(git remote get-url origin 2>/dev/null \
   | sed -E 's#^(git@[^:]+:|https?://[^/]+/)##; s#\.git$##')
 discover_epic_children "$THIS_REPO" "$EPIC_NUMBER"
 EPIC_BODY=$(printf '%s\n' "$EPIC_JSON" | jq -r '.body // ""')   # fetched by the guard above
+
+# Step 0a routing (matches the table below; executable so tests exercise it directly):
+if [ "$EPIC_CHILD_DISCOVERY_COMPLETE" != "yes" ]; then
+  STEP0A_OUTCOME=incomplete
+elif [ "$EPIC_CHILD_STRONG_OPEN" -gt 0 ]; then
+  STEP0A_OUTCOME=open-containment
+elif [ "$EPIC_CHILD_WEAK_OPEN" -gt 0 ]; then
+  STEP0A_OUTCOME=downgraded-weak-open
+elif [ "$EPIC_CHILD_STRONG_CLOSED" -gt 0 ]; then
+  STEP0A_OUTCOME=completion-candidate
+elif [ "$EPIC_CHILD_WEAK_CLOSED" -gt 0 ]; then
+  STEP0A_OUTCOME=low-confidence-weak-closed
+else
+  STEP0A_OUTCOME=undecomposed
+fi
 ```
 
 **Do NOT substitute "Detecting Phase Completion" below for this.** That query
-matches `<!-- loom:epic:N:phase:M -->`, so it sees only children Step 3 created
-— exactly what an epic decomposed some other way lacks. Depending on the marker
+matches `<!-- loom:epic:N:phase:M -->` or an `[Epic #N] Phase M` title, and it
+is scoped to a single phase — so it sees only Champion-style phase children,
+exactly what an epic decomposed some other way lacks. Depending on that query
 here would reproduce the #6516 blind spot.
 
 | Discovery result | Outcome |
 |---|---|
-| `STRONG_CLOSED == 0` and `WEAK_CLOSED == 0` — no children found by any source | **Not a completion candidate.** An epic that was never decomposed is exactly what the structural criteria are for → continue to Step 1 |
-| `STRONG_OPEN > 0` — containment children still open | Not complete → continue to **Step 0.5**, which stands the epic down if those children were created by someone other than Step 3 (#7666); an epic Champion decomposed itself falls through Step 0.5 to Step 1, and "Phase Progression" handles its next phase |
-| `EPIC_CHILD_DISCOVERY_COMPLETE=no` — a source read failed or a list was truncated (#10935) | **Never a completion candidate**, whatever the counts say (they are a lower bound: the open child that was missed is exactly the sky130-sar-adc#23 / #103 failure). End the pass for this epic with no close, no comment and no label; the next pass re-runs discovery. Do not file a verification child for a transient read failure |
-| `STRONG_OPEN == 0` and `STRONG_CLOSED > 0` (discovery complete) | **Completion candidate** → 0b |
-| No strong children at all, but `WEAK_OPEN == 0` and `WEAK_CLOSED > 0` | **Low-confidence candidate**: prose references only, containment never established → 0c's operator ask, **never** an autonomous close |
+| `EPIC_CHILD_DISCOVERY_COMPLETE=no` — a source read failed or a list was truncated (#10935) | **Never a completion candidate** (`incomplete`), whatever the counts say (they are a lower bound: the open child that was missed is exactly the sky130-sar-adc#23 / #103 failure). End the pass for this epic with no close, no comment and no label; the next pass re-runs discovery. Do not file a verification child for a transient read failure |
+| `STRONG_OPEN == 0`, `STRONG_CLOSED == 0`, `WEAK_OPEN == 0`, and `WEAK_CLOSED == 0` — no children found by any source (discovery complete) | **Not a completion candidate** (`undecomposed`). An epic that was never decomposed is exactly what the structural criteria are for → continue to **Step 0.5** (which declines unless the author declared a tracking epic, #13874) and on to Step 1 |
+| `STRONG_OPEN > 0` — containment children still open (discovery complete) | Not complete (`open-containment`) → continue to **Step 0.5**, which stands the epic down if those children were created by someone other than Step 3 (#7666); an epic Champion decomposed itself falls through Step 0.5 to Step 1, and "Phase Progression" handles its next phase |
+| `STRONG_OPEN == 0` and `STRONG_CLOSED > 0` and `WEAK_OPEN == 0` (discovery complete) | **Completion candidate** (`completion-candidate`) → 0b |
+| `STRONG_OPEN == 0` and `WEAK_OPEN > 0` (discovery complete — whether `STRONG_CLOSED > 0` or `STRONG_CLOSED == 0`, and whatever `WEAK_CLOSED` is) — no open containment child, yet an open issue names this epic without containment: a `[Epic #N] Phase M`-titled child that lacks the `loom:epic-phase` label (source (a) cannot list it, #15861) or a prose `Epic #N` mention | **Downgraded candidate** (`downgraded-weak-open`): the open reference may be a real phase child (including when it is the epic's only found child, or paired with closed weak references) → 0c's operator ask naming the open references (`$EPIC_CHILD_WEAK_OPEN_NUMS`), **never** an autonomous close |
+| `STRONG_OPEN == 0`, `STRONG_CLOSED == 0`, `WEAK_OPEN == 0`, and `WEAK_CLOSED > 0` (discovery complete) | **Low-confidence candidate** (`low-confidence-weak-closed`): prose references only, containment never established → 0c's operator ask, **never** an autonomous close |
 
 #### 0b. Verify the deliverables the epic itself names
 
@@ -392,10 +412,11 @@ done
 
 An epic naming no path-shaped deliverable satisfies this vacuously — the same
 evidence standard "Epic Completion" below closes on. A **non-empty** `$MISSING`
-downgrades the candidate to 0c's operator ask, which must name the missing path
-and must **not** assert completion. The grep is a floor: if you can *see* the
-epic promising an artifact it did not capture, verify that too, and ask rather
-than close when you cannot.
+downgrades the candidate to 0c's **verification child**, whose body names the
+missing path (0c fills `$UNCERTAINTY` from `$MISSING`) — a route to an agent, not
+an operator ask — and must **not** assert completion. The grep is a floor: if you
+can *see* the epic promising an artifact it did not capture, verify that too, and
+ask rather than close when you cannot.
 
 #### 0c. Close, or ask the operator to
 
@@ -403,7 +424,7 @@ When it cannot close, route the residue to an agent first and to the operator on
 
 Close autonomously only when **all four** hold (and `EPIC_CHILD_DISCOVERY_COMPLETE=yes`, 0a):
 
-1. `STRONG_OPEN == 0` and `STRONG_CLOSED > 0` (0a's completion candidate — containment, not prose).
+1. `STRONG_OPEN == 0` and `STRONG_CLOSED > 0` and `WEAK_OPEN == 0` (0a's completion candidate — containment, not prose, and no open reference).
 2. `$MISSING` is empty (0b).
 3. The epic carries none of `loom:blocked`, `loom:operator`, `loom:frozen`.
 4. No comment on the epic raises outstanding **content** work dated after the last child closed. Champion's own structural verdicts (`<!-- champion:epic-verdict:body-* -->` / "Epic Needs Revision") explicitly do **not** count — those are the format gate this step supersedes, and treating them as objections would restore the deadlock through the back door.
@@ -418,6 +439,17 @@ and `EPIC_CHILD_DISCOVERY_COMPLETE=yes` still apply) and the epic closes;
 decision as `judgement`. Without this rule the verification child would dedupe on
 `EXISTING` forever and the epic would stall with no close, no ask and no hold.
 
+**0a routes; 0c writes only on 0a's say-so.** The block gates every write on
+`$STEP0A_OUTCOME`, the variable 0a's block publishes, and writes nothing unless
+it is one of the three outcomes 0a's table sends here (`completion-candidate`,
+`downgraded-weak-open`, `low-confidence-weak-closed`). `undecomposed`,
+`incomplete` and `open-containment` belong to other steps, so an agent that runs
+0c on such an epic anyway gets no close, no operator ask and no child — an ask
+there would add `loom:operator` and hold the very decomposition the epic still
+needs (#15887). Run 0a's block and this one in the **same shell**: with
+`STEP0A_OUTCOME` unset — 0a's block did not run there — this block fails closed
+and writes nothing.
+
 ```bash
 VERIFY_MARKER="<!-- champion:epic-verification-child:$EPIC_NUMBER -->"
 # none | open | completed | not-planned — the newest marker-carrying child decides.
@@ -431,14 +463,59 @@ VERIFY_STATE=$(gh issue list --state=all --limit=50 --search "\"champion:epic-ve
 #   machine-checkable — 0b's non-empty $MISSING, or a verification the epic body
 #     itself states ("verify that …", "confirm …"; set it by hand and name the
 #     check in $UNCERTAINTY).
-#   judgement — everything else (criterion 4's comment, prose-only containment).
+#   judgement — everything else (criterion 4's comment, prose-only containment,
+#     an open weak reference: WEAK_OPEN > 0).
 RESIDUE_KIND=judgement
-[ -n "$MISSING" ] && RESIDUE_KIND=machine-checkable
-[ "$VERIFY_STATE" = "not-planned" ] && { RESIDUE_KIND=judgement; UNCERTAINTY="the verification child was closed as not planned, so the check never ran. ${UNCERTAINTY:-}"; }
+if [ -n "${MISSING:-}" ]; then RESIDUE_KIND=machine-checkable; fi
+if [ "$VERIFY_STATE" = "not-planned" ]; then
+  RESIDUE_KIND=judgement
+  UNCERTAINTY="the verification child was closed as not planned, so the check never ran. ${UNCERTAINTY:-}"
+fi
 
-CLOSE_DIRECTLY=yes   # only when all four hold (or VERIFY_STATE=completed waives 2 and 4); any doubt at all makes it "no"
+# Enforce criterion 1, discovery completeness, and verification state in code
+# before any close (#15861). A caller may pre-set CLOSE_DIRECTLY=no (e.g. for
+# criterion 3 or 4); any shell-verifiable failure below forces CLOSE_DIRECTLY=no.
+CLOSE_DIRECTLY="${CLOSE_DIRECTLY:-yes}"
+WEAK_REFS=""
+if [ "${EPIC_CHILD_WEAK_OPEN:-0}" -gt 0 ]; then
+  CLOSE_DIRECTLY=no
+  RESIDUE_KIND=judgement
+  WEAK_REFS="${EPIC_CHILD_WEAK_OPEN_NUMS:-($EPIC_CHILD_WEAK_OPEN open)}"
+  UNCERTAINTY="open weak reference(s) $WEAK_REFS name Epic #$EPIC_NUMBER without containment (may be an unlabelled phase child). ${UNCERTAINTY:-}"
+elif [ "${EPIC_CHILD_STRONG_CLOSED:-0}" -eq 0 ]; then
+  CLOSE_DIRECTLY=no
+  RESIDUE_KIND=judgement
+  if [ -z "${UNCERTAINTY:-}" ]; then
+    UNCERTAINTY="containment was never established (prose references only)."
+  fi
+fi
+# 0b's missing path(s) lead $UNCERTAINTY so the verification child (or a ranked
+# decision) names what to check; what the branches above recorded follows (#15896).
+if [ -n "${MISSING:-}" ]; then
+  UNCERTAINTY="deliverable path(s) ${MISSING# } not found on origin/${DEFAULT_BRANCH:-main}. ${UNCERTAINTY:-}"
+fi
+if [ -n "${MISSING:-}" ] && [ "$VERIFY_STATE" != "completed" ]; then
+  CLOSE_DIRECTLY=no
+fi
+if [ "$VERIFY_STATE" = "open" ] || [ "$VERIFY_STATE" = "not-planned" ]; then
+  CLOSE_DIRECTLY=no
+fi
 
-if [ "$CLOSE_DIRECTLY" = "yes" ]; then
+# 0a routes, 0c enforces (#15887): the outcome 0a publishes is the single
+# routing source, so this block cannot drift from 0a's table. Only the three
+# outcomes that table sends here may write; incomplete / open-containment /
+# undecomposed are another step's, and an unset value (0a's block did not run
+# in this shell) fails closed.
+case "${STEP0A_OUTCOME:-}" in
+  completion-candidate|downgraded-weak-open|low-confidence-weak-closed) STEP0C_MAY_WRITE=yes ;;
+  *) STEP0C_MAY_WRITE=no ;;
+esac
+
+if [ "$STEP0C_MAY_WRITE" = "no" ]; then
+  # Incomplete discovery, an open containment child (Step 0.5 owns it) or an
+  # undecomposed epic (Step 0.5 → Step 1): no close, no ask, no child.
+  :
+elif [ "$CLOSE_DIRECTLY" = "yes" ]; then
   # Same close as "Epic Completion" below, reached without a phase marker.
   gh issue close "$EPIC_NUMBER" --comment "<!-- champion:epic-completion-close -->
 **Champion: Epic Complete — Closing**
@@ -453,7 +530,8 @@ else
   #     states ("verify that …", "confirm …"): an agent can run it → route to an
   #     agent as a verification child. NEVER a bare loom:operator.
   #   judgement — criterion 4's outstanding-content comment, prose-only
-  #     containment, or an acceptance call: → a ranked operator decision.
+  #     containment, an open weak reference (0a's downgraded candidate), or an
+  #     acceptance call: → a ranked operator decision.
   if [ "$RESIDUE_KIND" = "machine-checkable" ]; then
     # One child per epic: VERIFY_STATE != none means one was already routed (open: wait;
     # completed: CLOSE_DIRECTLY above already closed the epic).
@@ -470,35 +548,54 @@ Every child of epic #$EPIC_NUMBER is closed (discovered via: $EPIC_CHILD_SOURCES
   else
     DECISION_MARKER="<!-- champion:epic-completion-ask -->"
     printf '%s\n' "$EPIC_JSON" | jq -e --arg m "$DECISION_MARKER" \
-      '.comments[] | select(.body | contains($m))' >/dev/null || {
+      '.comments[]? | select((.body // "") | contains($m))' >/dev/null || {
       DECISION_FILE=$(mktemp)
+      if [ "${EPIC_CHILD_WEAK_OPEN:-0}" -gt 0 ]; then
+        if [ "${EPIC_CHILD_STRONG_CLOSED:-0}" -gt 0 ]; then
+          DECISION_QUESTION="Epic #$EPIC_NUMBER has every containment child closed, but open weak reference(s) ($WEAK_REFS) remain — close it?"
+        else
+          DECISION_QUESTION="Epic #$EPIC_NUMBER has open weak reference(s) ($WEAK_REFS) and no containment children — keep it open or close it?"
+        fi
+        DECISION_REC="b"
+      elif [ "${EPIC_CHILD_STRONG_CLOSED:-0}" -eq 0 ]; then
+        DECISION_QUESTION="Epic #$EPIC_NUMBER has only closed weak references (no containment children) — close it?"
+        DECISION_REC="a"
+      else
+        DECISION_QUESTION="Epic #$EPIC_NUMBER has every containment child closed — close it?"
+        DECISION_REC="a"
+      fi
       # jq --arg, not a heredoc: $UNCERTAINTY can quote a comment ("/newlines).
-      jq -n --arg n "$EPIC_NUMBER" --arg src "$EPIC_CHILD_SOURCES" --arg u "${UNCERTAINTY:-}" '{
-        question: "Epic #\($n) has every found child closed — close it?",
+      jq -n --arg n "$EPIC_NUMBER" --arg src "$EPIC_CHILD_SOURCES" --arg u "${UNCERTAINTY:-}" \
+        --arg q "$DECISION_QUESTION" --arg rec "$DECISION_REC" '{
+        question: $q,
         context: "Children found via: \($src). \($u)",
         options: [
           {id: "a", label: "Close the epic as delivered",
-           why: "Matches the closed children; right if the residue named above is out of scope for the epic."},
+           why: "Right if the epic is delivered and the residue named above is out of scope."},
           {id: "b", label: "Keep it open and name what is outstanding",
            why: "Right if the residue is real work; costs one more decomposition round."}],
-        recommended: "a"}' > "$DECISION_FILE"
+        recommended: $rec}' > "$DECISION_FILE"
       loom-daemon operator-decision apply "$EPIC_NUMBER" --input "$DECISION_FILE" \
         && ./.loom/scripts/post-comment.sh "$EPIC_NUMBER" --body "$DECISION_MARKER
-**Champion: This Epic Looks Complete — Close?** Posted as a ranked decision above.
+**Champion: Epic Completion Needs Operator Decision** — Posted as a ranked decision above.
 
 ---
 *Automated by Champion role*"
+      rm -f "$DECISION_FILE"
     }
   fi
 fi
 ```
 
 `$UNCERTAINTY` is the one specific reason this is not a close — 0b's missing
-path, "containment was never established (prose references only)", or criterion
-4's outstanding-content comment. A bare "not confident" does not satisfy it.
+path, "containment was never established (prose references only)", 0a's open
+weak reference (`WEAK_OPEN > 0`: populated automatically from
+`$EPIC_CHILD_WEAK_OPEN_NUMS` — an unlabelled `[Epic #N] Phase M` child may be a
+real phase of this epic, #15861), or criterion 4's outstanding-content comment.
+A bare "not confident" does not satisfy it.
 `$RESIDUE_KIND` is assigned in the block above: `machine-checkable` for 0b's
 non-empty `$MISSING` and for a verification the epic body itself states;
-`judgement` for prose-only containment
+`judgement` for prose-only containment, an open weak reference,
 and criterion 4. When unsure, it is `judgement` — but still a ranked decision,
 never a bare `loom:operator` (a hold with no `decision` block is what #10935
 removes).
@@ -521,11 +618,12 @@ defined by:
 | Verification child closed as completed (`VERIFY_STATE=completed`), no other open child | Autonomous close — criteria 2 and 4 waived for the residue it covered (#10935) |
 | Verification child closed as not planned | Ranked `operator-decision`, `judgement` residue. **No** close |
 | Only prose "Epic #N" references, all closed | Ranked `operator-decision` (2–4 options). **No** close, no bare `loom:operator` |
+| No open containment child (every containment child closed, or none at all), and an open issue names `Epic #N` without containment — an unlabelled `[Epic #N] Phase M` child (#15861, including when it is the epic's only child or alongside closed weak references) or a prose mention (`STRONG_OPEN == 0`, `WEAK_OPEN > 0`) | Ranked `operator-decision`, `judgement` residue, naming the open references (`$EPIC_CHILD_WEAK_OPEN_NUMS`). **No** close |
 | Open child linked only by `<!-- loom:parent #N -->` or the epic's park record (the sky130-sar-adc#23 shape) | Counted as a strong open child → no completion ask; Step 0.5 stands down |
 | A discovery source read failed, or the task list exceeds the cap (`EPIC_CHILD_DISCOVERY_COMPLETE=no`) | No close, no ask, no label this pass; retried next pass |
-| No children found by any source (undecomposed epic) | Falls through Step 0.5 (no children, does not fire) → Step 1 → Step 2's 6 criteria, byte-for-byte the pre-existing behavior |
-| One child still open, **carrying a phase marker** (Champion decomposed it) | Falls through Step 0.5 to Step 1; "Phase Progression" unaffected |
-| One child still open, **discovered without any phase marker** (Curator decomposition / sub-issues / task list) | Step 0.5's tracking-umbrella stand-down: one comment per body hash, then silence. **No** structural evaluation, no `loom:operator` (#7666) |
+| No children found by any source (all four counts zero — undecomposed epic) | Falls through Step 0.5 (no children, does not fire) → Step 1 → Step 2's 6 criteria, byte-for-byte the pre-existing behavior. Running 0c's block on it anyway writes nothing (`undecomposed`, #15887) |
+| One `loom:epic-phase` child still open, **carrying a phase marker or an `[Epic #N] Phase M` title** (a Champion-style phase issue, #15856; without `loom:epic-phase`, a title-only match is weak — see the `WEAK_OPEN > 0` row above) | Falls through Step 0.5 to Step 1; "Phase Progression" unaffected |
+| One strong child still open, **discovered without a `loom:epic-phase` phase marker or labelled `[Epic #N] Phase M` title** (Curator decomposition / sub-issues / task list) | Step 0.5's tracking-umbrella stand-down: one comment per body hash, then silence. **No** structural evaluation, no `loom:operator` (#7666) |
 
 **Invariants a future edit must preserve:**
 
@@ -534,7 +632,12 @@ defined by:
 - **Discovery stays marker-independent.** Narrowing 0a back to the phase-marker
   query re-blinds the check to every epic Champion did not decompose itself.
 - **Nothing closes on prose alone.** Weak (`Epic #N` mention) evidence may only
-  reach the operator ask; autonomous closure requires containment.
+  reach the operator ask; autonomous closure requires containment. The same
+  holds in the other direction: an *open* weak reference (`WEAK_OPEN > 0` with
+  `STRONG_OPEN == 0`, e.g. an unlabelled `[Epic #N] Phase M` child, #15861 —
+  whether containment children are closed or absent) routes to that operator
+  ask naming the open issue numbers — a completion candidate needs
+  `WEAK_OPEN == 0`.
 - **A failed or truncated read is never "no children".** Discovery that did not
   complete must not reach 0b/0c's close, however many children closed (#10935).
 - **The operator is asked only through a ranked decision.** A machine-checkable
@@ -542,6 +645,10 @@ defined by:
   through `operator-decision apply`. A bare `loom:operator` is neither.
 - **Absence of children is undecomposed, not done.** All-zero counts must route
   to Step 0.5 (which declines) and on to Step 1, never to 0c.
+- **0c writes only on 0a's say-so.** 0c's block gates its writes on
+  `$STEP0A_OUTCOME`, never on a predicate it re-derives from the counts, so
+  0a's table and 0c's enforcement are one list (#15887). An unset value fails
+  closed.
 
 ### Step 0.5: Tracking-Umbrella Stand-Down — an already-decomposed epic is not awaiting decomposition (#7666)
 
@@ -554,6 +661,10 @@ Step 0a's discovery, stands such an epic down with its own
 `champion:epic-tracking-umbrella:body-*` marker (once per body hash, no
 counter, no operator routing), and ends the pass. An epic Champion decomposed
 itself (`phase-marker` source) or an undecomposed one falls through to Step 1.
+An epic whose author put `<!-- loom:tracking-epic -->` alone on a line (outside
+a code fence) is stood down the same way even with no discoverable children
+(#13874). Step 0 can never close that epic (it sees no children), so its note
+says the author or an operator closes it by hand.
 
 ### Step 1: Read the Epic
 
@@ -620,6 +731,19 @@ unrelated). `canonicalize_phase()` maps both forms (`A`/`B`/`C`/… and
 `1`/`2`/`3`/…, case-insensitively) to the same integer; an unrecognized token
 is left as-is so it can never *falsely* collapse into a match.
 
+**Title-identified phase children (#15856)**: the marker query saw only
+children carrying `<!-- loom:epic:N:phase:M -->`. A phase issue filed directly
+— by the operator or another role — commonly carries the `loom:epic-phase`
+label and an exact `[Epic #N] Phase M: …` title but no marker, so this check
+reported `EXISTING_COUNT=0`, and "Detecting Phase Completion" below reported an
+empty phase for a phase that exists (kicad-tools#5784 and #6441). Both call
+sites now read the **same** widened candidate set — every `loom:epic-phase`
+issue, each one's own phase token taken from its marker, else from its anchored
+title. They must be widened together: completion alone would let a title-only
+phase read as complete while this check still saw nothing for phase N+1 and
+created a duplicate set, which is exactly what #6601 added this section to
+prevent.
+
 ```bash
 EPIC_NUMBER=<number>
 PHASE=<N>   # 1 at Step 3; N+1 at "Creating Next Phase Issues"
@@ -647,29 +771,42 @@ CANONICAL_PHASE=$(canonicalize_phase "$PHASE")
 # call sites can never disagree about what "already exists" means. Cached
 # (${GH_READ:-gh}) — this is a content check, not claim arbitration.
 #
-# Search on the epic-number prefix only (`loom:epic:$EPIC_NUMBER:phase`), NOT
-# the exact `:$PHASE` suffix — narrowing to one literal phase string is
-# exactly what missed a differently-formed existing marker for the same
-# phase (#6967). The broader hit set is then narrowed precisely by
-# canonicalized comparison below, so this is strictly more inclusive, never
-# less precise. Includes loom:frozen (dedup).
+# Fetched UNFILTERED by epic and narrowed locally (#15856): the earlier body
+# `--search` for `loom:epic:N:phase` could not return a phase child whose body
+# has no marker. The narrowing #6967 moved out of the query — never ask for
+# one literal phase token, compare canonicalized phase tokens instead — now
+# happens entirely in the filter below, so a differently-formed marker
+# (`phase:B`) and a title-only child are admitted by the same rule. Includes
+# loom:frozen (dedup). `--limit=500` keeps the newest 500 `loom:epic-phase`
+# issues of the whole repository — the bound `discover_epic_children` reads and
+# flags as incomplete; a repository past it is seen here through that window.
 CANDIDATE_PHASE_ISSUES=$(${GH_READ:-gh} issue list \
   --label="loom:epic-phase" \
   --state=all \
   --limit=500 \
-  --search="loom:epic:$EPIC_NUMBER:phase in:body" \
   --json number,title,state,body \
   --jq '.')
 
-# Extract each candidate's own marker phase token and keep only the ones that
-# canonicalize to THIS phase — this is what makes `phase:B` match `PHASE=2`
-# (both canonicalize to 2) while `phase:1` never matches `PHASE=2` (#6967).
+# Each candidate's own phase token decides membership: the body marker's (the
+# historical form), else the digits of an anchored `[Epic #N] Phase M` title
+# (#15856). Canonicalized comparison is what makes `phase:B` match `PHASE=2`
+# (both canonicalize to 2) while `phase:1` never matches `PHASE=2` (#6967),
+# and it parses the whole phase number, so `Phase 10` never counts toward
+# `PHASE=1`. The title must START with `[Epic #<full epic number>] Phase
+# <digits>`: a different parent (`#12` vs epic `#1`) or a mid-title mention
+# never matches, and a letter phase (`Phase B`) or a letter-suffixed one
+# (`Phase 1A`) is not read from a title. `([^0-9A-Za-z]|$)` is jq's `\b`,
+# spelled for sed: the phase digits must end at a non-word character or at
+# the title's end. A candidate carrying neither form is not a phase child of
+# this epic; one carrying both is emitted once, on the marker's phase.
 EXISTING_PHASE_ISSUES=$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq -c '.[]' | while IFS= read -r issue; do
-  MARKER_PHASE=$(printf '%s' "$issue" | jq -r '.body' | \
+  ISSUE_PHASE=$(printf '%s' "$issue" | jq -r '.body' | \
     grep -oE "loom:epic:$EPIC_NUMBER:phase:[A-Za-z0-9]+" | head -1 | \
     sed -E "s/^loom:epic:$EPIC_NUMBER:phase://")
-  [ -z "$MARKER_PHASE" ] && continue
-  if [ "$(canonicalize_phase "$MARKER_PHASE")" = "$CANONICAL_PHASE" ]; then
+  [ -z "$ISSUE_PHASE" ] && ISSUE_PHASE=$(printf '%s' "$issue" | jq -r '.title // ""' | \
+    sed -nE "s/^\[Epic #$EPIC_NUMBER\] Phase ([0-9]+)([^0-9A-Za-z]|$).*/\1/p")
+  [ -z "$ISSUE_PHASE" ] && continue
+  if [ "$(canonicalize_phase "$ISSUE_PHASE")" = "$CANONICAL_PHASE" ]; then
     printf '%s\n' "$issue" | jq 'del(.body)'
   fi
 done | jq -s '.')
@@ -690,7 +827,7 @@ if [ "$EXISTING_COUNT" -gt 0 ]; then
     ./.loom/scripts/post-comment.sh "$EPIC_NUMBER" --body "$STANDDOWN_MARKER
 **Champion: Phase $PHASE Issues Already Exist — Skipping**
 
-Found $EXISTING_COUNT existing issue(s) covering phase $PHASE (canonical form: \`$PHASE_MARKER\` or letter-form — #6967):
+Found $EXISTING_COUNT existing issue(s) covering phase $PHASE (canonical form: \`$PHASE_MARKER\`, letter-form — #6967, or an \`[Epic #$EPIC_NUMBER] Phase $PHASE\` title — #15856):
 
 $ISSUE_LIST
 
@@ -703,8 +840,8 @@ the issues above rather than re-running phase creation.
   # Do NOT run the gh issue create loop below for this phase. Continue to the
   # next epic (Step 3) or fall through to "Epic Completion" (phase progression).
 else
-  # No existing issues carry this phase's marker in any state — proceed with
-  # creation below exactly as documented.
+  # No existing issues carry this phase's marker or title in any state —
+  # proceed with creation below exactly as documented.
   :
 fi
 ```
@@ -913,7 +1050,10 @@ decide whether to create Phase N+1 — one phase at a time. `champion-common.md`
 → "Epic-Aware Blocker Check" Step 2 generalizes the same query across every
 phase of a *different* epic named as a blocker (#5211); **Step 0** answers "is
 *this* epic finished overall" via `discover_epic_children`, since this query
-sees only children Champion created itself (#6516).
+sees only phase children — by marker or `[Epic #N] Phase M` title — and is
+scoped to one phase (#6516). It reads the same candidate set and the same
+phase-token rule as Step 2.75 above; keep the two call sites identical
+(#6967, #15856).
 
 **Idempotency guard on the "not yet complete" branch
 (`champion:epic-phase-progress:*`, #7188)**: a `**Champion: Phase progress
@@ -949,32 +1089,45 @@ canonicalize_phase() {
 }
 CANONICAL_PHASE=$(canonicalize_phase "$PHASE")
 
-# Get all issues with loom:epic-phase that reference this epic, on the
-# epic-number prefix only (NOT the exact `:$PHASE` suffix — narrowing to one
-# literal phase string misses an existing marker in a different form for the
-# same logical phase, #6967). Search for the machine-generated marker emitted
-# into each phase-issue body (see Step 3): `<!-- loom:epic:<epic>:phase:<n> -->`.
-# This is an exact, drift-free token — unlike the old natural-language
-# "Epic: #N Phase: N" phrase, which never matched the "**Epic**: #N" /
-# "**Phase**: 1 of N" prose the body template actually emits. Includes
+# Get every issue with loom:epic-phase — UNFILTERED by epic and by phase,
+# narrowed by the filter below. The earlier `--search` for the marker could
+# not return a phase child whose body has no marker (#15856): one filed
+# directly by the operator or another role with the label and an
+# `[Epic #N] Phase M` title. The machine-generated marker Step 3 emits into
+# each phase-issue body (`<!-- loom:epic:<epic>:phase:<n> -->`) stays the
+# first form read — an exact, drift-free token, unlike the old
+# natural-language "Epic: #N Phase: N" phrase, which never matched the
+# "**Epic**: #N" / "**Phase**: 1 of N" prose the body template actually emits.
+# Asking the forge for one literal phase string is still never done (#6967):
+# the canonicalized comparison below does the narrowing. Includes
 # loom:frozen (dedup).
 CANDIDATE_PHASE_ISSUES=$(gh issue list \
   --label="loom:epic-phase" \
   --state=all \
   --limit=500 \
-  --search="loom:epic:$EPIC_NUMBER:phase in:body" \
-  --json number,state,body \
+  --json number,title,state,body \
   --jq '.')
 
-# Keep only the candidates whose own marker phase token canonicalizes to THIS
-# phase — this is what makes `phase:B` count toward `PHASE=2` (both
-# canonicalize to 2) while `phase:1` never counts toward `PHASE=2` (#6967).
+# A full page was cut at --limit (more than 500 `loom:epic-phase` issues in
+# the repository, newest first): a dropped row may be this phase's open child,
+# so the counts are a lower bound and cannot prove completion — the rule
+# `discover_epic_children` applies to its own copy of this list (#10935).
+PHASE_PAGE_FULL=$([ "$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq 'length')" -ge 500 ] && echo yes || echo no)
+
+# Keep only the candidates whose own phase token canonicalizes to THIS phase:
+# the marker's, else the digits of an anchored `[Epic #N] Phase M` title — the
+# same rule as Step 2.75 above, where it is documented in full (#15856). This
+# is what makes `phase:B` count toward `PHASE=2` (both canonicalize to 2)
+# while `phase:1` never counts toward `PHASE=2` (#6967), and `Phase 10` never
+# toward `PHASE=1`. An issue carrying both forms counts once.
 PHASE_ISSUES=$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq -c '.[]' | while IFS= read -r issue; do
-  MARKER_PHASE=$(printf '%s' "$issue" | jq -r '.body' | \
+  ISSUE_PHASE=$(printf '%s' "$issue" | jq -r '.body' | \
     grep -oE "loom:epic:$EPIC_NUMBER:phase:[A-Za-z0-9]+" | head -1 | \
     sed -E "s/^loom:epic:$EPIC_NUMBER:phase://")
-  [ -z "$MARKER_PHASE" ] && continue
-  if [ "$(canonicalize_phase "$MARKER_PHASE")" = "$CANONICAL_PHASE" ]; then
+  [ -z "$ISSUE_PHASE" ] && ISSUE_PHASE=$(printf '%s' "$issue" | jq -r '.title // ""' | \
+    sed -nE "s/^\[Epic #$EPIC_NUMBER\] Phase ([0-9]+)([^0-9A-Za-z]|$).*/\1/p")
+  [ -z "$ISSUE_PHASE" ] && continue
+  if [ "$(canonicalize_phase "$ISSUE_PHASE")" = "$CANONICAL_PHASE" ]; then
     printf '%s\n' "$issue" | jq 'del(.body)'
   fi
 done | jq -s '.')
@@ -983,18 +1136,26 @@ done | jq -s '.')
 OPEN_COUNT=$(printf '%s\n' "$PHASE_ISSUES" | jq '[.[] | select(.state == "OPEN")] | length')
 CLOSED_COUNT=$(printf '%s\n' "$PHASE_ISSUES" | jq '[.[] | select(.state == "CLOSED")] | length')
 
-if [ "$OPEN_COUNT" -eq 0 ] && [ "$CLOSED_COUNT" -gt 0 ]; then
+if [ "$OPEN_COUNT" -eq 0 ] && [ "$CLOSED_COUNT" -gt 0 ] && [ "$PHASE_PAGE_FULL" = no ]; then
     echo "Phase $PHASE complete! Creating Phase $((PHASE + 1)) issues..."
     # Proceed to "Creating Next Phase Issues" below — this is a state
     # transition, not a repeat status narration, so it is never gated by the
     # idempotency guard below.
 else
-    # Not yet complete. Only post a "Phase progress update" status comment if
-    # the observed state actually changed since the last one (#7188) — sorted
+    # Not yet complete — or the candidate page was truncated
+    # (`PHASE_PAGE_FULL=yes`): an open child may be the row that was cut, so
+    # completion is not proven and the counts below are a lower bound. Only
+    # post a "Phase progress update" status comment if the observed state
+    # actually changed since the last one (#7188) — sorted
     # issue-number sets, not just counts, so two different issues swapping
     # open/closed while the totals happen to match is still seen as a change.
     OPEN_NUMBERS=$(printf '%s\n' "$PHASE_ISSUES" | jq -c '[.[] | select(.state == "OPEN") | .number] | sort')
     CLOSED_NUMBERS=$(printf '%s\n' "$PHASE_ISSUES" | jq -c '[.[] | select(.state == "CLOSED") | .number] | sort')
+
+    # A truncated page makes both counts lower bounds; say so instead of
+    # letting "N total" read as the whole phase.
+    PAGE_NOTE=""
+    [ "$PHASE_PAGE_FULL" = yes ] && PAGE_NOTE=" (lower bound: the candidate list was cut at 500 \`loom:epic-phase\` issues)"
 
     # Any epic-text gate status this phase names (e.g. "2C still unfiled,
     # waiting on X") — the same "Blocked by" reference Step 2.5 above reads.
@@ -1029,7 +1190,7 @@ else
       # unchanged pass can detect the match.
       ./.loom/scripts/post-comment.sh "$EPIC_NUMBER" --body "**Champion: Phase progress update**
 
-Phase $PHASE: $CLOSED_COUNT closed / $((OPEN_COUNT + CLOSED_COUNT)) total — not yet complete.
+Phase $PHASE: $CLOSED_COUNT closed / $((OPEN_COUNT + CLOSED_COUNT)) total$PAGE_NOTE — not yet complete.
 
 $GATE_STATUS
 
@@ -1043,7 +1204,8 @@ fi
 
 | Guard outcome | Next action |
 |---|---|
-| Phase complete (`OPEN_COUNT -eq 0 && CLOSED_COUNT -gt 0`) | Proceed to "Creating Next Phase Issues" below — a state transition, never gated by this guard |
+| Phase complete (`OPEN_COUNT -eq 0 && CLOSED_COUNT -gt 0 && PHASE_PAGE_FULL=no`) | Proceed to "Creating Next Phase Issues" below — a state transition, never gated by this guard |
+| Every candidate is closed but the page was truncated (`PHASE_PAGE_FULL=yes`) | **Not complete** — the open child may be the row `--limit` cut; the not-complete branch runs with lower-bound counts (#15856) |
 | Phase not complete, marker match (state unchanged since the last progress comment) | Silent skip — no comment, no label change |
 | Phase not complete, marker mismatch or no prior marker for this phase | Post the "Phase progress update" status comment, with `PROGRESS_MARKER` embedded |
 

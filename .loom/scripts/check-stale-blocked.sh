@@ -49,7 +49,6 @@
 set -uo pipefail  # NOTE: no -e — this script must never exit non-zero
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd)" || REPO_ROOT="$PWD"
 
 # 0, not the default 1: the advisory contract is "always exit 0", so the
 # version-floor refusal below must land on 0 too. Read by
@@ -59,7 +58,10 @@ LOOM_SCRIPT_HELPER_MISSING_RC=0
 
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 # $LOOM_DAEMON_SELF_BIN ("the binary that IMPLEMENTS this stub") first, then the
 # ordinary chain — the same precedence premise-check.sh and skip-labels.sh apply (#8134).
 BIN="$(loom_daemon_self_bin_override || loom_locate_daemon_bin "$REPO_ROOT")"

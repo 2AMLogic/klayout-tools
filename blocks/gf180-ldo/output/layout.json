@@ -1,10 +1,27 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:08:28.834279+00:00",
+  "generated_at": "2026-12-03T01:21:51.204889+00:00",
   "slug": "gf180-ldo",
   "name": "Gf180 Ldo",
   "description": "Low-dropout regulator on gf180mcu \u2014 2AM Logic canary block",
   "pdk": "gf180mcu",
+  "layer_count": 9,
+  "cell_count": 1,
+  "instance_count": 0,
+  "layout_file": "fb_divider.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "Comp": "renders/22_0.png",
+    "Poly2": "renders/30_0.png",
+    "Pplus": "renders/31_0.png",
+    "Contact": "renders/33_0.png",
+    "Metal1": "renders/34_0.png",
+    "layer_34_10": "renders/34_10.png",
+    "SAB": "renders/49_0.png",
+    "Resistor": "renders/62_0.png",
+    "RES_MK": "renders/110_5.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
   "signals": {
     "schema_version": 1,
     "engine": "ngspice",
@@ -325,14 +342,14 @@
           },
           {
             "name": "line_reg_1ma_mvpv",
-            "value": 0.193168,
+            "value": 0.193167,
             "unit": null,
             "status": "pass",
             "margin": null
           },
           {
             "name": "line_reg_50ma_mvpv",
-            "value": 0.193575,
+            "value": 0.193574,
             "unit": null,
             "status": "pass",
             "margin": null
@@ -403,28 +420,28 @@
         "measurements": [
           {
             "name": "undershoot_mv",
-            "value": 46.224,
+            "value": 30.6759,
             "unit": null,
             "status": "pass",
             "margin": null
           },
           {
             "name": "overshoot_mv",
-            "value": 44.7728,
+            "value": 21.9593,
             "unit": null,
             "status": "pass",
             "margin": null
           },
           {
             "name": "line_step_dev_lo_mv",
-            "value": 4.0159,
+            "value": 1.15297,
             "unit": null,
             "status": "pass",
             "margin": null
           },
           {
             "name": "line_step_dev_hi_mv",
-            "value": -0.656056,
+            "value": -0.648736,
             "unit": null,
             "status": "pass",
             "margin": null
@@ -438,7 +455,7 @@
           },
           {
             "name": "vout_min_global_v",
-            "value": 1.75378,
+            "value": 1.76932,
             "unit": null,
             "status": "pass",
             "margin": null
@@ -446,6 +463,13 @@
           {
             "name": "iload_err_max_ua",
             "value": 6.938894e-12,
+            "unit": null,
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "vsettle_rise_v",
+            "value": 1.79938,
             "unit": null,
             "status": "pass",
             "margin": null
@@ -887,9 +911,9 @@
   },
   "source": {
     "repo": "2AMLogic/gf180-ldo",
-    "ref": "e23be3f0c8a84722dbdbd6e0ce53ab8e55fbe0b2",
-    "path": "."
+    "ref": "6a4f17babbbacc3dcde7cac837bfd5832e13d3e4",
+    "path": "layout/divider/fb_divider.gds"
   },
   "downloadable": true,
-  "status": "in design \u2014 simulation evidence"
+  "status": "ok"
 }

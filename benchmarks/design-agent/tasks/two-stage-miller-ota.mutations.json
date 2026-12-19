@@ -2,11 +2,11 @@
   "task": "two-stage-miller-ota",
   "targeted": [
     {
-      "name": "nulling-resistor-undersized",
+      "name": "miller-capacitor-undersized",
       "netlist": "ota_2stage.spice",
-      "find": ".param rz=6k",
-      "replace": ".param rz=10",
-      "why": "RHP-zero-nulling resistor collapsed from 6 kOhm to near-zero -> the Miller compensation network no longer cancels the feedforward right-half-plane zero it was sized to cancel, so phase margin drops well below the 60 degree minimum"
+      "find": ".param cc=3p",
+      "replace": ".param cc=0.3p",
+      "why": "Reducing the Miller compensation capacitor from 3 pF to 0.3 pF brings phase margin below the 60° minimum."
     }
   ],
   "equivalent": []

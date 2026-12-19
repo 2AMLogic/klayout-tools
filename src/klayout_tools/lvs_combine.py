@@ -1,9 +1,11 @@
 """``options.combine_devices`` subsystem of ``klt lvs`` (issue #3711).
 
 Option parsing, the KLayout-internal-error-tolerant ``combine_devices()``
-wrapper, the parameter-conservation/correction helpers, series-fold
-disclosure, and the netlist flatten/purge helpers. Split out of ``lvs.py``
-(the same decomposition as ``lvs_power.py``/``lvs_mismatch.py``).
+wrapper, the parameter-conservation/correction helpers, and the netlist
+flatten/purge helpers. Split out of ``lvs.py`` (the same decomposition as
+``lvs_power.py``/``lvs_mismatch.py``). The series-fold offset disclosure
+issue #3017 added lives in ``lvs_resistor_offset.py`` beside the correction
+it discloses (issue #9923).
 """
 
 from __future__ import annotations
@@ -14,7 +16,30 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_int
+
+# The empty-net purge shared with extraction (issue #8841), under the LVS
+# stage's own name so `run_lvs`, `lvs_reference_stage` and
+# `lvs_gate_level_prune` keep resolving it from here; each call site carries
+# the reason this stage purges.
+from ._netlist_purge import (  # noqa: F401 -- re-exported under the LVS stage's name
+    purge_unconnected_nets as _purge_emptied_nets,
+)
+from .lvs_base import (
+    CATEGORY_COMBINE_DEVICES_PER_CIRCUIT_UNMATCHED,
+    CATEGORY_DEVICE_COMBINE_INCOMPLETE,
+    CATEGORY_DEVICE_COMBINE_PARAMETER_CORRECTED,
+    CATEGORY_TOPOLOGY_FLATTENED,
+    LvsError,
+)
+from .lvs_combine_attempts import _combine_attempts_disclosure, _combine_attempts_remedy
+from .lvs_combine_cross_class import (
+    _cross_class_folds,  # noqa: F401 -- tests/test_lvs.py reads lvs_combine._cross_class_folds
+    _cross_class_rejection,
+    _device_class_membership,
+)
+from .lvs_combine_ids import _disarm_device_class_id_collisions
 from .lvs_mismatch import _mismatch
+from .lvs_net_identity import NULL_NET_IDENTITY
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -78,17 +103,16 @@ _COMBINE_DEVICES_ERROR_FIELDS_RE = re.compile(
 #: independent ``Netlist.dup()`` copy, so it samples a fresh instance of
 #: KLayout's address-dependent ordering rather than reusing whatever ordering
 #: the first attempt happened to get. Retrying trades a bounded amount of
-#: extra work (at most this many ``combine_devices()`` calls, each on its own
-#: full netlist copy) for a large cut in the *observed* flake rate: at the
-#: issue's own reported ~1-in-5 (20%) single-attempt failure rate, 5
-#: independent attempts fail together only ~0.2**5 = 0.0032% of the time.
-#: This does not make the outcome *provably* deterministic -- it cannot, per
-#: the paragraph above -- but it converts a caller-visible ~20% flake rate
-#: into one small enough that a stable `klt lvs` "match" is once again a
-#: practical automation gate. See ``docs/cli/lvs.md``'s
-#: `options.combine_devices` and `device.combine_incomplete` sections for the
-#: caller-facing disclosure.
-_COMBINE_DEVICES_MAX_ATTEMPTS = 5
+#: extra work for a large cut in the *observed* flake rate, and the budget is
+#: spent only when an attempt raises. The value is not a derived rate: the
+#: exhaustion rate depends on netlist size and shape (issue #1412). 25 is the
+#: budget that combined on 6 of 6 runs of one reported ~3,600-device block on
+#: which 5 exhausted on 6 of 9 (issue #8977) -- the value that worked on one
+#: input, not a threshold. This does not make the outcome *provably*
+#: deterministic -- it cannot, per the paragraph above. See
+#: ``docs/cli/lvs.md``'s `options.combine_devices` and `device.combine_incomplete`
+#: sections for the caller-facing disclosure.
+_COMBINE_DEVICES_MAX_ATTEMPTS = 25
 
 
 def _parse_combine_devices(options: Mapping[str, Any]) -> bool | list[str]:
@@ -112,8 +136,6 @@ def _parse_combine_devices(options: Mapping[str, Any]) -> bool | list[str]:
     as "combine nothing", which is what ``false`` already means, so it is far
     more likely a mistake than an intent.
     """
-
-    from .lvs import LvsError
 
     value = options.get("combine_devices", False)
     if isinstance(value, bool):
@@ -142,15 +164,14 @@ def _parse_combine_devices_max_attempts(options: Mapping[str, Any]) -> int:
 
     Exposes :func:`_combine_devices_safely`'s retry budget -- previously a
     private module constant -- as a caller-configurable knob. That constant's
-    own derivation (see its docstring) was tuned against one small fixture (a
-    single multi-finger NMOS device, ~200 gate fingers, one device class);
-    a caller re-measuring against a much larger, multi-class netlist has
-    reported the retry-exhaustion fallback (``device.combine_incomplete``)
-    firing far more often than that derivation would predict (see
-    ``docs/cli/lvs.md``'s ``options.combine_devices`` section for the
-    reported observation) -- this option lets such a caller raise the budget
-    without a fork, trading runtime for a lower observed exhaustion rate, and
-    lets a caller iterating on a small netlist lower it for faster feedback.
+    former value was tuned against one small fixture (a single multi-finger
+    NMOS device, ~200 gate fingers, one device class); a caller re-measuring
+    against a much larger, multi-class netlist reported the retry-exhaustion
+    fallback (``device.combine_incomplete``) firing far more often than that
+    derivation would predict, so the default is now the value that worked on
+    one reported ~3,600-device block (issue #8977; see ``docs/cli/lvs.md``'s
+    ``options.combine_devices`` section) -- this option lets a caller whose
+    design still exhausts the default raise it, or a small-netlist one lower it.
 
     Malformed input raises :class:`LvsError` rather than silently falling
     back to the default, matching this module's other request-side options
@@ -158,8 +179,6 @@ def _parse_combine_devices_max_attempts(options: Mapping[str, Any]) -> int:
     retry budget the caller believes is in force but is not would defeat the
     whole point of exposing it.
     """
-
-    from .lvs import LvsError
 
     if "combine_devices_max_attempts" not in options:
         return _COMBINE_DEVICES_MAX_ATTEMPTS
@@ -220,8 +239,6 @@ def _parse_combine_devices_per_circuit(
     ``options.combine_devices`` (enforced by ``run_lvs`` itself, not here,
     so the error names both option paths together).
     """
-
-    from .lvs import LvsError
 
     if "combine_devices_per_circuit" not in options:
         return None
@@ -288,8 +305,6 @@ def _unmatched_combine_devices_per_circuit_warnings(
     """Build the ``combine_devices_per_circuit.unmatched`` warning entries
     for ``unmatched_patterns`` (issue #1552) -- see
     :func:`_resolve_combine_devices_per_circuit_targets`."""
-
-    from .lvs import CATEGORY_COMBINE_DEVICES_PER_CIRCUIT_UNMATCHED
 
     return [
         _mismatch(
@@ -363,8 +378,6 @@ def _combine_circuit_devices_safely(
     combine_incomplete:`` gating (see ``run_lvs``).
     """
 
-    from .lvs import CATEGORY_DEVICE_COMBINE_INCOMPLETE
-
     warnings: list[dict[str, Any]] = []
     combined_circuit_names: list[str] = []
     other_side = "reference" if side == "layout" else "layout"
@@ -380,30 +393,30 @@ def _combine_circuit_devices_safely(
             circuit = candidate.circuit_by_name(name)
             if circuit is None:  # pragma: no cover -- defensive, shouldn't happen
                 break
+            # Issue #9451: `Circuit.combine_devices()` runs the netlist's
+            # class passes, so it needs the same guard as the whole-netlist
+            # path, on whichever copy this attempt combines.
+            _disarm_device_class_id_collisions(candidate)
             try:
                 circuit.combine_devices()
             except RuntimeError as exc:
                 if not is_last_attempt:
                     continue
-                attempts_disclosure = (
-                    f" after {max_attempts} attempts against independent "
-                    "netlist copies (issue #1185)"
-                    if max_attempts > 1
-                    else ""
-                )
                 warnings.append(
                     _mismatch(
                         CATEGORY_DEVICE_COMBINE_INCOMPLETE,
                         "warning",
                         "options.combine_devices_per_circuit could not fully "
                         f"combine devices in circuit {name!r} on the {side} "
-                        f"netlist{attempts_disclosure}: KLayout's "
+                        f"netlist{_combine_attempts_disclosure(max_attempts)}: "
+                        "KLayout's "
                         "Circuit.combine_devices() hit an internal-"
                         "consistency error on a partial-match device group "
                         "(instances sharing only some, not all, of their "
                         "matching terminals) and stopped -- devices already "
                         "combined in this circuit before the error remain "
-                        f"combined, the rest were left uncombined ({exc})",
+                        f"combined, the rest were left uncombined ({exc})"
+                        f"{_combine_attempts_remedy(max_attempts)}",
                         side,
                         circuit={side: name, other_side: None},
                         details={"klayout_error": str(exc)},
@@ -439,8 +452,6 @@ def _validate_combine_device_classes(
     model), and restricting to it there is exactly the asymmetry a caller
     reaching for this option may be trying to express.
     """
-
-    from .lvs import LvsError
 
     known: dict[str, str] = {}
     for netlist in netlists.values():
@@ -545,12 +556,11 @@ def _combine_failure_identifiers(
         if terminal_name:
             net = _net_for_terminal_or_none(device, terminal_name)
             if net is not None:
-                # Issue #5833: pre-compare finding -- ids null (none recorded yet).
+                # Issue #5833/#9342/#9810: pre-compare finding -- all null.
                 net_field = {
                     side: net.expanded_name(),
                     other: None,
-                    "layout_id": None,
-                    "reference_id": None,
+                    **NULL_NET_IDENTITY,
                 }
     elif circuit is not None and terminal_name:
         class_names = _device_classes_declaring_terminal(circuit, terminal_name)
@@ -630,129 +640,13 @@ def _device_class_net_signatures(
     return signatures
 
 
-def _cross_class_folds(
-    pre_combine: Mapping[tuple[Any, ...], set[str]],
-    post_combine: Mapping[tuple[Any, ...], set[str]],
-) -> list[tuple[str, tuple[str, ...], list[str]]]:
-    """Every signature where a device class present before combining is gone
-    afterwards while another class's device still sits on the same nets, as
-    ``(circuit, nets, lost class names)``.
-
-    A parallel fold always leaves one survivor of the *same* class on the
-    group's nets, and a series fold only removes a class from a signature whose
-    interior net carried nothing else -- so a class that vanishes from a
-    signature that is still occupied can only have been absorbed by a device of
-    a different class. KLayout's ``Netlist.combine_devices()`` does exactly
-    that, intermittently, on the netlist the device extractors built in place
-    (two capacitor classes in parallel, ``tl::id_of`` of the classes
-    apparently colliding): the lost class's devices are summed into the other
-    class's survivor. See :func:`_combine_devices_safely`.
-    """
-    found: list[tuple[str, tuple[str, ...], list[str]]] = []
-    for key, classes in pre_combine.items():
-        remaining = post_combine.get(key)
-        if not remaining:
-            continue
-        lost = sorted(classes - remaining)
-        if lost:
-            found.append((key[0], key[1], lost))
-    return found
-
-
-def _move_devices_to_class(
-    netlist: kdb.Netlist, from_class_name: str, to_class: Any
-) -> None:
-    """Re-create every device of the class named ``from_class_name`` on
-    ``to_class`` -- same circuit, name, parameters and terminal nets -- and
-    drop the original (see :func:`_renew_conflicting_device_classes`)."""
-    for circuit in netlist.each_circuit():
-        for device in list(circuit.each_device()):
-            old_class = device.device_class()
-            if old_class.name != from_class_name:
-                continue
-            replacement = circuit.create_device(to_class, device.name)
-            for terminal in old_class.terminal_definitions():
-                net = _net_for_terminal_or_none(device, terminal.name)
-                if net is not None:
-                    replacement.connect_terminal(terminal.name, net)
-            for parameter in old_class.parameter_definitions():
-                replacement.set_parameter(
-                    parameter.name, device.parameter(parameter.name)
-                )
-            circuit.remove_device(device)
-
-
-def _renew_conflicting_device_classes(
-    netlist: kdb.Netlist, signatures: Mapping[tuple[Any, ...], set[str]]
-) -> int:
-    """Rebuild, in place, all but one of the device classes that have devices
-    on the very same nets (the multi-class entries of ``signatures``), on
-    freshly constructed device classes. Returns how many were rebuilt.
-
-    ``Netlist.combine_devices()`` tells device classes apart by an internal
-    ``tl::UniqueId`` that a *copied* class (the device extractors' classes,
-    and every ``Netlist.dup()`` clone) carries uninitialised, so two such
-    classes can compare equal and one class's devices get folded into the
-    other's survivor (issue #3019, see :func:`_cross_class_folds`). That is
-    heap-state dependent -- resampling on further copies does not reliably
-    cure it -- whereas a class built by its Python constructor always gets a
-    properly initialised, unique id. With at most one original class left per
-    conflicting set, every pair has a fresh member and cannot be confused.
-
-    Each rebuilt class takes over its devices (same circuit, name, parameters
-    and terminal nets) under the original name; the emptied original is
-    renamed out of the way rather than removed (``Netlist.remove`` refuses
-    classes of a copied netlist), and the comparer reports it like any other
-    device class that has no devices. Only KLayout's built-in class types can
-    be rebuilt; any other class is left alone and
-    :func:`_cross_class_folds` still guards the result.
-    """
-    import klayout.db as kdb_module
-
-    renewable = (
-        kdb_module.DeviceClassBJT3Transistor,
-        kdb_module.DeviceClassBJT4Transistor,
-        kdb_module.DeviceClassCapacitor,
-        kdb_module.DeviceClassCapacitorWithBulk,
-        kdb_module.DeviceClassDiode,
-        kdb_module.DeviceClassInductor,
-        kdb_module.DeviceClassMOS3Transistor,
-        kdb_module.DeviceClassMOS4Transistor,
-        kdb_module.DeviceClassResistor,
-        kdb_module.DeviceClassResistorWithBulk,
-    )
-    conflicting = sorted(
-        {name for names in signatures.values() if len(names) > 1 for name in names}
-    )
-    taken = {device_class.name for device_class in netlist.each_device_class()}
-    renewed = 0
-    for old_class in list(netlist.each_device_class()):
-        # The first conflicting class stays as it is (see above).
-        if old_class.name not in conflicting[1:]:
-            continue
-        if type(old_class) not in renewable:
-            continue
-        name = old_class.name
-        retired_name = f"{name}__renewed"
-        while retired_name in taken:
-            retired_name += "_"
-        taken.add(retired_name)
-        old_class.name = retired_name
-        new_class = type(old_class)()
-        new_class.name = name
-        new_class.description = old_class.description
-        netlist.add(new_class)
-        _move_devices_to_class(netlist, retired_name, new_class)
-        renewed += 1
-    return renewed
-
-
 def _combine_devices_safely(
     netlist: kdb.Netlist,
     side: str,
     max_attempts: int = _COMBINE_DEVICES_MAX_ATTEMPTS,
     *,
     device_classes: list[str] | None = None,
+    lineage: Any = None,
 ) -> dict[str, Any] | None:
     """Call ``netlist.combine_devices()``, retrying against independent
     netlist copies to counter its run-to-run nondeterminism, and degrading
@@ -840,6 +734,14 @@ def _combine_devices_safely(
     *before* that restriction is applied to ``netlist``, so a retry restricts
     its own copy from the same unrestricted starting point attempt 0 had.
 
+    **A combine that returns normally can still be rejected** (issues #3019,
+    #9223): on a ``Netlist.dup()`` copy KLayout can fold a device of one class
+    into a survivor of another without raising. Each attempt's result is
+    checked two ways before it is adopted -- see
+    :mod:`klayout_tools.lvs_combine_cross_class` -- and either finding is
+    treated exactly like the ``RuntimeError`` above: the attempt is discarded
+    and the budget resampled.
+
     Returns a ``severity: "warning"`` ``mismatches[]`` entry
     (``category: "device.combine_incomplete"``) to append to the report when
     every attempt hit the error, or ``None`` when some attempt (usually the
@@ -853,42 +755,36 @@ def _combine_devices_safely(
     carries) -- any other ``RuntimeError``, on any attempt, propagates
     unchanged immediately (no retry), so an unrelated failure is never
     silently swallowed or masked as this issue's shape.
+
+    ``lineage`` (issue #9208), when given, records the accepted attempt's fold
+    (``lvs_combine_lineage``) before ``assign()`` drops KLayout's record of it.
     """
 
-    from .lvs import CATEGORY_DEVICE_COMBINE_INCOMPLETE
-
-    # Issue #2374: captured before attempt 0 mutates `netlist` in place, so
-    # every *retry* below copies from the pristine pre-combine state rather
-    # than from a partially-merged one. Skipped entirely when there is no
-    # retry budget to spend (`max_attempts == 1`), which keeps the
-    # single-attempt path allocation-for-allocation identical to the
-    # pre-#1185 behaviour.
+    # Issue #2374: captured before attempt 0 mutates `netlist`, so every retry
+    # below copies the pristine pre-combine state.
     pre_combine_signatures = _device_class_net_signatures(netlist)
-    # Issue #3019: classes with devices on the same nets must not be copies of
-    # each other's identity -- rebuild all but one (before the snapshot, so the
-    # retries below start from the rebuilt classes too).
-    _renew_conflicting_device_classes(netlist, pre_combine_signatures)
+    # Issues #3019/#9451: no combination pass may act on another class's
+    # devices, so this runs before the snapshot and again on every copy.
+    _disarm_device_class_id_collisions(netlist)
     snapshot = netlist.dup() if max_attempts > 1 else None
     last_error = ""
     cross_class_fold = False
     for attempt in range(max_attempts):
-        # Attempt 0 runs directly against `netlist` -- the ordering KLayout
-        # produces for a netlist walked in the order it was built, which is
-        # the one that combines correctly (issue #2374). Only the retries,
-        # reached solely after attempt 0 raised, resample against independent
-        # copies of the pristine snapshot (issue #1185's mitigation).
-        # `snapshot` is never `None` here: `attempt > 0` implies
-        # `max_attempts > 1`, which is exactly the condition it was taken
-        # under.
+        # Attempt 0 runs directly against `netlist`, the ordering that combines
+        # correctly (issue #2374); only the retries resample copies of the
+        # pristine snapshot (issue #1185), which exists whenever `attempt > 0`.
         candidate = netlist if attempt == 0 or snapshot is None else snapshot.dup()
         if candidate is not netlist:
             # A `Netlist.dup()` clone carries copied (uninitialised) class
-            # identities again -- see `_renew_conflicting_device_classes`.
-            _renew_conflicting_device_classes(
-                candidate, _device_class_net_signatures(candidate)
-            )
+            # identities again -- see `lvs_combine_ids`.
+            _disarm_device_class_id_collisions(candidate)
         if device_classes is not None:
             _restrict_device_combination(candidate, device_classes)
+        if lineage is not None:
+            lineage.before(candidate, device_classes)
+        # Issue #9223: counted on this attempt's own candidate, so the totals
+        # compared after the combine measure only what this call changed.
+        membership = _device_class_membership(candidate)
         try:
             candidate.combine_devices()
         except RuntimeError as exc:
@@ -897,22 +793,22 @@ def _combine_devices_safely(
             last_error = str(exc)
             cross_class_fold = False
             continue
-        folds = _cross_class_folds(
-            pre_combine_signatures, _device_class_net_signatures(candidate)
+        rejection = _cross_class_rejection(
+            pre_combine_signatures,
+            _device_class_net_signatures(candidate),
+            membership,
+            candidate,
         )
-        if folds:
-            # Issue #3019: no exception, but devices of one class were
+        if rejection:
+            # Issues #3019, #9223: no exception, but devices of one class were
             # absorbed into another class's survivor -- a wrong combined
             # netlist that would be compared as if it were right. Treated
             # like the partial-match error: resample on a fresh copy.
-            circuit_name, _nets, lost = folds[0]
-            last_error = (
-                f"device class(es) {', '.join(lost)} were folded into a "
-                f"different device class in circuit {circuit_name!r} "
-                f"({len(folds)} net group(s) affected)"
-            )
+            last_error = rejection
             cross_class_fold = True
             continue
+        if lineage is not None:
+            lineage.after(side, candidate)
         if candidate is not netlist:
             netlist.assign(candidate)
         return None
@@ -921,12 +817,7 @@ def _combine_devices_safely(
     # carries attempt 0's own in-place partial merge (issue #466's shape);
     # the identifiers below are therefore resolved against `netlist`, the
     # state the caller is actually left holding.
-    attempts_disclosure = (
-        f" after {max_attempts} attempts against independent netlist "
-        "copies (issue #1185)"
-        if max_attempts > 1
-        else ""
-    )
+    attempts_disclosure = _combine_attempts_disclosure(max_attempts)
     restriction_disclosure = (
         f" (restricted to device class(es) {', '.join(device_classes)})"
         if device_classes is not None
@@ -934,9 +825,9 @@ def _combine_devices_safely(
     )
     failure_description = (
         "KLayout's Netlist.combine_devices() folded devices of one class into a "
-        "different device class sitting on the same nets (a wrong combined "
-        "netlist, not an error KLayout raised), so the combined result was "
-        f"discarded ({last_error})"
+        "different device class, whether or not the two sat on the same nets "
+        "(a wrong combined netlist, not an error KLayout raised), so the "
+        f"combined result was discarded ({last_error})"
         if cross_class_fold
         else "KLayout's Netlist.combine_devices() hit an internal-consistency error "
         "on a partial-match device group (instances sharing only "
@@ -950,7 +841,8 @@ def _combine_devices_safely(
         "warning",
         "options.combine_devices could not fully combine devices on "
         f"the {side} netlist{restriction_disclosure}"
-        f"{attempts_disclosure}: {failure_description}",
+        f"{attempts_disclosure}: {failure_description}"
+        f"{_combine_attempts_remedy(max_attempts)}",
         side,
         # Issue #1370: machine-readable identifiers for the failure, resolved
         # against the netlist the caller keeps rather than left `None`.
@@ -1282,8 +1174,6 @@ def _correct_combine_parameters(
 
     import klayout.db as kdb_module
 
-    from .lvs import CATEGORY_DEVICE_COMBINE_PARAMETER_CORRECTED
-
     rules = _combine_conservation_rules(kdb_module)
     expected = _combine_parameter_expectations(pre_combine_netlist, rules)
     survivors = _combine_group_survivors(netlist, rules, circuit_names)
@@ -1326,148 +1216,6 @@ def _correct_combine_parameters(
     )
 
 
-def _series_chain_lengths(pre_circuit: Any, class_name: str, interior: set[str]):
-    """Map ``(net_a, net_b)`` (sorted expanded net names) to the lengths of
-    every pure series chain of ``class_name`` devices in `pre_circuit`
-    running between those two non-interior nets through `interior` nets
-    only (a lone device between two non-interior nets is a chain of 1)."""
-    edges: dict[str, list[tuple[Any, str]]] = {}
-    for device in pre_circuit.each_device():
-        if device.device_class().name != class_name:
-            continue
-        net_a, net_b = device.net_for_terminal(0), device.net_for_terminal(1)
-        if net_a is None or net_b is None:
-            continue
-        name_a, name_b = net_a.expanded_name(), net_b.expanded_name()
-        edges.setdefault(name_a, []).append((device, name_b))
-        edges.setdefault(name_b, []).append((device, name_a))
-
-    chains: dict[tuple[str, str], list[int]] = {}
-    for start, incident in edges.items():
-        if start in interior:
-            continue
-        for first_device, first_next in incident:
-            length, previous, here = 1, first_device, first_next
-            while here in interior:
-                onward = [e for e in edges.get(here, []) if e[0] is not previous]
-                if len(onward) != 1:
-                    break  # a branch or dead end, not a pure series chain
-                previous, here = onward[0]
-                length += 1
-            else:
-                key = (min(start, here), max(start, here))
-                # Each chain is walked from both ends; keep one direction.
-                if start <= here:
-                    chains.setdefault(key, []).append(length)
-    return chains
-
-
-def _resistor_head_term_ohm(device: Any, fixed_offset: float, end_term: float) -> float:
-    """``fixed_offset_ohm + end_term_ohm_um / W`` for one resistor `device`
-    (the head term the #559 correction charges once; ``end_term_ohm_um`` is
-    skipped when the class has no usable ``W``, as the correction does)."""
-    width = device.parameter("W") if end_term else None
-    return fixed_offset + (end_term / width if width else 0.0)
-
-
-def _series_fold_offset_absorbed_warnings(
-    pre_combine_netlist: Any,
-    netlist: Any,
-    deck: Any,
-    *,
-    combine_incomplete: bool = False,
-) -> list[dict[str, Any]]:
-    """One ``severity: "warning"``
-    :data:`CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED` entry per post-combine
-    resistor that is a fold of N>1 series primitives of a class with a
-    nonzero ``fixed_offset_ohm`` (issue #3017).
-
-    The deferred correction (#559, ``apply_resistor_fixed_offset_corrections``)
-    charges the offset once per surviving device, so the fold absorbs
-    ``(N-1) * fixed_offset_ohm`` the drawn chain physically carries. N is
-    derived from `pre_combine_netlist` topology: the survivor's two end nets
-    are walked back through the nets the fold emptied. Only a **pure series
-    chain** is reported -- when more than one chain (or a parallel primitive)
-    joins the same two end nets, N cannot be attributed to the survivor, so no
-    entry is emitted rather than a guessed one.
-
-    Call after the correction ran, so ``fraction_of_r`` uses the final ``R``.
-    Returns ``[]`` when `combine_incomplete` (a symmetric degrade folded
-    nothing).
-    """
-
-    from .lvs import CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED
-
-    offsets = {
-        resistor.name.lower(): (resistor.fixed_offset_ohm, resistor.end_term_ohm_um)
-        for resistor in deck.resistors
-        if resistor.fixed_offset_ohm or resistor.end_term_ohm_um
-    }
-    if combine_incomplete or not offsets:
-        return []
-
-    warnings: list[dict[str, Any]] = []
-    for circuit in netlist.each_circuit():
-        pre_circuit = pre_combine_netlist.circuit_by_name(circuit.name)
-        if pre_circuit is None:
-            continue
-        post_nets = {net.expanded_name() for net in circuit.each_net()}
-        interior = {net.expanded_name() for net in pre_circuit.each_net()} - post_nets
-        if not interior:
-            continue
-        chain_cache: dict[str, Any] = {}
-        for device in circuit.each_device():
-            device_class = device.device_class()
-            terms = offsets.get(device_class.name.lower())
-            if terms is None:
-                continue
-            fixed_offset, end_term = terms
-            offset = _resistor_head_term_ohm(device, fixed_offset, end_term)
-            net_a, net_b = device.net_for_terminal(0), device.net_for_terminal(1)
-            if net_a is None or net_b is None:
-                continue
-            if device_class.name not in chain_cache:
-                chain_cache[device_class.name] = _series_chain_lengths(
-                    pre_circuit, device_class.name, interior
-                )
-            name_a, name_b = net_a.expanded_name(), net_b.expanded_name()
-            key = (min(name_a, name_b), max(name_a, name_b))
-            lengths = chain_cache[device_class.name].get(key, [])
-            if len(lengths) != 1 or lengths[0] < 2:
-                continue
-            folded = lengths[0]
-            absorbed = (folded - 1) * offset
-            r_final = device.parameter("R")
-            fraction = absorbed / r_final if r_final else None
-            warnings.append(
-                _mismatch(
-                    CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED,
-                    "warning",
-                    f"options.combine_devices folded {folded} series "
-                    f"{device_class.name} primitives in circuit "
-                    f"{circuit.name!r} into one device ({device.name or '<unnamed>'}) "
-                    f"and charged the head term ({offset!r} ohm: fixed_offset_ohm "
-                    f"+ end_term_ohm_um / W) once, so {absorbed!r} ohm "
-                    "((N-1) * head term) the drawn chain "
-                    "physically carries was not charged to the compare "
-                    "(see docs/cli/lvs.md, "
-                    "'device.series_fold_offset_absorbed')",
-                    "layout",
-                    details={
-                        "circuit": circuit.name,
-                        "device": device.name or None,
-                        "class": device_class.name,
-                        "folded_primitives": folded,
-                        "fixed_offset_ohm": fixed_offset,
-                        "end_term_ohm": offset - fixed_offset,
-                        "absorbed_offset_ohm": absorbed,
-                        "fraction_of_r": fraction,
-                    },
-                )
-            )
-    return warnings
-
-
 def _flatten_netlist_safely(
     netlist: kdb.Netlist, side: str, keep: list[str] | None = None
 ) -> dict[str, Any] | None:
@@ -1488,7 +1236,7 @@ def _flatten_netlist_safely(
 
     ``Netlist.flatten()`` is KLayout's own whole-netlist flatten ("only the
     top circuits will remain"): every subcircuit-call instance is
-    substituted in-place. Called here, before :func:`_select_circuit`, so a
+    substituted in-place. Called here, before :func:`select_circuit`, so a
     caller-declared ``top`` still resolves if it named a genuine top
     circuit. ``keep`` (#5322) globs spare matching circuits (lvs_flatten).
 
@@ -1509,7 +1257,6 @@ def _flatten_netlist_safely(
     layout side), in which case there is nothing to disclose.
     """
 
-    from .lvs import CATEGORY_TOPOLOGY_FLATTENED
     from .lvs_flatten import flatten_keeping
 
     circuits_before, circuits_after, kept_note = flatten_keeping(netlist, keep)
@@ -1526,43 +1273,3 @@ def _flatten_netlist_safely(
         f'this side{kept_note} (see docs/cli/lvs.md, "topology.flattened")',
         side,
     )
-
-
-def _purge_emptied_nets(netlist: kdb.Netlist) -> None:
-    """Remove nets that ``combine_devices()`` emptied -- nets left with no
-    terminals, no pins, and no subcircuit pins after matched device arrays
-    were folded (issue #500).
-
-    ``Netlist.combine_devices()`` folds combinable device groups (e.g. a
-    series string of N identical devices into one device) but leaves the
-    N-1 interior nodes it disconnected behind in the circuit, each now with
-    zero connections. Those nets are not part of the netlist's topology by
-    any definition, yet they still inflate ``counts.nets.*`` (computed off
-    ``each_net()``) and surface as spurious ``net.unmatched`` findings in
-    ``mismatches[]`` that no caller can act on -- there is nothing to fix
-    about a net with nothing attached to it. Dropping them makes both counts
-    and mismatches honest, symmetric with the combine step itself: a caller
-    reading ``counts.nets.layout`` to judge how far apart two netlists are
-    sees the post-combine topology, not ``combine_devices()``'s internal
-    bookkeeping.
-
-    Deliberately narrower than KLayout's own ``Circuit.purge_nets()``: it
-    only removes nets that are simultaneously terminal-less, pin-less, and
-    subcircuit-pin-less, so a genuinely-unused *top-level pin*'s net (a net
-    with zero terminals but a real pin attached) is never dropped -- that
-    would silently change ``counts.pins.*`` and remove a pin the comparer
-    must still see, which is outside this fix's scope. Applied per circuit
-    across the whole netlist, mirroring ``combine_devices()``'s own
-    netlist-wide scope so interior nodes emptied in subcircuits below the
-    selected top are cleaned up too.
-    """
-    for circuit in netlist.each_circuit():
-        emptied = [
-            net
-            for net in circuit.each_net()
-            if net.terminal_count() == 0
-            and net.pin_count() == 0
-            and net.subcircuit_pin_count() == 0
-        ]
-        for net in emptied:
-            circuit.remove_net(net)

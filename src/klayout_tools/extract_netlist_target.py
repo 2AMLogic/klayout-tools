@@ -11,8 +11,9 @@ in the same place, honours ``--no-netlist`` the same way and is hashed the
 same way. They lived in ``extract.py``, which is at its file-size ceiling;
 moving them is what let the second engine reuse them instead of copying.
 
-``extract.py`` re-exports all four, so every existing
-``from .extract import _resolve_netlist_target`` keeps working.
+``extract.py`` re-exports ``default_output_path``, ``_resolve_netlist_target``
+and ``_validate_no_netlist_flags`` so existing ``extract.<name>`` imports keep
+working.
 """
 
 from __future__ import annotations
@@ -25,13 +26,13 @@ from ._provenance import sha256_file
 from .extract_spef import ExtractError
 
 
-def _default_output_path(path: str) -> str:
+def default_output_path(path: str) -> str:
     """``<file>`` with its extension replaced by ``.spice`` (spike section 2a)."""
     stem, _ext = os.path.splitext(path)
     return f"{stem}.spice"
 
 
-def _resolve_netlist_target(
+def resolve_netlist_target(
     path: str, output: str | None, no_netlist: bool
 ) -> tuple[str, str | None]:
     """Where the netlist is written, plus the scratch dir to delete after (or
@@ -41,13 +42,17 @@ def _resolve_netlist_target(
     if no_netlist:
         scratch_dir = tempfile.mkdtemp(prefix="klt-extract-")
         return os.path.join(scratch_dir, "extracted.spice"), scratch_dir
-    netlist_path = output if output is not None else _default_output_path(path)
+    netlist_path = output if output is not None else default_output_path(path)
     out_dir = os.path.dirname(os.path.abspath(netlist_path))
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError as exc:
         raise ExtractError(f"cannot create output directory {out_dir}: {exc}") from exc
     return netlist_path, None
+
+
+# Preserve the original extract helper import as well as the shared entry point.
+_resolve_netlist_target = resolve_netlist_target
 
 
 def _finish_netlist_write(
@@ -81,4 +86,29 @@ def _validate_no_netlist_flags(
             "--no-netlist cannot be combined with --subcircuit/"
             "--subcircuit-output -- the sub-circuit deck is sliced from the "
             "written netlist"
+        )
+
+
+def _validate_safe_spice_names_flags(
+    safe_spice_names: bool,
+    no_netlist: bool,
+    subcircuit_cell: str | None,
+    subcircuit_output: str | None,
+) -> None:
+    """``--safe-spice-names`` (issue #9207) rejections: the pass renames the
+    written flat deck and nothing else, so it cannot serve a run that writes
+    no netlist or one whose ``--subcircuit`` deck is written by its own,
+    non-renaming pass."""
+    if not safe_spice_names:
+        return
+    if no_netlist:
+        raise ExtractError(
+            "--safe-spice-names cannot be combined with --no-netlist -- it "
+            "renames the written netlist, and --no-netlist writes none"
+        )
+    if subcircuit_cell is not None or subcircuit_output is not None:
+        raise ExtractError(
+            "--safe-spice-names cannot be combined with --subcircuit/"
+            "--subcircuit-output -- the sub-circuit deck is written by its own "
+            "pass, which does not rename; drop either flag"
         )

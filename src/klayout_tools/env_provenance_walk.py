@@ -6,19 +6,47 @@ Split out so ``env_provenance.py`` stays under its per-file size ceiling.
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-# Fields under ``environment.remote.worker_environment`` (or, for a sharded run,
-# ``environment.remote.fleet.<i>.worker_environment``) are observations of the
-# *remote worker host* (its PDK root, simulator path, banner), not paths of the
-# author's checkout, so a committer cannot make them non-reproducible (#5133).
-# Anchored at the envelope root so a ``worker_environment`` key elsewhere is
-# still linted.
-_REMOTE_WORKER_ENV_FIELD_RE = re.compile(
-    r"^environment\.remote\.(?:fleet\.\d+\.)?worker_environment(?:\.|$)"
-)
+
+def _worker_environment_parent(parts: tuple[str | int, ...]) -> bool:
+    """Match a remote environment from sim or one of PEX's two simulation sides."""
+    if len(parts) >= 2 and parts[-2] == "fleet" and isinstance(parts[-1], int):
+        parts = parts[:-2]
+    match parts:
+        case ("environment", "remote"):
+            return True
+        case (
+            "testbenches",
+            int(),
+            "sides",
+            "schematic" | "extracted",
+            "environment",
+            "remote",
+        ):
+            return True
+        case _:
+            return False
+
+
+def _worker_observation(key: object, parts: tuple[str | int, ...]) -> bool:
+    """Whether ``key`` under ``parts`` holds worker-observed facts to skip.
+
+    ``worker_environment`` is the worker's whole capture
+    (:func:`_worker_environment_parent`). A split deck-list run also keeps
+    each slice's observed PDK block on its shard summary as ``worker_pdk``
+    (issue #9399), so ``environment.remote.shards[<i>].worker_pdk`` -- whose
+    ``root`` is a path on the execution host -- is the same observation under
+    a second name. Only that exact location is exempt.
+    """
+    if key == "worker_environment":
+        return _worker_environment_parent(parts)
+    return key == "worker_pdk" and (
+        len(parts) == 4
+        and parts[:3] == ("environment", "remote", "shards")
+        and isinstance(parts[3], int)
+    )
 
 
 def walk_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
@@ -30,17 +58,30 @@ def walk_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
     .diff_verdict_fields`` reports drift under, so a field named by one tool
     is findable with the other.
     """
+    return _walk(value, path, None)
+
+
+def _walk(
+    value: Any, path: str, lint_parts: tuple[str | int, ...] | None
+) -> Iterable[tuple[str, str]]:
+    """Keep JSON keys and array indices distinct when scoping the lint exemption."""
     if isinstance(value, Mapping):
         for key, item in value.items():
+            if lint_parts is not None and _worker_observation(key, lint_parts):
+                continue
             child = f"{path}.{key}" if path else str(key)
             if isinstance(key, str):
                 yield child, key
-            yield from walk_string_fields(item, child)
+            yield from _walk(
+                item, child, (*lint_parts, str(key)) if lint_parts is not None else None
+            )
         return
     if isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             child = f"{path}.{index}" if path else str(index)
-            yield from walk_string_fields(item, child)
+            yield from _walk(
+                item, child, (*lint_parts, index) if lint_parts is not None else None
+            )
         return
     if isinstance(value, str):
         yield (path or "<root>"), value
@@ -48,9 +89,7 @@ def walk_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
 
 def walk_lintable_string_fields(payload: Any) -> Iterable[tuple[str, str]]:
     """:func:`walk_string_fields` minus the remote-worker observations."""
-    for field, text in walk_string_fields(payload, ""):
-        if not _REMOTE_WORKER_ENV_FIELD_RE.match(field):
-            yield field, text
+    return _walk(payload, "", ())
 
 
 def common_repo_root(
@@ -67,6 +106,11 @@ def common_repo_root(
     fields of one report all share one anchor. When no candidate contains the
     rest (unrelated sibling repos) the first path's root wins and the others
     normalise to ``scope: "external"``. ``None`` when no path has a root.
+
+    The returned root is whatever ``find_repo_root`` produced, so a finder that
+    returns :class:`~klayout_tools.env_provenance_repo.CheckoutRoot`
+    (``find_checkout_root``) hands its per-path exclusion verdicts through
+    (issue #9457).
     """
     roots: list[str] = []
     for path in paths:

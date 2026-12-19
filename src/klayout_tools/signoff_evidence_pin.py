@@ -1,6 +1,10 @@
-"""File-backed ``functional-verification`` evidence pins for :mod:`.signoff`:
-the grader's own re-hash of the cited evidence file and the unverifiable-pin
-note (issues #3063, #3747, #4893; extracted for the file-size ratchet)."""
+"""The ``provenance.input`` readers for :mod:`.signoff`: the grader's own
+re-hash of a file-backed ``functional-verification`` citation and the
+unverifiable-pin note (issues #3063, #3747, #4893), the shape-checked read of
+a cited envelope's ``provenance`` block (issue #9553), the
+``citation.artifact_binding`` disclosure of a met artifact-anchored generic
+citation (issue #2718), and the refusal of an item 4 ``lvs`` citation whose
+layout drifted (issue #9705); extracted for the file-size ratchet."""
 
 from __future__ import annotations
 
@@ -9,15 +13,84 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._provenance import sha256_file
+from .signoff_attest_binding import attestation_record
+from .signoff_base import SignoffError
+from .signoff_git_source import git_scoped
+from .signoff_unmet_reasons import (
+    _REASON_STALE_EVIDENCE,
+    _REASON_UNANCHORED_EVIDENCE,
+    _REASON_WRONG_ITEM,
+)
 
 #: ``citation.content_hash_basis`` when the live hash is the grader's own
 #: re-hash of the cited evidence file (``functional-verification``).
 CONTENT_HASH_BASIS_EVIDENCE_FILE = "evidence_file"
 
+#: T1 item 4 ("LVS clean"), whose ``lvs`` citation is refused on a drifted
+#: layout by :func:`lvs_layout_refusal` (issue #9705).
+LVS_ITEM_ID = 4
+
 
 PIN_VERIFIED = "verified"
 PIN_STALE = "stale"
 PIN_UNVERIFIABLE = "unverifiable"
+
+
+def provenance_input_block(
+    kind: str, envelope: Mapping[str, Any], source: str
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """``(provenance, input)`` -- an envelope recognised as ``kind``: its
+    optional ``provenance`` block and the ``input`` block inside it, each
+    ``{}`` when the envelope carries none or ``null``.
+
+    Raises :class:`SignoffError` when either is present but is not an object
+    (issue #9553). Every declared shape types ``provenance``
+    ``dict[str, Any] | None`` and ``docs/json-contract.md`` types its
+    ``input`` ``{content_hash, role}`` or ``null``, so a string, array or
+    number there is a malformed envelope exactly as a mistyped required field
+    is. Envelope validation leaves optional fields to their readers; this is
+    the read every grading path that dereferences the block goes through
+    first, so none of them calls ``.get`` on it unchecked or reads a
+    malformed block as an absent one.
+    """
+    provenance = _object_or_empty(
+        envelope.get("provenance"), kind, "provenance", source
+    )
+    if not provenance:
+        return {}, {}
+    return provenance, _object_or_empty(
+        provenance.get("input"), kind, "provenance.input", source
+    )
+
+
+def _object_or_empty(
+    value: Any, kind: str, label: str, source: str
+) -> Mapping[str, Any]:
+    """``value`` when it is an object, ``{}`` when it is ``None``, and a
+    :class:`SignoffError` naming the field otherwise."""
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise SignoffError(
+            f"envelope '{source}' matches the klt {kind} shape but its "
+            f"'{label}' is {type(value).__name__}, expected an object or "
+            "null -- a malformed envelope is rejected rather than graded (see "
+            "docs/cli/signoff.md)"
+        )
+    return value
+
+
+def common_input_hash(value: Any) -> str | None:
+    """The digest shared by every shard of a merged sim report.
+
+    Only a *list* reduces to ``None`` (empty or non-uniform). A scalar comes
+    back untouched, ``""`` included: a declared empty-string ``content_hash``
+    is echoed verbatim (#6403)."""
+    if isinstance(value, list):
+        if not value or not all(member == value[0] for member in value):
+            return None
+        return value[0]
+    return value
 
 
 def content_hash_pin_state(
@@ -40,6 +113,13 @@ def content_hash_pin_state(
 def unverifiable_pin_note(check_kind: str, resolution: Mapping[str, Any]) -> str:
     """Why a pinned ``content_hash`` cannot be compared (issues #3747, #4893,
     #5550)."""
+    if check_kind == "sim":
+        provenance = (resolution.get("envelope") or {}).get("provenance") or {}
+        if isinstance((provenance.get("input") or {}).get("content_hash"), list):
+            return (
+                "The merged sim report has mixed or missing per-shard input hashes. "
+                "A single netlist digest is required to compare this pin."
+            )
     if check_kind == "functional-verification":
         provenance = (resolution.get("envelope") or {}).get("provenance") or {}
         if provenance.get("input") is not None:
@@ -95,6 +175,14 @@ def pin_disclosure(
     :func:`content_hash_pin_state`, plus, when ``check_kind`` is given and
     the pin is uncomparable, the :func:`unverifiable_pin_note` saying why.
 
+    Issue #5963: a pinned entry whose resolution also carries
+    ``content_hash_unresolved`` (a `klt yield` samples document that could
+    not be hashed from disk *and* whose declared store pin could not resolve
+    it) has that disclosure folded in beside the pin state, so an unmet
+    item's ``detail`` names why -- the same field the ``met`` citation
+    carries -- instead of only the generic note. An entry that pins nothing
+    is untouched, exactly as before.
+
     The single implementation behind every site that surfaces a pin without
     letting it move the verdict, so those sites cannot drift.
     """
@@ -106,6 +194,9 @@ def pin_disclosure(
     detail: dict[str, Any] = {"content_hash_pin": pin_state}
     if pin_state == PIN_UNVERIFIABLE and check_kind is not None:
         detail["content_hash_pin_note"] = unverifiable_pin_note(check_kind, resolution)
+    unresolved = resolution.get("content_hash_unresolved")
+    if unresolved is not None:
+        detail["content_hash_unresolved"] = unresolved
     return detail
 
 
@@ -180,6 +271,54 @@ def declared_hash_unbound_disclosure(
     if not isinstance(declared, str) or not declared:
         return {}
     return {"input_verified_note": DECLARED_HASH_UNBOUND}
+
+
+def generic_artifact_binding(
+    envelope: Mapping[str, Any], resolution: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The ``citation.artifact_binding`` disclosure for a ``"met"``
+    artifact-anchored generic citation (issue #2718): which item the
+    attestation declared, which artifact it is bound to (``path`` exactly as
+    the envelope names it -- a string or a ``{path, scope}`` object), and the
+    hash that artifact re-hashed to. ``summary``/``source`` are echoed when
+    the envelope carries them, so a reader sees what was audited without
+    opening the envelope; they are never graded. A graded, matching
+    regeneration claim (items 1/2, issue #2887) is added by
+    :func:`~klayout_tools.signoff._bind_anchored_citation`, not here.
+
+    A ``provenance`` block, or an ``input`` inside it, that is present but
+    not an object raises :class:`SignoffError` (issue #9553) -- a resolution
+    :func:`~klayout_tools.signoff._resolve_evidence` produced has already
+    refused that shape, so this guard only keeps the read itself safe.
+    """
+    _, input_block = provenance_input_block(
+        "generic",
+        envelope,
+        resolution.get("file") or resolution.get("command") or "<evidence>",
+    )
+    binding: dict[str, Any] = {
+        "t1_item": envelope.get("t1_item"),
+        "path": input_block.get("path"),
+        "content_hash": resolution["content_hash"],
+        "input_verified": resolution.get("input_verified"),
+    }
+    if resolution.get("input_members"):
+        binding["members"] = resolution["input_members"]
+    for field in ("summary", "source"):
+        value = envelope.get(field)
+        if isinstance(value, str):
+            binding[field] = value
+    # Issue #2844: an envelope produced by `klt signoff --attest` names the
+    # producer and how many item-specific checks backed its status, so a
+    # reader (or a fleet roll-up) can tell a derived pass from a hand-written
+    # one. Disclosure only -- never graded, and absent for any envelope that
+    # carries no `attestation` block.
+    attestation = envelope.get("attestation")
+    if isinstance(attestation, Mapping) and isinstance(
+        attestation.get("producer"), str
+    ):
+        binding["attestation"] = attestation_record(attestation)
+    return binding
 
 
 def rehash_evidence_file(
@@ -257,7 +396,7 @@ def generic_binding_check(
     ``MISSING_PROVENANCE_PATHS`` for the narrow-binding refusal."""
     declared = envelope.get("t1_item")
     if is_int(declared) and declared != item_id:
-        return "wrong_item", []
+        return _REASON_WRONG_ITEM, []
     missing: list[str] = []
     if (declared is None and anchored) or (
         declared is not None and not is_int(declared)
@@ -269,7 +408,7 @@ def generic_binding_check(
         missing.append(MISSING_CONTENT_HASH)
     if not missing and item_id == 1 and provenance_narrowing(envelope) is not None:
         return REASON_PROVENANCE_NARROWER, [MISSING_PROVENANCE_PATHS]
-    return ("unanchored_evidence" if missing else None), missing
+    return (_REASON_UNANCHORED_EVIDENCE if missing else None), missing
 
 
 def attested_present_members(envelope: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -287,7 +426,7 @@ def attested_present_members(envelope: Mapping[str, Any]) -> list[Mapping[str, A
         for check in checks
         if isinstance(check, Mapping)
         and check.get("check") == "present"
-        and isinstance(check.get("path"), str)
+        and (isinstance(check.get("path"), str) or git_scoped(check.get("path")))
         and check["path"]
     ]
 
@@ -330,3 +469,23 @@ def unanchored_detail(
             "content_hash": live_hash,
         }
     return detail
+
+
+def lvs_layout_refusal(
+    item_id: int | None, resolution: Mapping[str, Any]
+) -> str | None:
+    """:data:`_REASON_STALE_EVIDENCE` when item 4's ``lvs`` citation names a
+    layout that no longer re-hashes to what the compare ran on, else ``None``
+    (issue #9705).
+
+    ``input_verified`` is the existing layout re-hash (issue #2196). Only an
+    explicit ``False`` -- a named layout was read and differs -- refuses.
+    ``True`` and ``None`` (unverifiable: the layout is missing, unreadable or
+    one the git index does not track) keep the grade they always had, unlike
+    the artifact-anchored ``generic`` items, which also refuse ``None``. A
+    per-citation verdict, so a list-form item names the stale member under
+    ``detail.failed_citations`` through the ordinary aggregation.
+    """
+    if item_id == LVS_ITEM_ID and resolution.get("input_verified") is False:
+        return _REASON_STALE_EVIDENCE
+    return None

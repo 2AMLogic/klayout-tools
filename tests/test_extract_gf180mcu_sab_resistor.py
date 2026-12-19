@@ -14,7 +14,9 @@ and forms **no device**: the resistor silently vanishes from the extracted
 netlist while ``klt drc`` reports it clean. Before issue #5889 a user had
 to choose between DRC-clean and LVS-extractable.
 
-The fix (declared on the deck's ``ppolyf_u``/``ppolyf_u_1k`` entries via
+The fix (declared on the deck's ``ppolyf_u``/``ppolyf_u_1k`` entries, and on
+the ``npolyf_u``/``nplus_u``/``pplus_u`` entries of issue #9403 -- for the
+two diffusion bodies the mandating rule is SB.7, COMP enclosing SAB -- via
 ``ResistorDevice.terminal_enclosure_um``) narrows the terminal region to
 the conductor within the SB.10 distance of conductor drawn *beyond* the
 mandated band -- the two leads and their channels through the band -- so
@@ -339,3 +341,85 @@ def test_sb10_compliant_two_resistors_sharing_one_halo(tmp_path: Path) -> None:
         frozenset({"RA", mid}),
         frozenset({mid, "RB"}),
     }
+
+
+# --------------------------------------------------------------------------- #
+# The other unsalicided classes (issue #9403): SB.10 for the n+ poly body, and
+# its diffusion twin SB.7 for the two Comp bodies
+# --------------------------------------------------------------------------- #
+
+
+def test_sb10_compliant_npolyf_u_extracts_one_two_terminal_device(
+    tmp_path: Path,
+) -> None:
+    """An Nplus + SAB body is `npolyf_u` (not `ppolyf_u`), and the same
+    mandated 220 nm Poly2 band is severed the same way: one two-terminal
+    device at the body's own L/W."""
+    report = _extract_one(
+        _make_sb10_compliant_layout(((32, 0), (49, 0))), tmp_path, "compliant_npolyf"
+    )
+
+    assert report["device_counts"] == {"npolyf_u": 1}
+    (device,) = report["devices"]
+    assert device["params"]["l_um"] == pytest.approx(6.0)
+    assert device["params"]["w_um"] == pytest.approx(1.0)
+    assert device["params"]["r_ohm"] == pytest.approx(_SQUARES * _sheet_rho("npolyf_u"))
+    assert {device["nets"]["a"], device["nets"]["b"]} == {"RA", "RB"}
+
+
+def _make_sb7_compliant_layout(
+    implant: tuple[int, int], *, nwell: bool = False
+) -> kdb.Layout:
+    """The diffusion resistor's SB.7-compliant drawing (`sab.rb`: "COMP
+    extension beyond related salicide block" is 220 nm): Comp is the exact
+    6um x 1um body plus its mandated 220 nm band and two leads running on
+    through the band at the body's full height; SAB and RES_MK cover exactly
+    the body; the implant covers the whole bar (heads included)."""
+    layout, top = _new_layout()
+    body = _box_um(*_BODY)
+    block = kdb.Box(
+        body.left - _HALO_DBU,
+        body.bottom - _HALO_DBU,
+        body.right + _HALO_DBU,
+        body.top + _HALO_DBU,
+    )
+    if nwell:
+        _draw(top, layout, (21, 0), _box_um(-2.0, -2.0, 14.0, 3.0))  # Nwell
+    _draw(top, layout, (22, 0), block)  # Comp: the band
+    _draw(top, layout, (22, 0), kdb.Box(0, body.bottom, block.left, body.top))
+    _draw(top, layout, (22, 0), kdb.Box(block.right, body.bottom, 12000, body.top))
+    _draw(top, layout, _RES_MK, body)
+    _draw(top, layout, _SAB, body)
+    _draw(top, layout, implant, _box_um(-0.23, -0.45, 12.23, 1.45))
+    _add_contacted_leads(top, layout)
+    return layout
+
+
+@pytest.mark.parametrize(
+    ("implant", "nwell", "name", "rho"),
+    [
+        ((32, 0), False, "nplus_u", 60.0),  # Nplus
+        ((31, 0), True, "pplus_u", 185.0),  # Pplus inside Nwell
+    ],
+)
+def test_sb7_compliant_diffusion_resistor_extracts_one_two_terminal_device(
+    tmp_path: Path,
+    implant: tuple[int, int],
+    nwell: bool,
+    name: str,
+    rho: float,
+) -> None:
+    """AC: the same band on Comp wraps a diffusion body the same way -- without
+    the enclosure field the two heads are ONE terminal and KLayout finds a
+    single contact polygon ("Expected two polygons ... found 1"), so no device.
+    With it, one two-terminal device at the body's own L/W and value."""
+    report = _extract_one(
+        _make_sb7_compliant_layout(implant, nwell=nwell), tmp_path, f"compliant_{name}"
+    )
+
+    assert report["device_counts"] == {name: 1}
+    (device,) = report["devices"]
+    assert device["params"]["l_um"] == pytest.approx(6.0)
+    assert device["params"]["w_um"] == pytest.approx(1.0)
+    assert device["params"]["r_ohm"] == pytest.approx(_SQUARES * rho)
+    assert {device["nets"]["a"], device["nets"]["b"]} == {"RA", "RB"}

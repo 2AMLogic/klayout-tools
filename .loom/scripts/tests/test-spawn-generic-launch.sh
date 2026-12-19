@@ -21,9 +21,14 @@
 #      LOOM_GENERIC_CLI_BIN itself
 #   8. ...and refuses actionably (exit 78, naming the declared daemon version
 #      floor) when it did not
-#   9. the manifest is resolved against the SCRIPT-derived repo root, not the
-#      invoking CWD (#8700) — a custom `.loom/runtimes/<name>.json` still
-#      reaches argv when the script is invoked from outside the repository
+#   9. the manifest is resolved against the PROJECT root — $LOOM_PROJECT_ROOT,
+#      else the cwd's git root (lib/repo-root.sh) — never the script's own
+#      location (#8700, #16397): a custom `.loom/runtimes/<name>.json` reaches
+#      argv from an out-of-repo cwd when LOOM_PROJECT_ROOT names the workspace,
+#      and is NOT borrowed from the script's location otherwise
+#  10. the floor read accepts the gate's full marker whitespace grammar, and a
+#      missing marker still refuses (exit 78, `<undeclared>`) instead of
+#      aborting under `set -e` (#15995)
 #
 # Usage:
 #   ./.loom/scripts/tests/test-spawn-generic-launch.sh
@@ -97,17 +102,15 @@ fi
 # A fake repo holding the manifests under test, with the scripts installed
 # into it at `.loom/scripts/` — the layout of a real consumer install.
 #
-# The copy is what makes this fixture honest since #8700: the subject resolves
-# its manifest root from its OWN location (`git -C "$SCRIPT_DIR" rev-parse
-# --show-toplevel`) and passes it to `runtime-launch-env --repo-root`, so a
-# suite that ran the in-repo copy of the script would be asking the daemon to
-# resolve `widget.json` out of the loom repository itself, never out of this
-# fixture. Running the installed copy means the script-derived root and the
-# manifests are the same tree, which is exactly the invariant #8700 restored.
+# The copy keeps the fixture honest since #8700: the subject resolves its
+# manifest root through lib/repo-root.sh (#16397: $LOOM_PROJECT_ROOT, else the
+# cwd's git root — never the script's own location, which in a linked install
+# is the Loom payload) and passes it to `runtime-launch-env --repo-root`. Every
+# case below drives the installed copy with its cwd inside this fixture, so
+# the resolved root and the manifests are the same tree.
 #
-# `git init` rather than a bare `mkdir .git`: `--show-toplevel` needs a real
-# repository, and the cwd-independence test below depends on that resolution
-# succeeding from outside the tree.
+# `git init` rather than a bare `mkdir .git`: the cwd tier is
+# `git rev-parse --show-toplevel`, which needs a real repository.
 FAKE_ROOT="$TMPROOT/fakerepo"
 mkdir -p "$FAKE_ROOT/.loom/runtimes" "$FAKE_ROOT/.loom/scripts"
 git init -q "$FAKE_ROOT" >/dev/null 2>&1 || {
@@ -256,19 +259,69 @@ assert_contains "LOOM_GENERIC_CLI_BIN" "$floor_out" \
     "the refusal names the env-var bypass"
 
 echo ""
-echo "Testing the manifest resolves from the script's repo root, not the cwd (#8700)..."
+echo "Testing the floor read accepts the gate's full marker whitespace grammar (#15995)..."
+# check-daemon-subcommand-versions.sh accepts any run of spaces or tabs
+# between the marker's tokens. The refusal's floor read must accept the same
+# grammar, or a merely reformatted marker silently drops the message to the
+# version-less <undeclared> fallback while the gate still holds it well-formed.
+# The copies are siblings of the installed spawn-generic-launch.sh, so
+# SCRIPT_DIR — and with it lib/ and the manifest root — resolves exactly as
+# the original's does.
+variant_launch() { # <name> <sed-script> — prints the copy's path
+    local path="$FAKE_ROOT/.loom/scripts/spawn-generic-launch.$1.sh"
+    sed "$2" "$FAKE_ROOT/.loom/scripts/spawn-generic-launch.sh" > "$path"
+    chmod +x "$path"
+    printf '%s\n' "$path"
+}
+SPACED_LAUNCH="$(variant_launch spaced \
+    $'s/^[[:space:]]*#[[:space:]]*requires-daemon: runtime-launch-env >= [0-9][0-9.]*/\t#\t requires-daemon:\t runtime-launch-env\t>=\t9.9.9/')"
+set +e
+spaced_out="$(cd "$FAKE_ROOT" && env -u LOOM_GENERIC_CLI_BIN -u LOOM_GENERIC_PROMPT_FLAG \
+    LOOM_SWEEP_NICE=0 LOOM_GENERIC_NO_EXEC=1 \
+    bash "$SPACED_LAUNCH" totally-unknown-runtime -p "hi" 2>&1)"
+spaced_rc=$?
+set -e
+assert_eq "78" "$spaced_rc" "a marker with tab/space runs between its tokens still exits 78 (EX_CONFIG)"
+assert_contains "loom-daemon >= 9.9.9" "$spaced_out" \
+    "the refusal names the floor from a marker the gate's grammar accepts"
+assert_not_contains "<undeclared>" "$spaced_out" \
+    "…and a reformatted marker is not silently dropped to the version-less fallback"
+
+echo ""
+echo "Testing a missing marker refuses with <undeclared> rather than aborting..."
+# The script runs under set -euo pipefail: with no marker to read, the refusal
+# must fall back to <undeclared> and still exit 78 — never become a set -e
+# abort with some other status.
+UNMARKED_LAUNCH="$(variant_launch unmarked '/^[[:space:]]*# requires-daemon: runtime-launch-env >= /d')"
+set +e
+unmarked_out="$(cd "$FAKE_ROOT" && env -u LOOM_GENERIC_CLI_BIN -u LOOM_GENERIC_PROMPT_FLAG \
+    LOOM_SWEEP_NICE=0 LOOM_GENERIC_NO_EXEC=1 \
+    bash "$UNMARKED_LAUNCH" totally-unknown-runtime -p "hi" 2>&1)"
+unmarked_rc=$?
+set -e
+assert_eq "78" "$unmarked_rc" "a missing marker still exits 78 (EX_CONFIG), never a set -e abort"
+assert_contains "loom-daemon >= <undeclared>" "$unmarked_out" \
+    "the refusal names the floor as <undeclared> when the marker is missing"
+assert_contains "could not resolve a launch shape" "$unmarked_out" \
+    "…and still says what it could not resolve"
+
+echo ""
+echo "Testing the manifest resolves from the project root, never from the script's location (#8700, #16397)..."
 # #8700 regression. The subject used to call `runtime-launch-env` with no
 # `--repo-root`, so the subcommand fell back to resolving `<name>.json` from
 # its own CWD while the daemon's runtime ADMISSION for the same dispatch
-# resolved it from the scripts-derived workspace root. A custom
-# `.loom/runtimes/<name>.json` therefore lost silently to the compiled-in
-# bundled manifest whenever the daemon's cwd was outside the repo — and a
-# custom runtime with no bundled fallback got the version-floor refusal,
-# blaming a stale binary for what was really a cwd mismatch.
+# resolved it from the workspace root. A custom `.loom/runtimes/<name>.json`
+# therefore lost silently to the compiled-in bundled manifest whenever the
+# cwd was outside the repo — and a custom runtime with no bundled fallback got
+# the version-floor refusal, blaming a stale binary for what was really a cwd
+# mismatch. #8700 fixed that by deriving the root from the script's OWN
+# location; #16397 moves the root to lib/repo-root.sh — $LOOM_PROJECT_ROOT,
+# else the cwd's git root — because a linked install keeps the script inside
+# the Loom payload, whose manifests are not the dispatch's.
 #
 # OUTSIDE is deliberately not under FAKE_ROOT and contains no `.git`, so the
-# cwd-based fallback resolves nothing: before the fix this case exits 78 with
-# "could not resolve a launch shape"; after it, the manifest still wins.
+# cwd tier resolves nothing there. A caller whose cwd is outside the repo
+# names the workspace explicitly:
 OUTSIDE="$TMPROOT/outside"
 mkdir -p "$OUTSIDE"
 write_manifest widget-cwd <<'JSON'
@@ -283,14 +336,28 @@ write_manifest widget-cwd <<'JSON'
 JSON
 set +e
 cwd_out="$(cd "$OUTSIDE" && env -u LOOM_GENERIC_CLI_BIN -u LOOM_GENERIC_PROMPT_FLAG \
-    LOOM_SWEEP_NICE=0 LOOM_GENERIC_NO_EXEC=1 bash "$SPAWN_LAUNCH" widget-cwd -p "hi" 2>&1)"
+    LOOM_PROJECT_ROOT="$FAKE_ROOT" LOOM_SWEEP_NICE=0 LOOM_GENERIC_NO_EXEC=1 bash "$SPAWN_LAUNCH" widget-cwd -p "hi" 2>&1)"
 cwd_rc=$?
 set -e
 assert_eq "0" "$cwd_rc" "resolution from outside the repository is not a refusal"
 assert_contains "spawn-generic would-exec: cwd-independent-cli" "$cwd_out" \
-    "a manifest-declared cliBin reaches argv when the cwd is outside the repository"
+    "a manifest-declared cliBin reaches argv when LOOM_PROJECT_ROOT names the workspace"
 assert_contains "--message hi" "$cwd_out" \
     "the same manifest's promptFlag also survives an out-of-repo cwd"
+
+# ...and the script's own location no longer contributes. The installed copy
+# sits inside FAKE_ROOT, yet from OUTSIDE with no env the manifest is NOT
+# found: `widget-cwd` has no bundled fallback, so this is the plain refusal.
+# That is the linked-install contract — there, the script's location is the
+# Loom payload, and the payload's manifests must not answer for the dispatch.
+set +e
+cwd_out="$(cd "$OUTSIDE" && env -u LOOM_GENERIC_CLI_BIN -u LOOM_GENERIC_PROMPT_FLAG \
+    -u LOOM_PROJECT_ROOT LOOM_SWEEP_NICE=0 LOOM_GENERIC_NO_EXEC=1 bash "$SPAWN_LAUNCH" widget-cwd -p "hi" 2>&1)"
+cwd_rc=$?
+set -e
+assert_eq "78" "$cwd_rc" "an out-of-repo cwd with no LOOM_PROJECT_ROOT does not borrow the script's location"
+assert_contains "could not resolve a launch shape" "$cwd_out" \
+    "…and the refusal names the launch shape, not a stale binary"
 
 echo ""
 echo "Testing a bundled compiled-in manifest is unaffected by the change..."

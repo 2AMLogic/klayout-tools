@@ -16,6 +16,10 @@
 #      found") because its T5-T7 copy Loom's own root scripts/version.sh,
 #      which is not shipped. Wired in ci-wired.txt, it therefore failed in
 #      every installing repo that runs the wired suites.
+#   3. test-targeted-role-invocation.sh exited 1 on its first missing
+#      defaults/ fixture (#17425) for the same reason: its subjects are not
+#      shipped. It must SKIP when none of them is present, and still fail
+#      on a partially present defaults/ tree.
 #
 # Strategy: copy the shipped scripts tree into a scratch `.loom/scripts/` of
 # a fresh git repo (the installed layout) and run the subjects from there.
@@ -26,7 +30,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPTS_SRC="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPTS_SRC="$(cd -P "$SCRIPT_DIR/.." && pwd -P)"
 
 TESTS_RUN=0
 TESTS_PASSED=0
@@ -54,6 +58,21 @@ contains() { # <haystack> <needle> <msg>
     echo "    output: $1"
   fi
 }
+
+lacks() { # <haystack> <needle> <msg>
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ "$1" != *"$2"* ]]; then
+    TESTS_PASSED=$((TESTS_PASSED + 1))
+    echo "  PASS: $3"
+  else
+    TESTS_FAILED=$((TESTS_FAILED + 1))
+    echo "  FAIL: $3 (found '$2')"
+  fi
+}
+
+# Strip the PASS/FAIL colour codes that lib/assert.sh emits, so a FAIL line
+# can be matched as plain text.
+plain() { printf '%s' "$1" | sed $'s/\x1b\\[[0-9;]*m//g'; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -95,6 +114,44 @@ check 1 "$rc" "a missing bare-named entry is still reported"
 contains "$out" "nonexistent suite: test-create-pr-version-check.sh" "names the missing bare entry"
 mv "$victim.bak" "$victim"
 
+echo "test-spawn-freehand.sh in the installed layout"
+
+# Wired upstream (#17428) and shipped with two fixtures it reads from the
+# payload beside its scripts/ tree: runtimes/freehand.json and
+# roles/minimal/doctor.md. Both were looked up under defaults/ only, so the
+# installed suite recorded two false capability failures and then aborted on
+# the missing Doctor contract. From the shipped payload it must run to a
+# zero-failure summary, and a missing shipped fixture must still fail closed.
+DEFAULTS_SRC="$(cd "$SCRIPTS_SRC/.." && pwd)"
+PAYLOAD="$(cd "$WORK" && pwd -P)/consumer-spawn"
+mkdir -p "$PAYLOAD/.loom/hooks"
+cp -RL "$SCRIPTS_SRC" "$PAYLOAD/.loom/scripts"
+cp "$DEFAULTS_SRC"/hooks/*.sh "$PAYLOAD/.loom/hooks/"
+cp -RL "$DEFAULTS_SRC/roles" "$PAYLOAD/.loom/roles"
+cp -R "$DEFAULTS_SRC/runtimes" "$PAYLOAD/.loom/runtimes"
+(cd "$PAYLOAD" && git init -q)
+spawn_suite="$PAYLOAD/.loom/scripts/tests/test-spawn-freehand.sh"
+rc=0; out="$(bash "$spawn_suite" 2>&1)" || rc=$?
+check 0 "$rc" "runs green from the shipped payload, with no defaults/"
+contains "$out" " passed, 0 failed ===" "ends with a zero-failure summary"
+dirty=0
+if [[ "$out" == *"FAIL:"* || "$out" == *"No such file or directory"* ]]; then dirty=1; fi
+check 0 "$dirty" "reports no failure and no missing-fixture diagnostic"
+
+# A consumer can have its own defaults/ tree, including names Loom also uses.
+# Empty consumer fixtures make an accidental read of either copy observable.
+mkdir -p "$PAYLOAD/defaults/scripts/tests" "$PAYLOAD/defaults/runtimes" "$PAYLOAD/defaults/roles/minimal"
+touch "$PAYLOAD/defaults/runtimes/freehand.json" "$PAYLOAD/defaults/roles/minimal/doctor.md"
+rc=0; out="$(bash "$spawn_suite" 2>&1)" || rc=$?
+check 0 "$rc" "reads the shipped fixtures alongside a consumer-owned defaults/scripts/tests/"
+for fixture in runtimes/freehand.json roles/minimal/doctor.md; do
+  mv "$PAYLOAD/.loom/$fixture" "$PAYLOAD/.loom/$fixture.bak"
+  rc=0; out="$(bash "$spawn_suite" 2>&1)" || rc=$?
+  check 1 "$rc" "a missing shipped $fixture fails closed"
+  contains "$out" "FAIL: missing fixture $PAYLOAD/.loom/$fixture" "names the missing shipped $fixture"
+  mv "$PAYLOAD/.loom/$fixture.bak" "$PAYLOAD/.loom/$fixture"
+done
+
 echo "test-create-pr-version-check.sh in the installed layout"
 
 # T5: wired upstream, so it must pass (not abort) where Loom's root
@@ -110,6 +167,47 @@ chmod +x "$INSTALL/scripts/version.sh"
 rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
 check 0 "$rc" "ignores an installing repo's own scripts/version.sh"
 contains "$out" "SKIP: T5-T7" "still skips T5-T7 beside a foreign version.sh"
+
+echo "test-targeted-role-invocation.sh in the installed layout"
+
+# T7: wired upstream (#17425), but its subjects are the defaults/ prompt
+# sources, which are not shipped. It used to exit 1 on the first missing
+# fixture in every installing repo; with no fixture present it must SKIP.
+victim="$INSTALL/.loom/scripts/tests/test-targeted-role-invocation.sh"
+rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+check 0 "$rc" "skips with none of its defaults/ fixtures present"
+contains "$out" "SKIP: source-tree-only test" "prints a SKIP line"
+lacks "$(plain "$out")" "FAIL: missing" "does not report a missing fixture"
+
+# T8: the skip keys on the fixtures, not on the defaults/ directory alone. A
+# partially present tree is a broken source checkout and must still fail.
+mkdir -p "$INSTALL/defaults/.claude/commands/loom"
+printf '# prompt\n' > "$INSTALL/defaults/.claude/commands/loom/judge.md"
+rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+check 1 "$rc" "a partially present defaults/ tree still fails"
+contains "$(plain "$out")" "FAIL: missing $INSTALL/defaults/.claude/commands/loom/curator.md" "names the first missing fixture"
+rm -rf "$INSTALL/defaults"
+
+# T9: ...and an installing repo's own, unrelated defaults/ directory must not
+# turn the skip back into a failure.
+mkdir -p "$INSTALL/defaults"
+printf '# corner\n' > "$INSTALL/defaults/corners.typ"
+rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+check 0 "$rc" "ignores an installing repo's own defaults/ directory"
+contains "$out" "SKIP: source-tree-only test" "still skips beside a foreign defaults/"
+rm -rf "$INSTALL/defaults"
+
+# T10: each of these sources can be the only evidence of a partial checkout.
+for fixture in agents/loom-judge.md agents/loom-doctor.md \
+    commands/loom/sweep-wave-lifecycle.md commands/loom/judge-reference.md; do
+  path="$INSTALL/defaults/.claude/$fixture"
+  mkdir -p "$(dirname "$path")"
+  touch "$path"
+  rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+  check 1 "$rc" "$fixture alone triggers the missing-fixture check"
+  contains "$(plain "$out")" "FAIL: missing $INSTALL/defaults/.claude/commands/loom/judge.md" "$fixture alone reports the missing Judge prompt"
+  rm -f "$path"
+done
 
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

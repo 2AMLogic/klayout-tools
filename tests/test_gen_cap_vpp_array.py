@@ -11,7 +11,9 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from helpers.stream_reader_warnings import OFF_GRID_AREF_WARNING, write_warning_stream
+from klayout_tools import gen, gen_cap_vpp, pdk
 from klayout_tools.cli import main
 from klayout_tools.gen import GenError, generate, list_generators
 
@@ -19,12 +21,7 @@ LABELLED = "sky130_fd_pr__cap_vpp_02p4x04p6_m1m2_noshield"
 UNLABELLED = "sky130_fd_pr__cap_vpp_11p5x11p7_pol1m1m2m3m4m5_noshield"
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
@@ -103,7 +100,28 @@ def test_cell_without_pins_states_so(pdk_root, tmp_path):
 def test_unknown_cell_lists_available(pdk_root, tmp_path):
     with pytest.raises(GenError) as exc:
         generate(_req(pdk_root, tmp_path, pdk_cell="nope"))
-    assert LABELLED in str(exc.value) and UNLABELLED in str(exc.value)
+    assert str(exc.value) == (
+        "generator 'cap_vpp_array': unknown params.pdk_cell 'nope' -- available: "
+        f"{LABELLED}, {UNLABELLED}"
+    )
+
+
+def test_layer_params_resolves_gds_path_once(pdk_root, monkeypatch):
+    calls = []
+    real = gen_cap_vpp._gds_path
+
+    def counting(pdk_info):
+        calls.append(pdk_info["variant"])
+        return real(pdk_info)
+
+    monkeypatch.setattr(gen_cap_vpp, "_gds_path", counting)
+    pdk_info = pdk.find_pdk(variant="sky130A", root=str(pdk_root))
+    params = {"pdk_cell": LABELLED, "num": 2, "pitch_um": 3.0}
+    expected = real(pdk_info)
+    assert gen_cap_vpp._cap_vpp_array_layer_params(pdk_info, params) == {
+        "vpp_gds_path": expected
+    }
+    assert calls == ["sky130A"]
 
 
 def test_single_instance(pdk_root, tmp_path):
@@ -130,3 +148,32 @@ def test_cli_error_envelope_no_traceback(pdk_root, tmp_path, capsys):
     assert code != 0
     assert "Traceback" not in captured.out + captured.err
     assert json.loads(captured.err or captured.out)["error"]["command"] == "gen"
+
+
+def test_pcell_read_keeps_reader_warnings_off_stdout(tmp_path, capfd):
+    """The PCell's own GDS read warns on stderr only (issue #9539): a library
+    the GDS reader warns about used to put its ``Warning:`` lines on stdout,
+    ahead of the ``--format json`` envelope. ``produce_impl`` is driven the way
+    ``gen._produce`` drives it (the PCell library, then a variant), which
+    keeps the request path's other reads of the same stream out of the
+    capture; the two resulting instances of ``CHILD``'s box show the PCell
+    produced from the stream."""
+    path = write_warning_stream(tmp_path / "off_grid.gds")
+    library = gen._pcell_library()
+    declaration = library.layout().pcell_declaration("cap_vpp_array")
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    values = {
+        "pdk_cell": "CHILD",
+        "num": 2,
+        "pitch_um": 0.0,
+        "vpp_gds_path": str(path),
+    }
+    variant = layout.add_pcell_variant(library, declaration.id(), values)
+    top = layout.create_cell("cap_vpp_array_0")
+    top.insert(kdb.CellInstArray(variant, kdb.Trans()))
+
+    assert sum(1 for _ in top.begin_shapes_rec(layout.layer(10, 0))) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert f"Warning: {OFF_GRID_AREF_WARNING}" in captured.err

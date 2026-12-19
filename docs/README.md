@@ -30,10 +30,12 @@ docs/
   cli/                   # per-verb CLI reference
     arith-gen.md
     artifact.md
+    cell-hash.md
     cells.md
     characterize.md
     clip.md
     components.md
+    cut.md
     deck.md
     design-centering.md
     draw.md
@@ -49,6 +51,7 @@ docs/
     functional-verification.md
     gen-compose.md
     gen.md
+    inspect.md
     kb.md
     array-check.md
     fill.md
@@ -58,6 +61,7 @@ docs/
     layout-plan.md
     layout-plan-execute.md
     lef-abstract.md
+    liberty.md
     lvs.md
     mom.md
     netlist.md
@@ -103,6 +107,7 @@ docs/
     digital-fleet-unit-abstraction-decision.md
     em-field-sim-spike.md
     em-site-export-format.md
+    em-validation.md
     extract-fidelity-roadmap.md
     fastcap-oracle.md
     flute-congestion-precheck-results.md
@@ -126,6 +131,7 @@ docs/
     mom-validation.md
     mutation-testing-spike.md
     native-extension-freshness.md
+    native-legalizer-spike-results.md
     native-routing-survey.md
     netlist-driven-layout-spike.md
     numeric-fixture-comparison-convention.md
@@ -148,6 +154,7 @@ docs/
     siliconcompiler-core-survey.md
     sim-corner-reached-s.md
     sim-evidence-discipline-spike.md
+    site-eslint-evaluation.md
     sky130-modexp-canary-openroad-ground-truth.md
     sky130-modexp-canary-signoff-status.md
     spice-corner-runner-spike.md
@@ -193,5 +200,8 @@ docs/
     pdk-family-port-checklist.md
     remote-evidence-runs.md
     rtl-mutation-testing.md
+    tinytapeout-benchmark.md
     waveform-first-debugging.md
+  reports/               # measured run records: outcomes, provenance, cost
+    tt-gf180mcu-corpus-run.md
 ```

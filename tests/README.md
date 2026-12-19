@@ -27,7 +27,8 @@ tests/
 ```
 
 - **`helpers/`** — shared test-only doubles (`subprocess_fakes.fake_completed`,
-  `cocotb_fakes.FakeCocotbRunner`, `fake_aws._FakeAws`,
+  `cocotb_fakes.FakeCocotbRunner`, `fake_aws.FakeAws`,
+  `fake_s3_batch.FakeS3BatchRunner`,
   `metrics_regression`'s tolerance-based scalar comparator), extracted from
   near-identical definitions that had drifted across multiple test files.
   Nothing here is importable from the installed `klt` distribution. It also
@@ -42,7 +43,7 @@ tests/
   fixture data plus a `generate_golden*.py` regeneration script; see each
   directory's own README for provenance, licensing, and how to regenerate
   its fixtures after a legitimate behavior change. `corpus/` also nests
-  per-crate benchmark corpora (`legalize/`, `statime/`, `techmap/`,
+  per-crate benchmark corpora (`statime/`, `techmap/`,
   `synth_e2e_validation/`, `place_and_route/`), each with its own
   `regenerate.sh` and (except `place_and_route/`) its own `README.md`, plus
   the two `klt place-and-route` validation corpora

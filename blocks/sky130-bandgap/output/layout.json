@@ -9,6 +9,10 @@
   "cell_count": 37,
   "instance_count": 36,
   "layout_file": "bandgap_core_routed.gds",
+  "schematic": {
+    "path": "schematic.svg",
+    "provenance": "Source: 2AMLogic/sky130-bandgap @ 31d8167 (design/bandgap_core.sch)."
+  },
   "renders": {
     "overview": "renders/overview.png",
     "nwell.drawing": "renders/64_20.png",

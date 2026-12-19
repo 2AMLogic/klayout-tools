@@ -1788,10 +1788,9 @@ EXTRACTION_DECK = ExtractionDeck(
             marker=(128, 0),  # PolyRes.drawing -- the resistive body itself
             topology="abutting_heads",  # #3094 (as sg13g2 #2679): GatPoly = heads
             # `rsilG2_rspec` in cmos5l's own sg13cmos5l_tech.json (7.0;
-            # `rsil_code.py` reads the `G2` key unconditionally, and the
-            # non-G2 `rsil_rspec` carries the same 7.0 value, so this one
-            # has no ambiguity to resolve). Independently corroborated by
-            # cmos5l's own `libs.tech/ngspice/models/cornerRES.lib`
+            # `rsil_code.py` reads the `G2` key unconditionally; non-G2 `rsil_rspec`
+            # carries the same 7.0 value, so no ambiguity to resolve). Independently
+            # corroborated by cmos5l's own `libs.tech/ngspice/models/cornerRES.lib`
             # typical corner (`.LIB res_typ`, `rsh_rsil = 7.0`).
             sheet_rho_ohm_sq=7.0,
             requires=(
@@ -1817,6 +1816,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # constants converted to ohm*um / um (`* 1e6`).
             end_term_ohm_um=9.0,
             width_offset_um=0.01,
+            bend_kappa=1.85,  # `rsil_kappa` (sg13cmos5l_tech.json), issue #9428
             provenance=_cmos5l_shared_g2_provenance(
                 f"{_LVS_RULE_DECKS}/res_extraction.lvs", "rsil"
             ),
@@ -1826,12 +1826,11 @@ EXTRACTION_DECK = ExtractionDeck(
             body=(5, 0),  # GatPoly.drawing
             marker=(128, 0),  # PolyRes.drawing -- the resistive body itself
             topology="abutting_heads",  # #3094 (as sg13g2 #2679): GatPoly = heads
-            # `rppdG2_rspec` in cmos5l's own sg13cmos5l_tech.json (260.0,
-            # vs the non-G2 `rppd_rspec`'s 250.0 for the older SG13
-            # flavour) -- selected because cmos5l's own `techName`,
-            # `"SG13G2_CMOS5L"`, satisfies `rppd_code.py`'s `'SG13G2' in
-            # SG13_TECHNOLOGY` test. Independently corroborated by
-            # cmos5l's own `cornerRES.lib` (`rsh_rppd = 260.0`).
+            # `rppdG2_rspec` in cmos5l's own sg13cmos5l_tech.json (260.0, vs the
+            # non-G2 `rppd_rspec`'s 250.0 for the older SG13 flavour) -- selected
+            # because cmos5l's own `techName`, `"SG13G2_CMOS5L"`, satisfies
+            # `rppd_code.py`'s `'SG13G2' in SG13_TECHNOLOGY` test. Independently
+            # corroborated by cmos5l's own `cornerRES.lib` (`rsh_rppd = 260.0`).
             sheet_rho_ohm_sq=260.0,
             requires=(
                 (111, 0),  # EXTBlock -- upstream's `polyres_mk` head term
@@ -1855,6 +1854,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # constants converted to ohm*um / um (`* 1e6`).
             end_term_ohm_um=70.0,
             width_offset_um=0.006,
+            bend_kappa=1.85,  # `rppd_kappa` (sg13cmos5l_tech.json), issue #9428
             provenance=_cmos5l_shared_g2_provenance(
                 f"{_LVS_RULE_DECKS}/res_extraction.lvs", "rppd"
             ),
@@ -1867,13 +1867,12 @@ EXTRACTION_DECK = ExtractionDeck(
             # cmos5l's own sg13cmos5l_tech.json reproduces sg13g2's own
             # `rhigh` self-contradiction exactly: `rhigh_rspec` is 1300.0
             # while `rhighG2_rspec` is 1360.0, and the two PyCell readers
-            # disagree about which to use (`rhigh_code.py` -- symlinked
-            # into the sibling checkout -- hardcodes `suffix = "G2"` for
-            # its `CbResCurrent` call yet reads the *unsuffixed*
-            # `rhigh_rspec` for the CDF `Rspec` field it displays, whereas
-            # the shared `utility_functions.py`'s `CbResCalc`, which
-            # computes the PyCell's default resistance value, hardcodes
-            # `suffix = 'G2'` and so reads `rhighG2_rspec`). The tie is
+            # disagree about which to use (`rhigh_code.py` -- symlinked into the
+            # sibling checkout -- hardcodes `suffix = "G2"` for its `CbResCurrent`
+            # call yet reads the *unsuffixed* `rhigh_rspec` for the CDF `Rspec`
+            # field it displays, whereas the shared `utility_functions.py`'s
+            # `CbResCalc`, which computes the PyCell's default resistance value,
+            # hardcodes `suffix = 'G2'` and so reads `rhighG2_rspec`). The tie is
             # broken by a third source cmos5l also ships, independent of
             # the PyCell parameter table above (though, like most of this
             # PDK, symlinked into the same sibling checkout):
@@ -1914,6 +1913,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # constants converted to ohm*um / um (`* 1e6`).
             end_term_ohm_um=160.0,
             width_offset_um=-0.04,
+            bend_kappa=1.85,  # `rhigh_kappa` (sg13cmos5l_tech.json), issue #9428
             provenance=_cmos5l_shared_g2_provenance(
                 f"{_LVS_RULE_DECKS}/res_extraction.lvs", "rhigh"
             ),

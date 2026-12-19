@@ -36,7 +36,7 @@ nor are ``!!binary "YWI="`` and the string ``"bytes:6162"``.
 
 Grading-time counterpart: :func:`rehash_checks` re-hashes a committed
 envelope's yaml checks through this same digest, exactly as
-:func:`klayout_tools.signoff._verify_generic_input_set` re-hashes raw-byte
+:func:`klayout_tools.signoff_input_set.verify_generic_input_set` re-hashes raw-byte
 checks (issue #4197) -- without it, a comment edit would leave the
 ``--manifest`` row ``stale_evidence`` even with ``--check`` at ``match``.
 
@@ -57,13 +57,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from .signoff_artifact import evidence_dir_of
 
 #: The named hashing rule a ``{"attest": "yaml"}`` entry applies, recorded
 #: beside the entry's own ``content_hash``. The envelope-level
@@ -192,10 +193,7 @@ def rehash_checks(
     checks = attestation.get("checks") if isinstance(attestation, Mapping) else None
     if not isinstance(checks, list):
         return []
-    evidence_file = resolution.get("file")
-    evidence_dir = (
-        os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
-    )
+    evidence_dir = evidence_dir_of(resolution)
     spec = resolution["spec"]
     results: list[dict[str, Any]] = []
     for check in checks:
@@ -214,7 +212,9 @@ def rehash_checks(
             try:
                 with open(candidate, "rb") as handle:
                     data = handle.read()
-            except OSError:
+            except (OSError, ValueError):
+                # ValueError: a name no filesystem call can represent (an
+                # embedded NUL byte) cannot be opened either (#7195).
                 continue
             read_any = True
             try:

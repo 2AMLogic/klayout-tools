@@ -115,10 +115,14 @@ klt yield mc.json --limits spec-limits.json --format json
 - **Spec limits** come from the report's own `measurements[].limits`, unless
   `--limits` overrides them.
 - **`source_corners`** echoes the originating (pre-sampling) corner ids, with
-  `klt sim`'s `/mc<i>` suffix stripped. Pooling a draw across more than one
-  originating corner raises a warning: each corner is its own population, so
-  the pooled estimate is a worst-case envelope rather than a distribution
-  anyone sampled (the same caveat `klt sim`'s "Pooled vs. per corner" states).
+  `klt sim`'s `/mc<i>` suffix stripped, and **`sample_corners`** carries the
+  same origin for each sample, positionally. Pooling a draw across more than
+  one originating corner raises a warning: each corner is its own population,
+  and pooling **averages** across them — it can hide a corner that fails on
+  its own, and is not a bound on the worst one (`klt sim`'s "Pooled vs. per
+  corner" states the same caveat). To hold every corner to `target_sigma` on
+  its own draw, declare
+  [`target_sigma_scope: "per_corner"`](#sigma-target-and-converged-n).
 - **A negative control cannot come from `klt sim` itself.** `klt sim` never
   writes a `negative_control` onto its rollup, so a report read directly
   always grades without one. To grade a control from a second, known-bad
@@ -160,6 +164,7 @@ For a draw that did not come from `klt sim`:
 | `inconclusive` | integer | Optional count of draws whose value *existed* but was not trustworthy — the only category here that is not a missing value. On the `klt sim` report path this is **derived** from the report's own `"inconclusive"` status grading (see above); a plain sample-set document has no per-sample status channel, so the count is supplied here instead, exactly like the three fields above it. Gets `errored`'s denominator treatment (excluded from both the numerator and denominator of `yield.empirical`), and excluded from `distribution`/`capability` — a number nobody trusts must not move the mean, sigma, or Cpk. See ["Errored samples and conditional yield"](#errored-samples-and-conditional-yield). |
 | `limits` | object | `min`/`max`/`target_yield`, each optional — but at least one of `min`/`max` must be resolvable (here or via `--limits`). Optional `exclusive_min`/`exclusive_max` booleans (default `false`) make the corresponding bound *strict* (`>`/`<` instead of the default `>=`/`<=`) — for spec rows ratified as strict inequalities. Setting one with no corresponding `min`/`max` value is an error. |
 | `source_corners` | array\<string\> | Optional; the originating corners the draw was pooled from. |
+| `sample_corners` | array\<string \| null\> | Optional; the originating corner of each entry of `samples`, positionally — same length and order as `samples` *as written*, so a `null` sample's entry is dropped along with it, and `null` marks a sample the document cannot attribute. A `klt sim` report carries it automatically (above); a hand-written document supplies it to use [`target_sigma_scope: "per_corner"`](#sigma-target-and-converged-n). |
 | `spec_row` | string | Optional; an opaque label tying this measurement to a ratified spec row / decision record. Echoed verbatim on the report entry, never graded. See ["Run provenance and `spec_row`"](#run-provenance-and-spec_row). |
 | `negative_control` | object | Optional; see "Negative control" below. |
 | `analytic_cross_check` | object | Optional; see "Analytic cross-check" below. |
@@ -227,10 +232,11 @@ live in one place: only corners carrying a `monte_carlo` block are draws; a
 grade excludes the draw once (a draw distrusted at both levels counts once);
 `failed_unmeasurable`/`censored` come from each report's rollup entry. The
 nominal measurement is exported in the sample-set shape above with its
-`limits`, `source_corners`, all four counts, `analytic_cross_check` and
-`sampling` intact, so **`klt yield samples.json` reproduces `klt yield
-nominal.json`'s `distribution`, `capability`, `yield`, `sample_size` and
-counts exactly** — the only difference is the populated `negative_control`.
+`limits`, `source_corners`, `sample_corners`, all four counts,
+`analytic_cross_check` and `sampling` intact, so **`klt yield samples.json`
+reproduces `klt yield nominal.json`'s `distribution`, `capability`, `yield`,
+`sample_size`, counts and per-corner `sigma_target` exactly** — the only
+difference is the populated `negative_control`.
 
 **Matching.** Measurements match by **exact name**, never by position.
 Every selected nominal measurement needs exactly one companion measurement of
@@ -331,7 +337,7 @@ and a statement of which process corners the MC was combined with. The report
 carries these itself, so the committed artifact `klt signoff` cites states
 them ([#2840](https://github.com/2AMLogic/klayout-tools/issues/2840)).
 
-A sample-set document may carry an optional run-level **`provenance`** object
+A sample-set document or sim report may carry an optional run-level **`provenance`** object
 (deliberately not named `campaign`: `klt yield-campaign` already emits a
 differently-shaped top-level `campaign` object). It is echoed verbatim
 (unknown keys included) into the report's `source.provenance`; only the types
@@ -340,10 +346,14 @@ are validated, nothing is graded:
 | Field | Type | Description |
 | --- | --- | --- |
 | `seed` | integer | RNG seed of the draw (`0` is valid). |
+| `request_seeds` | object | Maps request names (typically `corner_matrix` entries) to integer RNG seeds, e.g. `{"tt": 101, "ss": 102}`. An empty object is valid. |
 | `rng` | string | Simulator / generator identity. |
 | `draws_per_population` | positive integer | Draws in each population (nominal, negative control). |
 | `common_random_numbers` | boolean | Whether the same draws were reused across populations. |
 | `corner_matrix` | array\<string\> | The process corners the MC was combined with (may be empty). |
+
+For a multi-request campaign, `request_seeds` records the actual seed used by
+each request. Use `seed` for the campaign's base seed if it has one, or omit it.
 
 A malformed field (`seed: "abc"`, `corner_matrix: "tt"`) is a `YieldError`:
 exit `1`, JSON error envelope.
@@ -369,7 +379,74 @@ survives the two-step flow; add `rng`, `corner_matrix` etc. by hand.
 added outside the native response, whose `schema_version` check is
 unchanged; grading is untouched.
 
+### Ingesting a caller-driven transient-noise campaign
+
+A waveform reducer can supply one value per draw to `klt yield` through a
+sample-set document. For example, suppose a campaign writes `draws.csv` with
+columns `metric,draw,value`. Each row contains the same metric, the integer
+seed used for that draw, and its measured mean absolute voltage. This example
+uses one valid row per seed and grades an upper limit of 0.1 V.
+
+Capture the simulator identity and input digest when the harness runs. Here
+the harness used ngspice 46, started its seed sequence at 42, and supplied
+the same `noise.cir` to each draw. Use the identity your harness recorded.
+
+```python
+import hashlib
+import json
+from pathlib import Path
+
+netlist = Path("noise.cir")
+run = {
+    "seed": 42,
+    "engine": {"name": "ngspice", "version": "46"},
+    "netlist_sha256": hashlib.sha256(netlist.read_bytes()).hexdigest(),
+}
+Path("campaign.json").write_text(json.dumps(run))
+```
+
+Import the waveform reducer's values. The resulting document records the
+digest of `draws.csv` in `derivation.csv.content_hash`.
+
+```sh
+klt yield-csv draws.csv --group-by metric --value value --draw-col draw \
+    --unit V --max 0.1 --format json > samples.json
+```
+
+Attach the campaign record and the spec row to that document. The draw seeds
+below follow the order of the rows in this single-metric CSV.
+
+```python
+import csv
+import json
+from pathlib import Path
+
+samples = json.loads(Path("samples.json").read_text())
+run = json.loads(Path("campaign.json").read_text())
+with Path("draws.csv").open(newline="") as stream:
+    run["draw_seeds"] = [int(row["draw"]) for row in csv.DictReader(stream)]
+samples["provenance"] = run
+samples["measurements"][0]["spec_row"] = "transient_noise_mean_abs"
+Path("campaign-samples.json").write_text(json.dumps(samples))
+```
+
+```sh
+klt yield campaign-samples.json --format json > yield.json
+```
+
+In `yield.json`, check `measurements[0].n` against the number of draws and
+`measurements[0].spec_row` against the declared row. The estimator echoes
+the recorded engine, seed sequence and netlist digest in `source.provenance`.
+These fields describe the caller's simulation. The `klt yield-csv` digest
+identifies the CSV bytes used to derive the sample set.
+
 ### Deriving a sample set from a per-draw CSV (`klt yield-csv`)
+
+Supply `--negative-control control.csv` to attach known-bad draws using the same
+columns and nominal group names. Add `--description` to identify the injected
+fault. The optional `--seed`, `--rng` and `--draws-per-population` flags carry
+run settings into `source.provenance`. [Command example](yield-csv.md#paired-controls-and-run-provenance)
+
 
 A Monte Carlo harness that is not a `klt sim` request (a shell-driven ngspice
 campaign, say) usually persists one CSV row per draw. `klt yield-csv` turns
@@ -395,9 +472,14 @@ klt yield samples.json --format json > yield.json
 | `--draw-col COL` | Optional. A repeated (group, draw) pair is rejected. Without it duplicates are accepted as separate draws. |
 | `--unit U`, `--min`, `--max`, `--target-yield` | Optional, applied to every measurement (`--limits` on `klt yield` still wins). |
 
-Rules: the file is read once and the same bytes are hashed and parsed (UTF-8,
-BOM and CRLF accepted). A passing row whose value is empty, non-numeric or
-non-finite (`nan`, `inf`) counts `errored` — never dropped, never a sample.
+Before the CSV header, lines starting with `#` are harness metadata. The
+source hash covers the complete file, including this preamble, a UTF-8 BOM
+and the original line endings. After the header, an unquoted record starting
+with `#` is an error. Quote a first field that begins with `#`, including a
+header name. A `#` inside a quoted multiline field is ordinary field data.
+
+A passing row whose value is empty, non-numeric or non-finite (`nan`, `inf`)
+counts `errored` — never dropped, never a sample.
 Samples keep file order; the counts `klt yield` grades do not depend on it. A
 missing column, empty file, header-only file or a group with no usable draw is
 exit `1` with the JSON error envelope on stderr and stdout empty.
@@ -444,6 +526,12 @@ limits the sample document carried — it is the caller's explicit spec.
   ["Sigma target and converged-N"](#sigma-target-and-converged-n). Invalid
   values (non-number or boolean, `target_sigma <= 0`, a negative or
   non-integer `min_converged_samples`) are an error (exit `1`).
+- `target_sigma_scope` (optional; `"pooled"` — the default — or
+  `"per_corner"`, per measurement or run-level default like `target_sigma`,
+  and only applied to a measurement that has a `target_sigma`) says which
+  population the sigma target is judged on — see
+  ["Sigma target and converged-N"](#sigma-target-and-converged-n). Anything
+  other than those two strings is an error (exit `1`).
 - A measurement present in the sample document but **not** in this file keeps
   whatever limits it already had. A measurement that ends up with neither
   `min` nor `max` is skipped with a warning — unless it was named explicitly
@@ -601,6 +689,70 @@ gains:
 - `met: false` makes the measurement `fail` even when its `target_yield` is
   met or absent.
 
+**`target_sigma_scope: "per_corner"`** (issue #9408) — the gate above runs
+once on the pooled draw, and pooling *averages* across corners, so a
+multi-corner Monte Carlo draw can pass it while one of its corners is below
+`k` on its own. Declaring the scope `"per_corner"` (a spec without the key
+keeps `"pooled"`, byte for byte) runs the same lower-bound rule once per
+originating corner, on **that corner's own draw at that corner's own sample
+count** — a corner with few draws gets the wide interval it has earned,
+never a free ride on the pool's. The block gains a `corners` array, and
+`met` becomes their conjunction:
+
+```json
+"sigma_target": {
+  "k": 3.0, "sigma_to_spec": 3.38, "lower_bound": 3.29,
+  "gate": "lower_bound", "met": false,
+  "corners": [
+    { "corner": "tt/1.800V/27C", "n": 2000, "sigma_to_spec": 7.99,
+      "lower_bound": 7.70, "met": true },
+    { "corner": "ss/1.620V/125C", "n": 2000, "sigma_to_spec": 2.50,
+      "lower_bound": 2.41, "met": false }
+  ]
+}
+```
+
+- `sigma_to_spec`/`lower_bound` at the top stay the **pooled** figures — the
+  ones the failing corner hid behind. Each `corners[]` entry carries
+  `corner`, `n` (usable samples attributed to it), `sigma_to_spec`,
+  `lower_bound` and `met`, plus `reason` when its `met` is `null`; corners
+  follow first-seen order — `source_corners`' order first, then any corner
+  only `sample_corners` names. Such a corner can only come from a
+  hand-written sample set (a `klt sim`-derived draw fills both lists from the
+  same corner ids); it is gated like the rest, and counts toward the
+  more-than-one-corner test that decides whether the per-corner gate runs at
+  all.
+- **`met` is `false` if any corner is `false`; `null` if any corner is
+  `null` and none is `false`; `true` only when every corner is `true`.** A
+  definite failure is never masked by a shortfall of evidence, exactly as
+  elsewhere, and each failing corner is named in a warning.
+- **A corner with fewer draws than `min_samples` is `met: null` with
+  `reason: "insufficient_samples"`** — never a pass. `min_samples` (default
+  `2`) is the floor the whole measurement is already held to; raise it to
+  insist on more draws per corner. A corner the input names but attributes
+  no sample to has `n: 0` and the same outcome. `"degenerate_fit"` (zero
+  spread within the corner) and `"importance_sampled"` apply per corner too;
+  with several unevaluable corners the top-level `reason` is the first one's.
+- The scope needs to know which sample came from which corner: the
+  per-sample `sample_corners` a `klt sim` report carries (or a hand-written
+  sample set supplies). A draw naming more than one corner without it is
+  `met: null`, `reason: "attribution_missing"` — `insufficient_evidence`,
+  never a silent pooled verdict. A draw from a single corner has nothing to
+  tell apart, so it is judged once on the pooled figures and emits no
+  `corners`; the `limits` echo still records the declared scope.
+- Declaring a scope with no `target_sigma` to scope is an error (exit `1`),
+  like an `exclusive_min` flag with no `min`.
+- **Small per-corner `n` is the thing to plan for.** The bound is Bissell's
+  interval at the corner's own `n`, so a corner with a handful of draws
+  fails a `3` target on the width of its interval alone — the same "claim at
+  the stated confidence" rule the pooled gate applies, at a smaller `n`.
+  Read a failing corner's `sigma_to_spec` next to its `lower_bound`: a point
+  estimate well above `k` with a bound below it is a draw that needs more
+  samples, not necessarily a bad corner. Budget draws per corner, not per
+  pool.
+- Only `target_sigma` is scoped. `yield`, `distribution`, `capability` and
+  `target_yield` stay pooled statements about the whole draw.
+
 **`min_converged_samples: N`** — distinct from `min_samples` (a hard floor
 that makes the run exit `1`). The measurement gains:
 
@@ -632,9 +784,13 @@ consumer can newly see — `status: "insufficient_evidence"` (exit `4`) and
 opted in by declaring a new key, so no pre-existing spec changes verdict.
 Consumers gate on `status` (see [Exit codes](#exit-codes)); `klt signoff`
 treats `insufficient_evidence` as not passing (reason `undersized_sample`).
-`klt yield-campaign` accepts both keys in per-measurement `limits` (run-level
-defaults are `klt yield --limits` only). `klt yield-samples` output feeds
-`klt yield` unchanged and needs no change.
+Issue #9408's `target_sigma_scope` and `sigma_target.corners` follow the same
+rule — both absent unless the scope is `"per_corner"` — so a per-corner `fail` or
+`insufficient_evidence` can only occur for a spec that opted in.
+`klt yield-campaign` accepts all three keys in per-measurement `limits`
+(run-level defaults are `klt yield --limits` only). `klt yield-samples`
+output feeds `klt yield` unchanged and carries `sample_corners`, so the
+per-corner gate survives that hop.
 
 ### Errored samples and conditional yield
 
@@ -1300,7 +1456,7 @@ worked example declares no `sampling` strategy — see "Sampling strategies
 | `failed_unmeasurable` | integer | Draws that left the measurement's regime and produced no value (a design failure, not a tooling one). **Counted as failures** in `yield.empirical`'s numerator's complement and denominator — `yield.empirical.n == n + failed_unmeasurable` — while still excluded from `distribution`/`capability` like `errored`. Non-zero adds a per-measurement warning and a matching run-level one — see ["Errored samples and conditional yield"](#errored-samples-and-conditional-yield). |
 | `censored` | integer | Draws whose measurement precondition was never satisfied inside the analysis window (neither a tooling failure nor a design failure charged to this row). **Gets `errored`'s denominator treatment**: excluded from both the numerator and denominator of `yield.empirical` (unlike `failed_unmeasurable`), and excluded from `distribution`/`capability` like both other categories. Non-zero adds its own distinct per-measurement warning (naming the rate against the full draw) and a matching run-level one — see ["Errored samples and conditional yield"](#errored-samples-and-conditional-yield). |
 | `inconclusive` | integer | Draws whose value *existed* but was not trustworthy — `klt sim` graded the measurement, or its whole corner, `"inconclusive"` (a plausibility-bound violation, or an `options.fail_on_diagnostic` disqualification). The only category here that is not a missing value, and the only one derived from the input report rather than supplied by the caller (on the sim-report path). **Gets `errored`'s denominator treatment**: excluded from both the numerator and denominator of `yield.empirical`, and from `distribution`/`capability` — the same exclusion `klt sim`'s own Monte Carlo rollup applies to the same draw, so the two verbs report the same population. Non-zero adds its own distinct per-measurement warning (naming the rate against the full draw) and a matching run-level one — see ["Errored samples and conditional yield"](#errored-samples-and-conditional-yield). |
-| `limits` | object | The **merged** limits actually used (`min`/`max`/`target_yield`/`target_sigma`/`min_converged_samples`, each present only when set; `exclusive_min`/`exclusive_max` are echoed back only when `true` — the default `false` is omitted). |
+| `limits` | object | The **merged** limits actually used (`min`/`max`/`target_yield`/`target_sigma`/`target_sigma_scope`/`min_converged_samples`, each present only when set — `target_sigma_scope` only when it is `"per_corner"`, so a declared `"pooled"` is omitted like the default; `exclusive_min`/`exclusive_max` are echoed back only when `true` — the default `false` is omitted). |
 | `source_corners` | array\<string\> | Originating corners the draw was pooled from. |
 | `spec_row` | string \| null | Echo of the input's `spec_row` label (the `--limits` one wins), else `null`. |
 | `distribution` | object | See "Distribution fit" above. |
@@ -1310,15 +1466,14 @@ worked example declares no `sampling` strategy — see "Sampling strategies
 | `negative_control` | object \| null | `null` unless the input declared one — see "Negative control" above. |
 | `analytic_cross_check` | object \| null | `null` unless the input declared one — see "Analytic cross-check" above. |
 | `sampling` | object | Always present, even for the `plain_random` default — see "Sampling strategies (variance reduction)" above. |
-| `sigma_target` | object | **Only when `limits.target_sigma` is declared:** `k`, `sigma_to_spec`, `lower_bound`, `gate` (`"lower_bound"`), `met` (`true`/`false`/`null`) and, when `met` is `null`, `reason` — see ["Sigma target and converged-N"](#sigma-target-and-converged-n). |
+| `sigma_target` | object | **Only when `limits.target_sigma` is declared:** `k`, `sigma_to_spec`, `lower_bound`, `gate` (`"lower_bound"`), `met` (`true`/`false`/`null`) and, when `met` is `null`, `reason` — see ["Sigma target and converged-N"](#sigma-target-and-converged-n). Under `target_sigma_scope: "per_corner"` on a draw naming more than one corner it also carries `corners[]` (`corner`/`n`/`sigma_to_spec`/`lower_bound`/`met`, plus `reason` when `met` is `null`); the top-level figures stay pooled and `met` is the corners' conjunction. |
 | `converged_n` | object | **Only when `limits.min_converged_samples` is declared:** `n_requested`, `n_converged`, `min_converged_samples`, `verdict` (`"sufficient"`/`"insufficient"`). |
 | `status` | string | `"pass"`, `"fail"`, `"insufficient_evidence"` or `"reported"`. |
-| `warnings` | array\<string\> | Per-measurement warnings (non-normal fit, a one-sided interval, an insufficient `n`, [excluded errored samples and the conditional yield](#errored-samples-and-conditional-yield), [`failed_unmeasurable` draws counted as failures](#errored-samples-and-conditional-yield), [`censored`/`inconclusive` draws excluded from the denominator](#errored-samples-and-conditional-yield), pooled corners, a negative control that did not degrade, an inconsistent analytic cross-check). |
+| `warnings` | array\<string\> | Per-measurement warnings (non-normal fit, a one-sided interval, an insufficient `n`, [excluded errored samples and the conditional yield](#errored-samples-and-conditional-yield), [`failed_unmeasurable` draws counted as failures](#errored-samples-and-conditional-yield), [`censored`/`inconclusive` draws excluded from the denominator](#errored-samples-and-conditional-yield), pooled corners, a corner failing or not evaluable under a per-corner `target_sigma`, a negative control that did not degrade, an inconsistent analytic cross-check). |
 
 ## Why Rust
 
-The statistics core is the third Rust component in klayout-tools (after
-`native/mom/` and `native/congestion/`), following
+The statistics core follows
 [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md)'s "Where Rust code lives"
 convention. It is dependency-free numerics: `erfc` (Cody's rational
 Chebyshev approximations), the inverse normal CDF (Acklam + a Halley
@@ -1544,10 +1699,13 @@ whole epic:
 - **One distribution family.** Normal only, with an honest normality verdict
   and a warning when it is rejected. Lognormal/skew fits and mixture models
   are follow-on work.
-- **Pooled, not per corner.** A draw spanning several originating corners is
-  pooled into one population, with a warning that this is an envelope rather
-  than a sampled distribution. A per-corner breakdown (`klt sim`'s
-  `by_corner`) is not yet reproduced here.
+- **Pooled, not per corner** — for everything but `target_sigma`. A draw
+  spanning several originating corners is pooled into one population, with a
+  warning that pooling averages across corners and can hide a failing one.
+  `target_sigma` can be judged on each corner's own draw
+  ([`target_sigma_scope: "per_corner"`](#sigma-target-and-converged-n)); a
+  per-corner breakdown (`klt sim`'s `by_corner`) of the yield, distribution
+  and capability figures is not yet reproduced here.
 - **No adaptive sampling.** `klt yield-campaign`
   ([#906](https://github.com/2AMLogic/klayout-tools/issues/906), Phase 2a, see
   "Campaign orchestration" below) launches and manages a fixed-`n` Monte Carlo

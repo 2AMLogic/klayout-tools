@@ -8,7 +8,8 @@
 # unit-tested there; #13487). champion-pr-merge.md is prose an LLM executes, so
 # this extracts the real resync_waiver_eval wrapper from it and runs it against
 # a stubbed `loom-daemon forge resync-waiver`: only an exit-0 ELIGIBLE answer
-# with a tag and a record passes, everything else fails closed.
+# with a tag and a record passes, everything else fails closed. #15867: on a
+# hold, the proof's stderr reason (`not a resync PR`) reaches the hold text.
 #
 # Usage:
 #   ./.loom/scripts/tests/test-champion-resync-waiver.sh
@@ -43,22 +44,24 @@ cat >"$STUB" <<'STUBEOF'
 #!/usr/bin/env bash
 [ "$1 $2" = "forge resync-waiver" ] || exit 2
 [ -f "$FX/stdout" ] && cat "$FX/stdout"
+[ -f "$FX/stderr" ] && cat "$FX/stderr" >&2
 exit "$(cat "$FX/rc" 2>/dev/null || echo 0)"
 STUBEOF
 chmod +x "$STUB"
 
 new_fx() { FX="$(mktemp -d "$WORK/fx.XXXXXX")"; }
-# run_eval [bin]: prints "<RESULT>|<TAG>|<RECORD>"
+# run_eval [bin]: prints "<RESULT>|<TAG>|<RECORD>|<REASON>"
 run_eval() {
     FX="$FX" LOOM_DAEMON_BIN="${1:-$STUB}" bash -c '
         set -u
         PR_NUMBER=7
         source "'"$SRC"'"
         resync_waiver_eval
-        printf "%s|%s|%s" "$RESYNC_WAIVER_RESULT" "$RESYNC_WAIVER_TAG" "$RESYNC_WAIVER_RECORD"
+        printf "%s|%s|%s|%s" "$RESYNC_WAIVER_RESULT" "$RESYNC_WAIVER_TAG" "$RESYNC_WAIVER_RECORD" "$RESYNC_WAIVER_REASON"
     '
 }
 result_of() { printf '%s' "${1%%|*}"; }
+reason_of() { printf '%s' "${1##*|}"; }
 
 echo "--- an ELIGIBLE answer ---"
 new_fx
@@ -68,6 +71,7 @@ assert_eq "ELIGIBLE" "$(result_of "$out")" "an exit-0 ELIGIBLE answer passes the
 assert_contains "$out" "|v0.19.1209|" "the tag is carried through"
 assert_contains "$out" ".loom/scripts/spawn-claude.sh: aaa111" "the record lists each file with its blob SHA"
 assert_contains "$out" ".loom/scripts/guard-foo.sh: bbb222" "the record lists every kept-set file"
+assert_eq "" "$(reason_of "$out")" "an ELIGIBLE answer carries no reason"
 
 echo "--- everything else fails closed ---"
 new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; echo 1 >"$FX/rc"
@@ -83,6 +87,28 @@ assert_eq "NOT ELIGIBLE" "$(result_of "$(run_eval "$WORK/no-such-daemon")")" "a 
 new_fx; echo 2 >"$FX/rc"
 assert_eq "NOT ELIGIBLE" "$(result_of "$(run_eval)")" "a daemon that predates the verb (clap exit 2) holds"
 
+echo "--- the hold text states the proof's reason (#15867) ---"
+# The proof prints WHY on stderr (`not a resync PR`, a file outside the install
+# set, a failed read). The wrapper sent it to /dev/null, so a `chore: resync
+# installed Loom surfaces` PR could only be held as "exit 1" and an operator
+# could not tell an ineligible title from an off-surface file.
+new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; printf 'not a resync PR\n' >"$FX/stderr"; echo 1 >"$FX/rc"
+out="$(run_eval)"
+assert_eq "NOT ELIGIBLE" "$(result_of "$out")" "a NOT_ELIGIBLE proof with a reason holds"
+assert_contains "$out" "waiver proof did not hold (exit 1)" "the exit is still reported"
+assert_contains "$out" "not a resync PR" "the proof's own stderr reason is kept"
+new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; printf '.github/labels.yml is outside the Loom install set\n' >"$FX/stderr"; echo 1 >"$FX/rc"
+assert_contains "$(run_eval)" ".github/labels.yml is outside the Loom install set" "an off-install-set file is named in the reason"
+new_fx; echo 2 >"$FX/rc"; printf "error: unrecognized subcommand 'resync-waiver'\n\nUsage: loom-daemon forge <COMMAND> [OPTIONS]\n" >"$FX/stderr"
+out="$(run_eval)"
+assert_contains "$out" "unrecognized subcommand" "an older daemon's clap error is surfaced"
+assert_not_contains "$out" "Usage: loom-daemon" "only the first line of stderr is kept, not the usage text"
+new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; echo 1 >"$FX/rc"
+assert_eq "waiver proof did not hold (exit 1)" "$(reason_of "$(run_eval)")" "an empty stderr keeps the bare-exit reason"
+new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; printf '\n\nfirst non-empty line\n' >"$FX/stderr"; echo 1 >"$FX/rc"
+assert_contains "$(run_eval)" "first non-empty line" "leading blank stderr lines are skipped"
+assert_not_contains "$(cat "$SRC")" "2>/dev/null) || rc" "the proof's stderr is no longer discarded"
+
 # The #13486 (tests/ exemption) and #13435 (Repo Skills) cases now run against the native proof:
 # see fleet_sync/tests/workspace_resync_waiver.rs.
 
@@ -95,6 +121,9 @@ assert_doc "$CHAMPION_MD" "compared byte-for-byte like any kept-set file (#13486
 assert_doc "$CHAMPION_REF_MD" "Bump Repo Skills <from> -> <X.Y.Z>" "champion-reference.md documents the Repo Skills variant"
 assert_doc "$CHAMPION_REF_MD" "Resync waiver (#13096)" "champion-reference.md documents the waiver"
 assert_doc "$CHAMPION_MD" "Step 3b: Close Superseded Resync PRs" "champion-pr-merge.md closes superseded resyncs"
+assert_doc "$CHAMPION_MD" 'hold under the kept set and cite' "the hold bullet is told to cite the waiver reason"
+assert_doc "$CHAMPION_MD" '$RESYNC_WAIVER_REASON` verbatim in the hold bullet' "the reason is cited verbatim, not restated as a bare exit (#15867)"
+assert_doc "$CHAMPION_MD" "not a resync PR" "the doc names the reason an ineligible title gets (#15867)"
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

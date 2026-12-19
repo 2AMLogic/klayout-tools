@@ -16,22 +16,21 @@ Tiny Tapeout corpus is still unbuilt -- see that module's own "The #520
 corpus" section), same reporting discipline (agree / documented
 disagreement / investigated-and-deferred, never silently skipped).
 
-**Unlike gf180mcu's own DRC-side native cross-check** (deferred in
-``tests/test_golden_deck.py``/``docs/cli/drc.md`` because gf180mcu's native
-*DRC* deck ships only as unassembled fragments with no single runnable
-file), gf180mcu's native **LVS** deck *is* single-file and directly
-runnable: a real, ``volare``-fetched ``gf180mcuD`` install ships
-``libs.tech/klayout/lvs/gf180mcu.lvs`` (verified for this issue; resolved
-via :func:`klayout_tools.pdk.lvs_deck_file`, whose own docstring already
-flagged this exact possibility as of issue #869: "a future caller is free
-to attempt it"). This module is that attempt.
+For LVS, this module cross-checks against a single, directly runnable deck.
+:func:`klayout_tools.pdk.lvs_deck_file` resolved
+``libs.tech/klayout/lvs/gf180mcu.lvs`` in a volare-fetched ``gf180mcuD`` install (#904).
+
+The gf180mcu DRC cross-check is deferred because the golden-pair manifest tests
+do not yet run their fixtures through the native engine. Since #4002,
+``klt drc --engine klayout|both --pdk <variant>`` resolves ``tech/drc/gf180mcu.drc``
+as ``native_deck.kind: pdk_main_script``. Both engines completed a live
+``--engine both`` run on ``gf180mcuA`` (premise corrected 2026-11-18, issue #5720).
 
 ## Results (verified against a real, volare-fetched gf180mcuD install and a
 real KLayout binary)
 
-**9 of 12 provenanced device rules cross-checked; 8 agree exactly, 1 agrees
-with a documented refinement disagreement; 3 deferred (investigated, not
-executed).**
+**Every provenanced device rule has a verdict (21 as of #9403, whose three
+resistors agree in `test_extract_gf180mcu_unsalicided_resistors.py`).**
 
 - `gf180mcu_fd_pr__nfet_03v3` / `gf180mcu_fd_pr__pfet_03v3`: **exact** (L,
   W). The native deck's `mos4(...)` recognition needs an explicit
@@ -70,10 +69,9 @@ executed).**
   two-term fit (`area_cap_f_um2=1.99e-15`, `perim_cap_f_um=2.383e-16`,
   issue #512's own perimeter-term refinement) -- the exact same class of
   disagreement issue #869 found for sky130's `cap_mim`/`cap_mim_m4`.
-- `BJT.3` (the generic `bjt` bipolar) and both diodes
+- `BJT.3` (the generic `bjt` bipolar) and the two 6V PN diodes
   (`gf180mcu_fd_pr__diode_nd2ps_06v0`, `...diode_pd2nw_06v0`): **deferred**
-  -- see each deferral test's own docstring below for the specific
-  investigated reason (an exact-geometry vertical-BJT device family for the
+  -- see the tests below (an exact-geometry vertical-BJT device family for the
   bipolar, a topologically different terminal definition -- an `LVPWELL`/
   well-tap region the compiled deck's own simpler recognition does not draw
   at all -- for the diodes).
@@ -407,17 +405,15 @@ def test_ppolyf_u_1k_r_matches_native_deck(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Drawn metal resistors `rm1`/`rm2`/`rm3` and the `tm6k`/`tm9k`/`tm11k`/
-# `tm30k` top-metal flavour set (issue #1640) -- exact agreement. `rm1`/
-# `rm2`/`rm3` need no `extra_rd` override (the native deck's own `unless
-# METAL_LEVEL == '2LM'`/`'3LM'` guards keep them extracted at every
-# `METAL_LEVEL` `decks/gf180mcu.py`'s own module docstring cites, '5LM'
-# included); `tm9k` -- like `cap_mim_2f0_m4m5_noshield` above -- needs
-# `extra_rd={"metal_level": "5LM"}`, since the native deck's own
-# `$metal_level` global defaults to `'6LM'` (`top_metal = metaltop`, not
-# `Metal5`), while the compiled deck's own `tm9k` entry models the 5LM
-# variant (`Metal5`/`metal5_res`, per `decks/gf180mcu.py`'s own module
-# docstring note on this same approximation).
+# Drawn metal resistors `rm1`-`rm4` and the `tm6k`/`tm9k`/`tm11k`/`tm30k`
+# top-metal flavour set (issues #1640, #8354) -- exact agreement. `rm1`-`rm4`
+# need no `extra_rd` override: the native deck's `unless METAL_LEVEL` guards
+# keep them extracted at its default '6LM' and at '5LM' (`rm4` is off only on
+# 2LM-4LM). `tm9k` -- like `cap_mim_2f0_m4m5_noshield` above -- needs
+# `extra_rd={"metal_level": "5LM"}`, since the native deck's `$metal_level`
+# defaults to `'6LM'` (`top_metal = metaltop`, not `Metal5`), while the
+# compiled `tm9k` entry models the 5LM variant (`Metal5`/`metal5_res`, per
+# `decks/gf180mcu.py`'s module docstring note on this approximation).
 # --------------------------------------------------------------------------- #
 
 _METAL_RES_SQUARES = 6.0  # 6um marked segment / 1um width
@@ -458,6 +454,7 @@ def _make_metal_resistor_layout(
         ("rm1", 34, 11),  # Metal1 / metal1_res
         ("rm2", 36, 12),  # Metal2 / metal2_res
         ("rm3", 42, 13),  # Metal3 / metal3_res
+        ("rm4", 46, 14),  # Metal4 / metal4_res (issue #8354)
     ],
 )
 def test_rm_r_matches_native_deck(
@@ -661,7 +658,7 @@ def test_diode_nd2ps_06v0_native_cross_check_deferred() -> None:
     ties its cathode-side anode to (`substrate_net`, see
     `decks/gf180mcu.py`'s own docstring). The compiled fixture that
     validates this entry in isolation
-    (`tests/test_lvs_device_provenance.py`'s
+    (`tests/test_extract_gf180mcu_diode_3v3.py`'s
     `test_golden_pair_gf180mcu_diodes_extract_with_provenance_cited_devices`)
     draws no `LVPWELL` region at all, so the native device does not
     recognise anything there (verified: zero devices extracted from that
@@ -740,28 +737,30 @@ def test_ldmos_matches_native_deck(
 # own `test_cross_check_reaches_a_verdict_for_every_provenanced_sky130_
 # device_rule`: every provenanced gf180mcu device rule has a cross-check
 # verdict in this module (run + agree, run + documented disagreement, or
-# investigated + deferred) -- a future provenance-backfilled device rule
-# with none of the three fails this assertion instead of silently
-# under-covering.
+# investigated + deferred) -- a future provenanced rule with none fails here.
 # --------------------------------------------------------------------------- #
 
-#: Upstream `rule_id`s this module reaches a verdict for, one way or another
-#: -- hand-maintained, same discipline as the sky130 module's own
-#: `_CROSS_CHECK_VERDICT_RULE_IDS`.
+#: Hand-maintained verdict set, like the sky130 module's same-named one.
 _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
     {
         "gf180mcu_fd_pr__nfet_03v3",  # agrees
         "gf180mcu_fd_pr__pfet_03v3",  # agrees
         "gf180mcu_fd_pr__ppolyf_u",  # agrees
         "gf180mcu_fd_pr__ppolyf_u_1k",  # agrees (native's own default flavour)
+        "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # agrees (test_gf180mcu_ppolyf_6p0.py)
+        *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # ppolyf_dw
+        *(f"gf180mcu_fd_pr__{n}" for n in ("npolyf_u", "nplus_u", "pplus_u")),  # agrees
         "gf180mcu_fd_pr__rm1",  # agrees
         "gf180mcu_fd_pr__rm2",  # agrees
         "gf180mcu_fd_pr__rm3",  # agrees
+        "gf180mcu_fd_pr__rm4",  # agrees (native default '6LM' extracts it)
         "gf180mcu_fd_pr__tm9k",  # agrees (needs extra_rd={"metal_level": "5LM"})
+        "gf180mcu_fd_pr__efuse",  # agrees (terminals; native ignores R)
         "cap_mim_2f0fF",  # documented disagreement (#512)
         "BJT.3",  # deferred (investigated)
-        "gf180mcu_fd_pr__diode_nd2ps_06v0",  # deferred (investigated)
-        "gf180mcu_fd_pr__diode_pd2nw_06v0",  # deferred (investigated)
+        *(f"gf180mcu_fd_pr__diode_{c}_06v0" for c in ("nd2ps", "pd2nw")),  # deferred
+        *(f"gf180mcu_fd_pr__diode_{c}_03v3" for c in ("nd2ps", "pd2nw")),  # deferred
+        "sc_diode",  # test_extract_gf180mcu_sc_diode.py
     }
 )
 

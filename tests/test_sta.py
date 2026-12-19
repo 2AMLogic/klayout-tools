@@ -455,3 +455,21 @@ def test_module_names_sharing_a_prefix_count_separately(tmp_path):
 
     assert not _netlist_is_hierarchical(str(one))
     assert _netlist_is_hierarchical(str(two))
+
+
+def test_attribute_on_the_module_line_still_counts_as_hierarchical(tmp_path):
+    """Issue #9216: ``(* keep *) module bb(...)`` is one declaration. A
+    line-anchored reader misses it, classifies the netlist flat and skips
+    the #4224 flatten."""
+    from klayout_tools.synthesize import _netlist_is_hierarchical
+
+    one = tmp_path / "one.v"
+    one.write_text("(* keep *) module top(a);\nendmodule\n")
+    two = tmp_path / "two.v"
+    two.write_text(
+        "module top(a);\n  bb u0(.a(a));\nendmodule\n"
+        "(* keep *) module bb(a);\nendmodule\n"
+    )
+
+    assert not _netlist_is_hierarchical(str(one))
+    assert _netlist_is_hierarchical(str(two))

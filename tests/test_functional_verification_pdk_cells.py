@@ -15,11 +15,15 @@ from __future__ import annotations
 
 import pytest
 
-from helpers.pdk_install_fixtures import isolate_pdk_search_space
 from helpers.pdk_install_fixtures import make_install as _make_install
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import pdk
 from klayout_tools.functional_verification import FunctionalVerificationError
 from klayout_tools.pdk_cell_models import resolve_cell_models_for_cell_library
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 
 def _make_verilog_view(
@@ -48,11 +52,6 @@ def _make_verilog_view(
         (view_dir / f"{lib}__blackbox.v").write_text("", encoding="utf-8")
         (view_dir / f"{lib}__blackbox_pp.v").write_text("", encoding="utf-8")
     return variant_dir / "libs.ref" / lib
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
 
 
 def _install(tmp_path, variant="sky130A"):

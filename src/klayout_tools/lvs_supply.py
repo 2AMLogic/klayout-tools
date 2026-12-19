@@ -5,6 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .lvs_base import LvsError
+from .lvs_net_identity import NULL_NET_IDENTITY
+
 DEFAULT_SUPPLY_NETS = ("GND", "VCC", "VDD", "VGND", "VPWR", "VSS")
 
 #: Issue #2078: a supply name spans more than one disconnected layout net in a
@@ -14,7 +17,6 @@ CATEGORY_NET_SUPPLY_FRAGMENTED = "net.supply_fragmented"
 
 def parse_supply_nets(options: Mapping[str, Any]) -> list[str]:
     """Resolve an exact, case-insensitive allowlist; an empty list disables it."""
-    from .lvs import LvsError
 
     names = options.get("supply_nets", list(DEFAULT_SUPPLY_NETS))
     if not isinstance(names, list) or any(
@@ -89,17 +91,14 @@ def supply_fragmentation_findings(
                     "configure options.supply_nets for this design's domains. "
                     "A signal-topology match does not verify power delivery.",
                     "layout",
-                    # Issue #5833: a fragmented supply names a *group* of
-                    # nets (details.fragment_count of them), not one net,
-                    # so there is no single per-report id to report --
-                    # null on both sides, the same null-not-omitted
-                    # convention every other ``net`` object follows.
-                    net={
-                        "layout": supply,
-                        "layout_id": None,
-                        "reference": None,
-                        "reference_id": None,
-                    },
+                    # Issue #5833/#9342/#9810: a fragmented supply names a
+                    # *group* of nets (details.fragment_count of them), not
+                    # one net, so there is no single per-report id,
+                    # attachment list or drawn anchor to report (its circuit
+                    # is the entry's own ``circuit``) -- null on both sides,
+                    # the same null-not-omitted convention every other
+                    # ``net`` follows.
+                    net={"layout": supply, "reference": None, **NULL_NET_IDENTITY},
                     circuit={"layout": circuit.name, "reference": None},
                     details={"supply": supply, "fragment_count": count},
                 )

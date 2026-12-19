@@ -35,6 +35,10 @@ SIM_TIMEOUT_S = 120
 CAPACITY_WAIT_S = 600
 CASES = ("deck", "reference")
 MODES = ("quiet", "opposite")
+#: The artifacts directory `run_circuit_sims` passes as `--outdir`. The
+#: report's `outdir` is a `{path, scope}` field that names no directory
+#: outside a checkout (#9226), so the collector takes this path instead.
+SIM_OUTDIR = "out"
 EVIDENCE_DIR = os.path.join(
     REPO_ROOT, "evidence", "sim", "asap7-parallel-line-fidelity"
 )
@@ -208,7 +212,7 @@ def run_circuit_sims(
         handle.write("\n")
     return run_sim(
         request_path,
-        artifacts_dir=os.path.join(work_dir, "out"),
+        artifacts_dir=os.path.join(work_dir, SIM_OUTDIR),
         backend=backend,
         capacity_wait_s=None if backend == "local" else wait_for_capacity_s,
     )
@@ -218,10 +222,10 @@ def _pct(value: float, ref: float) -> float | None:
     return None if ref == 0 else round(100.0 * (value - ref) / abs(ref), 2)
 
 
-def collect_circuit(points: list[dict], report: dict) -> list[dict]:
+def collect_circuit(points: list[dict], report: dict, outdir: str) -> list[dict]:
     """Per point: delay (ps) and energy (fJ) for quiet/opposite per case, plus
-    deck-vs-reference relative errors. A unit that failed raises."""
-    outdir = report["outdir"]
+    deck-vs-reference relative errors. ``outdir`` is the artifacts directory
+    the run was given; a unit that failed raises."""
     units = {u["id"]: u for u in report["units"]}
     rows = []
     for point in points:
@@ -341,7 +345,7 @@ def circuit_stage(
             "energy": "integral of v*i at the victim source, 0 to t_stop",
         },
         "idealisations": CIRCUIT_IDEALISATIONS,
-        "points": collect_circuit(points, report),
+        "points": collect_circuit(points, report, os.path.join(work_dir, SIM_OUTDIR)),
     }
     return circuit, report
 

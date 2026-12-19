@@ -17,11 +17,22 @@ output.
 
 from __future__ import annotations
 
+import os
+import shutil
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ._annotation import is_reserved_annotation_layer
-from ._layout import bbox_um_dict, cells_in_hierarchy, load_layout
-from ._provenance import layout_geometry_digest
+from ._layout import (
+    bbox_um_dict,
+    cell_placement_weights,
+    cells_in_hierarchy,
+    load_layout,
+)
+from ._provenance import build_provenance, layout_geometry_digest
 from ._stats_density import MAX_DENSITY_WINDOWS, density_windows
 
 
@@ -31,6 +42,48 @@ class StatsError(Exception):
     The CLI turns this into a clean stderr message + exit code 1, never a
     traceback.
     """
+
+
+def _input_stamp(path: str) -> tuple[int, ...] | None:
+    """Detect a persistent change to the caller's path during the read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if stat.S_ISFIFO(st.st_mode):
+        # Writing to a named pipe can change its timestamps during a normal read.
+        return st.st_dev, st.st_ino
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+@contextmanager
+def _stats_snapshot(path: str) -> Iterator[str]:
+    """Give the decoder and hash functions one stable copy of a file or FIFO."""
+    stamp_before = _input_stamp(path)
+    try:
+        with TemporaryDirectory(prefix="klt-stats-") as directory:
+            snapshot = os.path.join(directory, "layout")
+            with open(path, "rb") as source:
+                mode = os.fstat(source.fileno()).st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISFIFO(mode)):
+                    raise StatsError(f"expected a regular file or FIFO: {path}")
+                with open(snapshot, "wb") as destination:
+                    shutil.copyfileobj(source, destination)
+            try:
+                yield snapshot
+            except StatsError as exc:
+                raise StatsError(str(exc).replace(snapshot, os.fspath(path))) from exc
+    except OSError as exc:
+        if exc.filename == os.fspath(path):
+            if isinstance(exc, FileNotFoundError):
+                raise StatsError(f"file not found: {path}") from exc
+            if isinstance(exc, IsADirectoryError):
+                raise StatsError(f"not a file: {path}") from exc
+        raise StatsError(
+            f"could not read layout '{path}': {exc.strerror or exc}"
+        ) from exc
+    if _input_stamp(path) != stamp_before:
+        raise StatsError(f"layout changed while it was being read: {path}")
 
 
 def _is_area_shape(shape: Any) -> bool:
@@ -47,91 +100,6 @@ def _shape_vertex_count(shape: Any) -> int:
     return polygon.num_points() if polygon is not None else 0
 
 
-def _instance_weights(cells: list[Any]) -> dict[int, int]:
-    """Instance multiplicity for each cell *definition* in ``cells``.
-
-    Fixes issue #1105: a leaf cell placed via a single ``CellInstArray`` with
-    N copies previously contributed its shape area to ``_accumulate`` exactly
-    once (per cell *definition*), never multiplied by N, while the density
-    denominator (the top cell's hierarchy-inclusive ``bbox()``) already spans
-    every array position -- producing a near-zero density for
-    array-instanced macros.
-
-    This walks the instance graph restricted to ``cells`` (typically the
-    scope ``_accumulate`` is about to sum over -- either the whole stream or
-    one cell's hierarchy, see :func:`klayout_tools._layout.cells_in_hierarchy`)
-    and computes, for every cell definition in that scope, the total number
-    of times it is reached by walking instances from the scope's own
-    root(s) -- weighting each ``CellInstArray``/``Instance`` edge by
-    ``Instance.size()`` (``na * nb`` for an array, 1 for a single
-    placement), and multiplying by the weight already accumulated on the
-    parent so nested/repeated instantiation compounds correctly.
-
-    A cell with no parent *within the scope* (the scope's own root -- e.g.
-    the ``--top`` cell itself, or an orphan cell never instantiated anywhere
-    in a whole-stream scope) gets weight 1: it is counted once as its own
-    definition, matching the pre-#1105 convention for anything that isn't
-    reached through a multiplying instance edge.
-
-    The cell hierarchy is a DAG (KLayout does not allow instantiation
-    cycles), so a depth-first postorder walk from every such root, reversed,
-    is a valid topological order: every edge parent->child has parent
-    appearing first. Accumulating weights in that order guarantees a cell's
-    weight is fully resolved (every incoming edge counted) before it
-    contributes to its own children -- including diamond-shaped hierarchies,
-    where a cell is instantiated by more than one parent within scope.
-    """
-    scope_indices = {cell.cell_index() for cell in cells}
-    index_to_cell = {cell.cell_index(): cell for cell in cells}
-    children: dict[int, list[tuple[int, int]]] = {idx: [] for idx in scope_indices}
-    in_degree: dict[int, int] = dict.fromkeys(scope_indices, 0)
-
-    for idx in scope_indices:
-        for inst in index_to_cell[idx].each_inst():
-            child_idx = inst.cell_index
-            if child_idx not in scope_indices:
-                continue
-            children[idx].append((child_idx, inst.size()))
-            in_degree[child_idx] += 1
-
-    roots = [idx for idx in scope_indices if in_degree[idx] == 0]
-
-    visited: set[int] = set()
-    order: list[int] = []
-
-    def _visit(idx: int) -> None:
-        stack = [(idx, iter(children[idx]))]
-        visited.add(idx)
-        while stack:
-            node, edges = stack[-1]
-            advanced = False
-            for child_idx, _count in edges:
-                if child_idx not in visited:
-                    visited.add(child_idx)
-                    stack.append((child_idx, iter(children[child_idx])))
-                    advanced = True
-                    break
-            if not advanced:
-                order.append(node)
-                stack.pop()
-
-    for root_idx in roots:
-        _visit(root_idx)
-    order.reverse()
-
-    weights: dict[int, int] = dict.fromkeys(scope_indices, 0)
-    for root_idx in roots:
-        weights[root_idx] = 1
-    for idx in order:
-        weight = weights[idx]
-        if weight == 0:
-            continue
-        for child_idx, count in children[idx]:
-            weights[child_idx] += weight * count
-
-    return weights
-
-
 def _accumulate(
     cells: Any, layer_index: int, weights: dict[int, int]
 ) -> tuple[int, int, int, int, int]:
@@ -145,7 +113,8 @@ def _accumulate(
     report does not silently keep summing shapes drawn only in unrelated
     top-cell hierarchies.
 
-    ``weights`` (issue #1105, see :func:`_instance_weights`) maps each
+    ``weights`` (issue #1105, see
+    :func:`klayout_tools._layout.cell_placement_weights`) maps each
     cell's ``cell_index()`` to how many times it is instantiated within that
     scope. ``area_dbu2`` is multiplied by it: the density denominator
     (the scope's hierarchy-inclusive bounding box, see :func:`stats_report`)
@@ -262,6 +231,8 @@ def stats_report(
     density_window: float | None = None,
     window_layers: list[tuple[int, int]] | None = None,
     geometry_digest: bool = False,
+    *,
+    include_provenance: bool = True,
 ) -> dict[str, Any]:
     """Compute area/density/polygon/vertex statistics for a GDSII or OASIS stream.
 
@@ -274,6 +245,7 @@ def stats_report(
         {
             "schema_version": 1,
             "file": <path as provided>,
+            "provenance": <producer versions and hash of the input bytes>,
             "dbu_um": <database unit in micrometres, float>,
             "top_cell": <top cell name, or None if the layout has no cells>,
             "geometry_digest": <"sha256:<64 hex>" of the stream's decoded
@@ -362,12 +334,28 @@ def stats_report(
     (unchanged for a single-top-cell stream, since that hierarchy already is
     the whole stream). See :func:`klayout_tools._layout.cells_in_hierarchy`.
 
+    Set ``include_provenance=False`` to omit the provenance block. With both
+    hashes disabled, the decoder reads the supplied path directly.
+
     Raises :class:`StatsError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the stream,
     or (with ``top`` omitted) the stream has more than one top cell
-    (ambiguous bounding-box reference).
+    (ambiguous bounding-box reference), the input cannot be copied to
+    temporary storage, or its metadata changed during the read.
     """
-    layout = load_layout(path, StatsError)
+    source = (
+        _stats_snapshot(path)
+        if include_provenance or geometry_digest
+        else nullcontext(path)
+    )
+    with source as input_path:
+        layout = load_layout(input_path, StatsError)
+        provenance = (
+            build_provenance(input_path=input_path) if include_provenance else None
+        )
+        if provenance is not None and provenance["input"]["content_hash"] is None:
+            raise StatsError(f"could not hash layout: {path}")
+        digest = layout_geometry_digest(input_path) if geometry_digest else None
 
     # Imported lazily (after load_layout, which already paid this cost) for
     # kdb.Box() below.
@@ -375,6 +363,7 @@ def stats_report(
 
     dbu = layout.dbu
 
+    top_cell: Any
     if top is not None:
         top_cell = layout.cell(top)
         if top_cell is None:
@@ -399,7 +388,10 @@ def stats_report(
     # CellInstArray instances it within this scope, so an N-copy array
     # contributes N times its leaf area to the density numerator -- matching
     # the hierarchy-inclusive bbox above, which already spans every copy.
-    weights = _instance_weights(scope_cells)
+    scope_cell_indices = (
+        {c.cell_index() for c in scope_cells} if top is not None else None
+    )
+    weights = cell_placement_weights(layout, scope_cell_indices)
 
     total_area_dbu2 = 0
     total_merged_area_dbu2 = 0
@@ -458,9 +450,10 @@ def stats_report(
     return {
         "schema_version": 1,
         "file": path,
+        **({"provenance": provenance} if provenance is not None else {}),
         "dbu_um": dbu,
         "top_cell": top_cell.name if top_cell is not None else None,
-        "geometry_digest": layout_geometry_digest(path) if geometry_digest else None,
+        "geometry_digest": digest,
         "bbox_um": bbox_um_dict(bbox, dbu),
         "total": {
             "area_um2": total_area_dbu2 * dbu * dbu,

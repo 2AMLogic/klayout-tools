@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-03T01:22:11.914651+00:00",
+  "slug": "gf180-charge-pump",
+  "name": "Gf180 Charge Pump",
+  "description": "Charge pump on gf180mcu \u2014 2AM Logic canary block",
+  "pdk": "gf180mcu",
+  "layer_count": 26,
+  "cell_count": 185,
+  "instance_count": 713,
+  "layout_file": "charge_pump.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "Nwell": "renders/21_0.png",
+    "Comp": "renders/22_0.png",
+    "Poly2": "renders/30_0.png",
+    "Pplus": "renders/31_0.png",
+    "Nplus": "renders/32_0.png",
+    "Contact": "renders/33_0.png",
+    "Metal1": "renders/34_0.png",
+    "layer_34_10": "renders/34_10.png",
+    "Via1": "renders/35_0.png",
+    "Metal2": "renders/36_0.png",
+    "Via2": "renders/38_0.png",
+    "Via3": "renders/40_0.png",
+    "Via4": "renders/41_0.png",
+    "Metal3": "renders/42_0.png",
+    "Metal4": "renders/46_0.png",
+    "SAB": "renders/49_0.png",
+    "Dualgate": "renders/55_0.png",
+    "Resistor": "renders/62_0.png",
+    "FuseTop": "renders/75_0.png",
+    "Metal5": "renders/81_0.png",
+    "layer_81_10": "renders/81_10.png",
+    "RES_MK": "renders/110_5.png",
+    "CAP_MK": "renders/117_5.png",
+    "MIM_L_MK": "renders/117_10.png",
+    "layer_118_5": "renders/118_5.png",
+    "DRC_BJT": "renders/127_5.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
+  "spec_summary": {
+    "rows": [
+      {
+        "parameter": "Input supply",
+        "target": "3.3 V \u00b110% (2.97\u20133.63 V)"
+      },
+      {
+        "parameter": "Output voltage under full load, all PVT corners",
+        "target": "5.0 V \u00b110% (4.5\u20135.5 V)",
+        "stretch": "programmable 4.0\u20135.5 V"
+      },
+      {
+        "parameter": "Load current at that output",
+        "target": "\u2265 10 mA, continuous for \u2265 10 \u00b5s",
+        "stretch": "\u2265 20 mA"
+      },
+      {
+        "parameter": "Enable to output within spec",
+        "target": "\u2264 10 \u00b5s",
+        "stretch": "\u2264 2 \u00b5s"
+      },
+      {
+        "parameter": "Output ripple at full load",
+        "target": "\u2264 100 mV p-p",
+        "stretch": "\u2264 25 mV p-p"
+      },
+      {
+        "parameter": "Device stress",
+        "target": "no device exceeds its rated Vds / Vgs / Vdb at any corner, transient included"
+      },
+      {
+        "parameter": "Core area",
+        "target": "\u2264 0.25 mm\u00b2",
+        "stretch": "\u2264 0.10 mm\u00b2"
+      },
+      {
+        "parameter": "PVT corners",
+        "target": "tt/ff/ss/fs/sf \u00d7 \u221240/25/125 \u00b0C \u00d7 supply \u00b110%"
+      }
+    ],
+    "status_note": "DRAFT \u2014 engineering to ratify, see issue #1"
+  },
+  "source": {
+    "repo": "2AMLogic/gf180-charge-pump",
+    "ref": "92a39c56b531c398f546dac8cef8a25dae17b231",
+    "path": "layout/charge_pump.gds"
+  },
+  "downloadable": true,
+  "status": "ok"
+}

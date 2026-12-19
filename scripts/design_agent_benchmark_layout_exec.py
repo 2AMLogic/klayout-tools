@@ -512,7 +512,6 @@ def _run_gate_checks(
 
 
 def score_artifact(
-    protocol: dict[str, Any],
     task: dict[str, Any],
     repo_root: Path,
     artifact: Path,
@@ -814,9 +813,7 @@ def _score_session(
                 diagnostics=diagnostics,
                 **kwargs,
             )
-        scored = score_artifact(
-            plan.protocol, plan.task, repo_root, private, run_dir / "score"
-        )
+        scored = score_artifact(plan.task, repo_root, private, run_dir / "score")
     except Exception as exc:  # unreadable stream, deck failure: the agent's artifact
         return _finish(
             plan,

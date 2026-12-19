@@ -41,6 +41,8 @@ FINFET_STUB = {
     "expected_nets": None,
     "unchecked_expected_pins": [],
     "excluded_pins": [],
+    "well_pin_method": None,
+    "substrate_pin_method": None,
     "findings": [],
     "finding_count": 0,
 }

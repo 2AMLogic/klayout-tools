@@ -24,35 +24,26 @@ derived split, for each curated family:
 
 import json
 import math
+from functools import partial
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import pdk, pdk_stackup
 from klayout_tools.cli import main
 from klayout_tools.lef_header import parse_lef_header
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 # --------------------------------------------------------------------------- #
 # Fixtures: fabricated installs (same hermetic pattern as tests/test_pdk.py)
 # --------------------------------------------------------------------------- #
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    """Scrub PDK env vars, redirect HOME, and empty the host search space, so
-    a machine with a real ``~/.volare`` install never leaks into a result."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
-
-
-def _make_install(root, variant):
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    (variant_dir / "libs.ref").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=("libs_ref",))
 
 
 def _write_tech_lef(variant_dir, cell_library, corner, layers_text):

@@ -52,7 +52,7 @@ make_real_checkout() {
     local c; c="$(mktemp -d)"
     mkdir -p "$c/defaults/.claude/commands/loom" "$c/defaults/.claude/agents"
     # A handful of representative skill files + a cross-referenced include.
-    for s in builder judge sweep probe-protocol; do
+    for s in builder judge sweep judge-reference; do
         echo "# $s skill" > "$c/defaults/.claude/commands/loom/$s.md"
     done
     echo "# star skill" > "$c/defaults/.claude/commands/loom/star.md"

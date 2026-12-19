@@ -9,14 +9,15 @@ timing-free (structural) Liberty can still reach ``place``/``route``.
 These helpers live outside ``place_and_route.py``/``place_and_route_script.py``
 to keep those files under their size ceilings (the ``place_and_route_hints.py``
 precedent, issue #4914); moving the ``cts`` Tcl assembly here also returns
-``_stage_script_lines`` to its complexity-ratchet baseline. ``STAGE_ORDER``
-lives in ``place_and_route``, which imports this module, so it is imported
-lazily where needed -- the same cycle-avoidance
-``place_and_route_request``'s target-stage validation uses."""
+``_stage_script_lines`` to its complexity-ratchet baseline. The stage order is
+shared with request validation."""
 
 from __future__ import annotations
 
 import os
+
+from .place_and_route_base import STAGE_ORDER
+from .place_and_route_timing_repair import TimingRepairMargins
 
 
 def run_is_unconstrained(clock_port: str | None, clock_period_ns: float | None) -> bool:
@@ -24,13 +25,17 @@ def run_is_unconstrained(clock_port: str | None, clock_period_ns: float | None) 
     return clock_port is None and clock_period_ns is None
 
 
-def resizer_pass_lines(unconstrained: bool) -> list[str]:
+def resizer_pass_lines(
+    unconstrained: bool, margins: TimingRepairMargins | None = None
+) -> list[str]:
     """The ``place`` stage's timing-driven resizer passes. They have nothing
     to work from when no ``create_clock`` was emitted above, so under an
-    unconstrained run (issue #5672) they are skipped."""
+    unconstrained run (issue #5672) they are skipped. ``repair_timing``
+    carries the requested ``-setup_margin``/``-hold_margin`` flags (issue
+    #8464); with neither requested the line is the bare ``repair_timing``."""
     if unconstrained:
         return []
-    return ["repair_design", "repair_timing"]
+    return ["repair_design", (margins or TimingRepairMargins()).repair_timing_line()]
 
 
 def unconstrained_warnings(
@@ -42,12 +47,9 @@ def unconstrained_warnings(
     unoptimised result."""
     if not run_is_unconstrained(clock_port, clock_period_ns):
         return []
-    # cycle: place_and_route imports this module (see module docstring)
-    from .place_and_route import STAGE_ORDER
-
     if STAGE_ORDER.index(target_stage) < STAGE_ORDER.index("place"):
         return []
-    skipped = ["repair_design", "repair_timing"]
+    skipped = ["global_placement -timing_driven", "repair_design", "repair_timing"]
     if STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("cts"):
         skipped += ["clock_tree_synthesis", "repair_timing -hold"]
     return [
@@ -62,24 +64,19 @@ def unconstrained_warnings(
 def cts_stage_lines(
     unconstrained: bool,
     buf_cell: str,
-    cts_clock: str,
+    ports: tuple[str, ...],
     wire_rc_lines: list[str],
     output_dir: str,
     hdl_toplevel: str,
+    margins: TimingRepairMargins | None = None,
 ) -> list[str]:
-    """The ``cts`` stage in both shapes. With no clock (issue #5672) there
-    is no clock tree to build -- a timing-free Liberty cannot characterise
-    a CTS buffer anyway (TritonCTS CTS-0111) -- so the stage is a
-    ``puts``-only no-op and the clock routes as an ordinary signal net;
-    with a clock it probes for registered sinks, builds and buffers the
-    clock tree, then hold-repairs and legalizes. Both Tcl assemblies
-    moved verbatim out of ``place_and_route_script._stage_script_lines``
-    to keep that file's size ceiling and bring the function back under
-    its complexity-ratchet baseline; ``buf_cell``/``cts_clock`` are
-    resolved by the caller, which owns the ``library.cts_buffer``
-    override and the virtual-clock fallback (both unused but safe to
-    resolve when unconstrained -- the same eager per-PDK lookups the
-    ``route`` branch already performs on clockless runs)."""
+    """Only clock nets with registered fanout are candidates for TritonCTS (#1506).
+
+    ``repair_timing -hold`` also carries the requested ``-setup_margin``/
+    ``-hold_margin`` flags (issue #8464): the setup margin protects the
+    slack ``place`` built from hold-buffer insertion, the hold margin sets
+    the target hold slack. With neither requested the line is the bare
+    ``repair_timing -hold``."""
     if unconstrained:
         return [
             *wire_rc_lines,
@@ -90,52 +87,22 @@ def cts_stage_lines(
             "detailed_placement",
             f"write_def {os.path.join(output_dir, f'{hdl_toplevel}.cts.def')}",
         ]
+    # TritonCTS tokenizes a space-separated string. Tcl list quoting adds literal
+    # braces around bus-bit names such as clk[1], which OpenDB cannot find.
+    net_filter = ' -clk_nets [join $klt_cts_nets " "]' if len(ports) > 1 else ""
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
-        # Issue #1506: `clock_tree_synthesis` (TritonCTS) segfaults --
-        # confirmed live (a real `openroad/orfs:latest` container,
-        # `26Q3-1510-g6cb3f2b704`, against a real sky130A liberty/LEF
-        # pair) reproducing the reported `exit 139` byte-for-byte, stack
-        # trace bottoming out in `TritonCTS::separateMacroRegSinks` --
-        # when `constraints.clock_port` names a real net with **zero**
-        # fanout to any sequential (clocked) cell. This is a legitimate,
-        # schema-forced input this command must survive: every stage
-        # past `"floorplan"` requires `clock_port`/`clock_period_ns`
-        # unconditionally, so a genuinely clockless, all-combinational
-        # block still has to declare *some* clock net to reach `"cts"`/
-        # `"route"` at all. `all_registers -clock [get_clocks ...]` (a
-        # standard OpenSTA query -- already loaded by this stage's own
-        # `read_liberty`/`read_db`) answers "does this clock drive any
-        # sequential element" directly, without this module needing its
-        # own liberty/netlist parser to classify cells as sequential --
-        # OpenSTA already knows, from the same liberty this stage
-        # already reads (live-verified: 0 registers for the zero-
-        # fanout repro above, 2 for an otherwise-identical design with
-        # two real `dfxtp` sinks on the same clock). Zero registered
-        # sinks -> skip `clock_tree_synthesis` entirely as a clean
-        # no-op and continue -- matching the script module's own existing
-        # precedent of leaning on OpenROAD/OpenSTA as the authority
-        # rather than re-deriving what it already knows (see the
-        # place_and_route_script docstring, "Macro-pin routability cross-check").
-        f"set _klt_cts_seq_sinks [llength [all_registers -clock "
-        f"[get_clocks {{{cts_clock}}}]]]",
-        "if {$_klt_cts_seq_sinks > 0} {",
-        # `-sink_clustering_enable -obstruction_aware` (P&R survey
-        # section 3.4, issue #783): TritonCTS clusters nearby sinks
-        # under a shared buffer instead of one buffer per sink, and
-        # routes the clock tree around placed macro/blockage
-        # obstructions instead of ignoring them -- both are real
-        # TritonCTS flags on this OpenROAD version, confirmed live via
-        # `info body clock_tree_synthesis` against a real
-        # `openroad/orfs:latest` container (`26Q3-1080-gab6fd26351`).
-        # `-balance_levels` was evaluated and deliberately **not**
-        # added: the same introspection shows OpenROAD now treats it as
-        # obsolete (`utl::warn CTS 132 "-balance_levels is obsolete."`)
-        # -- passing it would only emit a warning, a no-op flag this
-        # command's Tcl generator has no reason to carry.
+        "set klt_cts_nets {}",
+        "foreach clk [all_clocks] {",
+        "    if {[llength [all_registers -clock $clk]] > 0} {",
+        "        set term [[ord::get_db_block] findBTerm [get_name $clk]]",
+        "        lappend klt_cts_nets [[$term getNet] getName]",
+        "    }",
+        "}",
+        "if {[llength $klt_cts_nets] > 0} {",
         f"clock_tree_synthesis -root_buf {buf_cell} -buf_list {buf_cell} "
-        "-sink_clustering_enable -obstruction_aware",
+        f"-sink_clustering_enable -obstruction_aware{net_filter}",
         # Post-CTS parasitics must be re-estimated (the clock tree just
         # added real buffers/wire) *before* hold repair runs -- hold
         # slack is only meaningful once a real clock tree (with real
@@ -146,9 +113,9 @@ def cts_stage_lines(
         # which `detailed_placement` below then legalizes alongside
         # CTS's own buffers -- one legalization pass covers both.
         "estimate_parasitics -placement",
-        "repair_timing -hold",
+        (margins or TimingRepairMargins()).repair_timing_line("-hold"),
         "} else {",
-        f'puts "klt place-and-route: clock {cts_clock} has no '
+        'puts "klt place-and-route: declared clocks have no '
         "sequential (registered) fanout -- skipping "
         'clock_tree_synthesis (see issue #1506)"',
         "}",

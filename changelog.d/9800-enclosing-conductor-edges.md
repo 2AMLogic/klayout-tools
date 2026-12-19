@@ -1,0 +1,1 @@
+- Enclosure checks skip the reduction when the conductor has too many edges per cut, avoiding the extra passes on heavily stubbed metal straps (#9800).

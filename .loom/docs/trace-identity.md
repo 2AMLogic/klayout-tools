@@ -25,10 +25,13 @@ inside a key use RFC 3339 UTC with nanosecond precision.
 | Dispatch tick (`loom.dispatch.tick`) | tick start instant |
 | Pool hold (`loom.pool.hold`) | pool identity (`loom.pool.hold.pool`, a hash of the pool directory) and hold start instant (`since`) — every hold armed in one work-finder tick shares `since`, so the pool is what tells them apart |
 | Rate-limit trip (`loom.ratelimit.trip`) | the tripping job (`loom.ratelimit.source`) and the trip instant (#10022) |
+| Ratification-lane key (`ratification_lane.key`) | the repo (`loom.repo`), PR (`loom.pr_number`), head (`loom.head_sha`), key (`loom.ratification.key`), outcome (`loom.ratification.outcome`) and the instant; always its own root (#16859) |
+| Ratification-lane post failure (`ratification_lane.post_failed`) | the same five attributes — repo, PR, head, key, and the outcome, always `post_failed` — and the instant; always its own root, and never the key span's trace, since the span name is the first derived part (#15329) |
 | Reader withdrawal (`forge.reader.withdrawn`) | the reader App (`forge.reader.app`), the owner and resource withdrawn (`forge.reader.owner`, `forge.reader.resource`) and the withdrawal instant (W4-A) |
 | Read-pool spill-latch transition (`forge.reader.spill`) | the repo (`forge.spill.owner_repo`), resource, home reader, mode and the transition instant (W4-B) |
 | Host-side build-gate run (`build_gate.run`) | the stage (`loom.build_gate.stage`), the start instant and the process id; a child of the ambient execution span when pre-flight runs inside a traced sweep, else its own root (#11690) |
 | Worktree-reaper pass (`reaper.pass`) | the workspace directory name (`loom.repo`), the class (`loom.reaper.class`) and phase (`loom.reaper.phase`), the pass instant and the process id; always its own root (#12461) |
+| Seat-reclaim attempt (`loom.seat_reclaim`) | the host (`loom.seat_reclaim.host`), the seat (`loom.seat_reclaim.seat`), the outcome (`loom.seat_reclaim.outcome`), the walk's report instant and the process id; always its own root, one per seat a walk reached or skipped (#17217) |
 | `gh` invocation with no parent (`loom.github.invoke`, span `invoke github`) | `github.operation`, start instant, and `github.invocation` (`<pid>.<seq>`, so two calls in one clock tick differ); with a parent it is that span's child, keyed by the same facts (#9985) |
 | CI run/job (`loom.ci.*`) | repo, run id, attempt (job: job id) — [`ci-observability.md`](ci-observability.md) |
 
@@ -106,7 +109,7 @@ appear under a `loom.sweep` span whose identity does follow both rules.
 | `loom.daemon.tree_state` | every span | `clean`, `dirty` or `unknown`: whether tracked files matched that SHA at build time — the SHA pins the code only for a `clean` build |
 | `loom.install.version` | sweep span | `loom_version` from the workspace's `.loom/install-metadata.json` |
 | `loom.install.revision` | sweep span | `loom_commit` from the same file |
-| `loom.prompts.digest` | sweep span | `sha256:` over every file under `.claude/commands/loom/` and `.loom/roles/` (sorted path, length, bytes), taken at dispatch |
+| `loom.prompts.digest` | sweep span | `sha256:` over every file under `.claude/commands/loom/`, `.loom/roles/` and `.loom-project/roles/` (sorted path, length, bytes), taken at dispatch |
 
 Why all three: the daemon SHA identifies the code that dispatched and recorded
 the work, but a sweep child runs the prompts **installed in the workspace**,

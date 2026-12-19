@@ -110,6 +110,23 @@ verdict still stands without independent confirmation. Mirrors `klt lvs`'s
 `options.netgen_binary`/`$KLT_NETGEN_BINARY`/`environment.netgen_binary`
 (issue #2373).
 
+**Wasm builds have a ~4 GiB memory ceiling (issue #5804).** A
+WASI-sandboxed `yosys` runs inside a wasm32 guest whose linear memory is
+capped at ~4 GiB. A heavy query — `sat -seq <depth>` over a flattened,
+liberty-modelled netlist of tens of thousands of cells, for example —
+allocates roughly with design size × unroll depth and can exceed that
+ceiling: the run dies mid-flight with a bare
+`wasmtime._trap.Trap … thrown Wasm exception` traceback and **no yosys
+`ERROR:` line at all**, and a caller cannot tell a solver limit from a
+broken install. The identical script completes under a native build of the
+same version, which has no such ceiling. `klt equiv` and `klt synthesize`
+detect that trap signature in a failed run that produced no `ERROR:` line
+and append a hint naming the ceiling and the
+`request.yosys_binary`/`$KLT_YOSYS_BINARY` native-build remedy above. No
+numeric cell-count or depth ceiling is claimed — the boundary is
+design-dependent, so pick a native build for large queries rather than
+reasoning from a threshold.
+
 ### `"yosys"` (default) — combinational
 
 Orchestrates Yosys's own built-in equivalence-checking primitives directly
@@ -175,6 +192,49 @@ engine already made for `miter`/`sat`. Two stages:
    all-zero-start search finding nothing does not establish the general,
    unbounded claim induction itself could not prove) — **never** silently
    upgraded to `"equivalent"`.
+
+**Register-transition check (issue #8185), between the two stages.** Stage
+1's correspondence is only as good as the wire *names*: a mapping step that
+renumbers instances leaves the registers under different auto-generated
+names (`xycontroller._34_` vs `xycontroller._50_` for the same flop), so
+`equiv_make` never pairs them, the cut-point refinement blacklists the true
+register pairs along with the false ones, and an equivalent pair ends
+`"inconclusive"`. Whenever stage 1 leaves cells unproven -- live or resumed
+-- or times out (issue #8204: the stage decided nothing, so the pair is in
+exactly that position) the engine therefore proves the pair from its
+**transition relation** instead (`src/klayout_tools/equiv_transition*.py`):
+
+1. *Analyze.* The same preparation as stage 1, then `simplemap` (every
+   flop a one-bit `$_DFF*`/`$_SDFF*`/`$_ALDFF*` cell), `check -assert` (no
+   combinational loop, conflicting driver or used-but-undriven wire) and a
+   Yosys JSON export, in which an alias is literally a shared bit id.
+2. *Map.* Two registers correspond when a **stable** public name -- one with
+   no auto-generated `_<n>_` hierarchy component -- aliases both Q nets. The
+   map must be total and one-to-one on both sides, each pair the same
+   flip-flop type with the same input ports and compatible `init` values,
+   and the primary interfaces identical. Anything else is `unsupported`.
+3. *Prove.* Every flip-flop is removed, each pair's Q becomes one shared
+   module *input*, and every primary output bit and every flip-flop input
+   bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
+   One `sat -set-def-inputs -prove-asserts` run then proves them equal for
+   *every* state and input. Matching types turn equal inputs into equal next
+   states, so by induction the designs are equivalent from every
+   corresponding initial state -- the claim stage 1 makes, without the names.
+
+Soundness: the map is only a *hint* and the SAT proof is the evidence, so a
+wrong or incomplete hint can only fail to prove. A found model is reported
+as `not_proven` naming the differing bits and is **not** a mismatch verdict --
+stage 2 then runs exactly as before. `unsupported`, a solver or process
+timeout and a Yosys error in this stage all fall through to stage 2 the
+same way; the stage never raises and never changes what stage 2 would have
+decided. Only `proven` ends the run, as `"equivalent"`. The one difference
+after a stage-1 *timeout* is that stage 2 does not start: only `proven`
+ends the run as `"equivalent"`, and every other outcome leaves it
+`"inconclusive"` with the `process_timeout` diagnostic still first (see
+"Timeout and the inconclusive verdict"). Latches, memories and formal
+cells make a pair unsupported rather than proven. The proof is two-valued
+like the rest of `klt equiv`, except that `x` constants are modelled, so
+two sides that resolve an `x` differently do not prove.
 
 A genuine stage-2 counterexample is independently confirmed by simulation
 exactly as the combinational engine's own counterexample is (see above),
@@ -284,11 +344,14 @@ Nothing is fabricated and nothing silently substitutes for it:
 | `gold.sources` / `gate.sources` | array\<string\> | RTL/gate-level Verilog source file paths (`read_verilog` inputs), resolved relative to the request's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. `.sv`/`.svh` sources (case-insensitive) are read with `read_verilog -sv`; other extensions use plain `read_verilog`. SystemVerilog coverage is that of Yosys's `-sv` front end (issue #3797). |
 | `gold.top` / `gate.top` | string | That side's top module name. The two sides may legally use the *same* top module name (e.g. both `"top"`) — each is elaborated in its own namespace before comparison. Required. |
 | `gold.liberty` / `gate.liberty` | string \| omitted | A standard-cell liberty file, read via `read_liberty -ignore_miss_func` (no `-lib`, so each cell's liberty `function` string becomes real logic, not a blackbox) before that side's `sources`. **Required for a post-synthesis gate-level netlist** (e.g. `klt synthesize`'s own `netlist_path` output) — without it, the netlist's standard-cell instances have no logic definition and elaboration fails outright. Omit for self-contained RTL. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). |
+| `gold.liberty_fallback` / `gate.liberty_fallback` | string \| omitted | Issue #9652. A standard-cell liberty read **after** that side's `sources` (and before `hierarchy`) as `read_liberty -ignore_miss_func -ignore_redef`: each cell's `function` becomes real logic exactly as for `liberty`, but only for a module the `sources` leave undefined — a cell the RTL defines itself (a legacy stub) keeps the RTL's definition. This is what lets RTL instantiate a library cell by name with no stub. A separate field from `liberty` because `liberty` is read *first*, where a stub for the same cell fails as `Re-definition of module`. `klt synthesize --verify-equivalence` sets it on the gold side only when the RTL names a cell of the request's `pdk.cell_library`. Resolved like `sources`. |
+| `gold.blackbox_verilog` / `gate.blackbox_verilog` | array\<string\> \| omitted | Issue #9652. Opaque module declarations — e.g. a hard macro's `(* blackbox *)` stub — each read after that side's `sources` as `read_verilog -lib`, so an instance of the module elaborates. Give the **same** declarations on both sides when both instantiate the module (the proof cannot reason through it: see "Opaque instances" below). Non-empty when given; resolved like `sources`. |
+| `gold.blackbox_liberty` / `gate.blackbox_liberty` | array\<string\> \| omitted | Issue #9652. Like `blackbox_verilog`, for a liberty file whose cells are opaque (a macro's own timing liberty), each read as `read_liberty -lib`. |
 | `gold.defines` / `gate.defines` | object \| omitted | Verilog preprocessor defines for that side, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`), in sorted-name order. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %`. `klt synthesize --verify-equivalence` sets it on the gold side so the RTL is preprocessed as it was synthesised. |
 | `port_map` | object\<string,string\> \| null | The **I/O mapping** between the two sides, `{"<gate_port_name>": "<gold_port_name>"}` — only needed when a port was renamed between the two representations (e.g. by a synthesis or netlist-rewriting step that does not preserve top-level port names). Ports not listed are assumed identically named on both sides. Omit (or `null`) when both sides already share the same port names — the common case. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
-| `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's two-stage run — a worst-case run may take up to 2x this budget. |
+| `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2 — so a worst-case run may take up to 3x this budget (see "Timeout and the inconclusive verdict"). |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
 
@@ -346,7 +409,11 @@ before `equiv_make` runs.
     "klayout_version": "0.30.10",
     "pdk": null,
     "deck": null,
-    "input": { "content_hash": "sha256:<hex>", "role": "source" }
+    "input": {
+      "content_hash": "sha256:<hex>",
+      "role": "source",
+      "aux_content_hash": "sha256:<hex>"
+    }
   }
 }
 ```
@@ -358,15 +425,15 @@ before `equiv_make` runs.
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
-| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty}` (absolute paths; `liberty` is `null` when not given). |
+| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
 | `elapsed_s` | number | Wall-clock time the Yosys subprocess actually ran, in seconds. |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
-| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). Empty on a clean `"equivalent"`/`"counterexample"` run. |
+| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
 | `artifacts` | object | `{script_path, netlist_path, log_path}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty`, `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`:** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, and every `blackbox_*` entry) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, and a blackbox file decides which modules are opaque. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
 
 ### Counterexample shape
 
@@ -391,6 +458,8 @@ stage 1, always run):
 | `induction_depth` | integer | Echo of the effective `induction_depth` used (request field, or the `4` default). |
 | `artifacts.stage2_script_path` / `artifacts.stage2_log_path` | string \| null | The stage-2 (bounded counterexample search) `.ys` script and raw Yosys log, when stage 2 ran (i.e. stage 1 alone did not reach `"equivalent"`) — `null` when stage 2 never ran. |
 | `artifacts.stage1_blacklist_path` | string \| null | The `equiv_make -blacklist` file stage 1's cut-point refinement loop wrote (issue #1353) — one internal wire name per line, the exact set of same-named `gold`/`gate` wires whose pairing was dropped. `null` when the run converged without refinement. Top-level ports are never listed here. |
+| `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below): `null` when it never ran, i.e. stage 1 alone reached `"equivalent"` (live or resumed). Present for every run that went on to the check, whether it proved or fell back — including after a stage-1 process timeout (issue #8204), which runs the check next on its own full `timeout_s`. |
+| `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run, or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`. |
 
 #### Stage 1 cut-point refinement (issue #1353)
 
@@ -437,6 +506,41 @@ are now recognised, never blacklisted, and reported by their plain
 (unescaped) name everywhere in the JSON report — in
 `counterexample.diverging_outputs` and in each cycle's `inputs` /
 `gold_outputs` / `gate_outputs` keys.
+
+#### Register-transition check (issue #8185)
+
+Present on every run that reached the check (see "Engine", the
+`"yosys-sequential"` section, "Register-transition check"):
+
+```json
+"transition_check": {
+  "status": "proven",
+  "registers": {"gold": 26, "gate": 26, "mapped": 26},
+  "register_types": {"$_DFF_P_": 20, "$_DFF_PN0_": 5, "$_DFF_PN1_": 1},
+  "compared": {"output_bits": 24, "register_input_bits": 58},
+  "mapping": [{"names": ["xycontroller.current_state[1]"], "type": "$_DFF_PN0_"}],
+  "violations": [],
+  "reason": null,
+  "elapsed_s": 11.803
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map, a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, memory or formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
+| `registers` | object \| null | `{"gold", "gate", "mapped"}` flip-flop counts once the map is established; `null` when the check stopped before mapping. `mapped` equals both counts, since only a total one-to-one map is used. |
+| `register_types` | object \| null | Flip-flop cell types of the mapped pairs with their counts (`null` as above). |
+| `compared` | object \| null | How many primary output bits and flip-flop input bits the one SAT run proved equal (`null` as above). |
+| `mapping` | array \| null | One entry per register pair: the stable RTL names that identify it (`name[index]`) and its cell type — the auditable one-to-one correspondence the proof rests on (`null` as above). |
+| `violations` | array \| null | `not_proven` only: the labels of the compared bits that differ in the solver's model — `out.<port>[<i>]` for a primary output bit, `reg.<name>[<i>].<PORT>` for a flip-flop input. `[]` when proven, `null` otherwise. A register-input label with no `out.` label is a pair whose present outputs agree but whose next state differs. |
+| `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. `null` when proven. |
+| `elapsed_s` | number | **Additive (issue #8204).** Wall-clock seconds the check itself took, both of its Yosys runs included, on every path. On a run that ended at the check, stage 1's own elapsed time is the envelope's `elapsed_s` minus this, and the stage-1 verdict is read off `diagnostics`: `process_timeout` when that entry leads, otherwise a completed stage 1 that left cells unproven. Run-scoped bookkeeping: excluded from the `--rerun` diff like the envelope's `elapsed_s`. |
+
+The check contributes exactly one `diagnostics` entry, placed after stage
+1's: `info` `equiv_transition_proven` when it proved; `info`
+`equiv_transition_not_proven` or `equiv_transition_unsupported` when it did
+not but stage 2 carries on; `warning` `equiv_transition_inconclusive` for a
+timeout or error. Stage 2's own diagnostics, when it runs, follow it.
 
 ### Sequential counterexample shape (`"yosys-sequential"` only)
 
@@ -515,11 +619,16 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
 - `klt equiv <request> --resume` then re-enters from that record instead
   of restarting: an **`all_proven`** record produces the final
   `"equivalent"` envelope **without re-running Yosys at all**; an
-  **`unproven_cells`** record re-enters directly at stage 2 (the bounded
-  counterexample search). Stage 2 itself always re-runs when it is the
-  re-entry point — it runs at most once per run and is bounded by the
-  same `timeout_s`, and its result (including the counterexample's
-  independent simulation replay) is re-derived deterministically.
+  **`unproven_cells`** record re-enters at the register-transition check
+  (issue #8185), which proves the actual netlist pair again, and then at
+  stage 2 (the bounded counterexample search) when the check does not
+  prove. The check commits no record of its own — a resumed run never
+  inherits a `proven`, it re-derives it — so its block and artifacts are
+  byte-identical to the uninterrupted run's. Stage 2 itself always re-runs
+  when it is the re-entry point — it runs at most once per run and is
+  bounded by the same `timeout_s`, and its result (including the
+  counterexample's independent simulation replay) is re-derived
+  deterministically.
 - Anything else re-runs stage 1 from scratch. A discarded record is never
   silent: `diagnostics` carries a warning-severity
   `resume_stage_record_discarded` entry naming the reason, and `resume.
@@ -549,7 +658,8 @@ by `tests/test_equiv_resume.py`):
 **Byte-identity and its declared exceptions.** A resumed run's envelope is
 byte-identical to an uninterrupted run's except in:
 
-- `elapsed_s` — wall-clock bookkeeping, never evidence;
+- `elapsed_s` — the envelope's and the `transition_check` block's alike
+  (issue #8204): wall-clock bookkeeping, never evidence;
 - the `resume` block itself — present only under `--resume`;
 - when the resume happens on a different host: `provenance.klt_version`
   and `engine_version` (install/build identity, the same fields
@@ -587,13 +697,47 @@ reproduce *from this request*".
 
 - **Cheap mode** re-resolves the request's gold/gate sources (the same
   `_resolve_side` a run uses) and re-hashes them, comparing against the
-  report's `provenance.input.content_hash`. No Yosys run. Because the
-  hash is content-derived and path-independent, this is the verification
+  report's `provenance.input.content_hash`. For a multi-source report from
+  releases through 0.10.0, the check also accepts the digest computed in
+  relative path sort order. In that case `expected` holds the recorded digest
+  and `actual` holds the current one. No Yosys run. It then compares
+  each side's `defines` and `parameters` (issue #9668): four more
+  `checks[]` entries — `gold.defines`, `gate.defines`, `gold.parameters`,
+  `gate.parameters`, in that order after the content hash, so no earlier
+  position moves — each the report's own `gold`/`gate` echo against what
+  the request resolves to. They are request values, not files, so no
+  content hash covers them, and without this comparison a committed
+  `equivalent` report read as `match` against a request whose dropped
+  define flips the verdict. A dropped, added or changed value reports
+  `drifted` naming `<side>.<field>`; a recorded value that is absent (a
+  report predating the echo) counts as `{}`, so such a report matches only
+  a request with no override. Because the hash is content-derived and
+  path-independent, this is the verification
   step for a **retrieved remote-run envelope** — the report may carry the
   remote host's absolute paths and `--check` still verifies it against
   local copies of the same sources (see
   [`guides/remote-evidence-runs.md`](../guides/remote-evidence-runs.md)'s
   round-trip).
+  - **A side's other input files are checked the same way** (issue
+    #9665): its `liberty`, its `liberty_fallback` and its
+    `blackbox_verilog` / `blackbox_liberty` entries. A gate-level verdict
+    is a function of a liberty's `function` strings (a fallback is read as
+    logic too) and of which modules a blackbox file makes opaque, and
+    `content_hash` covers none of them, so the report also records
+    `provenance.input.aux_content_hash` and `--check` compares it, as one
+    more `checks[]` entry after those four: an edited file reports `status: "drifted"` naming that field in
+    `checks[]`, while `content_hash` still matches. Before #9665 that
+    case read `"match"`. A report that recorded the digest is always
+    compared against the request as it stands now, so a request that has
+    since dropped such a file drifts too.
+  - **A report written before #9665** records no digest of those files.
+    There is nothing to compare, which is not drift: the sources still
+    verify, `status` stays `"match"` and the payload carries a `skipped`
+    list naming `provenance.input.aux_content_hash`. Read that `match` as
+    a partial verification — the liberty, fallback and blackbox files are
+    unverified — and regenerate the report to pin them. A request that
+    declares none of them gets no such entry, and its payload is
+    unchanged.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -611,30 +755,87 @@ reproduce *from this request*".
   on those paths even when the verdict is identical — cheap mode is the
   cross-host path, full mode answers "does this reproduce *here*". Pass
   the same `--timeout-s`/`--sim-backend` the original run used (the
-  response does not echo them).
+  response does not echo them). A report written before #9665 lacks
+  `provenance.input.aux_content_hash`, so for a request that declares a
+  liberty, fallback or blackbox file a full-mode re-run names that field
+  in `drift[]` once — the fresh report grew it. Regenerate the report to
+  clear it.
 - **Exit codes in verification mode** reuse the run mode's numeric
   vocabulary, the same deliberate reuse `klt drc --check` and
   `klt synthesize --check` make (issue #2224): `0` = `status: "match"`,
   `3` = `status: "drifted"` (naming which hash moved or which fields
   changed), `1` = the report could not be verified at all (missing,
   unparseable, unresolvable request). A recorded hash of `null` is never
-  a pass — a report predating the field renders `"drifted"`, never a
-  false `"match"`.
+  a pass — a report predating `content_hash` renders `"drifted"`, never a
+  false `"match"`; one predating `aux_content_hash` is the `skipped` case
+  above.
 
 ## Timeout and the inconclusive verdict
 
-`--timeout-s` (or the request's own `timeout_s`) bounds the whole
+`--timeout-s` (or the request's own `timeout_s`) bounds every
 `yosys -s <script>` subprocess via Python's own `subprocess.run(...,
 timeout=...)` — the same mechanism `klt sim`'s `_run_corner` already uses
-for `ngspice`. A run that does not finish in time is **always**
-`status: "inconclusive"`, `diagnostics[0].code: "process_timeout"` — this
-module's own scope requires a timeout is never reported as
-`"equivalent"` (a hung/slow proof says nothing about whether the two
-designs actually match). Yosys's own internal `sat -timeout` is also set
+for `ngspice`. A timed-out stage supplies no evidence either way, so it is
+never itself the basis of an `"equivalent"` verdict (a hung/slow proof says
+nothing about whether the two designs actually match): it is recorded as
+`diagnostics[0].code: "process_timeout"` and the run ends
+`status: "inconclusive"` — unless a later stage proves the pair under its
+own budget, which only the `"yosys-sequential"` engine's transition check
+can do (third case below). Yosys's own internal `sat -timeout` is also set
 to the same budget as a defense-in-depth inner bound (surfaces as
 `diagnostics[0].code: "solver_timeout"` when it fires first) — but the
 outer process-level timeout above is authoritative and is what every
 caller should rely on.
+
+Under `"yosys-sequential"` the budget is per stage — stage 1, the
+register-transition check (issue #8185), stage 2 — and the check's own is
+shared by its two Yosys runs. Which stage timed out decides what happens
+next:
+
+- **Stage 2 times out** (or the `"yosys"` engine's single run does): the
+  run ends `"inconclusive"` there, and the `error` `process_timeout`
+  message says the proof is inconclusive. A worst-case run that gets here
+  may take up to 3x this budget.
+- **The transition check times out**: not the run's verdict but a
+  `warning` `equiv_transition_inconclusive` diagnostic, after which stage 2
+  runs as before.
+- **Stage 1 times out** (issue #8204): the `error` `process_timeout`
+  diagnostic stays first, and the transition check still runs on its own
+  full `timeout_s` — the timed-out stage decided nothing, so the pair is
+  exactly where a completed stage 1 with unproven cells leaves it, and on a
+  large mapped pair that check alone is what proves it. Only a `proven`
+  check yields `status: "equivalent"`, with `equiv_transition_proven`
+  appended after the timeout; every other outcome ends the run
+  `"inconclusive"`, never `"counterexample"`, because stage 2 does not
+  start on this path. A timed-out stage 1 plus the check is at most about
+  2x this budget. The `partial: true` record the timeout leaves is still
+  never adopted by `--resume`, which re-runs stage 1 — and, on another
+  timeout, the check.
+
+## Opaque instances (issue #9652)
+
+A side that declares an opaque module (`blackbox_verilog` / `blackbox_liberty`
+— a hard macro) elaborates, but neither engine can *prove* anything through
+an instance of it: Yosys has no SAT model for a cell with no logic, and aborts
+with `No SAT model available for cell <name> (<type>)`. For such a request that
+abort is not an application error and never `"equivalent"`: the run ends
+`status: "inconclusive"` (exit `4`) with a diagnostic
+
+```json
+{"severity": "error", "code": "opaque_cell_unprovable",
+ "message": "cell 'gate.u_sram' instantiates 'sram_256x32', a declared blackbox with no logic model (a hard macro): ..."}
+```
+
+naming the instance Yosys stopped at and the module it instantiates. The
+`"yosys"` engine reports the instance with its miter prefix (`gate.<name>`);
+`"yosys-sequential"` reports it from stage 1 (`<name>_gate`) and does not run
+stage 2. Only the first opaque instance Yosys reaches is named. A request that
+declares no blackbox keeps its previous behaviour for the same Yosys abort
+(an exit-`1` application error), as does every other failure.
+
+Proving equivalence *around* a macro — comparing the logic on its pins while
+treating the macro as the same black box on both sides — is not done: the
+verdict stays `"inconclusive"`.
 
 ## Exit codes
 
@@ -644,7 +845,7 @@ caller should rely on.
 | `1` | Failed to run at all — bad request, unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), a Yosys elaboration/miter-construction error, or a missing `yosys` binary. |
 | `2` | Usage error (missing argument, bad `--format`/`--timeout-s` value) — from argparse. |
 | `3` | Ran successfully, proven non-equivalent (`status: "counterexample"`). |
-| `4` | Ran, but the proof is inconclusive — solver/process timeout, an induction-bound proof with no confirming or refuting counterexample, a solver-reported counterexample that simulation did not reproduce (issue #1349), or a `sim_backend: "both"` run whose two replay backends disagreed (issue #2223). `status: "inconclusive"`. Never `0`. |
+| `4` | Ran, but the proof is inconclusive — solver/process timeout, an induction-bound proof with no confirming or refuting counterexample, a solver-reported counterexample that simulation did not reproduce (issue #1349), a `sim_backend: "both"` run whose two replay backends disagreed (issue #2223), or a proof that stopped at a declared opaque instance (issue #9652, "Opaque instances"). `status: "inconclusive"`. Never `0`. |
 
 This is `klt sim`'s 0/1/2/3/4 precedent: a formal equivalence proof has the
 same third "ran, but the result isn't trustworthy" outcome a PVT corner sweep

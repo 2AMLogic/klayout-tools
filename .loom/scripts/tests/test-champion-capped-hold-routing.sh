@@ -69,14 +69,20 @@ cat >"$WORK/bin/gh-read" <<'EOF'
 #!/usr/bin/env bash
 echo "$MARKER_STANDS"
 EOF
-chmod +x "$WORK/bin/gh" "$WORK/bin/gh-read" "$WORK/.loom/scripts/post-comment.sh"
+cat >"$WORK/bin/loom-daemon" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "champion-hold capped-recovery --pr 42" && "$TEST_RECOVERY" != unreadable ]] || exit 3
+echo "$TEST_RECOVERY"
+EOF
+chmod +x "$WORK/bin/gh" "$WORK/bin/gh-read" "$WORK/bin/loom-daemon" "$WORK/.loom/scripts/post-comment.sh"
+FIXTURE_PATH="$WORK/bin:$PATH"
 
 run_block() {
     export CALLS="$WORK/calls.log" BODY_FILE="$WORK/body.txt" MARKER_STANDS="$1"
     rm -f "$CALLS" "$BODY_FILE"
     (
         cd "$WORK" || exit 1
-        PATH="$WORK/bin:$PATH"
+        PATH="$FIXTURE_PATH"
         PR_NUMBER=42
         GH_READ="$WORK/bin/gh-read"
         eval "$BLOCK"
@@ -95,6 +101,7 @@ else
     fail "the comment must open with the marker: $BODY"
 fi
 assert_contains "$BODY" 'remove both `loom:blocked` and `loom:operator` to release the hold' "names the release"
+assert_contains "$BODY" '`<!-- loom:doctor-cycle-grant head=<sha> -->`' "names the scoped grant marker"
 FIRST=$(head -n 1 <<<"$OUT")
 if [[ "$FIRST" == "gh pr edit 42 --add-label loom:operator" ]]; then
     pass "the label goes on before the comment (a failed label write leaves no marker)"
@@ -107,7 +114,34 @@ echo "Test 3: the marker stands -> no comment, no label (idempotent)"
 OUT=$(run_block true)
 if [[ -z "$OUT" ]]; then pass "no forge writes"; else fail "expected no writes, got: $OUT"; fi
 
-echo "Test 4: docs agree"
+echo "Test 4: the forward-progress exception respects the operator cycle"
+RECOVERY_BLOCK=$(awk '
+    /^### Step 4a: Outcome — grant another Doctor cycle/ { armed=1; next }
+    armed && /^```bash/ { inside=1; next }
+    inside && /^```/ { exit }
+    inside && !/^PR_NUMBER=<number>/ { print }
+' "$CHAMPION_MD")
+for result in parked unreadable eligible; do
+    export CALLS="$WORK/calls.log" BODY_FILE="$WORK/body.txt"
+    : >"$CALLS"
+    (
+        cd "$WORK" || exit 1
+        PATH="$FIXTURE_PATH"
+        PR_NUMBER=42
+        PRIOR_GRANTS=0
+        export TEST_RECOVERY="$result"
+        eval "$RECOVERY_BLOCK"
+    )
+    if [[ "$result" == eligible ]]; then
+        assert_contains "$(cat "$CALLS")" 'gh pr edit 42 --remove-label loom:blocked' "ordinary capped recovery can proceed"
+    elif [[ -s "$CALLS" ]]; then
+        fail "$result must leave the sweep cap in place"
+    else
+        pass "$result preserves the park"
+    fi
+done
+
+echo "Test 5: docs agree"
 LSM="$PROMPT_DIR/../../../docs/label-state-machine.md"
 [[ -f "$LSM" ]] || LSM="$SCRIPTS_DIR/../docs/label-state-machine.md"
 if grep -qF '(the inbox, #11905)' "$LSM" 2>/dev/null; then

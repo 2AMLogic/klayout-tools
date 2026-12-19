@@ -25,6 +25,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .signoff_base import _citation_label
+from .signoff_multi_member import graded_input_provenance, with_member_coverage
+from .signoff_unmet_reasons import _REASON_INVALID_EVIDENCE
+
 
 def normalize_evidence_groups(raw: Any) -> list[list[dict[str, Any]]] | None:
     """Normalize a **compound** item's manifest entry (issue #2025, T1 item
@@ -109,7 +113,9 @@ def missing_parts_verdict(
     )
 
 
-def parts_citation_or_none(by_kind: dict[str, Any]) -> dict[str, Any]:
+def parts_citation_or_none(
+    by_kind: dict[str, Any], group_provenance: dict[str, Any] | None
+) -> dict[str, Any] | None:
     """``{"parts": [...]}`` covering every resolved part, in the canonical
     part order (issue #5597): the citation a failing *group* still owes the
     report of record. ``power_delivery`` states facts about a proven grid,
@@ -118,6 +124,10 @@ def parts_citation_or_none(by_kind: dict[str, Any]) -> dict[str, Any]:
     from .signoff import _citation
     from .signoff_power_delivery import _POWER_DELIVERY_PART_ORDER
 
+    if group_provenance is None:
+        return None
+    # Resolution indexes each distinct kind in manifest order before canonical sorting.
+    group_provenance.update(graded_input_provenance(next(iter(by_kind.values()))))
     return {
         "parts": [
             _citation(by_kind[kind])
@@ -152,30 +162,29 @@ def grade_power_delivery_groups(
     facts about a proven grid), and the item-level ``citation`` is the
     leading group's -- the contract every pre-existing consumer reads.
     """
-    from .signoff import _citation_label
     from .signoff_power_delivery import _grade_power_delivery
 
-    graded = [
-        (group,)
-        + _grade_power_delivery(
+    graded = []
+    summaries = []
+    for group in groups:
+        provenance = graded_input_provenance(None)
+        grade = _grade_power_delivery(
             group,
             partition_kind=partition_kind,
             power_port_policy=power_port_policy,
             repo_root=repo_root,
-            failed_parts_citation=True,
+            group_provenance=provenance,
         )
-        for group in groups
-    ]
-    extra: dict[str, Any] = {
-        "citations_graded": [
+        graded.append((group, *grade))
+        summaries.append(
             {
                 "citation": _citation_label(group[0]),
-                "status": status,
-                "reason": reason,
+                "status": grade[0],
+                "reason": grade[1],
+                **provenance,
             }
-            for group, status, reason, _, _ in graded
-        ]
-    }
+        )
+    extra: dict[str, Any] = {"citations_graded": summaries}
     failed = [entry for entry in graded if entry[1] != "met"]
     if failed:
         detail = {
@@ -212,10 +221,16 @@ def grade_grouped_power_delivery(
     ``members_covered``/``members_total`` fields the per-cell items carry
     (issue #5031; :data:`~klayout_tools.signoff_multi_member.MEMBER_COUNT_ITEMS`
     includes item 11's grouped form).
+
+    A citation carrying ``requires`` (item 5 only, issue #7807) refuses the
+    item as ``invalid_evidence`` before any part is normalized or run, rather
+    than normalizing without the key and grading as if it were absent.
     """
-    from .signoff import _REASON_INVALID_EVIDENCE, with_member_coverage
+    from .signoff_member_requires import misplaced_requires_problem
     from .signoff_power_delivery import _grade_power_delivery
 
+    if (problem := misplaced_requires_problem(item_id, raw_entry)) is not None:
+        return "unmet", _REASON_INVALID_EVIDENCE, None, {"problem": problem}, {}
     groups = normalize_evidence_groups(raw_entry)
     if groups is None:
         return "unmet", _REASON_INVALID_EVIDENCE, None, {}, {}
@@ -254,24 +269,28 @@ def print_power_delivery(citation: dict) -> None:
     :func:`print_group_coverage`, out of ``cli/signoff_cmd.py`` for its
     size-ratchet ceiling (issue #5597).
 
-    The second line (issue #2234) names the ties whose tap geometry rested
-    on a caller **assertion** (``ties[].tap_boxes``) rather than on a drawn
-    PDK marker. It is disclosure only -- such a tie is graded ``met``
-    exactly as a marker-derived one, and `klt erc` has already rejected a
+    The second line (issue #2234) names the ties that rested on a caller
+    **assertion** rather than on drawn geometry and label text: the tap
+    region (``ties[].tap_boxes``) or, since issue #9067, the net
+    (``ties[].anchor``). It is disclosure only -- such a tie is graded
+    ``met`` exactly as a derived one, and `klt erc` has already rejected a
     degenerate or unmatched assertion before the citation could reach here
     -- but leaving that provenance reachable only through the JSON would
     make the two indistinguishable in the rendering a reviewer actually
-    reads. Printed only when non-empty, so a purely marker-derived report
-    (and every report produced before the field existed) renders exactly as
-    it did before.
+    reads. The line names both forms rather than only the older one, for
+    the same reason the well-side line below does (issue #9079).
+    Printed only when non-empty, so a purely marker-derived report (and
+    every report produced before the field existed) renders exactly as it
+    did before.
 
     The third line (issue #2255) does the same for the *well* side: the ties
     whose substrate region was itself asserted (``ties[].well_layer: null``
     + ``ties[].well_boxes``), for a block that draws no well/tub layer at
     all. Same disclosure-only status, same print-when-non-empty rule, and
-    deliberately its own line rather than being folded into the tap one --
-    "which drawn geometry is the tap" and "where the substrate is" are
-    different claims, and the second is the weaker of the two.
+    deliberately its own line rather than being folded into the tap-or-net
+    one -- "which drawn geometry is the tap, or which conductor is the net"
+    and "where the substrate is" are different claims, and the second is
+    the weaker of the two.
     """
     power_delivery = citation.get("power_delivery")
     if not power_delivery:
@@ -285,8 +304,8 @@ def print_power_delivery(citation: dict) -> None:
     asserted = power_delivery.get("ties_checked_by_assertion") or []
     if asserted:
         print(
-            f"        taps asserted by the caller: {len(asserted)} "
-            f"({', '.join(asserted)})"
+            "        ties asserted by the caller (tap region or net): "
+            f"{len(asserted)} ({', '.join(asserted)})"
         )
     well_asserted = power_delivery.get("ties_checked_by_well_assertion") or []
     if well_asserted:

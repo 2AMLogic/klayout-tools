@@ -4,7 +4,7 @@
 with ``--pdk-root`` or a request's ``models.pdk_root`` -- is a **dead end on
 ``backend: batch``**. Both spellings land in the same field (``--pdk-root`` is
 folded into ``models.pdk_root`` as an absolute path by
-``sim_request_overrides._with_pdk_root_override``), and a host-local
+``sim_request_overrides.with_pdk_root_override``), and a host-local
 ``models.pdk_root`` is refused there before any S3 write with
 ``models_pdk_root_host_path`` (issue #4097): it is forwarded to the runner
 verbatim, where a submitter's path does not exist. A submitter who took the
@@ -24,9 +24,9 @@ hazard half (which roots were read and skipped) and
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
+from . import _warn
 from .pdk import ambiguity_warning as pdk_ambiguity_warning
 
 #: Replaces :data:`klayout_tools.pdk.AMBIGUITY_REMEDY` in the stderr warning
@@ -80,7 +80,7 @@ def warn_pdk_ambiguity(
     everything but ``"batch"`` gets the default text unchanged. Pass the
     **resolved** backend -- the value the report records as
     ``environment.backend.resolved``, read after the last
-    ``sim._yield_host_default_backend`` call, not the host default a
+    ``sim.yield_host_default_backend`` call, not the host default a
     single-unit run under ``$KLT_SIM_BACKEND=batch`` steps back from. A
     pre-yield value advises ``$PDK_ROOT`` on a run that executes locally,
     where it is neither the only pin nor the one that silences the warning,
@@ -90,4 +90,4 @@ def warn_pdk_ambiguity(
         return
     warning = pdk_ambiguity_warning(resolution, remedy=remedy_for(backend))
     if warning is not None:
-        print(warning, file=sys.stderr)
+        _warn.warn(warning)

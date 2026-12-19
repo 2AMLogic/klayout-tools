@@ -5,6 +5,7 @@ from dataclasses import replace
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import decks
 from klayout_tools import gen_compose_layer_rules as layer_rules
 from klayout_tools import gen_compose_routing as routing
@@ -12,8 +13,9 @@ from klayout_tools.decks import DerivedLayer, get_deck
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import _write_composed_gds, compose
 from test_gen_compose import _gen_block
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _ENCLOSURES = [
     ("met1.enclosing.via.1", (68, 20), (68, 44), 0.055),
@@ -195,7 +197,7 @@ def test_enclosure_floor_survives_rounding_to_the_output_grid(tmp_path, dbu):
         }
     ]
     via_sizes = {(71, 44): 0.8}
-    pad_sizes = routing._resolve_landing_pad_sizes(routes, "sky130A", via_sizes)
+    pad_sizes = routing.resolve_landing_pad_sizes(routes, "sky130A", via_sizes)
     output = str(tmp_path / "coarse.gds")
     _write_composed_gds(
         {"seed": {"gds_path": seed_path, "cell_name": "seed"}},

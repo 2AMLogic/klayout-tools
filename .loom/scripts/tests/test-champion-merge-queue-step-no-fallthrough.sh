@@ -171,6 +171,18 @@ run_case "$UND" '' 3
 check "same head again -> no second notice (dedup on head-keyed marker)" \
   eval '[[ $(ncomments) -eq 1 ]] && has CHAMPION-MERGE-QUEUE-STALL'
 
+echo "--- #16588: the typed broker-unavailable refusal ---"
+reset_comments
+BROKER=$'LOOM-MERGE-QUEUE-REFUSED pr=42 reason=broker_unavailable\nmerge-queue: handoff of PR #42 refused: [BROKER_UNAVAILABLE] o/r requires a status broker. Nothing fell back to a direct merge.\n'
+run_case "$BROKER" '' 3
+check "broker_unavailable -> no direct merge, typed marker (no stall, no PR notice), outcome rc=7" \
+  eval 'hasnt DIRECT_MERGE_CALLED && has "CHAMPION-MERGE-QUEUE-BROKER-UNAVAILABLE pr=42: LOOM-MERGE-QUEUE-REFUSED pr=42 reason=broker_unavailable" && has "(rc=3)" && hasnt STALL && [[ $(ncomments) -eq 0 ]] && has "CHAMPION-MERGE-OUTCOME pr=42 rc=7"'
+
+reset_comments
+run_case $'LOOM-MERGE-QUEUE-REFUSED pr=42\nmerge-queue: handoff of PR #42 refused: [AUTHZ_REFUSED] denied. Nothing fell back to a direct merge.\n' '' 3
+check "an untyped REFUSED -> still a stall, with one notice" \
+  eval 'hasnt DIRECT_MERGE_CALLED && has CHAMPION-MERGE-QUEUE-STALL && hasnt BROKER-UNAVAILABLE && [[ $(ncomments) -eq 1 ]]'
+
 export FAKE_HEAD=cafef00d
 run_case "$UND" '' 3
 check "new head -> a fresh notice" \

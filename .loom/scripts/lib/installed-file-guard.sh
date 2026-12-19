@@ -18,18 +18,18 @@
 # Edit/Write matcher) and `guard-loom-workflow.sh` (the Bash matcher).
 #
 # Only two dispositions are valid for such a change, and the deny message names
-# both: UPSTREAM it (a PR against `rjwalters/loom`'s matching
+# both: UPSTREAM it (a PR against `2AMLogic/loom`'s matching
 # `defaults/<relative path>`), or PIN it (`.loom/resync-ignore`).
 #
 # ---------------------------------------------------------------------------
 # THE REPO-IDENTITY DISCRIMINATOR (the decision #7995 asked a Builder to make)
 # ---------------------------------------------------------------------------
 # A guard that cannot tell "I am a Loom consumer repo" from "I am
-# rjwalters/loom itself" is worse than the prose-only status quo: it would deny
+# 2AMLogic/loom itself" is worse than the prose-only status quo: it would deny
 # Loom's own Builders every legitimate edit to `.loom/` in Loom's source tree.
 # Nothing in a hook could make that distinction before this file existed
 # (verified while curating #7883: zero matches for
-# `install-metadata|is_loom_repo|rjwalters/loom|dogfood` across
+# `install-metadata|is_loom_repo|2AMLogic/loom|dogfood` across
 # `defaults/hooks/guard-*.sh`).
 #
 # Three candidates were weighed (#7995's body):
@@ -40,7 +40,7 @@
 #      absent everywhere — so the guard is inert on exactly the repos that have
 #      been carrying installed copies the longest. It also adds a field whose
 #      only consumer is this guard.
-#   2. The forge remote (`rjwalters/loom`). REJECTED: wrong for forks (a fork
+#   2. The forge remote (`2AMLogic/loom`). REJECTED: wrong for forks (a fork
 #      of Loom IS an upstream source tree and must stay permissive), wrong for
 #      a locally-renamed remote, wrong for a mirror, and it reads git config
 #      rather than the filesystem.
@@ -233,7 +233,7 @@ loom_installed_guard_enabled() {
 # called after loom_installed_write_denied() has set LOOM_IFW_*.
 loom_installed_deny_reason() {
     local path="${1:-}" tool="${2:-Write}"
-    printf '%s' "BLOCKED: ${tool} to '${path}' edits an INSTALLED Loom file in place. This repository is a Loom consumer install ('${LOOM_IFW_ROOT}' has no defaults/.claude/commands/loom/, so it is not Loom's own source tree), where .loom/hooks|scripts|roles|docs|bin/ and .claude/commands/loom/ are resync-refreshed copies of Loom's defaults/. An edit here is reverted by the next 'resync-installed.sh' -- or, if you ADDED the file, orphaned with no upstream counterpart -- silently, after your PR merges. Two dispositions are valid; pick one. (1) UPSTREAM it: open a PR against rjwalters/loom's 'defaults/${LOOM_IFW_REL}'; the fix returns here via the normal 'chore: resync installed Loom surfaces' commit. (2) PIN it: add '${LOOM_IFW_REL}' to this repo's .loom/resync-ignore (with a comment saying why, and which upstream PR retires the pin if it is temporary), then re-run the edit. See .loom/docs/repo-owned-files.md. Do NOT retry this write through the other tool -- both the Edit/Write matcher and the Bash write idioms (>, >>, tee, sed -i, cp/mv) are confined the same way. Not a Builder and need to write here directly? Set guards.installedFileWrites:false in .loom/config.json for the session -- an inline 'LOOM_GUARD_INSTALLED_FILE_WRITES=0 <command>' prefix does NOT work (this hook runs as a separate process). (#7995)"
+    printf '%s' "BLOCKED: ${tool} to '${path}' edits an INSTALLED Loom file in place. This repository is a Loom consumer install ('${LOOM_IFW_ROOT}' has no defaults/.claude/commands/loom/, so it is not Loom's own source tree), where .loom/hooks|scripts|roles|docs|bin/ and .claude/commands/loom/ are resync-refreshed copies of Loom's defaults/. An edit here is reverted by the next 'resync-installed.sh' -- or, if you ADDED the file, orphaned with no upstream counterpart -- silently, after your PR merges. Two dispositions are valid; pick one. (1) UPSTREAM it: open a PR against 2AMLogic/loom's 'defaults/${LOOM_IFW_REL}'; the fix returns here via the normal 'chore: resync installed Loom surfaces' commit. (2) PIN it: add '${LOOM_IFW_REL}' to this repo's .loom/resync-ignore (with a comment saying why, and which upstream PR retires the pin if it is temporary), then re-run the edit. See .loom/docs/repo-owned-files.md. Do NOT retry this write through the other tool -- both the Edit/Write matcher and the Bash write idioms (>, >>, tee, sed -i, cp/mv) are confined the same way. Not a Builder and need to write here directly? Set guards.installedFileWrites:false in .loom/config.json for the session -- an inline 'LOOM_GUARD_INSTALLED_FILE_WRITES=0 <command>' prefix does NOT work (this hook runs as a separate process). (#7995)"
 }
 
 # loom_ifw_normalize_abs <path> [cwd]
@@ -274,7 +274,10 @@ loom_ifw_normalize_abs() {
 # would write to: `>`/`>>` (and `2>`, `&>`, `>|`) redirection, `tee`, `sed -i`,
 # and the destination of `cp`/`mv`/`install`/`rsync`. That is exactly the idiom
 # set `guard-destructive-generic.sh`'s write-confinement category already
-# handles (#4178).
+# handles (#4178). For `cp`/`mv`/`install` that destination is the `-t DIR` /
+# `--target-directory[=]DIR` directory when one is given -- every operand is
+# then a source -- and the LAST operand otherwise; `rsync -t` is `--times`, so
+# rsync always takes the last operand (#16849).
 #
 # It is a quote-aware TOKENIZER, not a shell evaluator, and it is deliberately
 # narrow. Known, ACCEPTED limitations — every one of them fails toward
@@ -326,8 +329,12 @@ loom_bash_write_targets() {
         (( i++ ))
     done
     (( started )) && toks+=("$tok")
+    # A trailing separator flushes the final simple command (which has none of
+    # its own) through the same arm as every other one.
+    toks+=($'\002SEP')
 
-    local t cmd='' base='' pending='' sed_inplace=0 a
+    local t cmd='' base='' pending='' sed_inplace=0 target_dir='' a
+    local target_dir_arg=0 opts_end=0
     local -a args=()
     for t in ${toks[@]+"${toks[@]}"}; do
         case "$t" in
@@ -339,9 +346,11 @@ loom_bash_write_targets() {
                              for a in ${args[@]+"${args[@]}"}; do printf '%s\n' "$a"; done
                          fi ;;
                     cp|mv|install|rsync)
-                        if [[ ${#args[@]} -ge 2 ]]; then printf '%s\n' "${args[$((${#args[@]} - 1))]}"; fi ;;
+                        if [[ -n "$target_dir" ]]; then printf '%s\n' "$target_dir"
+                        elif [[ ${#args[@]} -ge 2 ]]; then printf '%s\n' "${args[$((${#args[@]} - 1))]}"; fi ;;
                 esac
                 cmd=''; base=''; args=(); sed_inplace=0; pending=''
+                target_dir=''; target_dir_arg=0; opts_end=0
                 continue ;;
             $'\002OUT') pending=out; continue ;;
             $'\002IN')  pending=in;  continue ;;
@@ -360,17 +369,18 @@ loom_bash_write_targets() {
         case "$t" in
             -i|-i.*|--in-place|--in-place=*) [[ "$base" == sed ]] && sed_inplace=1 ;;
         esac
-        [[ "$t" == -* ]] && continue
+        if (( target_dir_arg )); then target_dir="$t"; target_dir_arg=0; continue; fi
+        if [[ "$t" == -- ]]; then opts_end=1; continue; fi
+        # rsync is excluded: its -t is --times and takes no argument.
+        if (( ! opts_end )) && [[ "$base" == cp || "$base" == mv || "$base" == install ]]; then
+            case "$t" in
+                -t|--target-directory) target_dir_arg=1; continue ;;
+                -t?*)                  target_dir="${t#-t}"; continue ;;
+                --target-directory=*)  target_dir="${t#--target-directory=}"; continue ;;
+            esac
+        fi
+        if (( ! opts_end )) && [[ "$t" == -* ]]; then continue; fi
         args+=("$t")
     done
-    # Flush the final simple command (no trailing separator).
-    case "$base" in
-        tee) for a in ${args[@]+"${args[@]}"}; do printf '%s\n' "$a"; done ;;
-        sed) if (( sed_inplace )); then
-                 for a in ${args[@]+"${args[@]}"}; do printf '%s\n' "$a"; done
-             fi ;;
-        cp|mv|install|rsync)
-            if [[ ${#args[@]} -ge 2 ]]; then printf '%s\n' "${args[$((${#args[@]} - 1))]}"; fi ;;
-    esac
     return 0
 }
