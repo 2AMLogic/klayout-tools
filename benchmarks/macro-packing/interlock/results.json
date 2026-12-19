@@ -1,0 +1,317 @@
+{
+  "schema_version": 1,
+  "seed": 9278,
+  "work_limit": 256,
+  "modes": [
+    "flat",
+    "fixed_hierarchy",
+    "flexible_hierarchy"
+  ],
+  "runner_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
+  "search_sha256": "f431893190108574b6733f7a66423a76a604038912634d11fbc7975ba187e5cb",
+  "column_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
+  "verifier_sha256": "04e921452f2fb0c919e1c0c73a81cdec43bb7de22817e0096d8a933b52add6af",
+  "summary": {
+    "flat": {
+      "cases": 3,
+      "target_hits": 3,
+      "exhausted": 0,
+      "infeasible": 0,
+      "elapsed_ns": 133528884
+    },
+    "fixed_hierarchy": {
+      "cases": 3,
+      "target_hits": 1,
+      "exhausted": 0,
+      "infeasible": 1,
+      "elapsed_ns": 58712690
+    },
+    "flexible_hierarchy": {
+      "cases": 3,
+      "target_hits": 3,
+      "exhausted": 0,
+      "infeasible": 0,
+      "elapsed_ns": 175492615
+    }
+  },
+  "rows": [
+    {
+      "case_id": "interlock-flat",
+      "fixture": "interlock-case.json",
+      "fixture_sha256": "6bce26ac96a61175bb5c07359edf8ca8b0dd51902266293c3dcac3d35d8d9141",
+      "mode": "flat",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 63592899,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 75,
+      "variants": {
+        "ana": "default",
+        "ctl.cap": "default",
+        "ctl.inv": "default",
+        "dll.cap": "default",
+        "dll.inv": "default"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          0,
+          42,
+          32
+        ],
+        "occupied_area_nm2": 1128,
+        "enclosing_area_nm2": 1344,
+        "open_area_nm2": 216,
+        "open_fraction": 0.16071428571428573,
+        "target_met": true
+      },
+      "placement_sha256": "1b8ecdba534c34fdf5d5c8ffb96bdeb46cb2cb0800bb44873fdef7e7b3e326d0"
+    },
+    {
+      "case_id": "interlock-fixed",
+      "fixture": "interlock-case.json",
+      "fixture_sha256": "6bce26ac96a61175bb5c07359edf8ca8b0dd51902266293c3dcac3d35d8d9141",
+      "mode": "fixed_hierarchy",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 35507164,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 2,
+      "variants": {
+        "ana": "default",
+        "ctl": "default",
+        "dll": "default"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          0,
+          62,
+          40
+        ],
+        "occupied_area_nm2": 1128,
+        "enclosing_area_nm2": 2480,
+        "open_area_nm2": 1352,
+        "open_fraction": 0.5451612903225806,
+        "target_met": false
+      },
+      "placement_sha256": "9adb1e1fdce384f7ceda58adb96b9a50c82e1bf300e8cebdf47a01b157e3b288"
+    },
+    {
+      "case_id": "interlock",
+      "fixture": "interlock-case.json",
+      "fixture_sha256": "6bce26ac96a61175bb5c07359edf8ca8b0dd51902266293c3dcac3d35d8d9141",
+      "mode": "flexible_hierarchy",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 73413761,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 195,
+      "variants": {
+        "ana": "default",
+        "ctl": "open_tl",
+        "dll": "open_br"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          30,
+          42,
+          62
+        ],
+        "occupied_area_nm2": 1128,
+        "enclosing_area_nm2": 1344,
+        "open_area_nm2": 216,
+        "open_fraction": 0.16071428571428573,
+        "target_met": true
+      },
+      "placement_sha256": "e6f43bd14e6fc8967d8a6beef72490c80c3ffe394d19c30f4d5ec5896390344c"
+    },
+    {
+      "case_id": "interlock-snug-flat",
+      "fixture": "snug-case.json",
+      "fixture_sha256": "dc08d31ad3c3454c074e08202e26df0278447ee80081a0309be86d409b389d7d",
+      "mode": "flat",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 34330082,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 205,
+      "variants": {
+        "ana": "default",
+        "ctl.cap": "default",
+        "ctl.inv": "default",
+        "dll.cap": "default",
+        "dll.inv": "default"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          0,
+          42,
+          32
+        ],
+        "occupied_area_nm2": 1128,
+        "enclosing_area_nm2": 1344,
+        "open_area_nm2": 216,
+        "open_fraction": 0.16071428571428573,
+        "target_met": true
+      },
+      "placement_sha256": "4713954cdbccf824f0f6ac14a1f92a303a778bfb205d6be75ab0cde17f120ce6"
+    },
+    {
+      "case_id": "interlock-snug-fixed",
+      "fixture": "snug-case.json",
+      "fixture_sha256": "dc08d31ad3c3454c074e08202e26df0278447ee80081a0309be86d409b389d7d",
+      "mode": "fixed_hierarchy",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 70644,
+      "outcome": "proven_infeasible",
+      "proof": "footprint area exceeds core area",
+      "attempts_to_best": null,
+      "variants": null,
+      "oracle_target_met": null,
+      "leaf_score": null,
+      "placement_sha256": null
+    },
+    {
+      "case_id": "interlock-snug",
+      "fixture": "snug-case.json",
+      "fixture_sha256": "dc08d31ad3c3454c074e08202e26df0278447ee80081a0309be86d409b389d7d",
+      "mode": "flexible_hierarchy",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 46721874,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 24,
+      "variants": {
+        "ana": "default",
+        "ctl": "default",
+        "dll": "default"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          0,
+          42,
+          32
+        ],
+        "occupied_area_nm2": 1128,
+        "enclosing_area_nm2": 1344,
+        "open_area_nm2": 216,
+        "open_fraction": 0.16071428571428573,
+        "target_met": true
+      },
+      "placement_sha256": "023a7e308befd0d081947053c451aaa0fb41a1f16c0119d3d7ce1fc9060dfad3"
+    },
+    {
+      "case_id": "exchange-flat",
+      "fixture": "exchange-case.json",
+      "fixture_sha256": "03f44172441ee9998fd517a905edfc4152d084c8e3230457be40cfd7fbcd120f",
+      "mode": "flat",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 35605903,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 1,
+      "variants": {
+        "ana": "default",
+        "east.dc": "default",
+        "east.dd": "default",
+        "west.da": "default",
+        "west.db": "default"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          0,
+          98,
+          64
+        ],
+        "occupied_area_nm2": 5400,
+        "enclosing_area_nm2": 6272,
+        "open_area_nm2": 872,
+        "open_fraction": 0.13903061224489796,
+        "target_met": true
+      },
+      "placement_sha256": "c96ac30dacadfd494222c9075203bfe3087458f0ae470fe308e3dcb99e5da783"
+    },
+    {
+      "case_id": "exchange-fixed",
+      "fixture": "exchange-case.json",
+      "fixture_sha256": "03f44172441ee9998fd517a905edfc4152d084c8e3230457be40cfd7fbcd120f",
+      "mode": "fixed_hierarchy",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 23134882,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 129,
+      "variants": {
+        "ana": "default",
+        "east": "east_row",
+        "west": "west_row"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          0,
+          98,
+          64
+        ],
+        "occupied_area_nm2": 5400,
+        "enclosing_area_nm2": 6272,
+        "open_area_nm2": 872,
+        "open_fraction": 0.13903061224489796,
+        "target_met": true
+      },
+      "placement_sha256": "f7f98ae8bd36c4a61d9b63acb53c4c9557ae160904de9973c47664532c9a0d53"
+    },
+    {
+      "case_id": "exchange",
+      "fixture": "exchange-case.json",
+      "fixture_sha256": "03f44172441ee9998fd517a905edfc4152d084c8e3230457be40cfd7fbcd120f",
+      "mode": "flexible_hierarchy",
+      "seed": 9278,
+      "work_limit": 256,
+      "elapsed_ns": 55356980,
+      "outcome": "verified_geometry",
+      "proof": null,
+      "attempts_to_best": 129,
+      "variants": {
+        "ana": "default",
+        "east": "east_row",
+        "west": "west_row"
+      },
+      "oracle_target_met": true,
+      "leaf_score": {
+        "bbox_nm": [
+          0,
+          0,
+          98,
+          64
+        ],
+        "occupied_area_nm2": 5400,
+        "enclosing_area_nm2": 6272,
+        "open_area_nm2": 872,
+        "open_fraction": 0.13903061224489796,
+        "target_met": true
+      },
+      "placement_sha256": "f7f98ae8bd36c4a61d9b63acb53c4c9557ae160904de9973c47664532c9a0d53"
+    }
+  ]
+}
