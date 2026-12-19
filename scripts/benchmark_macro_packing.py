@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import time
@@ -77,6 +78,86 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _imported(source: bytes, package: list[str]) -> list[str]:
+    """Dotted names the ``import`` statements in ``source`` may load.
+
+    ``package`` is the importing module's own package, the anchor a relative
+    import is resolved against.
+    """
+    targets = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            targets += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level <= len(package) + 1:
+            anchor = package if node.level else []
+            base = anchor[: len(anchor) - node.level + 1]
+            if node.module:
+                base += node.module.split(".")
+            targets += [".".join([*base, alias.name]) for alias in node.names]
+    return targets
+
+
+def _siblings(root: Path, dotted: str) -> list[Path]:
+    """Files under ``root`` that ``dotted`` and its prefixes load.
+
+    A regular package takes precedence over a module of the same name.
+    A module ends the search; only packages (including namespace
+    directories) can contain further components.
+    """
+    found = []
+    for part in dotted.split("."):
+        base = root / part
+        initializer = base / "__init__.py"
+        module = base.with_suffix(".py")
+        if initializer.is_file():
+            found.append(initializer)
+        elif module.is_file():
+            found.append(module)
+            break
+        elif not base.is_dir():
+            break
+        root = base
+    return found
+
+
+def import_closure(entry: Path) -> dict[str, str]:
+    """Map each module in ``entry``'s import graph to a digest of its file.
+
+    The graph starts at ``entry`` and follows each ``import`` in a reached
+    file, nested ones included, keeping a target only where it resolves under
+    ``entry``'s own directory (``name.py``, or a package's ``__init__.py``).
+    The standard library, ``klayout_tools`` and anything else installed
+    elsewhere stay out. Keys are dotted names relative to that directory, so
+    the result depends on the files alone, never on where the tree is
+    checked out.
+    """
+    root = entry.resolve().parent
+    closure: dict[str, str] = {}
+    pending = [entry.resolve()]
+    while pending:
+        path = pending.pop()
+        parts = path.relative_to(root).with_suffix("").parts
+        package = list(parts[:-1])
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        name = ".".join(parts)
+        if name in closure:
+            continue
+        source = path.read_bytes()
+        closure[name] = hashlib.sha256(source).hexdigest()
+        for dotted in _imported(source, package):
+            pending += _siblings(root, dotted)
+    return closure
+
+
+def closure_sha256(entry: Path) -> str:
+    """One digest over ``name:sha256`` lines for the closure, sorted by name."""
+    lines = (
+        f"{name}:{digest}\n" for name, digest in sorted(import_closure(entry).items())
+    )
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
 def benchmark(budget_ns: int) -> dict:
     runner_sha = sha256(Path(__file__))
     column_sha = sha256(Path(gen_compose_compact.__file__))
@@ -115,7 +196,7 @@ def benchmark(budget_ns: int) -> dict:
     return {
         "schema_version": 1,
         "runner_sha256": runner_sha,
-        "verifier_sha256": sha256(Path(verifier.__file__)),
+        "verifier_sha256": closure_sha256(Path(verifier.__file__)),
         "constraints": {
             "coordinate_frame": "absolute lower-left corners in nm",
             "order": "ascending string ID",
@@ -193,9 +274,9 @@ def floorplan_benchmark(seed: int, work_limit: int) -> dict:
         "terminals": sum(map(len, nets)),
         "pins_sha256": sha256(pins),
         "runner_sha256": sha256(Path(__file__)),
-        "search_sha256": sha256(Path(floorplan.__file__)),
+        "search_sha256": closure_sha256(Path(floorplan.__file__)),
         "column_sha256": sha256(Path(gen_compose_compact.__file__)),
-        "verifier_sha256": sha256(Path(verifier.__file__)),
+        "verifier_sha256": closure_sha256(Path(verifier.__file__)),
         "rows": rows,
     }
 
