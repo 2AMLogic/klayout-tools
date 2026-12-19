@@ -7,6 +7,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import place_and_route_via_pad as via_pad
 from klayout_tools.place_and_route_via_pad import trim_via_pads
 
 M1 = (19, 0)
@@ -129,6 +130,96 @@ def test_other_via_pad_does_not_count_as_wire():
     top.insert(kdb.CellInstArray(other.cell_index(), kdb.Trans(0, 0)))
     report = _run(layout, top)
     assert report["pads_trimmed"] == 0
+
+
+@pytest.mark.parametrize("far_boxes", [0, 4096])
+def test_coverage_booleans_only_receive_nearby_wire(monkeypatch, far_boxes):
+    placement_count = 64
+    layout, top, via, metal = _layout([(-15, -15, 15, 15)], layer=M2)
+    top.insert(
+        kdb.CellInstArray(
+            via.cell_index(),
+            kdb.Trans(50, 0),
+            kdb.Vector(50, 0),
+            kdb.Vector(0, 0),
+            placement_count - 1,
+            1,
+        )
+    )
+    for i in range(1, placement_count):
+        x = i * 50
+        top.shapes(metal).insert(kdb.Box(x - 15, -15, x + 15, 15))
+    for i in range(far_boxes):
+        top.shapes(metal).insert(kdb.Box(30 * i, 1000, 30 * i + 15, 1020))
+
+    operand_sizes = []
+    split_pads = via_pad._split_pads
+    difference = kdb.Region.__sub__
+
+    def record_difference(pad, wire):
+        operand_sizes.append(wire.count())
+        return difference(pad, wire)
+
+    def record_split(*args, **kwargs):
+        with monkeypatch.context() as mp:
+            mp.setattr(kdb.Region, "__sub__", record_difference)
+            return split_pads(*args, **kwargs)
+
+    monkeypatch.setattr(via_pad, "_split_pads", record_split)
+    report = _run(layout, top, lef_to_gds={"M2": M2})
+    assert report["pads_trimmed"] == 1
+    assert operand_sizes == [1] * placement_count
+
+
+@pytest.mark.parametrize(("right_wire", "shrinks"), [(110, True), (120, False)])
+def test_shrink_preserves_edge_contact_in_every_placement(right_wire, shrinks):
+    layout, top, via, metal = _layout(
+        [(-50, -10, -10, 10), (right_wire, -10, 150, 10)],
+        pad=(-20, -20, 20, 20),
+        layer=M2,
+    )
+    _with_cut(layout, via, layer=V2)
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans(100, 0)))
+
+    report = _run(layout, top, lef_to_gds={"M2": M2, "V2": V2})
+    assert report["pads_shrunk"] == int(shrinks)
+    assert report["pads_left"] == int(not shrinks)
+    half_side = 10 if shrinks else 20
+    expected = kdb.Region(kdb.Box(-half_side, -half_side, half_side, half_side))
+    assert (kdb.Region(via.shapes(metal)) ^ expected).is_empty()
+
+
+@pytest.mark.parametrize("cap", [4, 5])
+def test_via_placement_cap_counts_array_elements(monkeypatch, cap):
+    monkeypatch.setattr(via_pad, "_MAX_VIA_PLACEMENTS", cap, raising=False)
+    layout, top, via, metal = _layout([(-50, -10, 100, 50)])
+    top.insert(
+        kdb.CellInstArray(
+            via.cell_index(),
+            kdb.Trans(30, 0),
+            kdb.Vector(30, 0),
+            kdb.Vector(0, 40),
+            2,
+            2,
+        )
+    )
+    top_before = str(kdb.Region(top.shapes(metal)))
+    pad_before = str(kdb.Region(via.shapes(metal)))
+    report = _run(layout, top)
+
+    if cap == 5:
+        assert report["status"] == "trimmed"
+        assert via.shapes(metal).is_empty()
+    else:
+        assert report["status"] == "skipped"
+        assert report["reason"] == "top-level via placement count 5 exceeds cap 4"
+        assert report["tip_check"]["status"] == "skipped"
+        assert report["tip_check"]["reason"] == report["reason"]
+        assert [
+            report[key] for key in ("pads_trimmed", "pads_shrunk", "pads_left")
+        ] == [0, 0, 0]
+        assert str(kdb.Region(top.shapes(metal))) == top_before
+        assert str(kdb.Region(via.shapes(metal))) == pad_before
 
 
 def test_non_asap7_is_untouched_noop():

@@ -1,60 +1,30 @@
 """``klt place-and-route --backend batch``: run each ``pdk.rebuild_corners``
 unit on the Spot batch fleet (issue #3518).
 
-A fleet dispatch host that must not run hand-launched grids sets
-``KLT_SIM_BACKEND=batch`` (or a caller passes ``--backend batch`` / sets the
-request's ``backend``), and every corner of a multi-corner request becomes
-one job on the same S3 job contract ``klt sim --backend batch`` and ``klt
-netlist --backend batch`` use. **This module owns no transport of its own**:
-submit, launch, poll, collect, the runner-version preflight and the
-bucket/profile/provision-script resolution are :mod:`klayout_tools.sim_batch`'s,
-called as they are. What is place-and-route-specific is small:
+The backend uses the existing simulation fleet transport. An explicit batch
+selection submits even one unit. Environment-selected batch uses the local
+backend for a single unit. Each corner receives the request tree excluding
+.klt and .git, with a corner-specific local request. Referenced netlist and
+macro files must live under the request directory. The package size limit
+is checked before upload. Jobs call the local CLI with JSON output and copy
+the stage artifacts back whether the route passes or fails.
 
-1. **Backend selection** (:func:`resolve_backend`) reuses
-   :func:`klayout_tools.sim.resolve_backend`'s precedence (flag > request >
-   ``$KLT_SIM_BACKEND`` > ``local``). An env-sourced ``batch`` steps back to
-   ``local`` for a single unit (a request without ``pdk.rebuild_corners``, or
-   a one-element list) -- the same rule ``klt sim`` applies. An *explicit*
-   ``batch`` on a single unit submits the whole flow as one job (#5799).
-2. **What is uploaded.** The job instance holds no forge credential, so the
-   submitter ships one ``tree.tar.gz`` of the request's directory (minus
-   ``.klt/`` and ``.git/``), refused above :data:`MAX_BATCH_TREE_BYTES`
-   *before* anything is written to S3, plus the unit's own ``request.json``:
-   the request with ``pdk.rebuild_corners`` replaced by ``pdk.corner`` and
-   ``backend`` dropped. The netlist and macro LEF/GDS must live under the
-   request directory; one outside it is refused, not silently left behind.
-3. **What runs.** The job command extracts the tree, drops the unit request
-   over the original, and runs ``klt place-and-route <request> --backend
-   local --format json`` there -- explicitly local, so a runner whose
-   environment sets ``KLT_SIM_BACKEND`` cannot recurse. The runner's
-   ``.klt/place-and-route/`` is copied to ``$EDA_OUTPUT_DIR/artifacts/``.
-4. **What comes back.** Each unit's artifacts land in the same
-   ``.klt/place-and-route/<corner>/`` directory a local run would write, and
-   every runner path in its report is rewritten to that directory, so
-   ``--check``/``--rerun`` see the layout they expect. The aggregated report
-   keeps the local shape and adds ``environment.remote.fleet[]`` (one block
-   per job, ``job_id`` included) and a ``job_id`` per ``corner_runs`` entry.
-5. **No fallback, ever.** A unit whose upload, launch, poll or run fails is a
-   ``failed`` ``corner_runs`` entry with the error, the job id and, when the
-   runner reported one, its ``error.code``; the command exits ``1``. Nothing
-   here can launch OpenROAD on this host. An unresolvable fleet config is a
-   :class:`~klayout_tools.place_and_route.PlaceAndRouteError` before any
-   upload.
+Outputs are installed in the local unit directory and runner paths rewritten
+for report verification. Each corner retains its job ID and remote environment.
+A failed job retains its error code with no local fallback. A physical open
+retains the finished route report and its artifacts. Runner Liberty hashes
+must match the locally resolved corner when available.
 
-``deck_content_hash`` is the hash of the liberty deck the *runner* used (its
-report's ``provenance.deck.content_hash``). When this host can resolve the
-same corner's deck too, the two are compared and a disagreement fails the
-unit: a fleet image whose PDK differs from this host's would otherwise pass
-with a fake runner and silently diverge on the fleet.
+Every job names the fleet's ``heavy`` image profile in its ``job.json``
+(issue #9421): the default ``sim`` image has no ``openroad``, so a request
+naming any other ``request.batch.image_profile`` is refused before any
+upload.
 """
 
 from __future__ import annotations
 
 import contextlib
-import copy
-import json
 import os
-import shlex
 import shutil
 import tarfile
 import tempfile
@@ -65,12 +35,28 @@ from typing import Any
 from . import _batch_common, _provenance, output_lock, remote_transport, sim, sim_batch
 from ._batch_collect import remote_stderr_tail, runner_error
 from ._jsonnum import is_number
+from ._report_verify import get_path
 from .place_and_route import (
     SCHEMA_VERSION,
     PlaceAndRouteError,
     _resolve_liberty,
-    _resolve_netlist,
 )
+from .place_and_route_batch_inputs import (
+    _NO_FALLBACK,
+    BATCH_INPUT_OUTSIDE_TREE_CODE,
+    BATCH_INPUT_TOO_LARGE_CODE,
+    _declared_inputs,  # noqa: F401 -- retained for callers of this module
+    package_inputs,
+)
+from .place_and_route_batch_job import (
+    BATCH_JOB_TOOL,
+    BATCH_THREADS_EXCEED_VCPUS_CODE,
+    BATCH_TREE_FILENAME,
+    build_job_spec,
+    resolve_fleet_config,
+    unit_request,
+)
+from .place_and_route_request_checks import _validate_request_level
 
 #: The host-default variable, shared with ``klt sim`` (2am#1004).
 BACKEND_ENV = sim.BACKEND_ENV
@@ -83,19 +69,6 @@ SUPPORTED_BACKENDS = ("local", "batch")
 #: (256 MiB: a netlist plus macro LEF/GDS, never a whole checkout).
 MAX_BATCH_TREE_BYTES = 256 * 1024 * 1024
 
-#: The tree input and the per-unit request under ``inputs/``.
-BATCH_TREE_FILENAME = "tree.tar.gz"
-BATCH_REQUEST_FILENAME = "request.json"
-
-#: The stage-output directory the runner writes under the extracted tree:
-#: recorded in ``_batch_common.BATCH_TREE_ROOT_FILENAME`` so collected
-#: reports can be re-rooted, and copied out to
-#: ``$EDA_OUTPUT_DIR/artifacts/``.
-STAGE_DIRNAME = ".klt/place-and-route"
-
-#: ``job.json``'s ``tool`` label.
-BATCH_JOB_TOOL = "openroad"
-
 #: Per-unit job timeout when ``request.batch.job_timeout_s`` is not set. A
 #: full floorplan-to-route flow has no timeout of its own to derive one from.
 DEFAULT_JOB_TIMEOUT_S = 4 * 3600.0
@@ -104,15 +77,7 @@ DEFAULT_JOB_TIMEOUT_S = 4 * 3600.0
 BATCH_POLL_TIMEOUT_CODE = "batch_poll_timeout"
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
 BATCH_JOB_TIMEOUT_CODE = "batch_job_timeout"
-BATCH_INPUT_TOO_LARGE_CODE = "batch_input_too_large"
-BATCH_INPUT_OUTSIDE_TREE_CODE = "batch_input_outside_tree"
 BATCH_DECK_MISMATCH_CODE = "batch_deck_mismatch"
-
-_NO_FALLBACK = "(no local fallback: OpenROAD was not run on this host)"
-
-#: Directories under the request directory that are never uploaded.
-_EXCLUDED_DIRS = frozenset({".klt", ".git"})
-
 
 # --------------------------------------------------------------------------- #
 # Backend selection
@@ -135,7 +100,7 @@ def resolve_backend(flag: str | None, request: dict[str, Any], *, units: int) ->
             f"unsupported {source} '{backend}' for place-and-route "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    backend = sim._yield_host_default_backend(
+    backend = sim.yield_host_default_backend(
         backend, from_host_default, reason_ok=units > 1
     )
     return backend
@@ -146,148 +111,31 @@ def resolve_backend(flag: str | None, request: dict[str, Any], *, units: int) ->
 # --------------------------------------------------------------------------- #
 
 
-def _tree_files(request_dir: str) -> list[tuple[str, str]]:
-    """``(absolute path, archive name)`` for every file under
-    ``request_dir`` outside :data:`_EXCLUDED_DIRS`, sorted."""
-    files: list[tuple[str, str]] = []
-    for current, dirs, names in os.walk(request_dir):
-        dirs[:] = sorted(d for d in dirs if d not in _EXCLUDED_DIRS)
-        for name in sorted(names):
-            path = os.path.join(current, name)
-            if os.path.isfile(path):
-                files.append((path, os.path.relpath(path, request_dir)))
-    return files
-
-
-def _declared_inputs(request: dict[str, Any], request_dir: str) -> list[str]:
-    """Absolute paths of the netlist and each macro LEF/GDS the request names."""
-    paths = [_resolve_netlist(request["netlist"], request_dir)]
-    for macro in request.get("macros") or []:
-        if not isinstance(macro, dict):
-            continue
-        for key in ("lef", "gds"):
-            value = macro.get(key)
-            if isinstance(value, str) and value:
-                paths.append(
-                    os.path.abspath(
-                        value
-                        if os.path.isabs(value)
-                        else os.path.join(request_dir, value)
-                    )
-                )
-    return paths
-
-
 def package_tree(request: dict[str, Any], request_dir: str) -> list[tuple[str, str]]:
-    """The files to upload, after refusing -- before any S3 write -- a
-    declared input outside ``request_dir`` or a tree above
-    :data:`MAX_BATCH_TREE_BYTES`."""
-    root = os.path.realpath(request_dir)
-    for path in _declared_inputs(request, request_dir):
-        real = os.path.realpath(path)
-        if os.path.commonpath([root, real]) != root:
-            raise PlaceAndRouteError(
-                f"batch backend: input '{path}' is outside the request "
-                f"directory '{request_dir}', so it cannot be uploaded; move it "
-                f"under the request directory {_NO_FALLBACK}",
-                code=BATCH_INPUT_OUTSIDE_TREE_CODE,
-            )
-    files = _tree_files(request_dir)
-    total = sum(os.path.getsize(path) for path, _ in files)
-    if total > MAX_BATCH_TREE_BYTES:
-        raise PlaceAndRouteError(
-            f"batch backend: the request directory holds {total} bytes of "
-            f"input files, above the {MAX_BATCH_TREE_BYTES}-byte upload cap; "
-            f"move the request into a smaller directory {_NO_FALLBACK}",
-            code=BATCH_INPUT_TOO_LARGE_CODE,
-        )
+    """Validate and measure the files to upload."""
+    _, files = package_inputs(request, request_dir, [], MAX_BATCH_TREE_BYTES)
     return files
 
 
 def _build_tarball(files: list[tuple[str, str]], path: str) -> None:
+    archived: dict[str, str] = {}
     with tarfile.open(path, "w:gz") as archive:
         for source, name in files:
+            if source in archived:
+                # Keep the original tree path and give the worker a safe alias.
+                link = tarfile.TarInfo(name)
+                link.type = tarfile.LNKTYPE
+                link.linkname = archived[source]
+                link.mode = os.stat(source).st_mode & 0o777
+                archive.addfile(_batch_common.scrub_tarinfo(link))
+                continue
             archive.add(
                 source,
                 arcname=name,
                 recursive=False,
                 filter=_batch_common.scrub_tarinfo,
             )
-
-
-def unit_request(request: dict[str, Any], corner: str) -> dict[str, Any]:
-    """``request`` as one single-corner unit: ``pdk.rebuild_corners`` becomes
-    ``pdk.corner`` and ``backend`` is dropped."""
-    unit = copy.deepcopy(request)
-    unit["pdk"].pop("rebuild_corners", None)
-    unit["pdk"]["corner"] = corner
-    unit.pop("backend", None)
-    return unit
-
-
-def build_job_spec(
-    *,
-    request_name: str,
-    unit: dict[str, Any],
-    tarball_path: str,
-    pdk_variant: str | None,
-    timeout_s: float,
-    version_check: str = "enforce",
-) -> sim_batch.BatchJobSpec:
-    """One unit's job as a :class:`~klayout_tools.sim_batch.BatchJobSpec`.
-
-    ``cmd`` is the runner-version preflight, then: extract the tree into a
-    fresh directory, record that directory's path, install the unit request
-    over the original, and run ``klt place-and-route`` there with ``--backend
-    local --format json``. The report goes to ``report.json`` and stderr is
-    teed to ``stderr.log`` (where klt writes an error envelope), the channels
-    ``klt sim``'s batch job uses; the stage output is copied to
-    ``$EDA_OUTPUT_DIR/artifacts/`` whether or not the run succeeded.
-    """
-    name = shlex.quote(request_name)
-    argv = ["klt place-and-route", name]
-    if pdk_variant:
-        argv += ["--pdk", shlex.quote(pdk_variant)]
-    argv += ["--backend local --format json"]
-    command = _batch_common.build_job_command(
-        tree_member=BATCH_TREE_FILENAME,
-        run=" ".join(argv),
-        err_cls=PlaceAndRouteError,
-        stdout_target=sim_batch.BATCH_REPORT_FILENAME,
-        version_check=version_check,
-        preflight_extra=sim_batch.par_backend_preflight_lines(),
-        extra_setup=(f'cp "$EDA_INPUT_DIR/{BATCH_REQUEST_FILENAME}" "$w/"{name}',),
-        tree_root_subdir=STAGE_DIRNAME,
-        extra_tail=(
-            f"if [ -d {STAGE_DIRNAME} ]; then "
-            f'mkdir -p "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}" && '
-            f"cp -a {STAGE_DIRNAME}/. "
-            f'"$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}/"; fi'
-        ),
-    )
-    return _batch_common.build_job_spec(
-        cmd=command,
-        tool=BATCH_JOB_TOOL,
-        pdk_variant=pdk_variant,
-        tree_member=BATCH_TREE_FILENAME,
-        tree_label="request tree",
-        tarball_path=tarball_path,
-        timeout_s=timeout_s,
-        # Deliberately NOT _batch_common.job_timeout_seconds': unlike every
-        # sibling backend this command wraps `klt place-and-route` in no inner
-        # `timeout`, so there is nothing for that headroom to fire ahead of,
-        # and `request.batch.job_timeout_s` is documented as the bound on one
-        # job (docs/cli/place-and-route.md). Adding the overhead would push
-        # the real cap past the number the operator set.
-        timeout_seconds=int(timeout_s),
-        extra_inputs=(
-            sim_batch.BatchJobInput(
-                name=BATCH_REQUEST_FILENAME,
-                label="unit request",
-                content=json.dumps(unit),
-            ),
-        ),
-    )
+            archived[source] = name
 
 
 def new_job_id() -> str:
@@ -307,26 +155,6 @@ def _job_timeout_s(request: dict[str, Any]) -> float:
             "request.batch.job_timeout_s must be a positive number of seconds"
         )
     return float(value)
-
-
-def _resolve_config(
-    request: dict[str, Any], pdk_variant: str | None, timeout_s: float
-) -> sim_batch.BatchConfig:
-    """:func:`sim_batch._resolve_batch_config` fed a synthetic request, so the
-    fleet config resolves exactly as for ``klt sim``/``klt netlist``."""
-    synthetic: dict[str, Any] = {}
-    if pdk_variant:
-        synthetic["models"] = {"pdk": pdk_variant}
-    if isinstance(request.get("batch"), dict):
-        synthetic["batch"] = request["batch"]
-    try:
-        return sim_batch._resolve_batch_config(
-            synthetic, corner_count=1, timeout_s=timeout_s
-        )
-    except (sim.SimError, sim_batch.BatchError) as exc:
-        raise PlaceAndRouteError(
-            f"batch backend: {exc} {_NO_FALLBACK}", code=getattr(exc, "code", None)
-        ) from exc
 
 
 class _UnitFailed(Exception):
@@ -373,7 +201,7 @@ def _job_failure(
     message, code, _ = _batch_common.job_failure_parts(
         job_id=job_id,
         state=str(status.get("state") or ""),
-        exit_code=sim_batch._status_exit_code(status),
+        exit_code=sim_batch.status_exit_code(status),
         detail="",
         runner_error=error,
         note="; ".join(item for item in (note, error_note) if item),
@@ -381,6 +209,8 @@ def _job_failure(
         harness_log=sim_batch.report_job_uri(config, job_id).rstrip("/")
         + "/harness.log",
     )
+    if code == BATCH_THREADS_EXCEED_VCPUS_CODE:
+        message += f" (instance type: {status.get('instance_type') or 'unknown'})"
     return _UnitFailed(
         f"{message} {_NO_FALLBACK}", code=code, job_id=job_id, remote=remote
     )
@@ -417,6 +247,29 @@ def _read_unit_report(collected: str, job_id: str) -> dict[str, Any]:
     return report
 
 
+def _completed_open_report(collected: str, status: dict, note: str) -> dict | None:
+    """A worker may complete the route and exit 1 to report a physical open."""
+    if (
+        note
+        or status.get("state") not in {"done", "failed"}
+        or sim_batch.status_exit_code(status) != 1
+    ):
+        return None
+    try:
+        report = sim_batch.read_collected_report(collected)
+    except sim_batch.BatchError:
+        return None
+    if report.get("status") == "failed" and report.get("stage_reached") == "route":
+        comp = get_path(report, ("congestion", "completeness"))
+        whole = get_path(comp, ("unrouted_net_count",))
+        partial = get_path(comp, ("pin_connectivity", "open_nets"))
+        if (type(whole) is int and whole > 0) or (
+            isinstance(partial, list) and partial
+        ):
+            return report
+    return None
+
+
 def _runner_deck_hash(report: dict[str, Any]) -> str | None:
     deck = (report.get("provenance") or {}).get("deck")
     value = deck.get("content_hash") if isinstance(deck, dict) else None
@@ -424,13 +277,17 @@ def _runner_deck_hash(report: dict[str, Any]) -> str | None:
 
 
 def _local_deck_hash(
-    cell_library: str, corner: str | None, pdk_variant: str | None
+    cell_library: str,
+    corner: str | None,
+    pdk_variant: str | None,
+    *,
+    pdk_root: str | None = None,
 ) -> str | None:
     """This host's hash of the corner's liberty deck, or ``None`` when this
     host cannot resolve it (the runner's PDK is then the only evidence)."""
     try:
         path, _corner, _info = _resolve_liberty(
-            cell_library, corner, variant=pdk_variant, root=None
+            cell_library, corner, variant=pdk_variant, root=pdk_root
         )
     except PlaceAndRouteError:
         return None
@@ -438,18 +295,26 @@ def _local_deck_hash(
 
 
 def _preflight(
-    request: dict[str, Any], request_dir: str, pdk_variant: str | None
-) -> tuple[str | None, str, list[tuple[str, str]], float, sim_batch.BatchConfig]:
-    """The request-level checks done before any upload: the netlist hash, the
-    cell library, the packaged tree, the job timeout and the fleet config."""
-    netlist_path = _resolve_netlist(request["netlist"], request_dir)
-    input_hash = _provenance.content_hash(netlist_path)
-    cell_library = request["pdk"].get("cell_library")
-    if not isinstance(cell_library, str) or not cell_library:
-        raise PlaceAndRouteError("request.pdk.cell_library is required")
-    files = package_tree(request, request_dir)
+    request: dict[str, Any],
+    request_dir: str,
+    pdk_variant: str | None,
+    pdk_root: str | None = None,
+) -> tuple[
+    str | None, str, dict[str, Any], list[tuple[str, str]], float, sim_batch.BatchConfig
+]:
+    """The checks done before any upload. The local backend's whole request
+    contract runs first (#7583), so a request defect is one error before any
+    fleet spend and outranks a packaging or fleet-config problem."""
+    checks = _validate_request_level(
+        request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
+    input_hash = _provenance.content_hash(checks.netlist_path)
+    cell_library = checks.cell_library
+    staged, files = package_inputs(
+        request, request_dir, checks.macros, MAX_BATCH_TREE_BYTES
+    )
     timeout_s = _job_timeout_s(request)
-    config = _resolve_config(request, pdk_variant, timeout_s)
+    config = resolve_fleet_config(request, pdk_variant, timeout_s, _NO_FALLBACK)
     try:
         sim_batch.assess_par_backend_support(
             {"models": {"pdk": pdk_variant}} if pdk_variant else {}, config
@@ -458,7 +323,7 @@ def _preflight(
         raise PlaceAndRouteError(
             f"{exc} {_NO_FALLBACK}", code=getattr(exc, "code", None)
         ) from exc
-    return input_hash, cell_library, files, timeout_s, config
+    return input_hash, cell_library, staged, files, timeout_s, config
 
 
 def _collect_corner(
@@ -470,8 +335,7 @@ def _collect_corner(
     scratch: str,
     unit_dir: str,
     input_hash: str | None,
-    cell_library: str,
-    pdk_variant: str | None,
+    local_deck: str | None,
     fleet: list[dict[str, Any]],
     runner: remote_transport.CommandRunner | None,
     sleep: Callable[[float], None],
@@ -500,7 +364,6 @@ def _collect_corner(
         fleet.append({"corner": name, **remote})
         runner_deck = _runner_deck_hash(report)
         entry["deck_content_hash"] = runner_deck
-        local_deck = _local_deck_hash(cell_library, name, pdk_variant)
         if local_deck is not None and local_deck != runner_deck:
             raise _UnitFailed(
                 f"batch job {job_id}: the runner's '{name}' liberty deck "
@@ -534,6 +397,7 @@ def run_rebuild_corners_batch(
     corners: list[str],
     *,
     pdk_variant: str | None,
+    pdk_root: str | None = None,
     ownership: contextlib.ExitStack,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -552,9 +416,13 @@ def run_rebuild_corners_batch(
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     request_name = os.path.basename(request_path)
-    input_hash, cell_library, files, timeout_s, config = _preflight(
-        request, request_dir, pdk_variant
+    input_hash, cell_library, staged, files, timeout_s, config = _preflight(
+        request, request_dir, pdk_variant, pdk_root
     )
+    local_decks = {
+        name: _local_deck_hash(cell_library, name, pdk_variant, pdk_root=pdk_root)
+        for name in corners
+    }
 
     stage_root = os.path.join(request_dir, ".klt", "place-and-route")
     corner_runs: list[dict[str, Any]] = []
@@ -571,7 +439,7 @@ def run_rebuild_corners_batch(
             job_id = new_job_id()
             spec = build_job_spec(
                 request_name=request_name,
-                unit=unit_request(request, name),
+                unit=unit_request(staged, name, request_dir),
                 tarball_path=tarball,
                 pdk_variant=pdk_variant,
                 timeout_s=timeout_s,
@@ -595,8 +463,7 @@ def run_rebuild_corners_batch(
                     scratch=scratch,
                     unit_dir=os.path.join(stage_root, name),
                     input_hash=input_hash,
-                    cell_library=cell_library,
-                    pdk_variant=pdk_variant,
+                    local_deck=local_decks[name],
                     fleet=fleet,
                     runner=runner,
                     sleep=sleep,
@@ -640,9 +507,9 @@ def _finish_unit(
         status = sim_batch.poll_status(config, job_id, runner=runner, sleep=sleep)
     except sim_batch.BatchError as exc:
         raise _transport_failure(job_id, exc) from exc
-    remote = sim_batch._batch_environment(config, job_id, status)
+    remote = sim_batch.batch_environment(config, job_id, status)
     done = status.get("state") == "done" and (
-        sim_batch._status_exit_code(status) in (0, None)
+        sim_batch.status_exit_code(status) in (0, None)
     )
     note = ""
     try:
@@ -651,10 +518,19 @@ def _finish_unit(
         if done:
             raise _transport_failure(job_id, exc) from exc
         note = str(exc)
-    if not done:
+    report = (
+        _read_unit_report(collected, job_id)
+        if done
+        else _completed_open_report(collected, status, note)
+    )
+    if report is None:
         raise _job_failure(config, job_id, status, collected, remote, note)
-    report = _read_unit_report(collected, job_id)
-    remote.update(sim_batch._read_runner_identity(collected))
+    # A worker predating --threads ran at one thread. Explicit requests use
+    # the flag, so an older CLI would have failed before producing this report.
+    report.setdefault("environment", {}).setdefault("threads", 1)
+    for stage in report.get("stages", []):
+        stage.setdefault("threads", 1)
+    remote.update(sim_batch.read_runner_identity(collected))
     artifacts = os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME)
     if os.path.isdir(artifacts):
         os.makedirs(unit_dir, exist_ok=True)
@@ -666,6 +542,8 @@ def _finish_unit(
 
 __all__ = [
     "BACKEND_ENV",
+    "BATCH_INPUT_OUTSIDE_TREE_CODE",
+    "BATCH_INPUT_TOO_LARGE_CODE",
     "BATCH_JOB_TOOL",
     "MAX_BATCH_TREE_BYTES",
     "SUPPORTED_BACKENDS",

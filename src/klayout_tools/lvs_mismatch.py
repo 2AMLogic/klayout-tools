@@ -3,13 +3,14 @@
 Split out of ``lvs.py`` (issue #1721) as a self-contained,
 mismatch-classification-and-tolerance subsystem -- net/device mismatch
 construction (:func:`_build_net_correspondence`, :func:`_make_compare_logger`,
-:func:`_mismatch`, :func:`_build_mismatches`), same-nets hint reconciliation
-(:class:`_SameNetsHintOutcomes`, :func:`_same_nets_hint_outcomes`), parameter
-mismatch + tolerance handling (:func:`_classify_param_mismatch`,
-:func:`_parse_parameter_tolerance`, :func:`_collect_tolerance_snaps`,
-:func:`_apply_tolerance_snaps`), and net-mismatch pooling/classification
-(:class:`UnionFind`, :func:`_net_mismatch_pools`,
-:func:`_classify_net_mismatches`). This mirrors the shape of the earlier
+:func:`_mismatch`, :func:`_build_mismatches`), same-nets assertion
+reconciliation in :mod:`klayout_tools.lvs_same_nets_rejections`, parameter
+mismatch handling in :mod:`klayout_tools.lvs_mismatch_params` (issue #9385),
+tolerance handling (:func:`_parse_parameter_tolerance`,
+:func:`_collect_tolerance_snaps`, :func:`_apply_tolerance_snaps`), and
+net-mismatch pooling/classification (:class:`UnionFind`,
+:func:`_net_mismatch_pools`, :func:`_classify_net_mismatches`). This mirrors
+the shape of the earlier
 ``gen_compose.py``/``gen_compose_routing.py`` (#1717), ``_paths.py`` (#1715),
 and ``gen.py``/``gen_pcells`` (#1713) splits: a cohesive, low-coupling
 subsystem relocated verbatim out of a file that had grown past the point one
@@ -23,45 +24,59 @@ classification.
 :func:`_make_compare_logger`, plus a handful of the classification helpers
 below) exactly as they called the same functions when this was one file.
 
-Dependency surface is intentionally narrow: this module calls out to only
-three helpers defined in ``lvs.py`` (``_name_or_none``,
-``_subcircuit_parent_name``, ``_subcircuit_ref_name``) plus ``lvs.py``'s own
-``LvsError``/``CATEGORY_*``/parameter-tolerance constants -- imported *inside*
-the handful of functions that use them (the same deferred-import discipline
-``gen_compose_routing.py`` uses to depend on ``gen_compose.py``) rather than
-at module scope, so this module never has a load-time dependency back on
-``lvs.py`` -- only ``lvs.py`` depends on this module at import time.
-``lvs.py`` in turn imports this module's entry points back (module scope, no
-cycle -- this module never imports ``lvs`` at its own module scope) to
-preserve ``klayout_tools.lvs.<name>`` as a working import path for every name
-the test suite/callers used before this split.
+Finding categories, errors and parameter tolerances come from
+``lvs_base``. The classification functions resolve the runner's net and
+subcircuit naming helpers when they need them. The runner re-exports
+these classification helpers for existing callers.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._unionfind import UnionFind
+from .lvs_base import (
+    _COLLATERAL_NET_DESCRIPTION,
+    _PARAM_ABS_EPSILON,
+    _PARAM_REL_EPSILON,
+    CATEGORY_DEVICE_CLASS,
+    CATEGORY_DEVICE_CLASS_ARITY,
+    CATEGORY_DEVICE_CLASS_FAMILY_UNSATISFIABLE,
+    CATEGORY_DEVICE_FLAVOUR_MISMATCH,
+    CATEGORY_DEVICE_UNMATCHED,
+    CATEGORY_NET_MERGED,
+    CATEGORY_NET_SPLIT,
+    CATEGORY_NET_UNMATCHED,
+    CATEGORY_PIN_UNMATCHED,
+    CATEGORY_TOPOLOGY,
+    CATEGORY_TOPOLOGY_DANGLING_OUTPUT_AMBIGUOUS,
+    same_device_class,
+)
 from .lvs_mismatch_tolerance import (  # noqa: F401  (re-exported)
     _apply_tolerance_snaps,
     _collect_tolerance_snaps,
     _parse_parameter_tolerance,
     _tolerance_disclosure,
 )
+from .lvs_net_correspondence import _build_net_correspondence  # noqa: F401
 from .lvs_net_identity import (
-    lookup,
+    NetIdRegistry,
     name_key,
     new_registry,
     pair,
     record_circuit_nets,
 )
+from .lvs_net_merge_split import paired_layout_nets, with_layout_locations
+from .lvs_resistor_bends import shared_parameter_definitions
 from .lvs_supply_universe import (  # noqa: F401  (re-exported)
     _is_unverified_supply_correspondence,
-    _net_name_aliases,
     _SupplyPinUniverse,
 )
+
+if TYPE_CHECKING:
+    from .extract_net_locations import LayoutNetLocations
 
 #: Issue #2461: the ``(device-class name, parameter name)`` pairs -- both
 #: lower-cased -- that a **request-side hook took out of this particular
@@ -70,8 +85,8 @@ from .lvs_supply_universe import (  # noqa: F401  (re-exported)
 #: * ``lvs.py``'s ``_apply_reference_placeholder_values`` (issue #1907), which
 #:   ignores a converted reference class's literal ``0`` placeholder value via
 #:   ``EqualDeviceParameters.ignore``; and
-#: * ``lvs.py``'s ``_apply_compare_parameters`` (issue #1928), which disables
-#:   every parameter the caller did not name via
+#: * ``lvs_compare_parameters.py``'s ``apply_compare_parameters`` (issue
+#:   #1928), which disables every parameter the caller did not name via
 #:   ``DeviceClass.enable_parameter(name, False)``.
 #:
 #: Both already disclose what they excluded (``device.placeholder_value`` /
@@ -87,81 +102,6 @@ from .lvs_supply_universe import (  # noqa: F401  (re-exported)
 #: Deliberately *not* the same thing as "secondary" (``is_primary == False``):
 #: see :func:`_param_pair_is_comparable`.
 ExcludedParameters = AbstractSet[tuple[str, str]]
-
-
-def _build_net_correspondence(
-    logger: Any, supply_universe: _SupplyPinUniverse | None = None
-) -> list[dict[str, Any]]:
-    """Turn ``logger.net_matches`` (every successful net pairing the
-    comparer produced -- unambiguous and ambiguous alike) into the
-    documented ``net_correspondence[]`` response field (issue #311).
-
-    Each entry names the layout net and its reference counterpart via
-    :func:`_name_or_none` (``expanded_name()``, the same helper
-    ``mismatches[].net`` already uses -- so a label-merged net's ``A|B``
-    alias join is represented identically here), plus a ``pin`` boolean:
-    whether the *layout* net is one of the circuit's declared pins
-    (``Net.pin_count() > 0``). Issue #5833 adds each side's per-report
-    stable net id as ``layout_id``/``reference_id`` (``None`` where that
-    side has no net) -- see ``lvs_net_identity``; unique within one report
-    and side, so cross-circuit display-name collisions stay joinable.
-    ``same_circuits`` pins the layout/reference
-    top circuits together before the compare runs (see ``run_lvs``), so a
-    matched pair's declared-pin status agrees on both sides by
-    construction -- reading it off the layout side is not a side/bias
-    choice.
-
-    A net can only be matched once per circuit, but the comparer logs one
-    event per circuit scope; deduplicated on ``(scope, layout name,
-    reference name)`` -- the same ``scope``-qualified identity
-    ``_net_key`` uses elsewhere in this class. Scoping the key by circuit
-    is essential: two distinct subcircuits routinely share a local net
-    name (an internal ``MID``/``OUT``/``A``), and a name-only key would
-    silently merge those unrelated nets into one entry -- dropping the
-    other's correspondence and reporting the wrong ``pin`` flag for
-    whichever won the dedup race (issue #311). Sorted by ``(reference,
-    layout)`` so repeated runs against the same inputs diff clean,
-    matching this module's existing determinism guarantee for
-    ``mismatches[]`` (see ``_sort_key``).
-
-    ``supply_universe`` (issue #2136, ``None`` for every ``reference.form``
-    other than ``"gate-level-verilog"`` and for any run whose library
-    pin orders could not be resolved) adds a ``heuristic`` boolean to every
-    entry: ``True`` for a pairing that puts a layout supply net opposite a
-    reference net that is not itself a supply pin (see
-    :func:`_is_unverified_supply_correspondence`), ``False`` otherwise. The
-    key is **omitted entirely** when ``supply_universe`` is ``None``, so a
-    caller can tell "checked, and this pairing is genuine" (``False``) apart
-    from "no supply universe was derivable, so nothing here was checked"
-    (absent) -- and so every other reference form's output stays
-    byte-identical to what it was before this issue.
-    """
-    from .lvs import _name_or_none
-
-    net_ids = getattr(logger, "net_ids", None)
-    seen: dict[tuple[int, str | None, str | None], dict[str, Any]] = {}
-    for scope, layout_net, reference_net in logger.net_matches:
-        layout_name = _name_or_none(layout_net)
-        reference_name = _name_or_none(reference_net)
-        key = (scope, layout_name, reference_name)
-        if key in seen:
-            continue
-        entry = pair(
-            net_ids,
-            layout_net,
-            reference_net,
-            (name_key(scope, layout_net), name_key(scope, reference_net)),
-        )
-        entry["pin"] = bool(layout_net is not None and layout_net.pin_count() > 0)
-        if supply_universe is not None:
-            entry["heuristic"] = _is_unverified_supply_correspondence(
-                layout_name, reference_name, supply_universe
-            )
-        seen[key] = entry
-    return sorted(
-        seen.values(),
-        key=lambda entry: (entry["reference"] or "", entry["layout"] or ""),
-    )
 
 
 def _make_compare_logger(
@@ -397,7 +337,7 @@ def _mismatch(
 def _terminal_names(device_class: Any) -> list[str]:
     """The ordered terminal names ``device_class`` declares (e.g. ``["A",
     "B", "W"]`` for KLayout's ``DeviceClassResistorWithBulk``) -- the same
-    ``terminal_definitions()`` walk ``_device_body_net_name`` and
+    ``terminal_definitions()`` walk ``lvs_body._device_body_net_name`` and
     ``_degraded_param_pair`` already use, factored out for
     :func:`_device_class_arity_mismatch`."""
     return [terminal.name for terminal in device_class.terminal_definitions()]
@@ -427,7 +367,7 @@ def _device_class_arity_mismatch(a: Any, b: Any) -> dict[str, Any] | None:
     terminal lists already agree (the ordinary both-sided
     ``device.unmatched`` case, if it ever arises).
     """
-    from .lvs import CATEGORY_DEVICE_CLASS_ARITY, _name_or_none
+    from .lvs import _name_or_none
 
     if a is None or b is None:
         return None
@@ -467,218 +407,6 @@ def _count_devices_of_class(netlist: Any, device_class: Any) -> int:
             if device.device_class() is device_class:
                 count += 1
     return count
-
-
-def _device_body_net_name(device: Any) -> str | None:
-    """The expanded name of ``device``'s body/bulk terminal net (KLayout's
-    ``DeviceExtractorMOS4Transistor`` names it ``"B"`` -- the same
-    ``terminal.name.lower()`` convention ``extract.py``'s ``nets[]`` uses),
-    or ``None`` if the device class declares no such terminal, or the
-    terminal reaches no net at all."""
-    device_class = device.device_class()
-    for terminal in device_class.terminal_definitions():
-        if terminal.name.lower() == "b":
-            net = device.net_for_terminal(terminal.id())
-            return net.expanded_name() if net is not None else None
-    return None
-
-
-#: KLayout's own placeholder spelling for a net that carries no drawn label:
-#: ``Net.expanded_name()`` returns ``"$<n>"`` (``"$0"``, ``"$5"``, ...).
-#:
-#: **Raw, not backslash-escaped -- the two spellings are not interchangeable
-#: (issue #2048).** ``extract_report.py``'s ``_ANONYMOUS_NET_PREFIX`` is
-#: ``"\\$"`` because every net name *that* module reports has already
-#: passed through :func:`~klayout_tools.extract.spice_safe_net_name`, which
-#: escapes the leading ``$`` to match the written netlist's own node
-#: spelling (issue #1162). Nothing on *this* module's path does that
-#: escaping: :func:`_device_body_net_name` reads ``Net.expanded_name()``
-#: straight off the in-memory netlist, so the prefix to match here is the
-#: bare ``"$"``. Reusing ``extract_report.py``'s escaped constant here would
-#: silently never match any real body net.
-#:
-#: **A netlist read back from disk spells it escaped (issue #3177).** For the
-#: ``layout.netlist`` + ``layout.deck`` shape the circuit comes from
-#: ``NetlistSpiceReader`` over a ``klt extract -o`` file, whose anonymous nodes
-#: are written ``\\$<n>`` -- so :func:`_is_unresolved_body_net` accepts that
-#: spelling too (:data:`_ESCAPED_ANONYMOUS_NET_PREFIX`).
-_RAW_ANONYMOUS_NET_PREFIX = "$"
-_ESCAPED_ANONYMOUS_NET_PREFIX = "\\$"
-
-
-def _is_unresolved_body_net(name: str | None) -> bool:
-    """Whether a body terminal's net name (as returned by
-    :func:`_device_body_net_name`) fails to identify a real, drawn- or
-    derived-tap net: either KLayout synthesized an anonymous placeholder for
-    it (``"$<n>"`` -- no label reached the net, so nothing biases the body),
-    or the terminal reached no net at all (``None``).
-
-    The in-memory counterpart of
-    :func:`~klayout_tools.extract_report._detect_unbiased_pmos_body_nets`, which
-    makes the same per-device determination against the already-escaped
-    ``"\\$<n>"`` spelling it reports in ``klt extract``/``klt pex`` JSON --
-    see :data:`_RAW_ANONYMOUS_NET_PREFIX` for why the prefix differs between
-    the two paths even though the condition is identical.
-    """
-    return name is None or name.startswith(
-        (_RAW_ANONYMOUS_NET_PREFIX, _ESCAPED_ANONYMOUS_NET_PREFIX)
-    )
-
-
-def _body_unverified_counts(layout_circuit: Any, deck: Any) -> dict[str, int]:
-    """``{device-class name: unverified device count}`` for every MOS device
-    class in ``layout_circuit`` whose body terminals were compared against a
-    deck-synthesized net rather than a real schematic one (issue #281).
-
-    The single source of truth for that determination: :func:`_body_net_warnings`
-    renders these counts as its ``device.body_unverified`` ``mismatches[]``
-    prose, and :func:`~klayout_tools.lvs_power._body_verification_report` renders the
-    same counts as the machine-checkable ``body_verification`` block (issue
-    #1983) -- so the warning a reader sees and the field a grader reads can
-    never disagree. See :func:`_body_net_warnings` for the full rationale on
-    *which* devices count as unverified on which decks.
-
-    Empty when every MOS body terminal resolved to a real net (a layout that
-    drew its substrate/well ties on a deck that has a tap mechanism), which is
-    exactly the "verified" case.
-    """
-    counts: dict[str, int] = {}
-
-    # Issue #3177: a netlist read back from disk (``layout.netlist`` +
-    # ``layout.deck``) presents class and net names upper-cased
-    # (``NFET``/``VSUBS``), so every name compare is case-insensitive.
-    substrate_net = deck.substrate_net.casefold()
-    nfet_count = 0
-    for device in layout_circuit.each_device():
-        if device.device_class().name.casefold() != deck.nfet_class.casefold():
-            continue
-        body = _device_body_net_name(device)
-        if body is None or body.casefold() == substrate_net:
-            nfet_count += 1
-    if nfet_count:
-        counts[deck.nfet_class] = nfet_count
-
-    # Issue #2048: per-device, not deck-structural. A deck that merely
-    # *declares* a tap mechanism does not guarantee any individual PMOS body
-    # reached a real net -- so ask each device, exactly as `klt extract`'s
-    # `_detect_unbiased_pmos_body_nets` already does.
-    pfet_count = sum(
-        1
-        for device in layout_circuit.each_device()
-        if device.device_class().name.casefold() == deck.pfet_class.casefold()
-        and _is_unresolved_body_net(_device_body_net_name(device))
-    )
-    if pfet_count:
-        counts[deck.pfet_class] = pfet_count
-
-    return counts
-
-
-def _body_net_warnings(layout_circuit: Any, deck: Any) -> list[dict[str, Any]]:
-    """Issue #281 (narrowed to real-tap-drawn layouts by #490): flag, as
-    non-blocking ``severity: "warning"`` entries, the MOS body terminals
-    that ``extract.py``'s inline extraction ties to a deck-synthesized net
-    rather than deriving from real drawn tap/well-label geometry -- so a
-    caller recording a clean ``klt lvs`` verdict can also record that this
-    dimension went structurally unverified (see this module's own docstring
-    reference, ``extract.py``'s ``nfet_body``/``connect_global`` handling,
-    and ``docs/cli/extract.md`` -> "Coverage").
-
-    Per-device, not deck-structural (#490): a deck that declares a distinct
-    ``tap`` layer (e.g. sky130's ``tap=(65, 44)``) resolves an NMOS body
-    terminal to a real, named net when a layout draws a substrate-tie ring
-    outside every ``nwell`` and contacts it up to that net -- only a device
-    whose body terminal *still* reaches the deck's synthesized
-    ``substrate_net`` global (no ring drawn, or no tap mechanism at all,
-    e.g. gf180mcu before issue #1084) is structurally unverified. The NMOS
-    warning therefore counts only devices whose body net name equals
-    ``deck.substrate_net`` (or resolves to no net at all), not every NMOS
-    device.
-
-    **The PMOS arm is per-device too, since issue #2048.** It used to be
-    deck-structural: it fired only when the deck had no tap mechanism at all
-    (``deck.tap``/``tap_nplus``/``tap_pplus`` all ``None``, gf180mcu before
-    issue #1084), treating a deck that merely *declares* one as sufficient
-    for every PMOS in every layout it extracts. It is not: a gf180mcu layout
-    whose declared ``tap_nplus``/``tap_pplus`` implant layers draw no real
-    well-tie shape still resolves each such PMOS body to an anonymous,
-    KLayout-synthesized ``"$<n>"`` net with no DC bias path -- and that went
-    unflagged here while ``klt pex``'s ``body_bias`` block, built from
-    :func:`~klayout_tools.extract_report._detect_unbiased_pmos_body_nets`, reported
-    the very same layout as ``"unbiased"``. The PMOS warning now counts
-    exactly the devices whose body terminal reached such a placeholder net
-    (or no net at all); see :func:`_is_unresolved_body_net`, and
-    :data:`_RAW_ANONYMOUS_NET_PREFIX` for why this in-memory path matches a
-    raw ``$`` where ``extract.py`` matches an escaped ``\\$``. A deck with a
-    real well-tap mechanism (sky130's drawn ``tap``/``well_label``) still
-    emits no PMOS warning on a well-labelled layout -- but now because each
-    PMOS body demonstrably landed on a named net (e.g. ``VPB``), not because
-    the deck declared a mechanism.
-
-    Neither warning fires for the pre-extracted ``layout.netlist`` request
-    form *without* a ``layout.deck`` -- callers only reach this helper when a
-    deck was resolved, mirroring how ``device_classes``/``provenance.deck``
-    are conditioned on that same distinction in ``run_lvs``. With
-    ``layout.netlist`` + ``layout.deck`` it does run, against the SPICE read
-    back from disk: names there are upper-cased and anonymous nets are
-    spelled ``\\$<n>``, so the compares are case-insensitive and accept both
-    anonymous spellings (issue #3177).
-
-    Counts only the layout's top circuit's own devices (``each_device()``,
-    not recursive), matching ``run_lvs``'s own ``counts.devices.layout``
-    convention -- curated-deck extraction never nests MOS devices inside a
-    subcircuit.
-    """
-    from .lvs import CATEGORY_DEVICE_BODY_UNVERIFIED
-
-    entries: list[dict[str, Any]] = []
-
-    # Issue #1983: both this prose warning and the machine-checkable
-    # `body_verification` block are rendered from one determination, so a
-    # reader and a grader can never see different answers.
-    counts = _body_unverified_counts(layout_circuit, deck)
-
-    nfet_count = counts.get(deck.nfet_class, 0)
-    if nfet_count:
-        entries.append(
-            _mismatch(
-                CATEGORY_DEVICE_BODY_UNVERIFIED,
-                "warning",
-                f"{nfet_count} NMOS device body terminal(s) were compared "
-                f"against the '{deck.substrate_net}' deck-synthesized "
-                "substrate net, not a real schematic net -- either no "
-                "substrate-tap geometry is drawn, or the drawn tap's net "
-                "carries no name label (a body resolves only to a *named* "
-                "net; label the tap-connected conductor, e.g. VSS, to "
-                'resolve it; see docs/cli/extract.md, "Coverage")',
-                "layout",
-                device={"layout": None, "reference": None, "class": deck.nfet_class},
-            )
-        )
-
-    pfet_count = counts.get(deck.pfet_class, 0)
-    if pfet_count:
-        entries.append(
-            _mismatch(
-                CATEGORY_DEVICE_BODY_UNVERIFIED,
-                "warning",
-                f"{pfet_count} PMOS device body terminal(s) were "
-                "compared against an anonymous, KLayout-synthesized well "
-                "net, not a real schematic net -- either no drawn or "
-                "derived well-tap geometry exists, or the tap-connected net "
-                "carries no name label (a body resolves only to a *named* "
-                "net; label the tap-connected conductor, e.g. VDD, to "
-                'resolve it; see docs/cli/extract.md, "Coverage")',
-                "layout",
-                device={
-                    "layout": None,
-                    "reference": None,
-                    "class": deck.pfet_class,
-                },
-            )
-        )
-
-    return entries
 
 
 def _flavour_families(deck: Any) -> list[tuple[str, str, list[str]]]:
@@ -733,7 +461,6 @@ def _flavour_selection_warnings(
     value that would select the reference's class. Warning only: it never
     changes ``status`` and the verdict is unaffected.
     """
-    from .lvs import CATEGORY_DEVICE_FLAVOUR_MISMATCH
 
     if reference_netlist is None or deck is None:
         return []
@@ -824,7 +551,6 @@ def _device_class_family_findings(
     is purely *diagnostic*: it never changes ``status`` on its own (the
     compare this run performed already reported the mismatch it explains).
     """
-    from .lvs import CATEGORY_DEVICE_CLASS_FAMILY_UNSATISFIABLE
 
     if reference_netlist is None or deck is None:
         return []
@@ -936,12 +662,7 @@ def _split_dangling_output_ambiguity(logger: Any) -> _DanglingSplit:
       net event is dangling-only: a swap on a connected net, or an extra
       instance whose own dangling nets are mere collateral, stays an error.
     """
-    from .lvs import (
-        CATEGORY_TOPOLOGY_DANGLING_OUTPUT_AMBIGUOUS,
-        _name_or_none,
-        _subcircuit_parent_name,
-        _subcircuit_ref_name,
-    )
+    from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
 
     net_events: list[tuple[Any, Any]] = list(logger.net_mismatches)
     event_keys = getattr(logger, "net_mismatch_keys", None)
@@ -1034,16 +755,19 @@ def _build_mismatches(
     same_nets_hints: list[tuple[str, str]] | None = None,
     anchored_pins: Sequence[tuple[str, str, str]] | None = None,
     constant_bindings: Sequence[tuple[str, str, str]] | None = None,
+    derived_pairs: Sequence[tuple[str, str]] | None = None,
     excluded_parameters: ExcludedParameters | None = None,
+    combine_lineage: Any = None,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
-    from .lvs import (
-        CATEGORY_DEVICE_CLASS,
-        CATEGORY_DEVICE_UNMATCHED,
-        CATEGORY_PIN_UNMATCHED,
-        CATEGORY_TOPOLOGY,
-        _name_or_none,
-        _subcircuit_parent_name,
-        _subcircuit_ref_name,
+    from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
+    from .lvs_combine_evidence import combine_evidence
+    from .lvs_mismatch_params import _classify_param_mismatch
+    from .lvs_same_nets_rejections import (
+        _same_nets_assertion_pairs,
+        _same_nets_hint_outcomes,
+        _same_nets_rejections,
     )
 
     mismatches: list[dict[str, Any]] = []
@@ -1052,8 +776,9 @@ def _build_mismatches(
     # otherwise-identical devices whose only difference is a parameter,
     # reporting `device_mismatch` on each side (plus collateral net
     # mismatches) instead of the `match_devices_with_different_parameters`
-    # event that yields `device.property`. Recover that here.
-    degraded = _degraded_param_pair(logger, excluded_parameters)
+    # event that yields `device.property`. Recover that here, on an exact
+    # difference so that a farad-scale capacitance counts too (issue #9385).
+    degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
 
     # Issue #499/#1484: how the comparer answered each declared
     # `hints.same_nets` assertion -- needed twice below (to decide which
@@ -1065,7 +790,9 @@ def _build_mismatches(
     # declared on the caller's behalf rather than ones the request spelled out.
     hint_outcomes = _same_nets_hint_outcomes(
         logger,
-        _same_nets_assertion_pairs(same_nets_hints, anchored_pins, constant_bindings),
+        _same_nets_assertion_pairs(
+            same_nets_hints, anchored_pins, constant_bindings, derived_pairs
+        ),
     )
 
     # Issue #4296: interchangeable same-cell instances on dangling outputs.
@@ -1104,6 +831,7 @@ def _build_mismatches(
             hint_reported_pairs=hint_outcomes.refused_after_pairing,
             matched_net_keys=getattr(logger, "matched_net_keys", ()) or (),
             net_ids=net_ids,
+            layout_net_locations=layout_net_locations,
         )
     )
 
@@ -1122,13 +850,10 @@ def _build_mismatches(
             continue
         arity_mismatch = _device_class_arity_mismatch(a, b)
         if arity_mismatch is not None:
-            # Issue #504: both `a`/`b` are present here (the comparer found
-            # a same-named class on each side, it just could not reconcile
-            # the terminal count) -- report the dedicated, terminal-list-
-            # naming category instead of falling into the generic
-            # one-sided-counterpart wording below, which would misdescribe
-            # a same-named-but-different-arity class pair as having "no
-            # counterpart on the other side" at all.
+            # Issue #504: both `a`/`b` are present (a same-named class on each
+            # side whose terminal counts the comparer could not reconcile) --
+            # report the dedicated category instead of the generic one-sided
+            # wording below, which would misdescribe this pair as unmatched.
             mismatches.append(arity_mismatch)
             continue
         side = "layout" if b is None else "reference"
@@ -1156,22 +881,37 @@ def _build_mismatches(
                     "reference": _name_or_none(b),
                     "class": class_name,
                 },
+                details=combine_evidence(combine_lineage, a, b),
             )
         )
 
+    def _property_entries(
+        a: Any, b: Any, degraded_pair: bool = False
+    ) -> list[dict[str, Any]]:
+        return _classify_param_mismatch(
+            a,
+            b,
+            excluded_parameters,
+            combine_evidence(combine_lineage, a, b),
+            degraded_pair=degraded_pair,
+        )
+
+    # The degraded pair's difference was proved on a bare `!=`, which the
+    # micron-scale epsilon cannot reproduce for a farad-scale capacitance
+    # (issue #9385).
     if degraded is not None:
         mismatches.extend(
-            _classify_param_mismatch(
+            _property_entries(
                 degraded.layout_device,
                 degraded.reference_device,
-                excluded_parameters,
+                degraded_pair=True,
             )
         )
 
     for a, b in logger.param_mismatches:
         if id(a) in unmerged.consumed:
             continue
-        mismatches.extend(_classify_param_mismatch(a, b, excluded_parameters))
+        mismatches.extend(_property_entries(a, b))
 
     for a, b in logger.class_mismatches:
         a_class = a.device_class().name
@@ -1333,7 +1073,13 @@ def _build_mismatches(
                 "warning",
                 description,
                 "both",
-                net=pair(net_ids, a, b, (name_key(scope, a), name_key(scope, b))),
+                net=pair(
+                    net_ids,
+                    a,
+                    b,
+                    (name_key(scope, a), name_key(scope, b)),
+                    layout_net_locations,
+                ),
             )
         )
 
@@ -1346,7 +1092,12 @@ def _build_mismatches(
     # dropped -- see `_same_nets_rejections`.
     mismatches.extend(
         _same_nets_rejections(
-            logger, hint_outcomes, same_nets_hints, anchored_pins, constant_bindings
+            logger,
+            hint_outcomes,
+            same_nets_hints,
+            anchored_pins,
+            constant_bindings,
+            derived_pairs,
         )
     )
 
@@ -1354,227 +1105,10 @@ def _build_mismatches(
     return mismatches
 
 
-def _same_nets_assertion_pairs(
-    same_nets_hints: Sequence[tuple[str, str]] | None,
-    anchored_pins: Sequence[tuple[str, str, str]] | None,
-    constant_bindings: Sequence[tuple[str, str, str]] | None = None,
-) -> list[tuple[str, str]]:
-    """Every ``(layout net, reference net)`` pair this run asserted with
-    ``same_nets(..., must_match=True)`` -- the request's own
-    ``hints.same_nets`` pairs (issue #499), the automatic top-level-pin
-    anchors (issue #2692) and the caller's ``hints.constant_nets`` bindings
-    (issue #3014), whose third element (the pin / constant name) is dropped
-    here."""
-    return [
-        (layout_name, reference_name)
-        for layout_name, reference_name, _ in _same_nets_assertions(
-            same_nets_hints, anchored_pins, constant_bindings
-        )
-    ]
-
-
-def _same_nets_assertions(
-    same_nets_hints: Sequence[tuple[str, str]] | None,
-    anchored_pins: Sequence[tuple[str, str, str]] | None,
-    constant_bindings: Sequence[tuple[str, str, str]] | None = None,
-) -> Iterator[tuple[str, str, dict[str, str] | None]]:
-    """:func:`_same_nets_assertion_pairs` with provenance kept: each pair
-    yielded as ``(layout net, reference net, details or None)``, where
-    ``details`` is ``{"anchored_top_level_pin": <pin>}`` for an automatic
-    anchor (issue #2692), ``{"declared_constant_net": <constant>}`` for a
-    ``hints.constant_nets`` binding (issue #3014; ``constant_bindings`` is
-    ``(constant, layout net, reference net)``), and ``None`` marks a pair the
-    request declared by hand."""
-    for layout_name, reference_name in same_nets_hints or ():
-        yield layout_name, reference_name, None
-    for layout_name, reference_name, pin_name in anchored_pins or ():
-        yield layout_name, reference_name, {"anchored_top_level_pin": pin_name}
-    for constant, layout_name, reference_name in constant_bindings or ():
-        yield layout_name, reference_name, {"declared_constant_net": constant}
-
-
-def _same_nets_rejection_description(
-    provenance: dict[str, str] | None, refused_after_pairing: bool
-) -> str:
-    """The ``hints.rejected`` description for one refused
-    ``same_nets(..., must_match=True)`` assertion.
-
-    Issue #1484 distinguishes the two ways an assertion is refused. A pair the
-    comparer associated and then flagged (a both-sided ``net_mismatch``) is
-    refused *because the two nets are not topologically identical* -- the real
-    difference is reported elsewhere in the same ``mismatches[]``, and no hint
-    can paper over it. Saying so is the difference between an actionable report
-    and a caller re-declaring the hint expecting a different answer.
-
-    Issue #2692 adds the second axis: whether the assertion was the request's
-    own ``hints.same_nets`` entry or an automatic top-level-pin anchor. An
-    anchor's refusal is not a malformed request -- it is the finding the
-    anchoring exists to produce (typically a permuted boundary bus) -- so it
-    names the pin and points at the option rather than at the hint.
-    """
-    if provenance is None:
-        if refused_after_pairing:
-            return (
-                "hints.same_nets declared this pairing, but the comparer "
-                "associated the two nets and found them not identical "
-                "topologically -- the underlying structural difference is "
-                "reported separately in this same mismatches[]; a "
-                "hints.same_nets entry cannot resolve it (see "
-                'docs/cli/lvs.md, "hints.rejected")'
-            )
-        return (
-            "hints.same_nets declared this pairing, but the comparer "
-            "did not confirm it as a topological match"
-        )
-    if "declared_constant_net" in provenance:
-        return (
-            f"hints.constant_nets declared this layout net as the node that "
-            f"carries the reference constant '{provenance['declared_constant_net']}'"
-            ", and the comparer did not confirm that pairing. The layout net "
-            "is wired differently from the reference constant (a swapped or "
-            "mis-tied constant is the ordinary cause) -- the underlying "
-            "structural difference is reported separately in this same "
-            'mismatches[] (see docs/cli/lvs.md, "hints.constant_nets")'
-        )
-    pin_name = provenance["anchored_top_level_pin"]
-    return (
-        f"top-level pin '{pin_name}' is declared on both sides, so "
-        "options.anchor_top_level_pins asserted that its layout net and its "
-        "reference net are the same node -- and the comparer did not confirm "
-        "that pairing. The two sides disagree about what this boundary pin is "
-        "wired to (a permuted bus on a black-box macro is the ordinary cause: "
-        "every bit wired straight through is topologically interchangeable "
-        "with its neighbours, so only the pin names can tell them apart). Set "
-        "options.anchor_top_level_pins: false to compare on topology alone "
-        '(see docs/cli/lvs.md, "Top-level pin anchoring")'
-    )
-
-
-def _same_nets_rejections(
-    logger: Any,
-    hint_outcomes: _SameNetsHintOutcomes,
-    same_nets_hints: Sequence[tuple[str, str]] | None,
-    anchored_pins: Sequence[tuple[str, str, str]] | None,
-    constant_bindings: Sequence[tuple[str, str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    """One ``hints.rejected`` entry per ``same_nets(..., must_match=True)``
-    assertion the comparer did not confirm (issue #499 / #1484 / #2692).
-
-    Detected structurally (declared pair vs. the comparer's own pairing
-    events, both keyed by the top circuit's ``top_scope`` -- see
-    :func:`_same_nets_hint_outcomes`), never by parsing the comparer's own
-    ``log_entry`` text: that field's contract (``docs/cli/lvs.md``,
-    ``mismatches[].description``) requires a curated description, never raw
-    ``NetlistComparer`` log text.
-
-    An automatically anchored pin's refusal (issue #2692) carries
-    ``details.anchored_top_level_pin`` naming the pin, and a refused
-    ``hints.constant_nets`` binding (issue #3014) carries
-    ``details.declared_constant_net`` naming the constant, so a reader can
-    always tell either apart from a hand-written ``hints.same_nets`` refusal
-    (whose ``details`` stays ``null``, exactly as before this distinction
-    existed).
-    """
-    from .lvs import CATEGORY_HINTS_REJECTED
-
-    net_ids = getattr(logger, "net_ids", None)
-    top_scope = getattr(logger, "top_scope", None)
-    entries: list[dict[str, Any]] = []
-    for layout_name, reference_name, provenance in _same_nets_assertions(
-        same_nets_hints, anchored_pins, constant_bindings
-    ):
-        declared_pair = ((top_scope, layout_name), (top_scope, reference_name))
-        if declared_pair in hint_outcomes.confirmed:
-            continue
-        entries.append(
-            _mismatch(
-                CATEGORY_HINTS_REJECTED,
-                "error",
-                _same_nets_rejection_description(
-                    provenance, declared_pair in hint_outcomes.refused_after_pairing
-                ),
-                "both",
-                net={
-                    "layout": layout_name,
-                    "layout_id": lookup(
-                        net_ids,
-                        "layout",
-                        None if top_scope is None else (top_scope, layout_name),
-                    ),
-                    "reference": reference_name,
-                    "reference_id": lookup(
-                        net_ids,
-                        "reference",
-                        None if top_scope is None else (top_scope, reference_name),
-                    ),
-                },
-                details=provenance,
-            )
-        )
-    return entries
-
-
 #: ``(compare scope, expanded net name)`` -- see ``_make_compare_logger``'s
 #: ``scope`` counter for why identity is keyed this way rather than by the
 #: net's circuit (which is not readable from a const reference).
 _NetKey = tuple[int, str]
-
-
-class _SameNetsHintOutcomes(NamedTuple):
-    """How the comparer answered each declared ``hints.same_nets`` assertion,
-    in :data:`_NetKey` pair terms (issue #499 / issue #1484).
-
-    ``confirmed`` -- the comparer paired the two nets cleanly
-    (``match_nets``/``match_ambiguous_nets``). The assertion was honored;
-    nothing is reported.
-
-    ``refused_after_pairing`` -- the comparer associated the declared pair but
-    reported it as a **both-sided** ``net_mismatch``. Empirically (KLayout
-    0.30.x) that is exactly the shape a *refused* ``same_nets(...,
-    must_match=True)`` assertion takes: ``NetlistComparer`` logs "Nets A vs. B
-    are paired explicitly, but are not identical topologically" and emits the
-    pair as a net mismatch. It is still a ``hints.rejected`` finding -- but the
-    same event *also* drives :func:`_classify_net_mismatches`'s ``topology``
-    "nets were paired despite a name/identity conflict" entry, so reporting
-    both would describe one comparer event twice and make declaring the hint
-    strictly worse than not declaring it (issue #1484). The narrower,
-    caller-attributed ``hints.rejected`` entry wins; the ``topology``
-    duplicate is suppressed.
-    """
-
-    confirmed: frozenset[tuple[_NetKey, _NetKey]]
-    refused_after_pairing: frozenset[tuple[_NetKey, _NetKey]]
-
-
-def _same_nets_hint_outcomes(
-    logger: Any,
-    same_nets_hints: list[tuple[str, str]] | None,
-) -> _SameNetsHintOutcomes:
-    """Classify each declared ``hints.same_nets`` pair -- see
-    :class:`_SameNetsHintOutcomes`.
-
-    Both buckets are empty when the top circuit pair was never compared
-    (``top_scope is None``), so every declared pair is then reported
-    ``hints.rejected`` with the generic description, exactly as before.
-    """
-    top_scope = getattr(logger, "top_scope", None)
-    declared = {
-        ((top_scope, layout_name), (top_scope, reference_name))
-        for layout_name, reference_name in same_nets_hints or ()
-    }
-    if top_scope is None or not declared:
-        return _SameNetsHintOutcomes(frozenset(), frozenset())
-    matched = set(getattr(logger, "matched_net_keys", None) or ())
-    flagged = {
-        (key_a, key_b)
-        for key_a, key_b in getattr(logger, "net_mismatch_keys", None) or ()
-        if key_a is not None and key_b is not None
-    }
-    confirmed = declared & matched
-    return _SameNetsHintOutcomes(
-        frozenset(confirmed),
-        frozenset((declared & flagged) - confirmed),
-    )
 
 
 class _DegradedParamPair(NamedTuple):
@@ -1714,7 +1248,7 @@ def _terminal_net_correspondence(
 def _degraded_param_pair(
     logger: Any,
     excluded_parameters: ExcludedParameters | None = None,
-    exact_differences: bool = False,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
 ) -> _DegradedParamPair | None:
     """Detect the minimal-circuit degradation issue #282 describes and return
     the device pair behind it, or ``None``.
@@ -1735,18 +1269,18 @@ def _degraded_param_pair(
     connectivity defect. All of the following must hold:
 
     * exactly one unmatched device on each side and no other device mismatch;
-    * identical device class name, terminal definitions and parameter
-      definitions;
+    * the same device class -- by name, or as an ``options.device_class_pairs``
+      pair (``equivalent_classes``, issue #9361) -- with identical terminal
+      definitions and parameter definitions;
     * every terminal of the layout device lands on the net the reference
       device's same terminal lands on -- either a net the comparer explicitly
       paired, or a net left unpaired on *both* sides with the same top-level
       pin count and either the same name or no other device/subcircuit
       touching it (the collateral the device pair itself caused);
-    * at least one parameter actually differs by more than this module's
-      floating-point epsilon -- counting only parameters that are a
-      comparison at all, so a difference on a parameter this run excluded
-      from the compare (``excluded_parameters``, issue #2461) can no longer
-      recover a pair on its own.
+    * at least one parameter actually differs, on a bare ``!=`` -- counting
+      only parameters that are a comparison at all, so a difference on a
+      parameter this run excluded from the compare (``excluded_parameters``,
+      issue #2461) can no longer recover a pair on its own.
 
     Every *name* comparison above is case-insensitive (issue #2317): SPICE
     names are case-insensitive and ``NetlistSpiceReader`` normalises them to
@@ -1760,17 +1294,19 @@ def _degraded_param_pair(
     the pre-extracted shape recovered -- the same defect reported at two
     different granularities depending on the request shape. Case-folding is
     the SPICE-honest reading of "same name" (the convention
-    ``lvs.py``'s ``_find_device_class`` already applies, issue #585) and
+    ``lvs_base.py``'s ``find_device_class`` already applies, issue #585) and
     loosens nothing structural: device identity here is proven by the
     terminal-by-terminal *net* correspondence, not by any name.
 
-    ``exact_differences`` swaps that last epsilon test for a bare ``!=``. The
-    tolerance snap pass sets it (issue #2946): ``_PARAM_ABS_EPSILON`` is an
-    absolute floor sized for micron-scale parameters, so it swallows any
-    farad-scale capacitance difference (``100.011P`` vs ``100P`` is ``1.1e-14``)
-    and the pair was never recovered, however wide the declared tolerance.
-    :func:`_tolerated_device_pair` already uses ``!=`` for the same reason, and
-    the comparer itself had already refused the pair.
+    The difference test is a bare ``!=``, not this module's epsilon
+    (issues #2946, #9385): ``_PARAM_ABS_EPSILON`` is an absolute floor sized
+    for micron-scale parameters, so it swallows any farad-scale capacitance
+    difference (``100.011P`` vs ``100P`` is ``1.1e-14``) and the pair was
+    never recovered -- however wide a declared tolerance, or however wrong
+    the value on the classification path, which reported a wrong capacitor
+    as a bare unmatched cascade.
+    :func:`~klayout_tools.lvs_mismatch_tolerance._tolerated_device_pair` already uses
+    ``!=`` for the same reason, and the comparer itself had already refused the pair.
 
     The verdict is untouched either way: ``compare()`` already said
     "mismatch" and still does. This only decides which entry the caller reads
@@ -1794,13 +1330,8 @@ def _degraded_param_pair(
 
     class_a = a.device_class()
     class_b = b.device_class()
-    # Issue #2317: case-folded -- see the docstring. The inline-extraction
-    # request shape keeps the deck's registered class name (e.g. ``nfet``)
-    # verbatim while the SPICE-read reference side carries the reader's
-    # upper-cased spelling (``NFET``); an exact-name check silently declined
-    # every inline-shape pair and the report degraded to a bare
-    # device/net-unmatched cascade there.
-    if class_a.name.lower() != class_b.name.lower():
+    # Case-folded by name (issue #2317) or a declared pair (issue #9361).
+    if not same_device_class(class_a, class_b, equivalent_classes):
         return None
     if not hasattr(class_a, "terminal_definitions") or not hasattr(
         class_b, "terminal_definitions"
@@ -1812,10 +1343,9 @@ def _degraded_param_pair(
         (t.id(), t.name.lower()) for t in class_b.terminal_definitions()
     ]:
         return None
-    params_a = list(class_a.parameter_definitions())
-    if [(p.id(), p.name.lower()) for p in params_a] != [
-        (p.id(), p.name.lower()) for p in class_b.parameter_definitions()
-    ]:
+    # Issue #9428: the bend parameters may exist on one side only.
+    params_a = shared_parameter_definitions(class_a, class_b)
+    if params_a is None:
         return None
 
     paired, unpaired_layout, unpaired_reference = _net_correspondence(logger)
@@ -1855,9 +1385,7 @@ def _degraded_param_pair(
             class_name=class_a.name,
             excluded_parameters=excluded_parameters,
         )
-        and _param_values_differ(
-            a.parameter(param.id()), b.parameter(param.id()), exact_differences
-        )
+        and a.parameter(param.id()) != b.parameter(param.id())
         for param in params_a
     ):
         return None
@@ -1898,87 +1426,7 @@ def _fold_derived_param_entries(entries: list[dict[str, Any]]) -> list[dict[str,
     return [e for e in entries if e["property"]["name"] not in _DERIVED_FROM_W]
 
 
-def _classify_param_mismatch(
-    a: Any,
-    b: Any,
-    excluded_parameters: ExcludedParameters | None = None,
-) -> list[dict[str, Any]]:
-    """Turn one ``match_devices_with_different_parameters`` event into one
-    ``device.property`` mismatch entry per parameter that actually differs
-    (see this module's docstring: the comparer flags the *device pair*, not
-    which specific parameter -- this module identifies that itself).
-
-    A parameter this run explicitly excluded from the compare
-    (``excluded_parameters``, issue #2461) is skipped: it is already
-    disclosed as ``device.placeholder_value``/``device.parameter_excluded``,
-    and the engine never compared it, so an error-severity finding on it
-    would contradict the same report's own disclosure."""
-    from .lvs import _PARAM_DISPLAY_NAMES, CATEGORY_DEVICE_PROPERTY, _name_or_none
-
-    class_name = a.device_class().name
-    entries: list[dict[str, Any]] = []
-    for param in a.device_class().parameter_definitions():
-        a_value = a.parameter(param.id())
-        b_value = b.parameter(param.id())
-        if not _param_pair_is_comparable(
-            param.name,
-            a_value,
-            b_value,
-            class_name=class_name,
-            excluded_parameters=excluded_parameters,
-        ):
-            continue
-        if _values_differ(a_value, b_value):
-            display_name = _PARAM_DISPLAY_NAMES.get(param.name, param.name.lower())
-            entries.append(
-                _mismatch(
-                    CATEGORY_DEVICE_PROPERTY,
-                    "error",
-                    f"matched device parameter '{display_name}' differs",
-                    "both",
-                    device={
-                        "layout": _name_or_none(a),
-                        "reference": _name_or_none(b),
-                        "class": class_name,
-                    },
-                    property_={
-                        "name": display_name,
-                        "layout": a_value,
-                        "reference": b_value,
-                    },
-                )
-            )
-    entries = _fold_derived_param_entries(entries)
-    if not entries:
-        # The comparer's own (stricter) tolerance flagged a difference this
-        # module's parameter-by-parameter epsilon didn't reproduce -- report
-        # the device pair generically rather than silently dropping a real
-        # finding (same safety-net principle as `run_lvs`'s empty-mismatches
-        # guard).
-        entries.append(
-            _mismatch(
-                CATEGORY_DEVICE_PROPERTY,
-                "error",
-                "matched device parameters differ",
-                "both",
-                device={
-                    "layout": _name_or_none(a),
-                    "reference": _name_or_none(b),
-                    "class": class_name,
-                },
-            )
-        )
-    return entries
-
-
-def _param_values_differ(a_value: float, b_value: float, exact: bool) -> bool:
-    """:func:`_values_differ`, or a bare ``!=`` when ``exact`` -- see
-    :func:`_degraded_param_pair`'s ``exact_differences``."""
-    return a_value != b_value if exact else _values_differ(a_value, b_value)
-
-
 def _values_differ(a_value: float, b_value: float) -> bool:
-    from .lvs import _PARAM_ABS_EPSILON, _PARAM_REL_EPSILON
 
     return abs(a_value - b_value) > max(
         _PARAM_ABS_EPSILON, _PARAM_REL_EPSILON * max(abs(a_value), abs(b_value))
@@ -2020,10 +1468,10 @@ def _param_pair_is_comparable(
 
     * **Issue #2435** -- a :data:`_METAL_INDEX_PARAMETER_NAMES` parameter that
       one side left at ``0``. A metal index is 1-based, so ``0`` is never a
-      measurement; it means that side's card did not state the finger stack.
-      Reporting ``layout 1 vs reference 0`` as a ``device.property`` error (or
-      letting it veto an ``options.parameter_tolerance`` snap, which no finite
-      relative tolerance can ever absorb -- see :func:`_relative_delta`) would
+      measurement; it means that side's card did not state the finger stack. Reporting
+      ``layout 1 vs reference 0`` as a ``device.property`` error (or letting it veto an
+      ``options.parameter_tolerance`` snap, which no finite relative tolerance can ever
+      absorb -- see :func:`~klayout_tools.lvs_mismatch_tolerance._relative_delta`) would
       manufacture a finding out of an omission, and would do it for *every*
       ``cap_cmom*`` compare against an ordinary schematic netlist.
 
@@ -2205,7 +1653,8 @@ def _classify_net_mismatches(
     explained_reference_nets: frozenset[_NetKey] = frozenset(),
     hint_reported_pairs: frozenset[tuple[_NetKey, _NetKey]] = frozenset(),
     matched_net_keys: Sequence[tuple[_NetKey, _NetKey]] = (),
-    net_ids: dict[tuple[str, int, str], int] | None = None,
+    net_ids: NetIdRegistry | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
     """Classify raw ``net_mismatch`` events into ``net.unmatched``/
     ``net.merged``/``net.split``/``topology`` entries -- see this module's
@@ -2222,7 +1671,8 @@ def _classify_net_mismatches(
     fake-logger unit tests, in which case nothing is ever "explained").
 
     ``hint_reported_pairs`` (issue #1484, from
-    :func:`_same_nets_hint_outcomes`) names the both-sided net-mismatch events
+    ``lvs_same_nets_rejections._same_nets_hint_outcomes``) names the
+    both-sided net-mismatch events
     already reported as ``hints.rejected`` by :func:`_build_mismatches`
     because the caller declared that exact pair via ``hints.same_nets``. A
     renamed pairing in that set is *not* also reported as a ``topology``
@@ -2242,6 +1692,9 @@ def _classify_net_mismatches(
     instead of once per compare run, so an unrelated, galvanically isolated
     block composed into the same top circuit cannot reclassify another
     block's nets.
+
+    ``layout_net_locations`` (issue #9502) is forwarded to each pool, which
+    reads it for its ``net.merged``/``net.split`` entries alone.
     """
     keys: list[tuple[_NetKey | None, _NetKey | None]] = (
         list(event_keys) if event_keys is not None else [(None, None)] * len(events)
@@ -2256,6 +1709,7 @@ def _classify_net_mismatches(
                 explained_reference_nets=explained_reference_nets,
                 hint_reported_pairs=hint_reported_pairs,
                 net_ids=net_ids,
+                layout_net_locations=layout_net_locations,
             )
         )
     return entries
@@ -2267,17 +1721,24 @@ def _classify_net_mismatch_pool(
     explained_layout_nets: frozenset[_NetKey],
     explained_reference_nets: frozenset[_NetKey],
     hint_reported_pairs: frozenset[tuple[_NetKey, _NetKey]],
-    net_ids: dict[tuple[str, int, str], int] | None = None,
+    net_ids: NetIdRegistry | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
     """Apply the merge/split pattern match to one pool of co-located
-    ``net_mismatch`` events (see :func:`_net_mismatch_pools`)."""
-    from .lvs import (
-        _COLLATERAL_NET_DESCRIPTION,
-        CATEGORY_NET_MERGED,
-        CATEGORY_NET_SPLIT,
-        CATEGORY_NET_UNMATCHED,
-        CATEGORY_TOPOLOGY,
-    )
+    ``net_mismatch`` events (see :func:`_net_mismatch_pools`).
+
+    Issue #9502: the ``net.merged``/``net.split`` entries leave with
+    ``layout_locations`` when ``layout_net_locations`` can read shapes back
+    -- for a split its own leftover layout net first, then the fragments the
+    comparer paired; for a merge the layout net that absorbed the leftover
+    reference nets. Nothing is attached (the key stays absent) when no net
+    of the pool could be located.
+
+    Issue #9810: every layout net a pool's ``net`` object names -- the
+    unmatched and split ones, and both-sided ``topology`` conflicts -- also
+    carries its own ``layout_anchor`` (a lookup on the same handle, so a net
+    named by both a ``layout_locations`` item and an anchor is scanned once).
+    """
 
     one_sided_layout = [
         (a, key) for (a, b), key in tagged if a is not None and b is None
@@ -2290,18 +1751,23 @@ def _classify_net_mismatch_pool(
         for (a, b), key in tagged
         if a is not None and b is not None and a.expanded_name() != b.expanded_name()
     ]
+    paired_layout = paired_layout_nets(both_sided_renamed)
 
     entries: list[dict[str, Any]] = []
 
     if one_sided_layout and both_sided_renamed:
         for a, key in one_sided_layout:
             entries.append(
-                _mismatch(
-                    CATEGORY_NET_SPLIT,
-                    "error",
-                    "a reference net's role is divided across multiple layout nets",
-                    "layout",
-                    net=pair(net_ids, a, None, key),
+                with_layout_locations(
+                    _mismatch(
+                        CATEGORY_NET_SPLIT,
+                        "error",
+                        "a reference net's role is divided across multiple layout nets",
+                        "layout",
+                        net=pair(net_ids, a, None, key, layout_net_locations),
+                    ),
+                    layout_net_locations,
+                    (a, *paired_layout),
                 )
             )
     elif one_sided_layout:
@@ -2315,19 +1781,23 @@ def _classify_net_mismatch_pool(
                     if explained
                     else "layout net has no reference counterpart",
                     "layout",
-                    net=pair(net_ids, a, None, key),
+                    net=pair(net_ids, a, None, key, layout_net_locations),
                 )
             )
 
     if one_sided_reference and both_sided_renamed:
         for b, key in one_sided_reference:
             entries.append(
-                _mismatch(
-                    CATEGORY_NET_MERGED,
-                    "error",
-                    "multiple reference nets were collapsed into one layout net",
-                    "reference",
-                    net=pair(net_ids, None, b, key),
+                with_layout_locations(
+                    _mismatch(
+                        CATEGORY_NET_MERGED,
+                        "error",
+                        "multiple reference nets were collapsed into one layout net",
+                        "reference",
+                        net=pair(net_ids, None, b, key),
+                    ),
+                    layout_net_locations,
+                    paired_layout,
                 )
             )
     elif one_sided_reference:
@@ -2362,45 +1832,11 @@ def _classify_net_mismatch_pool(
                     "error",
                     "nets were paired despite a name/identity conflict",
                     "both",
-                    net=pair(net_ids, a, b, key),
+                    net=pair(net_ids, a, b, key, layout_net_locations),
                 )
             )
 
     return entries
-
-
-def _annotate_case_collision_merges(
-    mismatches: list[dict[str, Any]], layout_circuit: Any, inline: bool
-) -> None:
-    """Explain ``net.merged`` entries caused by case-folded net-name collisions.
-
-    Issue #4200. On an inline-extraction layout whose extracted nets include
-    names differing only by case (``pb`` / ``PB``), the SPICE read-back is
-    case-insensitive and merges them, which surfaces as a ``net.merged`` with
-    no hint of the cause. Appends a note to each such entry's ``description``;
-    ``status``, ``severity`` and counts are untouched.
-    """
-    from .extract_report import detect_case_colliding_net_names
-
-    groups = (
-        detect_case_colliding_net_names(
-            n.expanded_name() for n in layout_circuit.each_net()
-        )
-        if inline
-        else []
-    )
-    if not groups:
-        return
-    names = "; ".join(", ".join(repr(n) for n in group) for group in groups)
-    note = (
-        f" (the layout extraction contains net names differing only by case "
-        f"({names}); the netlist is read back case-insensitively, so "
-        "same-named labels merge at read-back -- for a composed layout, "
-        "extract with --hierarchical-cells and use options.flatten_layout)"
-    )
-    for entry in mismatches:
-        if entry["category"] == "net.merged":
-            entry["description"] += note
 
 
 def _sort_key(mismatch: dict[str, Any]) -> tuple[str, str, str, str, str, str]:

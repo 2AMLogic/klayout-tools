@@ -1,0 +1,21 @@
+List the individual records of a GDSII or OASIS layout: every shape with its
+bounding box, every text label with its position and every instance with its
+transform, for one cell -- the cell's own records, or its whole subtree
+flattened into the cell's frame with --flattened. Read-only. Coordinates are
+micrometres in the described cell's frame. See docs/cli/inspect.md.
+
+positional arguments:
+  file path to a GDSII or OASIS layout file
+
+options:
+  -h, --help show this help message and exit
+  --top CELL top cell to describe when the stream has more than one; omit to require exactly one top cell. Mutually exclusive with --cell
+  --cell CELL describe this cell, anywhere in the stream, in its own frame instead of the top cell; mutually exclusive with --top
+  --layer L/D restrict shapes and labels to this layer/datatype, e.g. 68/20 (repeatable); instances are never filtered by layer. A layer the stream does not carry exits 1
+  --window x0,y0,x1,y1 keep only records whose bounding box touches this micrometre window, e.g. 0,0,10,10 (or '[0, 0, 10, 10]'), in the described cell's frame; nothing is clipped geometrically
+  --shapes report shapes[] as {layer, datatype, bbox_um}; with none of --shapes/--labels/--instances given, all three are reported
+  --labels report labels[] as {layer, datatype, text, x_um, y_um}, a label's position being its anchor point
+  --instances report instances[] as {cell, origin_um, magnification, angle, reflect_x, mirror_y}; an array is one record plus its columns/rows and pitches unless --flattened expands it
+  --flattened report the described cell's whole subtree in the described cell's frame: instance transforms composed down the hierarchy and every array expanded to one entry per element, instead of the cell's own records only
+  --max-items N cap on the entries returned per array, counts staying exact; default 10000, 0 for no cap
+  --format {text,json} output format (default: text)

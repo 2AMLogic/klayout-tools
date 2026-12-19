@@ -15,19 +15,22 @@ report is assembled.
 block did. ``DetectionFindings`` is a :class:`typing.NamedTuple` so the call
 site can keep unpacking the results into the same local names it used before.
 
-``_fixed_value_capacitor_note``/``_fixed_value_capacitor_classes`` still live
-in ``extract.py`` and are imported inside the function body: ``extract.py``
-imports this module at its top level, so a module-level ``from .extract
-import ...`` would be a circular import. Everything else comes from
-``extract_report.py``/``extract_warnings.py``, neither of which reaches back
-into ``extract.py``.
+This stage owns the fixed-value capacitor findings and reads the remaining
+findings from the report and warning helpers. The two case-fold refusals
+live beside the detection they share, and both run at the writer:
+:func:`refuse_case_equivalent_nodes` on the deck's node spellings, then
+:func:`refuse_case_fold_cards` on the names the parasitic cards take for a
+parasitic deck.
 """
 
 from __future__ import annotations
 
+import string
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from .extract_report import (
+from .extract_abstract import _sanitize_instance_name
+from .extract_report_checks import (
     _case_collision_warnings,
     _describe_device_recognition_only_layers,
     _describe_ignored_layers,
@@ -36,7 +39,9 @@ from .extract_report import (
     _detect_split_net_labels,
     _detect_unbiased_pmos_body_nets,
     _split_net_label_warnings,
+    detect_case_colliding_net_names,
 )
+from .extract_spef import ExtractError
 from .extract_warnings import (
     ignored_layer_warnings,
     merged_net_label_warnings,
@@ -73,7 +78,6 @@ def build_detection_findings(
     model_bindings: Any,
     warnings: Any,
 ) -> DetectionFindings:
-    from .extract import _fixed_value_capacitor_classes, _fixed_value_capacitor_note
 
     # Nets whose KLayout-assigned name is a multi-label merge (issue #470):
     # `Net.expanded_name()` joins every distinct label found on one
@@ -222,3 +226,129 @@ def build_detection_findings(
         ignored_layers=ignored_layers,
         device_recognition_only_layers=device_recognition_only_layers,
     )
+
+
+#: ngspice folds only ASCII letters, and the writer spells every other byte as
+#: a ``\xHH`` escape, so ``ß`` never meets ``SS`` in a deck.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _ascii_case_groups(names: Iterable[str]) -> list[list[str]]:
+    """Groups of ``names`` that are one name to a reader folding ASCII case."""
+    return detect_case_colliding_net_names(
+        names, fold=lambda name: name.translate(_ASCII_LOWER)
+    )
+
+
+def _named_groups(groups: Iterable[Iterable[str]]) -> str:
+    """``'A', 'a'; 'B', 'b'``: every group's spellings, ``repr``-quoted."""
+    return "; ".join(", ".join(repr(name) for name in group) for group in groups)
+
+
+def refuse_case_equivalent_nodes(circuits: Iterable[Iterable[str]]) -> None:
+    """Refuse a persistent flat SPICE write -- device-only (issue #9279) or
+    ``--parasitics`` (issue #9311) -- whose distinct nets, within one circuit,
+    would stand in the deck as case-equivalent node names.
+
+    ngspice folds case, so two nets ``Y``/``y`` left in one circuit are one
+    node: the deck lists the port twice in its ``.SUBCKT`` header and shorts
+    two nets the layout keeps apart. ``circuits`` holds, per circuit, the
+    spelling every one of its nets has in the *finished* deck
+    (:func:`~klayout_tools.extract_netlist_write.written_node_spellings`):
+    the writer's own ``$<n>`` suffix and ``\\xHH`` escapes, port aliases, the
+    ports ``--tie-declared-pins`` adds and any ``--safe-spice-names`` rename.
+    ``--hierarchical-cells`` places same-spelled nets in separate circuit
+    namespaces, which are compared apart. Raises :class:`ExtractError`
+    before the writer opens the output.
+    """
+    groups: list[list[str]] = []
+    for names in circuits:
+        groups.extend(_ascii_case_groups(names))
+    if not groups:
+        return
+    named = _named_groups(groups)
+    raise ExtractError(
+        f"distinct nets differ only by case ({named}) -- a case-insensitive "
+        "SPICE reader (ngspice, `klt lvs`) would join them into one node, "
+        "shorting nets the layout keeps separate, so no netlist was written; "
+        "relabel one net of each group or use --no-netlist for the report only"
+    )
+
+
+def refuse_case_fold_cards(nets: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse a persistent flat ``--parasitics`` SPICE write whose parasitic
+    card names differ only by ASCII case (issue #7091, #9359).
+
+    The deck's *nodes* are spelled apart (otherwise
+    :func:`refuse_case_equivalent_nodes` has already refused on them), but
+    every parasitic card is named after its net's own layout name with each
+    unsafe character replaced by ``_`` (:func:`_sanitize_instance_name`):
+    the merged ``A,B`` and a literal ``a|b`` are written ``A|B`` and
+    ``a\\x7cb`` as nodes, yet their cards ``RA_B_t0`` / ``Ra_b_t0`` and
+    ``CA_B`` / ``Ca_b`` are duplicate devices to ngspice -- and so is a
+    literal ``a_b`` beside that merged ``A,B``, whose layout names never
+    meet (issue #9359). So the names compared are the card names the writer
+    gives the nets, not the layout names. ``nets`` is the pre-injection
+    ``nets[]`` (one row per distinct net, so labels repeated on one net are
+    a single name such as ``A|B``); every net is compared, whichever nets
+    the RC selection covers. ngspice folds only ASCII, so ``ß`` beside
+    ``SS`` is not a collision, and names that become one card name are not
+    either: the writer keeps those cards apart with a ``_dup<n>`` suffix.
+    Raises :class:`ExtractError` before the writer opens the output.
+    """
+    names_by_card: dict[str, set[str]] = {}
+    for net in nets:
+        card = _sanitize_instance_name(net["name"])
+        names_by_card.setdefault(card, set()).add(net["name"])
+    groups = _ascii_case_groups(names_by_card)
+    if not groups:
+        return
+    net_groups = [
+        sorted({name for card in group for name in names_by_card[card]})
+        for group in groups
+    ]
+    raise ExtractError(
+        f"--parasitics: nets {_named_groups(net_groups)} become parasitic "
+        f"card names {_named_groups(groups)} that differ only by case -- the "
+        "nodes are spelled apart in the deck, but a case-insensitive SPICE "
+        "reader (ngspice, `klt lvs`) would reject the parasitic cards named "
+        "after them as duplicate devices, so no netlist was written; relabel "
+        "one net of each group or use --no-netlist for the report only"
+    )
+
+
+def _fixed_value_capacitor_classes(
+    deck: Any,
+    device_counts: Mapping[str, int],
+    model_bindings: Mapping[str, Any] | None,
+) -> list[tuple[str, int]]:
+    """``(class, count)`` for every extracted MiM capacitor class that is
+    written as a fixed-value ``C`` card rather than a ``--pdk`` subcircuit
+    call (issue #3090): no ``--pdk`` at all, or a class with no curated
+    ``_CAPACITOR_MODEL_TABLE`` binding."""
+    bound = model_bindings or {}
+    return [
+        (capacitor.name, device_counts[capacitor.name])
+        for capacitor in deck.capacitors
+        if device_counts.get(capacitor.name, 0) > 0 and capacitor.name not in bound
+    ]
+
+
+def _fixed_value_capacitor_note(classes: Sequence[tuple[str, int]]) -> list[str]:
+    """The one-line statement (``warnings[]`` entry / ``--parasitics`` header
+    comment) that these capacitors are fixed values PDK corners cannot move,
+    as a zero- or one-element list (empty when ``classes`` is empty)."""
+    if not classes:
+        return []
+    total = sum(count for _, count in classes)
+    names = ", ".join(f"'{name}'" for name, _ in classes)
+    device_word = "capacitor" if total == 1 else "capacitors"
+    return [
+        f"{total} drawn {device_word} ({names}) written as a fixed-value "
+        "'C' card (the deck's nominal area+perimeter value) -- PDK process "
+        "corners (e.g. mimcap_ff/mimcap_ss) do not apply to it, so "
+        "schematic-vs-extracted deltas at non-typical corners include a "
+        "capacitor-corner term; pass --pdk to bind the PDK capacitor "
+        "subcircuit instead. See docs/cli/extract.md's 'SPICE model binding' "
+        "section."
+    ]

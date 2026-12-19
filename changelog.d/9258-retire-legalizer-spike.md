@@ -1,0 +1,1 @@
+- Retired the No-go native-Rust standard-cell legalizer spike (`native/legalize/`), its corpus fixtures and its measurement harness. No `klt` verb used the crate. The measured results and root-cause analysis are preserved in [the legalizer spike results](https://github.com/2AMLogic/klayout-tools/blob/main/docs/design/native-legalizer-spike-results.md). (#9258)

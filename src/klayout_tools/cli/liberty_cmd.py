@@ -1,0 +1,38 @@
+"""``klt liberty check``: standalone Liberty validation (issue #9384).
+
+The exit code, the output envelope and the text rendering live here; the
+check itself is :mod:`klayout_tools.liberty_check`, so the report (and its
+``schema_version``) is built without the CLI layer, and the argument
+registration is :mod:`klayout_tools.cli.parsers.liberty`.
+
+Exit codes (see ``docs/cli/liberty.md``):
+    0 - the report was emitted and contains no finding
+    1 - the report was emitted and contains at least one finding; or the
+        command failed before there was a report (an unreadable ``--lef``),
+        in which case the documented error shape is on stderr
+(2 is argparse's usage error, as with every other ``klt`` subcommand.)
+"""
+
+from __future__ import annotations
+
+import argparse
+
+from ..liberty_check import check_liberty
+from .output import emit_error, emit_success
+
+
+def run_check(args: argparse.Namespace) -> int:
+    try:
+        report = check_liberty(args.files, lef=args.lef)
+    except OSError as exc:
+        return emit_error(
+            "liberty check", f"could not read LEF '{args.lef}': {exc}", args.format
+        )
+    emit_success(report, args.format, _print_text)
+    return 1 if report["findings"] else 0
+
+
+def _print_text(report: dict) -> None:
+    print(f"{report['file_count']} file(s) checked: {report['status']}")
+    for finding in report["findings"]:
+        print(f"  {finding['code']}  {finding['path']}: {finding['message']}")

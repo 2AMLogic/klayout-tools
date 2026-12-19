@@ -210,9 +210,11 @@ def test_run_sim_single_unit_host_default_keeps_mixed_osdi_declared_order(
 def test_run_sim_resume_host_default_resettles_runner_resolved_osdi(
     tmp_path, monkeypatch
 ):
-    """The resume yield (`options.resume` steps an env-sourced off-host
-    default back to `local`) re-settles the list the same way -- several
-    corners, so the single-unit yield is not what rescues it."""
+    """The resume yield (`options.resume` recovering a local checkpoint steps
+    an env-sourced off-host default back to `local`; with nothing to resume
+    it is a fresh dispatch on `batch`, issue #8949) re-settles the list the
+    same way -- several corners, so the single-unit yield is not what
+    rescues it."""
 
     def must_not_dispatch(*args, **kwargs):
         raise AssertionError("the batch backend must not be reached")
@@ -228,6 +230,9 @@ def test_run_sim_resume_host_default_resettles_runner_resolved_osdi(
     doc = json.loads(request.read_text())
     doc["options"]["resume"] = True
     request.write_text(json.dumps(doc))
+    outdir = tmp_path / ".klt" / "sim"  # `run_sim`'s default output directory
+    outdir.mkdir(parents=True)
+    (outdir / "checkpoint.json").write_text('{"fingerprint": "another-request"}')
     decks = _capture_decks(monkeypatch)
     monkeypatch.setenv(sim.BACKEND_ENV, "batch")
 

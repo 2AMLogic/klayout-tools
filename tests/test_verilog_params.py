@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 
@@ -162,3 +163,131 @@ def test_submodule_parameter_reaches_readmemh_in_real_yosys(tmp_path):
     missing = run({"nosuch.F": "i.hex"})
     assert missing.returncode != 0
     assert "selection is empty: $abstract\\nosuch" in missing.stdout + missing.stderr
+
+
+# Issue #9770: a module-qualified override reads the RTL with `-defer`, so the
+# modules stay abstract until `hierarchy` elaborates them. The combinational
+# engine used to run `proc` before `hierarchy`, lower nothing, and let
+# `miter -equiv` build a constant-`1` assertion -- a vacuous "equivalent".
+_LEAF_RTL = """\
+module leaf #(parameter INV=0)(input x, output y);
+  assign y = x ^ INV;
+endmodule
+"""
+
+_QUALIFIED = {"leaf.INV": 1}
+
+
+def _comb_rtl(op: str) -> str:
+    return (
+        _LEAF_RTL
+        + "module top(input a, input b, output reg z);\n"
+        + "  wire bi;\n  leaf u(b, bi);\n"
+        + f"  always @* z = a {op} bi;\n"
+        + "endmodule\n"
+    )
+
+
+def _seq_rtl(expr: str) -> str:
+    return (
+        _LEAF_RTL
+        + "module top(input clk, input di, output reg q);\n"
+        + "  wire t;\n  leaf u(di, t);\n"
+        + f"  always @(posedge clk) q <= {expr};\n"
+        + "endmodule\n"
+    )
+
+
+def _run_equiv_request(tmp_path, gold_rtl, gate_rtl, gold_params, gate_params):
+    (tmp_path / "gold.v").write_text(gold_rtl, encoding="utf-8")
+    (tmp_path / "gate.v").write_text(gate_rtl, encoding="utf-8")
+    request = {
+        "engine": "yosys",
+        "gold": {"sources": ["gold.v"], "top": "top", "parameters": gold_params},
+        "gate": {"sources": ["gate.v"], "top": "top", "parameters": gate_params},
+    }
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    return equiv.run_equiv(str(path))
+
+
+def test_combinational_script_elaborates_each_side_before_proc(tmp_path):
+    """Per side: read (deferred) -> chparam -> `hierarchy` -> `proc` ->
+    `flatten`, so `proc` lowers the elaborated design and the sequential-scope
+    guard sees real `$dff` cells."""
+    for name in ("gold", "gate"):
+        (tmp_path / f"{name}.v").write_text(_comb_rtl("&"), encoding="utf-8")
+    side = lambda name: {  # noqa: E731
+        "sources": [str(tmp_path / f"{name}.v")],
+        "top": "top",
+        "parameters": _QUALIFIED,
+    }
+    script = tmp_path / "comb.ys"
+    equiv._write_script(
+        script_path=str(script),
+        gold=side("gold"),
+        gate=side("gate"),
+        port_map={},
+        netlist_path=str(tmp_path / "comb.v"),
+        sat_timeout_s=30,
+    )
+    lines = script.read_text(encoding="utf-8").splitlines()
+    start = 0
+    sides = 0
+    for end, line in enumerate(lines):
+        if not line.startswith("design -stash"):
+            continue
+        sides += 1
+        section = lines[start:end]
+        start = end + 1
+        order = [
+            next(i for i, ln in enumerate(section) if ln.startswith(prefix))
+            for prefix in (
+                "read_verilog -defer",
+                "chparam -set INV 1 leaf",
+                "hierarchy -check -top top",
+                "proc",
+                "flatten",
+            )
+        ]
+        assert order == sorted(order), section
+    assert sides == 2
+
+
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys not installed")
+def test_qualified_override_inequivalent_pair_is_not_vacuously_equivalent(tmp_path):
+    """Issue #9770 repro (a): z = a & bi vs z = a | bi, same `leaf.INV`."""
+    report = _run_equiv_request(
+        tmp_path, _comb_rtl("&"), _comb_rtl("|"), _QUALIFIED, _QUALIFIED
+    )
+
+    assert report["status"] == "counterexample"
+    assert report["counterexample"]["diverging_outputs"] == ["z"]
+
+
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys not installed")
+def test_qualified_override_is_applied_and_compared_not_ignored(tmp_path):
+    """Positive/negative controls: with `leaf.INV=1` on gold only, gold's
+    `leaf` inverts, so a gate that inverts inline is equivalent and one that
+    passes the signal through is not."""
+    gate_inverting = "module top(input a, input b, output reg z);\n"
+    gate_inverting += "  always @* z = a & ~b;\nendmodule\n"
+    gate_passthru = gate_inverting.replace("a & ~b", "a & b")
+
+    same = _run_equiv_request(tmp_path, _comb_rtl("&"), gate_inverting, _QUALIFIED, {})
+    assert same["status"] == "equivalent"
+
+    differs = _run_equiv_request(
+        tmp_path, _comb_rtl("&"), gate_passthru, _QUALIFIED, {}
+    )
+    assert differs["status"] == "counterexample"
+
+
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys not installed")
+def test_qualified_override_clocked_pair_hits_sequential_scope_error(tmp_path):
+    """Issue #9770 repro (b): the `select -assert-none` guard needs elaborated
+    `$dff` cells to fire; it must, not report a vacuous proof."""
+    with pytest.raises(equiv.EquivError, match="combinational-only MVP"):
+        _run_equiv_request(
+            tmp_path, _seq_rtl("t"), _seq_rtl("~t"), _QUALIFIED, _QUALIFIED
+        )

@@ -6,6 +6,8 @@ PDK's own runset fails -- `contact_OFFGRID` on a guard-ring contact and
 `SB.4`/`SB.10` on a SAB-blocked poly resistor -- because the curated deck
 transcribed none of `geom.drc`'s `OFFGRID` group nor `sab.drc`'s `SB.*` group.
 The gf180mcu twin of the sky130 report #2642 (`tests/test_drc_offgrid.py`).
+Every SAB fixture other than `sab.area.1`'s own is at least 2um^2, so that
+rule stays out of the other rules' counts.
 """
 
 from __future__ import annotations
@@ -97,7 +99,10 @@ def _sb_report(tmp_path, name, shapes):
 
 def test_sab_to_contact_spacing_sb4(tmp_path):
     """SAB 0.10um from a contact reports SB.4; 0.20um is clean."""
-    sab = {SAB: [kdb.Box(0, 0, 1000, 1000)], METAL1: [kdb.Box(1050, 300, 1700, 720)]}
+    sab = {
+        SAB: [kdb.Box(-2000, 0, 1000, 1000)],
+        METAL1: [kdb.Box(1050, 300, 1700, 720)],
+    }
     near = _sb_report(
         tmp_path, "near", {**sab, CONTACT: [kdb.Box(1100, 400, 1320, 620)]}
     )
@@ -114,7 +119,7 @@ def test_poly_extension_beyond_sab_sb10(tmp_path):
     The SAB is deliberately taller than the poly (it overhangs sideways, as
     on a real SAB-blocked resistor): that overhang must not be reported.
     """
-    sab = {SAB: [kdb.Box(0, 0, 1000, 1000)]}
+    sab = {SAB: [kdb.Box(0, 0, 1000, 3000)]}
     short = _sb_report(
         tmp_path, "short", {**sab, POLY2: [kdb.Box(-200, 300, 1200, 700)]}
     )
@@ -125,15 +130,60 @@ def test_poly_extension_beyond_sab_sb10(tmp_path):
 
 
 def test_sab_width_and_space(tmp_path):
-    narrow = _sb_report(tmp_path, "narrow", {SAB: [kdb.Box(0, 0, 300, 1000)]})
+    narrow = _sb_report(tmp_path, "narrow", {SAB: [kdb.Box(0, 0, 300, 10_000)]})
     close = _sb_report(
         tmp_path,
         "close",
-        {SAB: [kdb.Box(0, 0, 1000, 1000), kdb.Box(1300, 0, 2300, 1000)]},
+        {SAB: [kdb.Box(0, 0, 2000, 1500), kdb.Box(2300, 0, 4300, 1500)]},
     )
 
     assert narrow["rule_counts"] == {"sab.width.1": 1}
     assert close["rule_counts"] == {"sab.space.1": 1}
+
+
+def test_sab_min_area_sb13(tmp_path):
+    """A SAB rectangle under 2um^2 reports SB.13; exactly 2um^2 is clean.
+
+    Both rectangles clear `SB.1` (0.42um), so `sab.area.1` is the only SAB
+    rule that can fire. The runset measures `sab.outside(otp_mk)`; OTP_MK is
+    not a curated layer, so every SAB shape is checked.
+    """
+    small = _sb_report(tmp_path, "small", {SAB: [kdb.Box(0, 0, 1990, 1000)]})
+    exact = _sb_report(tmp_path, "exact", {SAB: [kdb.Box(0, 0, 2000, 1000)]})
+
+    assert small["rule_counts"] == {"sab.area.1": 1}
+    assert {(v["check"], v["layer"]) for v in small["violations"]} == {("area", "SAB")}
+    assert exact["status"] == "clean"
+    assert "sab.area.1" in exact["coverage"]["rules_checked"]
+
+
+def test_sab_area_is_reported_per_polygon(tmp_path):
+    """Two under-area SAB shapes far apart are two SB.13 findings; one
+    larger shape beside them is not reported."""
+    report = _sb_report(
+        tmp_path,
+        "two",
+        {
+            SAB: [
+                kdb.Box(0, 0, 1000, 1000),
+                kdb.Box(5000, 0, 6000, 1500),
+                kdb.Box(10_000, 0, 12_000, 1000),
+            ]
+        },
+    )
+
+    assert report["rule_counts"] == {"sab.area.1": 2}
+
+
+def test_sb13_is_registered_with_sab_provenance():
+    rule = {rule.id: rule for rule in get_deck("gf180mcu")}["sab.area.1"]
+
+    assert rule.check == "area"
+    assert rule.layer == SAB
+    assert rule.area_min_dbu2 == 2_000_000
+    assert rule.provenance is not None
+    assert rule.provenance.rule_id == "SB.13"
+    assert rule.provenance.source_path.endswith("/rule_decks/sab.rb")
 
 
 def test_stream_without_sab_is_clean_with_sb_rules_inapplicable(tmp_path):

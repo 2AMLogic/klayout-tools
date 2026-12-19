@@ -25,6 +25,7 @@ real reasons, recorded in :func:`fold_spice_continuations`.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Iterator
 
 #: The package's shared inline-comment rule, as one pattern for every
 #: netlist reader (issue #5417). Two markers:
@@ -97,8 +98,13 @@ def strip_spice_inline_comment(line: str) -> str:
     return _SPICE_INLINE_COMMENT.split(line, maxsplit=1)[0].rstrip()
 
 
-def fold_spice_continuations(lines: list[str]) -> list[str]:
+def fold_spice_continuations(
+    lines: list[str], *, strip_continued_comment: bool = False
+) -> list[str]:
     """Fold SPICE ``+`` continuation lines onto the entry they continue.
+
+    With ``strip_continued_comment``, an inline comment on one physical line
+    ends before the continuation starts. Comments on standalone lines survive.
 
     ``lines`` is whatever a caller's own pre-pass has already produced (raw
     lines, comment-stripped lines, or comment-stripped-and-filtered lines --
@@ -121,7 +127,52 @@ def fold_spice_continuations(lines: list[str]) -> list[str]:
     for line in lines:
         stripped = line.lstrip()
         if stripped.startswith("+") and folded:
-            folded[-1] = f"{folded[-1]} {stripped[1:].strip()}"
+            previous = folded[-1]
+            if strip_continued_comment:
+                previous = strip_spice_inline_comment(previous)
+            folded[-1] = f"{previous} {stripped[1:].strip()}"
         else:
             folded.append(line)
     return folded
+
+
+def logical_lines(text: str) -> list[str]:
+    """Netlist lines with ``+`` continuations joined and comments removed.
+
+    The alter scanner and device-multiplier lint use this pre-pass (#5779)
+    to read cards. Each line is stripped, a blank or full-line ``*``
+    comment is dropped, :func:`strip_spice_inline_comment` removes an inline
+    comment, and :func:`fold_spice_continuations` joins the ``+`` lines. An
+    orphan ``+`` continuation (nothing above it to fold onto) is dropped, as
+    ``sim.py`` has always done -- see :func:`fold_spice_continuations` for why
+    that choice stays per-caller.
+
+    Deliberately lexical, not a complete SPICE parser: ``.include``/``.lib``
+    are not followed, and a ``$`` glued to the next token
+    (``.include $PDK_ROOT/...``) survives, per the shared inline-comment rule.
+    """
+    kept: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("*"):
+            continue
+        line = strip_spice_inline_comment(line)
+        if line:
+            kept.append(line)
+    return [line for line in fold_spice_continuations(kept) if not line.startswith("+")]
+
+
+def circuit_lines(lines: Iterable[str]) -> Iterator[str]:
+    """Yield nonblank, stripped cards outside ngspice control blocks."""
+    in_control = False
+    for line in lines:
+        card = line.strip()
+        if not card:
+            continue
+        keyword = card.split(None, 1)[0].lower()
+        if keyword == ".control":
+            in_control = True
+        elif keyword == ".endc":
+            in_control = False
+        elif not in_control:
+            yield card

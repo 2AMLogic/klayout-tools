@@ -166,3 +166,49 @@ def test_run_lvs_anchoring_discloses_layout_only_pins(tmp_path):
         if m["category"] == "topology.top_level_pins_anchored"
     ]
     assert "layout_only_pins" not in clean_entry["details"]
+
+
+#: The swapped-pairing fixture with both units' tie node named on each side
+#: (`LO` on the layout, the reference constant `__CONST0__` on the reference)
+#: so `hints.constant_nets` has a pair to bind.
+_TIED_REPEATED_LABEL_LAYOUT_SPICE = _REPEATED_LABEL_LAYOUT_SPICE.replace(
+    "VSS VSS nfet", "LO VSS nfet"
+)
+_TIED_REPEATED_LABEL_REFERENCE_SPICE = _REPEATED_LABEL_REFERENCE_SPICE.replace(
+    "VSS VSS nfet", "__CONST0__ VSS nfet"
+)
+
+
+def test_run_lvs_constant_nets_replayed_on_repeated_label_retry(tmp_path, monkeypatch):
+    """Issue #8811: the repeated-label retry builds its comparer through the
+    same setup as the first pass and the tolerance retry, so the caller's
+    `hints.constant_nets` bindings are re-applied on a fresh comparer for the
+    retry too -- a retry that dropped them would decide on topology alone."""
+    from klayout_tools import lvs as lvs_module
+
+    applied = []
+    real = lvs_module._apply_constant_nets
+
+    def spy(comparer, *args, **kwargs):
+        result = real(comparer, *args, **kwargs)
+        applied.append((comparer, len(result[0])))
+        return result
+
+    monkeypatch.setattr(lvs_module, "_apply_constant_nets", spy)
+
+    report = _tolerance_report(
+        tmp_path,
+        _TIED_REPEATED_LABEL_LAYOUT_SPICE,
+        _TIED_REPEATED_LABEL_REFERENCE_SPICE,
+        top="top",
+        options={"anchor_top_level_pins": True},
+        hints={"constant_nets": {"__CONST0__": "LO"}},
+    )
+
+    assert [count for _, count in applied] == [1, 1]  # first pass + retry pass
+    assert applied[0][0] is not applied[1][0]  # each pass on its own comparer
+    assert report["status"] == "match"
+    assert any(
+        "repeated_label_pin_families" in (m.get("details") or {})
+        for m in report["mismatches"]
+    )

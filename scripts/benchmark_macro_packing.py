@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Compare macro placements under a time budget or a seeded search work limit."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import time
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+
+import search_macro_packing as floorplan
+import verify_macro_packing as verifier
+from search_macro_packing import (
+    case_orientations,
+    compact_column,
+    hpwl_nm,
+    load_nets,
+)
+
+from klayout_tools import gen_compose_compact
+
+DATA = Path(__file__).resolve().parents[1] / "benchmarks" / "macro-packing"
+DEFAULT_BUDGET_NS = 1_000_000_000
+
+
+def replay(path: Path) -> list[verifier.Placement]:
+    # Sorting keeps duplicate and unknown IDs visible to the verifier.
+    return sorted(verifier.load_placement(path), key=lambda row: row.id)
+
+
+def measure(
+    case: verifier.Case,
+    candidate: Callable[[], list[verifier.Placement]],
+    budget_ns: int,
+    clock: Callable[[], int] = time.monotonic_ns,
+) -> dict:
+    """Time one candidate through verification. Only credit a verdict before expiry."""
+    start = clock()
+    verdict = verifier.verify(case, candidate()) if budget_ns > 0 else None
+    elapsed = clock() - start
+    row = {
+        "status": "unresolved_feasibility",
+        "elapsed_ns": elapsed,
+        "first_legal_ns": None,
+        "first_target_ns": None,
+        "score": None,
+        "violations": verdict["violations"] if verdict else [],
+    }
+    if verdict is None or elapsed >= budget_ns:
+        return row
+    if not verdict["geometry_legal"]:
+        row["status"] = "rejected"
+        return row
+    row.update(
+        status="legal",
+        first_legal_ns=elapsed,
+        first_target_ns=elapsed if verdict["target_met"] else None,
+        score={
+            key: verdict[key]
+            for key in (
+                "bbox_nm",
+                "occupied_area_nm2",
+                "enclosing_area_nm2",
+                "open_area_nm2",
+                "open_fraction",
+                "target_met",
+            )
+        },
+    )
+    return row
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def benchmark(budget_ns: int) -> dict:
+    runner_sha = sha256(Path(__file__))
+    column_sha = sha256(Path(gen_compose_compact.__file__))
+    rows = []
+    for stem in ("small", "gf180"):
+        manifest = DATA / f"{stem}-case.json"
+        witness = DATA / f"{stem}-placement.csv"
+        case = verifier.load_case(manifest)
+        common = {
+            "case_id": case.case_id,
+            "case_manifest": manifest.name,
+            "case_sha256": sha256(manifest),
+            "seed": "deterministic",
+            "budget_ns": budget_ns,
+        }
+        rows.append(
+            {
+                **common,
+                "engine": "explicit_replay",
+                "engine_sha256": runner_sha,
+                "timing_kind": "replay_and_verification",
+                "placement_csv": witness.name,
+                "placement_sha256": sha256(witness),
+                **measure(case, partial(replay, witness), budget_ns),
+            }
+        )
+        rows.append(
+            {
+                **common,
+                "engine": "compact_column",
+                "engine_sha256": column_sha,
+                "timing_kind": "placement_and_verification",
+                **measure(case, partial(compact_column, case), budget_ns),
+            }
+        )
+    return {
+        "schema_version": 1,
+        "runner_sha256": runner_sha,
+        "verifier_sha256": sha256(Path(verifier.__file__)),
+        "constraints": {
+            "coordinate_frame": "absolute lower-left corners in nm",
+            "order": "ascending string ID",
+            "orientation": "translation only",
+            "column_anchor": "core lower-left corner",
+            "column_grid_nm": 1,
+        },
+        "rows": rows,
+    }
+
+
+def floorplan_benchmark(seed: int, work_limit: int) -> dict:
+    """Compare equal attempt counts; wall time is an observation, never a cutoff."""
+    directory = DATA / "cryochar"
+    pins = directory / "core-pins.csv"
+    nets = load_nets(pins)
+    rows = []
+    for stem in ("carrier", "isolated-ring"):
+        manifest = directory / f"{stem}-case.json"
+        witness = directory / f"{stem}-placement.csv"
+        case = verifier.load_case(manifest)
+        scorer = partial(hpwl_nm, nets, orientations=case_orientations(case))
+        for engine, start, attempts in [
+            ("compact_column", "column", 0),
+            ("explicit_replay", "witness", 0),
+            ("maxrects", "column", work_limit),
+            ("maxrects", "witness", work_limit),
+            ("maxrects", "expanded_witness", work_limit),
+            ("pair_exchange", "witness", work_limit),
+        ]:
+            t0 = time.monotonic_ns()
+            initial = compact_column(case) if start == "column" else replay(witness)
+            if start == "expanded_witness":
+                initial = [
+                    verifier.Placement(
+                        p.id, 105 * p.x // 100, 105 * p.y // 100, p.width, p.height
+                    )
+                    for p in initial
+                ]
+            result = floorplan.search(
+                case,
+                seed=seed,
+                work_limit=attempts,
+                initial=initial,
+                engine="pair_exchange" if engine == "pair_exchange" else "maxrects",
+                tie_break=scorer,
+            )
+            elapsed = time.monotonic_ns() - t0
+            rows.append(
+                {
+                    "case_id": case.case_id,
+                    "case_manifest": manifest.name,
+                    "case_sha256": sha256(manifest),
+                    "engine": engine,
+                    "initial": start,
+                    "seed": seed,
+                    "work_limit": attempts,
+                    "elapsed_ns": elapsed,
+                    "outcome": result.outcome,
+                    "best_trial": result.best_trial,
+                    "verification": result.verification,
+                    "hpwl_nm": scorer(result.rows) if result.rows else None,
+                    "initial_hpwl_nm": scorer(initial),
+                    "initial_verification": verifier.verify(case, initial),
+                    "placement_sha256": hashlib.sha256(
+                        floorplan.placement_csv(result.rows).encode()
+                    ).hexdigest()
+                    if result.rows
+                    else None,
+                }
+            )
+    return {
+        "schema_version": 1,
+        "regular_nets": len(nets),
+        "terminals": sum(map(len, nets)),
+        "pins_sha256": sha256(pins),
+        "runner_sha256": sha256(Path(__file__)),
+        "search_sha256": sha256(Path(floorplan.__file__)),
+        "column_sha256": sha256(Path(gen_compose_compact.__file__)),
+        "verifier_sha256": sha256(Path(verifier.__file__)),
+        "rows": rows,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--floorplan",
+        action="store_true",
+        help="run the two 45-macro work-limited comparisons",
+    )
+    parser.add_argument(
+        "--work-limit", type=int, default=256, help="attempts per floorplan search"
+    )
+    parser.add_argument("--seed", type=int, default=9278)
+    mode.add_argument(
+        "--budget-ns",
+        type=int,
+        default=DEFAULT_BUDGET_NS,
+        help="wall-clock budget per candidate including verification (default: 1 s)",
+    )
+    args = parser.parse_args()
+    if args.budget_ns < 0:
+        parser.error("--budget-ns must be nonnegative")
+    if args.work_limit < 0:
+        parser.error("--work-limit must be nonnegative")
+    result = (
+        floorplan_benchmark(args.seed, args.work_limit)
+        if args.floorplan
+        else benchmark(args.budget_ns)
+    )
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

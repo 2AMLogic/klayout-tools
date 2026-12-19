@@ -25,21 +25,102 @@
 # per the operator's RETIRE decision on #4608 — there is no Python left in
 # this repo at all now.
 #
-# What is still live here: `_find_repo_root`, used by agent-spawn.sh and
-# agent-wait.sh. `run_loom_tool` survives only as a loud, non-silent failure
+# What is still live here: `_find_repo_root`, THE project-root resolver every
+# shipped script and guard goes through (agent-spawn.sh, agent-wait.sh,
+# spawn-worker.sh, lib/script-helper.sh, the guards, the clean/cleanup/…
+# stubs), and `_find_workspace_root_from`, the ONE `.loom`-directory walk the
+# lifecycle entry points and lib/live-daemon-guard.sh resolve their workspace
+# through (#17153). `run_loom_tool` survives only as a loud, non-silent failure
 # shim so an out-of-tree script in a repo carrying an older Loom install gets an
 # actionable "use loom-daemon <cmd>" message instead of an opaque
 # `python3: No module named loom_tools`.
 #
 # See docs/adr/0013-loom-tools-python-retirement.md.
 
-# Find the repository root from the script location
+# _find_repo_root — echo the PROJECT root: the repo the caller is working in.
+# Returns 1 with nothing on stdout when neither tier resolves, so the caller
+# chooses its own fallback (every caller already has one).
+#
+# Resolution is independent of where this library, or the script that sourced
+# it, lives. In a linked install `.loom/scripts` is a symlink into the
+# machine's Loom payload, so a walk up from the script directory lands in the
+# INSTALL and answers with it (#16397, parent #16387). One rule, two tiers:
+#
+#   1. $LOOM_PROJECT_ROOT — the worktree-aware workspace root the hook wiring
+#      hands every hook (defaults/hooks/hook-wiring.sh, init/hook_wiring.rs).
+#   2. `git rev-parse --show-toplevel` from the cwd — the caller's own git
+#      root. Inside a linked worktree that is the worktree itself, which is
+#      what a copy-mode install already yielded from `<worktree>/.loom/scripts/..`.
+#
+# Takes no argument on purpose: a caller that passes its own script directory
+# is reintroducing the location-dependence this function exists to remove.
 _find_repo_root() {
-    local dir="${1:-$(pwd)}"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
+    if [[ -n "${LOOM_PROJECT_ROOT:-}" ]]; then
+        echo "$LOOM_PROJECT_ROOT"
+        return 0
+    fi
+    local root
+    root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+    [[ -n "$root" ]] || return 1
+    echo "$root"
+}
+
+# _find_guard_root — echo the root a GUARD HOOK trusts. Same tier 1 as
+# _find_repo_root, but tier 2 is the MAIN checkout (`git rev-parse
+# --path-format=absolute --git-common-dir`, then its parent — the rule
+# hook-wiring.sh uses), never the cwd's worktree. A linked worktree is
+# agent-writable, so a guard resolving its replacement
+# (`<root>/.claude/skills/repo/hooks/guard-destructive.sh`) or its toggles
+# (`<root>/.loom/config.json`) from it would read files planted by the agent
+# the guard constrains. Only guards call this; ordinary scripts keep
+# _find_repo_root so they still act on the worktree they run in.
+_find_guard_root() {
+    if [[ -n "${LOOM_PROJECT_ROOT:-}" ]]; then
+        echo "$LOOM_PROJECT_ROOT"
+        return 0
+    fi
+    local common root
+    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+    [[ -n "$common" ]] || return 1
+    root="$(cd "$common/.." 2>/dev/null && pwd -P)" || return 1
+    [[ -n "$root" ]] || return 1
+    echo "$root"
+}
+
+# _find_workspace_root_from [<dir>] — echo the LOOM WORKSPACE root: walk up
+# from <dir> (default $PWD) and stop at the first of
+#
+#   * a `.loom` DIRECTORY -> that dir is the workspace root, or
+#   * a `.git` FILE       -> a linked worktree, whose gitdir names the MAIN
+#                           checkout; that checkout is the root when IT has a
+#                           `.loom/`.
+#
+# One body for every entry point that gates on a `.loom` directory —
+# .loom/bin/loom, cli/loom-{start,stop,status,logs,help}.sh, start-/stop-
+# daemon.sh, cli/loom-daemon-stop.sh, probe-tokens.sh,
+# cli/safehoused-service.sh and lib/live-daemon-guard.sh — where eleven
+# private copies of this walk used to drift (#17153). The Rust port that
+# keeps parity with it is daemon_start::paths::find_repo_root.
+#
+# NOT _find_repo_root, on purpose (#13421 option (a)): that resolver answers
+# the PROJECT root (git toplevel / $LOOM_PROJECT_ROOT) and a `.loom` directory
+# is no signal at all there (#16397). Here the `.loom`-only match IS the
+# contract — the suites build workspaces from a bare `.loom/` — and the origin
+# is $PWD or an explicit <dir>, never this library's own location.
+#
+# Prints the root and returns 0; returns 1 with nothing on stdout when the
+# walk finds neither. Not-found is the caller's to shape: a `set -e` script
+# writes `REPO_ROOT="$(_find_workspace_root_from || true)"` and tests -z.
+_find_workspace_root_from() {
+    local dir="${1:-$PWD}" gitdir main_repo
+    while [[ -n "$dir" && "$dir" != "/" ]]; do
+        if [[ -d "$dir/.loom" ]]; then printf '%s\n' "$dir"; return 0; fi
+        if [[ -f "$dir/.git" ]]; then
+            gitdir=$(sed 's/^gitdir: //' "$dir/.git" 2>/dev/null)
+            if [[ -n "$gitdir" ]]; then
+                main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
+                if [[ -d "$main_repo/.loom" ]]; then printf '%s\n' "$main_repo"; return 0; fi
+            fi
         fi
         dir="$(dirname "$dir")"
     done

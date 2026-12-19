@@ -17,10 +17,12 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_mos_stack_params,
     declare_ring_implant_params,
 )
+from ._ring_frame_params import declare_ring_gap_params
 
 
 def _declare_flavor_and_width_params(pcell: Any) -> None:
@@ -34,8 +36,8 @@ def _declare_flavor_and_width_params(pcell: Any) -> None:
         "'' (default, no marker drawn) or a name the resolved PDK "
         "family's role-layer table recognises (e.g. 'hvi' on sky130, "
         "'medium_voltage' on gf180mcu) -- see mos_array's equivalent "
-        "param. A name the family doesn't recognise draws nothing and "
-        "is reported via drc_hints.notes",
+        "param. An unrecognised name on a family with a flavour table "
+        "fails with GenError listing the accepted names",
         default="",
     )
     pcell.param(
@@ -59,6 +61,7 @@ def _declare_flavor_mark_params(pcell: Any, kdb: Any, default_margin_um: float) 
         "layer, sized to enclose the finger array (only used when "
         "voltage_flavor_mark_present)",
         default=kdb.LayerInfo(0, 0),
+        hidden=True,
     )
     pcell.param(
         "voltage_flavor_mark_present",
@@ -66,6 +69,7 @@ def _declare_flavor_mark_params(pcell: Any, kdb: Any, default_margin_um: float) 
         "Whether voltage_flavor_mark_layer is a real layer resolved "
         "for params.voltage_flavor on this PDK family",
         default=False,
+        hidden=True,
     )
     pcell.param(
         "voltage_flavor_extra_mark_layer",
@@ -73,6 +77,7 @@ def _declare_flavor_mark_params(pcell: Any, kdb: Any, default_margin_um: float) 
         "Second voltage_flavor marker layer drawn over the same box "
         "(only used when voltage_flavor_extra_mark_present)",
         default=kdb.LayerInfo(0, 0),
+        hidden=True,
     )
     pcell.param(
         "voltage_flavor_extra_mark_present",
@@ -80,6 +85,7 @@ def _declare_flavor_mark_params(pcell: Any, kdb: Any, default_margin_um: float) 
         "Whether voltage_flavor_extra_mark_layer is a real layer "
         "resolved for params.voltage_flavor on this PDK family",
         default=False,
+        hidden=True,
     )
     pcell.param(
         "voltage_flavor_mark_margin_um",
@@ -87,6 +93,7 @@ def _declare_flavor_mark_params(pcell: Any, kdb: Any, default_margin_um: float) 
         "Harness-resolved margin the voltage_flavor marker box grows "
         "beyond the finger array's active footprint",
         default=default_margin_um,
+        hidden=True,
     )
 
 
@@ -131,12 +138,11 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _clamp_cut_boxes,
         _esd_device_layout,
         _insert_boxes,
-        _insert_implant_ring,
-        _insert_ring,
-        _shift_box,
     )
 
-    class _EsdDevicePCell(kdb.PCellDeclarationHelper):
+    from ._ring_shapes import _draw_composed_guard_ring
+
+    class _EsdDevicePCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Grounded-gate multi-finger ESD protection MOS (issue #569): one
         multi-finger unit device (see :func:`_mos_unit_layout` -- ``fingers``
         gate stripes across a shared diffusion, the standard ggNMOS ESD-clamp
@@ -157,7 +163,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         default ``flavor="nfet"`` case).
 
         Draws two optional marker layers, neither DRC-checked by either
-        curated deck (see :data:`_PDK_ROLE_LAYERS`'s ``esd_mark``/
+        curated deck (see :data:`PDK_ROLE_LAYERS`'s ``esd_mark``/
         ``salicide_block`` role comments for citations and the sky130 gap):
         ``esd_mark`` (always drawn when the resolved family has one -- an
         unconditional device-class marker, mirroring ``bjt_mark``'s own
@@ -168,9 +174,36 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         `_bjt_unit_layout` already documents for its own device).
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
+        active_layer: kdb.LayerInfo
+        add_guard_ring: bool
+        bottom_endcap_um: float
+        contact_fixed_size_um: float
+        contact_gate_offset_um: float
+        contact_layer: kdb.LayerInfo
+        esd_mark_layer: kdb.LayerInfo
+        esd_mark_present: bool
+        finger_width_um: float
+        fingers: int
+        gate_contact: bool
+        l_um: float
+        metal_layer: kdb.LayerInfo
+        poly_layer: kdb.LayerInfo
+        ring_gap_offset_um: float
+        ring_gap_side: str
+        ring_gap_um: float
+        ring_padding_um: float
+        salicide_block: bool
+        salicide_block_layer: kdb.LayerInfo
+        salicide_block_present: bool
+        sd_implant_layer: kdb.LayerInfo
+        sd_implant_margin_um: float
+        sd_implant_present: bool
+        tap_layer: kdb.LayerInfo
+        top_endcap_um: float
 
         def __init__(self) -> None:
             super().__init__()
@@ -193,26 +226,8 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Enclose the device in an automatically-sized tap ring",
                 default=True,
             )
-            self.param(
-                "ring_gap_side",
-                self.TypeString,
-                "Cut one routing opening through the tap ring on this side: "
-                "'' (default, closed ring), 'N', 'S', 'E' or 'W'",
-                default="",
-            )
-            self.param(
-                "ring_gap_um",
-                self.TypeDouble,
-                "Length of the tap-ring opening along its side (um), when "
-                "ring_gap_side is set",
-                default=0.0,
-            )
-            self.param(
-                "ring_gap_offset_um",
-                self.TypeDouble,
-                "Shift of the tap-ring opening from its side's midpoint (um): "
-                "+x on 'N'/'S', +y on 'E'/'W'",
-                default=0.0,
+            declare_ring_gap_params(
+                self, ring_noun="tap ring", opening_noun="tap-ring opening"
             )
             self.param(
                 "ring_padding_um",
@@ -234,7 +249,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.TypeBoolean,
                 "Draw the PDK's salicide-block layer over the finger array "
                 "on families that curate one (see the esd_mark/salicide_block "
-                "role comments in _PDK_ROLE_LAYERS)",
+                "role comments in PDK_ROLE_LAYERS)",
                 default=False,
             )
             _declare_flavor_and_width_params(self)
@@ -245,6 +260,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.TypeLayer,
                 "Tap ring drawing layer",
                 default=kdb.LayerInfo(0, 0),
+                hidden=True,
             )
             self.param(
                 "esd_mark_layer",
@@ -252,12 +268,14 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "ESD device-class marker drawing layer (only used when "
                 "esd_mark_present)",
                 default=kdb.LayerInfo(0, 0),
+                hidden=True,
             )
             self.param(
                 "esd_mark_present",
                 self.TypeBoolean,
                 "Whether esd_mark_layer is a real layer this PDK family cites",
                 default=False,
+                hidden=True,
             )
             self.param(
                 "salicide_block_layer",
@@ -265,12 +283,14 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Salicide-block drawing layer (only used when "
                 "salicide_block_present and params.salicide_block)",
                 default=kdb.LayerInfo(0, 0),
+                hidden=True,
             )
             self.param(
                 "salicide_block_present",
                 self.TypeBoolean,
                 "Whether salicide_block_layer is a real layer this PDK family cites",
                 default=False,
+                hidden=True,
             )
             _declare_flavor_mark_params(self, kdb, WELL_ENCLOSURE_MARGIN_UM)
             self.param(
@@ -279,6 +299,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Whether sd_implant_layer is a real layer this PDK family "
                 "needs over the unit device's own active body",
                 default=False,
+                hidden=True,
             )
             self.param(
                 "sd_implant_margin_um",
@@ -287,6 +308,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "beyond the unit device's own active box (only used when "
                 "sd_implant_present)",
                 default=0.0,
+                hidden=True,
             )
             declare_ring_implant_params(self, kdb)
 
@@ -352,60 +374,20 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 _insert_boxes(self.cell, li_block, dbu, unit_boxes["active"])
 
             if info["ring"] is not None and self.add_guard_ring:
-                li_tap = self.layout.layer(self.tap_layer)
-                ox, oy = info["ring_offset_um"]
-                ring = info["ring"]
-                gap_box = (
-                    _shift_box(ring["gap"]["box_um"], ox, oy)
-                    if ring["gap"] is not None
-                    else None
-                )
-                _insert_ring(
-                    self.cell,
-                    li_tap,
-                    dbu,
-                    _shift_box(ring["outer_box_um"], ox, oy),
-                    _shift_box(ring["inner_box_um"], ox, oy),
-                    gap_box,
-                    self.mfg_grid_um,
-                )
-                _insert_ring(
-                    self.cell,
-                    li_metal,
-                    dbu,
-                    _shift_box(ring["outer_box_um"], ox, oy),
-                    _shift_box(ring["inner_box_um"], ox, oy),
-                    gap_box,
-                    self.mfg_grid_um,
-                )
-                _insert_boxes(
-                    self.cell, li_contact, dbu, ring["contact_boxes_um"], ox, oy
-                )
                 # Deliberately no well tie drawn around the ring here (unlike
                 # `_GuardRingPCell`'s own `add_well` default, and unlike
                 # `diff_pair`'s `flavor="pfet"` case) -- see this class's own
                 # docstring and `_esd_device_layer_params`'s for why: it
                 # would enclose this always-NMOS device in an Nwell and
                 # misclassify it as `pfet` under `klt extract`.
-                if self.ring_implant_present:
-                    # Tracks the tap ring, extended `ring_implant_margin_um`
-                    # past every edge of it (issue #2369's NP.5b/PP.5b
-                    # extension-beyond-COMP fix to #1580's originally
-                    # coincident implant) -- always the substrate-tie doping
-                    # (never the well-tie one), since this ring never
-                    # encloses a well (see the no-well-tie note directly
-                    # above).
-                    _insert_implant_ring(
-                        self.cell,
-                        self.layout.layer(self.ring_implant_layer),
-                        dbu,
-                        _shift_box(ring["outer_box_um"], ox, oy),
-                        _shift_box(ring["inner_box_um"], ox, oy),
-                        gap_box,
-                        ring["gap"]["side"] if ring["gap"] is not None else None,
-                        self.ring_implant_margin_um,
-                        self.mfg_grid_um,
-                    )
+                _draw_composed_guard_ring(
+                    self,
+                    self.layout.layer(self.tap_layer),
+                    li_metal,
+                    li_contact,
+                    dbu,
+                    info,
+                )
 
             # Issue #2585: clamp every cut on a fixed-size cut/via layer down
             # to that size, inside the unchanged generic-budget layout.

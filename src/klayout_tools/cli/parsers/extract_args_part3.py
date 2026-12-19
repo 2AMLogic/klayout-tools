@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 
-from ... import extract_batch, netlist_batch
+from ... import _batch_tree, extract_batch
+from ...extract_label_scope import LABEL_SCOPES
+from .._extract_passthrough_args import add_shared_arg
 
 
 def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
@@ -30,10 +32,30 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
         ),
     )
     extract_parser.add_argument(
+        "--safe-spice-names",
+        dest="safe_spice_names",
+        action="store_true",
+        default=False,
+        help=(
+            "rename every node and device-instance name of the written netlist "
+            "onto [A-Za-z0-9_] (issue #9207): an anonymous net '\\$6' becomes "
+            "'n_6', a merged-label net 'A|B' becomes 'A_B' and the device card "
+            "'M$1' becomes 'M_1', so an external ngspice .control block can "
+            "name an internal node voltage or a device current that today only "
+            "parses. Model names, parameters, subcircuit names and comments are "
+            "never touched; a rename landing on an existing name takes a "
+            "_dup<n> suffix. Each nets[]/devices[] entry gains spice_name "
+            "(parasitics.nets[] carries it with or without the flag) and the "
+            "additive safe_spice_names block lists every rename; the "
+            "$N-numbering caveat applies to the renamed nets too (pin a probe "
+            "with nets[].structural_id). Cannot be combined with --no-netlist "
+            "or --subcircuit/--subcircuit-output. Off by default -- "
+            "byte-identical to today's output."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--pin-source-cells",
-        dest="pin_source_cells",
-        default=None,
-        metavar="CELL[,CELL...]",
         help=(
             "comma-separated cell name(s) whose own drawn pin-name labels "
             "(anywhere in the hierarchy, at any depth) declare genuine "
@@ -58,12 +80,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--deck-option",
-        dest="deck_options",
-        action="append",
-        default=None,
-        metavar="KEY=VALUE",
         help=(
             "select a caller-visible flavour of a deck's shared-geometry "
             "device family (issue #595), as KEY=VALUE; repeatable. Today's "
@@ -81,12 +100,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "flavour' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--label-layer",
-        dest="label_layers",
-        action="append",
-        default=None,
-        metavar="ROLE=LAYER/DATATYPE",
         help=(
             "read net/pin name text for one label ROLE from the given GDS "
             "layer/datatype instead of the one this --deck's curated default "
@@ -115,11 +131,28 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
         ),
     )
     extract_parser.add_argument(
-        "--device-model",
-        dest="device_models",
-        action="append",
+        "--label-scope",
+        dest="label_scope",
+        choices=list(LABEL_SCOPES),
         default=None,
-        metavar="CLASS=SUBCKT",
+        help=(
+            "name nets from the pin labels drawn directly in the top cell "
+            "only (issue #9298): text inside instanced sub-cells is ignored "
+            "instead of landing on whatever parent net touches it and joining "
+            "its string onto that net's name (A|Y between two labelled child "
+            "pins, a promoted A|Y pin, split-label findings for A and Y). "
+            "Extraction stays flat -- conductors, vias and devices are still "
+            "read recursively and the layout is inlined -- and a warning "
+            "says so; compare the result against a flat reference or klt lvs "
+            "options.flatten_reference. Echoed as the response's label_scope "
+            "field and replayed by --check --rerun. Omitted by default: "
+            "labels are read recursively, byte-identical to before this flag "
+            "existed. See docs/cli/extract.md, 'Top-cell label scope'."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--device-model",
         help=(
             "with --pdk/--pdk-root, write the bipolar device CLASS as an `X` "
             "call to the named PDK subcircuit SUBCKT (issue #4234), "
@@ -134,12 +167,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "docs/cli/extract.md."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--device-param",
-        dest="device_params",
-        action="append",
-        default=None,
-        metavar="CLASS:PARAM=NAME[:SUFFIX]",
         help=(
             "with --engine klayout-runset, carry the measured KLayout "
             "parameter PARAM of device CLASS onto every `X` call of that "
@@ -363,7 +393,7 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "recorded content_hash values, no extraction engine re-run. "
             "Combine with --rerun for full mode (re-run the extraction and "
             "diff verdict-bearing fields). Exits 0 if still consistent, 3 "
-            "if drifted -- see docs/cli/extract.md, '--check'"
+            "if drifted, or 4 if a recorded input is unavailable in cheap mode"
         ),
     )
     extract_parser.add_argument(
@@ -415,7 +445,7 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "uploaded as the job's input tree (default: the layout's git "
             "checkout). The layout must be a tracked file under it; the "
             f"uncompressed total is capped at "
-            f"{netlist_batch.MAX_BATCH_TREE_BYTES // (1024 * 1024)} MiB"
+            f"{_batch_tree.MAX_BATCH_TREE_BYTES // (1024 * 1024)} MiB"
         ),
     )
     extract_parser.add_argument(

@@ -16,7 +16,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-GUARD="$(cd "$SCRIPT_DIR/.." && pwd)/guard-loom-workflow.sh"
+GUARD="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)/guard-loom-workflow.sh"
 
 PASS=0
 FAIL=0
@@ -36,7 +36,10 @@ cat > "$STUB" <<'STUB'
 #!/usr/bin/env bash
 # The merge check asks the lexer first (#12236); "not a merge" keeps these cases about the scanner.
 [ "${1:-}" = command-analysis ] && exit 1
-printf '%s\n' "$*" >> "$STUB_CALLS"
+# An ambient LOOM_ROLE has the guard ask the role policy for every command (#8256); "allowed" keeps these cases about the scanner — a restricted role is denied outright when the check cannot answer.
+[ "${1:-}" = role-tool-policy ] && exit 0
+# Only the scanner's calls are recorded, so the "never invokes the scanner" assertion counts those alone.
+[ "${1:-}" = secret-scan ] && printf '%s\n' "$*" >> "$STUB_CALLS"
 case "$STUB_MODE" in
     found)
         echo "secret-scan: .loom/tokens.bak/a.token:1: anthropic-oauth (fp 0badf00d)" >&2

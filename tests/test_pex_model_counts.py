@@ -1,6 +1,7 @@
 """`klt pex`'s device-model tally and its "is the reference hierarchical?"
 companion, both of which read a device card as *nodes, then one model name,
-then ``name=value`` parameters* (issue #5461).
+then ``name=value`` parameters* behind an optional ``PARAMS:`` separator
+(issues #5461, #8205).
 
 ``tests/test_pex.py`` sits at its file-size ceiling, so the tokenizer
 regressions live here rather than beside the other ``_model_mismatch``
@@ -11,6 +12,7 @@ import pytest
 
 from klayout_tools.pex import (
     _device_model_counts,
+    _instantiated_model_counts,
     _model_mismatch,
     _reference_is_hierarchical,
 )
@@ -105,3 +107,85 @@ def test_unspaced_cards_are_unchanged():
         "M3 d g s b nfet_lv L=0.15u W=1u\n"
     )
     assert _device_model_counts(text) == {MODEL: (MODEL, 2), "nfet_lv": ("nfet_lv", 1)}
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "PARAMS: NRD=0.446154 NRS=0.446154",
+        "params: NRD=0.446154 NRS=0.446154",
+        "PARAMS: w = 1 l = 0.15",
+        "PARAMS:",
+    ],
+)
+def test_params_separator_is_not_the_model(tail):
+    """ngspice accepts an optional ``PARAMS:`` between a subcircuit call's
+    target and its parameter tail. It is positional -- no ``=`` -- so "the
+    model is the last token without ``=``" returned the separator itself
+    (issue #8205): the reference side lost the real device family, gained
+    ``PARAMS:``, and `klt pex` reported a ``model_mismatch`` between two
+    identical devices."""
+    card = f"XM1 d g s b {MODEL} {tail}\n"
+    assert _device_model_counts(card) == {MODEL: (MODEL, 1)}
+
+
+def test_marked_reference_no_longer_mismatches_unmarked_extracted(tmp_path):
+    reference = tmp_path / "ref.spice"
+    extracted = tmp_path / "ext.spice"
+    reference.write_text(f"XM1 d g s b {MODEL} PARAMS: NRD=0.446154 NRS=0.446154\n")
+    extracted.write_text(f"XM1 d g s b {MODEL} NRD=0.446154 NRS=0.446154\n")
+    assert (
+        _model_mismatch(
+            reference_netlist=str(reference), extracted_netlist=str(extracted)
+        )
+        is None
+    )
+
+
+def test_a_different_model_still_mismatches_behind_the_separator(tmp_path):
+    reference = tmp_path / "ref.spice"
+    extracted = tmp_path / "ext.spice"
+    lvt = f"{MODEL}_lvt"
+    reference.write_text(f"XM1 d g s b {lvt} PARAMS: NRD=0.446154 NRS=0.446154\n")
+    extracted.write_text(f"XM1 d g s b {MODEL} NRD=0.446154 NRS=0.446154\n")
+    mismatch = _model_mismatch(
+        reference_netlist=str(reference), extracted_netlist=str(extracted)
+    )
+    assert mismatch is not None
+    assert mismatch["kind"] == "model_set"
+    assert mismatch["reference_only"] == [lvt]
+    assert mismatch["extracted_only"] == [MODEL]
+
+
+def test_marked_call_into_a_local_subckt_is_a_hierarchy_edge():
+    """The same rule decides whether an `X` card targets a locally-defined
+    `.subckt`, so a marked call used to be tallied as a ``PARAMS:`` device of
+    its own and hidden from the hierarchy caveat."""
+    text = (
+        ".subckt inv a y vdd vss\n"
+        f"XM1 y a vss vss {MODEL} w=1 l=0.15\n"
+        ".ends\n"
+        ".subckt top in out vdd vss\n"
+        "Xi0 in out vdd vss inv PARAMS: w = 1\n"
+        "Xi1 in out vdd vss inv params: w=1\n"
+        ".ends\n"
+    )
+    assert _reference_is_hierarchical(text) is True
+    assert _instantiated_model_counts(text, "top") == {MODEL: (MODEL, 2)}
+
+
+@pytest.mark.parametrize(
+    "card, model",
+    [
+        ("Q1 c b e npn", "npn"),
+        ("X1 a b inv", "inv"),
+        ("M1 d g s b nfet PARAMS:", "nfet"),
+    ],
+)
+def test_a_card_without_assignments_still_names_its_model(card, model):
+    assert _device_model_counts(card + "\n") == {model: (model, 1)}
+
+
+@pytest.mark.parametrize("card", ["X1 PARAMS: w=1", "X1 params:", "M1 L=0.15"])
+def test_a_card_with_no_model_before_its_tail_is_not_a_device(card):
+    assert _device_model_counts(card + "\n") == {}

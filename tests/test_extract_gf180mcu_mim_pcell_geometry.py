@@ -75,3 +75,12 @@ def test_pcell_geometry_under_efuse_marker_is_not_a_capacitor(tmp_path):
     """Runset: ``mimcap_exclude = efuse_mk.join(plfuse)`` removes the plate."""
     report = _extract(tmp_path, _pcell_option_a_layout(efuse=True))
     assert report["device_counts"] == {}
+
+
+def test_selected_capacitor_suppresses_unselected_variant_warning(tmp_path):
+    layout = _pcell_option_a_layout()
+    # Metal4 under FuseTop also satisfies option B's bottom-plate rule.
+    layout.top_cell().shapes(layout.layer(46, 0)).insert(kdb.Box(0, 0, 10000, 10000))
+    report = _extract(tmp_path, layout)
+    assert report["device_counts"] == {"cap_mim_2f0_m2m3_noshield": 1}
+    assert not any("mim_option=B" in warning for warning in report["warnings"])

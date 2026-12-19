@@ -41,6 +41,7 @@
       "80/5",
       "81/0",
       "100/8",
+      "108/5",
       "110/5",
       "112/1",
       "115/5",
@@ -178,6 +179,7 @@
       "pplus.enclosing.comp.1",
       "res_mk.ongrid.1",
       "resistor.ongrid.1",
+      "sab.area.1",
       "sab.ongrid.1",
       "sab.separation.contact.1",
       "sab.space.1",
@@ -789,6 +791,10 @@
       },
       {
         "id": "resistor.ongrid.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "sab.area.1",
         "reason": "no_applicable_geometry"
       },
       {

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._home_path import home_relative
+
 #: The remedy sentence :func:`ambiguity_warning` appends by default (issue
 #: #2564): pin the root with ``--pdk-root`` or a request's
 #: ``models.pdk_root``, which disables the search entirely.
@@ -35,11 +37,14 @@ def ambiguity_warning(
     report whose ``ambiguous_roots`` is non-empty, or ``None`` when the
     resolution was unambiguous (issue #2564).
 
-    The message names the **absolute** root actually read and every root
-    skipped, because that is the only form of the information a caller can
-    act on; the JSON reports carry the path-free ``resolved_via`` labels
-    instead (see ``docs/json-contract.md``'s path-privacy rule for committed
-    evidence).
+    The message names the root actually read and every root skipped, because
+    that is the only form of the information a caller can act on; the JSON
+    reports carry the path-free ``resolved_via`` labels instead (see
+    ``docs/json-contract.md``'s path-privacy rule for committed evidence).
+    A root under the user's home directory is shown as ``~`` (issue #8975):
+    stderr is committed beside a report too, ``~/.ciel`` is as actionable as
+    the expanded path (and the form the ``resolved_via`` labels already use),
+    and only the expanded one names the user. Roots elsewhere stay absolute.
 
     ``remedy`` replaces the trailing :data:`AMBIGUITY_REMEDY` sentence; the
     chosen/skipped-root half of the line is identical either way, so a
@@ -49,11 +54,11 @@ def ambiguity_warning(
     if not skipped:
         return None
     others = ", ".join(
-        f"{entry['root']} ({entry['resolved_via']})" for entry in skipped
+        f"{home_relative(entry['root'])} ({entry['resolved_via']})" for entry in skipped
     )
     return (
         f"klt: warning: {len(skipped) + 1} installs provide PDK variant "
-        f"{report['variant']!r}; read {report['root']} "
+        f"{report['variant']!r}; read {home_relative(report['root'])} "
         f"({report['resolved_via']}), skipped {others}. "
         + (AMBIGUITY_REMEDY if remedy is None else remedy)
     )

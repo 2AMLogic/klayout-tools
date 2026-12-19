@@ -338,13 +338,15 @@ than a foregone conclusion.
 
 ### 3.5 Native-Rust standard-cell legalizer — Epic #700 Phase 1's proposed first slice
 
+The crate this section's verdict cites was removed in #9258 after the No-go below. The results doc keeps the measured comparison and root cause, and links the archived code. [Legalizer spike results](native-legalizer-spike-results.md)
+
 > **Spiked (issue #784): No-go**, on QoR grounds — the native-Rust Abacus
 > legalizer (`native/legalize/`) matched OpenROAD's own `detailed_placement`
 > on legality (zero overlap, DRC-clean to the same known baseline) but was
 > 21.8%/26.6% worse on HPWL and 213.8%/403.4% worse on total displacement
 > across the two-design corpus slice below, both well outside any
 > reasonable reading of this section's own "ship when it matches or beats"
-> bar. See `native/legalize/README.md` for the full measured comparison and
+> bar. See [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md) for the full measured comparison and
 > root-cause analysis (row *assignment*, not row *legalization*, is the
 > identified gap). This section's own reasoning below is left unchanged as
 > the historical record of the proposal that was tested.
@@ -673,6 +675,8 @@ review/measurement cycles for changes of this size.
 **Not in scope:** the full #520 corpus harness (§4's own noted prerequisite gap) — this issue may use a small hand-picked slice; building the general corpus runner is separable follow-on work, referenced but not required here.
 
 ### Sketch B — native-Rust legalizer spike, oracle-gated (§3.5)
+
+This sketch was built as issue #784 and closed No-go (see the note under §3.5); its crate was removed in #9258. [Legalizer spike results](native-legalizer-spike-results.md)
 
 **Title:** `place-and-route: spike a native-Rust standard-cell legalizer against OpenROAD's opendp, oracle-gated`
 

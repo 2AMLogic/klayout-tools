@@ -102,6 +102,43 @@ def _parse_iso(stamp: str) -> datetime:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
+def measure_terminal_gap(job: dict, start: datetime, end: datetime) -> int:
+    """Seconds between the runner's completed `Complete job` step and job end."""
+    steps = job.get("steps")
+    if (
+        job.get("status", "completed") != "completed"
+        or not isinstance(steps, list)
+        or not steps
+    ):
+        return 0
+    final = steps[-1]
+    if (
+        not isinstance(final, dict)
+        or final.get("name") != "Complete job"
+        or final.get("status") != "completed"
+        or final.get("conclusion") in UNMEASURABLE_CONCLUSIONS
+    ):
+        return 0
+    try:
+        finished = _parse_iso(str(final.get("completed_at")))
+        if finished.tzinfo is None or not start <= finished <= end:
+            return 0
+        # An out-of-order marker cannot establish the end of recorded work.
+        for step in steps:
+            if (
+                not isinstance(step, dict)
+                or step.get("status", "completed") != "completed"
+            ):
+                return 0
+            for key in ("started_at", "completed_at"):
+                stamp = step.get(key)
+                if stamp and _parse_iso(str(stamp)) > finished:
+                    return 0
+    except (ValueError, TypeError):
+        return 0
+    return int((end - finished).total_seconds())
+
+
 def measure_cache_miss(job: dict) -> tuple[int, tuple[str, ...]]:
     """Seconds this job spent recovering from an `actions/cache` miss.
 

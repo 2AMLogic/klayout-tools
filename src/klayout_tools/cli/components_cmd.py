@@ -34,7 +34,7 @@ def run(args: argparse.Namespace) -> int:
             if args.label_layers is not None
             else []
         )
-        region_um = _load_region(args.region)
+        region_um = load_region(args.region, ComponentsError)
         probes = parse_probes(args.probes, ComponentsError)
         report = run_components_report(
             args.file,
@@ -60,14 +60,6 @@ def _load_json_array(value: str, flag: str) -> list:
     return load_json_path_or_inline(value, flag, ComponentsError)
 
 
-def _load_region(value: str | None) -> tuple[float, float, float, float] | None:
-    """Resolve an optional ``--region`` value into a micrometre
-    ``(left, bottom, right, top)`` crop window, or ``None`` when omitted --
-    identical convention to ``klt ring-check --region``.
-    """
-    return load_region(value, ComponentsError)
-
-
 def _print_text(report: dict) -> None:
     print(f"file: {report['file']}")
     print(f"top: {report['top'] if report['top'] is not None else '-'}")
@@ -82,7 +74,7 @@ def _print_text(report: dict) -> None:
         print(f"probes: {len(report['probes'])}")
 
     components = report["components"]
-    rows = [
+    rows: list[tuple[str, ...]] = [
         (
             entry["id"],
             entry["cell"],

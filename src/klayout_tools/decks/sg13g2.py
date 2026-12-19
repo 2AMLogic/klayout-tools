@@ -95,11 +95,8 @@ arbitrary boolean/derived expression):
   NWell, and the thick-gate-oxide marker) and ``Gat.g`` (45-degree bent
   GatPoly width) -- ``Act.a``/``Gat.a`` above already cover the
   layer-general minimum-width floor these refine.
-- ``Cnt.c.digibnd``/``Cnt.c.SRAM``/``Cnt.e``/``Cnt.g1``/``Cnt.g2``
-  -- each scoped to a compound derivation (SRAM/DigiBnd-region carve-outs,
-  pSD-vs-nSD Activ splits) this curated deck does not otherwise model;
-  ``Cnt.c``/``Cnt.d`` below transcribe the *general-case* Activ/GatPoly
-  enclosure-of-Cont floor each of those refines. ``Cnt.c`` itself
+- ``Cnt.c.digibnd``/``Cnt.c.SRAM`` are regional exceptions to ``Cnt.c`` (Activ enclosure
+  of Cont); ``Cnt.g1``/``Cnt.g2`` are disclosed (``UNCHECKED_RULES``). ``Cnt.c`` itself
   (``activ.enclosing.cont.1``) is a *corrected subset* since issue #2688: its
   ``.join(activ_mask)`` enclosing-region term and square-contact
   (``cont_sq``) selection are modelled, but its ``.not(digibnd_drw)``,
@@ -113,6 +110,8 @@ arbitrary boolean/derived expression):
   correct geometry (here, every HBT contact in IHP's own ``npn13G2`` PCell)
   reports as violating. Model ``join`` terms (``DerivedLayer(mode="union")``)
   rather than dropping them.
+- ``Cnt.e`` requires at least 0.14 µm spacing from square contacts on GatPoly
+  (excluding ``svaricap``) to Activ (``feol/5_14_cont.drc``).
 - ``M1.e``/``M1.f``/``M1.g``/``M1.i`` and their per-metal-level ``Mn.*``
   analogues (wide-line/45-degree-bend spacing refinements, ``Metal2``
   through ``Metal5``) and ``TopMetal2``'s own ``TM2.bR`` (a
@@ -169,6 +168,7 @@ Recognised today:
   family :class:`~klayout_tools.decks.CapacitorDevice` cannot represent --
   see "MoM capacitors" below and ``EXTRACTION_DECK``'s own
   ``mom_capacitors`` note for the full derivation.
+- **Spiral inductor** (#6726) -- ``inductor`` (``inductor2``), ``sg13g2_inductor.py``.
 
 Still unrecognised, each tracked as its own follow-on issue rather than left
 a silent gap (a device class this deck cannot recognise extracts as ordinary
@@ -184,7 +184,7 @@ device, never a wrong device with a plausible value):
   are now a standalone follow-on rather than a blocked one.
 - ``schottky_nbl1`` -- see "Schottky diode (``schottky_nbl1``) --
   investigated, declined" below -- plus the ``isolbox`` isolation device,
-  the ``sg13_hv_svaricap`` varactor, inductors, ESD devices, and the RF MOS
+  the ``sg13_hv_svaricap`` varactor, ``inductor3``, ESD devices, and the RF MOS
   variants, none of which is tracked yet. (ESD devices were investigated in
   issue #3858 and declined natively -- see ``UNMODELED_DEVICE_MARKERS``
   below: ``klt extract`` warns when ``Recog.esd`` 99/30 carries shapes, and
@@ -468,20 +468,22 @@ diffed sky130's compiled deck against ``sky130.lvs``.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from . import (
     CapacitorDevice,
     DerivedLayer,
     DiodeDevice,
     DrcRule,
     ExtractionDeck,
-    LayerRC,
     MomCapacitorDevice,
     MOSFlavour,
-    ParasiticsDeck,
     ResistorDevice,
     RuleProvenance,
     UnmodelledDeviceFamily,
 )
+from .sg13g2_inductor import INDUCTOR
+from .sg13g2_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #9653)
 from .sg13g2_unmodeled import (  # noqa: F401  (size-split re-export, #5916)
     UNMODELED_DEVICE_MARKERS,
     UNMODELED_RULES,
@@ -561,6 +563,103 @@ def _sg13g2_mom_provenance(source_file: str, rule_id: str) -> RuleProvenance:
 _FEOL = "ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/feol"
 _MAXIMAL_RUNSET = "ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc"
 _BEOL = "ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/beol"
+
+# IHP sections 5.16 and 5.17 use sg13g2_tech_default.json keys M1_a/M1_b
+# and Mn_a/Mn_b. Stack level -> (drawing layer, width DBU, spacing DBU, source).
+_ROUTING_METAL_ROWS = {
+    1: ((8, 0), 160, 180, "5_16_metal1.drc"),
+    2: ((10, 0), 200, 210, "5_17_metaln.drc"),
+    3: ((30, 0), 200, 210, "5_17_metaln.drc"),
+    4: ((50, 0), 200, 210, "5_17_metaln.drc"),
+    5: ((67, 0), 200, 210, "5_17_metaln.drc"),
+}
+
+# Sections 5.19 and 5.20 use V1_a/V1_b/V1_c and Vn_a/Vn_b/Vn_c.
+# Lower metal level -> (via drawing layer, lower enclosure DBU, source).
+_INTERMETAL_VIA_ROWS = {
+    1: ((19, 0), 10, "5_19_via1.drc"),
+    2: ((29, 0), 5, "5_20_vian.drc"),
+    3: ((49, 0), 5, "5_20_vian.drc"),
+    4: ((66, 0), 5, "5_20_vian.drc"),
+}
+
+
+def _sg13g2_routing_beol_rules() -> Iterator[DrcRule]:
+    """Emit each routing metal's rules followed by the via to the next metal."""
+    for level, (metal_layer, width, space, metal_file) in _ROUTING_METAL_ROWS.items():
+        metal_scope = f"M{level}"
+        metal_source = f"{_BEOL}/{metal_file}"
+        yield DrcRule(
+            id=f"metal{level}.width.1",
+            description=f"minimum Metal{level} width",
+            layer=metal_layer,
+            check="width",
+            threshold_dbu=width,
+            scope=metal_scope,
+            provenance=_sg13g2_drc_provenance(metal_source, f"{metal_scope}.a"),
+        )
+        yield DrcRule(
+            id=f"metal{level}.space.1",
+            description=f"minimum Metal{level} space or notch",
+            layer=metal_layer,
+            check="space",
+            threshold_dbu=space,
+            scope=metal_scope,
+            provenance=_sg13g2_drc_provenance(metal_source, f"{metal_scope}.b"),
+        )
+
+        if level not in _INTERMETAL_VIA_ROWS:
+            continue
+        via_layer, lower_enclosure, via_file = _INTERMETAL_VIA_ROWS[level]
+        via_scope = f"V{level}"
+        via_source = f"{_BEOL}/{via_file}"
+        yield DrcRule(
+            id=f"via{level}.width.1",
+            description=f"min/max Via{level} size (fixed 0.19 x 0.19 um square)",
+            layer=via_layer,
+            check="width",
+            threshold_dbu=190,
+            threshold_max_dbu=190,  # #2388: enforce both bounds of the fixed size
+            scope=via_scope,
+            provenance=_sg13g2_drc_provenance(via_source, f"{via_scope}.a"),
+        )
+        yield DrcRule(
+            id=f"via{level}.space.1",
+            description=f"minimum Via{level} spacing",
+            layer=via_layer,
+            check="space",
+            threshold_dbu=220,
+            scope=via_scope,
+            provenance=_sg13g2_drc_provenance(via_source, f"{via_scope}.b"),
+        )
+        yield DrcRule(
+            id=f"metal{level}.enclosing.via{level}.1",
+            description=f"minimum Metal{level} enclosure of Via{level}",
+            layer=metal_layer,
+            other_layer=via_layer,
+            check="enclosing",
+            threshold_dbu=lower_enclosure,
+            require_containment=True,
+            scope=via_scope,
+            provenance=_sg13g2_drc_provenance(via_source, f"{via_scope}.c"),
+        )
+        # Each cut also lands on the upper metal (#2726, #5916). Upstream gives
+        # a lower enclosure margin. The zero-margin upper containment is curated.
+        upper_level = level + 1
+        yield DrcRule(
+            id=f"metal{upper_level}.enclosing.via{level}.1",
+            description=(
+                f"every Via{level} must lie fully inside Metal{upper_level} "
+                "(upper landing)"
+            ),
+            layer=_ROUTING_METAL_ROWS[upper_level][0],
+            other_layer=via_layer,
+            check="enclosing",
+            threshold_dbu=0,
+            require_containment=True,
+            scope=f"Via{level} upper-landing containment (curated)",
+        )
+
 
 # This deck's rule thresholds below are authored assuming database units are
 # nanometres (dbu_um = 0.001), matching sky130.py/gf180mcu.py's own
@@ -974,17 +1073,9 @@ DECK: list[DrcRule] = [
         provenance=_sg13g2_drc_provenance(f"{_FEOL}/5_8_gatpoly.drc", "Gat.d"),
     ),
     # --- pSD (sg13g2_maximal.drc; issue #3787) -----------------------
-    # Unlike every other group here, pSD's width/space/area rules are
-    # defined only in the stricter top-level `sg13g2_maximal.drc` runset
-    # (`feol/5_10_psd.drc` implements just `pSD.c1`). They are transcribed
-    # so a stream drawing pSD (14/0) is not reported as a vacuous `clean`
-    # with `14/0` under `coverage.layers_in_stream_without_rules`.
-    #
-    # Not transcribed (out of scope, need multi-layer derived regions):
-    # `pSD.c`/`c1`/`d`/`d1` (enclosure/separation vs Activ/NWell/PWell) and
-    # `pSD.e`/`f`/`g`/`h` (abutted-tie rules). `UNCHECKED_RULES` is wired
-    # only for `sg13cmos5l` (`get_unchecked_rules`), so they are named here
-    # rather than registered.
+    # Width, space and area come from the maximal runset. UNCHECKED_RULES
+    # describes the implant-to-active checks omitted by the curated deck.
+    # The pSD.e/f/g/h abutted-tie rules also remain unimplemented.
     DrcRule(
         id="psd.width.1",
         description="minimum pSD width",
@@ -1148,381 +1239,7 @@ DECK: list[DrcRule] = [
         # transcribed, but a contact bar lands inside Metal1 like a square.
         scope="Cont upper-landing containment (curated)",
     ),
-    # --- 5.16 Metal1 (beol/5_16_metal1.drc) ---------------------------
-    DrcRule(
-        id="metal1.width.1",
-        description="minimum Metal1 width",
-        layer=(8, 0),  # Metal1.drawing
-        check="width",
-        threshold_dbu=160,  # 0.16 um
-        # 5_16_metal1.drc rule "M1.a": metal1_drw.width(0.16um, euclidian)
-        # -> "5.16. M1.a: Min. Metal1 width: 0.16 um."
-        # (sg13g2_tech_default.json: drc_rules.M1_a == 0.16)
-        scope="M1",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_16_metal1.drc", "M1.a"),
-    ),
-    DrcRule(
-        id="metal1.space.1",
-        description="minimum Metal1 space or notch",
-        layer=(8, 0),  # Metal1.drawing
-        check="space",
-        threshold_dbu=180,  # 0.18 um
-        # 5_16_metal1.drc rule "M1.b": metal1_drw.space(0.18um, euclidian)
-        # -> "5.16. M1.b: Min. Metal1 space or notch: 0.18 um."
-        # (sg13g2_tech_default.json: drc_rules.M1_b == 0.18)
-        scope="M1",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_16_metal1.drc", "M1.b"),
-    ),
-    # --- 5.19 Via1 (beol/5_19_via1.drc) --------------------------------
-    DrcRule(
-        id="via1.width.1",
-        description="min/max Via1 size (fixed 0.19 x 0.19 um square)",
-        layer=(19, 0),  # Via1.drawing
-        check="width",
-        threshold_dbu=190,  # 0.19 um
-        threshold_max_dbu=190,  # 0.19 um -- same value: a *fixed*-size rule
-        # 5_19_via1.drc rule "V1.a": via1_nseal.without_bbox_min/max(0.19um)
-        # -> "5.19. V1.a : Min. and max. Via1 width: 0.19 um"
-        # (sg13g2_tech_default.json: drc_rules.V1_a == 0.19).
-        # Both halves enforced (issue #2388, after the #2585 generator clamp);
-        # see cont.width.1 above for the min/max-half mechanics.
-        scope="V1",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_19_via1.drc", "V1.a"),
-    ),
-    DrcRule(
-        id="via1.space.1",
-        description="minimum Via1 spacing",
-        layer=(19, 0),  # Via1.drawing
-        check="space",
-        threshold_dbu=220,  # 0.22 um
-        # 5_19_via1.drc rule "V1.b": via1_nseal.space(0.22um, euclidian)
-        # -> "5.19. V1.b : Min. Via1 space: 0.22 um"
-        # (sg13g2_tech_default.json: drc_rules.V1_b == 0.22)
-        scope="V1",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_19_via1.drc", "V1.b"),
-    ),
-    DrcRule(
-        id="metal1.enclosing.via1.1",
-        description="minimum Metal1 enclosure of Via1",
-        layer=(8, 0),  # Metal1.drawing
-        other_layer=(19, 0),  # Via1.drawing
-        check="enclosing",
-        require_containment=True,  # #2726: every cut must land on this conductor
-        threshold_dbu=10,  # 0.01 um
-        # 5_19_via1.drc rule "V1.c": via1_nseal.enclosed(metal1_drw, 0.01um,
-        # euclidian) -> "5.19. V1.c : Min. Metal1 enclosure of Via1 is 0.01 um"
-        # (sg13g2_tech_default.json: drc_rules.V1_c == 0.01)
-        scope="V1",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_19_via1.drc", "V1.c"),
-    ),
-    DrcRule(
-        id="metal2.enclosing.via1.1",
-        description="every Via1 must lie fully inside Metal2 (upper landing)",
-        layer=(10, 0),  # Metal2.drawing
-        other_layer=(19, 0),  # Via1.drawing
-        check="enclosing",
-        threshold_dbu=0,  # pure geometric containment, no margin
-        require_containment=True,
-        # Curated topology assertion (#2726, #5916): a Via1 cut connects
-        # Metal1 to Metal2, so it must always sit on both; no upstream
-        # Metal2-side margin was verified, so none is invented.
-        scope="Via1 upper-landing containment (curated)",
-    ),
-    # --- 5.17 Metaln, Metal2 instance (beol/5_17_metaln.drc) -----------
-    DrcRule(
-        id="metal2.width.1",
-        description="minimum Metal2 width",
-        layer=(10, 0),  # Metal2.drawing
-        check="width",
-        threshold_dbu=200,  # 0.20 um
-        # 5_17_metaln.drc rule "M2.a" (met_no=2 instance of the templated
-        # "Mn.a" rule): metal2_drw.width(0.20um, euclidian)
-        # -> "5.17. M2.a: Min. Metal2 width: 0.20 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_a == 0.2, shared by every
-        # Metal2-Metal5 level)
-        scope="M2",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M2.a"),
-    ),
-    DrcRule(
-        id="metal2.space.1",
-        description="minimum Metal2 space or notch",
-        layer=(10, 0),  # Metal2.drawing
-        check="space",
-        threshold_dbu=210,  # 0.21 um
-        # 5_17_metaln.drc rule "M2.b": metal2_drw.space(0.21um, euclidian)
-        # -> "5.17. M2.b: Min. Metal2 space or notch: 0.21 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_b == 0.21)
-        scope="M2",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M2.b"),
-    ),
-    # --- 5.20 Vian, Via2 instance (beol/5_20_vian.drc) ------------------
-    DrcRule(
-        id="via2.width.1",
-        description="min/max Via2 size (fixed 0.19 x 0.19 um square)",
-        layer=(29, 0),  # Via2.drawing
-        check="width",
-        threshold_dbu=190,  # 0.19 um
-        threshold_max_dbu=190,  # 0.19 um -- same value: a *fixed*-size rule
-        # 5_20_vian.drc rule "V2.a" (via_no=2 instance of the templated
-        # "Vn.a" rule): via2_nseal.without_bbox_min/max(0.19um)
-        # -> "5.20. V2.a : Min. and max. Via2 width: 0.19 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_a == 0.19, shared by
-        # Via2-Via4)
-        # Both halves enforced (issue #2388, after the #2585 generator clamp);
-        # see cont.width.1 above for the min/max-half mechanics.
-        scope="V2",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V2.a"),
-    ),
-    DrcRule(
-        id="via2.space.1",
-        description="minimum Via2 spacing",
-        layer=(29, 0),  # Via2.drawing
-        check="space",
-        threshold_dbu=220,  # 0.22 um
-        # 5_20_vian.drc rule "V2.b": via2_nseal.space(0.22um, euclidian)
-        # -> "5.20. V2.b : Min. Via2 space: 0.22 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_b == 0.22)
-        scope="V2",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V2.b"),
-    ),
-    DrcRule(
-        id="metal2.enclosing.via2.1",
-        description="minimum Metal2 enclosure of Via2",
-        layer=(10, 0),  # Metal2.drawing
-        other_layer=(29, 0),  # Via2.drawing
-        check="enclosing",
-        require_containment=True,  # #2726: every cut must land on this conductor
-        threshold_dbu=5,  # 0.005 um
-        # 5_20_vian.drc rule "V2.c": via2_nseal.enclosed(metal2_drw, 0.005um,
-        # euclidian) -> "5.20. V2.c : Min. Metal2 enclosure of Via2 is 0.005 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_c == 0.005)
-        scope="V2",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V2.c"),
-    ),
-    DrcRule(
-        id="metal3.enclosing.via2.1",
-        description="every Via2 must lie fully inside Metal3 (upper landing)",
-        layer=(30, 0),  # Metal3.drawing
-        other_layer=(29, 0),  # Via2.drawing
-        check="enclosing",
-        threshold_dbu=0,  # pure geometric containment, no margin
-        require_containment=True,
-        # Curated topology assertion (#2726, #5916): a Via2 cut connects
-        # Metal2 to Metal3, so it must always sit on both; no upstream
-        # Metal3-side margin was verified, so none is invented.
-        scope="Via2 upper-landing containment (curated)",
-    ),
-    # --- 5.17 Metaln, Metal3 instance (beol/5_17_metaln.drc) -----------
-    # Issue #1243: extending the connectivity/DRC stack past Metal2, up
-    # through Metal5/TopMetal1/TopMetal2 -- the prerequisite #1233 (MIM
-    # capacitors) and #1235 (metal resistors) both block on (see the module
-    # docstring's own "MIM capacitors" section). `metaln.drc`'s templated
-    # "Mn.a"/"Mn.b" rule iterates `mets_lay = [metal2_drw, metal3_drw,
-    # metal4_drw, metal5_drw]` from `metal_start_index = 2` -- Metal2's own
-    # instance is transcribed above; Metal3/Metal4/Metal5 below share the
-    # identical `Mn_a`/`Mn_b` JSON-table values (0.20/0.21 um) that
-    # `metal2.width.1`/`metal2.space.1` already cite.
-    DrcRule(
-        id="metal3.width.1",
-        description="minimum Metal3 width",
-        layer=(30, 0),  # Metal3.drawing
-        check="width",
-        threshold_dbu=200,  # 0.20 um
-        # 5_17_metaln.drc rule "M3.a" (met_no=3 instance of "Mn.a"):
-        # metal3_drw.width(0.20um, euclidian)
-        # -> "5.17. M3.a: Min. Metal3 width: 0.20 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_a == 0.2)
-        scope="M3",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M3.a"),
-    ),
-    DrcRule(
-        id="metal3.space.1",
-        description="minimum Metal3 space or notch",
-        layer=(30, 0),  # Metal3.drawing
-        check="space",
-        threshold_dbu=210,  # 0.21 um
-        # 5_17_metaln.drc rule "M3.b": metal3_drw.space(0.21um, euclidian)
-        # -> "5.17. M3.b: Min. Metal3 space or notch: 0.21 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_b == 0.21)
-        scope="M3",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M3.b"),
-    ),
-    # --- 5.20 Vian, Via3 instance (beol/5_20_vian.drc) ------------------
-    # `vian.drc`'s templated table iterates `vias_lay = [via2_drw, via3_drw,
-    # via4_drw]` zipped with `metals_lay = [metal2_drw, metal3_drw,
-    # metal4_drw]` from `via_start_index = 2` -- so Via3's own "Vn.c"
-    # enclosure instance checks against **Metal3** (the metal *below* it,
-    # the same "enclosure checked against the lower metal only" convention
-    # `via1.width.1`'s docstring documents; Via3 physically also lands on
-    # Metal4 above, but the upstream rule only constrains the landing pad
-    # below it, exactly like Via1/Via2 above).
-    DrcRule(
-        id="via3.width.1",
-        description="min/max Via3 size (fixed 0.19 x 0.19 um square)",
-        layer=(49, 0),  # Via3.drawing
-        check="width",
-        threshold_dbu=190,  # 0.19 um
-        threshold_max_dbu=190,  # 0.19 um -- same value: a *fixed*-size rule
-        # 5_20_vian.drc rule "V3.a" (via_no=3 instance of "Vn.a"):
-        # via3_nseal.without_bbox_min/max(0.19um)
-        # -> "5.20. V3.a : Min. and max. Via3 width: 0.19 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_a == 0.19).
-        # Both halves enforced (issue #2388, after the #2585 generator clamp);
-        # see cont.width.1 above for the min/max-half mechanics.
-        scope="V3",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V3.a"),
-    ),
-    DrcRule(
-        id="via3.space.1",
-        description="minimum Via3 spacing",
-        layer=(49, 0),  # Via3.drawing
-        check="space",
-        threshold_dbu=220,  # 0.22 um
-        # 5_20_vian.drc rule "V3.b": via3_nseal.space(0.22um, euclidian)
-        # -> "5.20. V3.b : Min. Via3 space: 0.22 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_b == 0.22)
-        scope="V3",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V3.b"),
-    ),
-    DrcRule(
-        id="metal3.enclosing.via3.1",
-        description="minimum Metal3 enclosure of Via3",
-        layer=(30, 0),  # Metal3.drawing
-        other_layer=(49, 0),  # Via3.drawing
-        check="enclosing",
-        require_containment=True,  # #2726: every cut must land on this conductor
-        threshold_dbu=5,  # 0.005 um
-        # 5_20_vian.drc rule "V3.c": via3_nseal.enclosed(metal3_drw, 0.005um,
-        # euclidian) -> "5.20. V3.c : Min. Metal3 enclosure of Via3 is 0.005 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_c == 0.005)
-        scope="V3",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V3.c"),
-    ),
-    DrcRule(
-        id="metal4.enclosing.via3.1",
-        description="every Via3 must lie fully inside Metal4 (upper landing)",
-        layer=(50, 0),  # Metal4.drawing
-        other_layer=(49, 0),  # Via3.drawing
-        check="enclosing",
-        threshold_dbu=0,  # pure geometric containment, no margin
-        require_containment=True,
-        # Curated topology assertion (#2726, #5916): a Via3 cut connects
-        # Metal3 to Metal4, so it must always sit on both; no upstream
-        # Metal4-side margin was verified, so none is invented.
-        scope="Via3 upper-landing containment (curated)",
-    ),
-    # --- 5.17 Metaln, Metal4 instance (beol/5_17_metaln.drc) -----------
-    DrcRule(
-        id="metal4.width.1",
-        description="minimum Metal4 width",
-        layer=(50, 0),  # Metal4.drawing
-        check="width",
-        threshold_dbu=200,  # 0.20 um
-        # 5_17_metaln.drc rule "M4.a" (met_no=4 instance of "Mn.a"):
-        # metal4_drw.width(0.20um, euclidian)
-        # -> "5.17. M4.a: Min. Metal4 width: 0.20 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_a == 0.2)
-        scope="M4",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M4.a"),
-    ),
-    DrcRule(
-        id="metal4.space.1",
-        description="minimum Metal4 space or notch",
-        layer=(50, 0),  # Metal4.drawing
-        check="space",
-        threshold_dbu=210,  # 0.21 um
-        # 5_17_metaln.drc rule "M4.b": metal4_drw.space(0.21um, euclidian)
-        # -> "5.17. M4.b: Min. Metal4 space or notch: 0.21 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_b == 0.21)
-        scope="M4",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M4.b"),
-    ),
-    # --- 5.20 Vian, Via4 instance (beol/5_20_vian.drc) ------------------
-    DrcRule(
-        id="via4.width.1",
-        description="min/max Via4 size (fixed 0.19 x 0.19 um square)",
-        layer=(66, 0),  # Via4.drawing
-        check="width",
-        threshold_dbu=190,  # 0.19 um
-        threshold_max_dbu=190,  # 0.19 um -- same value: a *fixed*-size rule
-        # 5_20_vian.drc rule "V4.a" (via_no=4 instance of "Vn.a"):
-        # via4_nseal.without_bbox_min/max(0.19um)
-        # -> "5.20. V4.a : Min. and max. Via4 width: 0.19 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_a == 0.19).
-        # Both halves enforced (issue #2388, after the #2585 generator clamp);
-        # see cont.width.1 above for the min/max-half mechanics.
-        scope="V4",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V4.a"),
-    ),
-    DrcRule(
-        id="via4.space.1",
-        description="minimum Via4 spacing",
-        layer=(66, 0),  # Via4.drawing
-        check="space",
-        threshold_dbu=220,  # 0.22 um
-        # 5_20_vian.drc rule "V4.b": via4_nseal.space(0.22um, euclidian)
-        # -> "5.20. V4.b : Min. Via4 space: 0.22 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_b == 0.22)
-        scope="V4",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V4.b"),
-    ),
-    DrcRule(
-        id="metal4.enclosing.via4.1",
-        description="minimum Metal4 enclosure of Via4",
-        layer=(50, 0),  # Metal4.drawing
-        other_layer=(66, 0),  # Via4.drawing
-        check="enclosing",
-        require_containment=True,  # #2726: every cut must land on this conductor
-        threshold_dbu=5,  # 0.005 um
-        # 5_20_vian.drc rule "V4.c": via4_nseal.enclosed(metal4_drw, 0.005um,
-        # euclidian) -> "5.20. V4.c : Min. Metal4 enclosure of Via4 is 0.005 um"
-        # (sg13g2_tech_default.json: drc_rules.Vn_c == 0.005)
-        scope="V4",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_20_vian.drc", "V4.c"),
-    ),
-    DrcRule(
-        id="metal5.enclosing.via4.1",
-        description="every Via4 must lie fully inside Metal5 (upper landing)",
-        layer=(67, 0),  # Metal5.drawing
-        other_layer=(66, 0),  # Via4.drawing
-        check="enclosing",
-        threshold_dbu=0,  # pure geometric containment, no margin
-        require_containment=True,
-        # Curated topology assertion (#2726, #5916): a Via4 cut connects
-        # Metal4 to Metal5, so it must always sit on both; no upstream
-        # Metal5-side margin was verified, so none is invented.
-        scope="Via4 upper-landing containment (curated)",
-    ),
-    # --- 5.17 Metaln, Metal5 instance (beol/5_17_metaln.drc) -----------
-    # Metal5 is the top of `metaln.drc`'s own templated table
-    # (`mets_lay = [metal2_drw, metal3_drw, metal4_drw, metal5_drw]`) --
-    # everything above it (TopVia1/TopMetal1/TopVia2/TopMetal2) is its own,
-    # differently-thresholded "Top*" rule-deck file below.
-    DrcRule(
-        id="metal5.width.1",
-        description="minimum Metal5 width",
-        layer=(67, 0),  # Metal5.drawing
-        check="width",
-        threshold_dbu=200,  # 0.20 um
-        # 5_17_metaln.drc rule "M5.a" (met_no=5 instance of "Mn.a"):
-        # metal5_drw.width(0.20um, euclidian)
-        # -> "5.17. M5.a: Min. Metal5 width: 0.20 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_a == 0.2)
-        scope="M5",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M5.a"),
-    ),
-    DrcRule(
-        id="metal5.space.1",
-        description="minimum Metal5 space or notch",
-        layer=(67, 0),  # Metal5.drawing
-        check="space",
-        threshold_dbu=210,  # 0.21 um
-        # 5_17_metaln.drc rule "M5.b": metal5_drw.space(0.21um, euclidian)
-        # -> "5.17. M5.b: Min. Metal5 space or notch: 0.21 um."
-        # (sg13g2_tech_default.json: drc_rules.Mn_b == 0.21)
-        scope="M5",
-        provenance=_sg13g2_drc_provenance(f"{_BEOL}/5_17_metaln.drc", "M5.b"),
-    ),
+    *_sg13g2_routing_beol_rules(),
     # --- 5.21 TopVia1 (beol/5_21_topvia1.drc) ---------------------------
     # TopVia1 connects Metal5 to TopMetal1 -- the level issue #1233's
     # `cap_cmim`/`rfcmim` MIM caps land their `vmim_drw`/`topvia1_drw` via
@@ -1834,13 +1551,12 @@ DECK: list[DrcRule] = [
         provenance=_sg13g2_drc_provenance(f"{_BEOL}/6_11_mim.drc", "MIM.d"),
     ),
 ]
-for _hook in ("sg13g2_cont_grid", "sg13g2_svaricap", "sg13g2_runset_notes"):
+DRC_RULE_SOURCES = ("sg13g2_cont_grid", "sg13g2_svaricap", "sg13g2_runset_notes")
+for _hook in DRC_RULE_SOURCES:
     __import__(f"{__package__}.{_hook}", fromlist=["x"]).apply(DECK)
-# Foundry rules this curated deck knows about but cannot evaluate (issue
-# #3571, mirroring #3012): `{rule id: (layer, description)}`. `drc.py`
-# reports each one under `coverage.unchecked_rules` whenever its layer is
-# present in the stream, so a `clean` verdict cannot be read as "this rule
-# was checked".
+# Known but unevaluated rules (#3571): `{rule id: (layer, description)}`.
+# DRC lists each under `coverage.unchecked_rules` when its layer is in the
+# stream, so a `clean` verdict cannot be read as "this rule was checked".
 UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {
     "NW.b1": (
         (31, 0),
@@ -1849,6 +1565,13 @@ UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {
         "check; wells on different nets closer than 1.80 um are not "
         "flagged. Only the geometric nwell.space.1 (0.62 um) ran.",
     ),
+    # sg13g2_maximal.drc (c, d, d1), feol/5_10_psd.drc (c1), 5_14_cont.drc (g1, g2).
+    "pSD.c": ((14, 0), "Minimum pSD enclosure of P+ Activ in NWell is 0.18 um."),
+    "pSD.c1": ((14, 0), "Minimum pSD enclosure of P+ Activ in PWell is 0.03 um."),
+    "pSD.d": ((14, 0), "Minimum pSD space to unrelated N+ Activ in PWell is 0.18 um."),
+    "pSD.d1": ((14, 0), "Minimum pSD spacing to N+ Activ in NWell is 0.03 um."),
+    "Cnt.g1": ((14, 0), "Minimum pSD space to Cont on nSD-Activ is 0.09 um."),
+    "Cnt.g2": ((14, 0), "Minimum pSD overlap of Cont on pSD-Activ is 0.09 um."),
 }
 
 LAYER_NAMES: dict[tuple[int, int], str] = {
@@ -2264,8 +1987,9 @@ EXTRACTION_DECK = ExtractionDeck(
     #                       CJ=cap_carea CJSW=40E-18)
     # with `cap_carea = 1.5E-15` from `cornerCAP.lib`'s typical corner
     # (`.LIB cap_typ`; the `cap_wc`/`cap_bc` corners scale it by 0.9/1.1 --
-    # the same "nominal/typical corner" convention `PARASITICS` below and
-    # the `rsil`/`rppd`/`rhigh` sheet rhos above already follow). Both
+    # the same "nominal/typical corner" convention `PARASITICS` (in
+    # `sg13g2_parasitics.py`) and the `rsil`/`rppd`/`rhigh` sheet rhos
+    # above already follow). Both
     # flavours instantiate the *same* `cmim_core` device (`C1 1 MINUS
     # cmim_core l=l/sf w=w/sf` in `cap_cmim`; `Cmim 4 5 cmim_core ...` in
     # `cap_rfcmim`), so they share both coefficients. Cross-checked against
@@ -2389,18 +2113,15 @@ EXTRACTION_DECK = ExtractionDeck(
     # here the way they are for `cap_cmim` above, since the two ports can be
     # side by side *or* stacked on adjacent metals). `l`/`w` are read off the
     # marker's own bounding-box width/height -- not a plate-overlap area --
-    # and the extractor does **not** compute a capacitance value at all: its
-    # own source comment states "the LVS extractor does NOT compute C; LVS
-    # matches devices on topology; the value C_total =
-    # density[N]*active_area + Cfeed is supplied by the SPICE/Verilog-A
-    # model." `MomCapacitorDevice.metal_pins` therefore has one entry per
-    # `metals` level (`Metal1.pin` 8/2 through `Metal5.pin` 67/2, `None` for
-    # `TopMetal1`/`TopMetal2` -- upstream's own `cap_extraction.lvs` call
-    # only ever wires up `m1p`..`m5p`, never a `TopMetal1`/`TopMetal2` pin
-    # layer, since this device family lives entirely on the g2 thin-metal
-    # stack), and each entry reports only `w_um`/`l_um` in `devices[].params`
-    # -- no `c_f`/`area_um2`/`perimeter_um` keys, since none of those apply
-    # to a topologically-matched, dimension-only device (see
+    # and the extractor does **not** compute a capacitance value: its own
+    # source comment states "the LVS extractor does NOT compute C; LVS
+    # matches devices on topology; the value C_total = density[N]*active_area
+    # + Cfeed is supplied by the SPICE/Verilog-A model." `metal_pins`
+    # therefore has one entry per `metals` level (`Metal1.pin` 8/2 through
+    # `Metal5.pin` 67/2, `None` for `TopMetal1`/`TopMetal2`: upstream's
+    # `cap_extraction.lvs` only wires up `m1p`..`m5p`, this family living on
+    # the thin-metal stack), and reports only `w_um`/`l_um` in
+    # `devices[].params` -- no `c_f`/`area_um2`/`perimeter_um` keys (see
     # `docs/json-contract.md`'s "MoM capacitor devices" note).
     mom_capacitors=(
         MomCapacitorDevice(
@@ -2523,8 +2244,7 @@ EXTRACTION_DECK = ExtractionDeck(
             marker=(128, 0),  # polyres.drawing -- the resistive body itself
             topology="abutting_heads",  # GatPoly is only the two abutting heads
             # `rsilG2_rspec` in sg13g2_tech.json (`techName == "SG13G2"`;
-            # `rsil_code.py` reads the `G2` key unconditionally, and the
-            # non-G2 key carries the same 7.0 value).
+            # `rsil_code.py` reads `G2` unconditionally; non-G2 is 7.0 too).
             sheet_rho_ohm_sq=7.0,
             requires=(
                 (111, 0),  # EXTBlock -- upstream's `polyres_mk` head term
@@ -2548,6 +2268,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # the `1.0e-8` m line-width delta converted the same way.
             end_term_ohm_um=9.0,
             width_offset_um=0.01,
+            bend_kappa=1.85,  # `rsil_kappa` (sg13g2_tech.json), issue #9428
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rsil"),
         ),
         ResistorDevice(
@@ -2556,8 +2277,7 @@ EXTRACTION_DECK = ExtractionDeck(
             marker=(128, 0),  # polyres.drawing -- the resistive body itself
             topology="abutting_heads",  # GatPoly is only the two abutting heads
             # `rppdG2_rspec` in sg13g2_tech.json -- `rppd_code.py` selects the
-            # `G2` suffix for `techName == "SG13G2"` (260.0, vs the non-G2
-            # 250.0 of the older SG13 flavour).
+            # `G2` suffix for `techName == "SG13G2"` (260.0 vs non-G2 250.0).
             sheet_rho_ohm_sq=260.0,
             requires=(
                 (111, 0),  # EXTBlock -- upstream's `polyres_mk` head term
@@ -2581,6 +2301,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # the same way.
             end_term_ohm_um=70.0,
             width_offset_um=0.006,
+            bend_kappa=1.85,  # `rppd_kappa` (sg13g2_tech.json), issue #9428
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rppd"),
         ),
         ResistorDevice(
@@ -2589,9 +2310,8 @@ EXTRACTION_DECK = ExtractionDeck(
             marker=(128, 0),  # polyres.drawing -- the resistive body itself
             topology="abutting_heads",  # GatPoly is only the two abutting heads
             # See the "sheet-rho ambiguity" note above: `rhighG2_rspec` in
-            # sg13g2_tech.json, corroborated by `cornerRES.lib`'s
-            # `res_typ` corner (`rsh_rhigh = 1360`) over `rhigh_code.py`'s
-            # isolated `rhigh_rspec` (1300) read.
+            # sg13g2_tech.json, corroborated by `cornerRES.lib`'s `res_typ`
+            # corner (`rsh_rhigh = 1360`) over `rhigh_code.py`'s isolated 1300.
             sheet_rho_ohm_sq=1360.0,
             # `rhigh_res = polyres_mk.and(psd_drw).and(nsd_drw)
             #   .and(salblock_drw)` (res_derivations.lvs) -- unlike
@@ -2624,6 +2344,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # (negative) line-width delta converted the same way.
             end_term_ohm_um=160.0,
             width_offset_um=-0.04,
+            bend_kappa=1.85,  # `rhigh_kappa` (sg13g2_tech.json), issue #9428
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rhigh"),
         ),
         # Drawn metal resistors (issue #1235), transcribed from
@@ -2778,6 +2499,7 @@ EXTRACTION_DECK = ExtractionDeck(
             provenance=_sg13g2_lvs_provenance("diode_extraction.lvs", "dpantenna"),
         ),
     ),
+    inductors=(INDUCTOR,),  # `inductor2` (issue #6726)
     # Device families this deck deliberately does not recognise (issue
     # #3137): the SiGe HBT (see "SiGe HBTs -- investigated, declined" in the
     # module docstring). A drawn HBT's Activ matches the `dantenna` predicates
@@ -2794,148 +2516,5 @@ EXTRACTION_DECK = ExtractionDeck(
                 "declined (issue #1232)'"
             ),
         ),
-    ),
-)
-
-# `klt extract --parasitics` RC coefficients (issue #216's addendum,
-# `ParasiticsDeck`) -- all seven declared metal levels (issue #1281,
-# extending #1277's initial Metal1/Metal2 slice). Epic #711 Phase 3b
-# originally scoped this deck to DRC geometric rules and LVS
-# device-extraction rules only, deferring `--parasitics` RC-coefficient
-# curation entirely (mirroring gf180mcu's own pre-#547 state) -- an empty
-# `ParasiticsDeck()` registered cleanly but reported zero wire R/C for
-# every net on every metal level, silently understating the true value
-# (issue #1277's own repro). Issue #1277 populated Metal1/Metal2; this
-# entry (#1281) fills in the remaining Metal3-TopMetal2 levels
-# (`EXTRACTION_DECK.metals` has seven levels total as of PR #1247/#1258),
-# so `PARASITICS.metals` now covers the full declared stack.
-#
-# Source: `libs.tech/magic/ihp-sg13g2-extract.tech` in the same real
-# IHP-Open-PDK v0.3.0 install this module's other citations pin to (Apache
-# License 2.0, `_IHP_OPEN_PDK_REPO`/`_IHP_OPEN_PDK_COMMIT` above) --
-# **not** `libs.tech/parasitics/itf/sg13g2_typ.itf` as issue #1277's own
-# Curator Enhancement comment suggested. That `.itf` file was checked
-# directly (fetched via `scripts/fetch-ihp-sg13g2.sh`) and confirmed to
-# carry only a raw process-stack description (`DIELECTRIC`/`CONDUCTOR`
-# `THICKNESS`/`ER`/`RPSQ` entries, meant as field-solver input) -- it has
-# no `AREA_CAP`/`PERI_CAP`-style table to transcribe from, unlike a
-# typical foundry ITF. `ihp-sg13g2-extract.tech` is IHP's own magic-format
-# extraction tech file for this same PDK, and (confirmed by direct
-# inspection) carries exactly the `defaultareacap`/`defaultperimeter`/
-# `defaultoverlap` primitives `sky130.py`/`gf180mcu.py`'s own `PARASITICS`
-# citations already transcribe from their magic `.tech` files -- the
-# actually-analogous source for this deck's family. Its nominal-corner
-# `resist (allm1)/metal1 110` / `resist (allm2)/metal2 88` block (`variants
-# (),(lvs)`) independently reproduces `EXTRACTION_DECK.resistors`'
-# `res_metal1`/`res_metal2` sheet rhos (0.110/0.088 ohm/sq) exactly,
-# cross-confirming this is the same nominal/typical corner
-# `res_extraction.lvs`'s `RSH_RES_METAL1`/`RSH_RES_METAL2` (and this ITF's
-# own `CONDUCTOR Metal1/Metal2 RPSQ=` fields) already agree on -- reused
-# here rather than re-derived, per the acceptance criteria.
-#
-# `variants ()` (the nominal/typical corner block, `ihp-sg13g2-extract.tech`
-# lines 189-502, auto-generated by the upstream `capiche` field-solver tool
-# per that file's own inline comment) is the same corner sky130.py/
-# gf180mcu.py's own "nominal `variants` block" convention selects -- and the
-# only one of the file's three near-identical per-corner `allm3`-`allm7`
-# blocks (`variants ()` at 189-502, `variants (hrhc),(lrhc)` at 503-812,
-# `variants (hrlc),(lrlc)` at 813-1120) used below; picking a different
-# corner block would produce plausible-looking but wrong numbers. Values
-# stated in aF/um^2 (area) / aF/um (perimeter, overlap); divided by 1000 to
-# fF/um^2 / fF/um to match `cap_area_ff_um2`/`cap_perim_ff_um`/
-# `metal_overlaps`' convention.
-#
-# Metal3-TopMetal2's `sheet_res_ohm_sq` (issue #1281) is transcribed
-# **directly** from this same file's nominal `resist (),(lvs)` block (lines
-# 84-88) -- unlike Metal1/Metal2, `EXTRACTION_DECK.resistors` does not (yet)
-# declare `res_metal3`..`res_topmetal2` (see that table's own module
-# comment), so there is no already-curated value to reuse. Cross-validated
-# against `libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs` lines
-# 67-71 (`RSH_RES_METAL3`..`RSH_RES_TOPMETAL2`), which agree exactly --
-# two independent upstream files, same corner.
-PARASITICS = ParasiticsDeck(
-    # No diffusion/poly role curated (out of scope -- issue #1277's own
-    # scoping, unchanged by #1281's metal-stack extension).
-    diffusion=None,
-    poly=None,
-    metals=(
-        # Metal1 (`EXTRACTION_DECK.metals[0]`). `defaultareacap allm1
-        # metal1 35.015` / `defaultperimeter allm1 metal1 39.585`
-        # (`ihp-sg13g2-extract.tech` lines 213-214). `sheet_res_ohm_sq`
-        # reuses `EXTRACTION_DECK.resistors`' `res_metal1` entry above
-        # (0.110 ohm/sq, `RSH_RES_METAL1`) rather than re-deriving it.
-        LayerRC(
-            sheet_res_ohm_sq=0.110, cap_area_ff_um2=0.035015, cap_perim_ff_um=0.039585
-        ),
-        # Metal2 (`EXTRACTION_DECK.metals[1]`). `defaultareacap allm2
-        # metal2 18.180` / `defaultperimeter allm2 metal2 34.798`
-        # (`ihp-sg13g2-extract.tech` lines 239-240). `sheet_res_ohm_sq`
-        # reuses `EXTRACTION_DECK.resistors`' `res_metal2` entry above
-        # (0.088 ohm/sq, `RSH_RES_METAL2`) rather than re-deriving it.
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.018180, cap_perim_ff_um=0.034798
-        ),
-        # Metal3 (`EXTRACTION_DECK.metals[2]`). `defaultareacap allm3
-        # metal3 11.994` / `defaultperimeter allm3 metal3 31.352`
-        # (`ihp-sg13g2-extract.tech` lines 270-271). `sheet_res_ohm_sq`
-        # transcribed from `resist (allm3)/metal3 88` (line 84; see module
-        # comment above -- no `res_metal3` curated yet to reuse).
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.011994, cap_perim_ff_um=0.031352
-        ),
-        # Metal4 (`EXTRACTION_DECK.metals[3]`). `defaultareacap allm4
-        # metal4 8.948` / `defaultperimeter allm4 metal4 29.083`
-        # (`ihp-sg13g2-extract.tech` lines 306-307). `sheet_res_ohm_sq`
-        # transcribed from `resist (allm4)/metal4 88` (line 85).
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.008948, cap_perim_ff_um=0.029083
-        ),
-        # Metal5 (`EXTRACTION_DECK.metals[4]`). `defaultareacap allm5
-        # metal5 7.136` / `defaultperimeter allm5 metal5 27.527`
-        # (`ihp-sg13g2-extract.tech` lines 347-348). `sheet_res_ohm_sq`
-        # transcribed from `resist (allm5)/metal5 88` (line 86).
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.007136, cap_perim_ff_um=0.027527
-        ),
-        # TopMetal1 (`EXTRACTION_DECK.metals[5]`, `allm6`/`metal6` in the
-        # tech file). `defaultareacap allm6 metal6 5.649` /
-        # `defaultperimeter allm6 metal6 37.383` (`ihp-sg13g2-extract.tech`
-        # lines 393-394). `sheet_res_ohm_sq` transcribed from
-        # `resist (allm6)/metal6 18` (line 87).
-        LayerRC(
-            sheet_res_ohm_sq=0.018, cap_area_ff_um2=0.005649, cap_perim_ff_um=0.037383
-        ),
-        # TopMetal2 (`EXTRACTION_DECK.metals[6]`, `allm7`/`metal7` in the
-        # tech file). `defaultareacap allm7 metal7 3.233` /
-        # `defaultperimeter allm7 metal7 31.175` (`ihp-sg13g2-extract.tech`
-        # lines 444-445). `sheet_res_ohm_sq` transcribed from
-        # `resist (allm7)/metal7 11` (line 88).
-        LayerRC(
-            sheet_res_ohm_sq=0.011, cap_area_ff_um2=0.003233, cap_perim_ff_um=0.031175
-        ),
-    ),
-    # `defaultoverlap` vertical plate-coupling coefficients for each
-    # adjacent metal-level pair, index-aligned with `metals` above
-    # (`metal_overlaps[i]` = overlap between `metals[i]` and `metals[i+1]`):
-    metal_overlaps=(
-        # Metal1<->Metal2: `defaultoverlap allm2 metal2 allm1 metal1
-        # 67.225` (`ihp-sg13g2-extract.tech` line 264, under the
-        # `# metal2->metal1` nominal-corner block).
-        0.067225,
-        # Metal2<->Metal3: `defaultoverlap allm3 metal3 allm2 metal2
-        # 67.225` (line 300, `# metal3->metal2`).
-        0.067225,
-        # Metal3<->Metal4: `defaultoverlap allm4 metal4 allm3 metal3
-        # 67.225` (line 341, `# metal4->metal3`).
-        0.067225,
-        # Metal4<->Metal5: `defaultoverlap allm5 metal5 allm4 metal4
-        # 67.225` (line 387, `# metal5->metal4`).
-        0.067225,
-        # Metal5<->TopMetal1: `defaultoverlap allm6 metal6 allm5 metal5
-        # 42.708` (line 438, `# topmetal1->metal5`).
-        0.042708,
-        # TopMetal1<->TopMetal2: `defaultoverlap allm7 metal7 allm6 metal6
-        # 12.965` (line 494, `# topmetal2->topmetal1`).
-        0.012965,
     ),
 )

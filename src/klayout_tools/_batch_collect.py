@@ -40,14 +40,14 @@ def runner_error(collected: str) -> tuple[dict[str, Any] | None, str]:
 
     note = ""
     try:
-        kind, error = sim_batch._classify_collected_report(
+        kind, error = sim_batch.classify_collected_report(
             sim_batch.read_collected_report(collected)
         )
         if kind == "error":
             return error, ""
     except sim_batch.BatchError as exc:
         note = str(exc)
-    error, stderr_note = sim_batch._read_stderr_envelope(collected)
+    error, stderr_note = sim_batch.read_stderr_envelope(collected)
     if error is not None:
         return error, ""
     return None, "; ".join(item for item in (note, stderr_note) if item)
@@ -87,9 +87,9 @@ def collect(
     ``err_cls`` carrying the runner's own error, else the tail of its
     ``stderr.log`` (the ``--progress`` lines show how far it got).
 
-    ``job_failure`` is the caller's own ``_job_failure`` wrapper, called with
-    the keyword arguments of :func:`._batch_common.job_failure` minus
-    ``err_cls`` / ``no_fallback``."""
+    ``job_failure`` is :func:`._batch_common.job_failure` with the
+    caller's ``err_cls`` / ``no_fallback`` pre-bound, called with the
+    remaining keyword arguments."""
     from . import sim_batch
 
     done = status.get("state") == "done" and (status_exit_code(status) in (0, None))
@@ -145,7 +145,7 @@ def read_collected_unit_report(
             code=_batch_common.BATCH_JOB_FAILED_CODE,
             job_id=job_id,
         ) from exc
-    kind, error = sim_batch._classify_collected_report(report)
+    kind, error = sim_batch.classify_collected_report(report)
     if kind == "error" and error is not None:
         raise ctor(
             f"batch job {job_id}: the runner's klt reported: "

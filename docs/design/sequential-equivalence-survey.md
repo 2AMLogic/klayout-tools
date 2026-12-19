@@ -41,9 +41,10 @@ register-correspondence item is Priority 1, cheap, and reuses almost all of
 Phase 0/1's own shipped machinery; the bounded/k-induction item is staged
 later, oracle-gated, and explicitly framed as "build only if real evidence
 of a retiming-shaped P&R transformation shows up" — the same "smaller,
-crisper sub-problem first, riskier one staged and gated" discipline
-`native/legalize/README.md` (#784, Epic #700 Phase 1's own No-go) already
-established for this epic family, and the native-routing/post-route-STA
+crisper sub-problem first, riskier one staged and gated" discipline the
+Epic #700 Phase 1 legalizer spike's own No-go (#784, recorded in
+[`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md))
+already established for this epic family, and the native-routing/post-route-STA
 surveys (#934, #944) each already applied a second and third time.
 
 **A second load-bearing correction, equally worth stating up front:**
@@ -75,12 +76,14 @@ clear.
   (#944) — Epic #700's own Phase 2/3 survey precedents this issue's body
   explicitly asks to be mirrored; this document follows their structure,
   evidence-tier discipline, and §4 prioritized-proposal shape.
-- `native/legalize/README.md` (#784) — the Epic #700 Phase 1 No-go whose
-  staging discipline ("smallest, best-bounded sub-problem first; anything
-  broader is a gated spike, not a commitment") this document applies a
-  third time, for the identical underlying reason: a from-scratch
-  reimplementation of a mature open tool's own core algorithm is the
-  highest-risk item in any of this project's epics, regardless of domain.
+- [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md)
+  (#784) — the Epic #700 Phase 1 No-go whose staging discipline ("smallest,
+  best-bounded sub-problem first; anything broader is a gated spike, not a
+  commitment") this document applies a third time, for the identical
+  underlying reason: a from-scratch reimplementation of a mature open
+  tool's own core algorithm is the highest-risk item in any of this
+  project's epics, regardless of domain. The spike's crate was removed in
+  #9258; the results doc links the archived code.
 - `src/klayout_tools/equiv.py` — the shipped Phase 0/1 combinational engine
   this document's §1/§3 build directly on; its own module docstring already
   states the Rust-vs-Python choice and the SymbiYosys deferral this
@@ -291,9 +294,10 @@ unneeded forever — §4.4 stages it as a real, later item, oracle-gated
 precisely because this section's own evidence is one real diff on one
 design, not a corpus-wide guarantee that no P&R run will ever restructure
 registers. But it is not this epic's own "smallest, best-bounded
-sub-problem first" starting point, by the same reasoning
-`native/legalize/README.md`'s own staging note already established for
-this epic family.
+sub-problem first" starting point, by the same reasoning the legalizer
+spike's own staging note, kept in
+[`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md),
+already established for this epic family.
 
 ## 3. External SOTA survey
 
@@ -451,6 +455,8 @@ here").
 
 ### 4.2 Register-correspondence sequential equivalence, reusing Phase 0/1's shell (Priority 2 — this survey's recommended first technique item)
 
+The legalizer-spike corpus this section's measurement plan names was removed in #9258; the sibling fixtures under `tests/corpus/place_and_route/` remain. [Legalizer spike results](native-legalizer-spike-results.md)
+
 - **Technique:** extend `klt equiv` with a new engine value (e.g.
   `"engine": "yosys-sequential"`, additive per `SUPPORTED_ENGINES`'s own
   precedent) that, instead of `_write_script`'s hard `select -assert-none`
@@ -551,8 +557,10 @@ here").
   correspondence (§4.2) already covers every real transformation this
   survey found evidence of. Building the harder, more open-ended technique
   before there is a real case it is needed for would repeat the exact
-  mistake this epic family's own precedent (`native/legalize/README.md`,
-  #784) warns against: investing in a broader capability before the
+  mistake this epic family's own precedent (the legalizer spike's No-go,
+  #784, recorded in
+  [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md))
+  warns against: investing in a broader capability before the
   narrower one has even been shown insufficient. This item's own
   go/no-go gate should be "did §4.2's register-correspondence engine
   actually fail on a real (not synthetic) P&R output, and why" — a
@@ -600,7 +608,8 @@ here").
   solving, and — for §4.4's harder half — BMC/k-induction orchestration)
   that mature, actively-maintained open tools (Yosys's own MiniSat,
   external solvers `sby` already knows how to drive) already solve well,
-  the identical shape of undertaking `native/legalize/README.md` (#784)
+  the identical shape of undertaking the legalizer spike (#784, recorded
+  in [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md))
   attempted for standard-cell legalization and missed QoR on — and, unlike
   legalization, this survey has **zero** evidence (not even a partial one,
   the way the native-routing survey had #785's own convergence-cliff
@@ -654,6 +663,8 @@ here").
   repo (issue #1002, shipped).
 
 ## 5. Measurement harness — common to every item above
+
+The legalizer-spike corpus this section names was removed in #9258; the sibling fixtures under `tests/corpus/place_and_route/` remain. [Legalizer spike results](native-legalizer-spike-results.md)
 
 - **Corpus.** The same three-design #520-corpus proxy every prior survey
   in this repo uses — `gcd`, `modexp` (both already present as P&R-shaped
@@ -753,9 +764,10 @@ survey's own "cheapest, most-certain-value item first" sequencing.
   `docs/design/post-route-sta-survey.md` (#944) — Epic #700's own survey
   precedents; this document's direct structural and evidentiary ancestor,
   per this issue's own body.
-- `native/legalize/README.md` (#784) — the Epic #700 Phase 1 native-
-  placement spike whose No-go verdict and staging discipline this document
-  applies a third time (§4's own ordering, §4.5's deferral).
+- [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md)
+  (#784) — the Epic #700 Phase 1 native-placement spike whose No-go verdict
+  and staging discipline this document applies a third time (§4's own
+  ordering, §4.5's deferral); its crate was removed in #9258.
 - `src/klayout_tools/equiv.py`, `docs/cli/equiv.md` — the shipped Phase 0/1
   combinational engine and its own contract, this document's own §1/§4.2
   baseline and direct extension point.

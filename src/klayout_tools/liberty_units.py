@@ -3,7 +3,7 @@
 ns, capacitance -> pF, energy -> pJ, leakage power -> pW.
 
 Pure and dependency-free: it reads the ``attributes`` / ``complex_attributes``
-of a parsed library group (see :mod:`klayout_tools.liberty_compare`) and
+of a parsed library group (see :mod:`klayout_tools.liberty_parse`) and
 raises :class:`ValueError` on a missing or unparseable declaration; the caller
 adds the file name. Units are never defaulted -- a silent default is how a
 ps-vs-ns library gets compared a thousand times off.

@@ -17,16 +17,18 @@
 #   2. serialization — a second concurrent acquire is refused (busy) while
 #      the first holds the lock; only one of two truly concurrent,
 #      backgrounded acquire attempts wins (the actual race scenario, not
-#      just a sequential simulation of it).
+#      just a sequential simulation of it), and the lock stays exclusive
+#      under a non-atomic (uutils coreutils) mkdir on PATH (#14292).
 #   3. release is idempotent (safe even when the lock was never acquired).
 #   4. stale-lock recovery — a lock older than LOOM_DOCS_GUIDE_LOCK_STALE_SECS
 #      is reaped by the next acquire attempt, so a crashed tick can never
 #      permanently block future ticks.
 #   5. argument validation (unknown command, bad stale-secs value).
 #   6. guide.md's Document Maintenance phase actually acquires the lock in
-#      Step 1 before the open-PR check, and releases it on every exit path
-#      out of Step 1 and Step 5 (both the "no changes" and success paths of
-#      create_docs_pr()) — and the pre-existing #5454 self-referential-PR
+#      Step 1 before the open-PR check, and releases it on every Step 1 exit
+#      path (Step 5's exits — nothing staged, deferred, recheck, success and
+#      every failure — are the verb's since #15851, which releases from one
+#      place) — and the pre-existing #5454 self-referential-PR
 #      exclusion is still intact (this fix must not reintroduce that bug).
 #
 # Hermetic: throwaway git repo under mktemp -d, no forge/network calls.
@@ -38,15 +40,15 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 LOCK_SH="$SCRIPTS_DIR/docs-guide-lock.sh"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve it the way each layout actually lays it out: the installed path
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -145,11 +147,60 @@ echo "Test 4: two concurrent acquire attempts — exactly one wins (THE #5573 RA
 RESULTS_DIR="$SANDBOX/race-results"
 mkdir -p "$RESULTS_DIR"
 
+# Each attempt keeps its own output (attempt-N.log) and the lock path it
+# resolves (attempt-N.path), so a double-win (#14292, seen only on GitHub-hosted
+# runners) explains itself instead of leaving two bare exit codes. The path is
+# resolved the same way docs-guide-lock.sh does (git-common-dir + pwd -P).
+# Nothing from these files is printed unless the assertion below fails.
 race_attempt() {
     local id="$1"
     local rc=0
-    (cd "$SANDBOX_REPO" && "$LOCK_SH" acquire >/dev/null 2>&1) || rc=$?
+    (
+        cd "$SANDBOX_REPO" || exit 99
+        gcd="$(git rev-parse --git-common-dir 2>&1)"
+        resolved="$(cd "$(dirname "$gcd")" 2>/dev/null && pwd -P)/.loom/locks/docs-guide-lock"
+        echo "git-common-dir=$gcd resolved-lock-path=$resolved" > "$RESULTS_DIR/attempt-$id.path"
+        "$LOCK_SH" acquire
+    ) >"$RESULTS_DIR/attempt-$id.log" 2>&1 || rc=$?
     echo "$rc" > "$RESULTS_DIR/attempt-$id.rc"
+}
+
+# The resolved lock path attempt <id> recorded, or MISSING.
+race_resolved_path() {
+    local line
+    line="$(cat "$RESULTS_DIR/attempt-$1.path" 2>/dev/null || true)"
+    line="${line##*resolved-lock-path=}"
+    echo "${line:-MISSING}"
+}
+
+# Print everything needed to diagnose a Test 4 double-win / no-win (failure only).
+race_diagnostics() {
+    local id rc1 rc2 fs mkdir_ver backend
+    # Summary FIRST, on one line: run-ci-suites.sh's failure excerpt keeps only
+    # the first FAIL line plus 3 lines of context, and on every hosted-runner
+    # #14292 recurrence that window cut this block off right after attempt 1's
+    # path. The whole comparison has to fit inside it to be readable from CI.
+    rc1="$(cat "$RESULTS_DIR/attempt-1.rc" 2>/dev/null || echo MISSING)"
+    rc2="$(cat "$RESULTS_DIR/attempt-2.rc" 2>/dev/null || echo MISSING)"
+    fs="$(stat -f -c %T "$SANDBOX_REPO" 2>/dev/null || stat -f %T "$SANDBOX_REPO" 2>/dev/null || echo unknown)"
+    mkdir_ver="$(mkdir --version 2>/dev/null | head -1 || true)"
+    backend=unknown
+    if source "$SCRIPTS_DIR/lib/atomic-mkdir.sh" 2>/dev/null; then
+        backend="$(loom_atomic_mkdir_backend 2>/dev/null || echo unknown)"
+    fi
+    echo "Test 4 summary (#14292): rc1=$rc1 rc2=$rc2 | lock1=$(race_resolved_path 1) | lock2=$(race_resolved_path 2) | fs=$fs | mkdir=${mkdir_ver:-unknown} | backend=$backend"
+    echo "--- Test 4 diagnostics (#14292) ---"
+    for id in 1 2; do
+        echo "attempt $id rc=$(cat "$RESULTS_DIR/attempt-$id.rc" 2>/dev/null || echo MISSING)"
+        echo "attempt $id path: $(cat "$RESULTS_DIR/attempt-$id.path" 2>/dev/null || echo MISSING)"
+        echo "attempt $id output:"
+        sed 's/^/    /' "$RESULTS_DIR/attempt-$id.log" 2>/dev/null || echo "    MISSING"
+    done
+    echo "sandbox repo (pwd -P): $(cd "$SANDBOX_REPO" && pwd -P)"
+    echo "sandbox filesystem type: $fs"
+    echo "locks dir listing:"
+    ls -la "$SANDBOX_REPO/.loom/locks" 2>&1 | sed 's/^/    /'
+    echo "--- end Test 4 diagnostics ---"
 }
 
 race_attempt 1 &
@@ -170,6 +221,7 @@ if [[ "$WINS" == "1" ]]; then
     pass "exactly one of two truly-concurrent acquire attempts wins (rc1=$RC1, rc2=$RC2)"
 else
     fail "expected exactly one winner, got $WINS winners (rc1=$RC1, rc2=$RC2) — the race is NOT closed"
+    race_diagnostics
 fi
 
 if [[ -d "$LOCK_DIR_EXPECTED" ]]; then
@@ -235,15 +287,20 @@ assert_grep 'docs-guide-lock\.sh acquire' "$GUIDE_MD" \
 assert_grep 'docs-guide-lock\.sh release' "$GUIDE_MD" \
     "at least one exit path releases the docs-guide lock"
 
-# Every exit path must release: Step 1's open-PR skip, create_docs_pr()'s
-# "no changes" return, and create_docs_pr()'s success path. That's 3 distinct
-# release call sites (plus the wiring-check above already covers >=1).
+# Every exit path must release. Step 1's own exits still do it inline; the
+# Step 5 exits (nothing staged, pressure deferral, cross-host recheck,
+# success, and every failure) are the verb's since #15851, and it releases
+# on all of them from ONE place, so there is one call site to count here.
 RELEASE_COUNT="$(grep -c 'docs-guide-lock\.sh release' "$GUIDE_MD")"
-if [[ "$RELEASE_COUNT" -ge 3 ]]; then
-    pass "the lock is released on every known exit path ($RELEASE_COUNT release call sites)"
+if [[ "$RELEASE_COUNT" -ge 1 ]]; then
+    pass "Step 1's exit paths release the docs-guide lock ($RELEASE_COUNT release call sites in guide.md)"
 else
-    fail "expected >=3 release call sites (Step 1 skip, create_docs_pr no-op, create_docs_pr success), found $RELEASE_COUNT"
+    fail "expected >=1 release call site in guide.md (Step 1's skip), found $RELEASE_COUNT"
 fi
+retired "Step 5's release call sites in guide.md (its no-changes return and its success path)" \
+    "every Step 5 exit releases the docs-guide lock" \
+    "Step 5 is one verb that wraps all its steps in a single release-on-exit; no Step 5 shell remains in guide.md to count call sites in" \
+    "nothing_staged_releases_the_lock_and_never_reads_pressure, a_tick_with_a_delta_commits_rechecks_pushes_and_opens_the_pr_with_the_rendered_body and every a_hook_* case in loom-daemon/src/cli/guide_docs_pr_tests.rs; test-guide-post-stage-hook.sh counts releases through the real binary"
 
 # The acquire must run BEFORE the open-PR check, not after -- an acquire
 # positioned after the check would just reintroduce the original TOCTOU gap.
@@ -265,66 +322,24 @@ assert_grep 'startswith\("docs/guide-update"\)' "$GUIDE_MD" \
 
 # --- Test 9: #5615 cross-host guard -----------------------------------------
 # docs-guide-lock.sh only ever serializes ticks on the SAME host (it is a
-# local `mkdir` lock). This suite can't spin up two real hosts, so it verifies
-# the cross-host mitigation the same way Test 7 verifies the same-host lock
-# wiring: statically, against the actual guide.md prompt text that an agent
-# executes -- an uncached recheck of the open-docs-PR search positioned
-# between the local commit and the push/create, mirroring Judge/Champion's
-# Verdict-Time CAS Recheck for the analogous PR-label race.
+# local `mkdir` lock). This suite can't spin up two real hosts, so it used to
+# verify the cross-host mitigation statically, against the Step 5 text of
+# guide.md. Since #15851 Step 5 is the verb `loom-daemon guide create-docs-pr`
+# and the recheck is a step inside it: guide.md is checked for naming the
+# verb, and the ordering itself is proven where the code is.
 echo ""
-echo "Test 9: create_docs_pr() rechecks for an open docs PR (uncached) before push/create"
+echo "Test 9: Step 5 rechecks for an open docs PR before push/create -- inside the verb (#15851)"
 
-assert_grep 'OPEN_DOCS_PR_RECHECK=' "$GUIDE_MD" \
-    "a second, distinctly-named open-docs-PR check exists (the cross-host recheck)"
-
-# Must NOT go through $GH_READ (which may resolve to gh-cached, whose default
-# 30s read TTL is scoped per host and would happily return a stale "no PR"
-# answer for a PR a DIFFERENT host just opened) -- plain `gh` only.
-RECHECK_LINE_TEXT="$(grep -n 'OPEN_DOCS_PR_RECHECK=' "$GUIDE_MD" | head -1)"
-if [[ "$RECHECK_LINE_TEXT" == *'$GH_READ'* ]]; then
-    fail "the cross-host recheck must use plain 'gh', not \$GH_READ/gh-cached (found \$GH_READ on: $RECHECK_LINE_TEXT)"
-else
-    pass "the cross-host recheck bypasses \$GH_READ/gh-cached (uses plain 'gh' for a fresh read)"
-fi
-
-# Ordering: recheck must run AFTER the local commit (so nothing is pushed
-# before it) but BEFORE both the push and the `gh pr create` call -- a recheck
-# positioned after either would defeat its own purpose.
-COMMIT_LINE="$(grep -n 'git -C "\$DOCS_WT" commit -m "docs: update WORK_LOG' "$GUIDE_MD" | head -1 | cut -d: -f1)"
-RECHECK_LINE="$(grep -n 'OPEN_DOCS_PR_RECHECK=' "$GUIDE_MD" | head -1 | cut -d: -f1)"
-PUSH_LINE="$(grep -n 'git -C "\$DOCS_WT" push -u origin' "$GUIDE_MD" | head -1 | cut -d: -f1)"
-# Target the actual `gh pr create` invocation site inside create_docs_pr()
-# (the `(cd "$DOCS_WT" && gh pr create \` line), not the many prose mentions
-# of "gh pr create" earlier in the file's Step 1 commentary.
-CREATE_LINE="$(grep -n '&& gh pr create' "$GUIDE_MD" | head -1 | cut -d: -f1)"
-
-if [[ -n "$COMMIT_LINE" && -n "$RECHECK_LINE" && "$COMMIT_LINE" -lt "$RECHECK_LINE" ]]; then
-    pass "the recheck runs AFTER the local commit (line $COMMIT_LINE < $RECHECK_LINE)"
-else
-    fail "recheck (line ${RECHECK_LINE:-?}) must run after the local commit (line ${COMMIT_LINE:-?})"
-fi
-
-if [[ -n "$RECHECK_LINE" && -n "$PUSH_LINE" && "$RECHECK_LINE" -lt "$PUSH_LINE" ]]; then
-    pass "the recheck runs BEFORE the push (line $RECHECK_LINE < $PUSH_LINE)"
-else
-    fail "recheck (line ${RECHECK_LINE:-?}) must run before the push (line ${PUSH_LINE:-?})"
-fi
-
-if [[ -n "$RECHECK_LINE" && -n "$CREATE_LINE" && "$RECHECK_LINE" -lt "$CREATE_LINE" ]]; then
-    pass "the recheck runs BEFORE gh pr create (line $RECHECK_LINE < $CREATE_LINE)"
-else
-    fail "recheck (line ${RECHECK_LINE:-?}) must run before gh pr create (line ${CREATE_LINE:-?})"
-fi
-
-# When the recheck finds a PR, this tick must bail out (release the lock and
-# return) without pushing -- i.e. there is a release+return between the
-# recheck and the push, not just at the very end of the function.
-RECHECK_BLOCK="$(sed -n "${RECHECK_LINE},${PUSH_LINE}p" "$GUIDE_MD" 2>/dev/null || true)"
-if [[ -n "$RECHECK_BLOCK" ]] && grep -q 'docs-guide-lock\.sh release' <<<"$RECHECK_BLOCK" && grep -q 'return' <<<"$RECHECK_BLOCK"; then
-    pass "a PR found by the recheck releases the lock and returns before the push"
-else
-    fail "expected a release+return between the recheck (line ${RECHECK_LINE:-?}) and the push (line ${PUSH_LINE:-?})"
-fi
+assert_doc_contains "$GUIDE_MD" 'loom-daemon guide create-docs-pr --docs-worktree "$DOCS_WT"' \
+    "Step 5 runs the verb that owns the cross-host recheck"
+assert_grep "re-runs Step 1's" "$GUIDE_MD" \
+    "Step 5 documents that the verb re-runs Step 1's open-docs-PR check"
+assert_grep "exact open-docs-PR check \(#5615, #7354\)" "$GUIDE_MD" \
+    "Step 5 ties that recheck to #5615 and the #7354 no-search rule"
+retired "Test 9's line-order greps (the recheck line after the commit, before the push and gh pr create; never through \$GH_READ; a release+return before the push)" \
+    "Step 5 re-runs Step 1's open-docs-PR listing after its local commit and before anything is pushed or created, through an uncached read, and releases the lock without pushing when it finds one" \
+    "the recheck is no longer a line of guide.md to order by line number; it is a step of the verb, executed in that order or not at all" \
+    "a_tick_with_a_delta_commits_rechecks_pushes_and_opens_the_pr_with_the_rendered_body and an_open_docs_pr_found_on_recheck_discards_the_tick_without_pushing (loom-daemon/src/cli/guide_docs_pr_tests.rs): the stub gh stamps each call with the clone's commit count and the remote's head count; test-guide-docs-pr-race.sh runs the real verb across simulated hosts"
 
 # --- Test 10: #5615 docs-guide-lock.sh header documents same-host-only scope
 echo ""
@@ -333,6 +348,131 @@ assert_grep '[Ss][Aa][Mm][Ee]-[Hh][Oo][Ss][Tt]' "$LOCK_SH" \
     "docs-guide-lock.sh's header mentions same-host scope"
 assert_grep 'ZERO mutual exclusion across the fleet' "$LOCK_SH" \
     "docs-guide-lock.sh's header states it gives no cross-fleet protection"
+
+# --- Test 11: a non-atomic (uutils) mkdir on PATH cannot double-win (#14292) --
+# GitHub Actions' ubuntu-26.04 image ships uutils coreutils 0.10.0 as
+# /usr/bin/mkdir. Without -p it pre-checks path.exists() and then swallows
+# EEXIST when the path is a directory, so two concurrent `mkdir <lock>` calls
+# both exit 0 (38/200 two-racer trials measured on #15265). That double-won
+# Test 4 on every hosted-runner recurrence of #14292, and never on GNU
+# coreutils -- which is why the real race cannot be the regression test here.
+# The stub below reproduces the bug deterministically (a mkdir of an EXISTING
+# directory exits 0), so a sequential second acquire proves the lock no longer
+# depends on the PATH mkdir: docs-guide-lock.sh issues its lock mkdir through
+# lib/atomic-mkdir.sh (gnumkdir, else direct mkdir(2) via python3/perl).
+# Before the fix the script's bare `mkdir "$LOCK_PATH"` resolved to the stub
+# and the second acquire returned 0.
+echo ""
+echo "Test 11: a non-atomic (uutils) mkdir on PATH cannot double-win the lock (#14292)"
+
+REAL_BASH="$(command -v bash)"
+REAL_MKDIR="$(command -v gnumkdir 2>/dev/null || command -v mkdir)"
+STUB_ROOT="$SANDBOX/uutils-stubs"
+mkdir -p "$STUB_ROOT"
+
+# A mkdir that behaves like the broken uutils one: --version says so, `mkdir
+# -p` goes to the real binary, and a mkdir of an EXISTING directory exits 0.
+# Every non -p call is appended to <marker>, so a case can prove the lock
+# never went through it.
+make_uutils_stub() { # <bindir> <marker>
+    local stub="$1/mkdir"
+    mkdir -p "$1"
+    cat > "$stub" <<EOF
+#!$REAL_BASH
+if [[ "\${1:-}" == "--version" ]]; then echo "mkdir (uutils coreutils) 0.10.0"; exit 0; fi
+if [[ "\${1:-}" == "-p" ]]; then exec "$REAL_MKDIR" "\$@"; fi
+echo "called:\$*" >> "$2"
+"$REAL_MKDIR" "\$@" 2>/dev/null || [[ -d "\${!#}" ]]
+EOF
+    chmod +x "$stub"
+}
+
+# Control: the stub really is non-atomic (otherwise the cases below prove nothing).
+CONTROL="$STUB_ROOT/control"
+make_uutils_stub "$CONTROL" "$CONTROL/called.log"
+RC=0
+"$CONTROL/mkdir" "$CONTROL-target" && "$CONTROL/mkdir" "$CONTROL-target" || RC=$?
+if [[ "$RC" == "0" ]]; then
+    pass "control: the stub mkdir double-wins on an existing dir (the uutils bug)"
+else
+    fail "control: the stub mkdir refused an existing dir (rc=$RC) -- it does not model uutils, so the cases below prove nothing"
+fi
+
+# PATH that exposes the stub mkdir: prepended (gnu), or exclusive (nognu, so
+# a host's own gnumkdir cannot short-circuit the python3/perl fallback).
+stub_path() { # <bindir> <variant>
+    if [[ "$2" == "gnu" ]]; then echo "$1:$PATH"; else echo "$1"; fi
+}
+
+for variant in gnu nognu; do
+    REPO="$SANDBOX/uutils-repo-$variant"
+    mkdir -p "$REPO"
+    git init --quiet "$REPO"
+    FAKE_BIN="$STUB_ROOT/$variant"
+    MARKER="$FAKE_BIN/uutils-called.log"
+    make_uutils_stub "$FAKE_BIN" "$MARKER"
+    if [[ "$variant" == "gnu" ]]; then
+        printf '#!%s\nexec "%s" "$@"\n' "$REAL_BASH" "$REAL_MKDIR" > "$FAKE_BIN/gnumkdir"
+        chmod +x "$FAKE_BIN/gnumkdir"
+    else
+        # The script runs through `#!/usr/bin/env bash`, so bash itself must be
+        # on the exclusive PATH, next to every tool acquire/release call.
+        for tool in bash cat date dirname git python3 perl rm stat; do
+            tpath="$(command -v "$tool" 2>/dev/null || true)"
+            [[ -n "$tpath" ]] && ln -s "$tpath" "$FAKE_BIN/$tool"
+        done
+    fi
+    LOCK_DIR="$REPO/.loom/locks/docs-guide-lock"
+
+    # (a) A first acquire succeeds, and never through the broken mkdir.
+    RC=0
+    (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" acquire) >/dev/null 2>&1 || RC=$?
+    if [[ "$RC" == "0" && -d "$LOCK_DIR" ]]; then
+        pass "acquire succeeds under the uutils stub ($variant)"
+    else
+        fail "acquire under the uutils stub returned $RC, expected 0 with the lock dir present ($variant)"
+    fi
+    if [[ ! -e "$MARKER" ]]; then
+        pass "the lock mkdir bypassed the broken uutils mkdir ($variant)"
+    else
+        fail "the broken uutils mkdir was called for the lock ($variant): $(cat "$MARKER")"
+    fi
+
+    # (b) THE REGRESSION: a second acquire while held is refused. Under the
+    #     stub that is deterministic -- before the fix the bare mkdir returned 0.
+    RC=0
+    (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" acquire) >/dev/null 2>&1 || RC=$?
+    if [[ "$RC" == "1" ]]; then
+        pass "a second acquire while held is refused under the uutils stub ($variant) -- no double-win"
+    else
+        fail "second acquire under the uutils stub returned $RC, expected 1: the lock double-wins ($variant)"
+    fi
+
+    # (c) The stale-reap re-acquire site goes through the atomic backend too.
+    rm -f "$MARKER"
+    touch -t 202001010000 "$LOCK_DIR"
+    RC=0
+    OUT="$( (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" acquire) 2>&1 )" || RC=$?
+    if [[ "$RC" == "0" ]] && grep -q 'Reaping stale' <<<"$OUT"; then
+        pass "a stale lock is reaped and re-acquired under the uutils stub ($variant)"
+    else
+        fail "expected the stale lock to be reaped and re-acquired, got rc=$RC ($variant): $(sed $'s/\033\\[[0-9;]*m//g' <<<"$OUT" | tr '\n' ' ')"
+    fi
+    if [[ ! -e "$MARKER" ]]; then
+        pass "the stale-reap re-acquire bypassed the broken uutils mkdir ($variant)"
+    else
+        fail "the broken uutils mkdir was called by the stale-reap re-acquire ($variant): $(cat "$MARKER")"
+    fi
+
+    # (d) release never touches mkdir: still exits 0 and frees the lock.
+    RC=0
+    (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" release) >/dev/null 2>&1 || RC=$?
+    if [[ "$RC" == "0" && ! -d "$LOCK_DIR" ]]; then
+        pass "release under the uutils stub exits 0 and frees the lock ($variant)"
+    else
+        fail "release under the uutils stub returned $RC with the lock dir present=$([[ -d "$LOCK_DIR" ]] && echo yes || echo no) ($variant)"
+    fi
+done
 
 # ---------------------------------------------------------------------------
 echo ""

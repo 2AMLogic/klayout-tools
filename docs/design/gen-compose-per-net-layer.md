@@ -13,7 +13,7 @@ new `klt` verb, or a `schema_version` bump.
 ## Why this exists
 
 `routing.layer_role` resolves **one** `(layer, datatype)` pair for the whole
-composition (`gen_compose.compose()` → `_resolve_route_layer()`, one call per
+composition (`gen_compose.compose()` → `resolve_route_layer()`, one call per
 request). `routing.cross_block_layer_role` (#1168) adds a second plane, but as
 a *fallback the router reaches for on its own* — a same-block self-net leg
 that would otherwise short across another of that block's pads is retried
@@ -42,7 +42,7 @@ implementation rather than after it.
 
 **Option 1 — an optional per-net (and per-leg) `layer_role` override in
 `connectivity[]`.** The caller names the plane a given net draws on; the router
-resolves it through the *same* `_resolve_route_layer()` path
+resolves it through the *same* `resolve_route_layer()` path
 `routing.layer_role` already goes through, and legs of one net that span two
 planes are stitched by the existing #454 via-drop mechanics.
 

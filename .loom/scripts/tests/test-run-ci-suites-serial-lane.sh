@@ -184,6 +184,7 @@ FIX_LIB="$FIXTURE/defaults/scripts/lib"
 mkdir -p "$FIX_TESTS" "$FIX_LIB" "$FIX_TESTS/lib"
 cp "$RUNNER" "$SCRIPT_DIR/check-ci-suite-manifest.sh" "$FIX_TESTS/"
 cp "$REPO_ROOT/defaults/scripts/lib/live-daemon-guard.sh" \
+   "$REPO_ROOT/defaults/scripts/lib/repo-root.sh" \
    "$REPO_ROOT/defaults/scripts/lib/cpu-budget.sh" "$FIX_LIB/"
 # The #8077 live-host leak guard (tests/lib/, not scripts/lib/). The runner
 # sources it fail-CLOSED, so a fixture without it exits 1 before running a

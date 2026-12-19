@@ -1,122 +1,49 @@
 """Emit a LEF abstract (``MACRO`` block with ``PIN``/``OBS`` sections) from a
 block's GDSII/OASIS layout plus its ``klt socket-check`` descriptor.
 
-Pure library: :func:`run_lef_abstract` returns plain Python data (a ``dict``
-of JSON-serialisable primitives) and never prints, mirroring
-``socket_check.py``/``extract.py``. Serialisation and human-readable
-formatting live in the CLI command module (``cli/lef_abstract_cmd.py``).
+Pure library: :func:`run_lef_abstract` writes the LEF and returns plain
+Python data (a ``dict`` of JSON-serialisable primitives), never printing;
+serialisation and human-readable formatting live in ``cli/lef_abstract_cmd.py``.
+Layout-backed, it resolves ``PIN`` ports and ``OBS`` from the drawn layout;
+with ``layout_path=None`` (the CLI's ``--no-layout``, issue #5714) it emits a
+black-box abstract from the socket descriptor alone.
 
-This is Capability A of [Epic #393](https://github.com/2AMLogic/klayout-tools/issues/393)
-("mixed-signal as a first-class path"), issue #438: turn an analog block's
-drawn layout plus its socket descriptor (``docs/schemas/socket.schema.json``,
-the same contract ``klt socket-check`` already validates a layout against)
-into a LEF abstract OpenROAD can place as a hard macro
-(``klt place-and-route``, #425) alongside its own standard cells.
-
-Reuses ``socket_check.py``'s own descriptor loader/validator
-(``_load_descriptor``) rather than duplicating ~150 lines of shape
-validation -- an intentional cross-module import of a private helper, the
-same precedent ``gen_compose.py`` already set importing ``gen.py``'s
-``_PDK_ROLE_LAYERS``/``_pdk_family`` (each verb module stays self-contained
-for *its own* logic, but a shared, already-tested validator is reused rather
-than copy-pasted).
-
-Translation from socket descriptor to LEF ``MACRO``
-------------------------------------------------------
-
-- ``outline`` -> the macro's ``ORIGIN 0 0`` + ``SIZE`` (width/height of the
-  outline box). Every emitted coordinate is shifted by ``(-x0, -y0)`` into
-  this macro-local frame, matching real LEF macros (verified against a real
-  sky130 standard-cell LEF and a real sky130 SRAM hard-macro LEF -- both
-  declare ``ORIGIN 0.000 0.000`` and report absolute-looking coordinates that
-  are actually already macro-local).
-- ``pins[]`` -> one ``PIN <name> ... PORT ... END`` per declared pin.
-  ``direction``/``use`` come from the descriptor when given, else a small
-  documented heuristic (:func:`_classify_pin`) -- LEF has no way to *derive*
-  signal direction from geometry alone. Port geometry is **real** drawn
-  shapes when the layout actually has metal at the declared position,
-  searched across **every** GDS ``(layer, datatype)`` pair that the
-  resolved layer map maps to the same LEF layer *name* as the pin's own
-  declared ``layer`` -- not just that single declared datatype. This
-  matters because ``klt socket-check`` reads text labels off the *exact*
-  declared ``layer`` (a PDK-specific pin/label datatype, e.g. gf180mcu's
-  ``(34, 10)``), which on some PDKs is a different datatype than the one
-  the actual metal is drawn on (e.g. gf180mcu's ``(34, 0)``) -- both
-  resolve to the same LEF layer (e.g. ``Metal1``), so searching every
-  sibling datatype (mirroring the OBS pipeline's existing per-LEF-layer
-  union across datatypes) finds the real geometry a single-datatype search
-  would silently miss (issue #1614). Falls back to a **synthesized** box
-  (``width_um``/``height_um`` if declared, else the resolved tech LEF
-  routing layer's own ``WIDTH``) only when no datatype sharing that LEF
-  layer name has drawn geometry at the declared position -- each pin's
-  response entry says which (``geometry_source``), never silently
-  fabricating precision the layout doesn't actually have.
-- Everything else drawn on a *routing-type* tech-LEF layer (per
-  :mod:`klayout_tools.lef_header`) becomes ``OBS`` -- unioned per LEF layer,
-  clipped to the outline, and with the declared pin ports subtracted back out
-  (so a router is never told a declared connection point is also blocked).
-  Non-routing layers (wells, diffusion, poly -- irrelevant to a digital
-  router working only in metal) are not represented in the abstract at all,
-  matching what an *abstract* view is for.
-- ``reserved_layers``/``budgets`` are **not** translated -- they describe the
-  integrator's own reservations and unverified interface budgets, not this
-  block's own obstruction geometry; see ``docs/cli/socket-check.md``'s LEF
-  translation section for the full field-by-field mapping this module
-  implements.
-
-Tech-LEF plumbing
--------------------
-
-``cell_library`` resolves a tech LEF exactly as ``klt synthesize``/``klt
-place-and-route`` already do (via :func:`klayout_tools.pdk.lef_files`) --
-its header (per :mod:`klayout_tools.lef_header`, issue #438's other half)
-supplies the routing-layer set OBS geometry is restricted to, and each
-layer's ``WIDTH`` (the synthesized-pin-geometry fallback). The GDS
-(layer, datatype) -> LEF layer *name* translation reuses the same
-open_pdks-shipped KLayout layer-map file ``klt place-and-route``'s own
-DEF->GDS merge already resolves (:func:`klayout_tools.pdk.find_pdk`'s
-``assets.klayout`` + ``tech/<variant>.map``) -- never a second, invented
-mapping.
+The descriptor-to-LEF translation rules (field mapping, pin grouping by
+published name, port-geometry fallback, obstruction derivation) are defined
+once in ``docs/cli/lef-abstract.md`` -- "Socket descriptor to LEF MACRO
+translation", "Pins" and "Layout-free mode" -- and are not restated here.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance_repo
 from ._layout import load_layout, resolve_top_cell
 from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_SOURCE, build_provenance
 from .lef_abstract_no_layout import (
     resolve_dbu_um,
     resolve_tech_context,
+    tech_lef_reference,
 )
+from .lef_abstract_pins import group_pins_by_name, unroutable_pins
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
+from .lef_abstract_write import _write_lef
 from .socket_check import (
-    GROUND_NAME_TOKENS,
-    POWER_NAME_TOKENS,
     SocketCheckError,
-    _load_descriptor,
     classify_pin_by_name,
+    load_socket_descriptor,
 )
 
 #: Bumped only on a non-additive (breaking) change to this command's own
-#: JSON shape -- see docs/json-contract.md.
-#:
-#: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
-#: absolute) path string to the ``{path, scope}`` shape
-#: ``env_provenance.repo_relative_path`` defines (as `klt drc`/`klt extract`/
-#: `klt lvs` did in issue #2659), so a committed report's
-#: ``provenance.input`` layout can be re-verified by `klt signoff` from any
-#: checkout. ``socket`` and ``output`` stay plain strings.
+#: JSON shape -- see docs/json-contract.md. Bumped 1 -> 2 (issue #2703):
+#: ``file`` went from a raw, usually absolute path string to the
+#: ``{path, scope}`` shape ``env_provenance.repo_relative_path`` defines (as
+#: `klt drc`/`klt extract`/`klt lvs` did in issue #2659), so a committed
+#: report's ``provenance.input`` layout can be re-verified by `klt signoff`
+#: from any checkout. ``socket`` and ``output`` stay plain strings. Since
+#: #9155 ``tech_lef`` is a ``$PDK_ROOT/<relative>`` token, not a host path.
 SCHEMA_VERSION = 2
-
-#: The supply-pin name heuristic (``_GROUND_TOKENS``/``_POWER_TOKENS``) and
-#: :func:`_classify_pin` live in :mod:`klayout_tools.socket_check` since
-#: issue #2839 (as :func:`~klayout_tools.socket_check.classify_pin_by_name`),
-#: so `klt socket-check`'s ``power_ports`` check and this command's emitted
-#: ``PIN USE`` share one classification and can never disagree.
-_GROUND_TOKENS = GROUND_NAME_TOKENS
-_POWER_TOKENS = POWER_NAME_TOKENS
 
 #: Fallback synthesized-pin square size (micrometres) when neither the
 #: descriptor's ``width_um``/``height_um`` nor a resolved tech-LEF routing
@@ -153,103 +80,21 @@ def run_lef_abstract(
     pdk_root: str | None = None,
     obs_mode: str = "detailed",
 ) -> dict[str, Any]:
-    """Emit a LEF abstract for the block at ``layout_path`` per its socket
-    descriptor at ``socket_path``, writing it to ``output_path``.
+    """Write a LEF abstract to ``output_path`` and return a report dictionary.
 
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/socket-check.md``'s LEF translation section)::
+    Use the layout at ``layout_path`` and the socket descriptor at ``socket_path``.
+    For a descriptor-only black box, pass ``layout_path=None`` and omit ``top``.
 
-        {
-            "schema_version": 1,
-            "file": {"path", "scope"},  # layout_path, issue #2703
-            "socket": <socket_path>,
-            "output": <output_path>,
-            "macro_name": <macro_name>,
-            "class": <macro_class>,
-            "site": None,
-            "symmetry": [...],
-            "size_um": {"width": <float>, "height": <float>},
-            "cell_library": <cell_library>,
-            "tech_lef": <resolved tech LEF path>,
-            "pins": [
-                {"name", "direction", "use", "layer", "geometry_source",
-                 "rects_um": [[x0, y0, x1, y1], ...]},
-                ...
-            ],
-            "pin_count": <int>,
-            "unroutable_pins": [
-                {"name": <str>, "layer": [<gds_layer>, <gds_datatype>]}, ...
-            ],
-            "obs_mode": "detailed" | "coarse",
-            "obs": [{"layer": str, "shape_count": int}, ...],
-            "obs_shape_count": <int>,
-            "routing_resource": [  # issue #5677, additive
-                {"layer": <lef layer name>, "direction": str | None,
-                 "pitch_um": float | None, "obstructed_fraction": float,
-                 "free_tracks": int | None}, ...
-            ],
-            "warnings": [...],
-            "self_check": {
-                "status": "pass" | "fail",
-                "findings": [{"code", "message", "line", "macro", "pin"}, ...],
-                "missing_macros": [...],
-                "unexpected_macros": [...],
-            },
-            "power_pins": {...},   # issue #2839, see check_power_pins
-            "provenance": {...},
-        }
+    The structural self-check reads the written LEF back from disk. Check
+    ``report["self_check"]["status"] == "pass"`` before using the file. On
+    structural failure, the function returns the report and leaves the LEF
+    on disk for diagnosis. See the Response section of
+    ``docs/cli/lef-abstract.md#response`` for the report fields and an example.
 
-    ``power_pins`` (issue #2839) is :func:`check_power_pins`'s supply-pin
-    verdict over the same read-back bytes. It never changes the exit code
-    unless the CLI's ``--require-power-pins`` asks it to.
-
-    ``self_check`` (issue #2769) is :func:`check_lef_structure` run on the
-    file read back from ``output_path`` after writing -- the on-disk bytes,
-    not this function's in-memory pin data -- against the expected macro
-    ``{macro_name}`` and the descriptor's own declared pins. A ``"fail"``
-    still returns the report (the file is left on disk for diagnosis); a
-    caller must gate consumption of the LEF on ``self_check.status``. A
-    structural pass says nothing about routability or P&R acceptance, and a
-    PORT-less (``geometry_source: "none"``) or synthesized pin is not a
-    structural failure.
-
-    ``unroutable_pins`` (issue #464) is a programmatically-checkable echo of
-    every ``pins[]`` entry emitted with ``geometry_source: "none"`` -- a pin
-    whose declared ``layer`` did not resolve to a ``TYPE ROUTING`` tech-LEF
-    layer, so no ``PORT`` at all was written for it (see the "Pins" section
-    of this module's own docstring). ``[]`` on a run with no such pins. This
-    is purely a *promotion* of information already present per-pin in
-    ``pins[].geometry_source``/``warnings[]`` -- a caller composing this
-    command's output into ``klt place-and-route``'s own ``request.macros``
-    field can check this array directly instead of grepping ``warnings[]``
-    strings, or rely on ``klt place-and-route`` itself, which independently
-    cross-checks the emitted LEF's own ``PIN`` blocks against the netlist's
-    actual wiring before invoking OpenROAD (see that command's "Hard-macro
-    placement" docs section) -- either signal reflects the same underlying
-    condition.
-
-    ``obs_mode`` (issue #4283) selects the obstruction granularity:
-    ``"detailed"`` (default) emits every merged routing-layer region;
-    ``"coarse"`` emits, per routing LEF layer, the merged region's bounding
-    rectangle minus the declared pin ports, so the OBS size is O(pins)
-    rather than O(shapes). Echoed as the additive ``obs_mode`` report field.
-
-    ``routing_resource`` (issue #5677, additive -- no schema bump) reads the
-    same final OBS regions the abstract writes and reports, per routing
-    layer of the tech LEF, the fraction of the macro outline the OBS blocks
-    (after pin-port subtraction) and the count of preferred-direction
-    tracks whose full-length strip across the macro stays unobstructed --
-    the static figure a hierarchical floorplan needs to decide whether
-    over-macro feedthrough fits, in either ``obs_mode``. ``coarse``'s
-    whole-macro bounding rectangle normally leaves no free track on an
-    obstructed layer; ``detailed`` reports the real remainder. A layer
-    missing ``DIRECTION``/``PITCH``/``WIDTH`` reports ``free_tracks: null``
-    plus a ``warnings[]`` entry -- never a guessed track grid.
-
-    Raises :class:`LefAbstractError` for a missing/unreadable layout or
-    socket descriptor, an invalid ``obs_mode``, an ambiguous/missing top cell,
-    an unresolvable PDK or tech LEF for ``cell_library``, a write failure, or
-    a failure to read the written file back for its self-check.
+    Raises ``LefAbstractError`` if the layout or socket descriptor cannot be
+    read, the descriptor or an option such as ``obs_mode`` is invalid, the
+    top cell is missing or ambiguous, the PDK or tech LEF cannot be
+    resolved, or the output file cannot be written or read back.
     """
     # Issue #5714: ``layout_path=None`` is the layout-free (``--no-layout``)
     # mode -- a black-box abstract emitted from the socket descriptor alone.
@@ -263,7 +108,7 @@ def run_lef_abstract(
         top_cell = resolve_top_cell(layout, top, LefAbstractError, path=layout_path)
 
     try:
-        descriptor = _load_descriptor(socket_path)
+        descriptor = load_socket_descriptor(socket_path)
     except SocketCheckError as exc:
         raise LefAbstractError(str(exc)) from exc
 
@@ -283,6 +128,7 @@ def run_lef_abstract(
     outline = descriptor["outline"]
     origin_x_dbu = round(outline["x0"] / dbu_um)
     origin_y_dbu = round(outline["y0"] / dbu_um)
+    frame_um = (origin_x_dbu * dbu_um, origin_y_dbu * dbu_um)
     width_um = outline["x1"] - outline["x0"]
     height_um = outline["y1"] - outline["y0"]
 
@@ -309,7 +155,6 @@ def run_lef_abstract(
         origin_y_dbu=origin_y_dbu,
         width_dbu=round(width_um / dbu_um),
         height_dbu=round(height_um / dbu_um),
-        dbu_um=dbu_um,
         obs_mode=obs_mode,
     )
     obs_report = [
@@ -317,6 +162,10 @@ def run_lef_abstract(
         for name, region in sorted(obs_regions.items())
     ]
 
+    try:
+        pin_groups = group_pins_by_name(pins_report)
+    except ValueError as exc:  # issue #8336: same-named pins that disagree
+        raise LefAbstractError(str(exc)) from exc
     _write_lef(
         output_path=output_path,
         macro_name=macro_name,
@@ -324,8 +173,10 @@ def run_lef_abstract(
         symmetry=symmetry or [],
         width_um=width_um,
         height_um=height_um,
-        pins=pins_report,
+        foreign_um=frame_um,
+        pin_groups=pin_groups,
         obs=obs_report,
+        error=LefAbstractError,
     )
 
     # Issue #2769: validate the bytes actually written, not `pins_report`.
@@ -350,8 +201,8 @@ def run_lef_abstract(
 
     return {
         "schema_version": SCHEMA_VERSION,
-        # `{path, scope}` (issue #2703): the layout `provenance.input` hashes.
-        "file": env_provenance.repo_relative_path(layout_path),  # None -> absent
+        # `{path, scope}` (issue #2703): the layout `provenance.input` hashes (#9510).
+        "file": env_provenance_repo.input_envelope(layout_path),  # None -> absent
         "socket": socket_path,
         "output": output_path,
         "macro_name": macro_name,
@@ -359,8 +210,9 @@ def run_lef_abstract(
         "site": None,
         "symmetry": symmetry or [],
         "size_um": {"width": round(width_um, 6), "height": round(height_um, 6)},
+        "frame_shift_um": {"x": round(frame_um[0], 6), "y": round(frame_um[1], 6)},
         "cell_library": cell_library,
-        "tech_lef": tech_lef,
+        "tech_lef": tech_lef_reference(tech_lef, pdk_info),
         "pins": [
             {
                 "name": pin["name"],
@@ -377,7 +229,7 @@ def run_lef_abstract(
             for pin in pins_report
         ],
         "pin_count": len(pins_report),
-        "unroutable_pins": _unroutable_pins(pins_report, descriptor["pins"]),
+        "unroutable_pins": unroutable_pins(pins_report),
         "obs_mode": obs_mode,
         "obs": [
             {"layer": layer_name, "shape_count": len(shapes)}
@@ -657,23 +509,6 @@ def _warn_oversize_pin_rects(
             )
 
 
-def _unroutable_pins(
-    pins_report: list[dict[str, Any]], descriptor_pins: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Issue #464's top-level ``unroutable_pins[]`` echo: every emitted pin
-    with ``geometry_source: "none"`` (no ``PORT`` at all), paired with its
-    original *declared* GDS ``(layer, datatype)`` -- the same information
-    the per-pin ``warnings[]`` string already reports in prose, promoted to
-    a structured, programmatically-checkable field. Name-sorted, matching
-    ``pins_report``'s own sort order."""
-    descriptor_layer_by_name = {pin["name"]: pin["layer"] for pin in descriptor_pins}
-    return [
-        {"name": pin["name"], "layer": list(descriptor_layer_by_name[pin["name"]])}
-        for pin in pins_report
-        if pin["geometry_source"] == "none"
-    ]
-
-
 def _pin_classification(pin: dict[str, Any]) -> tuple[str, str]:
     direction = pin.get("direction")
     use = pin.get("use")
@@ -743,90 +578,6 @@ def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
             for pt in simple.each_point()
         ],
     }
-
-
-# --------------------------------------------------------------------------- #
-# LEF text emission
-# --------------------------------------------------------------------------- #
-
-
-def _rect_line(x0: float, y0: float, x1: float, y1: float) -> str:
-    coords = " ".join(_fmt_num(v) for v in (x0, y0, x1, y1))
-    return f"        RECT {coords} ;"
-
-
-def _fmt_num(value: float) -> str:
-    """Format a micrometre coordinate for LEF text: fixed 4-decimal
-    precision -- e.g. ``1.5`` -> ``"1.5000"``, ``0.375`` -> ``"0.3750"``.
-    A trailing run of zeros is harmless LEF syntax; fixed precision (rather
-    than trimming) keeps every emitted coordinate the same width and avoids
-    ever emitting a bare integer token some LEF readers are stricter about."""
-    return f"{value:.4f}"
-
-
-def _write_lef(
-    *,
-    output_path: str,
-    macro_name: str,
-    macro_class: str,
-    symmetry: list[str],
-    width_um: float,
-    height_um: float,
-    pins: list[dict[str, Any]],
-    obs: list[tuple[str, list[dict[str, Any]]]],
-) -> None:
-    lines: list[str] = [
-        "VERSION 5.7 ;",
-        'BUSBITCHARS "[]" ;',
-        'DIVIDERCHAR "/" ;',
-        "",
-        f"MACRO {macro_name}",
-        f"  CLASS {macro_class} ;",
-        f"  FOREIGN {macro_name} 0 0 ;",
-        "  ORIGIN 0 0 ;",
-        f"  SIZE {_fmt_num(width_um)} BY {_fmt_num(height_um)} ;",
-    ]
-    if symmetry:
-        lines.append(f"  SYMMETRY {' '.join(symmetry)} ;")
-
-    for pin in pins:
-        lines.append(f"  PIN {pin['name']}")
-        lines.append(f"    DIRECTION {pin['direction']} ;")
-        lines.append(f"    USE {pin['use']} ;")
-        if pin["rects_um"]:
-            lines.append("    PORT")
-            lef_layer = pin["lef_layer"]
-            lines.append(f"      LAYER {lef_layer} ;")
-            for x0, y0, x1, y1 in pin["rects_um"]:
-                lines.append(_rect_line(x0, y0, x1, y1))
-            lines.append("    END")
-        lines.append(f"  END {pin['name']}")
-
-    for lef_layer, shapes in obs:
-        if not shapes:
-            continue
-        lines.append("  OBS")
-        lines.append(f"    LAYER {lef_layer} ;")
-        for shape in shapes:
-            if shape["kind"] == "rect":
-                lines.append(_rect_line(*shape["rect_um"]))
-            else:
-                coords = " ".join(
-                    f"{_fmt_num(x)} {_fmt_num(y)}" for x, y in shape["points_um"]
-                )
-                lines.append(f"        POLYGON {coords} ;")
-        lines.append("  END")
-
-    lines.append(f"END {macro_name}")
-    lines.append("END LIBRARY")
-
-    try:
-        with open(output_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise LefAbstractError(
-            f"could not write LEF abstract '{output_path}': {exc}"
-        ) from exc
 
 
 # --------------------------------------------------------------------------- #

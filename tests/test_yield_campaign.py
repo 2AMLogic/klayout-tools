@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.subprocess_fakes import _stub_subprocess_run as _shared_stub_subprocess_run
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import sim, yield_campaign
@@ -99,15 +100,10 @@ def _stub_ngspice_discovery(monkeypatch) -> None:
 
 
 def _stub_subprocess_run(monkeypatch, *, log_text: str) -> None:
+    # The shared stub hands every non-ngspice command (e.g. `run_sim`'s
+    # `git check-ignore` checkout probe, #9454) to the real `subprocess.run`.
     _stub_ngspice_discovery(monkeypatch)
-
-    def fake_run(cmd, capture_output, text, timeout, cwd=None):
-        log_path = cmd[cmd.index("-o") + 1]
-        with open(log_path, "w", encoding="utf-8") as handle:
-            handle.write(log_text)
-        return fake_completed("** ngspice-99\n")
-
-    monkeypatch.setattr(sim.subprocess, "run", fake_run)
+    _shared_stub_subprocess_run(monkeypatch, log_text=log_text)
 
 
 # --------------------------------------------------------------------------- #
@@ -877,8 +873,12 @@ def _stub_subprocess_run_per_sample(monkeypatch, *, values: list[str]) -> None:
     implausible draws."""
     _stub_ngspice_discovery(monkeypatch)
     calls = {"n": 0}
+    real_run = sim.subprocess.run
 
-    def fake_run(cmd, capture_output, text, timeout, cwd=None):
+    def fake_run(cmd, capture_output, text, timeout, cwd=None, env=None, **kw):
+        if "-o" not in cmd:  # not ngspice: the `git` probe (#9454), as #5512
+            kw.update(capture_output=capture_output, text=text, timeout=timeout)
+            return real_run(cmd, cwd=cwd, env=env, **kw)
         log_path = cmd[cmd.index("-o") + 1]
         value = values[calls["n"] % len(values)]
         calls["n"] += 1
@@ -991,9 +991,9 @@ def test_run_campaign_hands_yield_a_netlist_that_unwraps_to_a_string(
 
     run_campaign(str(spec_path))
 
-    # Precondition: `run_sim` really did emit its schema-v3 object shape --
+    # Precondition: `run_sim` really did emit its schema-v4 object shape --
     # otherwise the assertion below would pass vacuously.
-    assert seen["sim_report"]["schema_version"] == 3
+    assert seen["sim_report"]["schema_version"] == 4
     assert seen["sim_report"]["netlist"] == {"path": "body.spice", "scope": "repo"}
 
     assert seen["source"]["kind"] == "sim-report"
@@ -1007,7 +1007,7 @@ def test_run_campaign_source_netlist_is_a_string_not_a_path_scope_object(
     """End-to-end over the real `run_sim` -> `run_yield` pipeline, inside a
     fake repo so the netlist resolves as `scope: "repo"` with a non-null
     path. The on-disk sim report carries the `{path, scope}` object (its own
-    schema v3), while the campaign's yield report exposes the unwrapped path
+    schema v4), while the campaign's yield report exposes the unwrapped path
     string that `docs/cli/yield.md` documents."""
     root = _make_fake_repo(tmp_path)
     _write_body(root)
@@ -1024,9 +1024,9 @@ def test_run_campaign_source_netlist_is_a_string_not_a_path_scope_object(
 
     with open(report["campaign"]["sim_report_path"], encoding="utf-8") as handle:
         sim_report = json.load(handle)
-    # Precondition: the campaign really did hand a schema-v3 report to
+    # Precondition: the campaign really did hand a schema-v4 report to
     # `run_yield` -- otherwise this test would pass vacuously.
-    assert sim_report["schema_version"] == 3
+    assert sim_report["schema_version"] == 4
     assert sim_report["netlist"] == {"path": "body.spice", "scope": "repo"}
 
     assert report["source"]["kind"] == "sim-report"

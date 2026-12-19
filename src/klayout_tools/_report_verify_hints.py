@@ -12,8 +12,10 @@ import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from . import env_provenance
 from ._provenance import sha256_file
 from ._report_verify import hash_check, resolve_committed_path
+from .pdk_root_token import is_pdk_root_token
 
 #: ``hash_check.field`` for a yield citation (issue #5392): its report has no
 #: ``provenance.input``; the compared value is the samples document's sha256.
@@ -26,34 +28,65 @@ def input_not_found_entry(
     report_path: str,
     found_relative_to_report: str | None,
     *,
-    override_hint: str = _LVS_OVERRIDE_HINT,
+    override_hint: str | None = _LVS_OVERRIDE_HINT,
+    include_repo_root: bool = False,
+    echoed: Any = None,
+    override: str | None = None,
 ) -> dict[str, Any]:
     """The ``input_not_found`` diagnostic for an echoed input path that does
     not name an existing file (issues #2595, #4795).
 
     - ``path`` -- the path verbatim, as the report recorded it.
-    - ``resolved`` -- the absolute path that was actually looked for.
+    - ``resolved`` -- the absolute path that was actually looked for (a
+      ``$PDK_ROOT/`` token no root could place is echoed as recorded, issue
+      #8493).
     - ``found_relative_to_report`` -- where the input *does* live relative to
       the committed report's directory, or ``None``.
     - ``resolved_against`` -- the directory a relative ``path`` was anchored
       to (the cwd); ``None`` for an absolute path, which has no anchor.
+    - ``resolved_repo_root`` -- emitted exactly when the caller opts in
+      with ``include_repo_root``, whatever ``echoed`` is (an absent echo
+      under an override still reports the key, as ``None``). The value is
+      the repo root a repo-scoped ``{path, scope}`` echo (issue #5845) was
+      anchored on; ``None`` for every other echo shape and whenever
+      ``override`` supplied the reported ``path`` (issue #6461: anchored on
+      the cwd, not a repo root).
     - ``hint`` -- when the input sits next to the report, how to reach it;
-      ``None`` otherwise.
+      ``None`` otherwise. ``override_hint=None`` (issue #6840) means no
+      override flag exists for this input, and the remedy names no flag.
     """
     report_dir = os.path.dirname(os.path.abspath(report_path))
+    remedy = (
+        f"run --check from the report's directory, or pass {override_hint}"
+        if override_hint is not None
+        else "run --check from the report's directory"
+    )
     hint = (
         None
         if found_relative_to_report is None
-        else f"run --check from the report's directory, or pass {override_hint}; "
-        f"request-file-relative paths resolve against {report_dir}"
+        else f"{remedy}; request-file-relative paths resolve against {report_dir}"
     )
-    return {
+    entry = {
         "path": path,
-        "resolved": os.path.abspath(path),
+        "resolved": path if is_pdk_root_token(path) else os.path.abspath(path),
         "found_relative_to_report": found_relative_to_report,
         "resolved_against": None if os.path.isabs(path) else os.getcwd(),
         "hint": hint,
     }
+    if include_repo_root:
+        # Key presence is the caller's opt-in, never inferred from `echoed`
+        # (a report with no echo + an override still emits it, as `None`).
+        # Issue #6461: the value gates on the override *here* -- an override
+        # supplied the reported `path` (anchored on the cwd), so the echo's
+        # repo root must never name an anchor the path did not use.
+        entry["resolved_repo_root"] = (
+            env_provenance.find_repo_root(report_dir)
+            if not override
+            and isinstance(echoed, Mapping)
+            and echoed.get("scope") == "repo"
+            else None
+        )
+    return entry
 
 
 def input_hash_check(
@@ -64,16 +97,18 @@ def input_hash_check(
     override: str | None = None,
     hasher: Callable[[str | None], str | None] = sha256_file,
     *,
-    override_hint: str = _LVS_OVERRIDE_HINT,
+    override_hint: str | None = _LVS_OVERRIDE_HINT,
+    include_repo_root: bool = False,
 ) -> dict[str, Any]:
     """One :func:`~klayout_tools._report_verify.hash_check` entry for an
     input path the committed report echoes back (``klt lvs``'s ``layout``/
-    ``reference``/runset ``deck_file``, ``klt drc``'s ``file``), with issue
-    #2595's ``input_not_found`` diagnostic attached when that path does not
-    name an existing file.
+    ``reference``/runset ``deck_file``, ``klt drc``'s ``file``, ``klt erc``'s
+    ``file``/``spec``), with issue #2595's ``input_not_found`` diagnostic
+    attached when that path does not name an existing file.
 
-    Shared by ``klt lvs --check`` (issues #2595, #6223) and ``klt drc --check``
-    (issue #6466); ``klt erc --check`` keeps its own smaller copy.
+    Shared by ``klt lvs --check`` (issues #2595, #6223), ``klt drc --check``
+    (issue #6466) and ``klt erc --check`` (issue #6655, which until then kept
+    a smaller local copy).
 
     :func:`~klayout_tools._provenance.sha256_file` returns ``None`` both for
     "the file is not there" and (vacuously) for "no path was recorded", so a
@@ -104,6 +139,13 @@ def input_hash_check(
     (``sha256:``-prefixed; the LVS runset deck, issue #6223, and ``klt drc``'s
     ``provenance.input.content_hash``, issue #6466).
 
+    ``override_hint`` may be ``None`` (issues #6840, #6655): the input then
+    has no override flag on its verb -- the runset ``deck_file`` on ``klt lvs
+    --check``, whose ``--deck-file`` is refused with ``--check``, and every
+    ``klt erc --check`` input, since ``--check`` is mutually exclusive with
+    ERC's positional ``file``/``spec`` -- and the ``input_not_found`` remedy
+    names no flag, only the report directory.
+
     Issue #2659: ``echoed`` is resolved through
     :func:`klayout_tools._report_verify.resolve_committed_path`, so the
     ``{path, scope}`` object ``layout`` carries today is joined to the repo
@@ -125,19 +167,28 @@ def input_hash_check(
         if os.path.isfile(candidate):
             found_relative_to_report = os.path.abspath(candidate)
     check["input_not_found"] = input_not_found_entry(
-        path, report_path, found_relative_to_report, override_hint=override_hint
+        path,
+        report_path,
+        found_relative_to_report,
+        override_hint=override_hint,
+        include_repo_root=include_repo_root,
+        echoed=echoed,
+        override=override,
     )
     return check
 
 
 def deck_not_found_entry(
-    recorded: str, name: Any, *, override: bool = False
+    recorded: str, name: Any, *, override: bool = False, resolved: str | None = None
 ) -> dict[str, Any]:
     """The ``deck_not_found`` diagnostic for a ``--engine klayout`` report
     whose deck resolves by no route (issue #5709). Additive key on the
     still-failing ``provenance.deck.content_hash`` check; never a skip.
 
-    - ``recorded`` -- the ``deck`` path the report recorded; ``resolved`` its
+    - ``recorded`` -- the ``deck`` path the report recorded. The entry's
+      ``resolved`` is the ``resolved`` argument when the caller expanded a
+      ``$PDK_ROOT/`` token against a root (issue #8493: the path looked for,
+      or the token itself when no root could place it), else ``recorded``'s
       absolute form (what was looked for first).
     - ``name`` -- ``provenance.deck.name``, the basename looked up among the
       packaged decks (``packaged_dir``); ``None`` when the report has none.
@@ -147,9 +198,10 @@ def deck_not_found_entry(
       ``name`` is ``None`` (no packaged lookup happened) and the hint names
       the flag instead of suggesting it.
     """
+    looked = recorded if resolved is None else resolved
     return {
         "recorded": recorded,
-        "resolved": os.path.abspath(recorded),
+        "resolved": looked if is_pdk_root_token(looked) else os.path.abspath(looked),
         "name": None if override else name,
         "packaged_dir": os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "decks"
@@ -161,6 +213,48 @@ def deck_not_found_entry(
             else "pass --deck-file <path to the deck script> to verify against it"
         ),
     }
+
+
+def _stale_pin_target(
+    resolution: Mapping[str, Any],
+) -> tuple[str, str | list[str] | None, str]:
+    """Return the compared field, its source when known, and the hash to pin."""
+    samples = resolution.get("yield_samples_source")
+    if isinstance(samples, str):
+        if resolution.get("content_hash_basis") == "artifact_manifest":
+            return (
+                "artifact_manifest.entries[].sha256",
+                samples,
+                f"the recorded sha256 for {samples}, prefixed with 'sha256:'",
+            )
+        return (
+            _YIELD_HASH_FIELD,
+            samples,
+            f"the sha256 of the samples document {samples} (samples document)",
+        )
+
+    field = "provenance.input.content_hash"
+    envelope = resolution.get("envelope")
+    provenance = envelope.get("provenance") if isinstance(envelope, Mapping) else None
+    block = provenance.get("input") if isinstance(provenance, Mapping) else None
+    block = block if isinstance(block, Mapping) else {}
+    members = block.get("paths")
+    if isinstance(members, list) and members:
+        names = []
+        for member in members:
+            path = member.get("path") if isinstance(member, Mapping) else None
+            path = path.get("path") if isinstance(path, Mapping) else path
+            if isinstance(path, str):
+                names.append(path)
+        return (
+            field,
+            names,
+            f"the input-set digest over the files in compared_against ({field})",
+        )
+    if isinstance(block.get("path"), str):
+        path = block["path"]
+        return field, path, f"the sha256 of the input artifact {path} ({field})"
+    return field, None, f"the envelope's {field} (the recorded input hash)"
 
 
 def stale_pin(spec: Mapping[str, Any], resolution: Mapping[str, Any]) -> dict[str, Any]:
@@ -178,64 +272,44 @@ def stale_pin(spec: Mapping[str, Any], resolution: Mapping[str, Any]) -> dict[st
     ``path``/``paths`` to name in ``compared_against``: the hint states the pin
     must be the envelope's recorded input hash, and the envelope-own-hash check
     still flags a pin of the evidence file's own sha256.
+
+    Issue #9486: that own-hash check hashes the file grading *read*
+    (``resolution["local_file"]``, falling back to the label exactly as
+    :func:`~klayout_tools.signoff_artifact.evidence_file_of` does -- read
+    inline here because a shared-core module may not import the ``signoff``
+    group), never the citation label: for an ``artifact:`` URI
+    ``resolution["file"]`` is not a path, so hashing it found nothing and the
+    flag could never be set. The prose still names the label.
     """
     expected = spec.get("content_hash")
-    samples_path = resolution.get("yield_samples_path")
+    actual = resolution["content_hash"]
+    if resolution.get("content_hash_basis") == "evidence_file":
+        path = resolution["file"]
+        return {
+            "content_hash_pin": "stale",
+            "hash_check": hash_check(
+                "evidence_file (sha256 of the cited evidence file)", expected, actual
+            ),
+            "compared_against": path,
+            "hint": (
+                f"content_hash must be the sha256 of the evidence file itself ({path})"
+            ),
+        }
+    field, source, what = _stale_pin_target(resolution)
     detail: dict[str, Any] = {
         "content_hash_pin": "stale",
-        "hash_check": hash_check(
-            _YIELD_HASH_FIELD
-            if samples_path is not None
-            else "provenance.input.content_hash",
-            expected,
-            resolution["content_hash"],
-        ),
+        "hash_check": hash_check(field, expected, actual),
     }
-    envelope = resolution.get("envelope")
-    provenance = envelope.get("provenance") if isinstance(envelope, Mapping) else None
-    block = provenance.get("input") if isinstance(provenance, Mapping) else None
-    block = block if isinstance(block, Mapping) else {}
-    members = block.get("paths")
-    what = None
-    if isinstance(members, list) and members:
-        names = []
-        for member in members:
-            path = member.get("path") if isinstance(member, Mapping) else None
-            path = path.get("path") if isinstance(path, Mapping) else path
-            if isinstance(path, str):
-                names.append(path)
-        detail["compared_against"] = names
-        what = "the input-set digest over the files in compared_against"
-    elif isinstance(block.get("path"), str):
-        detail["compared_against"] = block["path"]
-        what = f"the sha256 of the input artifact {block['path']}"
-    elif isinstance(samples_path, str):
-        # Issue #5392: a yield report has no provenance.input; the hash is
-        # over the samples document the report names.
-        detail["compared_against"] = samples_path
-        what = f"the sha256 of the samples document {samples_path}"
-    if what is None:
-        # Issue #5837: no path to name in compared_against -- either
-        # provenance.input carries only content_hash/role (the
-        # `build_provenance` shape) or there is no input block at all. The
-        # hint and the own-hash check below still apply.
-        hint = (
-            "content_hash must be the envelope's provenance.input.content_hash "
-            "(the recorded input hash), not the hash of the evidence envelope "
-            "file"
-        )
-    else:
-        field = "samples document" if samples_path else "provenance.input.content_hash"
-        hint = (
-            f"content_hash must be {what} ({field}), "
-            "not the hash of the evidence envelope file"
-        )
-    evidence_file = resolution.get("file")
+    if source is not None:
+        detail["compared_against"] = source
+    hint = f"content_hash must be {what}, not the hash of the evidence envelope file"
+    label = resolution.get("file")
+    evidence_file = resolution.get("local_file", label)
     own = sha256_file(evidence_file) if isinstance(evidence_file, str) else None
     if own is not None and expected == f"sha256:{own}":
         hint = (
             "the pinned content_hash is the sha256 of the evidence envelope "
-            f"file {evidence_file} itself; " + hint
+            f"file {label} itself; " + hint
         )
         detail["pin_is_envelope_file_hash"] = True
     detail["hint"] = hint

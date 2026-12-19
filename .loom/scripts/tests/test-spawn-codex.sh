@@ -48,10 +48,42 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SPAWN_CODEX="$SCRIPTS_DIR/spawn-codex.sh"
 CLASSIFY_LIB="$SCRIPTS_DIR/lib/classify-error.sh"
 
+# The suite's result must not depend on the caller's session (#15140). A
+# daemon-dispatched Builder exports LOOM_ROLE (the adapter's mutable-role
+# hook-trust preflight then exits 78 on every case), LOOM_MODEL and
+# LOOM_CODEX_AUTH_MODE_CHECK (model-pin and auth-mode cases) and LOOM_RUNTIME
+# (classify-error.sh's default provider table); CI's runner has none of them.
+# Scrub them once here. Every case that needs one sets it on its own run_* /
+# env line, and the per-case `env -u` lists below stay as belt and braces.
+# LOOM_DAEMON_BIN is the caller's managed/probed daemon, never this suite's
+# subject, and section 13 sets its own per case. LOOM_PICK_JOURNAL is a
+# dispatched caller's own step journal: section 13's docker double would
+# relay — and remove — that real file, so a case names its own (#17083).
+unset LOOM_ROLE LOOM_MODEL LOOM_CODEX_AUTH_MODE_CHECK LOOM_RUNTIME LOOM_DAEMON_BIN LOOM_PICK_JOURNAL
+
 # Every case runs spawn-codex.sh, which execs loom-daemon: pin THIS checkout's
 # build up front, before the first case, never the installed one (#10662).
 # shellcheck source=lib/require-daemon-bin.sh
 source "$SCRIPT_DIR/lib/require-daemon-bin.sh"
+
+# A dispatched session pins LOOM_DAEMON_SELF_BIN to the host's installed daemon,
+# and the helper honours that pin without asking whose build it is, so it would
+# then fail its own #10662 provenance check. Honour a pin only when it names a
+# build of THIS checkout; otherwise drop it and let the helper resolve this
+# checkout's build. Not in a checkout without daemon source (an installed
+# consumer repo has nothing to resolve, so the pin is the only answer), and not
+# under LOOM_TEST_ALLOW_DAEMON_MISMATCH=1 (a deliberate cross-version pin).
+# CI exports no pin for this suite, so it is unaffected.
+if [[ -n "${LOOM_DAEMON_SELF_BIN:-}" \
+      && -f "$SCRIPTS_DIR/../../loom-daemon/Cargo.toml" \
+      && "${LOOM_TEST_ALLOW_DAEMON_MISMATCH:-}" != "1" ]]; then
+    _pin_src="$(_loom_test_version_source "$(_loom_test_daemon_bin_version "$LOOM_DAEMON_SELF_BIN")" || true)"
+    _checkout_head="$(git -C "$SCRIPTS_DIR" rev-parse --verify HEAD 2>/dev/null || true)"
+    if [[ -z "$_pin_src" || "${_pin_src%% *}" != "$_checkout_head" ]]; then
+        unset LOOM_DAEMON_SELF_BIN
+    fi
+    unset _pin_src _checkout_head
+fi
 loom_test_require_daemon_bin --self-only --path "$SCRIPTS_DIR" spawn-worker session-exec private-workspace
 
 # shellcheck source=lib/assert.sh
@@ -386,13 +418,15 @@ assert_contains "-m sonnet" "$out" "LOOM_CODEX_MODEL_CHECK=0 disables the refusa
 # Section 3c: ChatGPT-plan auth-mode guard for a pinned model (issue #5499)
 # ============================================================
 #
-# A ChatGPT-plan Codex profile only accepts its account's own default model —
-# even a Codex-family model (e.g. `gpt-5-codex`), which the Claude-shaped
-# refusal above never touches, still 400s on the wire. Verified against a fake
-# `codex` on PATH whose `login status` subcommand answers with the CLI's own
-# real wording (confirmed live against codex-cli 0.46.0: `codex login status`
-# prints exactly "Logged in using ChatGPT" / an API-key profile prints
-# "Logged in using an API key").
+# A ChatGPT-plan Codex profile accepts a pinned model only when the ACCOUNT'S
+# OWN CATALOG (`codex debug models`) lists it (#14121); a pin the catalog does
+# not list — including a Codex-family model (e.g. `gpt-5-codex`), which the
+# Claude-shaped refusal above never touches — still 400s on the wire, so the
+# guard drops it. Verified against a fake `codex` on PATH whose `login status`
+# subcommand answers with the CLI's own real wording (confirmed live against
+# codex-cli 0.46.0: `codex login status` prints exactly "Logged in using
+# ChatGPT" / an API-key profile prints "Logged in using an API key") and whose
+# `debug models` answers with a catalog fixture.
 
 echo ""
 echo "Testing spawn-codex.sh ChatGPT-plan auth-mode guard..."
@@ -400,14 +434,35 @@ echo "Testing spawn-codex.sh ChatGPT-plan auth-mode guard..."
 # Issue #8277: the expected v2 terminal record, built from its four varying
 # fields so the long literal is not repeated at every assertion site.
 _tr() { printf '# LOOM_TERMINAL_RESULT v=2 provider=codex account=%s category=%s exit_code=%s model=%s' "$1" "$2" "$3" "$4"; }
+# Issue #14121: the v3 record adds requested_model= (7 fields) when a pin was
+# dropped before exec.
+_tr3() { printf '# LOOM_TERMINAL_RESULT v=3 provider=codex account=%s category=%s exit_code=%s model=%s requested_model=%s' "$1" "$2" "$3" "$4" "$5"; }
 
 
 AUTHMODE_BIN="$TMPROOT/authmode-bin"
 mkdir -p "$AUTHMODE_BIN"
 AUTHMODE_ARGV_FILE="$TMPROOT/authmode-argv.txt"
 
+# mk_authmode_catalog <json> — fixture for the mock's `codex debug models`
+# subcommand (#14121). Absent → the mock's catalog read fails (exit 1), the
+# guard's unreadable-catalog fallback.
+mk_authmode_catalog() { printf '%s\n' "$1" > "$AUTHMODE_BIN/models.json"; }
+rm_authmode_catalog() { rm -f "$AUTHMODE_BIN/models.json"; }
+
+# mk_authmode_home <tag> — a fresh profile home with a usable-looking
+# auth.json, passed as CODEX_HOME so the #14121 catalog cache is written
+# under the test's own temp tree, never the tester's real ~/.codex.
+mk_authmode_home() {
+    local home="$TMPROOT/authmode-home-$1"
+    rm -rf "$home"
+    mkdir -p "$home"
+    printf 'x' > "$home/auth.json"
+    printf '%s' "$home"
+}
+
 # mk_authmode_codex <login-status-line> — a fake codex that answers `login
-# status` with the given line, and otherwise behaves like the Section 8 mock
+# status` with the given line and `debug models` with the current
+# mk_authmode_catalog fixture, and otherwise behaves like the Section 8 mock
 # (records argv, emits a session id, exits 0).
 mk_authmode_codex() {
     local status_line="$1"
@@ -416,6 +471,14 @@ mk_authmode_codex() {
 if [[ "\$1" == "login" && "\$2" == "status" ]]; then
     echo "$status_line"
     exit 0
+fi
+if [[ "\$1" == "debug" && "\$2" == "models" ]]; then
+    if [[ -r "$AUTHMODE_BIN/models.json" ]]; then
+        cat "$AUTHMODE_BIN/models.json"
+        exit 0
+    fi
+    echo "catalog unavailable" >&2
+    exit 1
 fi
 printf '%s\n' "\$*" > "$AUTHMODE_ARGV_FILE"
 {
@@ -453,11 +516,13 @@ assert_not_contains "-m gpt-5-codex" "$(cat "$AUTHMODE_ARGV_FILE")" \
     "the pinned model is NOT forwarded to the ChatGPT-plan profile's codex invocation"
 assert_contains "AUTHMODE-FINAL" "$out" \
     "the invocation still runs (on the account's own default) rather than being refused outright"
-# Issue #8277: the v2 terminal record reports the model that was ACTUALLY in
-# flight. The pin was stripped before exec, so the account's own default ran —
-# naming the dropped model here would pin a class-scoped credit-exhaustion
-# hold on a class that never ran, and leave the class that DID run selectable.
-assert_contains "$(_tr unknown SUCCESS 0 none)" "$out" "a DROPPED pin reports model=none (#8277)"
+# Issue #8277/#14121: the terminal record reports the model that was
+# ACTUALLY in flight as model= (the pin was stripped before exec, so the
+# account's own default ran — naming it as the in-flight model would pin a
+# class-scoped credit-exhaustion hold on a class that never ran), and the
+# DROPPED pin itself as requested_model= on a v3 record.
+assert_contains "$(_tr3 unknown SUCCESS 0 none gpt-5-codex)" "$out" \
+    "a DROPPED pin reports model=none plus requested_model= (v3, #8277/#14121)"
 
 # (2) An API-key profile: no conflict, the pinned model passes through
 # unchanged.
@@ -507,6 +572,94 @@ assert_contains "model_reasoning_effort=high" "$(cat "$AUTHMODE_ARGV_FILE")" \
     "a sibling passthrough arg (--effort) survives the model filter"
 assert_contains "workspace-write" "$(cat "$AUTHMODE_ARGV_FILE")" \
     "a sibling passthrough arg (-s) survives the model filter"
+
+# (7) #14121: a ChatGPT-plan profile whose catalog LISTS the pinned model —
+# the pin is KEPT (no drop warning), forwarded to the CLI, and the record
+# stays the unchanged v2 shape with model= named.
+AUTHMODE_HOME="$(mk_authmode_home 7)"
+mk_authmode_codex "Logged in using ChatGPT"
+mk_authmode_catalog '{"models":[{"slug":"gpt-5.5"},{"slug":"gpt-5-codex"}]}'
+out="$(run_authmode CODEX_HOME="$AUTHMODE_HOME" -- -p x -m gpt-5-codex)"
+assert_not_contains "authenticated via a ChatGPT plan" "$out" \
+    "a catalog-listed pin is kept without a drop warning (#14121)"
+assert_contains "-m gpt-5-codex" "$(cat "$AUTHMODE_ARGV_FILE")" \
+    "a catalog-listed pin IS forwarded to a ChatGPT-plan profile's codex invocation (#14121)"
+assert_contains "$(_tr unknown SUCCESS 0 gpt-5-codex)" "$out" \
+    "a kept pin reports model= on the unchanged v2 record (#14121)"
+assert_contains "gpt-5-codex" "$(cat "$AUTHMODE_HOME/.loom-model-catalog.txt" 2>/dev/null || echo MISSING)" \
+    "a successful catalog read is cached in the profile's CODEX_HOME (#14121)"
+
+# (8) #14121: the catalog cache is honored — with a fresh (< 1h TTL) cache in
+# the profile home, a second spawn keeps the pin even though the LIVE catalog
+# now omits it (no re-probe within the TTL).
+mk_authmode_codex "Logged in using ChatGPT"
+mk_authmode_catalog '{"models":[{"slug":"gpt-5.5"}]}'
+out="$(run_authmode CODEX_HOME="$AUTHMODE_HOME" -- -p x -m gpt-5-codex)"
+assert_not_contains "authenticated via a ChatGPT plan" "$out" \
+    "a fresh cache hit keeps the pin without re-reading the catalog (#14121)"
+assert_contains "-m gpt-5-codex" "$(cat "$AUTHMODE_ARGV_FILE")" \
+    "the cache-hit spawn forwards the pin (#14121)"
+
+# (9) #14121: an EXPIRED cache entry (TTL 1h) is re-probed, and the re-probe
+# governs: the catalog now omits the model, so the pin is dropped again.
+printf '%s\n%s\n' "$(( $(date +%s) - 7201 ))" "gpt-5-codex" > "$AUTHMODE_HOME/.loom-model-catalog.txt"
+out="$(run_authmode CODEX_HOME="$AUTHMODE_HOME" -- -p x -m gpt-5-codex)"
+assert_contains "does not list 'gpt-5-codex'" "$out" \
+    "an expired cache re-probes the catalog; the drop names the unlisted model (#14121)"
+assert_not_contains "-m gpt-5-codex" "$(cat "$AUTHMODE_ARGV_FILE")" \
+    "the unlisted pin is stripped again after the cache expired (#14121)"
+assert_contains "$(_tr3 unknown SUCCESS 0 none gpt-5-codex)" "$out" \
+    "a dropped pin reports model=none plus requested_model= on a v3 record (#14121)"
+rm_authmode_catalog
+
+# (10) #14121: a ChatGPT-plan profile whose catalog does NOT list the pin —
+# today's drop behaviour, with the drop warning naming the catalog miss.
+AUTHMODE_HOME="$(mk_authmode_home 10)"
+mk_authmode_codex "Logged in using ChatGPT"
+mk_authmode_catalog '{"models":[{"slug":"gpt-5.5"},{"slug":"codex-auto-review"}]}'
+out="$(run_authmode CODEX_HOME="$AUTHMODE_HOME" -- -p x -m gpt-5-codex)"
+assert_contains "does not list 'gpt-5-codex'" "$out" \
+    "an unlisted pin warns that the catalog does not list it (#14121)"
+assert_not_contains "-m gpt-5-codex" "$(cat "$AUTHMODE_ARGV_FILE")" \
+    "an unlisted pin is still stripped (#14121)"
+assert_contains "$(_tr3 unknown SUCCESS 0 none gpt-5-codex)" "$out" \
+    "the unlisted-pin drop reports requested_model= on a v3 record (#14121)"
+
+# (11) #14121: an UNREADABLE catalog (exit 1) falls back to today's drop
+# behaviour, warns "could not be read", and the failed read is NOT cached.
+AUTHMODE_HOME="$(mk_authmode_home 11)"
+mk_authmode_codex "Logged in using ChatGPT"
+rm_authmode_catalog
+out="$(run_authmode CODEX_HOME="$AUTHMODE_HOME" -- -p x -m gpt-5-codex)"
+assert_contains "could not be read" "$out" \
+    "an unreadable catalog falls back to the drop with a catalog-unreadable warning (#14121)"
+assert_not_contains "-m gpt-5-codex" "$(cat "$AUTHMODE_ARGV_FILE")" \
+    "an unreadable catalog drops the pin exactly as before #14121"
+assert_contains "$(_tr3 unknown SUCCESS 0 none gpt-5-codex)" "$out" \
+    "the unreadable-catalog drop also reports requested_model= (#14121)"
+assert_contains "MISSING" "$(cat "$AUTHMODE_HOME/.loom-model-catalog.txt" 2>/dev/null || echo MISSING)" \
+    "a failed catalog read is never cached as empty (#14121)"
+
+# (11b) #14121: an unparseable catalog (exit 0, non-JSON) is treated exactly
+# like an unreadable one.
+AUTHMODE_HOME="$(mk_authmode_home 11b)"
+mk_authmode_catalog 'not json at all'
+out="$(run_authmode CODEX_HOME="$AUTHMODE_HOME" -- -p x -m gpt-5-codex)"
+assert_contains "could not be read" "$out" \
+    "an unparseable catalog is treated as unreadable (#14121)"
+rm_authmode_catalog
+
+# (12) #14121: a `model@effort` pin is catalog-checked on its BASE (before @),
+# and the full pin is forwarded unchanged when the base is listed.
+AUTHMODE_HOME="$(mk_authmode_home 12)"
+mk_authmode_codex "Logged in using ChatGPT"
+mk_authmode_catalog '{"models":[{"slug":"gpt-5-codex"}]}'
+out="$(run_authmode CODEX_HOME="$AUTHMODE_HOME" -- -p x -m 'gpt-5-codex@high')"
+assert_not_contains "authenticated via a ChatGPT plan" "$out" \
+    "a model@effort pin whose base is catalog-listed is kept (#14121)"
+assert_contains "gpt-5-codex@high" "$(cat "$AUTHMODE_ARGV_FILE")" \
+    "the full model@effort pin is forwarded unchanged (#14121)"
+rm_authmode_catalog
 
 # ============================================================
 # Section 4: git-repo trust check (live-CLI behavior)
@@ -701,14 +854,20 @@ cat > "$MOCK_BIN/codex" <<MOCK
 #   stdout = the agent's final message, and nothing else
 #   stderr = banner (incl. 'session id:'), message blocks, 'tokens used'
 # Records its argv and whether it saw any stdin, for assertions.
+# #17083: with MOCK_JOURNAL_LINE it journals one line the way an in-container
+# \`loom-daemon forge verdict-labels --sha\` does, and with
+# MOCK_JOURNAL_SEEN_FILE it records the journal path it was given.
 printf '%s\n' "\$@" > "\$MOCK_ARGV_FILE"
+[[ -z "\${MOCK_JOURNAL_LINE:-}" || -z "\${LOOM_PICK_JOURNAL:-}" ]] || printf '%s\n' "\$MOCK_JOURNAL_LINE" >> "\$LOOM_PICK_JOURNAL"
+[[ -z "\${MOCK_JOURNAL_SEEN_FILE:-}" ]] || printf '%s\n' "\${LOOM_PICK_JOURNAL:-<unset>}" > "\$MOCK_JOURNAL_SEEN_FILE"
 _stdin="\$(cat)"
 if [[ -n "\$_stdin" ]]; then echo "MOCK-SAW-STDIN:\$_stdin" >&2; fi
 {
   echo "OpenAI Codex v0.146.0"
   echo "--------"
   echo "sandbox: read-only"
-  echo "session id: $MOCK_SESSION"
+  [[ -z "\${MOCK_QUOTED_BANNER:-}" ]] || echo "\$MOCK_QUOTED_BANNER"
+  [[ -n "\${MOCK_NO_BANNER:-}" ]] || echo "session id: $MOCK_SESSION"
   echo "--------"
   echo "tokens used"
   echo "2,502"
@@ -815,6 +974,26 @@ assert_contains "transcript=unresolved" "$mock_stderr" \
 assert_eq "0" "$unresolved_rc" \
     "an unresolvable transcript does NOT fail the spawn"
 
+# The transcript join key is line-anchored (#15023), the rule every Rust banner
+# reader shares: a banner quoted mid-line is data about a launch, not evidence
+# of one. It never answers for a missing banner and never shadows the real one.
+QUOTED_SESSION="11111111-2222-3333-4444-555555555555"
+mock_stderr="$({ run_mock MOCK_NO_BANNER=1 \
+    MOCK_QUOTED_BANNER="the runner echoed: session id: $QUOTED_SESSION" -- -p "hi" >/dev/null; } 2>&1)"
+assert_contains "session id: $QUOTED_SESSION" "$mock_stderr" \
+    "a banner quoted mid-line still reaches the caller's stderr"
+assert_not_contains "spawn-codex: session=" "$mock_stderr" \
+    "a banner quoted mid-line is not used as the transcript join key"
+assert_contains "transcript=unresolved (no 'session id:' line in codex output)" "$mock_stderr" \
+    "a quoted banner alone leaves the transcript unresolved"
+
+mock_stderr="$({ run_mock \
+    MOCK_QUOTED_BANNER="the runner echoed: session id: $QUOTED_SESSION" -- -p "hi" >/dev/null; } 2>&1)"
+assert_contains "spawn-codex: session=$MOCK_SESSION" "$mock_stderr" \
+    "the real banner, not an earlier quoted one, is the transcript join key"
+assert_not_contains "spawn-codex: session=$QUOTED_SESSION" "$mock_stderr" \
+    "a quoted banner never shadows the real one"
+
 # LOOM_CODEX_NO_CAPTURE takes the plain exec path (no session reporting).
 mock_stderr="$({ run_mock LOOM_CODEX_NO_CAPTURE=1 -- -p "hi" >/dev/null; } 2>&1)"
 assert_not_contains "spawn-codex: session=" "$mock_stderr" \
@@ -843,7 +1022,7 @@ STAGE="$TMPROOT/stage"
 WS="$TMPROOT/ws"
 mkdir -p "$STAGE/lib" "$WS/.loom"
 cp "$SCRIPTS_DIR/spawn-worker.sh" "$STAGE/spawn-worker.sh"
-cp "$SCRIPTS_DIR/lib/"{config-resolver,locate-daemon-bin,loom-tools,repo-root}.sh "$STAGE/lib/"
+cp "$SCRIPTS_DIR/lib/"{config-resolver,locate-daemon-bin,loom-tools,repo-root,sandbox-wrap}.sh "$STAGE/lib/"
 cp "$SPAWN_CODEX" "$STAGE/spawn-codex.sh"
 # A stub claude runner so the "available runtimes" list and the default path
 # stay realistic without ever reaching the real token-selection code.
@@ -1468,39 +1647,18 @@ assert_contains "session attach" "$interactive_out" \
 
 # --- missing docker binary -> 127 (session-exec's runtime-missing facet) ---
 #
-# `/usr/bin:/bin` alone isn't enough here, unlike Section 7's analogous
-# missing-`codex` check: GitHub Actions Ubuntu runners ship a real `docker`
-# at /usr/bin/docker, so appending those dirs verbatim would still resolve
-# `command -v docker` successfully in CI even though this test wants it to
-# fail (it only "worked" locally because dev machines don't keep `docker` in
-# /usr/bin or /bin). Build a PATH that mirrors every dir on the real PATH but
-# with any `docker` executable filtered out, so every other coreutils
-# dependency spawn-codex.sh needs before reaching the binary check stays
-# resolvable, while `docker` itself genuinely cannot be found anywhere.
-NODOCKER_BIN="$TMPROOT/no-docker-bin"
-mkdir -p "$NODOCKER_BIN"
-IFS=':' read -r -a _real_path_dirs <<< "$PATH"
-for _dir in "${_real_path_dirs[@]}"; do
-    [[ -d "$_dir" ]] || continue
-    for _f in "$_dir"/*; do
-        [[ -e "$_f" ]] || continue
-        _base="$(basename "$_f")"
-        [[ "$_base" == "docker" ]] && continue
-        [[ -e "$NODOCKER_BIN/$_base" ]] && continue
-        ln -s "$_f" "$NODOCKER_BIN/$_base" 2>/dev/null || true
-    done
-done
-
+# An explicit missing executable keeps this deterministic even when Docker
+# is installed in a fallback directory outside PATH.
 set +e
 nodocker_out="$(env -u CODEX_HOME -u LOOM_CODEX_PROFILE LOOM_SWEEP_NICE=0 \
     LOOM_CODEX_HOME="$SESSION_PROFILE" \
-    PATH="$NODOCKER_BIN" \
+    LOOM_DOCKER_BIN="$TMPROOT/missing-docker" \
     bash "$SPAWN_CODEX" -p "hi" 2>&1)"
 nodocker_rc=$?
 set -e
 assert_eq "127" "$nodocker_rc" \
     "a missing docker binary in session-exec mode exits 127, NOT 78"
-assert_contains "'docker' command not found in PATH" "$nodocker_out" \
+assert_contains "LOOM_DOCKER_BIN=\"$TMPROOT/missing-docker\" does not name an executable file" "$nodocker_out" \
     "the missing-docker message names the binary"
 
 # --- session container not running -> named 78, not a raw docker error ---
@@ -1543,6 +1701,9 @@ assert_contains "session start" "$stopped_out" \
 SESSION_DOCKER_BIN="$TMPROOT/docker-bin-session"
 mkdir -p "$SESSION_DOCKER_BIN"
 SESSION_DOCKER_EXEC_ARGV="$TMPROOT/docker-exec-argv.txt"
+# #17083: the shim's container root and its relay log (see the shim below).
+SESSION_CONTAINER_ROOT="$TMPROOT/container-root"
+SESSION_DOCKER_RELAY_LOG="$TMPROOT/docker-relay.log"
 cat > "$SESSION_DOCKER_BIN/docker" <<DOCKERSHIM
 #!/usr/bin/env bash
 # Fake docker CLI test double (issue #6926): supports just enough of the
@@ -1559,13 +1720,32 @@ cat > "$SESSION_DOCKER_BIN/docker" <<DOCKERSHIM
 # \`session start\` binds each registered repo: \`session-exec host\` refuses a
 # dispatch whose --workdir no mount covers (#10364). The path is expanded when
 # this shim is written, so it is the directory the dispatches below run in.
+# #17083: the container's own /tmp is a root of this shim's
+# (\$SESSION_CONTAINER_ROOT), never the host's. The transport points the
+# session at its copy of the pick journal under that /tmp, creates the copy's
+# directory before the run and reads the copy back after it; each relay exec
+# is recorded in \$SESSION_DOCKER_RELAY_LOG.
 [[ "\$1" == exec && "\$3" == sha256sum ]] && { for p in "\${@:5}"; do printf '%s  %s\n' "\$(shasum -a 256 < "\$CODEX_HOME/\${p##*/}" | cut -d' ' -f1)" "\$p"; done; exit 0; }
 case "\$1" in inspect) [[ "\$*" == *"--type container"* ]] && echo '[{"State":{"Running":true},"Config":{"Labels":{"loom.session-posture":"container-boundary-v1"}},"HostConfig":{"Privileged":false,"NetworkMode":"bridge","CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"]},"Mounts":[{"Type":"bind","Destination":"/home/loom/.codex-profile/hooks.json","RW":false},{"Type":"bind","Destination":"/home/loom/.codex-profile/config.toml","RW":false},{"Type":"bind","Destination":"/home/loom/.codex-profile/loom-codex-hooks.json","RW":false},{"Type":"bind","Destination":"$PWD","RW":true}]}]' || echo true; exit 0;; exec) shift;; *) exit 1;; esac
 while [[ "\$1" == -* ]]; do
-    case "\$1" in -i) shift;; --workdir) cd "\$2"; shift 2;; *) export "\$2"; shift 2;; esac
+    case "\$1" in
+        -i) shift;;
+        --workdir) cd "\$2"; shift 2;;
+        *) _v="\$2"; shift 2
+            [[ "\$_v" == LOOM_PICK_JOURNAL=/tmp/loom-pick-journal/* ]] && _v="LOOM_PICK_JOURNAL=\$SESSION_CONTAINER_ROOT\${_v#LOOM_PICK_JOURNAL=}"
+            export "\$_v";;
+    esac
 done
 _container="\$1"; shift
 if [[ "\$*" == "loom-daemon session-exec protocol" ]]; then echo loom-session-exec-v1; exit 0; fi
+if [[ "\$1 \$2 \$3" == "/bin/mkdir -p /tmp/loom-pick-journal" ]]; then
+    printf 'mkdir %s\n' "\$3" >> "\$SESSION_DOCKER_RELAY_LOG"
+    mkdir -p "\$SESSION_CONTAINER_ROOT\$3"; exit 0
+fi
+if [[ "\$1 \$2" == "/bin/sh -c" ]]; then
+    printf 'read-back %s\n' "\$5" >> "\$SESSION_DOCKER_RELAY_LOG"
+    exec /bin/sh -c "\$3" "\$4" "\$SESSION_CONTAINER_ROOT\$5"
+fi
 if [[ "\$1 \$2 \$3" == "loom-daemon session-exec worker" ]]; then
     id="\$5"; shift 6
     printf '%s\n' "\$_container \$*" > "$SESSION_DOCKER_EXEC_ARGV"
@@ -1581,10 +1761,14 @@ run_session_mock() {
     local -a envs=()
     while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
     shift || true
-    env -u CODEX_HOME -u LOOM_CODEX_PROFILE LOOM_SWEEP_NICE=0 \
+    # A caller's own LOOM_PICK_JOURNAL never reaches the mocks: a case that
+    # needs one names it (#17083 below).
+    env -u CODEX_HOME -u LOOM_CODEX_PROFILE -u LOOM_PICK_JOURNAL LOOM_SWEEP_NICE=0 \
         MOCK_ARGV_FILE="$MOCK_ARGV_FILE" \
         PATH="$SESSION_DOCKER_BIN:$MOCK_BIN:$PATH" \
         LOOM_CODEX_HOME="$SESSION_PROFILE" \
+        SESSION_CONTAINER_ROOT="$SESSION_CONTAINER_ROOT" \
+        SESSION_DOCKER_RELAY_LOG="$SESSION_DOCKER_RELAY_LOG" \
         ${envs[@]+"${envs[@]}"} \
         bash "$SPAWN_CODEX" "$@"
 }
@@ -1624,6 +1808,48 @@ session_transcript_stderr="$({ run_session_mock -- -p "hi" >/dev/null; } 2>&1)"
 assert_contains "spawn-codex: transcript=$SESSION_TRANSCRIPT" "$session_transcript_stderr" \
     "session-exec resolves the concrete transcript JSONL path exactly like bare-metal"
 
+# --- #17083: the pick journal crosses the container boundary ---------------
+# A session container cannot reach the host's LOOM_PICK_JOURNAL file (no
+# session image mounts the host's temp directory; a private-clone seat holds
+# no host path at all), so every journal write made inside one — a Judge's
+# `forge verdict-labels --sha` — was lost and the step ended as the line-only
+# `judge_step_v1 / reviewed`: 0 of 4,014 Codex Judge verdicts reached
+# judge_v1 in the week to 2026-12-06. The transport gives the container its
+# own copy of the file (the shim's container root stands for the container's
+# /tmp), creates its directory before the run, and appends the copy to the
+# host's file once the run has exited.
+assert_eq "" "$(cat "$SESSION_DOCKER_RELAY_LOG" 2>/dev/null)" \
+    "a launch that names no pick journal adds no relay exec (#17083)"
+SESSION_HOST_JOURNAL_DIR="$TMPROOT/host-journal"
+SESSION_HOST_JOURNAL="$SESSION_HOST_JOURNAL_DIR/step-judge-17083-1.jsonl"
+SESSION_JOURNAL_SEEN="$TMPROOT/journal-seen.txt"
+SESSION_JOURNAL_LINE='{"kind":"applied","at":"2026-12-06T21:00:00Z","number":17083,"is_pr":true,"action":"approved","by":"verdict-labels","head_sha":"aaa111"}'
+mkdir -p "$SESSION_HOST_JOURNAL_DIR"
+session_journal_rc=0
+run_session_mock LOOM_PICK_JOURNAL="$SESSION_HOST_JOURNAL" \
+    MOCK_JOURNAL_LINE="$SESSION_JOURNAL_LINE" MOCK_JOURNAL_SEEN_FILE="$SESSION_JOURNAL_SEEN" \
+    -- -p "hi" >/dev/null 2>&1 || session_journal_rc=$?
+assert_eq "0" "$session_journal_rc" \
+    "a session dispatch carrying a pick journal exits as the run did (#17083)"
+assert_eq "$SESSION_CONTAINER_ROOT/tmp/loom-pick-journal/step-judge-17083-1.jsonl" "$(cat "$SESSION_JOURNAL_SEEN" 2>/dev/null)" \
+    "the session is given the container's own copy of the journal, by the host file's name — never the host's path (#17083)"
+assert_eq "mkdir /tmp/loom-pick-journal
+read-back /tmp/loom-pick-journal/step-judge-17083-1.jsonl" "$(cat "$SESSION_DOCKER_RELAY_LOG" 2>/dev/null)" \
+    "the transport creates the copy's directory in the container before the run and reads the copy back after it (#17083)"
+assert_eq "$SESSION_JOURNAL_LINE" "$(cat "$SESSION_HOST_JOURNAL" 2>/dev/null)" \
+    "the journal line the run wrote inside the container is in the host's file once the dispatch returns (#17083)"
+assert_eq "" "$(ls "$SESSION_CONTAINER_ROOT/tmp/loom-pick-journal" 2>/dev/null)" \
+    "the container's copy is dropped once read (#17083)"
+
+# A line the run tore (no trailing newline) is not relayed as an entry.
+: > "$SESSION_DOCKER_RELAY_LOG"
+rm -f "$SESSION_HOST_JOURNAL"
+run_session_mock LOOM_PICK_JOURNAL="$SESSION_HOST_JOURNAL" \
+    MOCK_JOURNAL_LINE='{"kind":"applied","torn' MOCK_JOURNAL_SEEN_FILE="$SESSION_JOURNAL_SEEN" \
+    -- -p "hi" >/dev/null 2>&1
+assert_eq "" "$(cat "$SESSION_HOST_JOURNAL" 2>/dev/null)" \
+    "nothing but complete journal lines cross (#17083)"
+
 # --- static check: the actual dispatch-invocation assembly never mentions
 #     tmux (the log/header PROSE mentions "tmux send-keys" deliberately, to
 #     document what this mode does NOT do — this checks the CODE that builds
@@ -1638,6 +1864,95 @@ else
     TESTS_FAILED=$((TESTS_FAILED + 1))
     echo -e "  ${RED}FAIL${NC}: the session-exec dispatch invocation must never reference tmux"
 fi
+
+# ============================================================
+# Section: service tier (issue #14141)
+#
+#   1. LOOM_SERVICE_TIER maps to `-c service_tier=<id>` (fast -> priority)
+#   2. explicit `-c service_tier=` wins; standard/unset/empty emit nothing
+#   3. the terminal record carries effort= and tier= on a v4 record, and an
+#      unset launch keeps the v2 record unchanged
+# ============================================================
+
+echo ""
+echo "Testing spawn-codex.sh service tier (#14141)..."
+
+out="$(run_argv LOOM_SERVICE_TIER=fast -- -p x)"
+assert_contains "-c service_tier=priority" "$out" "LOOM_SERVICE_TIER=fast maps to -c service_tier=priority"
+out="$(run_argv LOOM_SERVICE_TIER=Ultrafast -- -p x)"
+assert_contains "-c service_tier=ultrafast" "$out" "a catalog id passes through (lower-cased)"
+err="$(run_argv_stderr LOOM_SERVICE_TIER=fast -- -p x)"
+assert_contains "spawn-codex: service_tier=priority" "$err" "the applied tier is logged"
+
+out="$(run_argv LOOM_SERVICE_TIER=fast -- -p x -c service_tier=flex)"
+assert_contains "service_tier=flex" "$out" "an explicit -c service_tier= is kept"
+assert_not_contains "service_tier=priority" "$out" "an explicit -c service_tier= wins over LOOM_SERVICE_TIER"
+
+out="$(run_argv LOOM_SERVICE_TIER=standard -- -p x)"
+assert_not_contains "service_tier" "$out" "standard emits no override"
+out="$(run_argv LOOM_SERVICE_TIER= -- -p x)"
+assert_not_contains "service_tier" "$out" "an empty LOOM_SERVICE_TIER is unset"
+out="$(run_argv -- -p x)"
+assert_not_contains "service_tier" "$out" "no tier configured emits no override"
+err="$(run_argv_stderr LOOM_SERVICE_TIER='bad value!' -- -p x)"
+assert_contains "not a valid tier id" "$err" "a malformed tier warns and is ignored"
+
+# Terminal record (v4): effort + tier applied.
+_tr4() { printf '# LOOM_TERMINAL_RESULT v=4 provider=codex account=%s category=%s exit_code=%s model=%s effort=%s tier=%s' "$1" "$2" "$3" "$4" "$5" "$6"; }
+mk_authmode_codex "Logged in using an API key"
+out="$(run_authmode LOOM_SERVICE_TIER=fast LOOM_EFFORT=high -- -p x -m gpt-5-codex)"
+assert_contains "$(_tr4 unknown SUCCESS 0 gpt-5-codex high priority)" "$out" \
+    "the record names the applied model, effort and tier (v4)"
+out="$(run_authmode LOOM_EFFORT=high -- -p x -m gpt-5-codex)"
+assert_contains "$(_tr4 unknown SUCCESS 0 gpt-5-codex high none)" "$out" \
+    "an unset tier is recorded as tier=none"
+out="$(run_authmode -- -p x -m gpt-5-codex)"
+assert_contains "$(_tr unknown SUCCESS 0 gpt-5-codex)" "$out" \
+    "nothing applied keeps the v2 record unchanged"
+# The dropped-pin behaviour is unchanged: model=none plus requested_model=, now
+# with the applied settings appended.
+mk_authmode_codex "Logged in using ChatGPT"
+out="$(run_authmode LOOM_SERVICE_TIER=fast -- -p x -m gpt-5-codex)"
+assert_contains "model=none requested_model=gpt-5-codex effort=none tier=priority" "$out" \
+    "a dropped pin still reports model=none (+ requested_model) alongside the tier"
+
+# Compare config arguments in order, one per line, with the record from the
+# same mock launch. A substring inside an instruction is not an effort key.
+assert_effort_launch() {
+    local description="$1" expected_record="$2" expected_config="$3"
+    shift 3
+    local output config
+    output="$(run_mock LOOM_ROLE= LOOM_ACCOUNT_NAME= LOOM_MODEL= LOOM_CODEX_MODEL= \
+        LOOM_EFFORT= LOOM_SERVICE_TIER= -- -p x "$@" 2>&1)"
+    config="$(awk '/^(-c|--config)$/ { print; getline; print; next }
+                   /^(-c|--config)=/ { print }' "$MOCK_ARGV_FILE")"
+    assert_eq "$expected_config" "$config" "$description forwards the expected config arguments"
+    assert_eq "$expected_record" "$(grep '^# LOOM_TERMINAL_RESULT ' <<< "$output")" \
+        "$description emits the expected terminal record"
+}
+
+quoted_data='--config=developer_instructions="model_reasoning_effort=low"'
+plain_data='-c=developer_instructions=model_reasoning_effort=low'
+medium='model_reasoning_effort=medium'
+high_record="$(_tr4 unknown SUCCESS 0 none high none)"
+medium_record="$(_tr4 unknown SUCCESS 0 none medium none)"
+for data in "$quoted_data" "$plain_data"; do
+    assert_effort_launch "inline $data with --effort" "$high_record" \
+        "$(printf '%s\n' "$data" -c model_reasoning_effort=high)" --effort high "$data"
+done
+assert_effort_launch "explicit effort before inline data" "$medium_record" \
+    "$(printf '%s\n' "-c=$medium" "$quoted_data")" --effort high "-c=$medium" "$quoted_data"
+assert_effort_launch "last explicit effort after inline data" "$medium_record" \
+    "$(printf '%s\n' -c model_reasoning_effort=low "$plain_data" "--config=$medium")" \
+    --effort high -c model_reasoning_effort=low "$plain_data" "--config=$medium"
+assert_effort_launch "inline data without an effort source" "$(_tr unknown SUCCESS 0 none)" \
+    "$plain_data" "$plain_data"
+mixed_data='--config=developer_instructions=model_reasoning_effort=low,service_tier=priority'
+assert_effort_launch "instruction mentioning effort and tier" "$(_tr unknown SUCCESS 0 none)" \
+    "$mixed_data" "$mixed_data"
+assert_effort_launch "separate-value instruction" "$high_record" \
+    "$(printf '%s\n' --config "${quoted_data#--config=}" -c model_reasoning_effort=high)" \
+    --effort high --config "${quoted_data#--config=}"
 
 # ============================================================
 # Summary

@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .env_provenance import find_checkout_root
+from .env_provenance_repo import output_root
 from .functional_verification_mutation_proposals import (
     _load_request_and_proposals,
     _resolve_mutation_proposals,
@@ -34,7 +36,10 @@ def _write_mutant_combined_log(
     mutant, so this writes a single, clearly-labelled concatenation of both
     (the per-mutant ``build_<engine>.log``/``test_<engine>.log`` themselves
     are also kept on disk, unreferenced by the JSON, for anyone who wants
-    them individually).
+    them individually). Each label carries the transcript's file name only,
+    never its absolute path: the ``{path, scope}`` envelope naming this file
+    already omits the host path, and the header must not leak it back into
+    an artifact a caller may commit as evidence (issue #9449).
 
     Never raises -- a missing/unreadable per-step transcript degrades to
     "leave it out of the combined log", the same posture :func:`_log_tail`
@@ -47,7 +52,7 @@ def _write_mutant_combined_log(
                 content = handle.read()
         except OSError:
             continue
-        parts.append(f"--- {label} log ({path}) ---\n{content}")
+        parts.append(f"--- {label} log ({os.path.basename(path)}) ---\n{content}")
     try:
         with open(combined_path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(parts))
@@ -215,8 +220,8 @@ def run_functional_verification_with_mutations(
         raise _fv.FunctionalVerificationError(
             "request.hdl_toplevel must be a non-empty string"
         )
-    module, module_dir, testcase = _fv._resolve_testbench(
-        request_doc["testbench"], request_dir
+    module, module_dirs, testcase, plusargs = _fv._resolve_testbench_target(
+        None, request_doc["testbench"], request_dir
     )
     parameters = _fv._resolve_parameters(request_doc.get("parameters"))
     env = _fv._resolve_env(request_doc.get("env"))
@@ -227,6 +232,11 @@ def run_functional_verification_with_mutations(
     )
 
     output_dir = _fv._resolve_output_dir(request_dir, output_dir)
+    # Issue #6762: `log_path` envelopes are relative to the request's repo (as
+    # the baseline run's are), never the cwd's. The logs are outputs: they
+    # follow the request's directory (#9460), so a relocated run's are
+    # `external` (#9510) and an ignored `.klt/` keeps its handle.
+    repo_root = output_root(find_checkout_root(request_dir))
     mutants_dir = os.path.join(output_dir, "mutants")
     try:
         os.makedirs(mutants_dir, exist_ok=True)
@@ -288,7 +298,7 @@ def run_functional_verification_with_mutations(
                     "status": "rejected",
                     "reason": doc_rejections[index],
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(None),
+                    "log_path": _fv._path_envelope(None, repo_root=repo_root),
                 }
             )
             rejected_count += 1
@@ -328,12 +338,16 @@ def run_functional_verification_with_mutations(
                 env=env,
                 build_log=build_log,
                 module=module,
-                module_dir=module_dir,
+                module_dirs=module_dirs,
                 testcase=testcase,
                 random_seed=random_seed,
                 test_dir=mutant_dir,
                 results_xml=mutant_results_xml,
                 test_log=test_log,
+                # Issue #6906: `testbench.plusargs` apply to the baseline and
+                # every variant alike -- a DUT that needs `+lut=` to run at
+                # all cannot pass the baseline gate otherwise.
+                plusargs=plusargs,
             )
         _write_mutant_combined_log(combined_log, build_log, test_log)
 
@@ -346,7 +360,7 @@ def run_functional_verification_with_mutations(
                     **base_result,
                     "status": "killed",
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log),
+                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
                 }
             )
             killed_count += 1
@@ -359,7 +373,7 @@ def run_functional_verification_with_mutations(
                     "status": "rejected",
                     "reason": detail,
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log),
+                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
                 }
             )
             rejected_count += 1
@@ -374,7 +388,7 @@ def run_functional_verification_with_mutations(
                     "status": "rejected",
                     "reason": str(exc),
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log),
+                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
                 }
             )
             rejected_count += 1
@@ -387,7 +401,7 @@ def run_functional_verification_with_mutations(
                     **base_result,
                     "status": "killed",
                     "first_killing_test": first_killing_test,
-                    "log_path": _fv._path_envelope(combined_log),
+                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
                 }
             )
             killed_count += 1
@@ -397,7 +411,7 @@ def run_functional_verification_with_mutations(
                     **base_result,
                     "status": "survived",
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log),
+                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
                 }
             )
             survived_count += 1

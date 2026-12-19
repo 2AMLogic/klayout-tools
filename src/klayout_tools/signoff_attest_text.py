@@ -6,7 +6,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .signoff_attest import failed_output_tail
+from .signoff_attest_command import failed_output_tail
+from .signoff_git_source import member_label
 
 
 def check_label(check: Mapping[str, Any]) -> str:
@@ -22,7 +23,7 @@ def check_label(check: Mapping[str, Any]) -> str:
 def _what_present(c: dict) -> str:
     if c.get("role") == "testbench_dependency":
         return f"dependency {c['path']} of {c['testbench']} present"
-    what = f"{c['role']} {c['path']} present"
+    what = f"{c['role']} {member_label(c['path'])} present"
     benches = c.get("testbenches")
     if benches:
         what += f" (bench: {', '.join(benches)})"
@@ -51,15 +52,38 @@ def documented_suffix(check: Mapping[str, Any]) -> str:
     return f" (validates only; documented: {' '.join(argv)})"
 
 
+_SKEW_REMEDY = (
+    "version skew -- written by an older klt than this one recognises; "
+    "re-run the cited check under the current klt"
+)
+
+
+def _what_envelope(c: dict) -> str:
+    what = f"{c['role']} {c['path']} envelope"
+    if c["passed"]:
+        return f"{what} ({c['kind']})"
+    if c.get("reason") == "envelope_version_skew":  # issue #5986
+        return f"{what}: {_SKEW_REMEDY}"
+    return f"{what}: not a recognised envelope"
+
+
 def _what_command(c: dict) -> str:
     label = check_label(c)
     status = c.get("error") or f"exit {c['exit_status']}"
     argv = " ".join(c["argv"])
-    return f"{c['role']} {label}: {argv} ({status}){documented_suffix(c)}"
+    duration = c.get("duration_s")
+    ran = f" in {duration:.1f}s" if duration is not None else ""
+    # Live-only (issue #8481): the check was served from the ledger, not run.
+    reused = " [reused earlier in this job]" if c.get("reused") else ""
+    return f"{c['role']} {label}: {argv} ({status}){ran}{reused}{documented_suffix(c)}"
 
 
 def _what_unbenched(c: dict) -> str:
     return f"row {c['row']} has no testbench (issue #{c['issue']})"
+
+
+def _what_uncited(c: dict) -> str:
+    return f"row {c['row']} has no citation yet (issue #{c['issue']})"
 
 
 def _what_dependency_binding(c: dict) -> str:
@@ -75,7 +99,7 @@ def _what_citation(c: dict) -> str:
 def _what_recorded_hash(c: dict) -> str:
     what = f"{c['role']} {c['target']} recorded hash"
     if not c["passed"]:
-        paths = ", ".join(m["path"] for m in c.get("mismatches", []))
+        paths = ", ".join(member_label(m["path"]) for m in c.get("mismatches", []))
         what += f" mismatch: {paths}"
     return what
 
@@ -88,8 +112,36 @@ def _what_metric(c: dict) -> str:
     )
 
 
+def _what_unmeasured_metric(c: dict) -> str:
+    return f"{c['role']} {c['corner']} {c['metric']}: unmeasured ({c['reason']})"
+
+
+def _one_ascii_line(text: str) -> str:
+    """``text`` as one ASCII-only physical line (issue #9694 review).
+
+    The ``pins`` key of an ``unrecognized`` check is the inventory author's
+    own string: a non-ASCII one cannot be encoded by an ASCII stdout whose
+    handler is ``surrogateescape`` (the C locale; ``_printable_stdout``
+    leaves a runtime-chosen handler alone), and a newline in it would split
+    one check over two lines. Python's ``unicode_escape`` shows both as
+    ``\\xNN`` / ``\\uNNNN`` / ``\\n`` and doubles a literal backslash so the
+    shown text maps back to one key. Plain keys print unchanged; the JSON
+    keeps the original string."""
+    return text.encode("unicode_escape").decode("ascii")
+
+
 def _what_pin(c: dict) -> str:
-    return f"pin {c['role']}: {c['value'] if c['passed'] else 'missing'}"
+    if c["role"] == "unrecognized":
+        return f"pin {_one_ascii_line(c['key'])}: not interpreted by klt"
+    if c["role"] == "tool_version":
+        what = f"pin {c['tool']} {c['value']}"
+        if c.get("unverifiable"):
+            return f"{what} (running version unverifiable)"
+        if not c["passed"]:
+            return f"{what} (running {c['running']})"
+        return what
+    shown = c["value"] if c["passed"] else c.get("reason", "missing")
+    return f"pin {c['role']}: {shown}"
 
 
 _WHAT_RENDERERS = {
@@ -99,10 +151,13 @@ _WHAT_RENDERERS = {
     "dbu_on_grid": _what_dbu,
     "command": _what_command,
     "unbenched_row": _what_unbenched,
+    "uncited_row": _what_uncited,
     "dependency_binding": _what_dependency_binding,
     "citation": _what_citation,
+    "envelope": _what_envelope,
     "recorded_hash": _what_recorded_hash,
     "metric": _what_metric,
+    "unmeasured_metric": _what_unmeasured_metric,
     "pin": _what_pin,
 }
 
@@ -116,14 +171,26 @@ def note_lines(result: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _marker(check: Mapping[str, Any]) -> str:
+    """``SKIP`` for a carried ``local_only`` check, ``NOTE`` for a passing
+    check klt reports without grading (``ignored``: an uninterpreted ``pins``
+    key, issue #9694 -- a green line would read as klt having checked it),
+    else ``PASS`` / ``FAIL``."""
+    if check.get("skipped"):
+        return "SKIP"
+    if not check["passed"]:
+        return "FAIL"
+    return "NOTE" if check.get("ignored") else "PASS"
+
+
 def attestation_check_line(check: dict) -> str:
-    marker = "SKIP" if check.get("skipped") else ("PASS" if check["passed"] else "FAIL")
+    marker = _marker(check)
     renderer = _WHAT_RENDERERS.get(check["check"])
     if renderer is None:
         raise ValueError(f"unknown attestation check kind: {check['check']!r}")
     line = f"[{marker}] {renderer(check)}"
     if check["check"] == "command" and not check["passed"]:
-        tail = failed_output_tail(check)
+        tail = check.get("output_tail") or failed_output_tail(check)
         if tail:
             line += "\n" + "\n".join(f"    | {row}" for row in tail.splitlines())
         # Live-only, and only ever present on a generate-mode result: see

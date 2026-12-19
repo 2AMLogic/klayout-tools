@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "corpus": "routed-macro-packing-v1",
+  "selection": "Inspect every task in benchmarks/design-agent/layout-corpus at the pinned revision. Include designs with independently placeable blocks, declared inter-block connections and routing rules, a frozen schematic and required checks. Freeze membership before running the compact placer, independently of attained density or routing outcome.",
+  "exclusions": {
+    "nfet-unit": "Single generator step. No independently placed blocks or inter-block routing.",
+    "pfet-unit": "Single generator step. No independently placed blocks or inter-block routing.",
+    "diff-pair": "Single generator step. No independently placed blocks or inter-block routing.",
+    "current-mirror": "Source corpus exclusion. The saved negative recipe has no frozen schematic for candidate LVS.",
+    "gf180-cryo-char-33": "Development witness from #8889. Geometry replay has no corresponding routed run.",
+    "gf180-cryo-char-45": "Development trial at gf180-cryo-char@1f32e93a09e974066c24e9fb19407632b4537226. Global guides only, external terminals and carrier power grid excluded."
+  },
+  "budget_seconds": 60,
+  "timing": "One monotonic wall-clock interval per design, one deterministic attempt. Start before block generation. Include placement, physical routing, placement readback and geometry verification, DRC and LVS. Exclude environment setup and offline aggregation. A run unfinished at 60 seconds is a miss.",
+  "tools": {
+    "klayout-tools": "efaf65fdd35a7f1ce1eb75e78ac45adec2a7539a",
+    "klayout": "0.30.13",
+    "python": "3.12.3",
+    "open_pdks_sky130A": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+  },
+  "designs": [
+    {
+      "id": "five-transistor-ota",
+      "revision": "efaf65fdd35a7f1ce1eb75e78ac45adec2a7539a",
+      "case": "ota-case.json",
+      "recipe": "../../design-agent/layout-corpus/five-transistor-ota/recipe.json",
+      "recipe_sha256": "11e7882215d45dc621dbe4056190dc4c35448e464aa3aa0f0d305adde8823da6",
+      "netlist": "../../design-agent/layout-corpus/five-transistor-ota/netlist.spice",
+      "netlist_sha256": "86a62ad3c9d40d9ea111a0f9edd44fb315e19b5058f3481fab308fbfd5e2bf79",
+      "placement": "Generate the three recipe blocks. Set only placement.strategy to compact. Keep recipe order tail, diffpair, mirror, fixed orientation and 1 um clearance. The 100 x 100 um verification core starts at (0,0). No keepouts, seed or tuning.",
+      "routing_constraints": "Use the recipe's four pin pairs and 0.17 um metal paths. Require physical routes for every declared connection and confirmed landings on the blocks.",
+      "route_command": "python benchmarks/macro-packing/routed/run_ota.py OUTDIR",
+      "required_checks": {
+        "drc": {
+          "command": "klt drc OUTDIR/routed.gds --deck sky130 --format json",
+          "pass_status": "clean",
+          "layout_hash_field": "provenance.input.content_hash"
+        },
+        "lvs": {
+          "command": "klt lvs OUTDIR/lvs-request.json --format json",
+          "pass_status": "match",
+          "layout_hash_field": "environment.layout_sha256",
+          "netlist_hash_field": "environment.reference_sha256"
+        }
+      }
+    }
+  ]
+}

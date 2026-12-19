@@ -1,43 +1,27 @@
 """Standalone, dependency-free verifier for artifact manifests (issue #5958).
 
-This one file is the whole ``verify`` path of ``klt artifact verify``: the
-artifact-broker client (``POST /v1/<op>``, presigned-URL handling, 429
-retry), manifest loading and validation, and the stat-then-hashed-``get``
-verification that verdicts each entry. ``klayout_tools.artifact_objects``
-(put/get/delete) and the CLI adapter import it, so there is exactly one
-implementation and nothing can drift from it.
+This one file is the whole ``verify`` path of ``klt artifact verify``, shared with
+``klayout_tools.artifact_objects`` and the CLI so nothing can drift.
 
-The module is deliberately **stdlib-only with no package-relative imports**,
-so a chip repo can vendor it: copy the file out of a ``klayout-tools``
-release tag (or the installed wheel's ``klayout_tools/`` directory) and run
-it with no ``klt`` and no ``klayout`` installed::
+**Stdlib-only, no package-relative imports**, so a chip repo can vendor the file
+(from a release tag or the installed wheel) and run ``python artifact_verify.py
+MANIFEST --broker URL [--format text|json]`` with no ``klt`` installed. It emits
+the same ``--format json`` report, envelope and exit codes as ``klt artifact verify``
+(``docs/cli/artifact.md``); ``tests/test_artifact_verify.py`` runs a vendored copy
+under ``python -I`` and diffs the two reports. Offline CI seam: :func:`verify_manifest`
+takes any object with ``presign`` and ``fetch_into``, so a fake broker needs no socket.
 
-    python artifact_verify.py MANIFEST --broker URL [--format text|json]
-
-It emits the same ``--format json`` report, through the same envelope, with
-the same exit codes as ``klt artifact verify`` (``docs/cli/artifact.md``);
-``tests/test_artifact_verify.py`` runs a vendored copy under ``python -I``
-and diffs the two reports, so the twinning cannot drift.
-
-Offline CI seam: :func:`verify_manifest` accepts any object with
-:class:`BrokerClient`'s ``presign`` and ``fetch_into`` methods, so a repo's
-CI can verify a manifest through an in-process fake broker and open no
-socket at all (a minimal fake is documented in ``docs/cli/artifact.md``).
-
-Two invariants hold everywhere in this module, as in ``artifact_objects``:
-
-1. **A presigned URL is a bearer credential for five minutes.** It is held
-   in memory, handed to :mod:`http.client` in-process, and never logged,
-   printed, put in an exception message or passed in argv.
-   :class:`Presigned` keeps it out of its ``repr``.
-2. **Bytes are trusted only after re-hashing.** An entry is ``ok`` only when
-   the fetched bytes re-hash to the manifest's digest, to the digest the
-   broker's object key names, and to the entry's recorded size.
+As in ``artifact_objects``, two invariants hold. (1) **A presigned URL is a bearer
+credential for five minutes**: held in memory, handed to :mod:`http.client` in-process
+and never logged, printed, put in an error or passed in argv; ``Presigned`` omits
+it from its ``repr``. (2) **Bytes are trusted only after re-hashing**: ``ok`` needs the
+fetched bytes to match the manifest digest, the broker key's digest and the entry size.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -48,36 +32,36 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import IO, Any
+from typing import IO, Any, TypeGuard
 from urllib.parse import SplitResult, urlsplit
 
 #: Environment variable naming the broker's base URL (``http(s)://host:port``).
 ENV_BROKER = "KLT_ARTIFACT_BROKER"
-
 MANIFEST_SCHEMA_VERSION = 1
-
 #: Every kind the store knows. A manifest entry may name any of them.
 KINDS = ("evidence", "transcript", "log", "pdk")
 #: The kinds this client fetches and verifies: repo-scoped evidence only.
 CLIENT_KINDS = ("evidence",)
-
 ENTRY_REQUIRED_FIELDS = ("sha256", "size", "kind", "producer", "uri")
 ENTRY_OPTIONAL_FIELDS = ("name", "media_type")
 PRODUCER_FIELDS = ("tool", "version", "loom.repo", "commit")
-
 BROKER_TIMEOUT_S = 60
 TRANSFER_TIMEOUT_S = 600
+PROGRESS_INTERVAL_S = 30.0
 _CHUNK = 1 << 20
 _MAX_BROKER_BODY = 1 << 20
 _MAX_ERROR_BODY = 64 << 10
-
 #: A throttled (HTTP 429) broker call is attempted this many times in all.
 RATE_LIMIT_ATTEMPTS = 8
 #: Longest single sleep, and the most time spent sleeping across one call.
 RATE_LIMIT_MAX_SLEEP_S = 30.0
 RATE_LIMIT_TOTAL_WAIT_S = 180.0
 _RATE_LIMIT_BASE_S = 1.0
+#: A presigned PUT that fails in transit: attempts in all, then each retry's sleep cap.
+TRANSFER_ATTEMPTS = 3
+TRANSFER_BACKOFF_S = (1.0, 4.0)
 _sleep: Callable[[float], None] = time.sleep
+_clock: Callable[[], float] = time.monotonic
 
 
 def _jitter(cap: float) -> float:
@@ -86,6 +70,8 @@ def _jitter(cap: float) -> float:
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_SWEEP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_RUN_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,128}")
 #: The manifest ``uri`` scheme: a logical name only the broker resolves.
 URI_SCHEME = "artifact"
 _URI_RE = re.compile(r"^artifact:([^/\s]\S*)$")
@@ -120,11 +106,7 @@ class Presigned:
     headers: dict[str, str] = field(default_factory=dict, repr=False)
 
 
-# --------------------------------------------------------------------------
-# HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type)
-# --------------------------------------------------------------------------
-
-
+# --- HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type) ---
 def _split_http_url(url: str, what: str) -> SplitResult:
     """Parse an ``http(s)`` URL, refusing anything else. The message names
     ``what`` was malformed, never the URL itself (it may be presigned)."""
@@ -143,10 +125,20 @@ def _connection(parts: SplitResult, timeout: float) -> http.client.HTTPConnectio
 
 
 def _request_target(parts: SplitResult) -> str:
-    target = parts.path or "/"
-    if parts.query:
-        target += "?" + parts.query
-    return target
+    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+
+
+def _run_headers() -> dict[str, str]:
+    """The caller-reported run headers (2am#9177), built once from the environment:
+    an unset or malformed value leaves its header off, never the request."""
+    headers = {"X-Loom-Artifact-Kind": CLIENT_KINDS[0]}
+    sweep_id = os.environ.get("LOOM_SWEEP_ID", "")
+    repo = os.environ.get("LOOM_REPO", "")
+    if _SWEEP_ID_RE.fullmatch(sweep_id):
+        headers["X-Loom-Sweep-Id"] = sweep_id
+        if _RUN_REPO_RE.fullmatch(repo) and not {".", ".."} & set(repo.split("/")):
+            headers["X-Loom-Run-Repo"] = repo
+    return headers
 
 
 class BrokerClient:
@@ -160,6 +152,7 @@ class BrokerClient:
             )
         self._parts = parts
         self._timeout = timeout
+        self._run_headers = _run_headers()
 
     def _post(self, op: str) -> str:
         return self._parts.path.rstrip("/") + "/v1/" + op
@@ -207,16 +200,16 @@ class BrokerClient:
 
     def _once(self, op: str, body: dict[str, Any]) -> tuple[int, bytes, float | None]:
         """One POST: ``(status, body, Retry-After seconds or None)``."""
-        data = json.dumps(body).encode("utf-8")
         conn = _connection(self._parts, self._timeout)
         try:
             conn.request(
                 "POST",
                 self._post(op),
-                body=data,
+                body=json.dumps(body).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
                     "Accept": "application/json",
+                    **self._run_headers,
                 },
             )
             response = conn.getresponse()
@@ -251,13 +244,7 @@ class BrokerClient:
         any object with ``presign`` and ``fetch_into`` -- an in-process fake
         for offline CI -- in place of a :class:`BrokerClient`."""
         answer = self.presign("get", target.kind, target.repo, target.sha256)
-        _check_key(answer.key, target.sha256)
-        if target.key is not None and answer.key != target.key:
-            raise ArtifactError(
-                "the artifact broker's key differs from the manifest uri's",
-                "key_mismatch",
-                {"key": answer.key, "manifest_key": target.key},
-            )
+        _check_key(answer.key, target.sha256, target.key)
         hasher = hashlib.sha256()
         count = 0
 
@@ -285,8 +272,7 @@ def _rate_limited(
     """The exhausted-429 error: the broker's refusal text, code
     ``broker_rate_limited``, and how many attempts were made."""
     refusal = _refusal(op, 429, raw)
-    details = dict(refusal.details)
-    details["attempts"] = attempts
+    details = {**refusal.details, "attempts": attempts}
     if retry_after is not None:
         details["retry_after_s"] = retry_after
     return ArtifactError(
@@ -335,7 +321,7 @@ def _parse_headers(raw: Any, op: str) -> dict[str, str]:
     return dict(raw)
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: Any) -> TypeGuard[int]:
     """A JSON integer, excluding ``bool`` (a Python int). Inlined from
     ``klayout_tools._jsonnum.is_int`` so this file runs standalone."""
     return not isinstance(value, bool) and isinstance(value, int)
@@ -367,7 +353,10 @@ def _transfer(
 ) -> None:
     """Send one presigned request in-process with exactly the broker's
     headers (plus ``Content-Length`` for an upload, if the broker did not
-    list it). Streams the response into ``sink``. Never names the URL."""
+    list it). Streams the response into ``sink``. Never names the URL.
+
+    A PUT that fails at the transport level is retried on a fresh connection,
+    ``body`` rewound first; nothing else is, neither a non-200 answer nor a GET."""
     if presigned.url is None:
         raise ArtifactError(
             f"the artifact broker returned no URL for {method}", "broker_bad_response"
@@ -381,24 +370,32 @@ def _transfer(
     headers = {k: v for k, v in presigned.headers.items() if k.lower() != "host"}
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
-    conn = _connection(parts, TRANSFER_TIMEOUT_S)
-    try:
-        conn.request(method, _request_target(parts), body=body, headers=headers)
-        response = conn.getresponse()
-        if response.status != 200:
-            raise _transfer_failure(
-                method, response.status, response.read(_MAX_ERROR_BODY)
-            )
-        while chunk := response.read(_CHUNK):
-            if sink is not None:
-                sink(chunk)
-    except (OSError, http.client.HTTPException) as exc:
-        raise ArtifactError(
-            f"presigned {method} transfer failed: {type(exc).__name__}",
-            "transfer_failed",
-        ) from None
-    finally:
-        conn.close()
+    schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
+    for attempt, cap in enumerate(schedule):
+        conn = _connection(parts, TRANSFER_TIMEOUT_S)
+        try:
+            conn.request(method, _request_target(parts), body=body, headers=headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                raise _transfer_failure(
+                    method, response.status, response.read(_MAX_ERROR_BODY)
+                )
+            while chunk := response.read(_CHUNK):
+                if sink is not None:
+                    sink(chunk)
+            return
+        except (OSError, http.client.HTTPException) as exc:
+            if cap is None:  # the last attempt's failure is the error
+                raise ArtifactError(
+                    f"presigned {method} transfer failed: {type(exc).__name__}",
+                    "transfer_failed",
+                    {"attempts": attempt + 1},
+                ) from None
+        finally:
+            conn.close()
+        assert body is not None  # only a PUT is retried, and it carries the file
+        body.seek(0)  # the next attempt sends it whole again
+        _sleep(_jitter(cap))
 
 
 def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
@@ -414,11 +411,7 @@ def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
     )
 
 
-# --------------------------------------------------------------------------
-# Keys, URIs, repo names, configuration
-# --------------------------------------------------------------------------
-
-
+# --- Keys, URIs, repo names, configuration ---
 def key_digest(key: str) -> str:
     """The digest an object key names: its last path segment."""
     return key.rsplit("/", 1)[-1]
@@ -443,12 +436,18 @@ def uri_key(uri: str) -> str:
     return match.group(1)
 
 
-def _check_key(key: str, sha256: str) -> None:
+def _check_key(key: str, sha256: str, expected_key: str | None = None) -> None:
     if key_digest(key) != sha256:
         raise ArtifactError(
             "the artifact broker's key does not name the requested digest",
             "key_mismatch",
             {"key": key, "sha256": sha256},
+        )
+    if expected_key is not None and key != expected_key:
+        raise ArtifactError(
+            "the artifact broker's key differs from the key in the requested URI",
+            "key_mismatch",
+            {"key": key, "manifest_key": expected_key},
         )
 
 
@@ -484,11 +483,7 @@ def resolve_broker(explicit: str | None) -> BrokerClient:
     return BrokerClient(url)
 
 
-# --------------------------------------------------------------------------
-# Manifest
-# --------------------------------------------------------------------------
-
-
+# --- Manifest ---
 def _producer_problems(producer: Any) -> list[str]:
     if not isinstance(producer, dict):
         return ["producer is not an object"]
@@ -532,7 +527,7 @@ def entry_problems(entry: Any) -> list[str]:
     if not isinstance(sha256, str) or not _SHA256_RE.match(sha256):
         problems.append("sha256 must be 64 lowercase hex digits")
     size = entry.get("size")
-    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+    if not _is_int(size) or size < 1:
         problems.append("size must be a positive integer")
     if entry.get("kind") not in KINDS:
         problems.append(f"kind must be one of {', '.join(KINDS)}")
@@ -578,11 +573,7 @@ def load_manifest(path: str) -> dict[str, Any]:
     return manifest
 
 
-# --------------------------------------------------------------------------
-# Verification
-# --------------------------------------------------------------------------
-
-
+# --- Verification ---
 @dataclass(frozen=True)
 class FetchTarget:
     """What to fetch and what the fetched bytes must hash to."""
@@ -653,16 +644,24 @@ def _verify_entry(client: Any, entry: dict[str, Any]) -> dict[str, Any]:
     return {**result, "status": "ok"}
 
 
-def verify_manifest(client: Any, path: str) -> dict[str, Any]:
+def verify_manifest(
+    client: Any, path: str, progress: Callable[[str], None] | None = None
+) -> dict[str, Any]:
     """Check every entry of the manifest at ``path`` with ``stat`` then a
     hashed ``get``. A broker refusal other than a missing object aborts.
 
-    ``client`` is a :class:`BrokerClient`, or any object with its ``presign``
-    and ``fetch_into`` methods -- an in-process fake, so offline CI can
-    exercise this exact code with no broker reachable and no socket opened
-    (see ``docs/cli/artifact.md``)."""
-    manifest = load_manifest(path)
-    results = [_verify_entry(client, entry) for entry in manifest["entries"]]
+    ``client`` is a :class:`BrokerClient` or any object with its ``presign``
+    and ``fetch_into`` methods (the offline CI seam). ``progress``, when
+    given, gets one line per :data:`PROGRESS_INTERVAL_S` of run time, after
+    an entry completes (issue #8985); ``None`` keeps the function silent."""
+    last_line = _clock()
+    entries = load_manifest(path)["entries"]
+    results: list[dict[str, Any]] = []
+    for done, entry in enumerate(entries, start=1):
+        results.append(_verify_entry(client, entry))
+        if progress is not None and _clock() - last_line >= PROGRESS_INTERVAL_S:
+            progress(f"klt artifact verify: {done} of {len(entries)} entries checked")
+            last_line = _clock()
     failed = [r for r in results if r["status"] != "ok"]
     return {
         "status": "ok" if not failed else "failed",
@@ -672,10 +671,13 @@ def verify_manifest(client: Any, path: str) -> dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------
-# Standalone entry point (same report and exit codes as `klt artifact verify`)
-# --------------------------------------------------------------------------
+def progress_to_stderr(line: str) -> None:
+    """One progress line on stderr, flushed; a broken stderr is dropped (#8985)."""
+    with contextlib.suppress(OSError, ValueError):
+        print(line, file=sys.stderr, flush=True)
 
+
+# --- Standalone entry point (same report and exit codes as `klt artifact verify`) ---
 #: verify ran and found a missing or mismatched entry.
 EXIT_VERIFY_FAILED = 3
 
@@ -715,19 +717,17 @@ def main(argv: list[str] | None = None) -> int:
     the standalone verify run (see the module docstring)."""
     parser = argparse.ArgumentParser(
         prog="artifact_verify.py",
-        description="Verify an artifact manifest against the store through "
-        "its broker (the standalone twin of `klt artifact verify`; see "
-        "docs/cli/artifact.md)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Verify an artifact manifest against the store through a broker.\n"
+        "https://github.com/2AMLogic/klayout-tools/blob/main/docs/cli/artifact.md",
     )
     parser.add_argument("manifest", metavar="MANIFEST")
-    parser.add_argument(
-        "--broker", metavar="URL", default=None, help=f"else ${ENV_BROKER}"
-    )
+    parser.add_argument("--broker", metavar="URL", help=f"else ${ENV_BROKER}")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
         client = resolve_broker(args.broker)
-        report = verify_manifest(client, args.manifest)
+        report = verify_manifest(client, args.manifest, progress=progress_to_stderr)
     except ArtifactError as exc:
         return _emit_error(
             str(exc), args.format, code=exc.code, details=exc.details or None

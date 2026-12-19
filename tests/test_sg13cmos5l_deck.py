@@ -69,7 +69,6 @@ from klayout_tools.decks.sg13cmos5l import EXTRACTION_DECK
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.lvs import run_lvs
-from klayout_tools.pdk import PdkNotFoundError, find_pdk
 
 _DBU_UM = 0.001
 _IHP_OPEN_PDK_COMMIT = "d2cc0355f26235c777dfcc6867b390fa1e78083f"
@@ -1615,7 +1614,7 @@ def test_sg13cmos5l_mom_capacitor_card_drops_params_keyword_and_suffixes_geometr
     keeps `cap_cmomi`/`cap_cmomf` as the trailing subcircuit-name token
     (this device's own real upstream `.subckt` name), and formats `W=`/`L=`
     with the same `U`-suffix style this family's unbound resistor cards
-    already use (`_format_um`'s default `GEOMETRY_STYLE_UNIT_SUFFIX`) --
+    already use (`format_um`'s default `GEOMETRY_STYLE_UNIT_SUFFIX`) --
     `w_um=3.0`/`l_um=8.0` (the golden pair test above) becomes `W=3U
     L=8U`. `devices[].params` itself is untouched -- this is a
     netlist-text-only formatting fix.
@@ -1675,7 +1674,7 @@ _MOM_CAPACITOR_UNMEASURED_SUBCKT_PARAMS = ("feed", "subblock", "mm_ok")
 
 #: The parameters a written `cap_cmomi`/`cap_cmomf` card DOES carry, in the
 #: order the writer emits them (`_unbound_mom_capacitor_card` in
-#: `pdk_models.py`): the two #2355 geometry parameters followed by issue
+#: `pdk_spice_cards.py`): the two #2355 geometry parameters followed by issue
 #: #2435's measured finger-stack metal range.
 _MOM_CAPACITOR_WRITTEN_CARD_PARAMS = ["W", "L", "MMIN", "MMAX"]
 
@@ -2551,61 +2550,26 @@ def test_run_drc_sg13cmos5l_nwell_space_digbnd_split(tmp_path: Path, implant):
     assert fired(run(hv_um, None)) == set()
 
 
-def _stdcell_inv_1(tmp_path: Path) -> tuple[Path, Path]:
-    """Clip the PDK's own ``sg13cmos5l_inv_1`` and its ``.subckt`` into
-    ``tmp_path``; skips when the sg13cmos5l PDK is not fetched."""
-    try:
-        libs_ref = find_pdk("ihp-sg13cmos5l")["assets"]["libs_ref"]
-    except PdkNotFoundError:
-        pytest.skip("ihp-sg13cmos5l PDK not fetched")
-    stdcell = Path(libs_ref or "") / "sg13cmos5l_stdcell"
-    gds = stdcell / "gds" / "sg13cmos5l_stdcell.gds"
-    spice = stdcell / "spice" / "sg13cmos5l_stdcell.spice"
-    if not (gds.is_file() and spice.is_file()):
-        pytest.skip("sg13cmos5l_stdcell not present in the fetched PDK")
-    src = kdb.Layout()
-    src.read(str(gds))
-    cell = src.cell("sg13cmos5l_inv_1")
-    out = kdb.Layout()
-    out.dbu = src.dbu
-    top = out.create_cell("sg13cmos5l_inv_1")
-    top.copy_tree(cell)
-    gds_out = tmp_path / "inv_1.gds"
-    out.write(str(gds_out))
-    lines = spice.read_text().splitlines()
-    start = next(
-        i
-        for i, ln in enumerate(lines)
-        if ln.lower().startswith(".subckt sg13cmos5l_inv_1 ")
-    )
-    end = next(
-        i for i in range(start, len(lines)) if lines[i].lower().startswith(".ends")
-    )
-    sp_out = tmp_path / "inv_1.spice"
-    sp_out.write_text("\n".join(lines[start : end + 1]) + "\n")
-    return gds_out, sp_out
-
-
 @pytest.mark.parametrize(
     ("label_layers", "pins"),
     [(None, 1), ({"metal0": [8, 25]}, 4)],
 )
-def test_lvs_sg13cmos5l_stdcell_inv_1_matches_own_subckt(tmp_path, label_layers, pins):
+def test_lvs_sg13cmos5l_stdcell_inv_1_matches_own_subckt(label_layers, pins):
     """Issue #3831: the PDK's own inverter draws no `nSD` (n+ is implicit), so
     the well tie is unimplanted Activ in NWell -- `tap_nplus_complement`
     (`pSD` absence) must derive it, or the PMOS body floats and the compare
     reports device.unmatched / net.merged / net.split. The stdcell writes its
-    pin names on Metal1.text (8/25), not the deck's default Metal1.pin (8/2),
-    so pins only promote with the `label_layers` override."""
-    gds, spice = _stdcell_inv_1(tmp_path)
-    layout = {"file": str(gds), "deck": "sg13cmos5l"}
+    pin names on Metal1.text (8/25). The deck's default Metal1.pin (8/2)
+    yields one layout pin, and the `label_layers` override yields all four."""
+    fixture_dir = Path(__file__).parent / "fixtures" / "sg13cmos5l_inv_1"
+    layout = {"file": str(fixture_dir / "inv_1.gds"), "deck": "sg13cmos5l"}
     if label_layers is not None:
         layout["label_layers"] = label_layers
     request = {
         "layout": layout,
         "reference": {
-            "netlist": str(spice),
-            "cell": "sg13cmos5l_inv_1",
+            "netlist": str(fixture_dir / "inv_1.spice"),
+            "top": "sg13cmos5l_inv_1",
             "form": "subckt-call",
         },
         "engine": "klayout",

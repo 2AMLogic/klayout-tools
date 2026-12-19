@@ -5,10 +5,14 @@
 use crate::contract::{BoxRequest, ConductorRequest};
 
 /// Oriented series paths for mixed-axis windings (L/U traces, square
-/// spirals) -- increment (iii), issue #2728. A separate representation
+/// spirals) -- increment (iii), issue #2728: a separate representation
 /// alongside the parallel-bundle model below, not a relaxation of
-/// `classify_bars`; see the submodule docs.
+/// `classify_bars`. `solid` holds the box-contact primitives that classifier
+/// is built on; `polygon_path` decomposes a constant-width polygon outline
+/// with 45-degree legs (issue #9434) into the same oriented path.
 pub(crate) mod oriented_path;
+pub(crate) mod polygon_path;
+pub(crate) mod solid;
 
 /// One flat rectangular panel: a constant-charge-density collocation point
 /// (`center`) with an `area` (um^2), tagged with the index of the conductor
@@ -1071,11 +1075,7 @@ mod tests {
     use super::*;
 
     fn one_box_conductor(name: &str, b: BoxRequest) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![b],
-            conductivity_s_per_m: None,
-        }
+        ConductorRequest::from_boxes(name.to_string(), vec![b], None)
     }
 
     #[test]
@@ -1223,9 +1223,9 @@ mod tests {
         // would emit two panels at the exact same 3-D location, each a
         // divide-by-zero (`r = 0`) away from the other in the
         // potential-coefficient fill.
-        let c = ConductorRequest {
-            name: "shield".to_string(),
-            boxes: vec![
+        let c = ConductorRequest::from_boxes(
+            "shield".to_string(),
+            vec![
                 BoxRequest {
                     x0_um: 0.0,
                     y0_um: 8.0,
@@ -1243,8 +1243,8 @@ mod tests {
                     z1_um: 0.5,
                 },
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let panels = discretize(&[c], 0.5).unwrap();
 
         // No two panels share a (quantised) center -- the coincident pair
@@ -1354,9 +1354,9 @@ mod tests {
         // each its own box of the *same* electrical conductor, sharing the
         // x current-flow axis and the same [0, 100]um axial span. "core" is
         // an ordinary single-box conductor on the same axis/span.
-        let shield = ConductorRequest {
-            name: "shield".to_string(),
-            boxes: vec![
+        let shield = ConductorRequest::from_boxes(
+            "shield".to_string(),
+            vec![
                 BoxRequest {
                     x0_um: 0.0,
                     y0_um: 8.0,
@@ -1374,8 +1374,8 @@ mod tests {
                     z1_um: 2.0,
                 },
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let core = one_box_conductor("core", bar_box(100.0, 2.0, 2.0));
         let layout = discretize_bars(&[shield, core], 1.0).unwrap();
 
@@ -1414,9 +1414,9 @@ mod tests {
         // A conductor's own boxes must also share one current-flow axis --
         // mixed-axis geometry (even within one electrical conductor) is
         // increment (ii)'s territory, not this increment's.
-        let l_shaped = ConductorRequest {
-            name: "l".to_string(),
-            boxes: vec![
+        let l_shaped = ConductorRequest::from_boxes(
+            "l".to_string(),
+            vec![
                 bar_box(100.0, 2.0, 2.0), // along x
                 BoxRequest {
                     x0_um: 0.0,
@@ -1427,8 +1427,8 @@ mod tests {
                     z1_um: 2.0,
                 }, // along y
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let err = discretize_bars(&[l_shaped], 1.0).unwrap_err();
         assert!(
             err.contains("same current-flow axis"),
@@ -1442,9 +1442,9 @@ mod tests {
     #[test]
     fn mixed_axis_conductors_are_accepted() {
         let along_x = one_box_conductor("a", bar_box(100.0, 2.0, 2.0));
-        let along_y = ConductorRequest {
-            name: "b".to_string(),
-            boxes: vec![BoxRequest {
+        let along_y = ConductorRequest::from_boxes(
+            "b".to_string(),
+            vec![BoxRequest {
                 x0_um: 200.0,
                 y0_um: 0.0,
                 x1_um: 202.0,
@@ -1452,8 +1452,8 @@ mod tests {
                 z0_um: 0.0,
                 z1_um: 2.0,
             }],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let layout = discretize_bars(&[along_x, along_y], 1.0).unwrap();
         assert_eq!(layout.conductor_length_um, vec![100.0, 100.0]);
         // Conductor 0's filaments run along x, conductor 1's along y.
@@ -1479,9 +1479,9 @@ mod tests {
     #[test]
     fn mismatched_length_or_alignment_is_accepted() {
         let short = one_box_conductor("a", bar_box(100.0, 2.0, 2.0));
-        let long = ConductorRequest {
-            name: "b".to_string(),
-            boxes: vec![BoxRequest {
+        let long = ConductorRequest::from_boxes(
+            "b".to_string(),
+            vec![BoxRequest {
                 x0_um: 30.0,
                 y0_um: 10.0,
                 x1_um: 230.0,
@@ -1489,8 +1489,8 @@ mod tests {
                 z0_um: 0.0,
                 z1_um: 2.0,
             }],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let layout = discretize_bars(&[short, long], 1.0).unwrap();
         assert_eq!(layout.conductor_length_um, vec![100.0, 200.0]);
     }

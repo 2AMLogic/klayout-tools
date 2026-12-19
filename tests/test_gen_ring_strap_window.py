@@ -7,31 +7,23 @@ the public ``generate()`` envelope, plus a DRC-backed acceptance case.
 
 PDK resolution is exercised against a **fabricated** open_pdks-layout install
 under ``tmp_path`` (mirrors ``test_gen.py``) -- CI never downloads a real PDK.
-The environment is scrubbed by the ``_isolate`` autouse fixture so results
+The environment is scrubbed by the ``pdk_isolation`` fixture so results
 are hermetic regardless of what is installed on the machine running the suite.
 """
 
+from functools import partial
+
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_gen.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture()
@@ -289,14 +281,12 @@ def test_layer_without_a_width_rule_keeps_the_spacing_only_null_condition():
     inset leaves an extent <= 0, never on width. (999, 0) is a layer with
     neither a space nor a width rule in any curated deck, so the window is
     the opening's own box, however narrow."""
-    from klayout_tools.gen_ring_ports import (
-        _min_width_um_for_layer,
-        _ring_ports,
-    )
+    from klayout_tools.gen_plain_rules import min_rule_um_for_layer
+    from klayout_tools.gen_ring_ports import _ring_ports
 
-    assert _min_width_um_for_layer("sky130A", (999, 0)) is None
-    assert _min_width_um_for_layer("sky130A", None) is None
-    assert _min_width_um_for_layer("sky130A", (67, 20)) == (
+    assert min_rule_um_for_layer("sky130A", (999, 0), "width") is None
+    assert min_rule_um_for_layer("sky130A", None, "width") is None
+    assert min_rule_um_for_layer("sky130A", (67, 20), "width") == (
         pytest.approx(0.17),
         "li1.width.1",
     )

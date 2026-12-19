@@ -22,9 +22,13 @@ from test_extract_runset import fake_klayout as fake_klayout
 W_L = {"W": ("w", "u"), "L": ("l", "u")}
 
 
-def _cards(report) -> list[str]:
-    text = open(report["netlist_path"]).read()
+def _netlist_cards(path) -> list[str]:
+    text = open(path).read()
     return [ln for ln in text.splitlines() if ln and not ln.startswith(("*", "."))]
+
+
+def _cards(report) -> list[str]:
+    return _netlist_cards(report["netlist_path"])
 
 
 def _call_params(card: str) -> dict[str, str]:
@@ -275,7 +279,10 @@ def test_cli_carries_a_declared_parameter(tmp_path, fake_klayout, capsys):
     assert rc == 0
     report = json.loads(capsys.readouterr().out)
     assert set(report["device_params"]["NMOS"]) == {"W", "L"}
-    (card,) = _cards(report)
+    # The emitted `netlist_path` is a `{path, scope}` envelope since schema 6
+    # (issue #9595), not a path to open: read the `-o` `_cli` passed instead.
+    assert report["netlist_path"] == {"path": None, "scope": "external"}
+    (card,) = _netlist_cards(tmp_path / "cli.spice")
     assert card.endswith(" NMOS l=0.2u w=0.4u")
 
 

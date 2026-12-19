@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import partial
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk, pdk_store
 from klayout_tools import sim_batch as sb
 from test_sim_batch import _capture, _run_capture_program, _worker_env
@@ -44,14 +46,7 @@ def test_store_only_client_and_worker_stamps_match_and_mismatch(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def _make_install(root, variant, *, sources=None):
-    """A minimal open_pdks-layout variant under ``root`` (mirrors
-    ``tests/test_pdk.py::_make_install``, the shape ``_probe_root`` accepts)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    if sources is not None:
-        (variant_dir / "SOURCES").write_text(sources, encoding="utf-8")
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture
@@ -68,6 +63,25 @@ def _searchable_home(monkeypatch, tmp_path):
     monkeypatch.setattr(pdk, "SHARED_ROOTS", [])
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
     return home
+
+
+def test_search_resolved_flat_stamp_ignores_same_named_non_pdk_child(
+    _searchable_home, monkeypatch
+):
+    flat = _make_install(_searchable_home, "sg13g2", sources="flat side\n")
+    child = flat / "sg13g2"
+    child.mkdir()
+    (child / "SOURCES").write_text("nested side\n", encoding="utf-8")
+    monkeypatch.setattr(pdk, "STORE_DIRS", [str(flat)])
+
+    assert pdk.variant_dir_of(pdk.find_pdk(variant="sg13g2")) == str(flat)
+    expected = {
+        "variant": "sg13g2",
+        "stamp_scheme": "sources-sha256",
+        "stamp_sha256": hashlib.sha256(b"flat side").hexdigest(),
+    }
+    assert pdk_store.client_pdk_stamp("sg13g2", str(flat)) == expected
+    assert sb._client_pdk_stamp({"models": {"pdk": "sg13g2"}}) == expected
 
 
 def test_search_resolved_install_supplies_the_client_stamp(_searchable_home):

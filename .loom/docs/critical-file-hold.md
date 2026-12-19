@@ -52,6 +52,16 @@ an episode is open: since #11861 the label is `loom:blocked` and it stays on
 through a Doctor round-trip too, so "an open episode + the label absent" can
 only mean a human removed it.
 
+The label staying on through that round-trip had a second consequence (#14833):
+with the label present, a FAIL tick used to stand silent even when the head had
+moved, so no `champion:hold-state` record ever named the new head and
+`merge-pr.sh --release-hold` refused the release forever (the only way through
+was stripping `loom:blocked` by hand, unaudited). The `stands` answer is now
+head-scoped: a FAIL with the label on and the latest state marker at an older
+(or unrecorded) head posts the hold notice again for the current head — one
+notice per held head, no equivalence carry, the label's presence being the
+operator's standing decision.
+
 ### Two other shapes that were rejected
 
 - **Dropping `loom:pr` while on hold.** Its human path is `merge-pr.sh
@@ -191,7 +201,11 @@ The handoff is gated, each leg failing closed:
 | `held`, `none`, `stands`, `rearm`, `defer` (untrusted or unreadable marker read) | no handoff |
 | `loom:blocked` present (it is shared with the `merge-risk` hold) | no handoff |
 | head moved after the release and not provably equivalent | re-armed hold, no handoff; Step 3 also re-reads the head and refuses a mismatch |
+| the step draw's Champion re-evaluation ladder: a `champion_merge` rung not yet due, for the evaluated head | no Champion step is dispatched, so no row above runs: no handoff and no comment. The daemon log names the PR, its head and the due time, once per rung: `champion_merge not drawn at head <sha>: re-evaluation ladder rung <n> holds until <time> (#16798)` |
+| a rung for an earlier head | the draw checks the remaining gates. Its log names the blocking reason, or records dispatch when Champion receives the PR |
 | direct mode, an older daemon, an unreadable `mode` answer | no handoff; the operator merges with `merge-pr.sh`, as before |
+
+The two ladder rows are a gate **before** the tick: nothing in `champion-critical-file-hold.md` runs until the step draw dispatches the PR. Every Champion step that ends `held` writes its next rung into the PR body, beside the park record: `<!-- loom:reeval step=champion_merge rung=<n> next=<time> head=<sha> -->`, 1 h doubling to 7 d. Before #16798, a PR on rung 7 waited until the next day even after approval at a new head and an operator release. Champion reports the commit it evaluated on its final `held` line. A later push lifts that rung and its local mirror. Other cooldowns and queue checks still apply. An outcome or marker without a head keeps its time-based delay. A release at the same head waits for `next`.
 
 Step 3 never merges a handed-off PR directly: a `DIRECT` answer from `merge-queue step`
 is not a merge for it. Who may release and the hold criteria are unchanged.

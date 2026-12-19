@@ -285,6 +285,11 @@ def run_extract_klayout_engine(
                     "name": device.expanded_name(),
                     "class": class_name,
                     "params": params,
+                    # Issue #8355: terminal -> net name, for connectivity checks.
+                    "nets": {
+                        t.name: getattr(device.net_for_terminal(t.id()), "name", None)
+                        for t in device_class.terminal_definitions()
+                    },
                 }
             )
             device_counts[class_name] = device_counts.get(class_name, 0) + 1

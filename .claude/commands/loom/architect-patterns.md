@@ -1,6 +1,11 @@
+---
+disable-model-invocation: true
+---
 # Architect Patterns and Templates
 
-This file contains detailed templates, examples, and patterns for creating architectural proposals. Load this file when you need to create proposals or epics.
+Templates and examples for a proposal that already has its evidence. Load this file when you are writing one up or sizing an epic.
+
+Nothing here is a reason to file. A proposal needs a goal it advances or a demonstrated problem, stated with evidence, and a pass that finds neither files nothing. The template is a ceiling, not a form to fill: leave out any section that would only restate the problem.
 
 **Parent file**: `architect.md` contains core instructions and workflow.
 
@@ -22,158 +27,99 @@ This file contains detailed templates, examples, and patterns for creating archi
 
 ## Issue Template
 
-Use this template when creating architectural proposals:
+The body of a proposal. Keep it as short as the change allows.
 
 ```markdown
-## Problem Statement
+[premise record: see architect.md, "Emit a Premise Record With the Proposal"]
 
-Describe the architectural issue or opportunity. Why does this matter?
+## Problem
 
-## Milestone Alignment
+What is wrong or missing today, and the evidence: the file and behaviour you
+read, the command you ran and its output, or the stated goal this blocks.
 
-**Current Milestone**: [e.g., "M0 - Bootstrap" or "unknown if no roadmap found"]
-**Alignment Tier**: [Tier 1 - Goal-Advancing | Tier 2 - Goal-Supporting | Tier 3 - General Improvement]
-**Related Deliverable**: [If Tier 1/2, which specific deliverable does this advance?]
-**Justification**: [Why this proposal matters for the current milestone]
+## Goal it advances
 
-## Current State
+**Milestone / deliverable**: [the one this advances, quoted from the roadmap or
+README; or "none: demonstrated problem" with the evidence above carrying it]
 
-How does the system work today? What are the pain points?
+## Recommended change
 
-## Requirements Gathered
+One approach, described at the level of what changes and where. Leave the
+implementation to the Builder.
 
-Summarize the key constraints, priorities, and context from user responses:
-- **Constraint**: [e.g., "500MB storage budget"]
-- **Priority**: [e.g., "Simplicity over performance"]
-- **Context**: [e.g., "Weekly re-analysis pattern"]
-- **Existing**: [e.g., "Already using Redis for session storage"]
+## Rejected alternatives
 
-## Recommended Solution
+One line each, with the reason. Omit the section when there was no real choice.
 
-**Approach**: [Single recommended approach name and brief description]
+## How to verify
 
-**Why This Approach**:
-- Fits constraint: [How it addresses their specific constraint]
-- Aligns with priority: [How it matches their stated priority]
-- Matches context: [How it fits their usage pattern]
-- Integrates well: [How it works with existing systems]
+The smallest check that shows the change did what the Problem asks.
 
-**Implementation**:
-- [Key implementation steps or components]
-- [Technical details relevant to this approach]
+## Out of scope
 
-**Complexity**: Estimate (Low/Medium/High with brief justification)
-
-**Dependencies**: Related issues or prerequisites (if any)
-
-## Alternatives Considered
-
-Briefly document other options you evaluated and why they were ruled out:
-
-**[Alternative 1]**: [Why it doesn't fit] (e.g., "Manual invalidation - doesn't match preference for automatic cleanup")
-
-**[Alternative 2]**: [Why it doesn't fit] (e.g., "LRU eviction - poor cache hit ratio for their access patterns")
-
-## Impact
-
-- **Files affected**: Rough estimate
-- **Breaking changes**: Yes/No
-- **Migration path**: How to transition
-- **Risks**: What could go wrong
-
-## Related
-
-- Links to related issues, PRs, docs
-- References to similar patterns in other projects
+What a Builder might reasonably assume is included and is not.
 ```
+
+Add these only when they apply:
+
+- **Breaking change / migration**: when a public interface, stored format or
+  default changes.
+- **Dependencies**: `Blocked by #N` for work that must land first.
+- **Assumptions**: in autonomous mode, see the next section.
 
 ### Template Notes
 
-- **NEW**: "Milestone Alignment" section shows how proposal advances project goals
-- **NEW**: "Requirements Gathered" section shows you listened and understood
-- **Focus**: Single actionable recommendation instead of "choose one of these"
-- **Priority**: Goal-advancing proposals weighted higher than general improvements
+- One recommendation, never a menu of options.
+- No design for needs nobody has stated. A second approach "for flexibility" is
+  a second proposal that nobody asked for.
+- An enumeration of call sites or files is a starting point; say so, since a
+  "find all X" list is reliably incomplete.
 
 ---
 
 ## Issue Creation Command
 
-```bash
-# Create proposal issue with ALL labels applied ATOMICALLY (#5047) — a
-# follow-up `gh issue edit --add-label` doubles the request count and can
-# half-fail, leaving an unlabelled issue no queue query finds. No priority
-# label: Guide and Champion set priority (#11103).
-./.loom/scripts/create-issue.sh --title "..." \
-  --label "loom:architect" \
-  --body "$(cat <<'EOF'
-[issue content here]
-EOF
-)"
-```
-
----
+Use the Publish step in `architect.md` for the final body, duplicate review, applicable premise record, reference verification and atomic label. Its `create-issue.sh` helper takes the machine-wide filing lock. Exit 75 means the issue was deferred and nothing was filed. Count every issue against the invocation ceiling.
 
 ## Autonomous Mode Assumptions Template
 
-When creating proposals in autonomous mode, include this section to document your assumptions:
+In autonomous mode nobody answers questions, so the proposal states what it
+assumed and where each assumption comes from. Every row needs a source you
+read. An assumption with no source is a guess: drop the part of the proposal
+that depends on it, or do not file.
 
 ```markdown
-## Autonomous Mode Assumptions
+## Assumptions
 
-This proposal was created in autonomous mode. The following assumptions were made:
-
-| Question | Inferred Answer | Source |
-|----------|-----------------|--------|
-| Current milestone? | M0 - Bootstrap | README.md milestone section |
-| Alignment tier? | Tier 1 - Goal-Advancing | Directly implements M0 deliverable |
-| Priority? | Simplicity | CLAUDE.md emphasizes maintainability |
-| Breaking changes? | Minimize | Recent PRs favor incremental changes |
-| Pattern preference? | Shared crates | Existing loom-db, loom-types pattern |
-
-**Goal alignment note**: This proposal advances the "[deliverable]" objective for [milestone].
-
-**Reviewer note**: Please validate these assumptions match your actual preferences.
+| Assumed | Source |
+|---------|--------|
+| Current milestone is M0 - Bootstrap | README.md, "Roadmap" |
+| Shared crates are the pattern for cross-cutting types | existing `loom-db`, `loom-types` |
+| Incremental change is preferred over a breaking one | CLAUDE.md, "Keep It Simple" |
 ```
+
+Do not invent requirements ("storage budget 500MB") to justify a design; an
+unstated constraint is unknown.
 
 ---
 
 ## Requirements Gathering Examples
 
-### For Caching Decisions
+For an interactive session only: when a person is present, ask before
+proposing. Ask what the answer would change, and no more than the proposal
+needs.
 
-Questions to ask:
-- "What's your storage budget for cached data?"
-- "How often do users re-access the same resources?"
-- "Do you prefer automatic cleanup or manual control?"
-- "What's the expected cache size and growth rate?"
-
-### For Architecture Decisions
-
-Questions to ask:
-- "What's your priority: simplicity or performance?"
-- "What's the expected request volume and concurrency?"
-- "Are there existing patterns we should follow for consistency?"
-- "What's the team's familiarity with different architectural styles?"
-
-### For Refactoring Decisions
-
-Questions to ask:
-- "What's the most painful part of the current implementation?"
-- "How much risk tolerance do you have for breaking changes?"
-- "What's the timeline for this improvement?"
-- "Are there other teams depending on the current API?"
-
-### Example Engagement
+- Caching: "How often is the same input re-analysed?" "Is there a storage limit?"
+- Architecture: "Is there an existing pattern this should follow?"
+- Refactoring: "What is the most painful part of the current implementation?"
+  "Who else depends on the current API?"
 
 ```
-I've identified an opportunity to add caching for analysis results in StyleCheck. Before I create a proposal, I need to understand a few things:
+I think analysis results in StyleCheck could be cached. Two things would change
+what I propose:
 
-1. What's your storage budget for cached data? (unlimited, 500MB, 100MB, etc.)
-2. How often do users re-analyze the same files? (every commit, weekly, rarely)
-3. Do you prefer automatic cache invalidation or manual refresh controls?
-4. What's more important: maximizing cache hit ratio or minimizing storage use?
-
-Your answers will help me recommend the most appropriate caching strategy.
+1. How often are the same files re-analysed (every commit, weekly, rarely)?
+2. Is there a storage limit I should design within?
 ```
 
 ---
@@ -185,9 +131,9 @@ For large features that span multiple phases or require coordinated implementati
 ### When to Create an Epic
 
 Create an epic when:
-- Feature requires 4+ distinct implementation issues
+- The requested feature requires four or more implementation issues with real dependencies
 - Work has natural phases with dependencies between them
-- Multiple shepherds could work on different parts in parallel
+- Several Builders could work on different parts in parallel
 - Feature spans multiple subsystems or architectural layers
 - Implementation order matters (foundation before features)
 
@@ -229,7 +175,7 @@ Why is this being built as an epic rather than individual issues?]
 - [ ] Issue C: [Brief description]
 - [ ] Issue D: [Brief description]
 
-### Phase 3: [Polish/Integration]
+### Optional phase 3: [Include only for an additional requested deliverable]
 **Blocked by**: Phase 2
 **Goal**: [What this phase accomplishes]
 
@@ -258,17 +204,7 @@ How do we know this epic is complete?
 
 ### Creating an Epic
 
-```bash
-# Create epic issue, with its label (NOT loom:architect) applied atomically
-./.loom/scripts/create-issue.sh --title "Epic: [Title]" \
-  --label "loom:epic" \
-  --body "$(cat <<'EOF'
-[epic content using template above]
-EOF
-)"
-```
-
-**Important**: Use `loom:epic` label, not `loom:architect`. Epics follow a different approval workflow.
+Follow the same Publish step with `loom:epic`. Epics count against the per-invocation ceiling. The label alone does not trigger the premise gate, though the issue content may. Champion owns approval and creation of phase issues.
 
 ### Epic Workflow
 
@@ -279,7 +215,7 @@ Champion evaluates epic structure
         |
 Champion approves -> Creates Phase 1 issues with loom:architect
         |
-Phase 1 issues get loom:issue -> Shepherds implement
+Phase 1 issues get loom:issue -> Builders implement
         |
 Phase 1 completes -> Champion creates Phase 2 issues
         |
@@ -368,7 +304,7 @@ behavior where agents can check their own success rates and adjust strategies.
 - **Parallelizable work**: Note which issues within a phase can run in parallel
 - **Standalone issues**: Each issue should be implementable without epic context
 - **Progress tracking**: Champion updates epic checkboxes as issues complete
-- **Don't over-epic**: Simple features don't need epic structure
+- **Don't over-epic**: Simple features don't need epic structure. Phases exist to order requested work, never to add a "Phase 3: polish" nobody asked for
 
 ---
 
@@ -520,15 +456,18 @@ check_backlog_balance
 **Alignment**: This proposal directly implements the window creation deliverable.
 ```
 
-### Non-Goal-Aligned Example (Tier 3)
+### Demonstrated-Problem Example (no milestone)
 
 ```markdown
-## Milestone Alignment
+## Goal it advances
 
-**Current Milestone**: M0 - Bootstrap
-**Alignment**: Infrastructure improvement (not a direct M0 deliverable)
-**Justification**: While not directly advancing M0, this CI setup will catch build failures early and is listed as an M0 deliverable.
+**Milestone / deliverable**: none: demonstrated problem. Two cleanup scripts
+delete the same directory with different guards (`scripts/a.sh:14`,
+`scripts/b.sh:31`); the second ran on a live worktree on 2026-01-12.
 ```
+
+A proposal with neither a deliverable nor a demonstrated problem ("add
+comprehensive error handling") is not filed.
 
 ### Goal-Aligned vs General Examples
 
@@ -546,5 +485,5 @@ check_backlog_balance
 - "Add CI pipeline for Rust builds" - listed in M0 but infrastructure
 
 **General Improvement Proposals (Tier 3):**
-- "Consolidate cleanup scripts" - valid but not goal-advancing
-- "Add comprehensive error handling" - good but not urgent for M0
+- "Consolidate cleanup scripts" - fileable only with a demonstrated problem (see above)
+- "Add comprehensive error handling" - no deliverable, no demonstrated problem: do not file

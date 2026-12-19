@@ -31,6 +31,7 @@ from typing import Any
 
 from . import signoff_attest_item9 as item9
 from ._report_verify import VOLATILE_PROVENANCE_PATHS, build_rerun_result
+from .signoff_attest_shape import promote_committed_only_input_scalars, shape_mismatch
 
 #: Volatile envelope paths ``--check`` excludes from drift: the producing
 #: build's version strings. A `klt` upgrade that attests byte-identical
@@ -51,14 +52,16 @@ SKIPPED_CHECK_KEYS = (
     *item9.DOCUMENTED_KEYS,
 )
 
-#: Keys beyond ``role`` that identify one ``attestation.checks[]`` entry, in
-#: the order a ``drift[].check`` object lists them: ``path`` for a ``present``
-#: file check, ``target``/``name``/``testbench`` for a ``command`` or
-#: ``recorded_hash`` check, ``row`` for an item-8 citation check, and
-#: ``corner`` + ``metric`` for an item-8 metric check (there is one check per
-#: corner x metric, so the corner alone would not name it). A check kind
-#: carrying none of them -- item 9's ``pdk``/``tools`` pins, a top-level
-#: ``cold_start`` covering every bench -- is identified by its ``role`` alone.
+#: Keys beyond ``role`` (and the check's own ``check`` kind, which
+#: :func:`check_identity` emits first) that identify one
+#: ``attestation.checks[]`` entry, in the order a ``drift[].check`` object
+#: lists them: ``path`` for a ``present`` file check, ``target``/``name``/
+#: ``testbench`` for a ``command`` or ``recorded_hash`` check, ``row`` for an
+#: item-8 citation check, and ``corner`` + ``metric`` for an item-8 metric
+#: check (there is one check per corner x metric, so the corner alone would
+#: not name it). A check kind carrying none of them -- item 9's
+#: ``pdk``/``tools`` pins, a top-level ``cold_start`` covering every bench --
+#: is identified by its ``role`` plus its ``check`` kind alone.
 CHECK_IDENTITY_KEYS = (
     "path",
     "target",
@@ -80,10 +83,18 @@ _CHECK_DRIFT_FIELD = re.compile(r"attestation\.checks\.(\d+)(?:\.|\Z)")
 
 
 def check_identity(check: Mapping[str, Any]) -> dict[str, Any]:
-    """The identity of one ``attestation.checks[]`` entry: its ``role``
+    """The identity of one ``attestation.checks[]`` entry: its ``role``,
+    then the check's own kind -- its ``check`` value (``present``,
+    ``command``, ``stream_readable``, ...), when the check carries one --
     followed by whichever of :data:`CHECK_IDENTITY_KEYS` the check carries,
-    in that order."""
+    in that order. The kind comes before the per-instance keys so checks of
+    one ``role`` that carry no other identity key (the three ``layout``
+    stream checks, item 8's ``report`` present check) still get pairwise
+    distinct identities, and so the ``--format text`` label reads
+    ``[role kind identity...]``."""
     identity: dict[str, Any] = {"role": check["role"]}
+    if "check" in check:
+        identity["check"] = check["check"]
     identity.update((key, check[key]) for key in CHECK_IDENTITY_KEYS if key in check)
     return identity
 
@@ -162,13 +173,49 @@ def yaml_notes(
     return notes
 
 
+def _description_added_across_builds(
+    committed: dict[str, Any], fresh: dict[str, Any]
+) -> bool:
+    """Recognize a missing disclosure echo when both builds bind the same inventory."""
+    old = committed.get("attestation")
+    new = fresh["attestation"]
+    if not isinstance(old, dict) or "description" in old or "description" not in new:
+        return False
+    old_provenance = committed.get("provenance")
+    if not isinstance(old_provenance, dict):
+        return False
+    provenance = fresh["provenance"]
+    versions = (old_provenance.get("klt_version"), provenance.get("klt_version"))
+    if versions[0] == versions[1] or not all(
+        isinstance(version, str) and version and "+unknown" not in version
+        for version in versions
+    ):
+        return False
+    # Item 2 pins the stream in provenance.input and its inventory separately.
+    if fresh["t1_item"] == 2:
+        binding, previous = new.get("inventory"), old.get("inventory")
+    else:
+        binding, previous = provenance.get("input"), old_provenance.get("input")
+    return (
+        isinstance(binding, dict)
+        and bool(binding.get("content_hash"))
+        and binding == previous
+    )
+
+
 def drift_result(
     committed_path: str, committed: dict[str, Any], fresh: dict[str, Any]
 ) -> dict[str, Any]:
     """The ``--attest --check`` response: ``fresh`` diffed against the
     committed envelope, with ``skipped_checks`` and ``fresh_status`` beside
     it and every check-scoped ``drift`` entry annotated by
-    :func:`annotate_check_drift`."""
+    :func:`annotate_check_drift`.
+
+    For item 1, ``shape_mismatch`` also names a change in the
+    ``provenance.input`` binding keys across releases (#4764), and the
+    committed-only input scalars that change implies are promoted into
+    ``drift`` (#6627) -- so a ``shape_mismatch`` never accompanies
+    ``status: "match"``."""
     # ``skipped`` marks a local_only check this run did not execute; its
     # (carried-through) outcome is the committed one, so it is reported beside
     # the diff rather than as a difference from the committed envelope.
@@ -187,6 +234,24 @@ def drift_result(
         ("attestation", "checks", str(index), "raw_content_hash")
         for index in range(len(checks))
     }
+    if fresh.get("t1_item") == 9:
+        exclude |= {("provenance", "tool_pin_bump")}
+    # An unknown running build can only disclose that it could not verify the
+    # klt pin. Keep comparing the pin and verdict across builds.
+    exclude |= {
+        ("attestation", "checks", str(index), "unverifiable")
+        for index, check in enumerate(checks)
+        if check["check"] == "pin" and check["role"] == "tool_version"
+    }
+    # Ledger-sourced results are marked in the envelope without making a
+    # ledger-backed run drift against a directly launched one (issue #8481).
+    exclude |= {
+        ("attestation", "checks", str(index), "ledger_sourced")
+        for index, check in enumerate(checks)
+        if check["check"] == "command"
+    }
+    if _description_added_across_builds(committed, fresh):
+        exclude |= {("attestation", "description")}
     result = build_rerun_result(
         report_path=committed_path,
         committed=committed,
@@ -194,6 +259,10 @@ def drift_result(
         exclude=exclude,
         mode="check",
     )
+    mismatch = shape_mismatch(committed, fresh)
+    if mismatch is not None:
+        result["shape_mismatch"] = mismatch
+        promote_committed_only_input_scalars(result, committed, fresh)
     annotate_check_drift(result["drift"], checks)
     notes = yaml_notes(committed, fresh)
     if notes:

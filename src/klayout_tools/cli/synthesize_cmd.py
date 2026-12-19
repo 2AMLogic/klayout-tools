@@ -22,6 +22,7 @@ Exit codes (see ``docs/cli/synthesize.md`` for the full table):
         multiply-driven net (issue #1588). Follows `klt drc`'s own
         convention of a nonzero exit on findings from an otherwise
         successful run.
+    4 - generic ABC timed out with a retained pre-ABC checkpoint
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. A failed equivalence gate is folded into exit 1 rather than
 reusing `klt equiv`'s own 3/4 split -- `klt synthesize`'s own pass/fail
@@ -40,6 +41,11 @@ never a false pass.
 """
 
 import argparse
+import os
+import shutil
+import sys
+import tempfile
+from contextlib import ExitStack
 
 from ..env_provenance import render_path_field
 from ..synthesize import (
@@ -70,7 +76,49 @@ EXIT_MATCH = 0
 EXIT_DRIFTED = 3
 
 
+def configure(parser: argparse.ArgumentParser) -> None:
+    """Add ``--yosys-timeout-s`` (issue #5773) and bind ``run`` as the handler.
+
+    Lives here, not in ``parser.py``, to keep that file under its size
+    ratchet -- the same split as :func:`.lvs_cmd.configure`.
+    """
+    parser.add_argument(
+        "--yosys-timeout-s",
+        dest="yosys_timeout_s",
+        default=None,
+        help=(
+            "per-invocation Yosys wall-clock budget in seconds for this run "
+            "(default: 300; cap 3600) -- overrides the request document's "
+            "`yosys_timeout_s` field. The KLT_YOSYS_TIMEOUT_S environment "
+            "variable also overrides the request field; the flag wins over "
+            "the env var. Must be re-passed with `--check --rerun`, like "
+            "`--equiv-timeout-s`. See docs/cli/synthesize.md's 'Yosys "
+            "budget overrides' section."
+        ),
+    )
+    parser.set_defaults(func=run)
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.request != "-":
+        return _run_request(args)
+    # The engine reopens its request for provenance and replay. Spool stdin
+    # beside its relative inputs so every reader sees the same request bytes.
+    with ExitStack() as cleanup:
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=".", delete=False
+            ) as doc:
+                cleanup.callback(os.unlink, doc.name)
+                shutil.copyfileobj(sys.stdin, doc)
+        except (OSError, UnicodeError) as exc:
+            return emit_error(
+                "synthesize", f"could not read stdin request: {exc}", args.format
+            )
+        return _run_request(argparse.Namespace(**{**vars(args), "request": doc.name}))
+
+
+def _run_request(args: argparse.Namespace) -> int:
     if args.check is not None:
         return _run_check(args)
 
@@ -91,12 +139,16 @@ def run(args: argparse.Namespace) -> int:
             verify_equivalence=args.verify_equivalence,
             equiv_timeout_s=args.equiv_timeout_s,
             equiv_engine=args.equiv_engine,
+            yosys_timeout_s=args.yosys_timeout_s,
             restructure_timing=args.restructure_timing,
             restructure_max_iterations=args.restructure_max_iterations,
         )
     except SynthesizeError as exc:
         return emit_error("synthesize", str(exc), args.format)
 
+    if report["status"] == "inconclusive":
+        emit_success(report, args.format, _print_partial)
+        return 4
     emit_success(report, args.format, _print_text)
 
     if report["structural"]["has_critical"]:
@@ -129,6 +181,7 @@ def _run_check(args: argparse.Namespace) -> int:
                 verify_equivalence=args.verify_equivalence,
                 equiv_timeout_s=args.equiv_timeout_s,
                 equiv_engine=args.equiv_engine,
+                yosys_timeout_s=args.yosys_timeout_s,
                 restructure_timing=args.restructure_timing,
                 restructure_max_iterations=args.restructure_max_iterations,
             )
@@ -148,6 +201,24 @@ def _run_check(args: argparse.Namespace) -> int:
     emit_success(result, args.format, text_renderer)
 
     return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
+
+
+def _print_abc_timing(report: dict) -> None:
+    timing = report["timing"]
+    if timing is None:
+        return
+    target = timing["delay_target_ps"]
+    target_text = "none" if target is None else f"{target} ps"
+    wire_load = timing["wire_load"] or (
+        "none" if timing["wire_load_reported"] else "unknown"
+    )
+    print(
+        f"critical_path_ps: {timing['critical_path_ps']} "
+        f"({timing['scope'].replace('_', '-')} pre-layout estimate, "
+        f"source: {timing['source']}, target: {target_text}, "
+        f"wire_load: {wire_load}, output_load: {report['abc_constr']['load_ff']:g} fF)"
+    )
+    print(f"  {timing['scope_note']}")
 
 
 def _print_sta(report: dict) -> None:
@@ -204,6 +275,20 @@ def _print_memory_mapping(report: dict) -> None:
         print(f"blackbox_modules (area not included): {', '.join(blackboxes)}")
 
 
+def _print_partial(report: dict) -> None:
+    partial = report["partial"]
+    print(f"status: {report['status']} ({report['reason']})")
+    print(f"stage: {partial['stage']} (ABC budget {partial['abc_timeout_s']:g} s)")
+    print(f"netlist_path: {render_path_field(partial['netlist_path'])}")
+    print(f"stats_path: {render_path_field(partial['stats_path'])}")
+    print("cell_counts:")
+    for cell, count in sorted(partial["cell_counts"].items()):
+        print(f"  {cell}: {count}")
+    for capability in ("equivalence", "restructuring"):
+        if report.get(capability):
+            print(f"{capability}: {report[capability]['status']}")
+
+
 def _print_text(report: dict) -> None:
     print(f"engine: {report['engine']} {report['engine_version'] or ''}".rstrip())
     print(f"hdl_toplevel: {report['hdl_toplevel']}")
@@ -213,16 +298,7 @@ def _print_text(report: dict) -> None:
     print(f"sequential_area_um2: {report['sequential_area_um2']}")
     print(f"leakage_power_nw: {report.get('leakage_power_nw')}")
 
-    timing = report["timing"]
-    if timing:
-        target = timing["delay_target_ps"]
-        print(
-            f"critical_path_ps: {timing['critical_path_ps']} "
-            f"(source: {timing['source']}, target: "
-            f"{'none' if target is None else f'{target} ps'}, "
-            f"wire_load: {timing['wire_load'] or 'none'} -- pre-layout estimate)"
-        )
-
+    _print_abc_timing(report)
     _print_sta(report)
 
     instance_counts_by_type = report["instance_counts_by_type"]
@@ -258,6 +334,7 @@ def _print_text(report: dict) -> None:
         print(f"  {category}: {warnings['by_category'][category]}")
 
     _print_memory_mapping(report)
+    _print_preplacement_repair(report.get("preplacement_repair"))
 
     print()
     # Issue #1844: `netlist_path`/`script_path` are the `{path, scope}`
@@ -315,6 +392,22 @@ def _print_text(report: dict) -> None:
     arithmetic = report.get("arithmetic")
     if arithmetic is not None:
         _print_arithmetic(arithmetic)
+
+
+def _print_preplacement_repair(stage: dict | None) -> None:
+    if stage is None:
+        return
+    print(f"preplacement_repair: {stage['status']}")
+    path = stage["repaired_netlist_path"]
+    if path is not None:
+        print(f"  repaired_netlist_path: {render_path_field(path)}")
+    if (checks := stage.get("verification")) is not None:
+        instances = checks["deltas"]["instances"]
+        print(
+            "  verified: connectivity, scope, equivalence, determinism; "
+            f"{instances['after'] - instances['before']:+d} instances"
+        )
+    print(f"  {stage['disclosure']}")
 
 
 def _print_cell_exclusions(report: dict) -> None:
@@ -378,6 +471,7 @@ def _print_arithmetic(arithmetic: dict) -> None:
                 _cell(measured.get("area_um2")),
                 _cell(measured.get("delay_ns")),
                 _cell(measured.get("meets_constraint")),
+                _cell(measured.get("scope")),
                 candidate["disqualified_reason"] or "-",
             )
         )
@@ -390,10 +484,11 @@ def _print_arithmetic(arithmetic: dict) -> None:
             "area_um2",
             "delay_ns",
             "meets",
+            "scope",
             "disqualified",
         ),
         rows,
-        left_aligned={0, 7},
+        left_aligned={0, 7, 8},
     )
 
 

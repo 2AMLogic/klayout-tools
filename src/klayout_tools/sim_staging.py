@@ -87,12 +87,13 @@ import os
 import re
 import shlex
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from ._provenance import sha256_file, sha256_file_required
+from ._provenance import sha256_file_required
+from .sim_errors import SimError
 from .sim_param_file import declared_model_refs, rewrite_model_refs
-from .sim_provenance import staged_asset_json
+from .sim_provenance import closure_entries, staged_asset_json
 
 #: A ``.include``/``.inc`` directive line -- ngspice's two spellings, target
 #: either quoted or bare. Deliberately the same shape ``pex.py``'s own
@@ -206,16 +207,15 @@ class StagedFile:
     #: ``content`` rewrote it (``local_path`` is ``None`` then). Lets a
     #: caller digest the *original* bytes (issue #2799).
     source_path: str | None = None
+    source_bytes: bytes | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class StagedNetlist:
-    """The full staged input set for one off-host `klt sim` job: the
-    netlist plus its resolved include closure.
+    """Netlist, staged includes and directives left for the worker to resolve.
 
-    ``host_resolved`` records the directives deliberately left verbatim
-    (environment-variable targets and PDK-rooted paths -- see this module's
-    docstring); it is informational, for error messages and tests.
+    Reports describe both include and library directives. The shared resume
+    key only uses the include directives.
     """
 
     netlist: StagedFile
@@ -224,6 +224,7 @@ class StagedNetlist:
     #: ``(target, reason)`` per verbatim directive, ``reason`` being
     #: ``"env_var"`` or ``"pdk_root"`` (issue #2799).
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
+    host_resolved_includes: tuple[tuple[str, str], ...] = ()
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -314,13 +315,13 @@ _PDK_ROOT_LITERAL_PREFIXES = ("$PDK_ROOT/", "${PDK_ROOT}/")
 def runner_resolved_osdi(request: dict[str, Any], request_dir: str) -> dict[int, str]:
     """``{index: reason}`` for every ``options.osdi_preload`` entry the
     *executing* host resolves for itself (issue #3819), by the same two
-    reasons the include rule reports: ``"env_var"`` for a literal
+    include reasons: ``"env_var"`` for a literal
     ``$PDK_ROOT/<rel>`` and ``"pdk_root"`` for a path under
-    ``models.pdk_root``. Such an entry names an image-baked ``.osdi``: it is
-    not existence-checked, staged or hashed on this host. Malformed entries
+    ``models.pdk_root``. Variant objects use ``"pdk_relative"`` with staging off.
+    The executing host checks and hashes these entries. Malformed entries
     are left to the callers' own validation.
     """
-    from ._paths import _resolve_relative
+    from ._paths import resolve_relative
 
     raw = (request.get("options") or {}).get("osdi_preload")
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
@@ -328,12 +329,15 @@ def runner_resolved_osdi(request: dict[str, Any], request_dir: str) -> dict[int,
     roots = host_resolved_roots(request)
     found: dict[int, str] = {}
     for index, entry in enumerate(raw):
+        if isinstance(entry, dict) and not stage_model_inputs_requested(request):
+            found[index] = "pdk_relative"
+            continue
         if not isinstance(entry, str) or not entry.strip():
             continue
         if entry.startswith(_PDK_ROOT_LITERAL_PREFIXES):
             found[index] = "env_var"
         elif "$" not in entry and any(
-            _is_under(os.path.abspath(_resolve_relative(entry, request_dir)), root)
+            _is_under(os.path.abspath(resolve_relative(entry, request_dir)), root)
             for root in roots
         ):
             found[index] = "pdk_root"
@@ -346,6 +350,7 @@ def stage_netlist(
     netlist_staged_name: str,
     reserved_names: Sequence[str] = (),
     roots: Sequence[str] = (),
+    capture_bytes: bool = False,
 ) -> StagedNetlist:
     """Resolve ``netlist_path``'s ``.include``/``.inc`` closure and return
     every file the job must carry, with each staged file's own directives
@@ -362,6 +367,7 @@ def stage_netlist(
     stager = _Stager(
         reserved_names=(*reserved_names, netlist_staged_name), roots=tuple(roots)
     )
+    stager.capture_bytes = capture_bytes
     return _stage_netlist_with(stager, netlist_path, netlist_staged_name)
 
 
@@ -376,11 +382,17 @@ def _stage_netlist_with(
         stager.process(item, label=f"include {item.staged_name}")
         for item in stager.drain()
     ]
+    directives = stager.host_directives
     return StagedNetlist(
         netlist=netlist,
         includes=tuple(includes),
-        host_resolved=tuple(stager.host_resolved),
-        host_resolved_detail=tuple(stager.host_resolved_detail),
+        host_resolved=tuple(target for _, target, _ in directives),
+        host_resolved_detail=tuple(
+            (target, reason) for _, target, reason in directives
+        ),
+        host_resolved_includes=tuple(
+            (target, reason) for kind, target, reason in directives if kind == "include"
+        ),
     )
 
 
@@ -401,22 +413,12 @@ def netlist_closure(
 
     Raises :class:`IncludeStagingError` when the closure cannot be resolved.
     """
-    from . import env_provenance
-
     staged = stage_netlist(
         netlist_path,
         netlist_staged_name="netlist.cir",
         roots=host_resolved_roots(request),
     )
-    entries: list[dict[str, Any]] = []
-    for item in staged.files:
-        source = item.source_path or item.local_path
-        entry = dict(env_provenance.repo_relative_path(source, repo_root=repo_root))
-        entry["sha256"] = sha256_file(source)
-        entries.append(entry)
-    for target, reason in staged.host_resolved_detail:
-        entries.append({"target": target, "sha256": None, "unhashed_reason": reason})
-    return entries
+    return closure_entries(staged, repo_root)
 
 
 def _normalized_netlist_text(text: str) -> str:
@@ -484,8 +486,6 @@ def stage_model_inputs_requested(request: dict[str, Any]) -> bool:
     #2668): absent means ``False``; anything but a JSON boolean is a
     ``SimError`` (``"yes"``/``1`` reading as "stage everything" is never what
     a request author meant)."""
-    from .sim import SimError
-
     options = request.get("options") or {}
     if not isinstance(options, dict):
         return False
@@ -505,6 +505,7 @@ def stage_sim_job(
     netlist_staged_name: str,
     reserved_names: Sequence[str] = (),
     backend: str,
+    captured_netlist: StagedNetlist | None = None,
 ) -> StagedSimJob:
     """Stage one off-host `klt sim` job: the netlist's include closure
     (always) and -- only when
@@ -524,15 +525,22 @@ def stage_sim_job(
     the offending field/path; callers invoke this before any upload, push
     or launch.
     """
-    from .sim import SimError
-
     opted_in = stage_model_inputs_requested(request)
     stager = _Stager(
         reserved_names=(*reserved_names, netlist_staged_name),
         roots=host_resolved_roots(request),
     )
     try:
-        netlist = _stage_netlist_with(stager, netlist_path, netlist_staged_name)
+        if captured_netlist is None:
+            netlist = _stage_netlist_with(stager, netlist_path, netlist_staged_name)
+        else:
+            netlist = captured_netlist
+            # Model inputs share the flat filename namespace and staging caps.
+            stager.used_names.update(item.staged_name for item in netlist.includes)
+            stager.total_files = len(netlist.includes)
+            stager.total_bytes = sum(
+                len(item.source_bytes or b"") for item in netlist.includes
+            )
         if not opted_in:
             return StagedSimJob(netlist=netlist, request=request)
         if request_dir is None:
@@ -598,7 +606,7 @@ def _stage_model_closure(
                 field=item.field,
                 kind=root.kind if root is not None else "dependency",
                 source_path=item.local_path,
-                sha256=_staged_sha256(staged),
+                sha256=staged_input_sha256(staged.content, staged.local_path),
                 rewritten=staged.content is not None,
                 source_sha256=sha256_file_required(item.local_path),
             )
@@ -685,14 +693,14 @@ def _resolve_declared_lib(
 ) -> str:
     """Resolve one declared library ref exactly as ``sim`` resolves it for a
     local run (memoized per ref), refusing a missing file by field name."""
-    from .sim import SimError, _resolve_lib_ref
+    from .sim_model_paths import resolve_lib_ref
 
     if not isinstance(ref, str) or not ref:
         raise ModelStagingError(f"{field_name} must be a non-empty path")
     if ref in resolved_refs:
         return resolved_refs[ref]
     try:
-        path = os.path.abspath(_resolve_lib_ref(ref, models, request_dir))
+        path = os.path.abspath(resolve_lib_ref(ref, models, request_dir))
     except SimError as exc:
         raise ModelStagingError(f"{field_name}: {exc}") from exc
     if not os.path.isfile(path):
@@ -708,30 +716,22 @@ def _resolve_declared_lib(
 def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     """``options.osdi_preload`` entries, resolved like ``sim`` resolves them
     (request-relative), in preload order."""
-    from ._paths import _resolve_relative
+    from .sim_errors import SimError
+    from .sim_osdi_pin import resolve_request_osdi
 
-    raw = (request.get("options") or {}).get("osdi_preload")
-    if raw is None:
-        return []
-    runner_resolved = runner_resolved_osdi(request, request_dir)
-    if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
-        raise ModelStagingError(
-            "options.osdi_preload must be an array of paths to compiled "
-            "`.osdi` shared libraries"
-        )
-    roots: list[_ModelRoot] = []
-    for index, entry in enumerate(raw):
-        field_name = f"options.osdi_preload[{index}]"
-        if not isinstance(entry, str) or not entry.strip():
-            raise ModelStagingError(f"{field_name} must be a non-empty path")
-        if index in runner_resolved:
-            continue
-        path = os.path.abspath(_resolve_relative(entry, request_dir))
-        if not os.path.isfile(path):
-            raise ModelStagingError(
-                f"{field_name}: osdi_preload file not found: {path}"
+    options = request.get("options") or {}
+    skip = runner_resolved_osdi(request, request_dir)
+    try:
+        resolved = iter(resolve_request_osdi(request, request_dir, frozenset(skip)))
+    except SimError as exc:
+        raise ModelStagingError(str(exc)) from exc
+    roots = []
+    for index in range(len(options.get("osdi_preload") or [])):
+        if index not in skip:
+            path = os.path.abspath(next(resolved))
+            roots.append(
+                _ModelRoot(f"options.osdi_preload[{index}]", "osdi", path, path)
             )
-        roots.append(_ModelRoot(field_name, "osdi", entry, path))
     return roots
 
 
@@ -783,11 +783,13 @@ def _rewrite_worker_request(
     return worker
 
 
-def _staged_sha256(staged: StagedFile) -> str:
-    if staged.content is not None:
-        return hashlib.sha256(staged.content.encode("utf-8")).hexdigest()
-    assert staged.local_path is not None
-    return sha256_file_required(staged.local_path)
+def staged_input_sha256(content: str | bytes | None, local_path: str | None) -> str:
+    if content is not None:
+        return hashlib.sha256(
+            content.encode("utf-8") if isinstance(content, str) else content
+        ).hexdigest()
+    assert local_path is not None
+    return sha256_file_required(local_path)
 
 
 # --------------------------------------------------------------------------- #
@@ -814,13 +816,14 @@ class _Stager:
     terminates), and the running file/byte totals the caps are checked
     against."""
 
+    capture_bytes = False
+
     def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)
         self.roots = tuple(roots)
         self.name_by_key: dict[tuple[str, str], str] = {}
         self.pending: list[_Pending] = []
-        self.host_resolved: list[str] = []
-        self.host_resolved_detail: list[tuple[str, str]] = []
+        self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
         self.total_files = 0
@@ -932,7 +935,7 @@ class _Stager:
                 local_path=local_path,
                 source_path=local_path,
             )
-        text, decodable = _read_text(local_path)
+        text, decodable, raw_bytes = _read_source(local_path)
         lines = text.splitlines(keepends=True)
         rewritten: list[str] = []
         changed = False
@@ -947,18 +950,13 @@ class _Stager:
             rewritten.append(new_body + ending)
             changed = True
 
-        if not changed:
-            return StagedFile(
-                staged_name=item.staged_name,
-                label=label,
-                local_path=local_path,
-                source_path=local_path,
-            )
         return StagedFile(
             staged_name=item.staged_name,
             label=label,
-            content="".join(rewritten),
+            content="".join(rewritten) if changed else None,
+            local_path=None if changed else local_path,
             source_path=local_path,
+            source_bytes=raw_bytes if self.capture_bytes else None,
         )
 
     def _rewrite_line(
@@ -977,15 +975,12 @@ class _Stager:
                 env_form = self._client_pdk_root_form(target, origin=local_path)
                 if env_form is not None:
                     self._require_decodable(item, index, decodable)
-                    self.host_resolved.append(env_form)
-                    self.host_resolved_detail.append((env_form, "env_var"))
+                    self.host_directives.append(("include", env_form, "env_var"))
                     return f'{match.group("prefix")}"{env_form}"'
                 resolved = self._resolve(target, origin=local_path)
                 if resolved is None:
-                    self.host_resolved.append(target)
-                    self.host_resolved_detail.append(
-                        (target, "env_var" if "$" in target else "pdk_root")
-                    )
+                    reason = "env_var" if "$" in target else "pdk_root"
+                    self.host_directives.append(("include", target, reason))
                     return None
                 if not os.path.isfile(resolved):
                     raise IncludeStagingError(
@@ -1050,8 +1045,7 @@ class _Stager:
         env_form = self._client_pdk_root_form(target, origin=item.local_path)
         if env_form is not None:
             self._require_decodable(item, index, decodable)
-            self.host_resolved.append(env_form)
-            self.host_resolved_detail.append((env_form, "env_var"))
+            self.host_directives.append(("lib", env_form, "env_var"))
             return f'{lib_match.group("prefix")} "{env_form}" {section}'
         if _PDK_ROOT_VAR_RE.search(target):
             raise IncludeStagingError(
@@ -1197,23 +1191,21 @@ def resolve_include_target(
 
 
 def _read_text(path: str) -> tuple[str, bool]:
-    """``(text, decodable)`` for ``path``: UTF-8 when it decodes, else a
-    lossy latin-1 read flagged ``False``.
+    text, decodable, _ = _read_source(path)
+    return text, decodable
 
-    A non-UTF-8 file is still *scanned* (so "has no includes, upload it
-    verbatim" keeps working for, say, a latin-1 comment header) but can
-    never be rewritten -- :meth:`_Stager.process` raises instead of writing
-    back a re-encoded body.
-    """
+
+def _read_source(path: str) -> tuple[str, bool, bytes]:
+    """Return scanned text, UTF-8 validity and the original bytes."""
     try:
         with open(path, "rb") as handle:
             raw = handle.read()
     except OSError as exc:
         raise IncludeStagingError(f"cannot read netlist file '{path}': {exc}") from exc
     try:
-        return raw.decode("utf-8"), True
+        return raw.decode("utf-8"), True, raw
     except UnicodeDecodeError:
-        return raw.decode("latin-1"), False
+        return raw.decode("latin-1"), False, raw
 
 
 def _unquote(target: str) -> str:

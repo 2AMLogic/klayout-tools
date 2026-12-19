@@ -2,33 +2,22 @@
 own KLayout LVS runset in batch and take the **extracted netlist** out of the
 ``.lvsdb`` it writes.
 
-This is the ``klt extract`` sibling of ``klt lvs --engine klayout-runset``
-(:func:`klayout_tools.lvs_runset.run_lvs_klayout_runset`, issue #2849), and it
-drives the very same launcher: binary resolution, ``-rd`` construction,
-timeout, "no database written" and non-zero-exit error text all come from
-``lvs_runset`` itself, never from a copy. Those helpers are still private
-names there (``_run_runset`` and friends): ``lvs_runset.py`` sits exactly on
-its file-size ceiling, so this module reaches them through
-``import-boundaries.json``'s ``shared_private_permissions`` -- the convention
-``lvs_runset_reference`` already uses for ``netlist_normalize`` -- and they
-should be promoted to public when that file is next split. Calling them
-*through the module* (never ``from ... import``) is also what keeps the
-existing tests that monkeypatch those names covering both engines.
+Both engines use :mod:`.runset_launch` to resolve and launch KLayout. Each
+supplies its own exception type and timeout hint.
 
-**Why this engine exists.** ``klt extract``'s default engine runs a *curated*
-deck (``decks/``), so a device family that deck declares no class for is simply
-not extracted: IHP's ``pnpMPA`` on ``sg13cmos5l`` comes back
-``device_count: 0``. ``klt lvs`` could already reach such a family by running
-the PDK's own runset -- but a *verdict* is not a netlist, so there was no way
-to get a simulatable extracted netlist for a block whose core devices live in
-such a family. This engine closes exactly that gap.
+The curated deck has no class for IHP's ``pnpMPA`` on ``sg13cmos5l`` and reports
+zero such devices. The vendor runset recognizes them. Reading its extracted
+circuit gives the caller a simulatable netlist and the usual device and net
+report, where an LVS comparison alone supplied only a verdict.
 
 **What it does NOT do.** No parasitics (``--parasitics`` and everything built
-on it is refused by name, not silently ignored), so ``klt pex`` cannot use this
-engine: joining runset devices with curated-deck parasitics would need a
-geometric net correspondence between two independent, independently-numbered
-extractions, which nothing in this repo provides. See ``docs/cli/extract.md``'s
-"Engine" section.
+on it is refused by name, not silently ignored): joining runset devices with
+curated-deck parasitics would need a geometric net correspondence between two
+independent, independently-numbered extractions, which nothing in this repo
+provides. ``klt pex`` can still drive this engine parasitics-free (``klt pex
+--engine klayout-runset``, issue #6559 -- :mod:`klayout_tools.pex_runset`),
+and its report discloses the gap as ``extraction.parasitics_carried: false``.
+See ``docs/cli/extract.md``'s "Engine" section.
 
 How a netlist is obtained
 -------------------------
@@ -78,13 +67,12 @@ import tempfile
 from collections.abc import Mapping
 from typing import Any
 
-from . import env_provenance
-from ._provenance import build_provenance, sha256_file
+from . import env_provenance, env_provenance_repo, runset_launch
+from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
+from .extract_progress import _staged
+from .extract_report_canonicalize import normalized_netlist_sha256
 
-# This module is the engine's public face: `extract.py` and `cli/extract_cmd.py`
-# import every one of these from here, so the two sibling modules below stay an
-# internal split (file-size ratchet, `scripts/README.md`) rather than a second
-# import surface callers have to know about.
+# Public face: callers import from here; sibling modules are an internal split only.
 from .extract_runset_flags import (
     DEFAULT_ENGINE as DEFAULT_ENGINE,
 )
@@ -110,6 +98,9 @@ from .extract_runset_flags import (
     provenance_hash_check as provenance_hash_check,
 )
 from .extract_runset_flags import (
+    refuse_batch_for_runset_engine as refuse_batch_for_runset_engine,
+)
+from .extract_runset_flags import (
     refuse_unsupported as refuse_unsupported,
 )
 from .extract_runset_flags import (
@@ -124,11 +115,17 @@ from .extract_runset_flags import (
 from .extract_runset_flags import (
     validate_engine as validate_engine,
 )
+from .extract_runset_labels import (
+    NumberedLabels,
+    numbered_label_net_ids,
+    numbered_labels,
+)
 from .extract_runset_spice import (
     DeviceParams,
     _check_device_params,
     _device_params_echo,
     _dropped_parameter_warnings,
+    _prepare_merged_node_names,
     _uncarried_parameters,
     _write_netlist,
 )
@@ -136,16 +133,6 @@ from .extract_spef import ExtractError
 
 #: Default wall-clock budget for the runset, shared with ``klt lvs``.
 RUNSET_DEFAULT_TIMEOUT_S = 600.0
-
-
-def _resolve_path(path: str, base_dir: str) -> str:
-    expanded = os.path.expanduser(os.path.expandvars(path))
-    return expanded if os.path.isabs(expanded) else os.path.join(base_dir, expanded)
-
-
-def _sha_prefixed(path: str | None) -> str | None:
-    digest = sha256_file(path)
-    return f"sha256:{digest}" if digest is not None else None
 
 
 def _stub_schematic(work_dir: str, top: str) -> str:
@@ -214,62 +201,6 @@ def _select_circuit(netlist: Any, top: str) -> Any:
     )
 
 
-def _resolve_binary(klayout_binary: str | None, base_dir: str) -> str:
-    """The standalone ``klayout`` application, through ``klt lvs``'s own
-    resolver (and its own error text, re-raised as an ``ExtractError``)."""
-    from . import lvs_runset
-    from .lvs import LvsError
-
-    options: dict[str, Any] = {}
-    if klayout_binary is not None:
-        options["klayout_binary"] = klayout_binary
-    try:
-        return lvs_runset._resolve_klayout_binary(options, base_dir)
-    except LvsError as exc:
-        raise ExtractError(str(exc)) from exc
-
-
-def _launch_runset(
-    *,
-    binary: str,
-    deck_file: str,
-    layout: str,
-    top: str,
-    deck_vars: dict[str, str],
-    timeout_s: float,
-    work_dir: str,
-) -> tuple[str, Any]:
-    """Synthesize the stub schematic and run the runset; return
-    ``(lvsdb_path, completed)``."""
-    from . import lvs_runset
-    from .extract_progress import stage
-    from .lvs import LvsError
-
-    stub = _stub_schematic(work_dir, top)
-    try:
-        with stage("runset"):
-            return lvs_runset._run_runset(
-                binary=binary,
-                deck_file=deck_file,
-                layout=layout,
-                reference=stub,
-                top=top,
-                deck_vars=deck_vars,
-                timeout_s=timeout_s,
-                work_dir=work_dir,
-            )
-    except LvsError as exc:
-        # The launcher's text is `klt lvs`'s (deliberately shared), but its
-        # one knob reference names that verb's request field; point it at
-        # this verb's own flag instead.
-        raise ExtractError(
-            str(exc).replace(
-                "raise options.runset_timeout_s to allow more time",
-                "raise --runset-timeout to allow more time",
-            )
-        ) from exc
-
-
 def run_extract_klayout_runset(
     path: str,
     *,
@@ -283,6 +214,7 @@ def run_extract_klayout_runset(
     runset_timeout_s: float | None = None,
     klayout_binary: str | None = None,
     request_dir: str | None = None,
+    lvsdb_out: str | None = None,
 ) -> dict[str, Any]:
     """Extract ``path`` by running the PDK runset ``deck_file`` and return the
     ``klt extract`` report. See this module's docstring for the mechanism and
@@ -292,14 +224,17 @@ def run_extract_klayout_runset(
     binary, a runset that wrote no database, a timeout, an unreadable
     database -- reusing ``klt lvs``'s own message text wherever the shared
     launcher produces it.
+
+    ``lvsdb_out`` (issue #6606, internal -- no CLI flag) copies the runset's
+    ``.lvsdb`` to that path before the scratch work directory is removed, so
+    a caller (:mod:`klayout_tools.pex_net_correspondence`) can read the
+    database's per-net geometry back after this function returns.
     """
-    from . import lvs_runset
-    from .extract import _build_metrics, _normalized_netlist_sha256, _staged
     from .extract_progress import stage
     from .extract_report import _describe_devices, _describe_nets
 
     base_dir = request_dir or os.getcwd()
-    resolved_deck = _resolve_path(deck_file, base_dir)
+    resolved_deck = runset_launch.resolve_path(deck_file, base_dir)
     if not os.path.isfile(resolved_deck):
         raise ExtractError(f"--deck-file not found: {resolved_deck}")
     if not os.path.isfile(path):
@@ -315,21 +250,30 @@ def run_extract_klayout_runset(
     # The top cell has to be known before the runset runs: the stub schematic
     # is named after it, and the runset is told which cell to extract.
     with stage("layout_load"):
-        top_cell_name, dbu_um = _layout_identity(path, top)
+        top_cell_name, dbu_um, labels = _layout_identity(path, top)
 
-    binary = _resolve_binary(klayout_binary, base_dir)
+    binary = runset_launch.resolve_klayout_binary(
+        {"klayout_binary": klayout_binary}, base_dir, error_cls=ExtractError
+    )
 
     work_dir = tempfile.mkdtemp(prefix="klt-extract-runset-")
     try:
-        lvsdb_path, completed = _launch_runset(
-            binary=binary,
-            deck_file=resolved_deck,
-            layout=path,
-            top=top_cell_name,
-            deck_vars=vars_,
-            timeout_s=timeout_s,
-            work_dir=work_dir,
-        )
+        stub = _stub_schematic(work_dir, top_cell_name)
+        with stage("runset"):
+            lvsdb_path, completed = runset_launch.run_runset(
+                binary=binary,
+                deck_file=resolved_deck,
+                layout=path,
+                reference=stub,
+                top=top_cell_name,
+                deck_vars=vars_,
+                timeout_s=timeout_s,
+                work_dir=work_dir,
+                error_cls=ExtractError,
+                timeout_knob="--runset-timeout",
+            )
+        if lvsdb_out is not None:
+            shutil.copy2(lvsdb_path, lvsdb_out)
 
         with stage("lvsdb_read"):
             # `lvsdb` is the owner of `netlist`; it must stay referenced for
@@ -353,6 +297,7 @@ def run_extract_klayout_runset(
 
         # Checked before anything is written: an unknown `--device-param`
         # parameter is an error, never a device silently left at its default.
+        aliases = _prepare_merged_node_names(circuit) if lvsdb_out else []
         declared_warnings = _check_device_params(netlist, declared)
         uncarried = _uncarried_parameters(netlist, declared)
         reported_netlist_path, netlist_sha256 = _write_netlist(
@@ -367,14 +312,24 @@ def run_extract_klayout_runset(
         )
 
         devices, device_counts = _staged("describe_devices", _describe_devices, circuit)
-        nets = _staged("describe_nets", _describe_nets, circuit)
+        instantiated = instantiated_device_counts(circuit)
+        nets = _staged(
+            "describe_nets",
+            _describe_nets,
+            circuit,
+            runset_label_ids=numbered_label_net_ids(lvsdb, circuit, labels),
+        )
+        application_version = runset_launch.application_version(binary)
+        repo_root = env_provenance_repo.checkout_root_for(path)
         runset_block = {
-            "deck_file": deck_file,
+            "deck_file": env_provenance.repo_relative_path(
+                resolved_deck, repo_root=repo_root or env_provenance_repo.NO_REPO_ROOT
+            ),
             "deck_vars": vars_,
-            "content_hash": _sha_prefixed(resolved_deck),
-            "klayout_application_version": lvs_runset._application_version(binary),
+            "content_hash": runset_launch.sha_prefixed(resolved_deck),
+            "klayout_application_version": application_version,
             "exit_status": completed.returncode,
-            "engine_error_lines": lvs_runset._error_lines(
+            "engine_error_lines": runset_launch.error_lines(
                 (completed.stdout or "") + (completed.stderr or "")
             ),
         }
@@ -388,37 +343,36 @@ def run_extract_klayout_runset(
         warnings.append(
             f"the runset's netlist holds {len(extra_circuits) + 1} circuits "
             f"({', '.join([circuit_name] + extra_circuits)}); all of them are "
-            f"written, but devices[]/nets[] and every count describe "
-            f"'{circuit_name}' alone. Re-run the runset in flat mode (for "
+            f"written, but devices[]/nets[] and every count other than "
+            f"instantiated_device_counts describe '{circuit_name}' alone. "
+            "Re-run the runset in flat mode (for "
             "sg13cmos5l.lvs: --deck-var run_mode=flat) for the single-circuit "
             "shape the curated engine always produces"
         )
-    if not devices:
+    if not instantiated:
         warnings.append(
             "the runset recognised no devices in this layout -- an empty "
             "extraction is not evidence. Check that the runset matches this "
             "PDK and that --top names the cell the devices are drawn in"
         )
 
-    provenance = build_provenance(input_path=path)
+    provenance = runset_launch.runset_provenance(path, application_version)
     provenance["deck"] = {
         "name": os.path.basename(resolved_deck),
-        "content_hash": _sha_prefixed(resolved_deck),
+        "content_hash": runset_launch.sha_prefixed(resolved_deck),
         "released": None,
     }
     provenance["runset"] = runset_block
 
     result: dict[str, Any] = {
-        "schema_version": _schema_version(),
+        "schema_version": SCHEMA_VERSION,
         # Present only under this engine, so a curated-deck report is
         # byte-identical to one produced before this engine existed.
         "engine": RUNSET_ENGINE,
-        "file": env_provenance.repo_relative_path(
-            path, repo_root=env_provenance.repo_root_for(path)
-        ),
+        "file": env_provenance.repo_relative_path(path, repo_root=repo_root),
         # No curated deck ran: the runset *is* the deck, named by `deck_file`.
         "deck": None,
-        "deck_file": deck_file,
+        "deck_file": runset_block["deck_file"],
         "deck_vars": vars_,
         "top": top_cell_name,
         "dbu_um": dbu_um,
@@ -429,9 +383,7 @@ def run_extract_klayout_runset(
         # of the flat `devices[]`/`nets[]` connectivity -- so two runs of the
         # same layout compare equal despite KLayout's unstable `$N` names.
         "netlist_normalized_sha256": (
-            None
-            if netlist_sha256 is None
-            else _normalized_netlist_sha256(devices, nets)
+            None if netlist_sha256 is None else normalized_netlist_sha256(devices, nets)
         ),
         "status": "extracted",
         "device_count": len(devices),
@@ -441,11 +393,25 @@ def run_extract_klayout_runset(
         "device_classes": sorted(device_counts),
         "devices": devices,
         "nets": nets,
+        **({"runset_node_renames": aliases} if aliases else {}),
         "device_models": dict(sorted(models.items())) if models else None,
         # Additive (issue #5513): present only when `--device-param` was given.
         **_device_params_echo(declared),
-        # This engine extracts devices and connectivity only; `klt pex`
-        # therefore cannot use it (docs/cli/extract.md, "Engine").
+        # Additive (issue #6559): the measured parameters each X call does NOT
+        # carry, per class -- the structured form of the `warnings[]` prose,
+        # `{}` once every parameter is declared. `klt pex` copies it.
+        "params_not_carried": {k: sorted(v) for k, v in sorted(uncarried.items())},
+        # Additive (issue #6559, hierarchical runsets): `device_counts` covers
+        # the selected circuit alone, so these two say what is outside it --
+        # the devices instantiated through every called circuit, and the
+        # circuits written besides the selected one (`[]` for a flat runset,
+        # where the former equals `device_counts`).
+        "instantiated_device_counts": instantiated,
+        "extra_circuits": extra_circuits,
+        # This engine extracts devices and connectivity only, so there are no
+        # parasitics; `klt pex --engine klayout-runset` reports that as
+        # `extraction.parasitics_carried: false` (docs/cli/pex.md, "Runset
+        # engine").
         "parasitics": None,
         "pdk": None,
         "warnings": warnings,
@@ -455,17 +421,10 @@ def run_extract_klayout_runset(
     return result
 
 
-def _layout_identity(path: str, top: str | None) -> tuple[str, float]:
-    """``(top cell name, dbu in um)`` for ``path``, resolving ``top`` the same
-    way the curated engine does."""
+def _layout_identity(path: str, top: str | None) -> tuple[str, float, NumberedLabels]:
+    """Resolve the top, units and labels which can resemble serialized net numbers."""
     from ._layout import load_layout, resolve_top_cell
 
     layout = load_layout(path, ExtractError)
     cell = resolve_top_cell(layout, top, ExtractError, path=path)
-    return cell.name, layout.dbu
-
-
-def _schema_version() -> int:
-    from .extract import SCHEMA_VERSION
-
-    return SCHEMA_VERSION
+    return cell.name, layout.dbu, numbered_labels(layout, cell)

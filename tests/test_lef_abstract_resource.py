@@ -20,7 +20,7 @@ from pathlib import Path
 
 import klayout.db as kdb
 
-from klayout_tools import pdk as pdk_module
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools.lef_abstract import run_lef_abstract
 from klayout_tools.lef_abstract_resource import (
     resource_entry,
@@ -33,16 +33,6 @@ LI1_NET = (67, 20)
 MET1_NET = (68, 20)
 MET3_NET = (69, 20)
 NWELL = (64, 20)  # deliberately not in the routing-layer map
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 _TECH_LEF_TEXT = """\

@@ -39,7 +39,12 @@
           "name": {
             "type": "string",
             "minLength": 1,
-            "description": "Expected pin-label text (matched verbatim against a text shape's string in the checked layout)."
+            "description": "The pin's published interface name -- what `klt lef-abstract` writes as `PIN <name>` and what `klt socket-check` reports. Unless `label` is given, it is also the expected pin-label text (matched verbatim against a text shape's string in the checked layout)."
+          },
+          "label": {
+            "description": "The physical text drawn in the layout for this pin, when it differs from the published `name` (issue #8370). The `pins` check and the `power_ports` facts match on `label` when given, else on `name`; diagnostics and the LEF `PIN` keep reporting `name`. Several pins may share one `label` -- each is told apart by its own position and layer. Optional: omit or null.",
+            "type": ["string", "null"],
+            "minLength": 1
           },
           "layer": {
             "type": "array",

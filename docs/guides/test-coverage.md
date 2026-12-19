@@ -2,17 +2,29 @@
 
 CI measures Python line + branch coverage of `klayout_tools` on **one** leg of
 the test matrix (Python 3.12, to respect the
-[wall-clock budget](ci-wall-clock-budget.md)). It is **report-only**: there is
-no `fail-under` threshold. The point is to make skip-masked gaps visible --
-code that is only exercised by Docker/oracle-gated tests that skip on most
-hosts -- and to give refactor and Contracts-phase prioritisation some data.
+[wall-clock budget](ci-wall-clock-budget.md)), and only on merge-queue and
+`main`-push runs -- **not** on PR pushes (issue #8489: `--cov` made the 3.12
+leg the slowest of every PR run, and the floor ratchet matters at the point a
+change lands). It is **report-only**: there is no `fail-under` threshold. The
+point is to make skip-masked gaps visible -- code that is only exercised by
+Docker/oracle-gated tests that skip on most hosts -- and to give refactor and
+Contracts-phase prioritisation some data.
 
 ## Where to read it
 
-- The `Tests (Python 3.12)` job summary carries a per-module table (lowest
+On a merge-queue or `main` run of `Tests (Python 3.12)`:
+
+- The job summary carries a per-module table (lowest
   line coverage first), rendered by `scripts/coverage_summary.py`.
 - The raw `coverage.json` is uploaded as the `coverage-report` artifact
   (30-day retention).
+
+A PR run collects no coverage: its 3.12 leg runs pytest without `--cov`, so
+there is no summary table or artifact, and the three coverage steps are
+skipped, not failed. A floor breach therefore surfaces in the **merge queue**
+-- the group's `Tests (Python 3.12)` check fails on `Coverage floor (ratchet)`
+and the PR is ejected from the queue -- rather than on the PR. To see where a
+change stands before queuing it, run a module-scoped subset locally (below).
 
 ## Running it locally
 
@@ -56,4 +68,4 @@ initial seed used five completed `main` runs from 2026-11-10.
 
 Wall-clock: the check reads an existing JSON file and takes well under a
 second; it adds no test time (coverage collection itself was measured in
-#3223).
+#3223, and is the part #8489 took off PR runs).

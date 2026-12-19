@@ -39,10 +39,9 @@ class DerivedLayer:
     margin, restricted to wherever the bottom-plate conductor (``Metal4``)
     already comes near it. Checking this rule against raw ``Metal4`` (the way
     ``mim.space.1`` approximates ``MIMTM.1``) would be actively wrong, not
-    merely conservative: ordinary ``Metal4``-``Via4``-``Metal5`` routing
-    anywhere in the layout would falsely trip it, since an unscoped
-    "``Metal4`` must enclose every ``Via4`` by the MiM margin" check has
-    nothing to do with routing vias at all.
+    merely conservative: ordinary ``Metal4``-``Via4``-``Metal5`` routing anywhere in the
+    layout would falsely trip it, since an unscoped "``Metal4`` must enclose every
+    ``Via4`` by the MiM margin" check has nothing to do with routing vias at all.
 
     ``mode`` selects *which* derivation is applied (see the values below).
     The default, ``"sized_intersection"``, is the original (issue #345) one:
@@ -166,8 +165,7 @@ class DerivedLayer:
     but omitting ``.join(X)`` shrinks the enclosing region itself, so
     geometry the official rule passes is reported as under-enclosed (an
     unsound false positive in the PDK's own PCells, which the caller cannot
-    edit). Transcribe ``join`` terms with this mode rather than dropping
-    them.
+    edit). Transcribe ``join`` terms with this mode rather than dropping them.
 
     Because the two inputs are alternatives rather than a scope, a
     ``"union"`` rule is skipped only when **both** ``base`` and
@@ -199,15 +197,15 @@ class DerivedLayer:
     ``context_sized_by_um``, then the derived region is split by whole
     polygon with ``interacting`` (``context="near"``) or ``not_interacting``
     (``context="far"``). This is how a rule pair expresses gf180mcu's
-    ``NP.3``/``PP.5`` well-distance splits -- e.g. a ``PCOMP`` (``Comp`` AND
-    ``Pplus``) is held to the strict 0.16 um when it comes within 0.429 um
-    of an ``Nwell``/``Dnwell`` and to the relaxed value otherwise -- without
-    a third chained derivation. The two halves are an exact complement of
-    each other, so a polygon is never checked against neither or both.
-    Context layers absent from the stream contribute an empty region (every
-    polygon is then ``"far"``) and never cause the rule to be skipped.
-    Whole-polygon selection errs strict: a polygon that is only partly
-    within reach of the context is entirely ``"near"``.
+    ``NP.3`` well-distance split -- e.g. a ``PCOMP`` (``Comp`` AND ``Pplus``)
+    within 0.429 um of an ``Nwell``/``Dnwell`` keeps 0.16 um from ``Nplus``
+    and 0.08 um otherwise -- without a third chained derivation. The ``PP.5``
+    split selects edges instead (:class:`DrcRule.extension_spec`). The two
+    halves are an exact complement of each other, so a polygon is never
+    checked against neither or both. Context layers absent from the stream
+    contribute an empty region (every polygon is then ``"far"``) and never
+    cause the rule to be skipped. Whole-polygon selection errs strict: a
+    polygon that is only partly within reach of the context is ``"near"``.
 
     **Second context stage (issue #3682).** ``context2_layers`` /
     ``context2_sized_by_um`` / ``context2`` repeat the same partition as a
@@ -349,7 +347,7 @@ class CompCoverageSpec:
 class TapDistanceSpec:
     """Deck-owned layer and distance inputs for ``tap_distance`` (#3607).
 
-    ``inside`` (DF.13) uses ``step_um`` octagon steps clipped to Nwell.
+    ``inside`` (DF.13) clips each octagon step to ``(DNWELL - LVPWELL) ∪ Nwell``.
     ``outside`` (DF.14) uses a diamond filter and Euclidean separation.
     The check selects whole active polygons outside tap reach. See the
     voltage selectors and limitations in ``docs/cli/drc.md`` and the upstream
@@ -744,22 +742,11 @@ class DrcRule:
     (2) outside Nwell and DNWELL" -- both resolve to the *same* 0.16um
     value, so ``nplus.enclosing.comp.1`` needs no equivalent gate). Setting
     ``requires_any_layer=((21, 0), (12, 0))`` (``Nwell``, ``Dnwell``) on
-    ``pplus.enclosing.comp.1`` matches this exactly: a layout that draws
-    neither anywhere has no shape this rule's 0.16um threshold can
-    correctly apply to, so the whole rule is skipped (not silently
-    evaluated at the wrong, stricter threshold) rather than reported
-    against an empty-but-still-flat-0.16um checked region. A layout that
-    draws *either* layer anywhere keeps today's unchanged (and still
-    approximate -- butting edges, ``euclidian`` vs. ``projection``, see the
-    rule's own comment in ``decks/gf180mcu.py``) flat 0.16um behaviour,
-    since this gate cannot further narrow *which* ``PCOMP`` shapes within
-    that layout are in which DRM sub-case without the same unsupported
-    three-input derivation.
-
-    Defaults to ``None`` (every pre-existing rule), under which this gate
-    never applies and a rule behaves exactly as it did before this field
-    existed -- skipped only by the pre-existing missing-``layer``/
-    ``other_layer``/``derived_layer`` input checks.
+    ``pplus.enclosing.comp.1`` skips the strict check when neither layer
+    is present. If either is present, ``extension_spec`` selects the PCOMP
+    edge portions for the appropriate sub-case (#7969). See the rule in
+    ``decks/gf180mcu.py`` for remaining approximations.
+    Defaults to ``None``: no gate, so a rule skips only on a missing input layer.
 
     ``voltage_independent`` (issue #2369) opts a rule out of
     ``run_drc()``'s ``coverage.voltage_domain_warnings`` gate (issue #552/
@@ -777,20 +764,21 @@ class DrcRule:
     conservative value every pre-existing rule keeps, so the gate's
     behaviour is unchanged for them.
 
-    ``other_layer_selection`` (issue #2688) narrows the ``other_layer``
-    side of a two-layer rule to a whole-polygon sub-population of that
-    drawn layer, the same way a ``.not(...)``-free official selector does.
-    The only supported value is ``"squares"``: ``other_layer``'s *merged*
-    polygons filtered by ``klayout.db.Region.squares()`` -- the complement
-    of the DRC-DSL ``non_squares`` selector sg13g2's runset uses to split
-    square contacts from contact bars (``contbar = cont_nseal.non_squares;
-    cont_sq = cont_nseal.not(contbar)``, ``ihp-sg13g2.drc``). A contact bar
-    (or any non-square merged contact shape) is therefore neither measured
-    for margin nor reported by the #318 zero-overlap escape term of a rule
-    using this selection -- matching ``Cnt.c``, which never applied to
-    bars (those are ``CntB.*``'s job). ``None`` (the default, every
-    pre-existing rule) reads ``other_layer``'s full drawn shapes exactly as
-    before this field existed. Any other value is a deck-authoring mistake
+    ``other_layer_selection`` (issue #2688) narrows the ``other_layer`` side of a
+    two-layer rule to a whole-polygon sub-population of that drawn layer, the same way a
+    ``.not(...)``-free official selector does. ``"squares"``: ``other_layer``'s *merged*
+    polygons filtered by ``klayout.db.Region.squares()`` -- the complement of the
+    DRC-DSL ``non_squares`` selector sg13g2's runset uses to split square contacts from
+    contact bars (``contbar = cont_nseal.non_squares; cont_sq =
+    cont_nseal.not(contbar)``, ``ihp-sg13g2.drc``). A contact bar (or any non-square
+    merged contact shape) is therefore neither measured for margin nor reported by the
+    #318 zero-overlap escape term of a rule using this selection -- matching ``Cnt.c``,
+    which never applied to bars (those are ``CntB.*``'s job). ``"not_butted"`` (issue
+    #7970) drops, on a ``derived_layer`` rule, every ``other_layer`` polygon touching a
+    butted diffusion pair, gf180mcu's NP.3/PP.3 operand; see
+    :mod:`klayout_tools.drc_butted_diffusion`. ``None`` (the default, every pre-existing
+    rule) reads ``other_layer``'s full drawn shapes exactly as before this field
+    existed. Any other value is a deck-authoring mistake
     :func:`~klayout_tools.drc.run_drc` rejects loudly with the rule id.
 
     ``layer_selection`` (issues #2943, #3139) is the same ``"squares"``
@@ -798,8 +786,8 @@ class DrcRule:
     sg13g2's ``Cnt.a``/``Cnt.b``): contact bars, and rows of abutting
     contacts that merge into a strip, are left to the ``CntB.*`` family
     rather than measured as one oversized contact. ``None`` (the default)
-    checks the full drawn layer as before; it cannot be combined with
-    ``derived_layer``.
+    checks the full drawn layer. Sky130 ordinary-cut selectors apply the licon.1
+    and ct.1_a/b exemptions (#2835). All selectors exclude ``derived_layer``.
 
     ``report_escapes`` (issue #3001) controls the #318 zero-overlap escape
     term of an ``"enclosing"``/``"enclosed"`` rule. ``True`` (the default,
@@ -816,6 +804,12 @@ class DrcRule:
     "description"}`` records. ``coverage.approximated_rules`` includes them for
     checked rules, even with zero violations. ``runset_note`` is reported for
     rules that produced a finding. ``None`` declares no approximations.
+
+    ``other_layer_subtract`` (#7954) names layers carved out of the
+    ``other_layer`` region before the check, escape term included: gf180mcu's
+    ``comp.enclosing.contact.1`` checks ``Contact`` minus ``SramCore`` (108/5),
+    the foundry ``contact.not(sramcore)``. An absent layer is an empty region
+    and never skips the rule; without ``other_layer`` it is a ``DrcError``.
     """
 
     id: str
@@ -850,6 +844,10 @@ class DrcRule:
     runset_note: dict[str, Any] | None = None
     text_exempt: Any = None  # `drc_text_exempt.TextMarkerDeviceSpec` (#5442)
     approximations: list[dict[str, str]] | None = None
+    other_layer_subtract: tuple[tuple[int, int], ...] = ()
+    band_spec: Any = None  # `drc_edge_band.EdgeBandSpec` -- thresholds by depth (#7955)
+    butted_spec: Any = None  # `drc_butted_diffusion.ButtedEdgeSpec` -- butted edges
+    extension_spec: Any = None  # `drc_implant_extension.ImplantExtensionSpec` (#7969)
 
 
 class UnknownDeckError(Exception):

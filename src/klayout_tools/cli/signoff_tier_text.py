@@ -1,16 +1,54 @@
-"""Text renderers for a tier report's summary dispositions.
+"""Text renderers for a tier report's citations and summary dispositions.
 
 Moved out of :mod:`.cli.signoff_cmd` to keep that module under its size
 ratchet, following the same precedent as the ``signoff_*`` module splits:
-the "not applicable" (issue #2865) and justified declared-gap (issue #5599)
-renderers -- the count suffixes on the ``T1: ...`` summary line and the
-per-item evidence listings -- live here. Both dispositions render beside an
-item that is still ``unmet``; neither ever reads as ``met``.
+the not-applicable, justified-gap, structural-row and composition renderers
+live here. The tier summary and per-item listings distinguish these
+dispositions from met items. Composed rows use ``[COMP ]`` and name the
+sub-blocks that supply their evidence.
 """
 
 from __future__ import annotations
 
+from ..signoff_composition import STATUS_MET_BY_COMPOSITION
+from ..signoff_coverage_disclosure import drc_citation_lines
+from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
+from ..signoff_git_source import member_label
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
+from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
+from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
+from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
+from .color import Palette
+
+
+def input_verified_statement(citation: dict) -> str | None:
+    """Describe the hash source and whether the grader read its bytes."""
+    verified = citation.get("input_verified")
+    if verified is None and citation.get("content_hash") is None:
+        return None
+    closure = citation.get("sim_closure") or {}
+    if closure.get("status") == "stale":
+        paths = ", ".join(row.get("path") or "(unnamed)" for row in closure["stale"])
+        return f"CHANGED -- recorded hashes differ for simulation includes {paths}"
+    basis = citation.get("content_hash_basis")
+    if basis == CONTENT_HASH_BASIS_ARTIFACT_MANIFEST:
+        return (
+            "used the sha256 recorded for the member in the committed store manifest "
+            "-- the artifact itself was not read"
+        )
+    if basis == CONTENT_HASH_BASIS_EVIDENCE_FILE:
+        return "re-hashed the evidence file itself -- matches"
+    if verified is True:
+        return "re-hashed the artifact this envelope names -- matches"
+    if verified is False:
+        return (
+            "CHANGED -- the artifact this envelope names no longer matches "
+            "the content_hash it recorded"
+        )
+    return (
+        "not re-hashed (content_hash compared against this envelope's own "
+        "claim only -- the artifact itself was not read)"
+    )
 
 
 def _not_applicable_suffix(report: dict) -> str:
@@ -28,6 +66,58 @@ def _justified_gap_suffix(report: dict) -> str:
     glance."""
     count = report.get("t1_justified_gap_count")
     return f", {count} justified gaps" if count else ""
+
+
+def _composed_suffix(report: dict) -> str:
+    """``", N composed (parent boundary uncovered)"`` when the report has
+    rows met by composition (issue #6927); empty otherwise, so a report
+    that composes nothing renders exactly as before. The parenthetical is
+    the point of the count: composition is visible evidence, never T1 --
+    the parent's own boundary is exactly what those rows do not cover."""
+    count = report.get("t1_composed_count")
+    return f", {count} composed (parent boundary uncovered)" if count else ""
+
+
+def status_marker(status: str, palette: Palette) -> tuple[str, str]:
+    """The ``(marker, color)`` for an item ``status`` in the text report.
+
+    Moved here from ``signoff_cmd.py`` (issue #6927) so the new
+    ``met_by_composition`` status -- yellow, never the plain MET green --
+    lives beside the other per-disposition renderers in this module.
+    """
+    if status == STATUS_MET_BY_COMPOSITION:
+        return "COMP ", palette.yellow
+    if status == "met":
+        return "MET  ", palette.green
+    if status == "not_applicable":
+        return "N/A  ", palette.green
+    return "UNMET", palette.red
+
+
+def _print_composed_from(item: dict) -> None:
+    """Print sub-block citations for composed rows (#6927) and unmet rows (#7361).
+
+    Evidence hashes let readers spot stale citations in a saved text report.
+    """
+    if item["status"] == STATUS_MET_BY_COMPOSITION:
+        label = "composed from"
+        entries = item.get("composed_from") or []
+    elif item["status"] == "unmet":
+        label = "sub-block"
+        entries = (item.get("detail") or {}).get("composition", [])
+    else:
+        return
+    for entry in entries:
+        source = entry["source"] if entry["source"] is not None else "<inline>"
+        note = (
+            f", content_hash={entry['content_hash']}"
+            if entry.get("content_hash")
+            else ""
+        )
+        print(
+            f"        {label}: {entry['block']} "
+            f"(source={source}, status={entry['status']}{note})"
+        )
 
 
 def _print_not_applicable(item: dict) -> None:
@@ -70,3 +160,190 @@ def _print_justified_gaps(item: dict) -> None:
                 f"          finding: {FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK} "
                 "-- no issue names what would close this gap"
             )
+
+
+def _print_unmatched_evidence_keys(result: dict) -> None:
+    """One line per ``evidence`` key no graded row reads (issue #9617), or
+    nothing when every key is read.
+
+    The justified-gap finding is printed inline beside its gap; this one
+    belongs to no row -- the key matched none -- so it is printed once, in
+    the report header with the other manifest declarations, where a claimant
+    checking whether their citation counted will look. Reported only: the
+    verdict below it is unchanged by the key."""
+    for finding in result.get("findings") or []:
+        if finding.get("finding") == FINDING_UNMATCHED_EVIDENCE_KEY:
+            print(
+                f"finding: {FINDING_UNMATCHED_EVIDENCE_KEY} "
+                f"-- evidence key {finding['key']!r} matches no graded row; "
+                "it was not graded and cannot change the verdict"
+            )
+
+
+def print_layout_stream_mismatch(item: dict) -> None:
+    """Issue #9884: under an item 2 refused with ``layout_stream_mismatch``,
+    the streams it attests and each cited physical report that hashed
+    another -- both digests, so the pairing reads without the JSON. Prints
+    nothing for every other item."""
+    block = (item.get("detail") or {}).get(_REASON_LAYOUT_STREAM_MISMATCH)
+    if not block:
+        return
+    print(f"        layout stream: item 2 attests {', '.join(block['attested'])}")
+    for conflict in block["conflicts"]:
+        citation = conflict["citation"]
+        if "pointer" in conflict:
+            citation += f"#{conflict['pointer']}"
+        if "cwd" in conflict:
+            citation += f" [cwd={conflict['cwd']}]"
+        print(
+            f"        layout stream: item {conflict['item']} {conflict['kind']} "
+            f"({citation}) hashed {conflict['content_hash']}, "
+            "which item 2 did not attest"
+        )
+
+
+def print_binding_members(members: list[dict] | None) -> None:
+    """Print each member's status (issue #3044) and its ``reason``, if any
+    (#9471). Moved unchanged from :mod:`.signoff_cmd`, which imports it back
+    by name, for that module's file-size ratchet."""
+    for member in members or []:
+        path = member_label(member.get("path"))
+        suffix = f" ({member['reason']})" if member.get("reason") else ""
+        print(f"        member {path}: {member.get('status')}{suffix}")
+
+
+def _print_partition_boundary(result: dict) -> None:
+    """Print a `"mixed-signal"` manifest's declared partition boundary (issue
+    #2278) under the `block:`/`kind:` header, or nothing when it declared
+    none.
+
+    Printed **once per declared partition**, not on each of that partition's
+    eleven rows: unlike `coverage`/`body_bias` (per-citation facts, shown
+    beside the citation they qualify), the boundary is one constant statement
+    per partition, and restating it eleven times would bury the checklist it
+    qualifies. The JSON carries it per row as well, where a consumer
+    filtering `.items[]` needs each row to be self-contained.
+
+    Absent entirely when nothing was declared -- "no statement" must not read
+    as "the partitions were defined" -- exactly as an undeclared boundary is
+    absent from the JSON rather than rendered `null`.
+    """
+    boundary = result.get("partition_boundary") or {}
+    if not boundary:
+        return
+    print("partition boundary:")
+    for partition, text in boundary.items():
+        print(f"  {partition}: {text}")
+
+
+def _print_manifest_notes(result: dict) -> None:
+    """The report header's statements about the manifest itself, printed
+    ahead of the ``tier:`` line: the declared partition boundary, then any
+    ``evidence`` key no graded row reads (issue #9617). One call, so the
+    tier-report renderer gains no line for the second."""
+    _print_partition_boundary(result)
+    _print_unmatched_evidence_keys(result)
+
+
+def print_upstream_source(result: dict, label: str) -> None:
+    """Print the manifest's upstream repository and commit when declared."""
+    upstream = result.get("upstream_source")
+    if upstream:
+        print(f"{label}: {upstream['repository']} @ {upstream['commit']}")
+
+
+def _print_structural_rows(item: dict) -> None:
+    """Each structurally dispositioned row with its evidence (issue #6985):
+    the claimed fact and the hash-bound artifact that evidences it. The
+    hash pin proves the artifact is unchanged, not that the property holds
+    -- ``klt`` records and freshness-pins it, it does not execute any
+    check."""
+    for row in (item.get("detail") or {}).get("structural_rows") or []:
+        print(f"        structural: {row['id']} [{row['claim']}]")
+        print(
+            f"          artifact: {row['artifact']['file']} "
+            f"(content_hash={row['artifact']['content_hash']})"
+        )
+
+
+def print_unverified_graded_citations(item: dict) -> None:
+    """One line per list member whose input no longer verifies (issue #8341).
+
+    The ``cite:``/``input:`` lines describe only the item's primary
+    citation, so an ``input_verified: false`` on any other
+    ``citations_graded[]`` entry was reachable only through the JSON. Every
+    ``False`` member is listed here, the primary included when it is one, so
+    the count does not depend on manifest order. ``True`` and ``None``
+    members print nothing, and an item without the list prints nothing.
+    Disclosure only: no grade reads this.
+    """
+    graded = item.get("citations_graded") or []
+    for position, entry in enumerate(graded, start=1):
+        if entry.get("input_verified") is False:
+            print(
+                f"        input CHANGED (member {position} of {len(graded)}): "
+                f"{entry.get('citation')} -- recorded hash no longer matches"
+            )
+
+
+def _print_stale_deck_drift(drift: dict, member: str = "") -> None:
+    """The ``deck_drift: stale`` line for one citation's ``deck_drift`` entry
+    (issue #9550); nothing for any other state. ``member`` qualifies the line
+    for a list member (``" (member 2 of 3: b.json)"``)."""
+    if drift.get("state") != "stale":
+        return
+    print(
+        f"        deck_drift: stale{member} -- the cited report ran against a deck "
+        "this klt does not ship "
+        f"(cited_deck_content_hash={drift.get('cited_deck_content_hash')}, "
+        f"running_deck_content_hash={drift.get('running_deck_content_hash')}, "
+        f"cited_klt_version={drift.get('cited_klt_version')})"
+    )
+
+
+def _print_citation_deck_drift(
+    citation: dict, member: str = "", label: str | None = None
+) -> None:
+    parts = citation.get("parts") or []
+    if not parts:
+        where = f"{member}: {label}" if label else member
+        _print_stale_deck_drift(
+            citation.get("deck_drift") or {}, f" ({where})" if where else ""
+        )
+        return
+    # The lead part is also copied into the compound citation. Print each
+    # part once and identify its evidence, including within grouped item 11.
+    for part in parts:
+        source = part.get("file") or part.get("command")
+        where = member or part["kind"]
+        _print_stale_deck_drift(part.get("deck_drift") or {}, f" ({where}: {source})")
+
+
+def print_citation_disclosures(citation: dict, item: dict | None = None) -> None:
+    """Print stale decks for DRC, LVS and ERC, plus DRC coverage and waivers.
+
+    ``coverage:`` (issue #2002) is the cited run's own coverage statement,
+    shown beside the "clean" it qualifies -- item 3's doc requires the claim
+    to disclose these and ``klt signoff`` does not grade them, so a reviewer
+    needs them in the artifact they read; absent for evidence committed
+    before ``klt drc`` reported coverage. ``waived:`` (issue #9549) follows
+    it for a citation whose ``klt drc`` run applied ``--waivers``; both come
+    from :func:`..signoff_coverage_disclosure.drc_citation_lines`, the one
+    renderer the ``detail.cited_evidence`` echo of a refusal shares.
+
+    ``deck_drift:`` prints one line per stale report. List members include
+    their position and evidence label. Compound citations identify each
+    stale part by its artifact. The JSON carries all three deck states.
+    """
+    members = (item or {}).get("citations") or []
+    if len(members) < 2:
+        _print_citation_deck_drift(citation)
+    else:
+        graded = (item or {}).get("citations_graded") or []
+        aligned = len(graded) == len(members)
+        for position, member in enumerate(members, start=1):
+            where = f"member {position} of {len(members)}"
+            label = graded[position - 1].get("citation") if aligned else None
+            _print_citation_deck_drift(member, where, label)
+    for line in drc_citation_lines(citation):
+        print(f"        {line}")

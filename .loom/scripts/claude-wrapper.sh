@@ -436,7 +436,7 @@ mcp_candidate_workspaces() {
     local common_dir repo_root
     if common_dir=$(git -C "${WORKSPACE}" rev-parse --git-common-dir 2>/dev/null); then
         # common_dir is the .git dir; parent is the repo root
-        repo_root=$(cd "${common_dir}/.." 2>/dev/null && pwd)
+        repo_root=$(CDPATH='' cd -- "${common_dir}/.." 2>/dev/null && pwd)
         if [[ -n "${repo_root}" ]] && [[ -f "${repo_root}/.mcp.json" ]]; then
             local already_listed="" c
             for c in ${candidates[@]+"${candidates[@]}"}; do
@@ -1953,7 +1953,7 @@ _resolve_token_workspace() {
     fi
     local gcd
     if gcd="$(git rev-parse --git-common-dir 2>/dev/null)"; then
-        [[ "${gcd}" = /* ]] || gcd="$(cd "${gcd}" && pwd 2>/dev/null || echo "${gcd}")"
+        [[ "${gcd}" = /* ]] || gcd="$(CDPATH='' cd -- "${gcd}" && pwd 2>/dev/null || echo "${gcd}")"
         printf '%s\n' "$(dirname "${gcd}")"
         return
     fi
@@ -2080,6 +2080,33 @@ rotate_auth_dead_account() {
 
     _select_rotation_account "${ws}" "${daemon_bin}" || return 1
     log_info "Rotated OAuth account → '${ACTIVE_TOKEN_NAME}' (token tail=…${CLAUDE_CODE_OAUTH_TOKEN: -4})"
+    return 0
+}
+
+# Persistent-seat dispatch (#14371): the host selected this account and owns
+# the pool. Mark a dead/exhausted account bad so the next host selection picks
+# a healthy one. On the host this calls `tokens mark-bad` directly; inside a
+# seat the pool is unreachable, so leave a one-line record in the seat's
+# mounted home for the host adapter to apply after the step exits.
+record_host_account_failure() {
+    local kind="$1" phrase="${2//[$'\n\r\t']/ }"
+    [[ "${kind}" == "session-limit" ]] && return 0
+    if [[ -n "${LOOM_CLAUDE_SEAT_ACTIVE:-}" ]]; then
+        # The seat's mounted home is its Claude config dir ($CLAUDE_CONFIG_DIR),
+        # not $HOME (the image user's home, outside the mount).
+        printf '%s\t%s\n' "${kind}" "${phrase}" > "${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}/.loom-account-failure" 2>/dev/null || true
+        return 0
+    fi
+    local ws daemon_bin name="${ACTIVE_TOKEN_NAME:-${LOOM_TOKEN_NAME:-}}"
+    ws="$(_resolve_token_workspace)"
+    daemon_bin="$(declare -F loom_locate_daemon_bin >/dev/null 2>&1 && loom_locate_daemon_bin "${ws}" || true)"
+    if [[ -z "${name}" || -z "${daemon_bin}" ]]; then
+        log_warn "Cannot record ${kind} failure: account or loom-daemon unknown"
+        return 0
+    fi
+    "${daemon_bin}" tokens mark-bad "${name}" --reason "${kind}: ${phrase}" --workspace "${ws}" >/dev/null 2>&1 \
+        && log_info "Marked account '${name}' ${kind} in .bad_tokens (${phrase})" \
+        || log_warn "Could not record '${name}' in .bad_tokens"
     return 0
 }
 
@@ -2745,6 +2772,27 @@ run_with_retry() {
 
         log_warn "Claude CLI exited with code ${exit_code}"
 
+        # A persistent seat owns one login. Let the dispatcher classify the
+        # original failure and choose the next seat; its pool is host-only.
+        # The host still must record the failure (bad-account mark) so its
+        # next selection skips this account; a session-limit is capacity, not
+        # account health, so it is not marked.
+        if [[ -n "${LOOM_CLAUDE_HOST_SELECTS_ACCOUNT:-}" ]]; then
+            local _host_kind="" _host_phrase=""
+            if is_account_session_limit "${output}" "${exit_code}"; then
+                _host_kind=session-limit
+            elif is_account_exhaustion "${output}" "${exit_code}"; then
+                _host_kind=exhausted _host_phrase="$(_exhaustion_phrase "${output}")"
+            elif is_account_auth_dead "${output}" "${exit_code}"; then
+                _host_kind=auth-dead _host_phrase="$(_auth_dead_phrase "${output}")"
+            fi
+            if [[ -n "${_host_kind}" ]]; then
+                record_host_account_failure "${_host_kind}" "${_host_phrase}"
+                clear_retry_state
+                return "${exit_code}"
+            fi
+        fi
+
         # Concurrent-session-limit fault (#3947) → the active account is healthy
         # but cannot start another simultaneous session. Re-select a DIFFERENT
         # account WITHOUT marking this one bad (a capacity fault must not poison
@@ -2984,6 +3032,12 @@ export_headless_session_marker() {
         case "$arg" in
             -p | --print | --print=*)
                 export LOOM_HEADLESS_SESSION=1
+                # Default headless print-mode sessions to 5m prompt-cache TTL
+                # (1.25x vs 2.0x 1h; issue #17085), preserving explicit caller
+                # overrides. Mirrors spawn-claude.sh for direct wrapper launches.
+                : "${CLAUDE_CODE_PROMPT_CACHE_TTL:=5m}"
+                : "${CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:=5m}"
+                export CLAUDE_CODE_PROMPT_CACHE_TTL CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
                 log_info "Session mode: headless print mode -- LOOM_HEADLESS_SESSION=1 (#6645)"
                 return 0
                 ;;

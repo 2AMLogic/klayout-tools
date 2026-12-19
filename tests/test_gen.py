@@ -3,7 +3,7 @@
 PDK resolution is exercised against a **fabricated** open_pdks-layout install
 under ``tmp_path`` (mirrors `test_pdk.py`) -- CI never downloads a real PDK.
 The environment is scrubbed and the `pdk` module's search-space constants are
-pointed away from the host by default (the `_isolate` autouse fixture) so
+pointed away from the host by default (the `pdk_isolation` fixture) so
 results are hermetic regardless of what is installed on the machine running
 the suite.
 """
@@ -11,23 +11,24 @@ the suite.
 import itertools
 import json
 import os
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from helpers.drc_known_findings import GF180MCU_OFFGRID_RULES
-from klayout_tools import gen, pdk
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from helpers.sky130_drc_landings import insert_licon_with_li1_landing
+from klayout_tools import gen
 from klayout_tools.cli import main
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate, list_generators, load_params_arg
 
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 def _assert_gds_geometry_equal(path_a, path_b):
@@ -44,15 +45,6 @@ def _assert_gds_geometry_equal(path_a, path_b):
     assert kdb.LayoutDiff().compare(layout_a.top_cell(), layout_b.top_cell())
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    """Scrub PDK env vars and empty the host search space -- see test_pdk.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
-
-
 @pytest.fixture()
 def pdk_root(tmp_path):
     root = tmp_path / "pdk_install"
@@ -63,7 +55,7 @@ def pdk_root(tmp_path):
 @pytest.fixture()
 def both_pdk_root(tmp_path):
     """Both PDK families the phase-2 generators support (see
-    `klayout_tools.gen._PDK_ROLE_LAYERS`), under one install root -- used by
+    `klayout_tools.gen.PDK_ROLE_LAYERS`), under one install root -- used by
     the DRC-clean-on-both-decks tests below."""
     root = tmp_path / "pdk_install"
     _make_install(root, "sky130A")
@@ -327,11 +319,11 @@ def test_generate_report_includes_provenance_block(tmp_path, pdk_root):
     # No rule/model deck and no single input layout stream for this verb.
     assert provenance["deck"] is None
     assert provenance["input"] is None
-    # `provenance.pdk` must agree with the report's own top-level `pdk`.
-    assert set(provenance["pdk"]) == {"name", "source", "version"}
-    assert provenance["pdk"]["name"] == report["pdk"]["variant"]
-    assert provenance["pdk"]["version"] == report["pdk"]["version"]
-    assert provenance["pdk"]["source"]
+    # `provenance.pdk` agrees with the report's own top-level `pdk` + install evidence.
+    pdk_block = provenance["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert pdk_block["name"] == report["pdk"]["variant"]
+    assert pdk_block["version"] == report["pdk"]["version"] and pdk_block["source"]
 
 
 def test_generate_provenance_pdk_resolves_via_env_fallback(
@@ -667,7 +659,7 @@ def test_generate_uses_shared_pdk_resolver(tmp_path, pdk_root, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 #: Every phase-2 generator, and the deck name (== PDK family, see
-#: `klayout_tools.gen._PDK_ROLE_LAYERS`) it must pass `klt drc --deck` on.
+#: `klayout_tools.gen.PDK_ROLE_LAYERS`) it must pass `klt drc --deck` on.
 _PHASE2_GENERATORS = ("mos_array", "res_array", "guard_ring", "diff_pair")
 _PHASE2_DECKS = ("sky130", "gf180mcu")
 _PHASE2_GENERATOR_X_DECK = [
@@ -676,19 +668,19 @@ _PHASE2_GENERATOR_X_DECK = [
 
 #: sky130's curated dummy-device marker layer (issue #491) -- matches
 #: `klayout_tools.decks.sky130.EXTRACTION_DECK.dummy` and
-#: `klayout_tools.gen._PDK_ROLE_LAYERS["sky130"]["dummy"]`.
+#: `klayout_tools.gen.PDK_ROLE_LAYERS["sky130"]["dummy"]`.
 _SKY130_DUMMY_LAYER = (83, 20)
 
 #: gf180mcu's curated dummy-device marker layer (issue #2599, the gf180mcu
 #: counterpart of sky130's own #491) -- matches
 #: `klayout_tools.decks.gf180mcu.EXTRACTION_DECK.dummy` and
-#: `klayout_tools.gen._PDK_ROLE_LAYERS["gf180mcu"]["dummy"]`. See that deck's
+#: `klayout_tools.gen.PDK_ROLE_LAYERS["gf180mcu"]["dummy"]`. See that deck's
 #: own comment for the `LVS_*`-family provenance of (100, 50).
 _GF180_DUMMY_LAYER = (100, 50)
 
 #: sg13g2's curated dummy-device marker layer (issue #2590) -- matches
 #: `klayout_tools.decks.sg13g2.EXTRACTION_DECK.dummy` and
-#: `klayout_tools.gen_layer_params._PDK_ROLE_LAYERS["sg13g2"]["dummy"]`. See
+#: `klayout_tools.gen_layer_params.PDK_ROLE_LAYERS["sg13g2"]["dummy"]`. See
 #: that deck's own comment for the `Recog.*`-family provenance of (99, 50).
 _SG13G2_DUMMY_LAYER = (99, 50)
 
@@ -1221,7 +1213,7 @@ def test_mos_array_flavor_pfet_draws_well_and_is_drc_clean(
     # sky130 declares no S/D implant role (issue #2580), so its row now
     # carries the reporting-only absence note; gf180mcu (issue #1577) keeps
     # an empty list -- the note is the only difference.
-    family = gen._pdk_family(variant)
+    family = gen.pdk_family(variant)
     expected_notes = (
         []
         if family in ("gf180mcu", "sky130")
@@ -1594,9 +1586,9 @@ def test_mos_array_below_default_gate_length_note_no_longer_claims_spacing_risk(
     assert not any("S/D metal minimum-spacing rule" in n for n in notes)
 
 
-#: gf180mcu's `Dualgate` layer (see `klayout_tools.gen._PDK_VOLTAGE_FLAVOR_LAYERS`'s
-#: `"medium_voltage"` entry) -- the same citation `esd_device`'s own `esd_mark`
-#: role reuses (issue #1054).
+#: gf180mcu's `Dualgate` layer (see
+#: `klayout_tools.gen_layer_params._PDK_VOLTAGE_FLAVOR_LAYERS`'s `"medium_voltage"`
+#: entry) -- the same citation `esd_device`'s own `esd_mark` role reuses (issue #1054).
 _GF180_VOLTAGE_FLAVOR_MARK_LAYER = (55, 0)
 
 
@@ -1662,25 +1654,22 @@ def test_mos_array_voltage_flavor_medium_voltage_draws_marker_and_is_drc_clean(
     assert drc_report["status"] == "clean", drc_report["violations"]
 
 
-def test_mos_array_voltage_flavor_unsupported_on_sky130_notes_not_drawn(
-    tmp_path, both_pdk_root
-):
-    """sky130's curated deck cites no medium/high-voltage transistor marker
-    layer -- a `voltage_flavor` request resolves to no layer and is reported
-    via `drc_hints.notes`, never silently dropped (issue #1054, mirroring
-    `esd_device`'s own `esd_mark` absence precedent)."""
+def test_mos_array_voltage_flavor_unknown_on_sky130_rejected(tmp_path, both_pdk_root):
+    """Cross-family `voltage_flavor` ('medium_voltage' on sky130) raises
+    `GenError` naming the bad value, family, and sorted accepted names (#8622)."""
     output = tmp_path / "mos_array_voltage_flavor_sky130.gds"
-    report = generate(
-        {
-            "generator": "mos_array",
-            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
-            "params": {"voltage_flavor": "medium_voltage"},
-            "options": {"output": str(output)},
-        }
-    )
-    assert report["drc_hints"]["voltage_flavor"] == "medium_voltage"
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    assert any("voltage_flavor" in n for n in report["drc_hints"]["notes"])
+    with pytest.raises(
+        GenError, match=r"'medium_voltage'.*'sky130'.*hvi, lvt, native, nvt"
+    ):
+        generate(
+            {
+                "generator": "mos_array",
+                "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+                "params": {"voltage_flavor": "medium_voltage"},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("name", ["native", "nvt"])
@@ -1859,23 +1848,22 @@ def test_native_nfet_lvs_compare_mos_flavour_non_boolean_is_request_error(
         _native_nfet_lvs(tmp_path, pdk_root, "sky130_fd_pr__nfet_05v0_nvt", options)
 
 
-def test_mos_array_voltage_flavor_unrecognised_name_notes_not_drawn(
-    tmp_path, both_pdk_root
-):
-    """An unrecognised `voltage_flavor` value on a family that *does*
-    resolve other flavour names (gf180mcu) is treated the same as an
-    unsupported family -- notes it, doesn't raise or silently drop it."""
+def test_mos_array_voltage_flavor_unrecognised_name_rejected(tmp_path, both_pdk_root):
+    """An unrecognised `voltage_flavor` on gf180mcu raises `GenError` naming
+    the bad value, family, and accepted names (#8622)."""
     output = tmp_path / "mos_array_voltage_flavor_unknown.gds"
-    report = generate(
-        {
-            "generator": "mos_array",
-            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-            "params": {"voltage_flavor": "not_a_real_flavor"},
-            "options": {"output": str(output)},
-        }
-    )
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    assert any("voltage_flavor" in n for n in report["drc_hints"]["notes"])
+    with pytest.raises(
+        GenError, match=r"'not_a_real_flavor'.*'gf180mcu'.*medium_voltage"
+    ):
+        generate(
+            {
+                "generator": "mos_array",
+                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+                "params": {"voltage_flavor": "not_a_real_flavor"},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
 
 
 def test_mos_array_voltage_flavor_and_flavor_pfet_both_drawn_and_drc_clean(
@@ -2044,8 +2032,12 @@ def test_mos_gate_poly_extends_past_diff_and_contact_is_drc_clean(
     """#461: the gate poly must extend past the diffusion's gate-side edge so a
     contact can land on the gate outside the channel. Verify the drawn poly
     (66/20) extends past the diff (65/20) by the landing-pad margin, that the
-    reported gate port sits in that extension, and that a licon placed at the
-    port is DRC-clean (no `poly.enclosing.licon.1`/`diff.enclosing.licon.1`)."""
+    reported gate port sits in that extension, and that a contact stack placed
+    at the port is DRC-clean (no `poly.enclosing.licon.1`/
+    `diff.enclosing.licon.1`). The stack carries an li1 landing pad at li.5's
+    own 0.08 um enclosure (see the helper): since #5737 flipped
+    `li1.enclosing.licon1.1` to required containment, a bare cut with no li1
+    above it is itself a reported defect, not a legal contact."""
     import klayout.db as kdb
 
     from klayout_tools.gen import CONTACT_SIZE_UM, ENCLOSURE_MARGIN_UM
@@ -2081,15 +2073,10 @@ def test_mos_gate_poly_extends_past_diff_and_contact_is_drc_clean(
     top = layout.top_cell()
     dbu = layout.dbu
     licon = layout.layer(66, 44)
-    half = CONTACT_SIZE_UM / 2.0
-    gx, gy = gate["x_um"], gate["y_um"]
-    top.shapes(licon).insert(
-        kdb.Box(
-            round((gx - half) / dbu),
-            round((gy - half) / dbu),
-            round((gx + half) / dbu),
-            round((gy + half) / dbu),
-        )
+    li1 = layout.layer(67, 20)
+    half = gen.cut_fixed_size_um("sky130", (66, 44)) / 2.0
+    insert_licon_with_li1_landing(
+        layout, top, licon, li1, gate["x_um"], gate["y_um"], half, dbu
     )
     contacted = tmp_path / f"{generator}_gate_contacted.gds"
     layout.write(str(contacted))
@@ -2142,7 +2129,7 @@ def test_mos_gate_contact_reports_metal_port_and_is_drc_clean(
     gate port reported on the `metal` role so `klt gen-compose`'s router
     reaches it exactly like S/D. The drawn result must stay DRC-clean on both
     curated decks, and the gate metal must *not* merge with the S/D metal."""
-    from klayout_tools.gen import _PDK_ROLE_LAYERS
+    from klayout_tools.gen import PDK_ROLE_LAYERS
 
     variant = "sky130A" if deck == "sky130" else "gf180mcuD"
     output = tmp_path / f"{generator}_{deck}_gate_contact.gds"
@@ -2155,8 +2142,8 @@ def test_mos_gate_contact_reports_metal_port_and_is_drc_clean(
         }
     )
 
-    metal = _PDK_ROLE_LAYERS[deck]["metal"]
-    contact = _PDK_ROLE_LAYERS[deck]["contact"]
+    metal = PDK_ROLE_LAYERS[deck]["metal"]
+    contact = PDK_ROLE_LAYERS[deck]["contact"]
     ports = {p["name"]: p for p in report["ports"]}
     gate = ports[gate_name]
     source = ports[gate_name.replace("_G", "_S")]
@@ -2427,7 +2414,10 @@ def test_mos_array_series_fingers_gate_conductors_are_distinct(tmp_path, pdk_roo
 def test_mos_array_series_fingers_gate_contacts_are_drc_clean(tmp_path, pdk_root):
     """#781's acceptance bar: a contact placed at *any* reported gate port
     (not just the first finger's, as before) is DRC-clean -- every finger
-    is padded per #461, not just the first."""
+    is padded per #461, not just the first. Each contact carries an li1
+    landing pad at li.5's 0.08 um enclosure (see the helper): since #5737
+    flipped `li1.enclosing.licon1.1` to required containment, a bare cut is
+    itself a reported defect, not a legal contact."""
     import klayout.db as kdb
 
     gds_path, report = _mos_unit_gds(
@@ -2438,19 +2428,13 @@ def test_mos_array_series_fingers_gate_contacts_are_drc_clean(tmp_path, pdk_root
     top = layout.top_cell()
     dbu = layout.dbu
     licon = layout.layer(66, 44)
-    half = gen.CONTACT_SIZE_UM / 2.0
+    li1 = layout.layer(67, 20)
+    half = gen.cut_fixed_size_um("sky130", (66, 44)) / 2.0
     for port in report["ports"]:
-        if not port["name"].startswith("U0_G"):
-            continue
-        gx, gy = port["x_um"], port["y_um"]
-        top.shapes(licon).insert(
-            kdb.Box(
-                round((gx - half) / dbu),
-                round((gy - half) / dbu),
-                round((gx + half) / dbu),
-                round((gy + half) / dbu),
+        if port["name"].startswith("U0_G"):
+            insert_licon_with_li1_landing(
+                layout, top, licon, li1, port["x_um"], port["y_um"], half, dbu
             )
-        )
     contacted = tmp_path / "series3_contacted.gds"
     layout.write(str(contacted))
 
@@ -3336,15 +3320,16 @@ def test_res_array_metal_level_multi_unit_rows_is_drc_clean(tmp_path, pdk_root):
 
 #: One `(metal_level, device_class, sheet_rho_ohm_sq)` triple per gf180mcu
 #: drawn metal-resistor device (`klayout_tools.decks.gf180mcu.EXTRACTION_DECK
-#: .resistors`' `rm1`/`rm2`/`rm3`, issue #1640) -- mirrors sky130's own
-#: `_METAL_RES_LEVELS` table above, scoped to the three levels this family's
-#: extraction deck recognises (its `tm6k`/`tm9k`/`tm11k`/`tm30k` top-metal
-#: flavour set is deliberately out of scope here -- see
-#: `_PDK_METAL_RES_LEVELS`'s own gf180mcu comment in `gen.py`).
+#: .resistors`' `rm1`..`rm4`, issues #1640/#8363) -- mirrors sky130's own
+#: `_METAL_RES_LEVELS` table above, scoped to the four levels this family's
+#: extraction deck recognises on `gf180mcuD` (level 4 is 5LM-only; its
+#: `tm6k`/`tm9k`/`tm11k`/`tm30k` top-metal set is out of scope, and `rm4`'s
+#: C/D/A/B coverage is in `test_gen_res_array_rm4.py`).
 _GF180MCU_METAL_RES_LEVELS = (
     (1, "rm1", 0.09),
     (2, "rm2", 0.09),
     (3, "rm3", 0.09),
+    (4, "rm4", 0.09),
 )
 
 
@@ -3418,30 +3403,13 @@ def test_gf180mcu_res_array_metal_level_default_zero_is_poly_body_unchanged(
     assert report_default["ports"] == report_explicit["ports"]
 
     extract_report = run_extract(str(output_default), "gf180mcu")
-    # `>= 3` (not `== 3`): gf180mcu's `_PDK_ROLE_LAYERS` entry declares no
+    # `>= 3` (not `== 3`): gf180mcu's `PDK_ROLE_LAYERS` entry declares no
     # `"dummy"` role layer at all -- the last family with that gap, now that
     # sky130 (#491) and sg13g2 (#2590) both declare one; wiring gf180mcu up is
     # tracked separately in #2599. So this family's dummy units are not
     # suppressed by `klt extract` and count as ordinary `"ppolyf_u"` devices
     # alongside the `num` real ones.
     assert extract_report["device_counts"].get("ppolyf_u", 0) >= 3
-
-
-def test_gf180mcu_res_array_metal_level_4_rejected(tmp_path, both_pdk_root):
-    """gf180mcu only exposes `metal_level` `1`-`3` (`rm1`/`rm2`/`rm3`) --
-    `tm6k`/`tm9k`/`tm11k`/`tm30k` (this deck's own top-metal thickness
-    family, body on Metal5) is deliberately not wired up as a fourth level
-    (see `_PDK_METAL_RES_LEVELS`'s own gf180mcu comment), so `metal_level=4`
-    must fail clearly rather than silently drawing an unrecognised device."""
-    with pytest.raises(GenError, match="not a recognised metal-resistor level"):
-        generate(
-            {
-                "generator": "res_array",
-                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-                "params": {"metal_level": 4},
-                "options": {"output": str(tmp_path / "out.gds")},
-            }
-        )
 
 
 def test_res_array_metal_level_narrow_width_notes_not_rejected(tmp_path, pdk_root):
@@ -3716,8 +3684,8 @@ def test_res_array_half_dbu_tie_length_draws_full_contact_and_is_drc_clean(
             "options": {"cell_name": "r1", "output": str(output)},
         }
     )
-    expected_um = gen._fixed_cut_side_um(
-        gen.CONTACT_SIZE_UM, gen._cut_fixed_size_um(deck, (layer, datatype))
+    expected_um = gen.fixed_cut_side_um(
+        gen.CONTACT_SIZE_UM, gen.cut_fixed_size_um(deck, (layer, datatype))
     )
     expected_dbu = int(round(expected_um / gen._GRID_DBU_UM))
     boxes = _res_contact_boxes_dbu(output, layer, datatype)
@@ -4181,7 +4149,7 @@ def test_res_array_extracts_as_resistor_not_a_short(
 # sky130 masks that distinguish the three recognised poly-resistor flavours --
 # the same `requires`/`excludes` layers `klayout_tools.decks.sky130`'s
 # extraction deck keys `res_high_po`/`res_xhigh_po` off (see
-# `klayout_tools.gen._PDK_RES_FLAVOR_LAYERS`).
+# `klayout_tools.gen_layer_params._PDK_RES_FLAVOR_LAYERS`).
 _SKY130_PSDM_LAYER = (94, 20)  # P+ implant, shared by res_high_po/res_xhigh_po
 _SKY130_RPM_LAYER = (86, 20)  # 300 ohm precision-resistor mask -> res_high_po
 _SKY130_URPM_LAYER = (79, 20)  # 2 kohm precision-resistor mask -> res_xhigh_po
@@ -4316,7 +4284,7 @@ def test_res_array_sky130_min_width_marker_meets_pdk_minimum(
 
 def test_res_array_invalid_flavor_rejected(tmp_path, pdk_root):
     """An unrecognised flavour name raises a clear `GenError` listing the
-    valid flavours (mirroring `_pdk_family`'s unsupported-family error)."""
+    valid flavours (mirroring `pdk_family`'s unsupported-family error)."""
     with pytest.raises(GenError, match="flavor 'bogus' is not a recognised"):
         generate(
             {
@@ -4846,7 +4814,7 @@ def test_cap_array_gf180mcu_top_plate_masks_cover_the_whole_plate(
     tmp_path, both_pdk_root
 ):
     """`extract.py` narrows the recognised top plate to `FuseTop` ∩ every
-    `top_plate_requires` mask (`_capacitor_plate_regions`), so a mask that
+    `top_plate_requires` mask (`capacitor_plate_regions`), so a mask that
     only partially covered the plate would silently shrink the extracted
     capacitance. Both masks must therefore be drawn exactly coincident with
     the drawn `FuseTop` plate -- neither smaller (issue #1555)."""
@@ -5156,6 +5124,7 @@ def test_cap_array_hidden_geometry_params_are_not_request_facing():
         "connect",
         "top_via_pitch_um",
         "stack",
+        "sites",
     }
 
 
@@ -5293,18 +5262,6 @@ def test_cap_array_pitch_without_parallel_rejected(tmp_path, pdk_root):
         )
 
 
-def test_cap_array_parallel_rejected_on_unverified_family(tmp_path, both_pdk_root):
-    with pytest.raises(GenError, match="only verified"):
-        generate(
-            {
-                "generator": "cap_array",
-                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-                "params": {"connect": "parallel"},
-                "options": {"output": str(tmp_path / "out.gds")},
-            }
-        )
-
-
 def _gen_stacked_cap(tmp_path, pdk_root, **params):
     return _gen_parallel_cap(tmp_path, pdk_root, stack=2, **params)
 
@@ -5413,7 +5370,7 @@ def test_guard_ring_add_well_false_on_gf180mcu_draws_no_well_note(
 def test_guard_ring_add_well_true_on_sky130_draws_well(tmp_path, pdk_root):
     """sky130's curated *DRC* deck has no well-layer rule, but the layer
     itself is real (`klayout_tools.decks.sky130.EXTRACTION_DECK.nwell` =
-    `(64, 20)`, see `klayout_tools.gen._PDK_ROLE_LAYERS`) -- `add_well=True`
+    `(64, 20)`, see `klayout_tools.gen.PDK_ROLE_LAYERS`) -- `add_well=True`
     (the default) now draws it there too, silently (no advisory note),
     mirroring gf180mcu's behaviour (issue #208's root-cause correction)."""
     import klayout.db as kdb
@@ -5982,11 +5939,11 @@ def test_well_island_on_a_family_with_no_well_layer_warns(
     """Edge case (c): a family whose layer table has no well role gets the
     same "no well shape was drawn" treatment `guard_ring`'s `add_well` already
     gives -- a note plus a top-level warning, not a hard failure."""
-    from klayout_tools.gen import _PDK_ROLE_LAYERS
+    from klayout_tools.gen import PDK_ROLE_LAYERS
 
-    roles = dict(_PDK_ROLE_LAYERS["sky130"])
+    roles = dict(PDK_ROLE_LAYERS["sky130"])
     roles["well"] = None
-    monkeypatch.setitem(_PDK_ROLE_LAYERS, "sky130", roles)
+    monkeypatch.setitem(PDK_ROLE_LAYERS, "sky130", roles)
 
     output, report = _well_island(tmp_path, pdk_root, "sky130A", "no_well", net="VB")
     assert (64, 20) not in _drawn_layers(output)
@@ -6446,7 +6403,7 @@ def test_diff_pair_default_flavor_nfet_output_unchanged(tmp_path, pdk_root):
 def test_diff_pair_flavor_nfet_without_guard_ring_draws_no_well(tmp_path, pdk_root):
     """With no automatic guard ring (so the *ring's own* well-tie logic --
     unrelated to `flavor`, and now also active on sky130 by default after
-    this issue's `_PDK_ROLE_LAYERS` fix -- never runs), `flavor='nfet'`
+    this issue's `PDK_ROLE_LAYERS` fix -- never runs), `flavor='nfet'`
     (the default) must draw no well shape at all. Isolates this issue's new
     device-level well-drawing gate from that pre-existing ring behaviour."""
     import klayout.db as kdb
@@ -6660,25 +6617,22 @@ def test_diff_pair_voltage_flavor_hvi_draws_marker_and_is_drc_clean(
     assert drc_report["status"] == "clean"
 
 
-def test_diff_pair_voltage_flavor_unsupported_on_sky130_notes_not_drawn(
-    tmp_path, both_pdk_root
-):
-    """sky130's curated deck cites no medium/high-voltage transistor marker
-    layer for any other name -- a `voltage_flavor` request resolves to no
-    layer and is reported via `drc_hints.notes`, never silently dropped
-    (issue #1054)."""
+def test_diff_pair_voltage_flavor_unknown_on_sky130_rejected(tmp_path, both_pdk_root):
+    """Cross-family `voltage_flavor` ('medium_voltage' on sky130) raises
+    `GenError` naming the bad value, family, and sorted accepted names (#8622)."""
     output = tmp_path / "diff_pair_voltage_flavor_sky130.gds"
-    report = generate(
-        {
-            "generator": "diff_pair",
-            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
-            "params": {"voltage_flavor": "medium_voltage"},
-            "options": {"output": str(output)},
-        }
-    )
-    assert report["drc_hints"]["voltage_flavor"] == "medium_voltage"
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    assert any("voltage_flavor" in n for n in report["drc_hints"]["notes"])
+    with pytest.raises(
+        GenError, match=r"'medium_voltage'.*'sky130'.*hvi, lvt, native, nvt"
+    ):
+        generate(
+            {
+                "generator": "diff_pair",
+                "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+                "params": {"voltage_flavor": "medium_voltage"},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
 
 
 # --- flavor -> klt extract device_counts (issue #208) ------------------------ #
@@ -6800,7 +6754,7 @@ def test_phase2_generator_rejects_unsupported_pdk_family(tmp_path, generator_nam
 
 # --------------------------------------------------------------------------- #
 # sg13g2 (IHP-Open-PDK) support (issue #1448) -- the third family
-# `klayout_tools.gen._PDK_ROLE_LAYERS` supports, following #1266's own
+# `klayout_tools.gen.PDK_ROLE_LAYERS` supports, following #1266's own
 # "Adding a third PDK family" contribution guide. `res_array`/`guard_ring`
 # (#1448), `mos_array`/`diff_pair` (#1450, via the family-resolved
 # gate-pad clearance `_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` supplies), and
@@ -6831,7 +6785,7 @@ _SG13G2_CAP_TOP_VIA_METAL_LAYER = (126, 0)  # TopMetal1.drawing
 #: sg13g2's poly-resistor marker plus the `requires` masks its three
 #: recognised poly-resistor classes are keyed off in
 #: `klayout_tools.decks.sg13g2.EXTRACTION_DECK.resistors` -- the same layer
-#: numbers `gen._PDK_RES_FLAVOR_LAYERS`'s own `"sg13g2"` entry draws
+#: numbers `gen_layer_params._PDK_RES_FLAVOR_LAYERS`'s own `"sg13g2"` entry draws
 #: (issue #1451).
 _SG13G2_RES_MARK_LAYER = (128, 0)  # PolyRes -- every flavour's marker
 _SG13G2_EXTBLOCK_LAYER = (111, 0)  # EXTBlock -- every flavour's head term
@@ -6849,11 +6803,11 @@ def sg13g2_pdk_root(tmp_path):
 
 
 def test_pdk_family_resolves_ihp_sg13g2_variant_alias():
-    """`_pdk_family` must resolve the real-world `"ihp-sg13g2"` variant
+    """`pdk_family` must resolve the real-world `"ihp-sg13g2"` variant
     string to the `"sg13g2"` family key -- a plain prefix scan alone (this
     module's pre-#1448 mechanism) would never match it, since `"ihp-sg13g2"`
     does not start with `"sg13g2"`."""
-    assert gen._pdk_family(_SG13G2_VARIANT) == "sg13g2"
+    assert gen.pdk_family(_SG13G2_VARIANT) == "sg13g2"
 
 
 @pytest.mark.parametrize("generator_name", _SG13G2_GENERATORS)
@@ -7253,20 +7207,20 @@ def test_cut_fixed_size_table_agrees_with_every_curated_deck():
 def test_cut_fixed_size_um_resolves_deck_and_table(family, layer, expected_um):
     import klayout.db as kdb
 
-    assert gen._cut_fixed_size_um(family, layer) == expected_um
-    assert gen._cut_fixed_size_um(family, kdb.LayerInfo(*layer)) == expected_um
+    assert gen.cut_fixed_size_um(family, layer) == expected_um
+    assert gen.cut_fixed_size_um(family, kdb.LayerInfo(*layer)) == expected_um
 
 
 def test_cut_fixed_size_um_absent_layer_is_zero():
-    assert gen._cut_fixed_size_um("sg13g2", None) == 0.0
+    assert gen.cut_fixed_size_um("sg13g2", None) == 0.0
 
 
 def test_fixed_cut_side_um_only_ever_clamps_down():
-    assert gen._fixed_cut_side_um(0.22, 0.0) == 0.22
-    assert gen._fixed_cut_side_um(0.22, 0.16) == 0.16
+    assert gen.fixed_cut_side_um(0.22, 0.0) == 0.22
+    assert gen.fixed_cut_side_um(0.22, 0.16) == 0.16
     # A fixed size above the generator's own side is a minimum-side concern
     # for the per-family floors -- never grown here.
-    assert gen._fixed_cut_side_um(0.22, 0.42) == 0.22
+    assert gen.fixed_cut_side_um(0.22, 0.42) == 0.22
 
 
 def test_clamp_cut_boxes_shrinks_about_centre_to_exact_size():
@@ -7329,7 +7283,7 @@ def test_sg13g2_generators_draw_cont_at_its_fixed_size(
     every cut keeps its centre, and the reported ports do not move."""
     import klayout.db as kdb
 
-    from klayout_tools import gen_describe, gen_layer_params
+    from klayout_tools import gen_layer_params
 
     def _generate(name):
         output = tmp_path / f"{generator_name}_sg13g2_{name}.gds"
@@ -7348,8 +7302,7 @@ def test_sg13g2_generators_draw_cont_at_its_fixed_size(
     assert count > 0
     assert sides == {(0.16, 0.16)}
 
-    monkeypatch.setattr(gen_layer_params, "_cut_fixed_size_um", lambda *a: 0.0)
-    monkeypatch.setattr(gen_describe, "_cut_fixed_size_um", lambda *a: 0.0)
+    monkeypatch.setattr(gen_layer_params, "cut_fixed_size_um", lambda *a: 0.0)
     generic_output, generic_report = _generate("generic")
     assert _drawn_box_sides_um(generic_output, (6, 0))[0] == {(0.22, 0.22)}
 
@@ -7447,7 +7400,7 @@ def test_sky130_generators_draw_licon1_at_its_fixed_size(
     move."""
     import klayout.db as kdb
 
-    from klayout_tools import gen_describe, gen_layer_params
+    from klayout_tools import gen_layer_params
 
     def _generate(name):
         output = tmp_path / f"{generator_name}_sky130_{name}.gds"
@@ -7466,8 +7419,7 @@ def test_sky130_generators_draw_licon1_at_its_fixed_size(
     assert count > 0
     assert sides == {(0.17, 0.17)}
 
-    monkeypatch.setattr(gen_layer_params, "_cut_fixed_size_um", lambda *a: 0.0)
-    monkeypatch.setattr(gen_describe, "_cut_fixed_size_um", lambda *a: 0.0)
+    monkeypatch.setattr(gen_layer_params, "cut_fixed_size_um", lambda *a: 0.0)
     generic_output, generic_report = _generate("generic")
     assert _drawn_box_sides_um(generic_output, (66, 44))[0] == {(0.22, 0.22)}
 
@@ -7535,7 +7487,7 @@ def test_sg13g2_res_array_metal_level_default_zero_is_poly_body_unchanged(
     extract_report = run_extract(str(output_default), "sg13g2")
     # `== 3`, matching sky130's own version of this test above: as of issue
     # #2590 sg13g2's curated extraction deck declares a `dummy` marker layer
-    # and `_PDK_ROLE_LAYERS["sg13g2"]` a matching `"dummy"` role, so
+    # and `PDK_ROLE_LAYERS["sg13g2"]` a matching `"dummy"` role, so
     # `res_array`'s edge-fill units -- two of them, one per end at
     # `dummy: 1` -- are suppressed by `klt extract` and only the `num` real
     # units survive. A loose `>= 3` bound (this test's pre-#2590 shape, from
@@ -7587,7 +7539,7 @@ def test_sg13cmos5l_res_array_metal_level_rejected(tmp_path, sg13cmos5l_pdk_root
 
 def test_sg13g2_guard_ring_extracts_no_recognised_device(tmp_path, sg13g2_pdk_root):
     """`guard_ring`'s tap ring draws on `active` (sg13g2 declares no distinct
-    tap mask, see `_PDK_ROLE_LAYERS`'s own `"tap"` entry) but is not itself a
+    tap mask, see `PDK_ROLE_LAYERS`'s own `"tap"` entry) but is not itself a
     recognised device class on *any* currently supported family --
     `klt extract --deck sg13g2` reports no devices at all."""
     output = tmp_path / "guard_ring_sg13g2.gds"
@@ -7996,7 +7948,7 @@ def test_sg13g2_bond_pad_rejected(tmp_path, sg13g2_pdk_root):
 
 # --------------------------------------------------------------------------- #
 # sg13cmos5l (IHP-Open-PDK's SG13G2_CMOS5L sibling) support (issue #1462) --
-# the fourth family `klayout_tools.gen._PDK_ROLE_LAYERS` supports. Only
+# the fourth family `klayout_tools.gen.PDK_ROLE_LAYERS` supports. Only
 # `mos_array`/`res_array` are wired up to *run* on this family -- see that
 # table's own "sg13cmos5l" entry, and `docs/cli/gen.md`'s "PDK-family
 # support" section, for why every other generator is explicitly deferred.
@@ -8012,7 +7964,7 @@ _SG13CMOS5L_GENERATORS = ("res_array", "mos_array")
 #: cmos5l's poly-resistor marker plus the `requires` masks its three
 #: recognised poly-resistor classes are keyed off in
 #: `klayout_tools.decks.sg13cmos5l.EXTRACTION_DECK.resistors` -- the same
-#: numbers `gen._PDK_RES_FLAVOR_LAYERS`'s own `"sg13cmos5l"` entry draws
+#: numbers `gen_layer_params._PDK_RES_FLAVOR_LAYERS`'s own `"sg13cmos5l"` entry draws
 #: (issue #1462), byte-identical to sg13g2's own citations (issue #1451).
 _SG13CMOS5L_RES_MARK_LAYER = (128, 0)  # PolyRes -- every flavour's marker
 _SG13CMOS5L_EXTBLOCK_LAYER = (111, 0)  # EXTBlock -- every flavour's head term
@@ -8037,11 +7989,11 @@ def sg13cmos5l_pdk_root(tmp_path):
 
 
 def test_pdk_family_resolves_ihp_sg13cmos5l_variant_alias():
-    """`_pdk_family` must resolve the real-world `"ihp-sg13cmos5l"` variant
+    """`pdk_family` must resolve the real-world `"ihp-sg13cmos5l"` variant
     string to the `"sg13cmos5l"` family key -- the same
     `pdk_families.PDK_VARIANT_FAMILY_ALIASES` mechanism `"ihp-sg13g2"`
     relies on."""
-    assert gen._pdk_family(_SG13CMOS5L_VARIANT) == "sg13cmos5l"
+    assert gen.pdk_family(_SG13CMOS5L_VARIANT) == "sg13cmos5l"
 
 
 @pytest.mark.parametrize("generator_name", _SG13CMOS5L_GENERATORS)
@@ -8224,7 +8176,7 @@ def test_gf180mcu_mos_array_pfet_flavor_still_omits_well_tap_port(
 ):
     """Issue #1473 deliberately scopes its `mos_array` well-tie tap pad to
     `sg13cmos5l` only (see `_MOS_ARRAY_WELL_TAP_FAMILIES`) -- `gf180mcu`'s
-    own `_PDK_ROLE_LAYERS` entry already declares a `"well_tap_implant"` role
+    own `PDK_ROLE_LAYERS` entry already declares a `"well_tap_implant"` role
     (added by issue #1421 for `well_island`'s own use), so a naive
     role-presence-only gate would have silently started drawing a tap pad
     for `gf180mcu` too, changing its drawn geometry/`ports[]` as an
@@ -8549,7 +8501,7 @@ def test_sg13cmos5l_deferred_generators_rejected(
     """`bjt_array` (no bipolar device recognition in this deck's curated
     extraction deck), `esd_device`/`well_island` (not attempted by this
     issue), and `guard_ring`/`diff_pair` (this family declares no distinct
-    `tap` role -- see `_PDK_ROLE_LAYERS`'s own comment) are all explicitly
+    `tap` role -- see `PDK_ROLE_LAYERS`'s own comment) are all explicitly
     deferred rather than silently accepted with untested/uncheckable
     geometry."""
     with pytest.raises(GenError, match="not yet supported by this generator"):
@@ -9583,7 +9535,7 @@ def test_bond_pad_opening_um_boundary_at_enclosure_minimum(tmp_path, pdk_root):
 # --------------------------------------------------------------------------- #
 
 #: gf180mcu's `Dualgate` layer, reused here as `esd_device`'s `esd_mark` role
-#: (see `klayout_tools.gen._PDK_ROLE_LAYERS`'s own citation).
+#: (see `klayout_tools.gen.PDK_ROLE_LAYERS`'s own citation).
 _GF180_ESD_MARK_LAYER = (55, 0)
 
 #: gf180mcu's `SAB` (salicide block) layer, reused here as `esd_device`'s
@@ -9707,7 +9659,7 @@ def test_esd_device_gf180_draws_esd_mark_and_no_fidelity_note(tmp_path, both_pdk
 
 def test_esd_device_sky130_has_no_esd_mark_layer_and_notes_it(tmp_path, both_pdk_root):
     """sky130's curated deck cites no numbered `esd_mark` layer (see the
-    `_PDK_ROLE_LAYERS` role comment) -- nothing is drawn on that role and the
+    `PDK_ROLE_LAYERS` role comment) -- nothing is drawn on that role and the
     absence is reported via `drc_hints.notes`, not silently dropped."""
     import klayout.db as kdb
 
@@ -9943,125 +9895,18 @@ def test_esd_device_extracts_as_nfet_not_pfet(tmp_path, both_pdk_root, variant, 
     assert report["device_counts"].get("pfet", 0) == 0
 
 
-# --------------------------------------------------------------------------- #
-# `generate()` resolves its output dbu from the target PDK's tech LEF
-# (issue #1496), the same way `klt place_and_route`'s DEF/GDS merge already
-# does (#1032) -- rather than always hard-coding 0.001, so a `klt gen` output
-# agrees, by construction, with a `klt place_and_route` output resolved
-# against the same PDK. Falls back to the historical 0.001 default when the
-# resolved PDK ships no tech LEF (or one that doesn't parse) -- see
-# `pdk.resolve_pdk_dbu`'s own docstring for the shared resolution logic.
-# --------------------------------------------------------------------------- #
-
-
-def _merged_geometry_um(gds_path):
-    """Every drawn layer's merged polygon set, expressed in *micrometres* --
-    `{(layer, datatype): (x0, y0, x1, y1, area_um2, polygon_count)}`, with the
-    micrometre values rounded to 1e-9um so two streams written at different
-    dbu (0.001 vs 0.0005) can be compared for drawn-*geometry* equality
-    rather than integer-coordinate equality (the whole point of #1496: a
-    finer grid changes the integers, never the shapes)."""
-    import klayout.db as kdb
-
-    layout = kdb.Layout()
-    layout.read(str(gds_path))
-    dbu = layout.dbu
-    geometry = {}
-    for index in layout.layer_indexes():
-        info = layout.get_info(index)
-        region = kdb.Region(layout.top_cell().begin_shapes_rec(index)).merged()
-        bbox = region.bbox()
-        geometry[(info.layer, info.datatype)] = (
-            round(bbox.left * dbu, 9),
-            round(bbox.bottom * dbu, 9),
-            round(bbox.right * dbu, 9),
-            round(bbox.top * dbu, 9),
-            round(region.area() * dbu * dbu, 9),
-            region.count(),
-        )
-    return geometry
-
-
 def _write_gen_dbu_tech_lef(variant_dir, cell_library, corner, database_microns):
     """Write `libs.ref/<cell_library>/techlef/<cell_library>__<corner>.tlef`
     declaring only `DATABASE MICRONS <database_microns>` -- mirrors
-    `test_pdk.py`'s `_write_tech_lef` fixture shape, kept local to this file
-    since `generate()`'s dbu resolution needs no layer content at all, just
-    the `UNITS` block `pdk.resolve_pdk_dbu` reads."""
+    `test_gen_output_dbu.py`'s helper of the same name, kept local here for
+    the tests that stayed behind (the dbu resolution needs no layer content
+    at all, just the `UNITS` block `pdk.resolve_pdk_dbu` reads)."""
     techlef_dir = variant_dir / "libs.ref" / cell_library / "techlef"
     techlef_dir.mkdir(parents=True, exist_ok=True)
     (techlef_dir / f"{cell_library}__{corner}.tlef").write_text(
         f"UNITS\n  DATABASE MICRONS {database_microns} ;\nEND UNITS\n",
         encoding="utf-8",
     )
-
-
-def test_generate_resolves_dbu_from_gf180mcu_tech_lef(tmp_path):
-    """The core regression: a resolved PDK whose tech LEF declares
-    `DATABASE MICRONS 2000` (gf180mcu-shaped) must produce a GDS at dbu
-    0.0005, not the generator's hardcoded 0.001 default."""
-    root = tmp_path / "pdk_install"
-    variant_dir = _make_install(root, "gf180mcuD")
-    _write_gen_dbu_tech_lef(
-        variant_dir, "gf180mcu_fd_sc_mcu9t5v0", "nom", database_microns=2000
-    )
-    output = tmp_path / "guard_ring.gds"
-
-    report = generate(
-        {
-            "generator": "guard_ring",
-            "pdk": {"variant": "gf180mcuD", "root": str(root)},
-            "options": {"output": str(output)},
-        }
-    )
-
-    import klayout.db as kdb
-
-    layout = kdb.Layout()
-    layout.read(str(output))
-    assert layout.dbu == pytest.approx(0.0005)
-    # The response reports the resolved dbu too, so a caller can confirm two
-    # blocks agree before handing them to `klt gen-compose` without a
-    # separate `klt stats` round-trip (issue #1496).
-    assert report["dbu_um"] == pytest.approx(0.0005)
-
-
-def test_generate_bbox_um_is_reported_at_the_resolved_dbu(tmp_path):
-    """`bbox_um` is derived from the layout's integer bbox times its dbu --
-    resolving a finer dbu must not scale the *micrometre* geometry, only the
-    integer grid it is stored on. The ring's default 10x10um inner region is
-    the same size whichever dbu it was written at."""
-    coarse_root = tmp_path / "coarse"
-    _write_gen_dbu_tech_lef(
-        _make_install(coarse_root, "gf180mcuD"),
-        "gf180mcu_fd_sc_mcu9t5v0",
-        "nom",
-        database_microns=1000,
-    )
-    fine_root = tmp_path / "fine"
-    _write_gen_dbu_tech_lef(
-        _make_install(fine_root, "gf180mcuD"),
-        "gf180mcu_fd_sc_mcu9t5v0",
-        "nom",
-        database_microns=2000,
-    )
-
-    def _run(root, output_name):
-        return generate(
-            {
-                "generator": "guard_ring",
-                "pdk": {"variant": "gf180mcuD", "root": str(root)},
-                "options": {"output": str(tmp_path / output_name)},
-            }
-        )
-
-    coarse = _run(coarse_root, "coarse.gds")
-    fine = _run(fine_root, "fine.gds")
-
-    assert coarse["dbu_um"] == pytest.approx(0.001)
-    assert fine["dbu_um"] == pytest.approx(0.0005)
-    for key in ("x0", "y0", "x1", "y1"):
-        assert fine["bbox_um"][key] == pytest.approx(coarse["bbox_um"][key])
 
 
 def test_generate_sky130_dbu_unaffected_by_resolver(tmp_path):
@@ -10137,59 +9982,6 @@ def test_generate_dbu_falls_back_to_default_with_unparsable_tech_lef(tmp_path):
     layout.read(str(output))
     assert layout.dbu == pytest.approx(0.001)
 
-
-@pytest.mark.parametrize("generator_name", _PHASE2_GENERATORS)
-def test_phase2_generator_stays_drc_clean_at_pdk_resolved_finer_dbu(
-    generator_name, tmp_path, both_pdk_root
-):
-    """The geometry-correctness half of #1496: writing at the PDK's own finer
-    dbu (0.0005 from `DATABASE MICRONS 2000`) must not corrupt any
-    generator's geometry. Every phase-2 generator's documented default
-    `params` stays `klt drc --deck gf180mcu` clean at the resolved dbu, and
-    the *drawn micrometre* geometry is identical to the same generator's
-    0.001-dbu output -- a finer grid changes the integer coordinates, never
-    the shapes."""
-    techlef_dir = (
-        both_pdk_root / "gf180mcuD" / "libs.ref" / "gf180mcu_fd_sc_mcu9t5v0" / "techlef"
-    )
-    coarse = tmp_path / f"{generator_name}_coarse.gds"
-    generate(
-        {
-            "generator": generator_name,
-            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-            "options": {"output": str(coarse)},
-        }
-    )
-
-    techlef_dir.mkdir(parents=True, exist_ok=True)
-    (techlef_dir / "gf180mcu_fd_sc_mcu9t5v0__nom.tlef").write_text(
-        "UNITS\n  DATABASE MICRONS 2000 ;\nEND UNITS\n", encoding="utf-8"
-    )
-    fine = tmp_path / f"{generator_name}_fine.gds"
-    report = generate(
-        {
-            "generator": generator_name,
-            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-            "options": {"output": str(fine)},
-        }
-    )
-    assert report["dbu_um"] == pytest.approx(0.0005)
-
-    drc_report = run_drc(str(fine), "gf180mcu")
-    assert drc_report["status"] == "clean", drc_report["violations"]
-
-    assert _merged_geometry_um(coarse) == _merged_geometry_um(fine), (
-        f"{generator_name}: drawn geometry differs between 0.001 and 0.0005 dbu"
-    )
-
-
-# --------------------------------------------------------------------------- #
-# `examples/dogbone-terminal/` (issue #1574) -- the documented, hand-drawn
-# recipe for a unit device below `UNIT_MIN_W_UM`, checked in as a worked
-# example rather than a generator param. See that directory's README and
-# `docs/cli/gen.md`'s "Below `UNIT_MIN_W_UM`: dog-bone terminals drawn by
-# hand".
-# --------------------------------------------------------------------------- #
 
 _DOGBONE_EXAMPLE_DIR = (
     Path(__file__).resolve().parents[1] / "examples" / "dogbone-terminal"
@@ -10407,7 +10199,7 @@ def test_gf180mcu_sd_implant_covers_every_drawn_comp_shape(
     `add_guard_ring=False` on `esd_device` (whose default is `True`) keeps
     this test scoped to the unit device's own body: on gf180mcu the guard
     ring's tap shares the same physical Comp mask as `active`
-    (`_PDK_ROLE_LAYERS["gf180mcu"]["tap"] == (22, 0)`, "no separate tap layer
+    (`PDK_ROLE_LAYERS["gf180mcu"]["tap"] == (22, 0)`, "no separate tap layer
     in the curated deck") and is a pre-existing, separate gap this issue does
     not attempt -- see the follow-up issue filed alongside this PR."""
     import klayout.db as kdb
@@ -10498,18 +10290,8 @@ def _sd_implant_absence_note(family: str, flavor: str) -> str:
 
 
 @pytest.mark.parametrize("flavor", ["nfet", "pfet"])
-def test_mos_array_sd_implant_absence_noted_on_sg13g2(
-    tmp_path, sg13g2_pdk_root, flavor
-):
-    """Issue #2580's own repro: ``mos_array`` on ``ihp-sg13g2`` draws no
-    source/drain implant (``nSD`` 7/0 for an nfet, ``pSD`` 14/0 for a pfet)
-    and nothing DRC-side flags the missing mask -- the family's curated deck
-    recognises a MOS from ``Activ``/``GatPoly``/well alone. The omission must
-    be *reported* via ``drc_hints.notes`` (mirroring the ``voltage_flavor``
-    contract) while the drawn geometry stays byte-for-byte unchanged: the
-    issue's own observed layer set, implant layers absent. The repro's
-    sub-default gate length additionally keeps its own pre-existing note
-    (``l_um`` 0.13), so the implant note is asserted by membership."""
+def test_mos_array_sg13g2_device_implant(tmp_path, sg13g2_pdk_root, flavor):
+    """The hint and streamed layers distinguish PFET pSD from NFET ring pSD."""
     import klayout.db as kdb
 
     output = tmp_path / f"mos_array_sg13g2_sd_implant_{flavor}.gds"
@@ -10531,8 +10313,11 @@ def test_mos_array_sd_implant_absence_noted_on_sg13g2(
             "options": {"output": str(output)},
         }
     )
-    assert report["drc_hints"]["sd_implant_present"] is False
-    assert _sd_implant_absence_note("sg13g2", flavor) in report["drc_hints"]["notes"]
+    pfet = flavor == "pfet"
+    assert report["drc_hints"]["sd_implant_present"] is pfet
+    assert (
+        _sd_implant_absence_note("sg13g2", flavor) in report["drc_hints"]["notes"]
+    ) is not pfet
 
     layout = kdb.Layout()
     layout.read(str(output))
@@ -10540,14 +10325,10 @@ def test_mos_array_sd_implant_absence_noted_on_sg13g2(
         (layout.get_info(i).layer, layout.get_info(i).datatype)
         for i in layout.layer_indexes()
     }
-    # The issue's own observed stream: Activ (1/0), GatPoly (5/0), Cont
-    # (6/0), Metal1 (8/0) -- plus NWell (31/0) for the pfet well -- and no
-    # implant shape on either `nSD` (7/0) or `pSD` (14/0). The curated
-    # dummy marker (99/50, issue #2590) joins it because this repro requests
-    # `dummy: 1`; it is a deck-local extraction marker, not an implant.
-    expected = {(1, 0), (5, 0), (6, 0), (8, 0), _SG13G2_DUMMY_LAYER}
-    # nfet: the guard ring's P-substrate tap carries its own pSD (issue #5231)
-    expected.add((31, 0) if flavor == "pfet" else (14, 0))
+    # The NFET guard ring carries pSD on the substrate tap (#5231).
+    expected = {(1, 0), (5, 0), (6, 0), (8, 0), (14, 0), _SG13G2_DUMMY_LAYER}
+    if pfet:
+        expected.add((31, 0))
     assert present == expected
 
 
@@ -10787,7 +10568,7 @@ def test_gf180mcu_mos_array_voltage_flavor_marker_grows_past_well_margin(
 # gf180mcu guard/tap-ring implant coverage (issue #1580, follow-up to #1577's
 # unit-device-only `sd_implant_*` fix): the guard ring's own tap shape shares
 # gf180mcu's `Comp` mask (22/0) with `active` (no distinct tap layer, see
-# `_PDK_ROLE_LAYERS`'s own `"tap"` entry) -- so it needs `DF.12` ("COMP not
+# `PDK_ROLE_LAYERS`'s own `"tap"` entry) -- so it needs `DF.12` ("COMP not
 # covered by Nplus or Pplus is forbidden") implant coverage too.
 #
 # Issue #2369 adds the *extension* half of that story: `DF.12` is a coverage
@@ -11347,7 +11128,7 @@ def test_sg13g2_guard_ring_draws_no_ring_implant_despite_tap_active_collision(
 ):
     """sg13g2's own `"tap"` role *does* collide with `"active"` (both
     `(1, 0)`, "no distinct tap mask ... derives well ties from the same
-    Activ layer", see `_PDK_ROLE_LAYERS`'s own `"tap"` entry for this
+    Activ layer", see `PDK_ROLE_LAYERS`'s own `"tap"` entry for this
     family) -- the same physical-layer-sharing shape gf180mcu's does. Unlike
     gf180mcu, though, this family declares neither a `"well_tap_implant"`
     nor a `"pplus"` role at all (no known `DF.12`-equivalent implant-
@@ -11578,24 +11359,24 @@ def test_no_supported_generator_path_draws_topvia1_and_compose_floor_holds():
     floor already resolves the exact fixed size -- pinned here."""
     from klayout_tools.gen_compose import (
         _VIA_DROP_SIZE_UM,
-        _min_width_um_for_layer,
         _via_fixed_size_um,
+        min_width_um_for_layer,
     )
     from klayout_tools.gen_layer_params import (
         _PDK_METAL_RES_LEVELS,
-        _PDK_ROLE_LAYERS,
+        PDK_ROLE_LAYERS,
     )
 
     topvia1 = (125, 0)
-    for roles in _PDK_ROLE_LAYERS.values():
+    for roles in PDK_ROLE_LAYERS.values():
         assert topvia1 not in roles.values()
     for levels in _PDK_METAL_RES_LEVELS.values():
         assert all(topvia1 not in level.values() for level in levels.values())
     for variant in ("ihp-sg13g2", "ihp-sg13cmos5l"):
-        floor = _min_width_um_for_layer(variant, topvia1)
+        floor = min_width_um_for_layer(variant, topvia1)
         assert floor is not None and floor[0] == pytest.approx(0.42)
         fixed = _via_fixed_size_um(variant, topvia1)
-        assert gen._fixed_cut_side_um(
+        assert gen.fixed_cut_side_um(
             max(_VIA_DROP_SIZE_UM, floor[0]), fixed
         ) == pytest.approx(0.42)
 
@@ -11737,7 +11518,7 @@ def test_gf180mcu_off_grid_width_warns(tmp_path, both_pdk_root, generator):
     """gf180mcu's curated deck now declares a 0.005um `ongrid` rule, so an
     off-grid width warns like sky130."""
     assert (
-        gen.mfg_grid_um("gf180mcu", gen._PDK_ROLE_LAYERS["gf180mcu"]["active"]) == 0.005
+        gen.mfg_grid_um("gf180mcu", gen.PDK_ROLE_LAYERS["gf180mcu"]["active"]) == 0.005
     )
     report = _gen_mos(
         tmp_path, both_pdk_root, generator, variant="gf180mcuD", w_um=2.317, l_um=0.3
@@ -11774,9 +11555,9 @@ def test_sky130_short_gate_pad_and_ring_well_clear_magic_rules(
     tmp_path, pdk_root, l_um, gate_contact
 ):
     """Issue #3115: Magic's sky130 `poly.4` (poly to unrelated diffusion,
-    0.075um) and `diff/tap.10` (nwell overlap of n-tap, 0.18um) -- neither in
-    the curated deck -- are met for a `flavor="pfet"` diff_pair with a guard
-    ring, for gate lengths below and at/above the 0.42um landing-pad width."""
+    0.075um, not in the curated deck) and `difftap.10` (nwell overlap of n-tap,
+    0.18um -- `tap.enclosed.nwell.1` since #9037) are met for a `flavor="pfet"`
+    diff_pair with a guard ring, below and at/above the 0.42um landing-pad width."""
     import klayout.db as kdb
 
     output = tmp_path / "dp.gds"
@@ -12193,12 +11974,9 @@ def test_esd_device_voltage_flavor_hvi_draws_marker_and_extracts_g5v0d10v5(
     assert not any(" sky130_fd_pr__nfet_01v8 " in c for c in cards)
 
 
-def test_esd_device_unknown_voltage_flavor_notes_not_drawn(tmp_path, pdk_root):
-    output, report = _esd_gen(tmp_path, pdk_root, {"voltage_flavor": "bogus"})
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    flavor_notes = [n for n in report["drc_hints"]["notes"] if "voltage_flavor" in n]
-    assert len(flavor_notes) == 1
-    assert _SKY130_VOLTAGE_FLAVOR_MARK_LAYER not in _gds_layers(output)
+def test_esd_device_unknown_voltage_flavor_rejected(tmp_path, pdk_root):
+    with pytest.raises(GenError, match=r"'bogus'.*'sky130'.*hvi, lvt, native, nvt"):
+        _esd_gen(tmp_path, pdk_root, {"voltage_flavor": "bogus"})
 
 
 def test_esd_device_voltage_flavor_medium_voltage_gf180mcu(tmp_path, both_pdk_root):

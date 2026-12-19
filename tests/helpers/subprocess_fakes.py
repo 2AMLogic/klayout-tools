@@ -21,10 +21,12 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 
-from klayout_tools import sim, synthesize
+from klayout_tools import _openroad_engine, sim, synthesize
 
 
 def fake_completed(
@@ -36,6 +38,126 @@ def fake_completed(
     return subprocess.CompletedProcess(
         args=[], returncode=returncode, stdout=stdout, stderr=stderr
     )
+
+
+def measure_pool_overlap(monkeypatch, module, width):
+    """Hold engine calls until a full pool has reached the measurement point."""
+    make_pool = module.ThreadPoolExecutor
+
+    def checked_pool(*, max_workers):
+        # A wider pool can still schedule only the expected number at a time.
+        assert max_workers == width, "unexpected executor width"
+        return make_pool(max_workers=max_workers)
+
+    monkeypatch.setattr(module, "ThreadPoolExecutor", checked_pool)
+    lock = threading.Lock()
+    ready = threading.Event()
+    state = {"now": 0, "peak": 0}
+
+    @contextmanager
+    def running():
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+            if state["now"] == width:
+                ready.set()
+        try:
+            if not ready.wait(timeout=20):
+                ready.set()  # Release peers and later tasks on failure.
+                raise AssertionError(f"expected {width} simultaneous engine calls")
+            yield
+        finally:
+            with lock:
+                state["now"] -= 1
+
+    return state, running
+
+
+def read_job_contract(argv, specs):
+    """Serve a stored job.json, or an uncapped contract for a pre-existing job.
+
+    A read of a stored job's ``inputs/request.json`` (a deck ``--attach``
+    confirming which decks the job was submitted with) is answered with the
+    uploaded document; with no stored spec the object is absent, as the real
+    CLI reports a 404.
+    """
+    uri, destination = argv[-2:]
+    if uri.endswith("/request.json"):
+        assert destination == "-"
+        spec = specs.get(uri.split("/")[-3])
+        content = spec and next(
+            (item.content for item in spec.inputs if item.name == "request.json"),
+            None,
+        )
+        if content is None:
+            return fake_completed(
+                returncode=1,
+                stderr=(
+                    f"download failed: {uri} to [0-1] An error occurred (404) "
+                    "when calling the HeadObject operation: Not Found"
+                ),
+            )
+        return fake_completed(content)
+    assert uri.endswith("/job.json") and destination == "-"
+    spec = specs.get(uri.split("/")[-2])
+    return fake_completed(json.dumps(spec.to_job_json() if spec else {"cmd": "true"}))
+
+
+class FakePopen:
+    """Completed OpenROAD invocation with the engine's Popen interface."""
+
+    pid = (1 << 31) - 1  # representable as pid_t, above the kernel PID limit
+
+    def __init__(self, completed: subprocess.CompletedProcess) -> None:
+        self._completed = completed
+        self.returncode = None
+
+    def poll(self):
+        # Report the process as already exited: the engine's launch-time
+        # container-id poll gives up immediately rather than waiting out
+        # its full bound in every stubbed test (a real child would be
+        # running here and report None).
+        return self._completed.returncode
+
+    def communicate(self, timeout=None):
+        self.returncode = self._completed.returncode
+        return self._completed.stdout, self._completed.stderr
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+def _git_passes_through(monkeypatch, fake_run: Callable, module) -> Callable:
+    """Install ``fake_run`` as ``module.subprocess.run``, answering everything
+    except a ``git`` probe -- which goes to the real runner, as
+    :func:`_stub_subprocess_run` passes one through. A verb asks git about
+    each path once its request sits under a real repository (issues #9454,
+    #9510), and an engine fake asserts on every command but its own."""
+    real_run = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and cmd[:1] == ["git"]:
+            return real_run(cmd, *args, **kwargs)
+        return fake_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    return run
+
+
+def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
+    """Share one stub between blocking probes and the isolated OpenROAD launch."""
+
+    def popen(argv, **kwargs):
+        return FakePopen(subprocess.run(argv, **kwargs))
+
+    _git_passes_through(monkeypatch, fake_run, _openroad_engine)
+    monkeypatch.setattr(_openroad_engine, "Popen", popen)
+
+
+#: The per-root clock inventory a faked OpenROAD stage dump must carry.
+#: `ClockPlan.inventory` raises without it for every declared root: hex of the
+#: UTF-8 root name (here `clk`) keys the period and clocked-register count.
+CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
 
 
 _STUB_VERSION_BANNER = "ngspice-99 : stub banner\n"
@@ -227,4 +349,4 @@ def _patch_yosys_run(monkeypatch, fake) -> None:
     tests in ``test_synthesize_timeout.py``) patch nothing and put a stub
     ``yosys`` binary on ``PATH`` instead.
     """
-    monkeypatch.setattr(synthesize.subprocess, "run", fake)
+    _git_passes_through(monkeypatch, fake, synthesize)
