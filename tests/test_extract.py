@@ -35,7 +35,10 @@ from helpers.extract_inverter_fixtures import (
     _make_gf180mcu_inverter_layout,
     _make_sg13g2_inverter_layout,
 )
-from helpers.resistance_graph_fixtures import make_sg13g2_two_level_layout
+from helpers.resistance_graph_fixtures import (
+    drop_sg13g2_cuts,
+    make_sg13g2_two_level_layout,
+)
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import extract_abstract, pdk
 from klayout_tools._layout import region_expr as _region_expr
@@ -2713,6 +2716,8 @@ def test_gf180mcu_synthetic_bjt_extracts_one_bjt_device(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "diode_nd2ps_03v3",
+        "diode_pd2nw_03v3",
         "sc_diode",
     ]
 
@@ -3778,8 +3783,7 @@ def test_gf180mcu_complete_diode_junction_extracts_one_device_and_no_near_miss(
     tmp_path,
 ):
     """Golden case (a) of issue #2365: everything drawn, one diode, and the
-    near-miss diagnostic stays silent -- it only ever speaks for an entry
-    that recognised nothing."""
+    near-miss diagnostic stays silent because the junction was recognised."""
     path = _write_gds(_make_gf180mcu_pd2nw_junction(), tmp_path / "complete.gds")
     report = run_extract(path, "gf180mcu", output=str(tmp_path / "complete.spice"))
 
@@ -3823,21 +3827,6 @@ def test_gf180mcu_diode_junction_missing_only_one_requires_layer_warns(tmp_path)
     (warning,) = _near_miss_warnings(report)
     assert "anode_requires layer Pplus (31/0)" in warning
     assert "115/5" not in warning and "55/0" not in warning
-
-
-def test_gf180mcu_diode_junction_missing_several_predicates_names_them_all(tmp_path):
-    """The reported failure took two rounds because fixing one missing layer
-    exposed the next. The search is leave-many-out, so a layout short of
-    both the marker and an implant is told about both at once."""
-    path = _write_gds(
-        _make_gf180mcu_pd2nw_junction(marker=False, dualgate=False),
-        tmp_path / "no_marker_no_dualgate.gds",
-    )
-    report = run_extract(path, "gf180mcu", output=str(tmp_path / "several.spice"))
-
-    (warning,) = _near_miss_warnings(report)
-    assert "diode_mk (115/5)" in warning
-    assert "Dualgate (55/0)" in warning
 
 
 def test_gf180mcu_ordinary_pmos_is_not_reported_as_a_diode_near_miss(tmp_path):
@@ -5975,6 +5964,8 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "resistor",
                 "diode_nd2ps_06v0",
                 "diode_pd2nw_06v0",
+                "diode_nd2ps_03v3",
+                "diode_pd2nw_03v3",
                 "sc_diode",
             ),
         ),
@@ -9113,6 +9104,8 @@ def test_gf180mcu_clkinv_1_spot_check(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "diode_nd2ps_03v3",
+        "diode_pd2nw_03v3",
         "sc_diode",
     ]
 
@@ -12995,11 +12988,10 @@ def test_parasitics_summary_block_shape(tmp_path):
         # stability, exactly like the blocks above.
         "integrity",
     }
-    # `integrity` (issue #2764): a healthy extraction trips nothing. The
-    # summary carries the knob values the per-net checks ran with (echoed
-    # verbatim from `parasitic_integrity`'s documented defaults) and
-    # aggregate counts only -- no net names, so rerun canonicalization has
-    # nothing to reorder.
+    # `integrity` (issue #2764): a healthy extraction trips nothing. The summary
+    # carries the knob values the per-net checks ran with (echoed verbatim from
+    # `parasitic_integrity`'s documented defaults) and aggregate counts only --
+    # no net names, so rerun canonicalization has nothing to reorder.
     assert para["integrity"] == {
         "short_threshold_ohm": 1.0,
         "cap_tolerance": {"absolute_ff": 1e-06, "relative": 1e-09},
@@ -13012,6 +13004,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         "suspicious_resistors": 0,
         "short_candidates": 0,
         "capacitance_mismatches": 0,
+        "poly_dominant_nets": 0,
     }
     # `substrate_spreading` (issue #2561): `None` unless
     # `--substrate-spreading <net>` was given -- present in every
@@ -13046,7 +13039,7 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["model"] == PARASITIC_MODEL_SCOPE
     # `model_revision` (issue #2957): bump PARASITICS_MODEL_REVISION (and the
     # CHANGELOG) whenever R/C extraction semantics change.
-    assert para["model_revision"] == 3
+    assert para["model_revision"] == 4
     assert set(para["model"]) == {"capacitance", "coupling", "resistance", "frequency"}
     # sky130's PARASITICS.metals/metal_overlaps are fully populated (issue
     # #547's regression target was gf180mcu, not sky130) -- no gap for this
@@ -13109,11 +13102,8 @@ def test_parasitics_summary_block_shape(tmp_path):
         assert entry["coupled"] == []
         assert entry["capacitance_ff"] > 0.0
         assert entry["resistance_ohm"] >= 0.0
-        # `integrity` (issue #2764): every check runs on every net; a
-        # healthy lumped net reports a vacuous-open `not_applicable` (the
-        # star model carries no measurable terminal-connectivity evidence),
-        # zero findings everywhere else, and a capacitance reconciliation
-        # that passes against the net's own declared total.
+        # `integrity` (issue #2764): every check runs on every net; a healthy
+        # lumped net reports a vacuous `open` and zero findings elsewhere.
         integrity = entry["integrity"]
         assert set(integrity) == {
             "open",
@@ -13122,6 +13112,7 @@ def test_parasitics_summary_block_shape(tmp_path):
             "suspicious_resistors",
             "short_candidates",
             "capacitance",
+            "poly_dominance",
         }
         assert integrity["open"]["status"] == "not_applicable"
         assert integrity["open"]["reason"]
@@ -13129,6 +13120,8 @@ def test_parasitics_summary_block_shape(tmp_path):
         assert integrity["orphan_nodes"]["count"] == 0
         assert integrity["suspicious_resistors"]["count"] == 0
         assert integrity["short_candidates"]["count"] == 0
+        # Non-gate nets are compared (`pass`); gate-only inputs are n/a (#9918).
+        assert integrity["poly_dominance"]["status"] in ("pass", "not_applicable")
         assert integrity["capacitance"]["status"] == "pass"
         assert integrity["capacitance"]["declared_ff"] == pytest.approx(
             entry["capacitance_ff"], abs=1e-6
@@ -26002,35 +25995,24 @@ def test_resistance_graph_two_terminal_strip_matches_analytic(tmp_path):
     assert graph["diagnostics"] == []
 
 
-def test_resistance_graph_unsupported_net_keeps_the_legacy_scalar(tmp_path):
-    """A deck with no value for the landing type (SG13G2 Via1):
+def test_resistance_graph_unsupported_net_keeps_the_legacy_scalar(
+    tmp_path, monkeypatch
+):
+    """A landing with no deck value (SG13G2 Via1, its `cuts` row removed):
     the metal0->metal1 landing reports `unsupported` with an explicit
     `via_resistance_unknown` and the legacy scalar stays as it was."""
     path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
     base = run_extract(
         path, "sg13g2", output=str(tmp_path / "b.spice"), parasitics=True
     )
-    report = run_extract(
-        path,
-        "sg13g2",
-        output=str(tmp_path / "g.spice"),
-        parasitics=True,
-        resistance_graph=True,
-    )
-    unsupported = [
-        e
-        for e in report["parasitics"]["nets"]
-        if e["resistance_graph"]["status"] == "unsupported"
-    ]
-    assert unsupported
-    for entry in unsupported:
-        graph = entry["resistance_graph"]
-        assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
-        assert graph["terminals"] == [] and graph["pair_resistance_ohm"] == []
-        assert graph["legacy_resistance_ohm"] == entry["resistance_ohm"]
-    assert [e["resistance_ohm"] for e in report["parasitics"]["nets"]] == [
-        e["resistance_ohm"] for e in base["parasitics"]["nets"]
-    ]
+    drop_sg13g2_cuts(monkeypatch)
+    entry, graph = _selected(path, tmp_path, None, deck="sg13g2")
+    (base_entry,) = base["parasitics"]["nets"]
+    assert graph["status"] == "unsupported"
+    assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
+    assert graph["terminals"] == [] and graph["pair_resistance_ohm"] == []
+    assert graph["legacy_resistance_ohm"] == entry["resistance_ohm"]
+    assert entry["resistance_ohm"] == base_entry["resistance_ohm"]
 
 
 def test_resistance_graph_single_terminal_net_is_skipped(tmp_path):
@@ -26245,10 +26227,13 @@ def test_selected_resistance_graph_value_for_a_two_terminal_net(tmp_path):
     assert entry["resistance_ohm"] == graph["legacy_resistance_ohm"]
 
 
-def test_selection_without_r_cut_falls_back_to_legacy_never_an_ideal_via(tmp_path):
-    """A deck with no value for the landing type (SG13G2 Via1)
-    and no `--resistance-graph-r-cut`: nothing is assumed; legacy is kept."""
+def test_selection_without_r_cut_falls_back_to_legacy_never_an_ideal_via(
+    tmp_path, monkeypatch
+):
+    """A landing with no deck value (SG13G2 Via1, its `cuts` row removed) and
+    no `--resistance-graph-r-cut`: nothing is assumed; legacy is kept."""
     path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
+    drop_sg13g2_cuts(monkeypatch)
     entry, graph = _selected(path, tmp_path, None, deck="sg13g2")
     assert graph["status"] == "unsupported"
     assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]

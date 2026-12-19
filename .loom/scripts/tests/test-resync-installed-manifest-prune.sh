@@ -641,9 +641,9 @@ if [[ -f "$REPO7/.claude/commands/loom/loom-iteration.md" && ! -e "$STAGE7/.clau
 else
     fail "(#15475) the staged deletion landed in the wrong tree (out=$OUT7)"
 fi
-# Every `git add --` recipe the run printed (bold/reset codes stripped), with
+# Every `git --literal-pathspecs add --` recipe the run printed (bold/reset codes stripped), with
 # spaces around each path so the first and last are matched like the rest.
-RECIPES7="$(sed -e $'s/\033\\[[0-9;]*m//g' <<<"$OUT7" | grep -o 'git add -- .*' | tr '\n' ' ')"
+RECIPES7="$(sed -e $'s/\033\\[[0-9;]*m//g' <<<"$OUT7" | grep -o 'git --literal-pathspecs add -- .*' | tr '\n' ' ')"
 if [[ -n "$RECIPES7" ]] \
    && grep -qF -- " .claude/commands/loom/loom-iteration.md " <<<" $RECIPES7 "; then
     pass "(#15475) the staging recipe names the tracked command deletion"

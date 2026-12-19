@@ -32,7 +32,10 @@ re-hash the layout/reference netlists (and extraction deck, when one was used)
 named in the report and compare against its own recorded hash values, no compare engine
 re-run. Full mode (``--check <report> --rerun``): best-effort re-run of the
 compare the report describes and diff verdict-bearing fields. Both report match (0)
-or drifted (3). Cheap mode also reports unverifiable (4) for an unavailable input.
+or drifted (3). Cheap mode also reports unverifiable (4) for an unavailable input,
+which ``--pin-order-file INDEX=PATH`` supplies or ``--skip-external-pin-order``
+waives for the pin-order digests a portable report records with no path (issue
+#9886); both are cheap-mode only.
 """
 
 import argparse
@@ -43,6 +46,7 @@ from ..deck_hash_assertion import assert_deck_hash
 from ..env_provenance import render_path_field
 from ..lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
 from ..lvs_net_merge_split import write_net_mismatch_markers
+from ..lvs_pin_order_check import parse_pin_order_file_overrides
 from ._parsing import parse_deck_options
 from .output import (
     emit_error,
@@ -90,10 +94,25 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(func=run)
 
 
+def _fresh_run_refusal(args: argparse.Namespace) -> str | None:
+    """Why a fresh run cannot start, or ``None``: a flag that needs ``--check``
+    was given without it."""
+    if args.rerun:
+        return "--rerun requires --check <report>"
+    if args.layout is not None:
+        return "--layout requires --check <report>"
+    if args.reference is not None:
+        return "--reference requires --check <report>"
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
     # `request` and `--check` are a required, mutually exclusive argparse
     # group (parser.py) -- omitting both, or giving both, is already a usage
     # error (exit 2) by the time `run()` is ever called.
+    pin_order_error = _pin_order_flags_error(args)
+    if pin_order_error is not None:
+        return emit_error("lvs", pin_order_error, args.format)
     if args.check is not None:
         if args.deck is not None or args.deck_file is not None or args.deck_var:
             return emit_error(
@@ -122,14 +141,9 @@ def run(args: argparse.Namespace) -> int:
             )
         return _run_check(args)
 
-    if args.rerun:
-        return emit_error("lvs", "--rerun requires --check <report>", args.format)
-
-    if args.layout is not None:
-        return emit_error("lvs", "--layout requires --check <report>", args.format)
-
-    if args.reference is not None:
-        return emit_error("lvs", "--reference requires --check <report>", args.format)
+    refusal = _fresh_run_refusal(args)
+    if refusal is not None:
+        return emit_error("lvs", refusal, args.format)
 
     try:
         report = run_lvs(
@@ -213,6 +227,25 @@ def _write_markers(report: dict, args: argparse.Namespace) -> int | None:
     return None
 
 
+def _pin_order_flags_error(args: argparse.Namespace) -> str | None:
+    """Why the pin-order ``--check`` flags (issue #9886) cannot apply, or
+    ``None`` when they can: both verify recorded digests, so they need cheap
+    ``--check`` and have no meaning under ``--rerun``, which re-reads the
+    files instead of hashing them."""
+    if getattr(args, "pin_order_file", None) is None and not getattr(
+        args, "skip_external_pin_order", False
+    ):
+        return None
+    if args.check is None:
+        return "--pin-order-file/--skip-external-pin-order require --check <report>"
+    if args.rerun:
+        return (
+            "--pin-order-file/--skip-external-pin-order verify recorded digests "
+            "in cheap --check mode; they are not replayed under --rerun"
+        )
+    return None
+
+
 def _run_check(args: argparse.Namespace) -> int:
     if args.output is not None:
         return emit_error(
@@ -240,6 +273,10 @@ def _run_check(args: argparse.Namespace) -> int:
                 args.check,
                 layout_path=args.layout,
                 reference_path=args.reference,
+                pin_order_files=parse_pin_order_file_overrides(
+                    getattr(args, "pin_order_file", None)
+                ),
+                skip_external_pin_order=getattr(args, "skip_external_pin_order", False),
             )
     except LvsError as exc:
         return emit_error("lvs", str(exc), args.format)
@@ -256,6 +293,16 @@ def _print_report_notices(report: dict) -> None:
     """Show optional mismatch-compaction and extraction notices."""
     if report.get("mismatches_omitted"):
         print("mismatches_omitted: True (--omit-mismatches)")
+    if report.get("ignore_devices_in_cells") is not None:
+        cells = report.get("ignored_device_cells") or []
+        if cells:
+            summary = ", ".join(
+                f"{c['cell']}={c['devices_dropped']} ({c['instance_count']} inst)"
+                for c in cells
+            )
+            print(f"ignored_device_cells: {summary}")
+        else:
+            print("ignored_device_cells: none matched")
     for warning in report.get("warnings", []):
         print(f"warning: {warning}")
 

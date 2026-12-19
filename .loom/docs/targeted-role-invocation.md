@@ -20,9 +20,19 @@ loads). This doc carries the reasoning, the outcome vocabulary, and the audit.
 | Role | 1. Pool gate | 2. Kind probe | 3. State and skip labels | 4. Claim + lease | Stale-claim check |
 |---|---|---|---|---|---|
 | Curator | `gh api rate_limit`, min(core, graphql) under ~500 or unreadable → refuse `pool_gate` | one live REST read of `issues/<N>`: `pull_request != null` → refuse `target_is_pr` | same read: `closed`, `loom:frozen`, any `loom:operator*` label, a hard-exclusion label → refuse | `loom:curating`; **no lease yet** (see "Gaps") | `claim-staleness.sh check --label loom:curating` |
-| Judge | none (the role runner's pool gate runs before spawn) | one live REST read of `issues/<N>`: `pull_request == null` → refuse `target_is_issue` | same read: `closed` (also merged), `loom:frozen`, any `loom:operator*` label → refuse; verdict label without `loom:review-requested` → `noop already_judged`; no stage label (`loom:review-requested`, `loom:reviewing`, a verdict label; a priority label alone does not count) → Fallback Queue rules (review only, never claim) | `lease pr claim --role judge`, then `loom:reviewing` | `claim-staleness.sh check --label loom:reviewing` |
+| Judge | none (the role runner's pool gate runs before spawn) | one live REST read of `issues/<N>`: `pull_request == null` → refuse `target_is_issue` | same read: `closed` (also merged), `loom:frozen`, any `loom:operator*` label → refuse; verdict label without `loom:review-requested` → `noop already_judged` (except `loom:pr` when `loom-daemon forge verdict-proof <N> --protected-second-review` exits `10` on an uncapped waiting protected hold at the live head — either `awaiting-second-runtime` on a distinct runtime or `no-attributed-approval` with `runtimes=none` for the first dispatch-bound review, #16709; exit `0` stays the no-op, while exit `1` `UNREAD` or an unsupported invocation is `failed probe_failed`); no stage label (`loom:review-requested`, `loom:reviewing`, a verdict label; a priority label alone does not count) → Fallback Queue rules (review only, never claim) | `lease pr claim --role judge`, then `loom:reviewing` | `claim-staleness.sh check --label loom:reviewing` |
 | Doctor | none (as Judge) | one live read of `forge pr view <N>` (#14939): its non-zero exit names an issue number or a failed read | same read: `CLOSED` or `MERGED`, `loom:frozen`, any `loom:operator*` label → refuse; `.headRefOid` is the claim's head | `lease pr claim --role doctor`, then `loom:treating` | `claim-staleness.sh check --label loom:treating` |
 | Builder | none (as Judge) | `forge check-claim <N>` → `TARGET_IS_PR` | same probe → `CLOSED`, `FROZEN`, `OPERATOR`, `TRACKER`, `OPEN_PR`, `MERGED_PR`, `TRIAGE`; a hard-exclusion label → refuse | `loom:issue` → `loom:building`; `worktree.sh` runs `lease ensure` | `check-claim`'s `BUILDING` / `LEASE_ALREADY_HELD` / `BRANCH_EXISTS`, unless the invoker holds the claim |
+
+Protected Judge reviews require a dispatch-bound PR lease. On Gitea, where
+leases are label-only, the protected hold stays with Champion.
+
+Before admitting a protected Judge review, the gate re-reads the open issues
+linked by the PR body or its same-repository Builder branch. A frozen linked
+issue blocks the claim. An operator hold binds through a closing link,
+including the Builder branch. A verified non-closing mention alone permits
+the review. The dispatcher and the targeted gate apply the same link trust,
+label exclusions and competing-claim rules.
 
 Why each gate sits where it does:
 

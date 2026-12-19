@@ -215,6 +215,7 @@ from .extract_abstract import (
     nwell_body_binding_lines,
 )
 from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
+from .extract_abstract_pin_source import CellLabels, FileLabels
 from .extract_abstract_pins import DeclaredPins, apply_declared_pin_labels
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
 
@@ -287,6 +288,7 @@ from .extract_flavour import (
     apportion_shared_sd,
     connect_flavour_gates,
 )
+from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
 from .extract_mom_crosscheck import (
@@ -1520,7 +1522,8 @@ def run_extract(
             "abstracted_cells": [
                 {
                     "cell": str, "instance_count": int, "pin_count": int,
-                    "resolution_source": "in_cell_labels" | "lef_abstract",
+                    "resolution_source": "in_cell_labels" | "request" |
+                    "in_cell_labels+request" | "lef_abstract",
                     "lef_path": str | None,  # emitted as {path, scope} | None
                     "nwell_body_pins": [str, ...],  # only when non-empty
                 },
@@ -1818,13 +1821,11 @@ def run_extract(
     appended, and `klt lvs` discloses the LEF's well/substrate ports (#5842).
 
     ``abstracted_cells`` reports this mode's own result: one entry per
-    *distinct* matched cell type (sorted by cell name), each
-    ``{"cell": <cell type name>, "instance_count": <int>, "pin_count":
-    <int>, "resolution_source": "in_cell_labels" | "lef_abstract",
-    "lef_path": <str | None>}`` -- ``lef_path`` names the specific LEF file
-    the pins were resolved from, ``None`` for ``"in_cell_labels"``. Always a
-    list, empty when ``abstract_cell_patterns`` is empty or matches no
-    instantiated cell.
+    *distinct* matched cell type (sorted by cell name) in the shape above,
+    where ``lef_path`` names the LEF file the pins were resolved from,
+    ``None`` for ``"in_cell_labels"``. The two request values are `klt lvs`'s,
+    for pins ``layout.abstract_cell_pins`` drew (#9929); `klt extract`
+    declares none. Always a list, empty when nothing was matched.
 
     ``subcircuit_cell``/``subcircuit_output`` (``klt extract --subcircuit
     <cell> [--subcircuit-output <path>]``, issue #2245) additionally write a
@@ -3210,6 +3211,8 @@ def extract_netlist_from_layout(
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
     net_locations: LayoutNetLocations | None = None,
+    ignore_devices_in_cells: tuple[str, ...] = (),
+    ignored_device_cells_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3229,29 +3232,11 @@ def extract_netlist_from_layout(
     dict[str, Any] | None,
     dict[str, Any] | None,
 ]:
-    """Core extraction: read ``path``, resolve ``deck_name`` and the top
-    cell, and run flat device + connectivity extraction. Returns
-    ``(netlist, top_cell_name, dbu_um, warnings, parasitic_nets,
-    black_box_regions, dummy_devices_dropped, unmodelled_poly,
-    voltage_domain_warnings, abstracted_cells, dead_metal, mom_crosscheck,
-    net_label_positions, device_instance_paths, def_pin_promotion,
-    substrate_spreading, pin_renames)`` -- see
-    :func:`_extract_netlist`'s own docstring for ``net_label_positions``
-    (issue #1540), ``device_instance_paths`` (issue #1666),
-    ``def_pin_promotion`` (issue #2473, ``None`` unless ``def_pins`` was
-    given) and ``pin_renames`` (issue #2854, ``None`` unless
-    ``rename_declared_pins`` was given).
-
-    ``substrate_spreading`` (``--substrate-spreading <net>``, issue #2561) is
-    ``None`` unless ``substrate_spreading_net`` is given, in which case it is
-    :func:`~klayout_tools.substrate_resistance.substrate_spreading_report`'s
-    two-terminal closed-form estimate between that net's substrate-tap
-    contacts -- an estimate, explicitly **not** the N-terminal substrate
-    network solve issue #2515 tracks. A ``substrate_spreading_net`` naming no
-    net, or naming one with no drawn substrate tie, raises
-    :class:`ExtractError` rather than returning an empty block, matching
-    ``--mom-net``'s "the caller asked for something that does not exist"
-    validation.
+    """Core extraction: read ``path``, resolve ``deck_name`` and the top cell,
+    and run flat device + connectivity extraction. See :func:`_extract_netlist`
+    for the 17-tuple slots (including ``net_label_positions`` #1540,
+    ``device_instance_paths`` #1666, ``def_pin_promotion`` #2473,
+    ``substrate_spreading`` #2561, and ``pin_renames`` #2854).
 
     ``abstract_cell_patterns``/``abstract_cell_lef_paths`` (the
     ``--abstract-cells``/``--abstract-cell-lef`` flags, issue #620): when
@@ -3267,8 +3252,8 @@ def extract_netlist_from_layout(
     "lef_path"}``. Always a list, empty when ``abstract_cell_patterns`` is
     empty (the default) -- byte-identical to today's behavior in that case.
     ``abstract_cell_lef_paths`` is the *fallback* pin source (#620) and
-    ``abstract_cell_pins`` the pin texts a stripped cell is missing (#9145,
-    :func:`~klayout_tools.extract_abstract_pins.apply_declared_pin_labels`).
+    ``abstract_cell_pins`` the pin texts a stripped cell is missing (#9145),
+    which ``resolution_source`` reports as ``"request"`` (#9929).
 
     ``pdk_info`` (issue #2658) is the caller's resolved
     :func:`~klayout_tools.pdk.find_pdk` dict, or ``None`` when neither
@@ -3489,11 +3474,10 @@ def extract_netlist_from_layout(
     # even an empty one, then drawn into each matched cell before the reads.
     abstract_instances: list[tuple[int, kdb.ICplxTrans]] = []
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] = {}
-    abstract_cell_local_candidates: dict[
-        int, dict[str, list[tuple[kdb.Point, str]]]
-    ] = {}
+    abstract_cell_local_candidates: dict[int, CellLabels] = {}
     abstract_cell_global_net_ports: dict[int, int] = {}
     abstract_cell_lef_layer_roles: dict[str, str] = {}
+    abstract_cell_file_labels: FileLabels | None = None
     abstract_body_identity_cover: tuple[kdb.Region, kdb.Region] | None = None
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None
     abstract_well_tie_cover: kdb.Region | None = None
@@ -3502,7 +3486,9 @@ def extract_netlist_from_layout(
         abstract_instances = _collect_abstract_instances(
             layout, top_cell, abstract_cell_patterns
         )
-        apply_declared_pin_labels(layout, deck, abstract_instances, abstract_cell_pins)
+        abstract_cell_file_labels = apply_declared_pin_labels(
+            layout, deck, abstract_instances, abstract_cell_pins
+        )
         if abstract_instances:
             mask_layers = _abstract_cell_mask_layers(deck)
             matched_cell_indices = dict.fromkeys(
@@ -3604,6 +3590,7 @@ def extract_netlist_from_layout(
         abstract_cell_local_candidates=abstract_cell_local_candidates,
         abstract_cell_global_net_ports=abstract_cell_global_net_ports,
         abstract_cell_lef_layer_roles=abstract_cell_lef_layer_roles,
+        abstract_cell_file_labels=abstract_cell_file_labels,
         abstract_body_identity_cover=abstract_body_identity_cover,
         abstract_capacitor_top_via_exclusions=abstract_capacitor_top_via_exclusions,
         abstract_well_tie_cover=abstract_well_tie_cover,
@@ -3630,6 +3617,8 @@ def extract_netlist_from_layout(
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
         net_locations=net_locations,
+        ignore_devices_in_cells=ignore_devices_in_cells,
+        ignored_device_cells_out=ignored_device_cells_out,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -5085,11 +5074,10 @@ def _extract_netlist(
     abstract_cell_patterns: tuple[str, ...] = (),
     abstract_instances: list[tuple[int, kdb.ICplxTrans]] | None = None,
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] | None = None,
-    abstract_cell_local_candidates: (
-        dict[int, dict[str, list[tuple[kdb.Point, str]]]] | None
-    ) = None,
+    abstract_cell_local_candidates: dict[int, CellLabels] | None = None,
     abstract_cell_global_net_ports: dict[int, int] | None = None,
     abstract_cell_lef_layer_roles: dict[str, str] | None = None,
+    abstract_cell_file_labels: FileLabels | None = None,
     abstract_body_identity_cover: tuple[kdb.Region, kdb.Region] | None = None,
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None,
     abstract_well_tie_cover: kdb.Region | None = None,
@@ -5118,6 +5106,8 @@ def _extract_netlist(
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
     net_locations: LayoutNetLocations | None = None,
+    ignore_devices_in_cells: tuple[str, ...] = (),
+    ignored_device_cells_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5293,37 +5283,34 @@ def _extract_netlist(
 
     ``abstract_cell_patterns``/``abstract_instances``/``lef_macros`` (issue
     #620): ``abstract_instances`` is the already-collected
-    ``[(cell_index, transform), ...]`` list for every matched instance (see
-    :func:`_collect_abstract_instances`) -- by the time this function runs,
-    the *caller* (:func:`extract_netlist_from_layout`) has already erased
-    each matched cell type's own device-recognition geometry from ``layout``
-    in place, so nothing below this point needs to know about the
-    abstraction to correctly extract the un-abstracted portion. This
-    function's own responsibility is narrower: (1) exclude each abstracted
-    instance's in-cell pin labels from the flat ``well_label``/
-    ``poly_label``/``metal_labels`` collections (see
-    :func:`_texts_excluding_abstract_cells`) -- otherwise an abstracted
-    cell's own pin-name label would rename
-    whatever top-level net happens to touch it -- and (2) once the flat
-    netlist is extracted, wire every abstracted instance in as a black-box
-    ``kdb.SubCircuit`` (:func:`_wire_abstract_cells`). ``abstracted_cells``
-    is the JSON response's field -- always a list, empty when
-    ``abstract_cell_patterns`` is empty (the default).
+    ``[(cell_index, transform), ...]`` list for every matched instance; the
+    *caller* (:func:`extract_netlist_from_layout`) has by now erased each
+    matched type's device-recognition geometry from ``layout``, so this
+    function only (1) excludes each abstracted instance's in-cell pin labels
+    from the flat ``well_label``/``poly_label``/``metal_labels`` collections
+    (:func:`_texts_excluding_abstract_cells``) -- otherwise an abstracted
+    cell's own pin-name label would rename whatever top-level net happens to
+    touch it -- and (2) wires every abstracted instance in as a black-box
+    ``kdb.SubCircuit`` once the flat netlist is extracted
+    (:func:`_wire_abstract_cells``). ``abstracted_cells`` is the JSON
+    response's field -- always a list, empty when ``abstract_cell_patterns``
+    is empty (the default) or matches no instantiated cell.
     ``abstract_cell_local_candidates`` (issue #1183) is
     :func:`_local_pin_candidate_points`'s per-matched-cell-type result,
-    computed by the same caller from the *pre*-erasure geometry -- passed
-    straight through to :func:`_wire_abstract_cells`; ``None`` (the default)
-    disables the extra-candidate lookup entirely.
+    computed by the same caller from the *pre*-erasure geometry and passed
+    straight through to :func:`_wire_abstract_cells`; ``None`` by default.
+    ``abstract_cell_file_labels`` (issue #9929) is each matched type's labels
+    as the file carried them, likewise passed through; ``None`` by default.
 
     ``abstract_cell_lef_layer_roles`` (issue #2658) is
     :func:`~klayout_tools.extract_abstract.lef_layer_probe_roles`'s
     ``{<lower-cased LEF layer name>: "metal<i>"}`` result for the active
-    PDK, resolved by the same caller (which is where ``--pdk``/``--pdk-root``
-    land) and passed straight through to :func:`_wire_abstract_cells`. It
-    lets a ``--abstract-cell-lef`` ``PORT`` box be probed on the deck metal
-    its own LEF ``LAYER`` names, ahead of the ``probe_layers`` bottom-up
-    scan built below. ``None`` (the default) or an empty dict restores the
-    pre-#2658 role-free behaviour exactly.
+    PDK, resolved by the same caller (where ``--pdk``/``--pdk-root`` land)
+    and passed straight through to :func:`_wire_abstract_cells``, so a
+    ``--abstract-cell-lef`` ``PORT`` box is probed on the deck metal its own
+    LEF ``LAYER`` names, ahead of the ``probe_layers`` bottom-up scan built
+    below. ``None`` (the default) or an empty dict restores the pre-#2658
+    role-free behaviour exactly.
 
     ``abstract_body_identity_cover``/``abstract_cell_global_net_ports``
     (issue #1911) are likewise computed by the same caller from the
@@ -6210,9 +6197,9 @@ def _extract_netlist(
         diode_regions.append((diode, anode_region, cathode_region))
 
     # Junction-diode near misses (issue #2365) -- folded into `warnings`
-    # further below, alongside `unmodelled_device_warnings`. A no-op list for
-    # a deck declaring no `diodes`, and for every entry that did recognise a
-    # junction; `resistors` excuses a diffusion resistor's heads (#9427).
+    # further below, alongside `unmodelled_device_warnings`. The diagnostic
+    # filters recognised junctions and diffusion resistor heads (#9427)
+    # before comparing candidates.
     diode_near_miss_warnings = _collect_diode_near_miss_warnings(
         layout, top_cell, deck, diode_terminals, poly, tap, dummy, resistors
     )
@@ -6710,10 +6697,18 @@ def _extract_netlist(
     # Issue #5311: re-divide S/D shared across the per-gate flavour split.
     apportion_shared_sd(
         l2n,
-        netlist.circuit_by_name(top_cell.name),
+        top_circuit,
         [(nfet_gate, nfet_sd), (pfet_gate, pfet_sd)]
         + list(zip(flavour_nfet_gate, flavour_nfet_sd, strict=True))
         + list(zip(flavour_pfet_gate, flavour_pfet_sd, strict=True)),
+    )
+    drop_ignored_cell_devices(
+        layout,
+        top_cell,
+        deck,
+        top_circuit,
+        ignore_devices_in_cells,
+        ignored_device_cells_out,
     )
 
     # `--def-net-names` (issue #951): must run right after `l2n.netlist()` --
@@ -6805,6 +6800,7 @@ def _extract_netlist(
                 abstract_cell_local_candidates,
                 abstract_cell_global_net_ports,
                 abstract_cell_lef_layer_roles,
+                abstract_cell_file_labels,
                 def_net_name_probes,
             )
         )

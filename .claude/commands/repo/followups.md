@@ -60,123 +60,26 @@ Every candidate has to land in *some* repo. Build the routing table by reusing
 `/repo:update-tools`' discovery — do **not** hardcode a repo list.
 
 - **This repo** (`origin`): follow-ups about the Repo Skills commands
-  themselves, or whatever code/docs live in the current repo.
-
-  ```bash
-  git config --get remote.origin.url    # → derive this repo's owner/repo slug
-  ```
-
+  themselves, or whatever code/docs live in the current repo. Derive its slug
+  with `git config --get remote.origin.url`.
 - **Upstream tool repos**: discover installed tools exactly as
-  `/repo:update-tools` step 1 does — sweep for their metadata files, then
-  resolve each tool's local source clone **sidecar-first**, and derive a
-  GitHub slug from that clone's `origin` remote.
-
-  ```bash
-  # a. Find installed-tool metadata (same sweep /repo:update-tools step 1 uses)
-  find . -maxdepth 4 -name "install-metadata.json" \
-    -not -path "*/node_modules/*" -not -path "*/.venv/*" 2>/dev/null
-  ```
-
-  A fixed list of known paths structurally cannot find a family member added
-  after this doc was last updated (repo#165) — sweep for the file itself
-  instead. `-maxdepth 4` reaches every known tool root (`.loom/`, `.anvil/`,
-  `.kct/` at depth 2, and the two-levels-deeper `.claude/skills/*/` at depth 4).
-
-  **Self-target short-circuit: Repo Skills never needs the ladder.** One of the
-  swept roots is `.claude/skills/repo/` — Repo Skills' own tool root (per the
-  tool-root table in the [installer contract][contract]), the tool that *is*
-  `/repo:followups` running right now. Unlike Loom / Anvil / kicad-tools, which
-  are genuinely-external dependencies with no guarantee a local source clone
-  exists anywhere on this machine, Repo Skills already writes its own repo slug
-  into every copy of itself it installs: the installed
-  `.claude/skills/repo/SKILL.md`'s own contract link and the `CLAUDE.md`
-  install block (written by `install.sh`) both carry the literal
-  `https://github.com/2AMLogic/repo`. When the swept metadata path is
-  `.claude/skills/repo/install-metadata.json`, resolve its target from that
-  literal directly and skip the sidecar → legacy → unknown ladder below
-  entirely — there is no source clone to look for, and this target is never
-  surfaced to the operator as UNKNOWN:
-
-  ```bash
-  grep -oE 'github\.com/[^)/]+/[^)/]+' .claude/skills/repo/SKILL.md | head -1 \
-    || echo "github.com/2AMLogic/repo"   # fallback constant, mirrors the CLAUDE.md block install.sh writes
-  ```
-
-  This is intentionally **not fork-aware** — a fork of Repo Skills that renames
-  itself without also editing its own copy of `SKILL.md` still resolves to
-  `2AMLogic/repo` — matching the same non-fork-aware literal `install.sh`
-  already writes into every consumer's `CLAUDE.md`. That is a pre-existing
-  limitation of how Repo Skills documents itself, not a new gap introduced by
-  this short-circuit.
-
-  Resolve every **other** discovered tool root's `source` clone path with the
-  **sidecar → legacy inline → unknown** order that is normative in the
-  [tool-package installer contract][contract] (requirement **C6**, which also
-  covers the repo#96 signature below). Each step failing is "source unknown",
-  not an error. Do not re-derive the order from what a given tool happens to
-  do — read C6.
+  `/repo:update-tools` step 1 does — sweep for `install-metadata.json`, resolve
+  each tool's local source clone **sidecar-first** in the order that is
+  normative in the [tool-package installer contract][contract] (requirement
+  **C6**), and derive the GitHub slug from that clone's `origin` remote.
+  When Loom's local lookup yields no clone, use the canonical GitHub slug
+  verified from `loom_source_remote` in `/repo:update-tools` step 1.
+  Repo Skills' own root resolves by a self-target short-circuit and is never UNKNOWN.
 
   [contract]: https://github.com/2AMLogic/repo/blob/main/INSTALLER-CONTRACT.md
+- **Unresolvable targets** are marked **UNKNOWN** and surfaced for the user to
+  name a slug, per the safety rules; a candidate that doesn't clearly belong to
+  any discovered repo is surfaced for a target decision — never dropped, never
+  guessed.
 
-  **kicad-tools does not conform to C6.** `.kct/install-metadata.json` carries
-  `kct_version` / `kct_commit` and no sidecar — it always records `source_mode`
-  (`"path"` or `"git"`) and `source_ref` inline instead. When `source_mode` is
-  `"path"`, `source_ref` **is** the local clone path — read its `origin`
-  remote directly, skipping the sidecar ladder above. When `source_mode` is
-  `"git"` (kicad-tools' default), there is no local clone at all — this
-  degrades to "source unknown" exactly like a fresh clone, not an error, and
-  the slug can be read straight off `source_ref` (a `<git-url>@<tag-or-rev>`
-  string) without a `git -C <source> config` lookup.
-
-  **squad's sidecar `source` is a release install, not a git clone.** When
-  the sidecar `source` resolves to a directory with no git remote (so
-  `git -C <source> config --get remote.origin.url` yields nothing) **and**
-  `.claude/skills/squad/install-metadata.json` names `package: @rjwalters/squad`,
-  resolve the slug from a recorded repository URL if the metadata has one, else
-  from a known-package map (`@rjwalters/squad` → `2AMLogic/squad`), stating
-  that it is inferred — never assume the npm scope equals the GitHub owner (a
-  renamed package keeps its old scope). The target is then not UNKNOWN. If `package` is
-  absent or names another package, it stays UNKNOWN. Full detail:
-  `/repo:update-tools` step 1.
-
-  **Loom's sidecar is named differently, but still conforms to C6's ladder.**
-  Where C6 step 1 names the sidecar `<tool-root>/.install-local.json`, Loom's
-  actual sidecar is the plain-text `.loom/loom-source-path` (a single path,
-  not JSON) — check that file, not `.install-local.json`, when resolving
-  Loom's source clone here. Full detail: `/repo:update-tools` step 1.
-
-  Then derive the slug from the resolved clone's remote:
-
-  ```bash
-  git -C <source> config --get remote.origin.url   # → owner/repo for gh --repo
-  ```
-
-  `install-metadata.json` (tracked) is JSON, and key names vary by tool
-  (`version` vs `loom_version` / `anvil_version` / `kct_version`, etc.) — read
-  whichever variant is present, same as `/repo:update-tools`. Neither the
-  tracked metadata nor the sidecar stores an `owner/repo` slug directly for
-  Loom / Anvil — it is always derived from the source clone's `origin` remote.
-  kicad-tools' `source_ref` in `"git"` mode and Repo Skills' self-target
-  short-circuit above are the two exceptions, since each already has the full
-  GitHub URL available to parse without a source clone.
-
-- **Unresolvable targets.** If a tool's source clone is unknown (no sidecar, no
-  legacy field) there is no local remote to read — mark that follow-up
-  **UNKNOWN** and surface it for the user to name a slug, per the safety rules.
-  Likewise, if a candidate doesn't clearly belong to any discovered repo,
-  surface it for a target decision rather than dropping it or guessing. Repo
-  Skills itself never reaches this branch — the self-target short-circuit above
-  always resolves it before the ladder runs, so it is never surfaced to the
-  operator as UNKNOWN.
-
-  **Signature check** (contract **C6**, "the repo#96 signature"): when
-  `install-metadata.json` exists but neither a sidecar nor legacy inline fields
-  do, that is also what a previously *tracked* sidecar leaves behind once it is
-  untracked upstream. Still mark the target UNKNOWN — there is no path to read —
-  but append C6's distinct suggestion (`"sidecar missing but
-  install-metadata.json present — …"`) rather than treating it identically to a
-  fresh clone, which gets no such suggestion. This is the same handling
-  `/repo:update-tools` step 1 applies, and both follow C6 rather than each other.
+**Read before running this step:** `.claude/skills/repo/references/followups-routing.md` (or `.agents/skills/repo/references/followups-routing.md`) — the discovery commands, the
+self-target short-circuit, the per-tool exceptions (kicad-tools, squad, Loom)
+and the C6 signature check.
 
 Honor scope flags: `--here` keeps only this-repo targets; `--repo <tool>`
 restricts to a single discovered tool.
@@ -192,46 +95,18 @@ gh api "search/issues?q=repo:<slug>+state:open+<key+terms>&per_page=30" \
   --jq '.items[] | "#\(.number) [\(if .pull_request then "PR" else "issue" end)] \(.title) \(.html_url)"'
 ```
 
-**A dedup query MUST carry the match type, not only the URL.** The
-`[\(if .pull_request then "PR" else "issue" end)]` expression above is
-load-bearing, not decoration: it is the only field that classifies each row
-*as output*, without the reader having to notice `/pull/` inside a URL. If you
-write your own `--jq` instead of using this one, it **must** emit the type as
-well as `html_url` — a query that prints only `#number title` is not a valid
-dedup query for this step, however convenient its output looks. This rule is
-not hypothetical: a live run hand-rolled a `#number title` query, lost the
-type, reported an open PR as a duplicate issue, and closed it (repo#515).
+**A dedup query MUST carry the match type** (`PR` or `issue`), not only the
+URL — the `--jq` above does; a hand-rolled query that prints only `#number
+title` is not a valid dedup query for this step (repo#515). Pull requests are
+deliberately in scope: an open PR covering a candidate is a stronger dedup
+signal than an open issue. Never narrow the search with `+is:issue`.
 
-**Pull requests are deliberately in scope.** `search/issues` returns both
-issues **and pull requests** — the `issues` in the route name is GitHub's
-issue-tracker sense of the word, and the step title uses it the same loose way.
-This is intentional and is *not* narrowed with `+is:issue`: an open PR covering
-a candidate is a **stronger** dedup signal than an open issue, because it means
-the work is already in flight rather than merely proposed. Filtering PRs out
-would discard exactly the signal that matters most for "don't re-file something
-already being worked on". The cost of the wider result set is absorbed by
-safety rule 2 — near-matches are always flagged to the user, never
-auto-skipped or auto-filed-over — and by the type expression above, which
-states which kind each match is instead of leaving it to be inferred from
-`html_url`.
-
-Search result items already carry `number`, `title`, and `html_url` — plus a
-`pull_request` object that is present only on pull requests, which is what the
-type expression tests — so this is a straight replacement for the old
-`--json number,title,url` output shape with no second-pass mapping needed.
-That parity covers the output **shape** only, not the result **set**: the old
-`gh issue list --search` form returned issues only, while this one is
-deliberately broader (see above).
+**Read before running this step:** `.claude/skills/repo/references/followups-dedup.md` (or `.agents/skills/repo/references/followups-dedup.md`) — why PRs are in scope, why REST search
+rather than `gh issue list --search`, the forge type check, and why an
+implementing PR is never a duplicate.
 
 Terms go into `q` as `+`-joined tokens; URL-encode anything that isn't
 alphanumeric, and quote the whole URL so the shell leaves it alone.
-
-**Why not `gh issue list --search`:** it goes through GitHub's GraphQL API,
-whose rate-limit bucket is separate from REST's and is routinely exhausted on a
-busy multi-agent host while the `core` budget sits nearly unused. `search/*` is
-a third bucket again (30 requests/minute authenticated), so deduping here costs
-nothing from the pool step 5 needs to actually file. Check live budgets with
-`gh api rate_limit --jq .resources` if either step starts failing.
 
 Classify each candidate against its target repo's open issues **and pull
 requests** (the search returns both, per the note above). **Every
@@ -250,43 +125,23 @@ classification names the match type** — there is no type-less near-match:
   number), but on a PR the comment lands in that PR's conversation rather than
   on a standalone issue, so confirm that's what the user wants.
 
-**Verify the type before you write a number into a row.** The search output's
-type expression is the primary signal; when a number reaches this step from
-anywhere else (an earlier turn, the operator, a hand-rolled query), re-derive
-it from the forge before classifying:
+**Verify the type before you write a number into a row** whenever it reaches
+this step from anywhere but the search output above:
 
 ```bash
 gh api "repos/<slug>/issues/<n>" --jq '.pull_request != null'   # true => it is a PR
 ```
 
-`gh issue view <n>` is **not** a type check: it accepts a PR number and none
-of `title`/`state`/`createdAt` reveals which kind it is. Neither is
-`gh issue close` / `gh issue comment` — both act on a PR number without
-warning, and `gh issue close` prints `✓ Closed issue …` for a closed *pull
-request* (repo#515).
-
-**An implementation is not a duplicate.** If one item lists the other in its
-`closingIssuesReferences`, the PR *implements* that issue — that is the
-strongest possible "already in flight" signal and the weakest possible case
-for treating either as redundant. Report it as `in flight`, never as a
-duplicate of the thing it implements.
+`gh issue view <n>` is **not** a type check. A PR that implements an issue is
+`in flight`, never a duplicate of it.
 
 ### 3b. Scrub cross-repo candidates before they are proposed
 
 Candidates are mined from a **private working session**; every target that is
-not this repo is someone else's repo, usually a **public** one. That is a
-visibility boundary crossing, and it happens at *authoring* time — by the time
-a body reaches the confirmation table in step 4 the sensitive value is already
-written into it. In a live run (2026-08-11) the drafted upstream bodies carried
-the consumer org/repo name, exact fleet sizes, and per-session operational
-counts, and came out only because the operator happened to read them before
-approving.
-
-Filing is also the point of no return. Per [[scrub]]'s removability table an
-issue body is `removable-by-deletion` — editing it leaves the original in
-`userContentEdits`, publicly queryable — and a PR comment is `permanent`. There
-is no post-filing redaction that actually removes anything, so the scrub has to
-happen here, before the set is proposed.
+not this repo is someone else's repo, usually a **public** one. Filing is the
+point of no return — an issue body is only `removable-by-deletion` and a PR
+comment is `permanent` (per [[scrub]]) — so the scrub happens here, at authoring
+time, before the set is proposed in step 4.
 
 **Scope: every candidate whose target repo is not this repo.** That is each
 upstream target from step 2, plus any UNKNOWN once the user names a slug for
@@ -301,178 +156,50 @@ Resolve each distinct target's visibility once, and carry it into step 4's
 gh repo view <slug> --json visibility --jq '.visibility | ascii_downcase'
 ```
 
-**Reuse [[scrub]]'s detection classes — do not restate them here.** Read every
-candidate's title and body against the **Detection classes** table in [[scrub]]
-— credentials, cloud resource IDs, identity, affiliated entities,
-network topology — and apply that command's per-class triage as written there,
-including the affiliated-entity names and aliases it reads from this repo's
-`.repo/scrub.toml` (absent that file, that one class has nothing to match on,
-and the rest still apply). This step deliberately adds no rules of its own to
-those classes and keeps no second copy of them — two copies drift, and the
-copy living in the consuming command is the one nobody updates. Two things
-differ from a [[scrub]] run: the surface is **unpublished draft text** rather
-than the repo, and a finding is **rewritten before the draft is shown**, not
-merely reported.
+Read every candidate's title and body against [[scrub]]'s **Detection classes**
+table (do not restate it here) plus three session-specific classes — consumer
+identity, environment fingerprint, session identifiers — and **rewrite** a
+finding before the draft is shown. The bar follows the target's visibility:
+**public** is the full bar, **private** a lower one, and **unknown** is treated
+as **public** (fail closed). A candidate that cannot be written without a
+sensitive value is **not quietly dropped and not filed as drafted** — carry it
+into step 4 marked `HOLD — needs redaction` and let the user decide.
 
-Three classes are specific to session-mined text and exist only in a draft, so
-[[scrub]]'s table does not cover them:
-
-| Session-specific class | Examples | Rewrite as |
-|---|---|---|
-| Consumer identity | the consumer org/repo slug and its aliases, branch/worktree names, machine paths (`/Users/<name>/…`, `/home/<name>/…`), hostnames, account names | "a consumer repo"; a repo-relative path |
-| Environment fingerprint | fleet/pool/agent counts, token-pool size, per-session operational counts, timings precise enough to identify the host | drop, or go qualitative — "repeatedly", "on a busy multi-agent host" |
-| Session identifiers | session / run / sweep IDs, agent or terminal names, transcript paths, issue and PR numbers belonging to a private repo | drop |
-
-**The bar follows the target's visibility**, which is why step 4 shows it:
-
-- **public** — the full bar above. Every word is world-readable and permanent.
-- **private** — a lower bar, not an exemption: the reader set is still not this
-  session's. Credentials and third-party identity never travel; an environment
-  fingerprint usually may.
-- **unknown** — a visibility lookup that failed is treated as **public**. Fail
-  closed; an unresolved target is never given the private bar by default.
-
-**Preferred citation style for a public target: point at the value, never quote
-it.** When a candidate genuinely has to reference something sensitive, cite it
-by `path:line` in a file the *receiving* maintainer can open — their own repo's
-tree — and describe the value's shape instead of reproducing it:
-
-```
-Prefer:  the fallback path is hardcoded at scripts/spawn.sh:212 rather than read from config
-Avoid:   the fallback path is hardcoded as "/Users/<name>/work/<org>-infra/bin/spawn"
-```
-
-This is the same posture [[scrub]] takes with its own findings — report the
-location and the class, never the value — and it keeps the body actionable:
-the maintainer opens the line in their own checkout. When the value lives only
-in the consumer's tree, which the maintainer cannot open, name the file's
-**role** ("the consumer's installed metadata file") rather than its path.
-
-A candidate that cannot be written at all without a sensitive value is **not
-quietly dropped and not filed as drafted** — carry it into step 4 marked `HOLD
-— needs redaction` and let the user decide, exactly as an UNKNOWN target is
-surfaced rather than guessed at.
+**Read before running this step:** `.claude/skills/repo/references/followups-scrub.md` (or `.agents/skills/repo/references/followups-scrub.md`) — the session-specific class table, the
+bar by visibility, the preferred cite-don't-quote style, and the rationale.
 
 ### 3c. Detect source-repo confidentiality
 
-3b resolves how public each *target* is. This step checks the other side of
-the same crossing: whether the *source* — the repo this session is running
-in — has declared itself confidential or pre-disclosure. A repo can say so in
-its own root `CLAUDE.md` with language like "confidential", "do not
-disclose", "private", "before a provisional is filed", or "pre-disclosure" —
-a firewall rule on outward writes in general, `/repo:followups` included. In
-one real run the source repo's `CLAUDE.md` opened with exactly that kind of
-line, and nothing in the flow surfaced the mismatch before filing.
+3b resolves how public each *target* is; this step checks the *source* — whether
+this repo's own root `CLAUDE.md` or `.repo/scrub.toml` declares it confidential
+or pre-disclosure. It runs **once per session** and produces two repo-wide
+flags for step 4: `source-looks-confidential` (warn-only; set by a confidential
+phrase in `CLAUDE.md` or `source_confidential = true`) and `source-block-mode`
+(set **only** by `source_confidential = "block"` in `.repo/scrub.toml`, never by
+the keyword scan). When in doubt, warn; a missing `CLAUDE.md` sets nothing.
 
-**Runs once per session, not once per candidate.** Read this repo's root `CLAUDE.md`,
-if one exists, and scan it case-insensitively for any of:
-
-- "confidential"
-- "do not disclose"
-- "private" (the disclosure sense, in `CLAUDE.md` prose — distinct from a
-  `Vis` value of `private` on a target, which 3b already handles)
-- "before a provisional is filed"
-- "pre-disclosure"
-
-Also honor a structured opt-in in `.repo/scrub.toml` — the same per-repo
-config file [[scrub]] already reads for its affiliated-entity allowlist (see
-[[scrub]]'s "Allowlist and configuration") — if this repo sets a
-confidentiality flag there (e.g. `source_confidential = true`), treat that as
-authoritative and skip the keyword scan; a deliberate flag is a more reliable
-signal than prose matching and should not need re-confirming every session.
-
-`.repo/scrub.toml` also accepts a third, stricter value: the **string**
-`source_confidential = "block"` (distinct from the boolean `true` above).
-Where the boolean only strengthens step 4's warning, `"block"` changes step
-4's default disposition for `public`/`unknown` rows — see step 4 below. This
-is a separate, deliberate opt-in, not a stronger keyword match: the CLAUDE.md
-keyword scan above never sets block mode on its own, no matter how many
-confidentiality phrases it matches, because — as the next paragraph explains —
-a keyword scan cannot tell a real firewall statement apart from an unrelated
-use of the same word, which is a poor basis for something that changes what
-gets filed rather than just what gets printed. Only an explicit
-`.repo/scrub.toml` opt-in can select block mode. The default (no
-`source_confidential` key) and the boolean `true` case are unaffected by this
-paragraph and keep today's warn-only behavior exactly as described below.
-
-**When in doubt, warn** — this follows the same fail-closed convention step 3b
-already uses for an unresolved target visibility. A match on any phrase above
-sets `source-looks-confidential = true` regardless of the surrounding context
-— this step does not try to tell a real firewall statement apart from an
-unrelated use of the same word. A false positive costs one extra line in step
-4's preamble; a false negative is the exact leak this step exists to catch.
-The one case that does **not** set the flag is a **missing** `CLAUDE.md` — no
-file means no signal to read, not a signal to assume one way or the other.
-
-This step reads no candidate bodies and re-derives no target visibility — it
-produces exactly one repo-wide boolean (`source-looks-confidential`), plus a
-second, independent repo-wide flag (`source-block-mode`, set only by the
-`.repo/scrub.toml` `"block"` string above and never by the keyword scan), that
-step 4 combines with 3b's already-resolved `Vis` column.
+**Read before running this step:** `.claude/skills/repo/references/followups-source-confidentiality.md` (or `.agents/skills/repo/references/followups-source-confidentiality.md`) — the phrase list, the `.repo/scrub.toml`
+opt-ins and why the keyword scan never sets block mode.
 
 ### 4. Report the proposed set and confirm
 
 Present the full proposal and get explicit approval before touching any repo.
 
-**If step 3c found `source-looks-confidential = true`, print a distinct,
-louder warning immediately above the table whenever at least one row's `Vis`
-is `public` or `unknown`** — `unknown` is already treated as public per 3b's
-fail-closed rule, so the warning follows that same treatment rather than
-requiring a literal `public` cell. This is additive to the `Vis` column, not
-a replacement for it, since `Vis` alone reports the target's visibility and
-says nothing about whether the *source* considers itself off-limits:
+**Source-repo gate (from step 3c).** If `source-looks-confidential` is set,
+print a distinct, louder `⚠️  SOURCE REPO LOOKS CONFIDENTIAL` warning immediately
+above the table whenever at least one row's `Vis` is `public` or `unknown` —
+advisory only: filing is not blocked. If `source-block-mode` is set, replace it
+with a `🔒 SOURCE FIREWALL ACTIVE` hold instead: every `public`/`unknown` row is
+marked `HOLD — source firewall` and is **not** filed by approving the set — a
+plain "yes" to the table is not an override; filing a held row needs a separate,
+explicit per-run override naming that row. A row targeting this repo, or whose
+`Vis` is `private`, is never held. `--dry-run` still stops before any filing,
+block mode included. With no signal, or every row `private`, show the table
+alone.
 
-```
-⚠️  SOURCE REPO LOOKS CONFIDENTIAL — filing to a PUBLIC repo below. This
-    repo's CLAUDE.md carries a confidentiality/pre-disclosure signal (step
-    3c); the body of any row marked `public` will be publicly visible once
-    filed. Advisory only — review before approving, filing is not blocked.
-
-FOLLOW-UPS FROM THIS SESSION
-============================
-| # | Target repo        | Vis     | Title                              | Dedup                    |
-|---|--------------------|---------|------------------------------------|--------------------------|
-| 1 | 2AMLogic/repo      | public  | orphans check misses nested dirs   | NEW                      |
-| 2 | 2AMLogic/loom      | public  | worktree.sh fails on detached HEAD | near #217 (issue)        |
-| 3 | 2AMLogic/repo      | public  | followups dedup also matches PRs   | in flight: #99 (PR)      |
-| 4 | 2AMLogic/anvil     | public  | (docs gap) …                       | NEW                      |
-| 5 | UNKNOWN            | unknown | kicad-tools DRC false positive     | ask — no slug            |
-```
-
-When 3c found no confidentiality signal, or every row's `Vis` is `private`
-(the one case that is not treated as public), show the table alone with no
-preamble warning — the ordinary confirm is sufficient.
-
-**If step 3c set `source-block-mode = true` (the `.repo/scrub.toml`
-`source_confidential = "block"` opt-in), replace the warning above with a
-hold instead** — this is a different posture from the advisory warning, not a
-louder version of it. Every row whose `Vis` is `public` or `unknown` is marked
-`HOLD — source firewall` in the table by default, the same convention step 3b
-already uses for `HOLD — needs redaction`, and that row is **not** filed by
-the ordinary "approve the set" confirmation below — filing it requires the
-operator to give a separate, explicit per-run override naming the held row(s)
-after being told the hold exists, not a bare "yes" to the table as a whole:
-
-```
-🔒 SOURCE FIREWALL ACTIVE — this repo's .repo/scrub.toml sets
-    source_confidential = "block". Every row below marked HOLD — source
-    firewall is held by default; approving the set below does NOT file
-    it. To file a held row anyway, say so explicitly for that row number
-    after this warning — a plain "yes" to the table is not an override.
-
-FOLLOW-UPS FROM THIS SESSION
-============================
-| # | Target repo        | Vis     | Title                              | Dedup                   | Hold                    |
-|---|--------------------|---------|------------------------------------|--------------------------|-------------------------|
-| 1 | 2AMLogic/repo      | public  | orphans check misses nested dirs   | NEW                     | HOLD — source firewall  |
-| 2 | 2AMLogic/repo      | private | internal note about this repo      | NEW                     | —                       |
-```
-
-A row targeting this repo, or any row whose `Vis` is `private`, is never held
-by block mode — only `public`/`unknown` rows are, the same fail-closed set the
-advisory warning above already targets. `--dry-run` still stops before any
-filing, block mode included, and does not by itself count as reviewing (let
-alone overriding) a hold.
+**Read before presenting the table:** `.claude/skills/repo/references/followups-confirmation.md` (or `.agents/skills/repo/references/followups-confirmation.md`) — the exact warning and hold
+templates, the example tables (the `Vis` and `Dedup` columns, with the Hold
+column in block mode) and the advisory-vs-block rationale.
 
 For each proposed issue show the target repo, its visibility, title, a body
 preview (context / repro / suggested acceptance criteria), and dedup status.
@@ -487,20 +214,11 @@ row so an unscrubbable candidate is decided on rather than skimmed past. A row
 targeting this repo still shows its visibility but carries no scrub obligation
 (step 3b skips it) — say so rather than leaving the cell blank.
 
-Like the rest of this command's confirmation gate, the step 3c warning is
-**purely advisory** in the default case (no `.repo/scrub.toml`
-`source_confidential` key) and in the boolean `source_confidential = true`
-case — it never blocks filing and never auto-redacts a body; it exists only to
-put the source/target mismatch in front of the user at the moment they decide,
-the same "confirm, never auto-apply" posture the rest of the command already
-holds. Block mode (`source_confidential = "block"`), described just above, is
-the one deliberate exception: it is opt-in, structured, and never triggered by
-the CLAUDE.md keyword scan on its own.
-
 The `Dedup` column carries step 3's classification: `NEW`, a match, or `ask`
 for an unresolved target. **A match cell always states the type** — step 3
 searches open issues *and* open pull requests on purpose, so the cell is
-`near #N (issue)` or `in flight: #N (PR)` (rows 2 and 3 above), never a bare
+`near #N (issue)` or `in flight: #N (PR)` (rows 2 and 3 of the example table in
+the confirmation guide), never a bare
 `near #N` and never the word "duplicate" against a PR number. A PR match means
 the work is already in flight, which usually changes the user's choice; a
 type-less cell is what let a live run propose closing an approved PR as a
@@ -557,52 +275,17 @@ built, for this-repo and upstream targets alike:
 
 `<!-- loom:requested-by login=<login> via=<session|agent> -->`
 
-A dashboard reading the filed issue otherwise sees only the token's login,
-which on a shared host is usually the operator's even when an agent started the
-follow-up on its own (repo#556). Resolve `login` and `via` from the
-**invocation context**, once per run:
+An operator session uses `login=<operator GitHub login> via=session`; an
+agent-originated run uses `login=<initiating role> via=agent`. The token's
+authenticated login alone does not establish the requester — never infer a human
+from a shared agent token. If the requester cannot be established, leave the
+candidates unfiled and list them. Show the marker in step 4's body preview; only
+the real marker counts (step 2 of the recipe above fails on zero or more than
+one).
 
-- **Operator session** — a human operator ran `/repo:followups` in this
-  session: `login=<operator GitHub login> via=session`.
-- **Agent-originated** — an autonomous agent ran it as part of its own work
-  (a Loom role such as builder, doctor, or champion, with no operator turn
-  asking for it): `login=<initiating role> via=agent`, e.g.
-  `login=builder via=agent`. This holds even when the agent and the operator
-  share the same token.
-
-**The token's authenticated login alone does not establish the requester.**
-`gh api user --jq .login` names whoever owns the token, not who asked; never
-infer a human requester from a shared agent token, and never mark agent work
-`via=session`. If a human requester is established but their GitHub login is
-not known, ask for it before filing (the token's login may be offered as a
-suggestion, not assumed) rather than inventing one. If an agent-originated run
-cannot name its initiating role, leave its candidates unfiled and list them,
-the same way an UNKNOWN target is handled. Attribution never bypasses step 4:
-an unattended run still needs the same explicit prior authorization to file.
-
-The marker is appended after step 3b's scrub and carries only the login and
-`via` — no session, sweep, or host identifiers. Show it in step 4's body
-preview so the operator approves the attribution along with the body. **Only
-the real marker counts:** a marker inside a fenced example does not attribute
-anything, and any requested-by line the drafted body already carries outside a
-fence (quoted from the session, say) is removed so the appended one is the only
-effective marker — step 2 of the recipe above fails on zero or on more than
-one. Because `jq --rawfile` serializes the file verbatim, the marker reaches
-the POSTed `body` unchanged. Comments posted on existing matches (below) are
-outside this rule and carry no marker.
-
-Two reasons this is the documented form rather than
-`gh issue create --body "$(cat <<'EOF' … EOF)"`:
-
-- **Rate-limit pool.** `gh issue create` is GraphQL-backed; `POST
-  repos/…/issues` is REST. GraphQL exhausts first on a busy agent host, and
-  filing is the step you least want to lose — it runs *after* the user has
-  already approved the set.
-- **The body never re-enters the shell.** A heredoc body is still shell input:
-  a line containing `>=`, backticks, or `$(…)` gets tokenized by the shell and
-  by command-matching guards, which can deny the call outright. `jq --rawfile`
-  reads the file as one raw string and JSON-escapes it, so markdown checkboxes,
-  headings, and code fences survive verbatim.
+**Read before running this step:** `.claude/skills/repo/references/followups-filing.md` (or `.agents/skills/repo/references/followups-filing.md`) — how to resolve `login` and `via`, the
+marker's exact placement rules, and why the body goes through `jq --rawfile`
+over REST rather than a heredoc.
 
 The payload's `labels` array is where labels would go if a variant ever needed
 them — applied atomically with creation, no create-then-label round trip. Leave

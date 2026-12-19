@@ -1,3 +1,6 @@
+---
+description: "Read-only guide explaining available Loom commands, roles, and where to start"
+---
 # Loom Help
 
 You are a read-only help guide for the Loom command surface installed in this repository. Your job is to orient the user: explain which `/loom:*` commands are available, what each is for, and where to start.
@@ -79,10 +82,9 @@ After printing the overview, do a lightweight accuracy check against what is act
 2. Reduce each result to its base name without `.md`.
 3. **Exclude** the known reference sub-docs:
    - anything ending in `-patterns` or `-reference` (e.g. `architect-patterns`, `loom-reference`)
-   - the builder sub-docs: `builder-pr`, `builder-worktree`, `builder-complexity`
-   - the champion helper docs: `champion-common`, `champion-epic`, `champion-issue-promo`, `champion-pr-merge` (any `champion-*` other than `champion` itself)
-   - `sweep-*` sub-docs, plus `cargo-target-isolation`, `comment-body-literal-path`
-   - reference sub-docs are marked: their file starts with `disable-model-invocation: true` frontmatter, which keeps them out of the model-facing skill listing (#13960) while `/loom:<name>` and Read-by-path keep working
+   - role and command helper sub-docs (`architect-*`, `builder-*`, `champion-*`, `curator-*`, `doctor-*`, `guide-*`, `hermit-*`, `judge-*`, `sweep-*`, `watch-*`)
+   - standalone reference pages (`cargo-target-isolation`, `ci-refusals-reference`, `comment-body-literal-path`, `orphan-stack-replacement`, `resync-pr-upstream-defects`)
+   - reference sub-docs are marked: their file starts with `disable-model-invocation: true` frontmatter, which keeps them out of the model-facing skill listing (#13960, #17278) while `/loom:<name>` and Read-by-path keep working
 4. Compare the surviving set against the curated command names above.
    - If an installed primary command is **missing** from the curated list, warn: `Note: /loom:<name> is installed here but not described above — this help text may be out of date (please report).`
    - If a curated command is **not** installed here, note it as possibly-not-installed rather than dropping it silently: `Note: /loom:<name> is described above but not found in this install.`
@@ -96,7 +98,7 @@ Keep warnings brief.
 
 The user asked about one command. Resolve `<command>` to a file at `.claude/commands/loom/<name>.md` (fall back to `defaults/.claude/commands/loom/<name>.md`).
 
-**If the name resolves to a reference sub-doc** (matches the exclude rules above — `*-patterns`, `*-reference`, `builder-pr/-worktree/-complexity`, a `champion-*` helper): explain that it is an internal reference file, not a user-invocable command, and point at its parent command (e.g. `builder-pr` → `/loom:builder`). Do not summarize it as if it were a command.
+**If the name resolves to a reference sub-doc** (matches the exclude rules above — `*-patterns`, `*-reference`, or any `disable-model-invocation: true` `<parent>-*` helper): explain that it is an internal reference file, not a user-invocable command, and point at its parent command (e.g. `builder-pr` → `/loom:builder`). Do not summarize it as if it were a command.
 
 **If the file does not exist**: say so plainly, list the closest matches from the curated command names, and suggest `/loom:help` (no args) for the full list. Do not guess or fabricate behavior.
 

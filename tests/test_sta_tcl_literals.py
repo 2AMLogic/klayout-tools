@@ -263,6 +263,8 @@ def test_stubbed_paramod_toplevel_reaches_link_design_literal(tmp_path, monkeypa
     report = run_place_and_route(request_path)
 
     assert report["stage_reached"] == "route"
+    assert Path(report["def_path"]).is_file()
+    assert Path(report["verilog_path"]).is_file()
     floorplan_script = _stage_script(request_path, "floorplan", paramod_top)
     lines = _script_lines(floorplan_script)
     link_design_line = f"link_design {paramod_tcl}"
@@ -272,6 +274,7 @@ def test_stubbed_paramod_toplevel_reaches_link_design_literal(tmp_path, monkeypa
     write_db_line = next(ln for ln in lines if ln.startswith("write_db "))
     assert write_db_line.startswith("write_db ")
     assert f"{paramod_tcl}_floorplan.odb" in write_db_line
+    assert Path(floorplan_script).with_name(f"{paramod_top}_floorplan.odb").is_file()
 
 
 @_LIVE_ONLY

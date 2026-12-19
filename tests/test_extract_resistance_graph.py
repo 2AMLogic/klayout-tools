@@ -449,8 +449,8 @@ def test_unknown_role_and_bad_cut_area_are_caller_errors():
 # `klt extract --resistance-graph` resolves each landing's per-cut resistance
 # from the deck when `--resistance-graph-r-cut` is not given: poly->metal0
 # from `ParasiticsDeck.poly_contact` (sky130: 152 ohm nominal), metal{i}->
-# metal{i+1} from `cuts` (sky130 mcon: 9.3 ohm), and a landing type the deck
-# does not curate keeps `via_resistance_unknown` / `unsupported`.
+# metal{i+1} from `cuts` (sky130 mcon: 9.3 ohm). The sg13g2 rows and the
+# `via_resistance_unknown` fallback: `tests/test_sg13g2_cut_resistance.py`.
 
 _SKY130_POLY_RS = 48.2  # sky130 PARASITICS poly sheet resistance
 _SKY130_LI1_RS = 12.8
@@ -521,31 +521,6 @@ def test_mixed_contact_report_is_byte_identical_across_runs(tmp_path):
     first, _ = _mixed_graph(tmp_path, None)
     second, _ = _mixed_graph(tmp_path, None)
     assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
-
-
-def _uncurated_report(tmp_path, builder, deck):
-    from test_extract import _write_gds, run_extract
-
-    path = _write_gds(builder(), tmp_path / "uncurated.gds")
-    report = run_extract(
-        path,
-        deck,
-        output=str(tmp_path / "uncurated.spice"),
-        parasitics=True,
-        resistance_graph=True,
-    )
-    (entry,) = report["parasitics"]["nets"]
-    return entry, entry["resistance_graph"]
-
-
-def test_uncurated_inter_metal_cut_keeps_the_unknown_via_diagnostic(tmp_path):
-    """sg13g2 publishes no `cuts` at all: the metal0->metal1 landing stays
-    unknown and the net `unsupported`."""
-    from helpers.resistance_graph_fixtures import make_sg13g2_two_level_layout
-
-    _, graph = _uncurated_report(tmp_path, make_sg13g2_two_level_layout, "sg13g2")
-    assert graph["status"] == "unsupported"
-    assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
 
 
 def test_cut_resistance_resolver_order_and_coverage():

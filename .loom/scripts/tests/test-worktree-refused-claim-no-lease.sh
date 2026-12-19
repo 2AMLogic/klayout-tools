@@ -476,6 +476,30 @@ for mode in ordinary sparse full; do
     else fail "$mode: rc=$RC leases=$(lease_calls)"; cat "$LOG" "$TMP/out.log"; fi
 done
 
+echo "Test 41: #17345 minimal Builder worktree.sh --json <N> --require-ownership pipeline works against real helper with spaced LOOM_WORKTREE_ROOT"
+MIN_BUILDER_MD="$SCRIPTS_DIR/../roles/minimal/builder.md"
+# shellcheck disable=SC2016
+BUILDER_WT_CMD="$(sed -n 's/.*`\(WORKTREE=".*&& cd "\$WORKTREE"\)`.*/\1/p' "$MIN_BUILDER_MD" | sed 's/<N>/532/g')"
+if [[ -z "$BUILDER_WT_CMD" ]]; then
+    fail "could not extract WORKTREE pipeline from $MIN_BUILDER_MD"
+else
+    : > "$LOG"; RC=0
+    (
+        export LOOM_WORKTREE_ROOT="$TMP/wt root with spaces"
+        WORKTREE=""
+        eval "$BUILDER_WT_CMD"
+        printf 'verified no-op\n' > "$WORKTREE/.no-changes-needed"
+        [[ "$(pwd -P)" == "$(cd "$WORKTREE" && pwd -P)" ]]
+        [[ "$WORKTREE" == "$TMP/wt root with spaces/"*"/issue-532" ]]
+        [[ "$(git rev-parse --abbrev-ref HEAD)" == "feature/issue-532" ]]
+    ) >"$TMP/out532.log" 2>&1 || RC=$?
+    if [[ "$RC" -eq 0 ]] && compgen -G "$TMP/wt root with spaces/*/issue-532/.no-changes-needed" >/dev/null && asked_strict_once 532; then
+        pass "minimal Builder pipeline enters spaced worktree and writes .no-changes-needed"
+    else
+        fail "minimal Builder pipeline failed (rc=$RC)"; cat "$LOG" "$TMP/out532.log"
+    fi
+fi
+
 echo
 echo "Tests run: $TESTS_RUN, failed: $TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]

@@ -23,6 +23,15 @@
 # These are the same three codes /repo:update-tools already documents for Loom's
 # resync, so a caller can drive either tool with one branch.
 #
+# LINKED CONSUMERS (INSTALLER-CONTRACT.md L7, repo#880) write nothing here. When
+# .repo/install-metadata.json records `"mode": "linked"`, the installed surfaces
+# are symlinks into the machine's link root and the version in force is whatever
+# the channel points at: this script exits 0 with "linked: nothing to refresh"
+# when the consumer's layout_version matches the channel's, 2 when it differs
+# (re-link with `install.sh --link`), and 1 when the channel is missing from the
+# link root. In copy mode, a destination reached through a symlinked parent
+# directory is skipped by name for the same reason — see sync_one().
+#
 # WHAT IT TOUCHES — the pure-copy surface map install.sh writes, plus ONE
 # targeted field edit (not a copy — see the CLAUDE.md entry under OUT OF SCOPE
 # below for the split) it shares with install.sh:
@@ -123,6 +132,9 @@
 
 set -uo pipefail
 
+# An exported CDPATH redirects each relative `cd` below to a same-named directory on that path and echoes it into the capture (repo#926).
+unset CDPATH
+
 RED=''; GREEN=''; BLUE=''; YELLOW=''; NC=''
 if [[ -t 1 ]]; then
   RED='\033[0;31m'; GREEN='\033[0;32m'; BLUE='\033[0;34m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -215,6 +227,43 @@ SKILL_ROOT="$TARGET/.claude/skills/repo"
 METADATA="$SKILL_ROOT/install-metadata.json"
 SIDECAR="$SKILL_ROOT/.install-local.json"
 
+# ---------------------------------------------------------------------------
+# Linked mode (INSTALLER-CONTRACT.md L7, repo#880). Decided BEFORE the copy-mode
+# metadata is consulted: in a linked consumer .claude/skills/repo is a committed
+# symlink into a channel, so the copy-mode metadata does not exist there — and
+# any write this script made would land in the link root, which is read-only to
+# sessions and shared by every consumer on the machine. There is nothing to
+# refresh: the payload a linked consumer runs IS the channel's version tree, and
+# moving that is `install.sh --host --activate`. Re-linking is the consumer's
+# one action, and only when the SET OF LINKS (layout_version) changed.
+#
+# Writes nothing on any path. Exit 0 = layouts agree ("linked: nothing to
+# refresh"); 2 = they differ (re-link); 1 = the channel is missing from the
+# link root (host-install it first). --dry-run reports identically.
+# ---------------------------------------------------------------------------
+LINKED_METADATA="$TARGET/.repo/install-metadata.json"
+if [[ -f "$LINKED_METADATA" && "$(json_string "$LINKED_METADATA" mode)" == linked ]]; then
+  LINK_ROOT="$(json_string "$LINKED_METADATA" link_root)"
+  LINK_CHANNEL="$(json_string "$LINKED_METADATA" channel)"
+  LINK_LAYOUT="$(json_number "$LINKED_METADATA" layout_version)"
+  [[ -n "$LINK_LAYOUT" ]] || LINK_LAYOUT="(none)"
+  LINK_CHANNEL_HOME="$LINK_ROOT/repo/$LINK_CHANNEL"
+  if [[ -z "$LINK_ROOT" || -z "$LINK_CHANNEL" || ! -e "$LINK_CHANNEL_HOME/VERSION" ]]; then
+    die "Linked consumer, but the channel '$LINK_CHANNEL' is missing from the link root (expected $LINK_CHANNEL_HOME/VERSION).
+        Nothing was written. Host-install it on this machine: install.sh --host --root $(printf %q "${LINK_ROOT:-<link-root>}") --channel $(printf %q "$LINK_CHANNEL")"
+  fi
+  LINK_CHANNEL_LAYOUT="$(tr -d '[:space:]' <"$LINK_CHANNEL_HOME/layout_version" 2>/dev/null)"
+  [[ -n "$LINK_CHANNEL_LAYOUT" ]] || LINK_CHANNEL_LAYOUT="(none)"
+  if [[ "$LINK_LAYOUT" != "$LINK_CHANNEL_LAYOUT" ]]; then
+    echo -e "${RED}✗ Linked consumer: layout_version differs — this repo was linked at $LINK_LAYOUT, channel '$LINK_CHANNEL' on this machine is $LINK_CHANNEL_LAYOUT. Nothing was written.
+  Re-link to adopt the channel's layout: <source>/install.sh --link=$(printf %q "$LINK_CHANNEL") --root $(printf %q "$LINK_ROOT") $(printf %q "$TARGET")${NC}" >&2
+    exit 2
+  fi
+  LINK_CHANNEL_VERSION="$(tr -d '[:space:]' <"$LINK_CHANNEL_HOME/VERSION" 2>/dev/null)"
+  echo -e "${GREEN}✓ linked: nothing to refresh${NC} (linked at layout $LINK_LAYOUT; channel '$LINK_CHANNEL' at $LINK_CHANNEL_HOME is $LINK_CHANNEL_VERSION)"
+  exit 0
+fi
+
 # Same markers install.sh/uninstall.sh use for the CLAUDE.md REPO-SKILLS block
 # (install.sh:68-69, uninstall.sh:21-22) — not hoisted into a shared lib, so
 # redefined identically here, same as those two already do independently.
@@ -239,6 +288,21 @@ fi
 if [[ ! -f "$METADATA" ]]; then
   die "No Repo Skills install found in $TARGET (expected .claude/skills/repo/install-metadata.json).
        resync refreshes an existing install; run <source>/install.sh '$TARGET' to install it first."
+fi
+
+if [[ ! -r "$METADATA" ]] || ! cat "$METADATA" >/dev/null 2>&1; then
+  die "Cannot read $METADATA — refusing to resync with default install options.
+       Nothing was written. Fix permissions on .claude/skills/repo/install-metadata.json or re-run <source>/install.sh '$TARGET'."
+fi
+
+if have_jq; then
+  if ! jq -se 'length == 1 and (.[0] | type == "object")' "$METADATA" >/dev/null 2>&1; then
+    die "Cannot parse $METADATA as a JSON object — refusing to resync with default install options.
+       Nothing was written. Repair .claude/skills/repo/install-metadata.json or re-run <source>/install.sh '$TARGET'."
+  fi
+elif ! grep -q '[^[:space:]]' "$METADATA" 2>/dev/null; then
+  die "Cannot parse $METADATA (file is empty) — refusing to resync with default install options.
+       Nothing was written. Repair .claude/skills/repo/install-metadata.json or re-run <source>/install.sh '$TARGET'."
 fi
 
 # ---------------------------------------------------------------------------
@@ -344,8 +408,13 @@ if [[ -f "$SOURCE_ROOT/lib/resync-ignore.sh" ]]; then
   # shellcheck source=../../lib/resync-ignore.sh
   source "$SOURCE_ROOT/lib/resync-ignore.sh"
   resync_ignore_load "$TARGET"
-elif [[ -s "$TARGET/.claude/skills/repo/resync-ignore" ]]; then
-  die "$TARGET/.claude/skills/repo/resync-ignore declares repo-owned paths, but $SOURCE_ROOT/lib/resync-ignore.sh
+elif [[ -s "$TARGET/.claude/skills/repo/resync-ignore" || -s "$TARGET/.repo/resync-ignore" ]]; then
+  # The lib is absent here, so both pin-list locations are spelled literally.
+  _old_pin_lists=""
+  for _old_pin_rel in .claude/skills/repo/resync-ignore .repo/resync-ignore; do
+    [[ -s "$TARGET/$_old_pin_rel" ]] && _old_pin_lists+="${_old_pin_lists:+, }$TARGET/$_old_pin_rel"
+  done
+  die "$_old_pin_lists declares repo-owned paths, but $SOURCE_ROOT/lib/resync-ignore.sh
        is missing — that clone predates the pin list and would overwrite every pinned file.
        Pull that clone (or pass --source /path/to/a/current/repo-skills) and retry. Nothing was written."
 else
@@ -355,6 +424,23 @@ else
   resync_ignore_is_pinned() { return 1; }
   resync_ignore_warn_dead_pins() { return 0; }
 fi
+
+# The pin list(s) a `pinned` report line names — the file(s) that actually exist
+# in the target, joined with ", " by the lib's ONE shared formatter
+# (resync_ignore_pin_lists_txt), the same function install.sh's and
+# uninstall.sh's diagnostics call. Computed once. A `--source` clone older than
+# that formatter still ships resync_ignore_pin_lists(), so its list is joined
+# here the same way rather than misreported; with neither, fall back to the
+# legacy path.
+RESYNC_PIN_LISTS_TXT=""
+if declare -F resync_ignore_pin_lists_txt >/dev/null; then
+  RESYNC_PIN_LISTS_TXT="$(resync_ignore_pin_lists_txt "$TARGET")"
+elif declare -F resync_ignore_pin_lists >/dev/null; then
+  while IFS= read -r _pin_list_rel; do
+    [[ -n "$_pin_list_rel" ]] && RESYNC_PIN_LISTS_TXT+="${RESYNC_PIN_LISTS_TXT:+, }$_pin_list_rel"
+  done < <(resync_ignore_pin_lists "$TARGET")
+fi
+[[ -n "$RESYNC_PIN_LISTS_TXT" ]] || RESYNC_PIN_LISTS_TXT="$RESYNC_IGNORE_REL"
 
 # The CLAUDE.md marker-block surgery primitive (repo#38) — the only sanctioned
 # way to touch the REPO-SKILLS block, shared with install.sh/uninstall.sh.
@@ -433,6 +519,10 @@ plan() {  # <source-rel> <dest-rel> <exec:0|1> [transform: render|codex-skill|co
 }
 
 plan "skills/repo/SKILL.md"                 ".claude/skills/repo/SKILL.md"                    0
+for _ref in "$SOURCE_ROOT"/skills/repo/references/*.md; do
+  [[ -f "$_ref" ]] || continue
+  plan "skills/repo/references/$(basename "$_ref")" ".claude/skills/repo/references/$(basename "$_ref")" 0
+done
 # Only planned when the recorded install decision says the guard was actually
 # installed (repo#490) — a target that deferred to another tool's guard at
 # install time (GUARD_HOOK_INSTALLED=false) never had this file, and a resync
@@ -495,6 +585,10 @@ if [[ "$CODEX_EMITTER" == true ]] && codex_skill_is_managed "$TARGET/$CODEX_SKIL
     die "The source cannot safely migrate local Codex references. Update the source clone and retry."
   fi
   plan "skills/repo/SKILL.md" "$CODEX_SKILL_REL/SKILL.md" 0 codex-skill
+  for _ref in "$SOURCE_ROOT"/skills/repo/references/*.md; do
+    [[ -f "$_ref" ]] || continue
+    plan "skills/repo/references/$(basename "$_ref")" "$CODEX_REFERENCES_REL/$(basename "$_ref")" 0
+  done
   while IFS= read -r cmd; do
     [[ -n "$cmd" ]] || continue
     # Per-command skills (repo#676). A repo-<verb> dir someone else authored
@@ -544,7 +638,7 @@ sync_one() {  # <source-rel> <dest-rel> <exec:0|1> <transform>
   # retired" a clean `pinned` line rather than a confusing `skipped (no
   # counterpart in source)` one.
   if resync_ignore_is_pinned "$2"; then
-    N_PINNED=$((N_PINNED + 1)); report "pinned" "$YELLOW" "$2" "repo-owned via $RESYNC_IGNORE_REL"; return
+    N_PINNED=$((N_PINNED + 1)); report "pinned" "$YELLOW" "$2" "repo-owned via $RESYNC_PIN_LISTS_TXT"; return
   fi
 
   if [[ ! -f "$src" ]]; then
@@ -555,6 +649,23 @@ sync_one() {  # <source-rel> <dest-rel> <exec:0|1> <transform>
   # contract dogfooding depends on.
   if [[ -L "$dst" ]]; then
     N_SKIPPED=$((N_SKIPPED + 1)); report "skipped" "$YELLOW" "$2" "symlinked (dev-mode install)"; return
+  fi
+  # A symlinked PARENT (repo#880). The check above covers a destination that is
+  # itself a link; it does not cover a DIRECTORY on the way to the destination
+  # being one. In a linked consumer .claude/skills/repo points into the link
+  # root, so a write "into" it would land in the read-only tree every consumer
+  # on the machine shares — and a resync that can write there is not a refresh
+  # of this repo. Walk every component between the target root and the
+  # destination's directory; any link skips the file, under --dry-run too.
+  if [[ "$2" == */* ]]; then
+    local _rel_dir="${2%/*}" _probe="$TARGET" _comp
+    IFS='/' read -ra _sync_parents <<<"$_rel_dir"
+    for _comp in "${_sync_parents[@]}"; do
+      _probe="$_probe/$_comp"
+      if [[ -L "$_probe" ]]; then
+        N_SKIPPED=$((N_SKIPPED + 1)); report "skipped" "$YELLOW" "$2" "symlinked parent (${_probe#"$TARGET"/} is a link)"; return
+      fi
+    done
   fi
 
   if [[ "$DRY_RUN" == true ]]; then
@@ -755,14 +866,14 @@ if declare -F retire_owned_installed_files >/dev/null; then
     if [[ -e "$TARGET/$_retired_rel" || -L "$TARGET/$_retired_rel" ]] && resync_ignore_is_pinned "$_retired_rel"; then
       N_PINNED=$((N_PINNED + 1))
       RETIRED_PATHS+=("$_retired_rel")
-      report "pinned" "$YELLOW" "$_retired_rel" "repo-owned via $RESYNC_IGNORE_REL"
+      report "pinned" "$YELLOW" "$_retired_rel" "repo-owned via $RESYNC_PIN_LISTS_TXT"
     fi
   done
   if [[ "$CODEX_MANAGED" == true ]]; then
     _retired_skill="$RETIRED_CODEX_SKILL_DIR/SKILL.md"
     if codex_skill_is_managed "$TARGET/$_retired_skill" --include-pinned && resync_ignore_is_pinned "$_retired_skill"; then
       N_PINNED=$((N_PINNED + 1))
-      report "pinned" "$YELLOW" "$_retired_skill" "repo-owned via $RESYNC_IGNORE_REL"
+      report "pinned" "$YELLOW" "$_retired_skill" "repo-owned via $RESYNC_PIN_LISTS_TXT"
     fi
   fi
   _retired_status=0
@@ -800,7 +911,7 @@ report_codex_removal() {
 report_legacy_reference() {
   if [[ "$1" == pinned ]]; then
     N_PINNED=$((N_PINNED + 1))
-    report "pinned" "$YELLOW" "$2" "repo-owned via $RESYNC_IGNORE_REL"
+    report "pinned" "$YELLOW" "$2" "repo-owned via $RESYNC_PIN_LISTS_TXT"
   else
     report_codex_removal "$2" "pre-#676 layout; now the repo-<verb> skills"
   fi
@@ -829,7 +940,7 @@ if [[ -n "$CODEX_ROOT" ]]; then
     _skill_rel="${_d#"$TARGET"/}/SKILL.md"
     if resync_ignore_is_pinned "$_skill_rel"; then
       N_PINNED=$((N_PINNED + 1))
-      report "pinned" "$YELLOW" "$_skill_rel" "repo-owned via $RESYNC_IGNORE_REL"
+      report "pinned" "$YELLOW" "$_skill_rel" "repo-owned via $RESYNC_PIN_LISTS_TXT"
       continue
     fi
     if [[ "$DRY_RUN" != true ]] && ! rm -rf -- "$_d"; then

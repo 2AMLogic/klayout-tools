@@ -8,7 +8,9 @@ net pairs with the other fragment, and the rest of the circuit matches -- so
 the run reported ``status: "match"``. ``klt lvs`` now reads the two compared
 top circuits after the compare and reports the open pin itself, as one
 ``pin.open`` error that forces ``"mismatch"``. Lives apart from
-``test_lvs.py`` to respect the file-size ratchet.
+``test_lvs.py`` to respect the file-size ratchet, as do the rules for a
+layout flatten (``test_lvs_open_top_level_pin_flatten.py``) and for
+``options.anchor_top_level_pins`` (``test_lvs_open_top_level_pin_anchored.py``).
 """
 
 from __future__ import annotations
@@ -23,8 +25,7 @@ import test_lvs as base
 import test_lvs_regular_array as ra
 from klayout_tools.cli import lvs_cmd
 from klayout_tools.lvs import run_lvs
-from klayout_tools.lvs_base import CATEGORY_HINTS_REJECTED, STATUS_INCONCLUSIVE
-from klayout_tools.lvs_mismatch import _mismatch
+from klayout_tools.lvs_base import STATUS_INCONCLUSIVE
 from klayout_tools.lvs_pin_interface import _open_top_level_pin_findings
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -70,7 +71,6 @@ def _check(
     reference_netlist: kdb.Netlist,
     *,
     status: str = "match",
-    mismatches: list[dict] | None = None,
 ) -> list[dict]:
     """The rule on the two netlists' ``TOP`` circuits, as ``run_lvs`` hands
     them to it once the compare has run. The netlists stay alive for the
@@ -79,7 +79,6 @@ def _check(
         layout_netlist.circuit_by_name("TOP"),
         reference_netlist.circuit_by_name("TOP"),
         status,
-        mismatches or [],
     )
 
 
@@ -89,17 +88,10 @@ def _findings(
     reference_text: str,
     *,
     status: str = "match",
-    mismatches: list[dict] | None = None,
 ) -> list[dict]:
     layout = _read(tmp_path / "layout.spice", layout_text)
     reference = _read(tmp_path / "ref.spice", reference_text)
-    return _check(layout, reference, status=status, mismatches=mismatches)
-
-
-def _rejected(details: dict | None) -> dict:
-    return _mismatch(
-        CATEGORY_HINTS_REJECTED, "error", "refused", "both", details=details
-    )
+    return _check(layout, reference, status=status)
 
 
 def test_open_layout_pin_is_one_error_naming_the_pin_and_both_nets(tmp_path):
@@ -162,32 +154,6 @@ def test_nothing_is_reported_unless_only_the_layout_pin_is_open(
     ``options.anchor_top_level_pins``) are left alone, and so is a layout
     pin that touches anything at all."""
     assert _findings(tmp_path, layout_text, reference_text) == []
-
-
-@pytest.mark.parametrize(
-    ("mismatches", "reported"),
-    [
-        ([], ["IN"]),
-        ([_rejected({"anchored_top_level_pin": "IN"})], []),
-        ([_rejected({"anchored_top_level_pin": "OUT"})], ["IN"]),
-        ([_rejected(None)], ["IN"]),
-        ([_rejected({"derived_net_anchor": "connectivity_refinement"})], ["IN"]),
-    ],
-    ids=[
-        "no-refusal",
-        "this-pins-anchor-refused",
-        "another-pins-anchor-refused",
-        "hand-written-hint-refused",
-        "derived-anchor-refused",
-    ],
-)
-def test_a_refused_pin_anchor_is_not_reported_twice(tmp_path, mismatches, reported):
-    """Only the refusal of *this* pin's top-level pin anchor suppresses the
-    finding: that ``hints.rejected`` entry names the pin already. A refused
-    hand-written hint or derived anchor names nets, not the open pin."""
-    findings = _findings(tmp_path, _OPEN_LAYOUT, _REFERENCE, mismatches=mismatches)
-
-    assert [entry["details"]["pin"] for entry in findings] == reported
 
 
 def test_an_inconclusive_compare_reports_nothing(tmp_path):
@@ -382,24 +348,6 @@ def test_open_layout_pin_is_a_mismatch_naming_the_pin_and_both_nets(
     assert entry["net"] == {"layout": "IN", "reference": "IN"}
     assert entry["details"] == {"pin": "IN"}
     assert report["options"].get("derive_net_anchors", False) is (options == _DERIVE)
-    base._assert_lvs_report_conforms(report)
-
-
-def test_a_refused_pin_anchor_is_reported_once_without_pin_open(tmp_path, capsys):
-    gds = _open_pin_gds(tmp_path / "open.gds")
-
-    exit_code, report = ra._two_buffer_lvs(
-        tmp_path, capsys, gds, anchor_top_level_pins=True
-    )
-
-    assert exit_code == lvs_cmd.EXIT_MISMATCH == 3
-    assert report["status"] == "mismatch"
-    (rejected,) = [
-        m for m in report["mismatches"] if m["category"] == CATEGORY_HINTS_REJECTED
-    ]
-    assert rejected["details"] == {"anchored_top_level_pin": "IN"}
-    assert _open_errors(report) == []
-    assert _OPEN not in report["category_counts"]
     base._assert_lvs_report_conforms(report)
 
 

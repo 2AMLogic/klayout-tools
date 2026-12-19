@@ -19,6 +19,7 @@ from helpers.subprocess_fakes import fake_completed, uploaded_request_of
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_capacity import CapacityWait, CapacityWaitObserved
+from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
 from test_sim_batch import (
     _SET_MEASUREMENT,
     _batch_request,
@@ -82,10 +83,13 @@ def _done(runner: _FakeRunner, refusals: int = 0) -> _FakeRunner:
 
 def _on_clock(monkeypatch, clock: _FakeClock) -> None:
     """``sim_batch``'s clock and backoff jitter on ``clock``. The jitter is
-    pinned high, so a backoff is exactly its nominal delay."""
+    pinned high, so a backoff is exactly its nominal delay. The capacity-wait
+    environment default (issue #9930) is cleared, like a host's job ceiling:
+    a case that means it sets it after this, through ``_run_single(env=...)``."""
     monkeypatch.setattr(sb, "time", _SbTime(clock))
     monkeypatch.setattr(sb.random, "random", lambda: 1.0)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+    monkeypatch.delenv(CAPACITY_WAIT_ENV, raising=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -152,10 +156,15 @@ def test_an_exhausted_budget_raises_and_reports_nothing(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def _run_single(tmp_path, monkeypatch, runner, clock, *, wait_s=None, flag=None):
-    """One one-corner batch job through ``sim.run_sim``; returns its report."""
+def _run_single(
+    tmp_path, monkeypatch, runner, clock, *, wait_s=None, flag=None, env=None
+):
+    """One one-corner batch job through ``sim.run_sim``; returns its report.
+    ``env`` sets ``$KLT_BATCH_CAPACITY_WAIT_S`` and nothing else (#9930)."""
     monkeypatch.setattr(sb, "_run_subprocess", runner)
     _on_clock(monkeypatch, clock)
+    if env is not None:
+        monkeypatch.setenv(CAPACITY_WAIT_ENV, env)
     request = _batch_request(tmp_path)
     if wait_s is not None:
         request["batch"]["capacity_wait_s"] = wait_s
@@ -164,14 +173,21 @@ def _run_single(tmp_path, monkeypatch, runner, clock, *, wait_s=None, flag=None)
 
 
 @pytest.mark.parametrize(
-    ("wait_s", "flag", "expected"),
+    ("wait_s", "flag", "env", "expected"),
     [
-        (None, None, _wait()),
-        (600, None, _wait(requested_s=600.0, source="request")),
-        (0, None, _wait(source="request")),
-        (300, 600, _wait(requested_s=600.0, source="flag")),
-        (600, 0, _wait(source="flag")),
-        (None, 45.5, _wait(requested_s=45.5, source="flag")),
+        (None, None, None, _wait()),
+        (600, None, None, _wait(requested_s=600.0, source="request")),
+        (0, None, None, _wait(source="request")),
+        (300, 600, None, _wait(requested_s=600.0, source="flag")),
+        (600, 0, None, _wait(source="flag")),
+        (None, 45.5, None, _wait(requested_s=45.5, source="flag")),
+        (None, None, "600", _wait(requested_s=600.0, source="env")),
+        (None, None, "0", _wait(source="env")),
+        (600, None, "45", _wait(requested_s=600.0, source="request")),
+        (0, None, "600", _wait(source="request")),
+        (300, 600, "45", _wait(requested_s=600.0, source="flag")),
+        (600, 0, "600", _wait(source="flag")),
+        (None, 45.5, "600", _wait(requested_s=45.5, source="flag")),
     ],
     ids=[
         "omitted",
@@ -180,10 +196,17 @@ def _run_single(tmp_path, monkeypatch, runner, clock, *, wait_s=None, flag=None)
         "flag-over-request",
         "zero-flag-over-request",
         "flag-alone",
+        "env-alone",
+        "explicit-zero-env",
+        "request-over-env",
+        "zero-request-over-env",
+        "flag-over-request-and-env",
+        "zero-flag-over-env",
+        "flag-alone-over-env",
     ],
 )
 def test_the_report_names_the_budget_and_where_it_came_from(
-    tmp_path, monkeypatch, wait_s, flag, expected
+    tmp_path, monkeypatch, wait_s, flag, env, expected
 ):
     report = _run_single(
         tmp_path,
@@ -192,6 +215,7 @@ def test_the_report_names_the_budget_and_where_it_came_from(
         _FakeClock(),
         wait_s=wait_s,
         flag=flag,
+        env=env,
     )
 
     # Compared as the serialized report carries it.

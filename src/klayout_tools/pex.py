@@ -810,11 +810,11 @@ def _side_status(measurement: dict[str, Any] | None) -> str:
 
 
 #: Issue #3062: the failing stage of an errored ``delta[]`` row, keyed by the
-#: diagnostic / ``SimError`` code that names it. One table so the mapping is
-#: testable; anything absent is ``"unknown"`` (never guessed).
+#: diagnostic or ``SimError`` code that names it.
 _ERROR_STAGE_BY_CODE = {
     "batch_no_capacity": "submit",
     "batch_concurrency_cap": "submit",
+    "batch_launch_credentials": "submit",
     "batch_job_failed": "execute",
     "batch_job_timeout": "execute",
     "batch_poll_timeout": "execute",

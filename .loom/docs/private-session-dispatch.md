@@ -188,19 +188,21 @@ seat's resolved temp directory (`/tmp` on the container's 512 MB tmpfs unless
 `TMPDIR` says otherwise) cannot hold a private probe directory, before any
 clone work is touched (#14929). A full or read-only temp dir previously
 surfaced downstream as a misleading `workspace Git fetch failed` or dirty
-clone refusal; the preflight names the actual cause. Two standing rules keep
-the temp dir from filling in the first place: every long-lived cache and Loom
-state dir the seat grows (`UV_CACHE_DIR`, `GH_CACHE_DIR`, the forge listing
-cache, the forge-call sink, the write-scope cache, the lease-renew store) is
-pinned to `/workspace/cache/*` at container create — only the per-container uv
-venv stays on `/tmp` — and a relative `TMPDIR` is ignored by every
-`host_tmp_base()` resolver so a state dir can never resolve into the job's
-working directory. And since #17174 a step's own scratch is not on `/tmp` at
-all: the host names each job a directory on the cache volume and the worker
-points the step's `TMPDIR` at it ([below](#a-steps-scratch-directory-17174)),
-so a full tmpfs now means a step wrote to `/tmp` by an explicit path. What a
-step still leaves on the temp base, in the two step-scratch shapes, is drained
-by the session-exec worker when the invocation's lease ends (below).
+clone refusal. The preflight names the actual cause. Container creation pins
+long-lived caches, Loom state directories, and the per-seat uv venv
+(`UV_PROJECT_ENVIRONMENT=/workspace/cache/uv-venv`) to the cache volume.
+
+When an updated host admits a job on an existing seat with the legacy
+`UV_PROJECT_ENVIRONMENT=/tmp/loom-uv-venv` image setting, it removes the real
+directory at that exact path under the idle account lease before the temp
+space probe. The host sets the cache path on the job's Docker exec, so a
+worker baked into an older image inherits it on the next admission.
+
+The `host_tmp_base()` resolvers ignore a relative `TMPDIR` so state directories
+stay out of the job's working directory. Since #17174 the host names a scratch
+directory on the cache volume and the worker points the step's `TMPDIR` there
+([below](#a-steps-scratch-directory-17174)). The session-exec worker drains
+the two step-scratch shapes when the invocation's lease ends.
 
 ### Who reaps what: preparation vs the periodic seat pass
 

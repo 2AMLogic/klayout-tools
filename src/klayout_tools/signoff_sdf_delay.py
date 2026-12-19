@@ -5,8 +5,9 @@ Item 7 grants SDF-annotation credit on the literal
 ``environment.sdf.annotated: true`` alone (:func:`_is_sdf_annotated`), so by
 default a run whose ``environment.sdf.dropped`` map names a class that omits
 SDF module-path delay -- ``iopath_cond_expression``,
-``iopath_ifnone_edge_modpath``, ``iopath_bus_bit_modpath``,
-``iopath_empty_delay`` -- grades exactly like one whose ``dropped`` is ``{}``
+``iopath_cond_unsupported``, ``iopath_ifnone_edge_modpath``,
+``iopath_bus_bit_modpath``, ``iopath_empty_delay`` -- grades exactly like one
+whose ``dropped`` is ``{}``
 or only the zero-delay classes. ``docs/cli/functional-verification.md``
 sorts the classes for a reader; a consumer whose rule is "a citable pass may
 rest only on the zero-delay classes" had no way to make `klt signoff` hold
@@ -43,7 +44,7 @@ SDF_DELAY_COMPLETE_OPTION = "require_sdf_delay_complete"
 #: implements no SDF ``TIMINGCHECK`` at all (``timingcheck``), and each
 #: ``zero_delay_*_interconnect`` class counts entries removed only because
 #: every min:typ:max value was zero. Every other class fails
-#: :func:`sdf_delay_refusal` -- today the four ``iopath_*`` classes that omit
+#: :func:`sdf_delay_refusal` -- today the five ``iopath_*`` classes that omit
 #: module-path delay and the requested ``iopath_interconnect_only`` mode
 #: (``options.sdf.entries: "interconnect"`` sets aside every ``IOPATH``) --
 #: and so does any class the producer adds later. The names are spelled out

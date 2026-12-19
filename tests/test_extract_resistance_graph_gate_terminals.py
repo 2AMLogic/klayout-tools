@@ -81,9 +81,14 @@ def test_poly_strap_on_opposite_faces_provides_a_parallel_path(tmp_path):
     )
 
 
-def test_single_gate_keeps_its_device_face_terminals(tmp_path):
+def test_single_gate_keeps_both_faces_and_its_promoted_pin(tmp_path):
     graph = _extract(tmp_path, _gate_bus(gate_offsets=(0,)), 5.9)
-    assert graph["terminals"] == ["device@0.7000,0.0000", "device@0.7000,1.0000"]
+    assert graph["terminals"] == [
+        "device@0.7000,0.0000",
+        "device@0.7000,1.0000",
+        "pin:G@0.7000,1.6500",
+    ]
+    assert graph["resistance_source_reason"] == "terminal_count_not_two"
 
 
 def _pex_gate_bus(tmp_path, tie_drain=False):

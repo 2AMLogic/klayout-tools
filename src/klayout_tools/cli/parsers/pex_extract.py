@@ -245,9 +245,9 @@ def add_pex_extraction_args(
         help=(
             "write the Kron-reduced terminal network of --resistance-graph "
             "in place of the star for every net whose graph solved ok with "
-            "3+ terminals and whose device terminals map one-to-one onto "
-            "its graph terminals, so tree-routed stub arms stop adding "
-            "series resistance to the current path (issue #6899); other "
+            "3+ terminals and whose graph ports can be mapped to the emitted "
+            "terminals. Faces and landings owned by the same card terminal "
+            "are held at one potential. Other "
             "nets keep their established model, listed per net under "
             "`extraction.resistance_graph.nets[].network`. Requires "
             "--resistance-graph; cannot be combined with --distributed-rc "

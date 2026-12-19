@@ -158,7 +158,7 @@ dispatch_fixture() {
         # never-held PR, `stands` at a held one, whatever the ee key said.
         HELD=$held BARE=1 tick "$([[ $held = true ]] && echo stands || echo hold)" 0 - fixture
     elif [[ -n $ee ]]; then
-        HELD=$held EE=request-changes EE_URL=https://github.com/example-org/tool-repo/pull/5#issuecomment-31 tick doctor 0 - fixture
+        HELD=$held EE=request-changes EE_URL=https://github.com/example-org/tool-repo/pull/5#issuecomment-31 tick "${4:-doctor}" 0 - fixture
     elif [[ -n $market ]]; then
         HELD=$held REVIEWS=$3 MARKET=escalate tick hold 0 - fixture
     else
@@ -176,7 +176,7 @@ dispatch_fixture() {
        stale: ($unread == "yes"),
        comments: ([.comments[].body] + (if $body == "" then [] else [$body] end))}' "$T/pr_json"
 }
-if [[ ${1:-} == --dispatch-fixture ]]; then dispatch_fixture "$2" "$3" "$4"; exit $?; fi
+if [[ ${1:-} == --dispatch-fixture ]]; then dispatch_fixture "$2" "$3" "$4" "${5:-doctor}"; exit $?; fi
 
 echo "--- every action's forge writes ---"
 tick none 0;    check "" "$WRITES" "none: no writes";                       check false "$SKIP" "none: the other criteria run"

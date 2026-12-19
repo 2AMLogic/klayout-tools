@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-12T21:32:49Z (snapshot; compare against live labels)_
+_Generated: 2026-12-17T13:15:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#9847**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -22,6 +22,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
+- **#9112**: Daily canary inventory check failed *(held)*
 
 ## Ready
 
@@ -33,22 +34,23 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
+- **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting — open PR #6269 (held)
 - **#6389**: sim_validate._validate_noise_measurement:155 still hand-lists 7 of 14 measurement forms — open PR #6405 (held)
 - **#6526**: klt signoff --attest 9: 'dependency_binding' text line says '1 dependencies declared' — open PR #6733 (held)
 - **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it — open PR #6739 (held)
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push — open PR #8497 (held)
 - **#9395**: [Epic #8890] Phase 2: carry physical variants through the floorplan hierarchy — open PR #9415 (held)
+- **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError) — open PR #9865 (held)
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
-- **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9749**: Friction: klt lvs (klayout-runset, sg13g2.lvs) cannot read a reference whose ideal R and C cards carry a value and no PDK model: the second one crashes the runset's reader, exit 1 with no report and no finding naming the card
-- **#9795**: klt extract docs advertise an unreachable job_ceiling_check: enforce mode
-- **#9860**: Use require_finite_number in array_check_request._finite (fixes OverflowError)
+- **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py
+- **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing
 
 ## PRs Awaiting Review
 
@@ -61,13 +63,13 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
 - **#9865**: fix(array-check): use require_finite_number to guard int overflow *(held)*
-- **#9869**: docs: align klt extract ceiling docs and tests with warn-and-submit
+- **#9881**: refactor: move sim-merge and sim-plan registration into sim_shards *(held)*
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9847**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
+_None._
 
 ## Proposed
 
@@ -88,6 +90,7 @@ Issues carrying `loom:curated`.
 - **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check *(curated)* *(held)*
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push *(curated)*
 - **#9061**: Observe the paginated release-PR lookup live on the next Release run with a release PR open *(curated)* *(held)*
+- **#9112**: Daily canary inventory check failed *(curated)* *(held)*
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN *(curated)*
 - **#9202**: Live-verify on gf180mcu: a routed block with single-pin net markers composes after #9197 *(curated)* *(held)*
 - **#9322**: place-and-route: the post_route_spef OpenSTA session never reads macros[].lib, so a hard macro is untimed in spef_sta and the SDF *(curated)* *(held)*
@@ -98,7 +101,9 @@ Issues carrying `loom:curated`.
 - **#9763**: place-and-route: OpenROAD invocation.json does not record the command line, so a rejected-invocation failure cannot be diagnosed *(curated)* *(held)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
-- **#9795**: klt extract docs advertise an unreachable job_ceiling_check: enforce mode *(curated)*
+- **#9879**: Move sim-plan and sim-merge registrations into cli/parsers/sim_shards.py *(curated)*
+- **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
+- **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
@@ -113,15 +118,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 27 |
 | PRs awaiting review | 8 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 26 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 29 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->

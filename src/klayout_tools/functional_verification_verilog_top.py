@@ -335,6 +335,7 @@ def _run_verilog_top(
     build_log: str,
     test_log: str,
     sdf: dict[str, str] | None,
+    sdf_vvp_args: list[str],
     sdf_pre_dropped_counts: dict[str, int],
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
     sdf_renamed: list[dict[str, str]],
@@ -347,7 +348,9 @@ def _run_verilog_top(
     """Build the bench with ``iverilog``, run it with ``vvp`` and assemble the
     ordinary report (issue #4083). No cocotb is involved. ``repo_root`` is the
     request's repo, which the report's artifact envelopes are relative to
-    (issue #6762).
+    (issue #6762). ``sdf_vvp_args`` (``vvp`` arguments the annotation needs
+    after the compiled design, issue #9917) ride in each run's plusargs, ahead
+    of the request's own; ``environment.plusargs`` echoes the request's alone.
 
     The verdict never trusts an exit code alone: the run passes only when
     ``vvp`` exits 0, no ``fail_marker`` substring appears in the transcript
@@ -392,7 +395,7 @@ def _run_verilog_top(
 
     run_specs = _fv._initial_state_run_specs(
         initial_state,
-        plusargs,
+        [*sdf_vvp_args, *plusargs],
         engine=engine,
         output_dir=os.path.dirname(test_log),
         results_xml=None,

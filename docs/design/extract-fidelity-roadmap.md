@@ -543,6 +543,23 @@ claims an improvement it cannot grade.
 feature, not a stepping stone, and `--parasitics` must stay opt-in and
 additive per #216's accepted interface decision **[REPO]**.
 
+**Stage 0 refinement — status: landed (#9918).** On a lumped net whose legs
+mix MOS gates with non-gate terminals, Pass 1 measures the dead-end part of
+the poly term from the geometry. It traces paths between non-gate ports through
+continuous poly, including gate stripes, then measures only poly outside the
+channels. The star keeps dead-end poly off the non-gate legs: the rest of the total keeps the position weights over every leg
+and the dead-end part is re-weighted over the gate legs alone. Poly that
+carries current between two non-gate ports stays on the backbone. The legs
+still sum to `resistance_ohm`, which is still the series sum; the ladder still
+conserves it; every other net's legs are byte-identical. The per-net
+`parasitics.nets[].integrity.poly_dominance` block reports every net with a
+non-gate terminal whose poly term exceeds its metal term, as `flagged` gate
+poly or `expected` resistor routing. The test is topological and one-sided:
+a branch is dropped only when it hangs off a single mesh cell of the path, so a
+branch with a wider neck, or a fragment that cannot be meshed, stays on the
+backbone; the geometry-derived answer to those cases remains the resistance
+graph (§3.D) and `klt pex --resistance-network`.
+
 ### Stage 1 — the measurement scaffolding (prerequisite, not this document's to build)
 
 **Shipped as `klt pex` (Epic #709 Phase 1a; Epic #709 closed, 2026-11-13

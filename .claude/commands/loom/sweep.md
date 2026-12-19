@@ -1,3 +1,6 @@
+---
+description: "Orchestrate the issue or PR lifecycle (Modes A/B issues, Mode C PRs, --dry-run, --no-daemon)"
+---
 # Sweep
 
 Run the lifecycle for the requested issues or open PRs. Accept issue numbers or a natural-language selection, and use Mode C for PR sets. Only Builders in issue-set modes can run in parallel. `--dry-run` previews the plan. An operator-directed session can use `--no-daemon`; `/loom:loom` operates an existing daemon.
@@ -85,7 +88,7 @@ the siblings below. Resolve a citation here, in one hop:
 - **Wave model, one level deep.** When `--builders-per-wave > 1` (Modes A/B only), dispatch parallel Builders directly from this orchestrator. Dispatch each Judge or Doctor separately when its PR reaches that phase. In Mode C, dispatch `loom-judge` and `loom-doctor` as **single subagent Tasks** per PR (size-1 waves). **Never invoke `/loom:sweep`, `/loom:judge`, or `/loom:doctor` as a subagent from `/loom:sweep`** — that is the two-levels-deep pattern that triggers the #3289 stall. See "CRITICAL: One level deep" in the Execution Model.
 - **Per-PR Judge is sequential within a wave.** Builders parallelize (Modes A/B); judges do not. Mode C inherits this: PRs are processed one per size-1 wave. Don't parallelize judges or PRs without a separate design pass.
 - **Configurable Doctor→Judge cycle cap per PR (`sweep.max_doctor_cycles`, default 1).** Inline within the wave (Modes A/B issue-side and Mode C PR-side both enforce this). If Judge still requests changes after the configured number of Doctor passes, the PR is blocked — do not retry indefinitely. At the default cap of 1, the orchestrator may grant one extra bounded cycle when the second rejection is a demonstrably distinct defect (logged, single-use, never on an operator-raised cap) — see "Doctor-cycle cap".
-- **Mode C skips Curator, Approval gate, and Builder.** These phases already ran (the PR exists). Re-running them would be incorrect.
+- **Mode C skips Curator, Approval gate, and Builder.** These phases already ran (the PR exists). Re-running them would be incorrect. Likewise, in Modes A/B, a well-specified issue already carrying `loom:issue` (without `loom:triage`) skips Curator and Approval directly (`sweep-wave-lifecycle.md` step 2 `curator_needed`) and proceeds straight to `Builder -> Judge -> Merge` (#17334).
 - **No new labels.** Use only the existing Loom label set (see `.github/labels.yml`). Mode C operates entirely on `loom:review-requested`, `loom:changes-requested`, `loom:pr`, `loom:blocked`, `loom:operator`, `loom:frozen` — all existing.
 - **No `gh pr merge`.** Always use `./.loom/scripts/merge-pr.sh` (uniform across Modes A/B/C).
 - **No daemon-state writes.** Read-only access to `daemon-state.json` for situational awareness.

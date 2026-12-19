@@ -2,15 +2,40 @@
 
 import re
 
-#: Verilog block (`/* ... */`) and line (`// ...`) comments, stripped before
-#: any other parsing. `re.S` so a block comment can span newlines.
-_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
-_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+# Match escaped identifiers and strings as whole tokens so punctuation or
+# keywords inside them are never mistaken for comments or module boundaries.
+_VERILOG_TOKEN_RE = re.compile(
+    r'\\\S+|"(?:\\.|[^"\\])*"'
+    r"|(?P<comment>/\*.*?\*/|//[^\n]*)"
+    r"|(?P<endmodule>(?<![\w$])endmodule(?![\w$]))",
+    re.S,
+)
 
 
 def strip_verilog_comments(text: str) -> str:
-    text = _BLOCK_COMMENT_RE.sub(" ", text)
-    return _LINE_COMMENT_RE.sub("", text)
+    return _VERILOG_TOKEN_RE.sub(
+        lambda token: " " if token.lastgroup == "comment" else token[0], text
+    )
+
+
+def split_verilog_modules(text: str) -> list[str]:
+    """Return comment-stripped chunks ending at each `endmodule`, plus the tail."""
+    chunks: list[str] = []
+    parts: list[str] = []
+    start = 0
+    for token in _VERILOG_TOKEN_RE.finditer(text):
+        if token.lastgroup is None:
+            continue
+        parts.append(text[start : token.start()])
+        start = token.end()
+        if token.lastgroup == "comment":
+            parts.append(" ")
+        else:
+            chunks.append("".join(parts))
+            parts.clear()
+    parts.append(text[start:])
+    chunks.append("".join(parts))
+    return chunks
 
 
 def split_top_level(text: str, seps: str = ",") -> list[str]:

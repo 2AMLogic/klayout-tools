@@ -186,6 +186,17 @@ def _validate_power_strap(strap: Any, i: int) -> dict[str, Any]:
             f"request.power.straps[{i}].followpins must be a boolean when given"
         )
 
+    # `extend_to_boundary` (issue #9946) -> `add_pdn_stripe
+    # -extend_to_boundary`: draw this strap to the *die* bounds rather than
+    # the core, for a block whose supplies must abut its neighbours' copies.
+    # Opt-in and per strap, `False` by default, so the emitted call gains no
+    # token unless the caller asked and preset geometry is unchanged.
+    extend_to_boundary = strap.get("extend_to_boundary", False)
+    if not isinstance(extend_to_boundary, bool):
+        raise PlaceAndRouteError(
+            f"request.power.straps[{i}].extend_to_boundary must be a boolean when given"
+        )
+
     return {
         "layer": layer,
         "width_um": float(width_um),
@@ -193,6 +204,7 @@ def _validate_power_strap(strap: Any, i: int) -> dict[str, Any]:
         "offset_um": float(offset_um),
         "spacing_um": float(spacing_um) if spacing_um is not None else None,
         "followpins": followpins,
+        "extend_to_boundary": extend_to_boundary,
     }
 
 

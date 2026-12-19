@@ -17,6 +17,7 @@ from .sim_batch_contract import (
     BatchJobInterrupted,
 )
 from .sim_batch_runner_version import newly_launched_version_refusal
+from .sim_batch_transport import BATCH_LAUNCH_CREDENTIALS_CODE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -188,9 +189,8 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. A client interrupt is never swallowed, and a poll-budget
-    overrun is returned as is -- that job may still be running, so
-    resubmitting would bill it twice.
+    past its grace. Client interrupts and credential failures propagate.
+    A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
     (``"that shard"`` for a fleet shard, ``"the request"`` for the single-job
@@ -201,6 +201,8 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
+        if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
+            raise
         print(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc}); "
             f"submitting {resubmit_what} again",

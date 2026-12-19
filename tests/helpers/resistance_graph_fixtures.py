@@ -6,8 +6,8 @@ deck-curation state of ``ParasiticsDeck.cuts`` / ``.poly_contact``:
 
 - sky130 mixed contact: a poly->li1 (licon) **and** a li1->met1 (mcon)
   landing in one net, both curated, with the two nominal values unequal;
-- sg13g2 two level: one metal0->metal1 landing on a deck that publishes no
-  ``cuts`` at all.
+- sg13g2 two level: one metal0->metal1 landing, curated at 9 ohm (issue
+  #9895); :func:`drop_sg13g2_cuts` serves that landing uncurated instead.
 
 Every current-entry patch sits on a strip end face, so each fixture's
 terminal-pair resistance is the analytic series sum of its strips' sheet
@@ -19,6 +19,7 @@ coefficients (the ``_make_two_level_series_layout`` pattern in
 from __future__ import annotations
 
 import klayout.db as kdb
+import pytest
 
 
 def _draw(top: kdb.Cell, layout: kdb.Layout, layer: int, datatype: int, box):
@@ -54,8 +55,9 @@ def make_sky130_mixed_contact_layout() -> kdb.Layout:
 def make_sg13g2_two_level_layout() -> kdb.Layout:
     """One sg13g2 net: a Metal1 strip joined to a Metal2 strip by a single
     Via1, terminals via a Cont cut that touches only Metal1 and a Via2 cut
-    that touches only Metal2. sg13g2 publishes no `cuts`, so the
-    metal0->metal1 landing stays `via_resistance_unknown`."""
+    that touches only Metal2. The metal0->metal1 landing takes the deck's
+    9 ohm Via1 row; the Cont touches no poly or active, so it is a terminal
+    and never a landing."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
     _draw(top, layout, 8, 0, kdb.Box(0, 0, 4000, 300))  # Metal1.drawing
@@ -65,6 +67,20 @@ def make_sg13g2_two_level_layout() -> kdb.Layout:
     _draw(top, layout, 29, 0, kdb.Box(2000, 0, 2300, 300))  # Via2: Metal2 term.
     _label(top, layout, 8, 25, "N", 1000, 150)
     return layout
+
+
+def drop_sg13g2_cuts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve ``klt extract`` the real sg13g2 deck without its ``cuts``.
+
+    Issue #9895 curates every landing the graph models on sg13g2, so a test
+    keeps the two-level fixture's metal0->metal1 landing uncurated on purpose
+    this way: ``via_resistance_unknown`` and the legacy scalar."""
+    from dataclasses import replace
+
+    from klayout_tools import extract
+
+    deck = replace(extract.get_parasitics_deck("sg13g2"), cuts=())
+    monkeypatch.setattr(extract, "get_parasitics_deck", lambda name: deck)
 
 
 def make_sky130_trunk_stub_layout(
@@ -87,8 +103,8 @@ def make_sky130_trunk_stub_layout(
 
     ``extra_unattached_terminal`` adds one licon box inside the trunk that
     touches li1 only (no poly under it): a sixth ``via@`` graph terminal
-    with no device behind it, so the one-to-one device-terminal mapping
-    fails and the net must report ``terminal_mismatch`` and keep the star."""
+    with no device behind it. Network reduction leaves the landing open
+    and retains the promoted pin as a separate terminal."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
 

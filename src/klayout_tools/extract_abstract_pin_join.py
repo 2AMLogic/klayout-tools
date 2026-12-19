@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .decks.extraction import ExtractionDeck
+
+#: ``own(<probe-layer name>, <top-cell dbu point>)``: does the abstracted
+#: instance itself draw conductor on that probe layer under that point?
+OwnConductor = Callable[[str, "kdb.Point"], bool]
 
 
 #: The :func:`_wire_abstract_cells` ``probe_layers`` roles that are **body
@@ -56,19 +63,63 @@ def _nwell_bound_pin_names(
     )
 
 
+class OwnConductors:
+    """Routing conductor one abstracted cell type draws itself (issue #9968).
+
+    A point with no probe role (no PDK layer map, or a LEF layer the map does
+    not name) has no declared conductor to land on, so the probe takes the
+    lowest conductor under it. That hit is landing evidence only when the
+    instance itself draws conductor there on the layer the probe hit: a route
+    lands on that pad, whereas a wire merely crossing the footprint on another
+    layer leaves the cell's own geometry empty. Queried per point through the
+    cell's spatial index, never by flattening the whole cell.
+    """
+
+    def __init__(
+        self, layout: kdb.Layout, cell: kdb.Cell, deck: ExtractionDeck
+    ) -> None:
+        self.cell = cell
+        self.layers = {
+            f"metal{index}": found
+            for index, pair in enumerate(deck.metals)
+            if (found := layout.find_layer(*pair)) is not None
+        }
+
+    def at(self, trans: kdb.ICplxTrans) -> OwnConductor:
+        """The :data:`OwnConductor` test for the instance placed at ``trans``."""
+        import klayout.db as kdb
+
+        inverse = trans.inverted()
+
+        def covers(name: str, point: kdb.Point) -> bool:
+            layer = self.layers.get(name)
+            if layer is None:
+                return False
+            local = inverse * point
+            box = kdb.Box(local.x, local.y, local.x + 1, local.y + 1)
+            shapes = kdb.Region(self.cell.begin_shapes_rec_touching(layer, box))
+            return not shapes.interacting(kdb.Region(box)).is_empty()
+
+        return covers
+
+
 def _probe_single_abstract_pin_point(
     l2n: kdb.LayoutToNetlist,
     point: kdb.Point,
     role: str | None,
     probe_layers: list[tuple[str, kdb.Region]],
+    own: OwnConductor | None = None,
 ) -> tuple[kdb.Net | None, bool]:
-    """Probe one access point and return its net and declared-conductor hit flag.
+    """Probe one access point and return its net and landing flag.
 
     Each point carries its own label or fragment layer (#2142). A macro can
     label the same pin on several layers. Probe the declared layer first.
     A hit there returns ``(net, True)`` and supplies landing evidence for
     :meth:`AbstractPinJoins.record` (#7561). A LEF point has no translated
-    GDS layer. A cross-layer hit returns ``(net, False)``.
+    GDS layer without a PDK layer map; ``role`` is then ``None`` and the first
+    conductor the bottom-up scan finds lands only where ``own`` reports the
+    instance's own conductor on that layer (:class:`OwnConductors`, #9968).
+    Otherwise a cross-layer hit returns ``(net, False)``.
 
     **The cross-layer fallback never reaches ``nwell``/``tap``** unless one
     of them *is* this point's own ``role`` (a ``deck.well_label`` pin) --
@@ -103,23 +154,21 @@ def _probe_single_abstract_pin_point(
             continue
         net = l2n.probe_net(region, point)
         if net is not None:
-            return net, False
+            return net, role is None and own is not None and own(name, point)
     return None, False
 
 
 class AbstractPinJoins:
     """Remember extracted cluster IDs so no probe refers to an absorbed net.
 
-    Issue #7561: a group also records which of its candidates **landed** on
-    the access point's own declared conductor (the point's role-layer probe
-    hit, versus the cross-layer fallback that takes whatever overlapping
-    conductor is nearby). A join that would absorb an anonymous routed net
-    into a differently named one -- silently shorting a driven signal into
-    a rail -- is only allowed when both sides of the pair carry that
-    landing evidence; otherwise the pair is kept separate and reported.
+    Each group records which candidates landed on an access point's declared
+    conductor. A join involving an anonymous route requires a landing on both
+    sides. A cross-layer probe can hit an unrelated wire over the pad.
     """
 
     def __init__(self) -> None:
+        #: Per instance name, the :class:`OwnConductors` test for its probes.
+        self.own: dict[str, OwnConductor] = {}
         self.groups: list[tuple[str, str, list[int], frozenset[int]]] = []
         self.nets: dict[int, kdb.Net] = {}
         self.parents: dict[int, int] = {}
@@ -135,9 +184,8 @@ class AbstractPinJoins:
     ) -> None:
         """Remember one pin's candidate nets and which of their probes
         resolved on the access point's own declared conductor (``landed``,
-        a subset of ``candidates``' keys). An empty ``landed`` keeps the
-        pre-#7561 record shape: joins still happen for equally named or
-        mutually anonymous pairs, and mixed pairs are kept separate."""
+        a subset of ``candidates``' keys). With no landings, only pairs
+        sharing an explicit net name can be joined."""
         if len(candidates) > 1:
             self.nets.update(candidates)
             others = [key for key in candidates if key != winner.cluster_id]
@@ -207,14 +255,9 @@ class AbstractPinJoins:
                 if len(names) > 1:
                     conflicts.append(f"{instance}.{pin}: {', '.join(sorted(names))}")
                     continue
-                # One named and one anonymous side (#7561): without a
-                # declared-conductor landing on both sides the anonymous net
-                # is only known to overlap the pin's footprint, which cannot
-                # justify absorbing it into the named net. Decided per pair
-                # before any join mutates the circuit or the parent map, so
-                # a skipped pair leaves no join entry and no indirect path
-                # for a later group to merge through.
-                if bool(root_names) != bool(other_names) and not (
+                # Landing evidence belongs to the pads of this instance,
+                # even if an earlier join changed their net representatives.
+                if root_names.isdisjoint(other_names) and not (
                     keys[0] in landed and key in landed
                 ):
                     unsupported.append(pair)

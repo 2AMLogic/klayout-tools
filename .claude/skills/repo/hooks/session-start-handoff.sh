@@ -35,7 +35,9 @@
 #
 # Errors: this script MUST never exit non-zero and never emit invalid output.
 #         Any internal error is caught by the ERR trap, logged to
-#         <script-dir>/../logs/hook-errors.log, and resolves to silence (fail
+#         <script-dir>/../logs/hook-errors.log (<consumer>/.repo/logs/ when
+#         running out of a linked version tree — see "LINKED-MODE RUNTIME
+#         OUTPUT" below), and resolves to silence (fail
 #         open) - mirroring guard-destructive.sh's convention.
 #
 # READ-ONLY: this hook never writes, deletes, or modifies .claude/handoff.md or
@@ -103,7 +105,85 @@ MAX_BODY_BYTES=10240
 MAX_HEADERS=9
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
-HOOK_ERROR_LOG="${SCRIPT_DIR}/../logs/hook-errors.log"
+
+# =============================================================================
+# LINKED-MODE RUNTIME OUTPUT (INSTALLER-CONTRACT.md L4, repo#880) — the same
+# relocation guard-destructive.sh carries, duplicated for the same reason as
+# ensure_log_dir below: each hook is installed as a standalone script with no
+# shared library on the consumer side to source.
+#
+# In a linked consumer this script runs out of a read-only version tree
+# (<link-root>/repo/<channel>/skills/repo/hooks/), so `${SCRIPT_DIR}/../logs`
+# resolves into the link root, where no session may write. There the error log
+# moves to the consumer's own `.repo/logs/`, found from the harness
+# (CLAUDE_PROJECT_DIR) or by walking up from the payload's cwd — never from
+# this script's location (L4). When linked but no consumer root can be
+# resolved, logging is skipped: never write under the link root, never drop a
+# log into whatever the cwd is. Copy mode keeps `${SCRIPT_DIR}/../logs/`.
+# Fork-free, and re-run once CWD is known.
+# =============================================================================
+REPO_SKILLS_LINKED=false
+REPO_LOGS_ROOT=""
+
+_repo_skills_inside_version_tree() {
+    # This script is <version>/skills/repo/hooks/<name>, so the version root is
+    # THREE levels up; it carries VERSION and layout_version by contract (L1)
+    # and the dispatcher (L6). In a copy install that resolves to .claude/.
+    [[ -f "$SCRIPT_DIR/../../../VERSION" && -f "$SCRIPT_DIR/../../../layout_version" \
+       && -f "$SCRIPT_DIR/../../../hooks/dispatch.sh" ]]
+}
+
+_repo_skills_nearest_consumer() {  # <start-dir> -> prints the consumer root, or nothing
+    local d="$1"
+    [[ -n "$d" && -d "$d" && "$d" == /* ]] || return 0
+    while :; do
+        if [[ -f "$d/.repo/install-metadata.json" || -d "$d/.git" ]]; then
+            printf '%s' "$d"
+            return 0
+        fi
+        [[ "$d" == "/" ]] && return 0
+        d="${d%/*}"
+        [[ -z "$d" ]] && d="/"
+    done
+}
+
+_repo_skills_log_home() {
+    local cand
+    REPO_SKILLS_LINKED=false
+    REPO_LOGS_ROOT=""
+    if [[ -n "${CLAUDE_PROJECT_DIR:-}" && -d "$CLAUDE_PROJECT_DIR" ]] && {
+        [[ -L "$CLAUDE_PROJECT_DIR/.claude/skills/repo" || -f "$CLAUDE_PROJECT_DIR/.repo/install-metadata.json" ]]; }; then
+        REPO_SKILLS_LINKED=true
+        REPO_LOGS_ROOT="$CLAUDE_PROJECT_DIR"
+        return 0
+    fi
+    _repo_skills_inside_version_tree || return 0
+    REPO_SKILLS_LINKED=true
+    if [[ -n "${CLAUDE_PROJECT_DIR:-}" && -d "$CLAUDE_PROJECT_DIR" ]]; then
+        REPO_LOGS_ROOT="$CLAUDE_PROJECT_DIR"
+        return 0
+    fi
+    # REPO_ROOT is the git toplevel of the payload cwd once resolved (below);
+    # CWD itself may be a subdirectory of the consumer.
+    cand="$(_repo_skills_nearest_consumer "${REPO_ROOT:-}")"
+    [[ -n "$cand" ]] || cand="$(_repo_skills_nearest_consumer "${CWD:-}")"
+    [[ -n "$cand" ]] && REPO_LOGS_ROOT="$cand"
+    return 0
+}
+
+_repo_skills_apply_log_home() {
+    HOOK_ERROR_LOG="${SCRIPT_DIR}/../logs/hook-errors.log"
+    if [[ "$REPO_SKILLS_LINKED" == true ]]; then
+        if [[ -n "$REPO_LOGS_ROOT" ]]; then
+            HOOK_ERROR_LOG="$REPO_LOGS_ROOT/.repo/logs/hook-errors.log"
+        else
+            HOOK_ERROR_LOG=""   # linked, consumer unknown: no safe place to write
+        fi
+    fi
+}
+
+_repo_skills_log_home
+_repo_skills_apply_log_home
 
 # ensure_log_dir <log-file> — create the log file's directory and make that
 # directory ignore its own contents (repo#482).
@@ -144,6 +224,8 @@ ensure_log_dir() {  # <log-file-path>
 # Log a diagnostic error message (best-effort, never fails the script).
 log_hook_error() {
     local msg="$1"
+    # Empty path = linked mode with no resolvable consumer root (L4): skip.
+    [[ -n "$HOOK_ERROR_LOG" ]] || return 0
     ensure_log_dir "$HOOK_ERROR_LOG"
     echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [session-start-handoff] $msg" >> "$HOOK_ERROR_LOG" 2>/dev/null || true
 }
@@ -285,6 +367,12 @@ fi
 
 SOURCE=$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null) || SOURCE=""
 CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || CWD=""
+
+# Linked, and the consumer is still unknown: the payload's cwd may name it now.
+if [[ "$REPO_SKILLS_LINKED" == true && -z "$REPO_LOGS_ROOT" ]]; then
+    _repo_skills_log_home
+    _repo_skills_apply_log_home
+fi
 
 # Source gating. An absent/unparseable source means malformed input, which
 # fails open to silence rather than guessing.

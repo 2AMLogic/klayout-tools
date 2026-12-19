@@ -16,7 +16,12 @@ killed at its ceiling keeps the decks whose completion record verifies
 :func:`read_deck_report` refuses a collected ``report.json`` that is not a
 deck-list report. Unit trees are installed through
 :func:`sim_decks._install_unit_trees`, and the pool and request-feature
-diagnostics are attached exactly as before the move.
+diagnostics are attached exactly as before the move. A job the reporting
+client launched also carries its ``capacity_wait`` (issue #9944): the same
+``{requested_s, source, waited_s, attempts}`` object a corner job reports
+(#9729), built by
+:func:`~klayout_tools.sim_batch_capacity.capacity_wait_field` from what
+:func:`~klayout_tools.sim_batch.launch_job` waited through.
 
 **PDK revision gate (issue #9399).** ``options.require_pdk_match`` /
 ``--require-pdk-match`` on a batch ``decks[]`` request grades each collected
@@ -28,7 +33,18 @@ policy is the submitter's and never travels in the uploaded worker document
 collector re-attaches it (:func:`grading_request`) for the two reads that
 need it: ``_read_job_identity`` -- which marks the comparison ``required``
 and downgrades an image-only stamp (issue #7981) -- and :func:`grade`.
-:func:`attach_shard_stamps` keeps every slice's stamp on a split report.
+:func:`attach_shard_stamps` keeps every slice's stamp on a split report,
+and the ``capacity_wait`` of each slice this client launched (issue #9944).
+
+**Launch configuration (issue #9908).** The worker's deck report records
+the thread pin and the init klt generated for it
+(:mod:`sim_decks_launch`); the collector reads both from the collected
+report, the way a corner job does, into
+``environment.remote.worker_environment.threads_per_worker`` /
+``.ngspice_init`` -- for a failed job that still left a usable report too,
+each slice of a split run beside its ``unit_ids``. Without that report (an
+older runner, a job whose units are reported from their completion records)
+both stay ``None``: the client's own request is never the fallback.
 """
 
 from __future__ import annotations
@@ -47,6 +63,7 @@ from . import (
     sim_decks_recovery,
     sim_decks_resume,
 )
+from .sim_batch_capacity import CapacityWaitObserved
 from .sim_errors import request_options
 
 #: What a report without a collected worker capture grades as: no observed
@@ -140,12 +157,22 @@ def attach_shard_stamps(
     per-slice summaries and reports, in one order. A shard whose worker was
     not collected (failed, held back, unfinished) keeps ``None`` for both.
     A shard whose report carries a unit-recovery record (issue #9412) keeps
-    that too, for the same reason."""
+    that too, for the same reason, as one whose launch this client made
+    keeps its ``capacity_wait`` (issue #9944); a shard without one -- held
+    back, never launched, or collected by ``--attach`` -- gets no key. The
+    worker's launch configuration, ``threads_per_worker`` and
+    ``ngspice_init`` (issue #9908), is copied the same way and is ``None``
+    without a collected report: one shard may pin where another did not, so
+    the merged report has no single value and keeps each shard's own."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
         shard["worker_pdk"] = worker.get("pdk")
         shard["pdk_stamp_comparison"] = worker.get("pdk_stamp_comparison")
+        shard["threads_per_worker"] = worker.get("threads_per_worker")
+        shard["ngspice_init"] = worker.get("ngspice_init")
+        if "capacity_wait" in remote:
+            shard["capacity_wait"] = remote["capacity_wait"]
         recovery = remote.get(sim_decks_recovery.UNIT_RECOVERY_KEY)
         if recovery:
             shard[sim_decks_recovery.UNIT_RECOVERY_KEY] = recovery
@@ -159,6 +186,7 @@ def recover_failed(
     *,
     outdir: str,
     read_report: Callable[[str], dict[str, Any]],
+    capacity_wait: CapacityWaitObserved | None = None,
 ) -> dict[str, Any]:
     """Download outputs once. A usable deck report and its unit trees take
     precedence over the job's failure state; that report is graded under the
@@ -166,7 +194,10 @@ def recover_failed(
     before installation. Without a usable report, clear stale unit trees and
     report the job failure with any recovered runner diagnostic -- a job
     killed at its ceiling keeps first the units whose completion record
-    verifies (issue #9412), graded the same way."""
+    verifies (issue #9412), graded the same way. ``capacity_wait`` is what
+    the submitting launch waited through; ``None`` omits the key. The
+    worker's launch configuration (issue #9908) is read from the deck
+    report it left, and stays unknown when there is none."""
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -180,11 +211,12 @@ def recover_failed(
     environment: dict[str, Any] = {
         **sim_batch.batch_environment(config, job_id, status),
         **sim_batch._read_job_identity(None),
+        **sim_batch.capacity_wait_field(config, capacity_wait),
     }
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
             sim_batch.collect_outputs(config, job_id, collected)
-            environment.update(sim_batch._read_job_identity(collected, worker_request))
+            report: dict[str, Any] | None = None
             try:
                 report = read_report(collected)
             except sim_batch.BatchError:
@@ -199,7 +231,12 @@ def recover_failed(
                     kind = "unusable"
                 if kind != "error":
                     runner_error = None
-            else:
+            # The worker's launch configuration is read from its deck report
+            # (issue #9908); a job that left none keeps it unknown.
+            environment.update(
+                sim_batch._read_job_identity(collected, worker_request, report=report)
+            )
+            if report is not None:
                 sim_decks._install_unit_trees(
                     units,
                     outdir=outdir,
@@ -253,6 +290,7 @@ def collect(
     prelaunch: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
+    capacity_wait: CapacityWaitObserved | None = None,
 ) -> dict[str, Any]:
     """Poll and collect a deck job. Transport errors raise ``BatchError``.
     Failed or timed-out jobs return a recovered or synthesized report.
@@ -262,7 +300,14 @@ def collect(
     ``policy`` is the submitter's request: its ``options.require_pdk_match``
     (with ``models.pdk_expect``) grades every collected report (issue #9399)
     -- see :func:`grading_request`. ``None`` leaves the worker's stamp
-    comparison advisory."""
+    comparison advisory.
+
+    ``capacity_wait`` (issue #9944) is what the submitting launch waited
+    through, reported as ``environment.remote.capacity_wait`` whichever way
+    the job ended; ``None`` (a job this client only collected) omits the
+    key, as it does for a corner job. The worker's launch configuration
+    (issue #9908) reaches ``environment.remote.worker_environment`` from the
+    collected report."""
     units = worker_request[sim_decks.DECKS_FIELD]
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
@@ -288,6 +333,7 @@ def collect(
                     if isinstance(exc, sim_batch.BatchJobInterrupted)
                     else {}
                 ),
+                **sim_batch.capacity_wait_field(config, capacity_wait),
             },
         )
         sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
@@ -297,7 +343,13 @@ def collect(
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
     ):
         report = recover_failed(
-            config, job_id, grading, status, outdir=outdir, read_report=read_report
+            config,
+            job_id,
+            grading,
+            status,
+            outdir=outdir,
+            read_report=read_report,
+            capacity_wait=capacity_wait,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
@@ -305,7 +357,8 @@ def collect(
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
-                **sim_batch._read_job_identity(collected, grading),
+                **sim_batch._read_job_identity(collected, grading, report=report),
+                **sim_batch.capacity_wait_field(config, capacity_wait),
             }
             sim_decks._install_unit_trees(
                 units,

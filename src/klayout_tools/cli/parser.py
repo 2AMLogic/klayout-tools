@@ -9,31 +9,16 @@ import argparse
 import sys
 
 from .. import arith_gen
-from ..equiv import SUPPORTED_ENGINES as SUPPORTED_EQUIV_ENGINES
 from . import (
     arith_gen_cmd,
     cell_hash_cmd,
-    design_centering_cmd,
-    draw_cmd,
     eval_cmd,
-    evidence_cmd,
     fill_cmd,
-    gen_cmd,
-    gen_compose_cmd,
-    kb_cmd,
     keepout_check_cmd,
-    layout_plan_cmd,
     lef_abstract_cmd,
     mom_cmd,
-    place_and_route_cmd,
-    power_cmd,
-    report_cmd,
     route_cmd,
-    size_cmd,
-    sta_cmd,
-    synthesize_cmd,
     techmap_cmd,
-    trajectory_cmd,
     wave_cmd,
     yield_csv_cmd,
 )
@@ -52,12 +37,25 @@ from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
 from .parsers.cut import add_cut_parser
 from .parsers.deck import add_deck_parser
+from .parsers.digital_flow import (
+    add_place_and_route_parser,
+    add_power_parser,
+    add_sta_parser,
+    add_synthesize_parser,
+)
 from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
 from .parsers.env_provenance import add_env_provenance_parser
 from .parsers.erc import add_erc_parser
+from .parsers.evidence_kb import add_evidence_parser, add_kb_parser
 from .parsers.extract import add_extract_parser
 from .parsers.inspect import add_inspect_parser
+from .parsers.layout_authoring import (
+    add_draw_parser,
+    add_gen_compose_parser,
+    add_gen_parser,
+    add_layout_plan_parser,
+)
 from .parsers.layout_inspect import (
     add_cells_parser,
     add_layers_parser,
@@ -82,6 +80,12 @@ from .parsers.physical_checks import (
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
 from .parsers.sim_shards import add_sim_merge_parser, add_sim_plan_parser
+from .parsers.sizing_opt import (
+    add_design_centering_parser,
+    add_report_parser,
+    add_size_parser,
+    add_trajectory_parser,
+)
 from .parsers.verification import (
     add_clip_parser,
     add_equiv_parser,
@@ -265,7 +269,7 @@ def create_parser() -> argparse.ArgumentParser:
         _drc_deck_names_str,
     )
     add_env_provenance_parser(subparsers, _no_subcommand_handler, _add_format_arg)
-    _add_evidence_parser(subparsers)
+    add_evidence_parser(subparsers, _no_subcommand_handler, _add_format_arg)
     add_artifact_parser(subparsers, _no_subcommand_handler, _add_format_arg)
     add_version_parser(subparsers, _add_format_arg)
 
@@ -282,7 +286,9 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_netlist_parser(subparsers, _add_pdk_args, _add_format_arg)
 
-    _add_synthesize_parser(subparsers)
+    add_synthesize_parser(
+        subparsers, _add_pdk_args, _add_format_arg, _add_flow_verify_args
+    )
 
     _add_arith_gen_parser(subparsers)
 
@@ -295,10 +301,12 @@ def create_parser() -> argparse.ArgumentParser:
     add_erc_parser(subparsers, _deck_names_str, _add_format_arg)
 
     add_functional_verification_parser(subparsers, _add_pdk_args, _add_format_arg)
-    _add_place_and_route_parser(subparsers)
+    add_place_and_route_parser(
+        subparsers, _add_pdk_args, _add_format_arg, _add_flow_verify_args
+    )
     _add_wave_parser(subparsers)
 
-    _add_sta_parser(subparsers)
+    add_sta_parser(subparsers, _add_pdk_args, _add_format_arg, _add_flow_verify_args)
 
     add_characterize_parser(subparsers, _add_format_arg)
 
@@ -306,13 +314,13 @@ def create_parser() -> argparse.ArgumentParser:
 
     _add_eval_parser(subparsers)
 
-    _add_gen_parser(subparsers)
+    add_gen_parser(subparsers, _add_pdk_args, _add_format_arg)
 
-    _add_gen_compose_parser(subparsers)
+    add_gen_compose_parser(subparsers, _add_format_arg)
 
-    _add_layout_plan_parser(subparsers)
+    add_layout_plan_parser(subparsers, _no_subcommand_handler, _add_format_arg)
 
-    _add_draw_parser(subparsers)
+    add_draw_parser(subparsers, _add_format_arg)
 
     add_sim_parser(subparsers, _add_pdk_args, _add_format_arg)
 
@@ -326,21 +334,21 @@ def create_parser() -> argparse.ArgumentParser:
         _deck_names_str,
     )
 
-    _add_size_parser(subparsers)
+    add_size_parser(subparsers, _add_format_arg)
 
-    _add_report_parser(subparsers)
+    add_report_parser(subparsers, _add_format_arg)
 
     add_signoff_parser(subparsers, _add_format_arg)
 
-    _add_trajectory_parser(subparsers)
+    add_trajectory_parser(subparsers, _add_format_arg)
 
-    _add_kb_parser(subparsers)
+    add_kb_parser(subparsers, _no_subcommand_handler, _add_format_arg)
 
     _add_mom_parser(subparsers)
 
     add_em_parser(subparsers, _add_format_arg)
 
-    _add_power_parser(subparsers)
+    add_power_parser(subparsers, _add_format_arg, _deck_names_str)
 
     add_yield_parser(subparsers, _add_format_arg)
 
@@ -353,74 +361,11 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_yield_threshold_parser(subparsers, _add_format_arg)
 
-    _add_design_centering_parser(subparsers)
+    add_design_centering_parser(subparsers, _add_format_arg)
 
     add_mcp_parser(subparsers, _no_subcommand_handler)
 
     return parser
-
-
-def _add_sta_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``sta`` verb for standalone OpenSTA timing/power analysis.
-
-    Analyses one fixed geometry source at a declared corner via OpenSTA --
-    either a placed-and-routed DEF (``request.def``) or, DEF-free, a
-    structural Verilog netlist (``request.verilog``, issue #1825) --
-    independent of `klt place-and-route`'s own in-flow STA (issue #1099).
-    See docs/cli/sta.md for the request/response contract.
-    """
-    sta_parser = subparsers.add_parser(
-        "sta",
-        help=(
-            "standalone timing/power analysis via OpenSTA of a placed & "
-            "routed DEF, or of a bare gate-level netlist with no DEF"
-        ),
-        description=(
-            "Run a standalone OpenSTA timing/power analysis over one fixed geometry "
-            "source, independent of `klt place-and-route`'s own in-flow STA (issue "
-            "#1099). Exactly one geometry source is required, and they are mutually "
-            "exclusive: `def` -- an already-routed (or pre-route) DEF -- or, "
-            "DEF-free, `verilog` -- a structural gate-level netlist (e.g. `klt "
-            "synthesize`'s own `netlist_path`) linked with "
-            "`read_lef`/`read_verilog`/`link_design` and timed against liberty + "
-            "`constraints.clock_port`/`clock_period_ns` alone, with no placement or "
-            "routing of any kind and OpenSTA's own ideal wire-load estimate (optional "
-            "`constraints.wire_load_model`/`wire_load_mode`); its response is "
-            'labelled `geometry_source: "netlist_estimate"` rather than `def` mode\'s '
-            '`"routed"`, so an estimate is never mistaken for a post-route number '
-            "(issue #1825). Unlike `klt place-and-route`, this command never places, "
-            "routes, or runs CTS -- there is no `target_stage`; the geometry handed "
-            "in is the one and only geometry analysed. This is what makes correct "
-            "corner characterization possible: analysing one fixed piece of geometry "
-            "at N corners, rather than re-running `place-and-route` N times (which "
-            "produces N different placements/routings, since global placement and "
-            "detailed routing are not corner-invariant). `pdk.cell_library`/`corner` "
-            "resolve via the same `find_pdk()`/`libs_ref` discovery `klt "
-            "place-and-route` uses; `pdk.corners` (a list, mutually exclusive with "
-            "the scalar `corner`) characterizes the same loaded geometry at N corners "
-            "in one request/response round trip instead of N external invocations. "
-            "`constraints.clock_port`/`clock_period_ns` are required (a standalone "
-            "STA run has no meaning without a clock) -- or, for a multi-clock design, "
-            "`constraints.clocks` (a list of {port, period_ns}; the first is primary) "
-            "instead, with optional `constraints.clock_groups` declaring asynchronous "
-            "clock groups (issue #4241). With `pdk.corners`, a "
-            "`constraints.clocks[].period_ns` may be a {corner: period} map whose "
-            "keys equal `pdk.corners` exactly (issue #5240). A per-port "
-            "`constraints.input_delays`/`.output_delays` entry may name the declared "
-            "clock it is relative to via an optional `clock` key (issue #7399) -- "
-            "e.g. a data pin against a secondary strobe clock -- defaulting to the "
-            "primary clock. An optional `spef` path feeds a caller-supplied SPEF "
-            "(e.g. from `klt extract --parasitics`) in via `read_spef`, with the same "
-            "net-name-correlation sanity check `klt place-and-route`'s own "
-            "`post_route_spef` pass runs. See docs/cli/sta.md for the full "
-            "request/response contract. Runs `openroad` as a subprocess -- requires "
-            "an `openroad` binary on `$PATH`. Takes a request-document path (like "
-            "`klt place-and-route`/`klt synthesize`), not positional file args."
-        ),
-    )
-    sta_parser.add_argument("request", help="path to a klt sta request JSON file")
-    _add_pdk_args(sta_parser)
-    sta_cmd.configure(sta_parser, _add_format_arg, _add_flow_verify_args)
 
 
 def _add_eval_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -501,138 +446,6 @@ def _add_eval_parser(subparsers: argparse._SubParsersAction) -> None:
     eval_parser.set_defaults(func=eval_cmd.run)
 
 
-def _add_size_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``size`` verb for single-device gm/Id operating-point sizing.
-
-    Solves a single device's channel width from a gm/Id target and current
-    budget, scoring every candidate against the real PDK models with
-    ngspice (Phase 0 of the analog-sizing epic #705). See docs/cli/size.md.
-    """
-    size_parser = subparsers.add_parser(
-        "size",
-        help="solve a single device's operating point from a gm/Id target (ngspice)",
-        description=(
-            "Solve a single device's channel width from a gm/Id target and "
-            "a current budget declared by a request JSON file, scoring "
-            "every candidate against the real PDK models with ngspice -- "
-            "never a closed-form surrogate as the final word. Phase 0 of "
-            "the analog-sizing epic (#705); see docs/cli/size.md for the "
-            "request/response contract."
-        ),
-    )
-    size_parser.add_argument("request", help="path to a klt size request JSON file")
-    size_parser.add_argument(
-        "-o",
-        "--outdir",
-        default=None,
-        help=(
-            "override where the generated decks/logs are written when the "
-            "request sets options.keep_artifacts "
-            "(default: a `.klt/size/` directory next to the request file)"
-        ),
-    )
-    size_parser.add_argument(
-        "--timeout-s",
-        dest="timeout_s",
-        type=float,
-        default=None,
-        help=(
-            "wall-clock budget in seconds for each ngspice invocation "
-            "(default: 180, or the request's `options.timeout_s`); "
-            "overrides the request field when given. See docs/cli/size.md."
-        ),
-    )
-    _add_format_arg(size_parser)
-    size_parser.set_defaults(func=size_cmd.run)
-
-
-def _add_report_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``report`` verb for rendering klt JSON envelopes as reports.
-
-    Reads one or more `klt` JSON envelope files (or stdin) and renders
-    them into a single combined report, auto-detecting each envelope's
-    kind from its own JSON structure. See docs/cli/report.md.
-    """
-    report_parser = subparsers.add_parser(
-        "report",
-        help="render one or more klt JSON envelopes into a text/markdown report",
-        description=(
-            "Read one or more `klt` JSON envelope files (or '-' for stdin) "
-            "and render them into a single combined report. Each envelope's "
-            "kind (a klt drc/lvs-style report, a klt sim/yield-style "
-            "measurements rollup, a klt layout-metrics-style report, or a "
-            "captured error envelope) is detected from its own JSON structure, per "
-            "docs/json-contract.md -- not hardcoded per verb. "
-            "`--format github-summary` emits GitHub Flavored Markdown "
-            "suitable for `$GITHUB_STEP_SUMMARY`. See docs/cli/report.md."
-        ),
-    )
-    report_parser.add_argument(
-        "files",
-        nargs="+",
-        help="path(s) to klt JSON envelope files, or '-' to read one from stdin",
-    )
-    _add_format_arg(
-        report_parser,
-        choices=("text", "json", "github-summary"),
-        help=(
-            "output format (default: text). github-summary emits GitHub "
-            "Flavored Markdown; json emits this command's own JSON envelope "
-            "(including the rendered markdown), per docs/json-contract.md."
-        ),
-    )
-    report_parser.set_defaults(func=report_cmd.run)
-
-
-def _add_trajectory_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``trajectory`` verb for rendering optimization trajectory logs.
-
-    Reads an append-only JSONL optimization trajectory log and renders a
-    markdown milestone table plus a self-contained objective-vs-turn SVG
-    plot. See docs/cli/trajectory.md.
-    """
-    trajectory_parser = subparsers.add_parser(
-        "trajectory",
-        help="render an optimization trajectory JSONL log to a milestone table + plot",
-        description=(
-            "Read an append-only JSONL optimization trajectory log (one "
-            "record per evaluation: turn, candidate_ref, objective, "
-            "gate_results, wall_clock_s) and render (a) a markdown milestone "
-            "table -- the turns where the objective improved past a "
-            "threshold -- and (b) a self-contained objective-vs-turn SVG plot "
-            "for a block repo's README. The record schema mirrors the "
-            "`klt eval` envelope's objective/gate_results shape (#387). "
-            "Operates purely on the JSONL file: no live optimizer required, "
-            "so a hand-written or human-curated log renders identically. See "
-            "docs/cli/trajectory.md."
-        ),
-    )
-    trajectory_parser.add_argument(
-        "log", help="path to a JSONL trajectory log (one record per line)"
-    )
-    trajectory_parser.add_argument(
-        "--threshold",
-        type=float,
-        default=0.0,
-        help=(
-            "objective-unit improvement a record must beat the best-prior "
-            "record by (strictly) to count as a milestone (default: 0.0, so "
-            "any strict improvement is a milestone)"
-        ),
-    )
-    trajectory_parser.add_argument(
-        "--plot",
-        default=None,
-        help=(
-            "also write the objective-vs-turn plot as a standalone SVG file to "
-            "this path (for embedding in a README); omit to only emit it "
-            "inline in the --format json payload"
-        ),
-    )
-    _add_format_arg(trajectory_parser)
-    trajectory_parser.set_defaults(func=trajectory_cmd.run)
-
-
 def _add_mom_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``mom`` verb for Method-of-Moments capacitance extraction.
 
@@ -688,131 +501,6 @@ def _add_mom_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(mom_parser)
     mom_parser.set_defaults(func=mom_cmd.run)
-
-
-def _add_power_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``power`` verb for power-grid IR-drop + EM signoff.
-
-    Extracts a routed layout's power/ground nets into a resistive network
-    and, when the spec declares pads/current_model, solves for static IR
-    drop and reports a per-net EM current-density verdict (epic #712). See
-    docs/cli/power.md.
-    """
-    power_parser = subparsers.add_parser(
-        "power",
-        help=(
-            "extract a routed layout's power grid as a resistive network, "
-            "solve it for static IR drop, and emit a per-net EM "
-            "current-density verdict"
-        ),
-        description=(
-            "Extract a routed layout's named power/ground nets into a graph "
-            "of nodes + segment resistances and -- when the spec declares "
-            "'pads' and/or a 'current_model' -- solve that network for its "
-            "DC operating point, reporting an IR-drop map, the worst-case "
-            "droop, and a per-net EM (electromigration) current-density "
-            "verdict citing each 'stackup'/'vias' role's own declared limit "
-            "(issues #844/#845/#846, Phases 1a/1b/1c of the power/IR-drop + "
-            "EM signoff epic #712). See docs/cli/power.md for the spec-file "
-            "schema and the JSON contract."
-        ),
-    )
-    power_parser.add_argument(
-        "file", help="path to a routed GDSII or OASIS layout file"
-    )
-    power_parser.add_argument(
-        "spec",
-        help=(
-            "path to a JSON spec file: a non-empty 'power_nets' array, a "
-            "non-empty 'stackup' array mapping GDS layer/datatype pairs to "
-            "metal roles + sheet resistance + an optional EM current-density "
-            "limit (at least one entry with a 'label_layer'), an optional "
-            "'vias' array, and -- to ask for an IR-drop solve -- an optional "
-            "'pads' array (where each net's supply is delivered) and "
-            "'current_model' object (what each instance draws) -- see "
-            "docs/cli/power.md's 'Spec file' section"
-        ),
-    )
-    power_parser.add_argument(
-        "--top",
-        default=None,
-        help=(
-            "top cell to analyse when the stream has more than one "
-            "(required in that case -- klt power operates on exactly one "
-            "top cell, unlike klt layers' default of summing across all)"
-        ),
-    )
-    power_parser.add_argument(
-        "--deck",
-        default=None,
-        help=(
-            f"parasitics deck (currently: {_deck_names_str()}) that supplies "
-            "'vias[].resistance_ohm' for any via whose spec entry omits it "
-            "(issue #3400); an explicit spec value always wins. Also "
-            "populates provenance.deck"
-        ),
-    )
-    power_parser.add_argument(
-        "--resistance-corner",
-        default=None,
-        choices=("nominal", "high", "low"),
-        help=(
-            "which of --deck's published interconnect-resistance corners "
-            "defaults a via's resistance (default: nominal). Distinct from "
-            "`klt stackup --corner`'s tech-LEF min/nom/max; requires --deck"
-        ),
-    )
-    _add_format_arg(power_parser)
-    power_parser.set_defaults(func=power_cmd.run)
-
-
-def _add_design_centering_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``design-centering`` verb for yield-sensitivity-driven re-centering.
-
-    Turns a `klt yield-sensitivity` parameter ranking into re-centering
-    candidates against a `klt size` sized device's own geometry via
-    Pelgrom's mismatch-scaling law (issue #924, Phase 3 of epic #710). See
-    docs/cli/design-centering.md.
-    """
-    design_centering_parser = subparsers.add_parser(
-        "design-centering",
-        help=("yield-sensitivity ranking + sized device -> re-centering candidates"),
-        description=(
-            "Turn a `klt yield-sensitivity` parameter ranking into "
-            "re-centering candidates against a `klt size` sized device's "
-            "own geometry -- issue #924, Phase 3 of the statistical/yield "
-            "epic #710, closing the loop with the analog-sizing engine "
-            "(#705). Reads a request JSON file declaring 'sensitivity' (a "
-            "klt yield-sensitivity JSON payload, or one of its "
-            "'measurements' entries), 'sized_device' (a klt size JSON "
-            "payload), and 'parameter_map' ({mismatch_parameter: "
-            "instance_name}) bridging the two commands' different naming "
-            "conventions. Each mapped, ranked parameter gets a suggested "
-            "area-growth multiplier via Pelgrom's mismatch-scaling law -- "
-            "a first-pass heuristic, not a rigorous re-optimization. "
-            "Producer-side reference consumer: #705 has no design-"
-            "centering stage of its own yet, so this exercises the "
-            "contract `klt yield-sensitivity` already reserves for it "
-            "(docs/cli/yield-sensitivity.md's 'Downstream consumers' "
-            "section) rather than requiring #705 to exist first -- see "
-            "docs/cli/design-centering.md."
-        ),
-    )
-    design_centering_parser.add_argument(
-        "request",
-        help="path to a klt design-centering request JSON file",
-    )
-    design_centering_parser.add_argument(
-        "--measurement",
-        default=None,
-        help=(
-            "select which measurement's ranking to use when "
-            "request.sensitivity has more than one; overrides "
-            "request.measurement when given"
-        ),
-    )
-    _add_format_arg(design_centering_parser)
-    design_centering_parser.set_defaults(func=design_centering_cmd.run)
 
 
 def _add_arith_gen_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -957,409 +645,6 @@ def _add_techmap_parser(subparsers: argparse._SubParsersAction) -> None:
     techmap_parser.set_defaults(func=techmap_cmd.run)
 
 
-def _add_gen_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``gen`` verb for running a headless PCell layout generator.
-
-    Run a named layout generator against a JSON params object and PDK
-    reference, producing a GDS/OASIS stream. See docs/cli/gen.md for full
-    details.
-    """
-    gen_parser = subparsers.add_parser(
-        "gen",
-        help="generate a parametrized layout cell (headless PCell harness)",
-        description=(
-            "Run a named layout generator against a JSON params object and "
-            "PDK reference, producing a GDS/OASIS stream plus a structured "
-            "report -- see docs/design/layout-generator-spike.md section 2 "
-            "for the request/response contract. Runs fully headless via "
-            "KLayout's native pya.PCellDeclarationHelper -- no GUI, no Qt. "
-            "PDK resolution reuses `klt pdk find`'s resolver. Note: not "
-            "every generator supports every PDK family -- resolving a "
-            "family a given generator has not been wired up for is an "
-            "application error -- see docs/cli/gen.md's 'PDK-family "
-            "support' section for the current per-generator table, and "
-            "`klt gen --list` for the full set of available generators. "
-            "--list-pdk-pcells/--pdk-pcell reach the resolved PDK's *own* "
-            "shipped PCell library instead of a klt built-in generator."
-        ),
-    )
-    gen_parser.add_argument(
-        "generator",
-        nargs="?",
-        default=None,
-        help="generator to run (see --list for available generators)",
-    )
-    # `--list`, `--list-pdk-pcells` and `--pdk-pcell` each select a different
-    # mode for this one verb, so argparse rejects any pair of them itself
-    # (usage error, exit 2 -- see docs/cli/gen.md's exit-code table).
-    gen_mode = gen_parser.add_mutually_exclusive_group()
-    gen_mode.add_argument(
-        "--list",
-        action="store_true",
-        help="list available generators and their params, then exit",
-    )
-    gen_mode.add_argument(
-        "--list-pdk-pcells",
-        dest="list_pdk_pcells",
-        action="store_true",
-        help=(
-            "list the PCell libraries the resolved PDK itself ships under "
-            "libs.tech/klayout/python/ (with each cell's params), then exit"
-        ),
-    )
-    gen_mode.add_argument(
-        "--pdk-pcell",
-        dest="pdk_pcell",
-        default=None,
-        metavar="LIBRARY/CELL",
-        help=(
-            "instantiate a PCell the resolved PDK itself ships, named "
-            "'<library>/<cell>' as reported by --list-pdk-pcells, instead of "
-            "a klt built-in generator"
-        ),
-    )
-    gen_parser.add_argument(
-        "--params",
-        default=None,
-        help=(
-            "generator params as a path to a JSON file, or an inline JSON "
-            "object (e.g. '{\"num\": 8}'); omit to use every param's default"
-        ),
-    )
-    _add_pdk_args(gen_parser)
-    gen_parser.add_argument(
-        "--cell-name",
-        dest="cell_name",
-        default=None,
-        help="name for the generated top cell (default: <generator>_0)",
-    )
-    gen_parser.add_argument(
-        "-o",
-        "--output",
-        default=None,
-        help="output GDS/OASIS path (default: <cell_name>.gds)",
-    )
-    _add_format_arg(gen_parser)
-    gen_parser.set_defaults(func=gen_cmd.run)
-
-
-def _add_gen_compose_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``gen-compose`` verb for composing generated blocks.
-
-    Place already-generated `klt gen` blocks and/or existing library cells
-    into one composed GDS/OASIS stream. See docs/cli/gen-compose.md for full
-    details.
-    """
-    gen_compose_parser = subparsers.add_parser(
-        "gen-compose",
-        help="place already-generated blocks and library cells into one composed cell",
-        description=(
-            "Place a set of already-generated `klt gen` blocks (each block's "
-            "own JSON response, read from a file path or embedded inline) "
-            "and/or existing library cells (blocks[].cell -- an existing cell "
-            "in a stream, named by gds_path/cell_name, with its bbox read from "
-            "the stream when not declared) into "
-            "one composed GDS/OASIS stream, per a request document's "
-            "blocks[]/placement/connectivity[]/routing/options shape -- see "
-            "docs/design/gen-composition-spike.md section 2 for the contract "
-            "and docs/cli/gen-compose.md for the CLI surface. Supports "
-            'placement.strategy: "row" (single left-to-right strip), "explicit" '
-            '(each block at its own declared origin), "array" (one block repeated '
-            "on a regular rows x cols grid, emitted as a single hierarchical "
-            'instance), and "compact" (mixed-size blocks stacked into columns at '
-            "spacing_um); "
-            "connectivity[] is always validated, and routed when `routing` "
-            "is supplied (omitting/emptying `routing` is a declare-only "
-            "validate-without-drawing request, #1188). Its own response is a "
-            "valid blocks[].generator_report for a further run (generator: "
-            "'gen-compose', plus a ports[] promoted from pins[]), so "
-            "compositions nest. A distinct top-level verb (not a "
-            "`gen` sub-subcommand) -- see docs/cli/gen-compose.md's "
-            "'CLI shape' note for why. Runs fully headless via KLayout's "
-            "native pya -- no GUI, no Qt. Takes a request-document path (like "
-            "`klt sim`/`klt lvs`), not positional block file args. "
-            "`nets[].legs[].routed: true` is NOT a DRC-clean guarantee -- "
-            "it means this command's own routability heuristics found no "
-            "problem, not that none exists; always re-run `klt drc` on the "
-            "composed output before treating it as sign-off ready, see "
-            "docs/cli/gen-compose.md's 'Geometry is advisory' note."
-        ),
-    )
-    gen_compose_parser.add_argument(
-        "request", help="path to a klt gen-compose request JSON file"
-    )
-    _add_format_arg(gen_compose_parser)
-    gen_compose_parser.set_defaults(func=gen_compose_cmd.run)
-
-
-def _add_draw_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``draw`` verb for writing a primitive GDSII/OASIS stream.
-
-    Write a GDSII/OASIS stream verbatim from a JSON description of polygons
-    and labels. See docs/cli/draw.md for full details.
-    """
-    draw_parser = subparsers.add_parser(
-        "draw",
-        help="write a primitive GDSII/OASIS stream from a JSON shape description",
-        description=(
-            "Write a GDSII/OASIS stream verbatim from a JSON description of "
-            "polygons and labels on explicit (layer, datatype) pairs. The "
-            "deliberately-dumb write-side counterpart to the read-side verbs: "
-            "no PDK awareness and no rule checking -- so a DRC flow's negative "
-            "case (a known-bad fixture that must come back flagged) can be "
-            "produced with klt alone, along with minimal deck-bug reproducers "
-            "and layer-map sanity checks. Unlike `klt gen`, it will happily "
-            "emit rule-violating geometry; every response is stamped with a "
-            "loud not-design-legal warning. See docs/cli/draw.md for the "
-            "request/response contract. Runs fully headless via klayout.db -- "
-            "no GUI, no Qt."
-        ),
-    )
-    draw_parser.add_argument(
-        "--params",
-        default=None,
-        help=(
-            "shape/label description as a path to a JSON file, or an inline "
-            'JSON object (e.g. \'{"shapes": [{"layer": [66, 20], '
-            '"rect_um": [0, 0, 1, 0.15]}]}\'); required'
-        ),
-    )
-    draw_parser.add_argument(
-        "--cell-name",
-        dest="cell_name",
-        default=None,
-        help="name for the written top cell (default: TOP)",
-    )
-    draw_parser.add_argument(
-        "-o",
-        "--output",
-        default=None,
-        help="output GDS/OASIS path (default: <cell_name>.gds)",
-    )
-    _add_format_arg(draw_parser)
-    draw_parser.set_defaults(func=draw_cmd.run)
-
-
-def _add_synthesize_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``synthesize`` verb: synthesize RTL against a
-    standard-cell liberty via Yosys.
-    """
-    synthesize_parser = subparsers.add_parser(
-        "synthesize",
-        help="synthesize RTL against a standard-cell liberty via Yosys",
-        description=(
-            "Synthesize RTL sources against a resolved standard-cell "
-            "liberty via Yosys + bundled ABC (`read_verilog` -> `hierarchy` "
-            "-> `synth` -> `dfflibmap` -> `abc -liberty` -> `clean` -> "
-            "`stat`/`write_verilog`), reporting instance count, area, and "
-            "cell-type breakdown -- see "
-            "docs/design/digital-flow-contracts-spike.md section 4 for the "
-            "request/response contract and docs/cli/synthesize.md for the "
-            "CLI surface. Phase 2 of Epic #391. `pdk.cell_library`/`corner` "
-            "are resolved to a liberty file via the same `find_pdk()`/ "
-            "`libs_ref` discovery `klt pdk`/`klt cells` already use -- no "
-            "new PDK-fetch mechanism. Runs Yosys as a subprocess -- requires "
-            "a `yosys` binary on `$PATH`. Takes a request-document path "
-            "(like `klt lvs`/`klt sim`), not positional RTL file args. "
-            "`--verify-equivalence` optionally gates the produced netlist "
-            "through `klt equiv` against its own source RTL before "
-            "returning -- a hard failure on a non-equivalent verdict, "
-            "never a silent warning (#704 Phase 1). Set "
-            '"preplacement_repair": {"enabled": true} in the request to '
-            "repair Liberty max-capacitance and max-slew violations with "
-            "OpenROAD and reload the flat netlist for verification."
-        ),
-    )
-    synthesize_parser.add_argument(
-        "request", help="path to a klt synthesize request JSON file"
-    )
-    _add_pdk_args(synthesize_parser)
-    synthesize_parser.add_argument(
-        "--verify-equivalence",
-        dest="verify_equivalence",
-        action="store_true",
-        help=(
-            "gate the produced netlist through `klt equiv` against its own "
-            "source RTL before returning -- a non-equivalent or "
-            "inconclusive verdict is a hard failure (exit 1), never a "
-            "silent warning. Combinational designs only (klt equiv's own "
-            "Phase 0 scope, #707); off by default. See docs/cli/"
-            "synthesize.md's 'Equivalence gate' section."
-        ),
-    )
-    synthesize_parser.add_argument(
-        "--equiv-timeout-s",
-        dest="equiv_timeout_s",
-        type=float,
-        default=None,
-        help=(
-            "overall wall-clock timeout in seconds for the `--verify-"
-            "equivalence` proof (default: klt equiv's own 60s default); "
-            "has no effect unless `--verify-equivalence` is given. Also "
-            "bounds the `klt equiv` check `--restructure-timing` runs."
-        ),
-    )
-    synthesize_parser.add_argument(
-        "--equiv-engine",
-        dest="equiv_engine",
-        choices=list(SUPPORTED_EQUIV_ENGINES),
-        default=None,
-        help=(
-            "`klt equiv` proof engine for the `--verify-equivalence` gate "
-            "(default: klt equiv's own default, `yosys`, combinational "
-            "only); pass `yosys-sequential` for designs with flip-flops. "
-            "Has no effect unless `--verify-equivalence` is given. Must be "
-            "re-passed with `--check --rerun`, like `--equiv-timeout-s`."
-        ),
-    )
-    synthesize_parser.add_argument(
-        "--restructure-timing",
-        dest="restructure_timing",
-        action="store_true",
-        help=(
-            "close (or reduce) a setup violation on the native `sta` "
-            "critical path via a bounded cell-resizing loop, when it "
-            "exceeds `constraints.clock_period_ns`. Requires "
-            "`constraints.clock_period_ns` and a working `sta` stage (the "
-            "optional `klt_statime_native` extension) -- either missing is "
-            "a hard failure. Any applied resize is validated by `klt "
-            "equiv` before returning (combinational designs only, same "
-            "scope as `--verify-equivalence`); off by default (#926, Epic "
-            "#704 Phase 3). See docs/cli/synthesize.md's 'Timing-driven "
-            "restructuring' section."
-        ),
-    )
-    synthesize_parser.add_argument(
-        "--restructure-max-iterations",
-        dest="restructure_max_iterations",
-        type=int,
-        default=None,
-        help=(
-            "cap on the number of resize attempts `--restructure-timing` "
-            "makes (default: klayout_tools.restructure's own "
-            "DEFAULT_MAX_ITERATIONS); has no effect unless "
-            "`--restructure-timing` is given."
-        ),
-    )
-    _add_flow_verify_args(
-        synthesize_parser,
-        verb="synthesize",
-        inputs="RTL sources and standard-cell liberty",
-        engine="Yosys",
-        docs="docs/cli/synthesize.md",
-    )
-    synthesize_parser.add_argument(
-        "--netlist",
-        metavar="FILE",
-        default=None,
-        help=(
-            "with --check (cheap mode): the committed gate-level netlist to "
-            "re-hash against the report's recorded `netlist_sha256`. Always "
-            "wins over the report's own `netlist_path`; without it that path "
-            "is used when it is repo-scoped. See docs/cli/synthesize.md."
-        ),
-    )
-    synthesize_parser.add_argument(
-        "--skip-deck",
-        dest="skip_deck",
-        action="store_true",
-        help=(
-            "with --check (cheap mode only): do not resolve the standard-cell "
-            "liberty, so the check runs on a host with no PDK install. The "
-            "`provenance.deck.content_hash` check is omitted and listed in "
-            "the response's `skipped[]`; a `match` then proves RTL, "
-            "parameters, defines and netlist bytes, NOT the deck. Not valid "
-            "with --rerun. See docs/cli/synthesize.md."
-        ),
-    )
-    _add_format_arg(synthesize_parser)
-    synthesize_cmd.configure(synthesize_parser)  # --yosys-timeout-s + func=run
-
-
-def _add_place_and_route_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``place-and-route`` verb: place and route a synthesized
-    netlist against a resolved PDK via OpenROAD.
-    """
-    place_and_route_parser = subparsers.add_parser(
-        "place-and-route",
-        help=(
-            "place and route a synthesized netlist against a resolved PDK via OpenROAD"
-        ),
-        description=(
-            "Place and route a gate-level netlist (`klt synthesize`'s own "
-            "`netlist_path` output) against a resolved standard-cell "
-            "LEF/liberty deck via OpenROAD's native Tcl API, stage by stage "
-            "(floorplan -> global/detailed placement -> clock-tree synthesis "
-            "-> global/detailed routing) -- see "
-            "docs/design/digital-flow-contracts-spike.md section 5 for the "
-            "request/response contract and docs/cli/place-and-route.md for "
-            "the CLI surface. Phase 4 of Epic #391. `pdk.cell_library`/ "
-            "`corner` resolve via the same `find_pdk()`/`libs_ref` "
-            "discovery `klt synthesize` uses -- any standard-cell library "
-            "the resolved PDK install ships resolves the same way (sky130 "
-            "is the first proven example, not the only one); reaching the "
-            "`cts`/`route` stages additionally needs a verified "
-            "clock-buffer/routing-layer table entry for that cell library. "
-            "`target_stage` (default `route`) controls how far the run "
-            "goes; a run that reaches (or exceeds) the requested stage is "
-            "always a success, even short of a full route. `def_path` is "
-            "populated once `write_def` has run; `gds_path` only once the "
-            "DEF is also merged with the standard-cell GDS views via "
-            "KLayout's `pya`, in-process -- never a `klayout` subprocess; "
-            "`verilog_path` is the matching `write_verilog` as-built "
-            "gate-level netlist (CTS buffers, resizes, and antenna diodes "
-            "included), the netlist a golden-reference LVS run should use "
-            "as its reference instead of `klt synthesize`'s pre-CTS one. "
-            "Runs `openroad` as a subprocess (once per stage) -- requires "
-            "an `openroad` binary on `$PATH`. Takes a request-document path "
-            "(like `klt synthesize`/`klt lvs`/`klt sim`), not positional file args."
-        ),
-    )
-    place_and_route_parser.add_argument(
-        "request", help="path to a klt place-and-route request JSON file"
-    )
-    place_and_route_cmd.add_shared_arguments(place_and_route_parser)
-    _add_pdk_args(place_and_route_parser)
-    place_and_route_parser.add_argument(
-        "--backend",
-        choices=("local", "batch"),
-        default=None,
-        help=(
-            "where the units of a `pdk.rebuild_corners` request run (default: "
-            "the request's `backend` field, then $KLT_SIM_BACKEND, then "
-            "local). `batch` submits one job per corner to the Spot batch "
-            "fleet and never falls back to running OpenROAD on this host; a "
-            "single-unit request stays local under a host-default batch. See "
-            "docs/cli/place-and-route.md, 'Physical rebuild per corner'"
-        ),
-    )
-    place_and_route_parser.add_argument(
-        "--resume",
-        dest="resume",
-        action="store_true",
-        default=False,
-        help=(
-            "resume an interrupted run (issue #4411): reuse each leading "
-            "stage whose <top>_<stage>.commit.json record matches a hash of "
-            "its inputs and whose artifacts are on disk, re-run the rest "
-            "(a fully-resumed run only redoes the DEF->GDS merge). Lifts "
-            "the populated outputs.dir refusal; adds a `resume` response "
-            "block. Not combinable with --check or pdk.rebuild_corners. "
-            "See docs/cli/place-and-route.md, 'Resuming an interrupted run'"
-        ),
-    )
-    _add_flow_verify_args(
-        place_and_route_parser,
-        verb="place-and-route",
-        inputs="gate-level netlist and standard-cell liberty",
-        engine="OpenROAD",
-        docs="docs/cli/place-and-route.md",
-        rerun_extra=place_and_route_cmd.RERUN_HELP_EXTRA,
-    )
-    _add_format_arg(place_and_route_parser)
-    place_and_route_parser.set_defaults(func=place_and_route_cmd.run)
-
-
 def _add_flow_verify_args(
     parser: argparse.ArgumentParser,
     *,
@@ -1404,73 +689,6 @@ def _add_flow_verify_args(
             + (f". {rerun_extra}" if rerun_extra else "")
         ),
     )
-
-
-def _add_layout_plan_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``layout-plan`` verb with a nested ``execute`` subcommand,
-    mirroring ``wave``'s grouped-verb pattern (see ``_add_wave_parser``).
-
-    A shell wrapper over ``layout_plan_execute.execute_layout_plan_document``;
-    see docs/cli/layout-plan-execute.md.
-    """
-    layout_plan_parser = subparsers.add_parser(
-        "layout-plan",
-        help="execute a netlist-driven klt.layout_plan.request/1 document",
-        description=(
-            "Execute a validated `klt.layout_plan.request/1` document onto "
-            "`klt gen` + `klt gen-compose`, producing a generated/placed/"
-            "routed GDS. Takes a request-document path. See "
-            "docs/cli/layout-plan-execute.md."
-        ),
-    )
-    layout_plan_sub = layout_plan_parser.add_subparsers(
-        dest="layout_plan_command", metavar="<subcommand>"
-    )
-    layout_plan_parser.set_defaults(func=_no_subcommand_handler(layout_plan_parser))
-
-    execute_parser = layout_plan_sub.add_parser(
-        "execute",
-        help="execute a layout-plan request into a composed GDS",
-        description=(
-            "Run a klt.layout_plan.request/1 document: resolve per-group "
-            "params from the netlist, place, route and write the GDS. Exit "
-            "3 when placed but some nets are unrouted or unmapped."
-        ),
-    )
-    execute_parser.add_argument(
-        "request", help="path to a klt.layout_plan.request/1 JSON file"
-    )
-    _add_format_arg(execute_parser)
-    execute_parser.set_defaults(func=layout_plan_cmd.run_execute)
-
-    check_parser = layout_plan_sub.add_parser(
-        "check",
-        help="verify a finished layout against its layout-plan request",
-        description=(
-            "Read-only: compare a finished GDS against the plan's group "
-            "presence, row order/stacking/spacing/align and abutment gaps. "
-            "Exit 3 on any violation. The JSON output is a `kind: generic` "
-            "evidence envelope `klt signoff` accepts. See "
-            "docs/cli/layout-plan-check.md."
-        ),
-    )
-    check_parser.add_argument(
-        "request", help="path to a klt.layout_plan.request/1 JSON file"
-    )
-    check_parser.add_argument(
-        "--layout", required=True, help="path to the finished GDS/OASIS layout"
-    )
-    check_parser.add_argument(
-        "--cell", help="top cell name (default: the layout's only top cell)"
-    )
-    check_parser.add_argument(
-        "--tolerance-um",
-        type=float,
-        default=0.01,
-        help="compliance tolerance in um (default: 0.01)",
-    )
-    _add_format_arg(check_parser)
-    check_parser.set_defaults(func=layout_plan_cmd.run_check)
 
 
 def _add_wave_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -1539,213 +757,3 @@ def _add_wave_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(query_parser)
     query_parser.set_defaults(func=wave_cmd.run_query)
-
-
-def _add_evidence_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``evidence`` verb (#4044): the ``evidence-record/1`` writer
-    (docs/design/sim-evidence-discipline-spike.md) + lint/claims/render/canon."""
-    evidence_parser = subparsers.add_parser(
-        "evidence",
-        help="evidence records around finished klt sim / klt pex runs",
-        description=(
-            "Evidence records around finished `klt sim` / `klt pex` runs. "
-            "`record` wraps the untouched report with git provenance, a "
-            "dirty-inputs flag, pins and the per-corner snapshot, never "
-            "overwriting. `canonicalize` emits a report's `--rerun` view."
-        ),
-    )
-    evidence_sub = evidence_parser.add_subparsers(
-        dest="evidence_command", metavar="<subcommand>"
-    )
-    evidence_parser.set_defaults(func=_no_subcommand_handler(evidence_parser))
-
-    record_parser = evidence_sub.add_parser(
-        "record",
-        help="write one evidence-record/1 file",
-        description=(
-            "Write <root>/evidence/sim/<block>/<scope>/<YYYYMMDD>-<HHMMSS>-"
-            "<short-sha>.json (UTC time, git short SHA of --root) plus a "
-            "<id>.d/ sidecar with per-corner corner.cir and log copied from "
-            "the report's artifacts. Exits 1 if the record exists (no "
-            "--force), --root is not a git work tree, or the wrapper "
-            "metadata would carry a local identifier."
-        ),
-    )
-    record_parser.add_argument(
-        "report", help="raw klt sim / klt pex JSON report (the -o file)"
-    )
-    record_parser.add_argument(
-        "--request", required=True, help="request JSON the report was produced from"
-    )
-    record_parser.add_argument("--block", required=True, help="design under test")
-    record_parser.add_argument(
-        "--scope", required=True, help="evidence scope slug (e.g. full-pvt)"
-    )
-    record_parser.add_argument(
-        "--subset-reason",
-        default=None,
-        help="why this run is a subset of the full corner matrix",
-    )
-    record_parser.add_argument(
-        "--supersedes",
-        action="append",
-        metavar="PATH",
-        default=None,
-        help="an existing record this one supersedes (repeatable)",
-    )
-    record_parser.add_argument(
-        "--root",
-        default=".",
-        help="git work tree the record is written into (default: cwd)",
-    )
-    record_parser.add_argument(
-        "--extensions",
-        metavar="FILE.json",
-        default=None,
-        help="opaque JSON object stored verbatim under `extensions`",
-    )
-    record_parser.add_argument(
-        "--input",
-        dest="inputs",
-        action="append",
-        metavar="PATH",
-        default=None,
-        help="extra input (e.g. the netlist) included in the dirty_inputs "
-        "check (repeatable)",
-    )
-    _add_format_arg(record_parser)
-    record_parser.set_defaults(func=evidence_cmd.run_record)
-
-    lint_parser = evidence_sub.add_parser(
-        "lint",
-        help="lint the evidence-record/1 files under a repo",
-        description=(
-            "Audit <root>/evidence/sim: record shape, id/filename, append-only "
-            "history (git diff vs --base), supersession chains, sidecar "
-            "SHA-256s and re-derivation of the klt sim verdict. Exits 0 clean, "
-            "1 on findings. --schema adds repo-specific required fields, "
-            "allowed extensions keys and a corner-id pattern."
-        ),
-    )
-    lint_parser.add_argument(
-        "root", nargs="?", default=".", help="git work tree to lint (default: cwd)"
-    )
-    lint_parser.add_argument(
-        "--base",
-        default="origin/main",
-        help="ref the append-only check diffs against (default: origin/main)",
-    )
-    lint_parser.add_argument(
-        "--schema",
-        metavar="FILE.json",
-        help="flat declarative repo schema: required_fields, extension_keys, "
-        "corner_id_pattern",
-    )
-    lint_parser.add_argument(
-        "--no-append-only",
-        action="store_true",
-        help="skip the git-diff append-only check (e.g. no base ref available)",
-    )
-    _add_format_arg(lint_parser)
-    lint_parser.set_defaults(func=evidence_cmd.run_lint)
-    evidence_cmd.add_claims_parser(evidence_sub, _add_format_arg)
-    evidence_cmd.add_render_parser(evidence_sub, _add_format_arg)
-    evidence_cmd.add_canonicalize_parser(evidence_sub, _add_format_arg)
-
-
-def _add_kb_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``kb`` verb with nested ``list``/``show``/``search``/
-    ``validate`` subcommands, mirroring ``pdk``'s grouped-verb pattern (see
-    ``parsers/pdk.py``): ``--format`` stays a per-subcommand option.
-    """
-    kb_parser = subparsers.add_parser(
-        "kb",
-        help="query the circuit-design knowledge base (kb/)",
-        description=(
-            "Query kb/, the flat-files corpus of published circuit designs "
-            "(topology, sizing strategy, layout idioms) the LLM reasoning "
-            "module draws on -- see kb/README.md for the schema and "
-            "sourcing rules. Runs entirely against the local repo checkout; "
-            "no network access."
-        ),
-    )
-    kb_sub = kb_parser.add_subparsers(dest="kb_command", metavar="<subcommand>")
-
-    kb_parser.set_defaults(func=_no_subcommand_handler(kb_parser))
-
-    list_parser = kb_sub.add_parser(
-        "list",
-        help="list id, title, spec_class for every kb entry",
-        description="Enumerate every kb/entries/*.json entry, id-sorted.",
-    )
-    _add_format_arg(list_parser)
-    list_parser.set_defaults(func=kb_cmd.run_list)
-
-    show_parser = kb_sub.add_parser(
-        "show",
-        help="show the full kb entry for <id>",
-        description="Print the full kb/entries/<id>.json entry.",
-    )
-    show_parser.add_argument(
-        "id", help="entry id (kb/entries/<id>.json's filename stem)"
-    )
-    _add_format_arg(show_parser)
-    show_parser.set_defaults(func=kb_cmd.run_show)
-
-    search_parser = kb_sub.add_parser(
-        "search",
-        help="keyword and/or numeric search over kb entries",
-        description=(
-            "Case-insensitive keyword match over title, topology, "
-            "spec_class, layout_idioms, and notes, optionally narrowed by "
-            "numeric --where filters over an entry's measured.figures and/or "
-            "an exact --pdk match against measured.pdk. Plain substring "
-            "search for the keyword -- no embeddings, no index "
-            "(kb/README.md's flat-files design)."
-        ),
-    )
-    search_parser.add_argument(
-        "query", nargs="?", default="", help="keyword to search for (optional)"
-    )
-    search_parser.add_argument(
-        "--where",
-        action="append",
-        metavar="<figure><op><value>",
-        help=(
-            "Numeric filter over measured.figures, e.g. 'av_db>=40'. op is "
-            "one of >=, <=, ==, !=, >, <. Repeatable -- every --where must "
-            "match (AND). An entry with no measured block never matches."
-        ),
-    )
-    search_parser.add_argument(
-        "--pdk",
-        metavar="<pdk>",
-        help="Exact (case-insensitive) match against measured.pdk, e.g. 'sky130'.",
-    )
-    _add_format_arg(search_parser)
-    search_parser.set_defaults(func=kb_cmd.run_search)
-
-    validate_parser = kb_sub.add_parser(
-        "validate",
-        help="validate every kb entry against the schema",
-        description=(
-            "Validate that every kb/entries/*.json entry parses, conforms "
-            "to kb/schema/entry.schema.json, and has an id matching its "
-            "filename stem. Exits nonzero if any entry is invalid -- "
-            "suitable for a CI gate."
-        ),
-    )
-    validate_parser.add_argument(
-        "--recheck-measured",
-        action="store_true",
-        help=(
-            "Additionally re-run every distinct measured.figures[].testbench "
-            "via klt sim and fail if a recorded figure value has drifted "
-            "beyond a fixed relative tolerance from what the testbench now "
-            "produces. Expensive (actually simulates every measured entry) "
-            "-- intended for the nightly kb-drift-canary workflow, not "
-            "every-PR CI."
-        ),
-    )
-    _add_format_arg(validate_parser)
-    validate_parser.set_defaults(func=kb_cmd.run_validate)
