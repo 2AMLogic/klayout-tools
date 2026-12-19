@@ -11,11 +11,7 @@ from ._spice_number import NUMBER_RE, parse
 from ._spice_text import strip_spice_inline_comment
 from ._spice_tokens import split_spice_tokens
 from .lvs_base import LvsError
-from .lvs_runset_sg13g2_cards import (
-    PASSIVE_CARD_SHAPES,
-    passive_card,
-    sg13g2_model_name,
-)
+from .lvs_runset_sg13g2_cards import passive_card
 from .lvs_source_cards import scoped_element_cards
 from .netlist_normalize import split_params
 
@@ -53,6 +49,7 @@ _OPERATORS = "*/+%^-"
 # KLayout reads the numeric prefix of scalars such as 4K7. Preflight only
 # identifies the value; binding geometry still requires a complete NUMBER_RE.
 _NUMBER_START = re.compile(r"[+-]?(?:\d|\.\d)")
+_CDL_MODEL_NAME = re.compile(r"\$?[A-Za-z_][\w.$:-]*")
 
 
 def _is_value(token: str) -> bool:
@@ -73,7 +70,7 @@ def _is_value(token: str) -> bool:
     )
 
 
-def _has_cdl_model(positional: list[str], element: str) -> bool:
+def _has_cdl_model(positional: list[str]) -> bool:
     """Distinguish a pins/model separator from division in a two-node value."""
     if "/" not in positional[2:-1]:
         return False
@@ -82,15 +79,16 @@ def _has_cdl_model(positional: list[str], element: str) -> bool:
     # No left operand after the two pins, or an explicitly marked CDL model.
     if slash == 2 or (token.startswith("$[") and token.endswith("]")):
         return True
-    # A preceding scalar can also be a value or a numeric substrate. Resolve
-    # ambiguous bare names using the native families the IHP reader handles.
-    model = sg13g2_model_name(token, element).removeprefix("$")
-    if element == "R" and model.startswith(("RES_METAL", "RES_TOPMETAL")):
-        return True
-    if element == "C" and model == "RFCMIM":
-        return True
-    shape = PASSIVE_CARD_SHAPES.get(model)
-    return shape is not None and shape[0] == element
+    # The deck removes the separator before reading a bare model and optional
+    # value. A numeric divisor or a longer arithmetic expression stays ideal.
+    tail = positional[slash + 2 :]
+    if tail and tail[-1] in ("/", "\\"):
+        tail.pop()  # CDL field separator before the named parameters
+    return (
+        _CDL_MODEL_NAME.fullmatch(token.strip("'\"")) is not None
+        and not any(field in _OPERATORS for field in positional[2:slash])
+        and (not tail or (len(tail) == 1 and _is_value(tail[0])))
+    )
 
 
 def _value_only(positional: list[str], params: dict[str, str], element: str) -> bool:
@@ -101,7 +99,7 @@ def _value_only(positional: list[str], params: dict[str, str], element: str) -> 
         return element.lower() in params
     if len(positional) < 3 or not _is_value(positional[2]):
         return False
-    if _has_cdl_model(positional, element):
+    if _has_cdl_model(positional):
         return False
     # An operator continues the value in cards like ``R1 a b 1k / 2``. A model
     # can directly follow a numeric substrate as in ``R1 a b 0 rppd``.
