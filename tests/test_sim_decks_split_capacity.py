@@ -145,8 +145,8 @@ def _waiting(pending: str, *waiters: str, last: str = "batch_no_capacity") -> st
     )
 
 
-def _waiter(index: int, job: str, code: str = "batch_no_capacity") -> str:
-    return f"shard {index} ({job}) [{code}, capacity wait budget 600s]"
+def _waiter(index: int, job: str, code: str = "batch_no_capacity", budget=600) -> str:
+    return f"shard {index} ({job}) [{code}, capacity wait budget {budget:g}s]"
 
 
 def _abandoned(index: int, job: str, why: str) -> str:
@@ -171,6 +171,22 @@ def test_a_shard_waiting_for_capacity_is_named_until_it_launches(
     assert [shard["state"] for shard in _shards(report)] == ["collected"] * 3
     assert fleet.launcher.attempts[job] == 4 and clock.now == 210.0
     assert _capacity_lines(_stderr(capsys)) == [_waiting("2 of 3", _waiter(1, job))]
+
+
+def test_the_budget_the_line_names_is_the_effective_one(tmp_path, monkeypatch, capsys):
+    """``--wait-for-capacity 45`` over the request's 600 s: the line names the
+    45 s the launch draws on."""
+    fleet, clock = _fleet(monkeypatch)
+    fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"], refusals=1)
+    request = _request(tmp_path, capacity_wait_s=600, max_concurrent_jobs=1)
+
+    report = _run(tmp_path, request, max_units_per_job=2, capacity_wait_s=45)
+
+    job = _shards(report)[1]["job_id"]
+    assert clock.sleeps == [30.0]
+    assert _capacity_lines(_stderr(capsys)) == [
+        _waiting("2 of 3", _waiter(1, job, budget=45))
+    ]
 
 
 def test_a_wait_that_outlives_its_budget_is_closed_with_one_terminal_line(
