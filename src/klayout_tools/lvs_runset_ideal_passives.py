@@ -77,6 +77,9 @@ def _has_cdl_model(positional: list[str], params: dict[str, str], element: str) 
         return False
     model = sg13g2_model_name(positional[-1], element)
     terminals = len(positional) - 2
+    # Native CDL cap_cmim cards can carry a value after their two nodes.
+    if model == "CAP_CMIM" and terminals == 3:
+        terminals -= 1
     if element == "R" and terminals == 2 and params.keys() & {"sub", "$sub"}:
         terminals += 1
     return PASSIVE_CARD_SHAPES.get(model) == (element, terminals)

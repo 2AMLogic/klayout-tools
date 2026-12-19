@@ -11,6 +11,7 @@ import test_lvs_runset_reference as ref
 from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from klayout_tools.lvs_runset_reference import convert_reference, tolerant_spice_reader
+from klayout_tools.lvs_runset_sg13g2_cards import sg13g2_model_name
 from test_lvs_runset_net_ties_report import (
     _assert_conforms_to_shipped_schema as _assert_net_tie_schema,
 )
@@ -189,6 +190,8 @@ def test_native_cdl_passives_with_model_separator(tmp_path, form):
         "R3 a b 0 / rsil w=1u l=2u",
         "R4 a b / $[rppd] $SUB=007 R=1k",
         "C1 a b / cap_cmim w=1u l=2u",
+        "C2 a b 74.620f / $[cap_cmim] w=6.99u l=6.99u m=1",
+        "C3 a b 74.620f / cap_cmim w=6.99u l=6.99u m=1",
         "L1 a b 0 / inductor w=5u",
     ]
     request = ref._sg13g2_request(
@@ -203,21 +206,30 @@ def test_native_cdl_passives_with_model_separator(tmp_path, form):
     netlist = kdb.Netlist()
     netlist.read(path, tolerant_spice_reader())
     devices = {}
+    capacitances = {}
     for device in netlist.circuit_by_name("TOP").each_device():
         device_class = device.device_class()
+        model = sg13g2_model_name(device_class.name)
         nodes = [
             device.net_for_terminal(terminal.id()).name
             for terminal in device_class.terminal_definitions()
         ]
-        devices[device_class.name, device.name] = nodes
+        devices[model, device.name] = nodes
+        if model == "CAP_CMIM":
+            capacitances[device.name] = device.parameter("C")
     assert devices == {
         ("RPPD", "1"): ["A", "B", "0"],
         ("RHIGH", "2"): ["A", "B", "0"],
         ("RSIL", "3"): ["A", "B", "0"],
         ("RPPD", "4"): ["A", "B", "007"],
         ("CAP_CMIM", "1"): ["A", "B"],
+        ("CAP_CMIM", "2"): ["A", "B"],
+        ("CAP_CMIM", "3"): ["A", "B"],
         ("INDUCTOR", "1"): ["A", "B", "0"],
     }
+    assert capacitances == pytest.approx(
+        {"1": 0.0, "2": 74.620e-15, "3": 74.620e-15}, rel=1e-12, abs=0
+    )
 
 
 def test_modeled_controls_and_other_runset_pass_through(tmp_path):
