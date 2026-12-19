@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "runner_sha256": "454cb5d8c65b07abc47c5be27e9f11f0bc13dad6a996c03593b0bcfbb9480f01",
-  "verifier_sha256": "9a8dbb39d1442c80b038b9d0d5a9a9644aee3105ac6655972a09103df2dbc7ec",
+  "runner_sha256": "a0a7e1ec5268f06bfdef799df19fe42dcb741cf7d05ed92dd1d429d0b47009ce",
+  "verifier_sha256": "44798d46543c52a2e3bcdf82f196d976182a8d40c733f284d331f883d3eba710",
   "constraints": {
     "coordinate_frame": "absolute lower-left corners in nm",
     "order": "ascending string ID",
@@ -17,13 +17,13 @@
       "seed": "deterministic",
       "budget_ns": 1000000000,
       "engine": "explicit_replay",
-      "engine_sha256": "454cb5d8c65b07abc47c5be27e9f11f0bc13dad6a996c03593b0bcfbb9480f01",
+      "engine_sha256": "a0a7e1ec5268f06bfdef799df19fe42dcb741cf7d05ed92dd1d429d0b47009ce",
       "timing_kind": "replay_and_verification",
       "placement_csv": "small-placement.csv",
       "placement_sha256": "897a24336474e7060034b91a5002c5db62e915ff6573ac1a5805dda97903e1a8",
       "status": "legal",
-      "elapsed_ns": 265190,
-      "first_legal_ns": 265190,
+      "elapsed_ns": 462160,
+      "first_legal_ns": 462160,
       "first_target_ns": null,
       "score": {
         "bbox_nm": [
@@ -50,8 +50,8 @@
       "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
       "timing_kind": "placement_and_verification",
       "status": "legal",
-      "elapsed_ns": 311246,
-      "first_legal_ns": 311246,
+      "elapsed_ns": 467537,
+      "first_legal_ns": 467537,
       "first_target_ns": null,
       "score": {
         "bbox_nm": [
@@ -75,14 +75,14 @@
       "seed": "deterministic",
       "budget_ns": 1000000000,
       "engine": "explicit_replay",
-      "engine_sha256": "454cb5d8c65b07abc47c5be27e9f11f0bc13dad6a996c03593b0bcfbb9480f01",
+      "engine_sha256": "a0a7e1ec5268f06bfdef799df19fe42dcb741cf7d05ed92dd1d429d0b47009ce",
       "timing_kind": "replay_and_verification",
       "placement_csv": "gf180-placement.csv",
       "placement_sha256": "1652c05976a9fd97f6f0564cb45af21b97608bfa101b81d246dc4b6b7811a942",
       "status": "legal",
-      "elapsed_ns": 1107695,
-      "first_legal_ns": 1107695,
-      "first_target_ns": 1107695,
+      "elapsed_ns": 1753011,
+      "first_legal_ns": 1753011,
+      "first_target_ns": 1753011,
       "score": {
         "bbox_nm": [
           490000,
@@ -108,7 +108,7 @@
       "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
       "timing_kind": "placement_and_verification",
       "status": "rejected",
-      "elapsed_ns": 2670546,
+      "elapsed_ns": 6001138,
       "first_legal_ns": null,
       "first_target_ns": null,
       "score": null,

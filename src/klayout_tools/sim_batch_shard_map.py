@@ -21,6 +21,26 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
     return [entry for entry in document["shards"] if 0 <= int(entry["index"]) < hosts]
 
 
+#: The fields recording which request a shard map's shards were submitted
+#: from (issue #4878).
+IDENTITY_FIELDS = ("request_sha256", "request_sections")
+
+
+def retained_identity(
+    stored: dict[str, Any], location: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The location fields a resumed manifest is opened with: ``location``
+    plus the request identity the map on disk (``stored``) recorded, so the
+    rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
+    a rewrite that dropped ``request_sha256`` left a collected map no later
+    ``--attach`` could refuse). Each recorded field goes forward verbatim, a
+    legacy digest included. A map recording none stays without one -- its
+    identity is never inferred from the attaching request -- and a submit
+    that supplies its own keeps that."""
+    kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
+    return {**kept, **(location or {})}
+
+
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
     """The corner ids a shard map entry lists (``units``, issue #5775), or
     ``None`` unless they are a non-empty list of strings that hashes to the

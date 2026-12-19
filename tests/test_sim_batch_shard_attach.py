@@ -106,6 +106,17 @@ def test_attach_shard_map_accepts_a_legacy_full_request_digest(tmp_path, monkeyp
     assert len(corners) == 10
 
 
+def _identity(path):
+    """The request-identity fields a shard map records (issue #4878), or
+    lacks."""
+    document = json.loads(open(path).read())
+    return {
+        key: document[key]
+        for key in ("request_sha256", "request_sections")
+        if key in document
+    }
+
+
 def test_shard_points_for_job_scopes_to_that_shards_points(tmp_path, monkeypatch):
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
@@ -192,6 +203,7 @@ def test_collect_partial_merges_done_shards_and_lists_the_rest(tmp_path, monkeyp
     jobs = [s["job_id"] for s in payload["shards"]]
     states = _states(monkeypatch, {jobs[1]: "running", jobs[2]: "interrupted"})
     manifest_before = open(payload["manifest_path"]).read()
+    identity = _identity(payload["manifest_path"])
     launches = len(runner.argvs_matching("launch"))
 
     corners, _, environment = _attach_shards(
@@ -214,6 +226,8 @@ def test_collect_partial_merges_done_shards_and_lists_the_rest(tmp_path, monkeyp
     before = json.loads(manifest_before)
     assert after["shards"][1] == before["shards"][1]
     assert after["shards"][2] == before["shards"][2]
+    # The rewrite keeps the identity a later --attach checks (issue #9983).
+    assert _identity(payload["manifest_path"]) == identity
 
     # A later plain attach finishes the remaining shards.
     states.clear()
@@ -222,6 +236,7 @@ def test_collect_partial_merges_done_shards_and_lists_the_rest(tmp_path, monkeyp
     )
     assert _lost(corners) == []
     assert "unfinished_shards" not in environment
+    assert _identity(payload["manifest_path"]) == identity
 
 
 def test_with_unfinished_shard_map_is_repo_relative_inside_a_repo(tmp_path):

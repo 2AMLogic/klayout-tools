@@ -50,7 +50,10 @@ lower-left coordinates by ID from the saved CSV. The column placer starts
 each local box at (0, 0) and uses the manifest clearance on a 0.001 µm grid.
 Its translations are converted exactly to integer nm and added to the core's
 lower-left corner. No seed is required. SHA-256 digests identify the exact
-manifest, witness, runner, column implementation and verifier used.
+manifest, witness, runner, column implementation and verifier used. The
+verifier and search digests cover each script together with the sibling
+modules it imports under `scripts/`, so an edit to a loader such as
+`macro_packing_case.py` moves them.
 
 Each run starts a monotonic nanosecond clock immediately before reading the
 CSV or preparing the column inputs. It stops when verification returns.

@@ -32,6 +32,13 @@ def manifest(tmp_path, **overrides):
     return path
 
 
+def write_sources(root, sources):
+    for name, text in sources.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
 def test_small_optimum_and_exact_inclusive_target(tmp_path):
     case = DATA / "small-case.json"
     csv_path = tmp_path / "out.csv"
@@ -236,6 +243,176 @@ def test_benchmark_smoke_checks_the_published_inputs(monkeypatch):
         if row["initial"] == "expanded_witness":
             assert row["outcome"] == recorded["outcome"] == "verified_geometry"
             assert recorded["verification"]["open_fraction"] <= 0.03
+
+
+SIBLINGS = (
+    "macro_packing_case",
+    "macro_packing_variants",
+    "macro_packing_hierarchy",
+    "macro_packing_refine",
+)
+MACRO_PACKING = ("verify_macro_packing", "search_macro_packing", *SIBLINGS)
+DIGEST_ENTRIES = {
+    "verifier_sha256": "verify_macro_packing",
+    "search_sha256": "search_macro_packing",
+}
+
+
+def test_benchmark_digests_cover_the_sibling_import_graph(monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    published = [
+        json.loads(path.read_text())
+        for path in (
+            DATA / "results.json",
+            DATA / "cryochar/results.json",
+            DATA / "interlock/results.json",
+        )
+    ]
+    members = {
+        "verify_macro_packing": {
+            "verify_macro_packing",
+            "macro_packing_case",
+            "macro_packing_variants",
+        },
+        "search_macro_packing": set(MACRO_PACKING),
+    }
+    for field, entry in DIGEST_ENTRIES.items():
+        path = CLI.parent / f"{entry}.py"
+        assert set(bench.import_closure(path)) == members[entry]
+        assert all(
+            doc[field] == bench.closure_sha256(path)
+            for doc in published
+            if field in doc
+        )
+
+
+@pytest.mark.parametrize("edited", SIBLINGS)
+def test_sibling_edit_moves_each_digest_whose_entry_imports_it(
+    tmp_path, monkeypatch, edited
+):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    write_sources(
+        tmp_path,
+        {
+            f"{name}.py": (CLI.parent / f"{name}.py").read_text()
+            + ("# edited\n" if name == edited else "")
+            for name in MACRO_PACKING
+        },
+    )
+    published = json.loads((DATA / "cryochar/results.json").read_text())
+    for field, entry in DIGEST_ENTRIES.items():
+        real, copy = CLI.parent / f"{entry}.py", tmp_path / f"{entry}.py"
+        assert bench.sha256(copy) == bench.sha256(real)
+        assert (bench.closure_sha256(copy) != published[field]) == (
+            edited in bench.import_closure(real)
+        )
+
+
+def test_benchmark_digest_follows_a_new_sibling_import(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    write_sources(
+        tmp_path,
+        {
+            "entry.py": "import json\nimport loader\n",
+            "loader.py": "import entry\nfrom alpha import value\n",
+            "alpha.py": "value = 1\n",
+        },
+    )
+    entry = tmp_path / "entry.py"
+    members = bench.import_closure(entry)
+    assert set(members) == {"entry", "loader", "alpha"}
+    assert list(members) != sorted(members)
+    preimage = "".join(f"{name}:{digest}\n" for name, digest in sorted(members.items()))
+    before = hashlib.sha256(preimage.encode()).hexdigest()
+    assert bench.closure_sha256(entry) == before
+    write_sources(tmp_path, {"alpha.py": "value = 2\n"})
+    assert bench.closure_sha256(entry) != before
+
+
+def test_benchmark_digest_resolves_packages_and_relative_imports(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    write_sources(
+        tmp_path,
+        {
+            "entry.py": "import os\nfrom pkg.sub import VALUE\n",
+            "pkg/__init__.py": "from . import leaf\n",
+            "pkg/leaf.py": "from .sub.helper import VALUE\n",
+            "pkg/sub/__init__.py": "VALUE = 1\n",
+            "pkg/sub/helper.py": "from ..leaf import nothing\n",
+        },
+    )
+    assert set(bench.import_closure(tmp_path / "entry.py")) == {
+        "entry",
+        "pkg",
+        "pkg.leaf",
+        "pkg.sub",
+        "pkg.sub.helper",
+    }
+
+
+@pytest.mark.parametrize(
+    ("statement", "name", "stem"),
+    [
+        ("import loader", "loader", "loader"),
+        ("import loader.child", "loader.child", "loader/child"),
+        ("from loader import child", "loader.child", "loader/child"),
+    ],
+)
+def test_benchmark_digest_prefers_packages_to_modules(
+    tmp_path, monkeypatch, statement, name, stem
+):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    write_sources(
+        tmp_path,
+        {
+            "entry.py": statement + "\n",
+            "loader.py": "VALUE = 1\n",
+            "loader/__init__.py": "VALUE = 2\n",
+            "loader/child.py": "VALUE = 3\n",
+            "loader/child/__init__.py": "VALUE = 4\n",
+        },
+    )
+    entry = tmp_path / "entry.py"
+    initializer = tmp_path / stem / "__init__.py"
+    shadowed = tmp_path / f"{stem}.py"
+    members = bench.import_closure(entry)
+    assert set(members) == {"entry", "loader", name}
+    assert members["loader"] == bench.sha256(tmp_path / "loader/__init__.py")
+    assert members[name] == bench.sha256(initializer)
+    before = bench.closure_sha256(entry)
+    shadowed.write_text("VALUE = 5\n")
+    assert bench.closure_sha256(entry) == before
+    initializer.write_text("VALUE = 6\n")
+    assert bench.closure_sha256(entry) != before
+
+
+def test_benchmark_digest_stops_resolving_at_a_module(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    write_sources(
+        tmp_path,
+        {
+            "entry.py": "from loader import VALUE\n",
+            "loader.py": "VALUE = 1\n",
+            "loader/VALUE.py": "VALUE = 2\n",
+        },
+    )
+    entry = tmp_path / "entry.py"
+    assert set(bench.import_closure(entry)) == {"entry", "loader"}
+    before = bench.closure_sha256(entry)
+    write_sources(tmp_path, {"loader/VALUE.py": "VALUE = 3\n"})
+    assert bench.closure_sha256(entry) == before
 
 
 def test_pin_wirelength_uses_oriented_offsets_from_each_box(monkeypatch):

@@ -50,15 +50,15 @@ attempts. [Measured rows](results.json)
 
 | Case | Search | Enclosure (nm) | Open area | Target | First trial | Time (ms) |
 |---|---|---:|---:|:---:|---:|---:|
-| Interlock | Flat | 42 x 32 | 16.07% | Hit | 75 | 36 |
-| Interlock | Fixed hierarchy | 62 x 40 | 54.52% | Miss | 2 | 28 |
-| Interlock | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 3 | 61 |
-| Snug | Flat | 42 x 32 | 16.07% | Hit | 205 | 42 |
+| Interlock | Flat | 42 x 32 | 16.07% | Hit | 75 | 69 |
+| Interlock | Fixed hierarchy | 62 x 40 | 54.52% | Miss | 2 | 50 |
+| Interlock | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 3 | 74 |
+| Snug | Flat | 42 x 32 | 16.07% | Hit | 205 | 55 |
 | Snug | Fixed hierarchy | — | — | Proven infeasible | — | 0.1 |
-| Snug | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 24 | 47 |
-| Exchange | Flat | 98 x 64 | 13.90% | Hit | 1 | 46 |
-| Exchange | Fixed hierarchy | 98 x 64 | 13.90% | Hit | 1 | 22 |
-| Exchange | Flexible hierarchy | 98 x 64 | 13.90% | Hit | 1 | 39 |
+| Snug | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 24 | 92 |
+| Exchange | Flat | 98 x 64 | 13.90% | Hit | 1 | 78 |
+| Exchange | Fixed hierarchy | 98 x 64 | 13.90% | Hit | 1 | 31 |
+| Exchange | Flexible hierarchy | 98 x 64 | 13.90% | Hit | 1 | 44 |
 
 Time is wall time for the search on the shared build host, an observation
 the budget never cuts off and the slowest part of a loaded machine. `First trial` is the attempt that reached the
