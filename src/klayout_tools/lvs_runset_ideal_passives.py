@@ -1,4 +1,10 @@
-"""Preflight value-only passive cards before SG13G2's model-keyed SPICE reader."""
+"""Preflight value-only passive cards before the IHP runsets' model-keyed
+SPICE reader.
+
+``sg13g2.lvs`` and ``sg13cmos5l.lvs`` read through one delegate whose
+device-class cache is keyed on the model name alone, so a model-less card
+of a second element type lands in the first card's class (issues #9749,
+#9779)."""
 
 from __future__ import annotations
 
@@ -203,10 +209,15 @@ def _scan_lines(lines: list[str]) -> list[str]:
 
 def bind_ideal_passives(text: str, ref_spec: dict, path: str, deck_file: str) -> str:
     """Validate all ideal cards against the original scopes and physical lines."""
+    from .lvs_runset_reference import is_sg13g2_runset
+
     configured = "ideal_passives" in ref_spec
-    if os.path.basename(deck_file) != "sg13g2.lvs":
+    if not is_sg13g2_runset(deck_file):
         if configured:
-            raise LvsError("reference.ideal_passives requires the sg13g2.lvs runset")
+            raise LvsError(
+                "reference.ideal_passives requires the sg13g2.lvs or "
+                "sg13cmos5l.lvs runset"
+            )
         return text
     bindings = _bindings(ref_spec["ideal_passives"]) if configured else {}
     lines = text.split("\n")
@@ -236,7 +247,7 @@ def bind_ideal_passives(text: str, ref_spec: dict, path: str, deck_file: str) ->
         errors.append(f"no value-only passive for binding {circuit}.{instance}")
     if errors:
         raise LvsError(
-            f"SG13G2 reference {path}:\n"
+            f"{os.path.basename(deck_file)} reference {path}:\n"
             + "\n".join(errors)
             + "\nUse native cards or bind R/C instances with reference.ideal_passives."
         )
