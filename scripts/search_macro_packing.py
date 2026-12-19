@@ -164,6 +164,7 @@ def search(
     initial: list[Placement] | None = None,
     tie_break: Callable[[list[Placement]], int] | None = None,
     engine: str = "maxrects",
+    extra_exchange_groups: frozenset[str] = frozenset(),
 ) -> SearchResult:
     """Keep the best verified placement. Trial zero denotes the input seed.
 
@@ -179,6 +180,7 @@ def search(
         tie_break=tie_break,
         engine=engine,
         flat=_search_fixed,
+        extra_exchange_groups=extra_exchange_groups,
     )
 
 
@@ -259,6 +261,16 @@ def placement_csv(rows: list[Placement], variants: dict[str, str] | None = None)
         for p in rows
     )
     return stream.getvalue()
+
+
+def witness_csv(case: Case, result: SearchResult) -> str:
+    """Serialize the selection, naming variants only for ambiguous row sizes."""
+    for row in result.rows:
+        shapes = case.footprints[row.id].shapes
+        if sum((v.width, v.height) == (row.width, row.height) for v in shapes) > 1:
+            assert result.plan is not None
+            return placement_csv(result.rows, result.plan.selection)
+    return placement_csv(result.rows)
 
 
 def load_nets(path: Path) -> list[list[tuple[str, int, int]]]:
@@ -352,9 +364,7 @@ def main() -> None:
         replay = hierarchy.explicit(plan.case if plan else case, result.rows)
         if args.csv:
             args.csv.write_text(
-                placement_csv(
-                    result.rows, plan.selection if plan and case.has_variants else None
-                ),
+                witness_csv(case, result),
                 encoding="utf-8",
             )
         if args.compose_request:

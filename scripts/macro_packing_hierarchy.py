@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from macro_packing_case import Case, Footprint
-from macro_packing_variants import DEFAULT_VARIANT, FLIPS_X, FLIPS_Y, Port, Variant
+from macro_packing_variants import FLIPS_X, FLIPS_Y, Port, Variant
 from verify_macro_packing import Placement, union_area
 
 from klayout_tools.gen_compose import GenComposeError, read_cell_bbox_um
@@ -56,6 +56,7 @@ class SearchResult:
     best_trial: int | None = None
     proof: str | None = None
     plan: VariantPlan | None = None
+    attempts_to_best: int | None = None
 
 
 @dataclass(frozen=True)
@@ -98,18 +99,14 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
     )
 
 
-def leaves(chosen: dict[str, Variant]) -> Counter[str]:
-    """How often a selection of rectangles holds each leaf."""
-    return Counter(leaf.id for variant in chosen.values() for leaf in variant.leaves)
+def plans(
+    case: Case, extra_exchange_groups: frozenset[str] = frozenset()
+) -> list[VariantPlan]:
+    """Admissible assignments, all-default first.
 
-
-def plans(case: Case) -> list[VariantPlan]:
-    """Every admissible assignment of one declared variant per child, all-default first.
-
-    An assignment is admissible when its rectangles hold every leaf exactly as
-    often as the default rectangles do (#9985): adjacent groups may exchange
-    blocks through their variants, but none is dropped or doubled. A case
-    without leaves admits every assignment.
+    Only explicitly flexible groups trade leaves. Fixed groups retain their
+    declared alternatives, whose leaf geometry is optional. The sealed
+    benchmark keeps the original exchange groups while packing solid boxes.
     """
     ids = sorted(case.footprints)
     shapes = [case.footprints[i].shapes for i in ids]
@@ -117,15 +114,21 @@ def plans(case: Case) -> list[VariantPlan]:
         raise ValueError(
             f"{case.case_id}: more than {MAX_ASSIGNMENTS} variant assignments"
         )
-    reference = leaves({i: s[0] for i, s in zip(ids, shapes, strict=True)})
+    exchange_groups = extra_exchange_groups.union(
+        i for i in ids if case.footprints[i].flexible
+    )
+    reference = Counter(
+        leaf.id for i in exchange_groups for leaf in case.footprints[i].leaves
+    )
     out = []
     for picked in itertools.product(*shapes):
         chosen = dict(zip(ids, picked, strict=True))
-        if leaves(chosen) != reference:
+        if (
+            Counter(leaf.id for i in exchange_groups for leaf in chosen[i].leaves)
+            != reference
+        ):
             continue
-        flat = case
-        if any(v.name != DEFAULT_VARIANT for v in picked):
-            flat = _flat_case(case, chosen)
+        flat = _flat_case(case, chosen) if case.has_variants else case
         out.append(VariantPlan({i: v.name for i, v in chosen.items()}, flat, chosen))
     return out
 
@@ -156,36 +159,22 @@ def infeasibility_proof(case: Case) -> str | None:
     return "footprint area exceeds core area" if smallest > case.core.area else None
 
 
-def _seed_plan(assignments: list[VariantPlan], initial: list[Placement]) -> int:
-    """The assignment a supplied seed carries: by the rectangles it names when
-    it names them, since two may share a size, else by its rectangles.
-
-    An illegal seed reaches no assignment; the first takes it, so it is still
-    evaluated and rejected at trial zero as on a case without variants.
-    """
-
-    def carries(plan: VariantPlan, named: bool) -> bool:
-        for footprint_id, fp in plan.case.footprints.items():
-            row = rows.get(footprint_id)
-            if row is None or row[1:] != (fp.width, fp.height):
-                return False
-            if named and row[0] != plan.selection[footprint_id]:
-                return False
-        return True
-
-    rows = {row.id: (row.variant, row.width, row.height) for row in initial}
-    for named in (True, False):
-        found = next(
-            (n for n, plan in enumerate(assignments) if carries(plan, named)), None
-        )
-        if found is not None:
-            return found
-    return 0
-
-
-def _unnamed(rows: list[Placement]) -> list[Placement]:
-    """A seed for one assignment's flat case, whose rectangle is decided anyway."""
-    return [replace(row, variant="") for row in rows]
+def _assignment_seeds(
+    case: Case, assignments: list[VariantPlan], initial: list[Placement] | None
+) -> dict[int, list[Placement]]:
+    """Resolve each seed row as the oracle does before dropping variant names."""
+    if initial is None:
+        return {}
+    selection = {
+        row.id: row.variant or case.footprints[row.id].shape(row).name
+        for row in initial
+        if row.id in case.footprints
+    }
+    for index, plan in enumerate(assignments):
+        if plan.selection == selection:
+            return {index: [replace(row, variant="") for row in initial]}
+    # Keep unmatched names and dimensions intact for trial-zero rejection.
+    return {0: initial}
 
 
 def _rank(result: SearchResult) -> tuple[bool, int]:
@@ -205,6 +194,7 @@ def search(
     tie_break: Callable[[list[Placement]], int] | None,
     engine: str,
     flat: Callable[..., SearchResult],
+    extra_exchange_groups: frozenset[str] = frozenset(),
 ) -> SearchResult:
     """Search every variant assignment under one work limit; keep the best result.
 
@@ -217,21 +207,26 @@ def search(
     proof = infeasibility_proof(case)
     if proof is not None:
         return SearchResult([], None, "proven_infeasible", proof=proof)
-    assignments = plans(case)
+    assignments = plans(case, extra_exchange_groups)
     budget = slices(work_limit, len(assignments))
-    seeded = _seed_plan(assignments, initial) if initial is not None else None
+    seeds = _assignment_seeds(case, assignments, initial)
+    spent = 0
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
         result = flat(
             plan.case,
             seed=seed + index,
             work_limit=budget[index],
-            initial=_unnamed(initial) if index == seeded else None,
+            initial=seeds.get(index),
             tie_break=tie_break,
             engine=engine,
         )
         if result.rows and (best is None or _rank(result) < _rank(best[0])):
+            assert result.best_trial is not None
+            result.attempts_to_best = spent + result.best_trial
             best = (result, plan)
+        if result.proof is None:
+            spent += budget[index]
     if best is None:
         return SearchResult([], None, "budget_exhausted")
     best[0].plan = best[1]

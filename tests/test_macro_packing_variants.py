@@ -46,8 +46,40 @@ def test_parent_box_shrinks_with_a_wider_shorter_variant_than_the_default(tmp_pa
     assert (proc.returncode, proc.stderr) == (0, "")
     assert json.loads(proc.stdout) == wide["verification"]
     rows = {row["id"]: row for row in csv.DictReader(witness.open())}
+    assert list(rows["pair"]) == fixtures.HEADER
     assert (rows["pair"]["width_nm"], rows["pair"]["height_nm"]) == ("50", "20")
     assert (rows["pad"]["width_nm"], rows["pad"]["height_nm"]) == ("80", "20")
+
+
+@pytest.mark.parametrize("flexible_pad", [False, True])
+def test_sealed_variant_with_optional_leaf_geometry(tmp_path, flexible_pad):
+    doc = fixtures.document()
+    doc["core_nm"] = [0, 0, 100, 50]
+    del doc["footprints"]["pair"]["variants"][0]["leaves"]
+    if flexible_pad:
+        doc["footprints"]["pad"].update(
+            flexible=True, leaves=[{"id": "p", "rect_nm": [0, 0, 80, 20]}]
+        )
+    case = manifest(tmp_path / "case.json", doc)
+    witness = tmp_path / "wide.csv"
+    result = search(case, "--work-limit", 16, "--csv", witness)
+    assert result["variants"] == {"pad": "default", "pair": "wide"}
+    verdict = verify(case, witness)
+    assert verdict.returncode == 0
+    assert json.loads(verdict.stdout) == result["verification"]
+
+
+@pytest.mark.parametrize("name", ["undeclared", "default"])
+def test_named_seed_cannot_fall_back_to_a_different_variant(tmp_path, name):
+    witness = tmp_path / "wide.csv"
+    search(CASE, "--work-limit", 16, "--csv", witness)
+    rows = fixtures.read_rows(witness)
+    for row in rows:
+        row["variant"] = name if row["id"] == "pair" else ""
+    fixtures.write_rows(witness, rows, fixtures.NAMED)
+    assert verify(CASE, witness).returncode == 1
+    result = search(CASE, "--initial", witness, "--work-limit", 0)
+    assert result["placement"] is None
 
 
 def test_supplied_seed_seeds_the_assignment_whose_rectangles_it_carries(tmp_path):

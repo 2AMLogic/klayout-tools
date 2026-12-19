@@ -144,10 +144,10 @@ result. A footprint without variants is one fixed rectangle, so a matched
 group stays atomic unless its author supplies alternatives. A group marked
 `flexible` is placed and judged by the leaves of the rectangle it takes
 (#9985): its neighbours may interlock with it, and a group's alternatives
-may trade leaves with an adjacent group's as long as every selection holds
-each leaf exactly as often as the default rectangles do. Every rectangle a
+may trade leaves with another flexible group as long as the flexible groups
+together retain the leaf counts of their default rectangles. Every rectangle a
 flexible group may take needs `leaves`, and a group that is not flexible
-stays one rectangle whatever its leaves declare. Two further optional fields
+stays one rectangle. Its alternatives may omit leaf metadata. Two further optional fields
 serve the replay of a selection: `pins[]` names the parent's
 top-level pins as `klt gen-compose` `pins[]` does (`{net, block, port}`,
 every port declared by every variant of its block), and `pdk` is the
@@ -163,8 +163,8 @@ own or one of its declared variants. Swapped sides are reported as a quarter
 turn, any other disagreement as a resized footprint.
 
 An optional last column, `variant`, names the rectangle its row places; the
-search writes it for a case with variants, since two rectangles of one
-footprint may share a size and differ only in their leaves. A named row must
+search writes it when a placed footprint has multiple declared rectangles
+of the selected size. A named row must
 carry that rectangle's size. A row without the column takes the first
 declared rectangle of its size.
 

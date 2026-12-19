@@ -7,31 +7,31 @@
     "fixed_hierarchy",
     "flexible_hierarchy"
   ],
-  "runner_sha256": "a0a7e1ec5268f06bfdef799df19fe42dcb741cf7d05ed92dd1d429d0b47009ce",
-  "search_sha256": "0151a51fe0868a421bcaf5f69f86b3c6ff91689c847c513e64c8efa9f583f28e",
+  "runner_sha256": "218f37941687eb4ede02d11f43b46007ac3f063ec1ae51ac4c054ce7523b47ce",
+  "search_sha256": "610261b5dcdf1e508b374cf5ff413a227426d380e1e79ad2a34c31d22ced5aa8",
   "column_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
-  "verifier_sha256": "44798d46543c52a2e3bcdf82f196d976182a8d40c733f284d331f883d3eba710",
+  "verifier_sha256": "4a825d9ef9755d36768fb17af66a6c38c71d9718735df5c6a7417dfd71dec3a2",
   "summary": {
     "flat": {
       "cases": 3,
       "target_hits": 3,
       "exhausted": 0,
       "infeasible": 0,
-      "elapsed_ns": 200756025
+      "elapsed_ns": 159027929
     },
     "fixed_hierarchy": {
       "cases": 3,
       "target_hits": 1,
       "exhausted": 0,
       "infeasible": 1,
-      "elapsed_ns": 80880382
+      "elapsed_ns": 49776580
     },
     "flexible_hierarchy": {
       "cases": 3,
       "target_hits": 3,
       "exhausted": 0,
       "infeasible": 0,
-      "elapsed_ns": 210350858
+      "elapsed_ns": 198992396
     }
   },
   "rows": [
@@ -42,10 +42,10 @@
       "mode": "flat",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 68625502,
+      "elapsed_ns": 48830097,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 75,
+      "attempts_to_best": 75,
       "variants": {
         "ana": "default",
         "ctl.cap": "default",
@@ -76,10 +76,10 @@
       "mode": "fixed_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 50120937,
+      "elapsed_ns": 22234361,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 2,
+      "attempts_to_best": 2,
       "variants": {
         "ana": "default",
         "ctl": "default",
@@ -99,7 +99,7 @@
         "open_fraction": 0.5451612903225806,
         "target_met": false
       },
-      "placement_sha256": "27ed24bc8af24b99816232c435b55d081f7c221c5a4ae08b4f226a898d7cd803"
+      "placement_sha256": "9adb1e1fdce384f7ceda58adb96b9a50c82e1bf300e8cebdf47a01b157e3b288"
     },
     {
       "case_id": "interlock",
@@ -108,10 +108,10 @@
       "mode": "flexible_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 73714118,
+      "elapsed_ns": 78955530,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 3,
+      "attempts_to_best": 195,
       "variants": {
         "ana": "default",
         "ctl": "open_tl",
@@ -131,7 +131,7 @@
         "open_fraction": 0.16071428571428573,
         "target_met": true
       },
-      "placement_sha256": "f98841d4b8b669e1c934038e6c33f4b2ca2f385db1c6c7544dca7895079bd896"
+      "placement_sha256": "e6f43bd14e6fc8967d8a6beef72490c80c3ffe394d19c30f4d5ec5896390344c"
     },
     {
       "case_id": "interlock-snug-flat",
@@ -140,10 +140,10 @@
       "mode": "flat",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 54501581,
+      "elapsed_ns": 53104491,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 205,
+      "attempts_to_best": 205,
       "variants": {
         "ana": "default",
         "ctl.cap": "default",
@@ -174,10 +174,10 @@
       "mode": "fixed_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 121549,
+      "elapsed_ns": 121436,
       "outcome": "proven_infeasible",
       "proof": "footprint area exceeds core area",
-      "best_trial": null,
+      "attempts_to_best": null,
       "variants": null,
       "oracle_target_met": null,
       "leaf_score": null,
@@ -190,10 +190,10 @@
       "mode": "flexible_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 92453772,
+      "elapsed_ns": 65722326,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 24,
+      "attempts_to_best": 24,
       "variants": {
         "ana": "default",
         "ctl": "default",
@@ -213,7 +213,7 @@
         "open_fraction": 0.16071428571428573,
         "target_met": true
       },
-      "placement_sha256": "ea372026fb46755ae830666aadecde18cb1f6973786cd52ddc4ccedeada2c85c"
+      "placement_sha256": "023a7e308befd0d081947053c451aaa0fb41a1f16c0119d3d7ce1fc9060dfad3"
     },
     {
       "case_id": "exchange-flat",
@@ -222,10 +222,10 @@
       "mode": "flat",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 77628942,
+      "elapsed_ns": 57093341,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 1,
+      "attempts_to_best": 1,
       "variants": {
         "ana": "default",
         "east.dc": "default",
@@ -256,10 +256,10 @@
       "mode": "fixed_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 30637896,
+      "elapsed_ns": 27420783,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 1,
+      "attempts_to_best": 129,
       "variants": {
         "ana": "default",
         "east": "east_row",
@@ -279,7 +279,7 @@
         "open_fraction": 0.13903061224489796,
         "target_met": true
       },
-      "placement_sha256": "bd53c0e7e09c891b1d0cfc868373d8e0d28ea2e0b689e942d9e057f417ac1f5b"
+      "placement_sha256": "f7f98ae8bd36c4a61d9b63acb53c4c9557ae160904de9973c47664532c9a0d53"
     },
     {
       "case_id": "exchange",
@@ -288,10 +288,10 @@
       "mode": "flexible_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 44182968,
+      "elapsed_ns": 54314540,
       "outcome": "verified_geometry",
       "proof": null,
-      "best_trial": 1,
+      "attempts_to_best": 129,
       "variants": {
         "ana": "default",
         "east": "east_row",
@@ -311,7 +311,7 @@
         "open_fraction": 0.13903061224489796,
         "target_met": true
       },
-      "placement_sha256": "bd53c0e7e09c891b1d0cfc868373d8e0d28ea2e0b689e942d9e057f417ac1f5b"
+      "placement_sha256": "f7f98ae8bd36c4a61d9b63acb53c4c9557ae160904de9973c47664532c9a0d53"
     }
   ]
 }

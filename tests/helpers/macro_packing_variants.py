@@ -29,7 +29,7 @@ VERIFY = SCRIPTS / "verify_macro_packing.py"
 #: The ports' li1 layer and the li1.pin layer ``klt gen-compose`` labels them on.
 LI1, LI1_PIN = (67, 20), (67, 5)
 HEADER = ["id", "x_nm", "y_nm", "width_nm", "height_nm"]
-#: The header the search writes for a case with variants (#9985).
+#: The header the search writes when a selected size is ambiguous (#9985).
 NAMED = [*HEADER, "variant"]
 
 

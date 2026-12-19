@@ -1,5 +1,6 @@
 """Acceptance cases for the two deterministic macro-packing baselines."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -181,6 +182,48 @@ def test_hierarchy_rows_reproduce_the_checked_in_benchmark():
         assert sum(t["elapsed_ns"] for t in run["summary"].values()) == sum(
             row["elapsed_ns"] for row in run["rows"]
         )
+
+
+def test_benchmark_hashes_the_saved_witness_and_counts_prior_assignments(tmp_path):
+    published = json.loads((INTERLOCK / "results.json").read_text())
+    flexible = {
+        r["fixture"]: r for r in published["rows"] if r["mode"] == "flexible_hierarchy"
+    }
+    for stem, prior, local in (("interlock", 3 * 64, 3), ("exchange", 128, 1)):
+        row = flexible[f"{stem}-case.json"]
+        witness = tmp_path / f"{stem}.csv"
+        result = subprocess.check_output(
+            [
+                sys.executable,
+                str(SCRIPT.with_name("search_macro_packing.py")),
+                INTERLOCK / row["fixture"],
+                "--work-limit",
+                str(row["work_limit"]),
+                "--seed",
+                str(row["seed"]),
+                "--csv",
+                witness,
+            ]
+        )
+        assert json.loads(result)["best_trial"] == local
+        assert row["attempts_to_best"] == prior + local
+        assert (
+            row["placement_sha256"] == hashlib.sha256(witness.read_bytes()).hexdigest()
+        )
+
+
+@pytest.mark.parametrize("inclusive", [False, True])
+def test_leaf_score_obeys_the_target_at_equality(monkeypatch, inclusive):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import benchmark_macro_packing as bench
+
+    oracle = bench.verifier
+    box = oracle.Rect(0, 0, 10, 10)
+    fp = oracle.Footprint("one", "leaf", 10, 10)
+    case = oracle.Case("full", box, {}, 0, (0, 1), {fp.id: fp}, inclusive=inclusive)
+    rows = [oracle.Placement(fp.id, 0, 0, 10, 10)]
+    assert oracle.verify(case, rows)["target_met"] is inclusive
+    assert bench.leaf_score(case, rows, {fp.id: "default"})["target_met"] is inclusive
 
 
 def test_flexible_groups_hit_where_straight_cuts_miss():

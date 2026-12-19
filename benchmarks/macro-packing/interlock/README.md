@@ -48,22 +48,22 @@ exactly once, so the search never visits it.
 Three searches run on each fixture under one budget: seed 9278 and 256
 attempts. [Measured rows](results.json)
 
-| Case | Search | Enclosure (nm) | Open area | Target | First trial | Time (ms) |
+| Case | Search | Enclosure (nm) | Open area | Target | Attempts to best | Time (ms) |
 |---|---|---:|---:|:---:|---:|---:|
-| Interlock | Flat | 42 x 32 | 16.07% | Hit | 75 | 69 |
-| Interlock | Fixed hierarchy | 62 x 40 | 54.52% | Miss | 2 | 50 |
-| Interlock | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 3 | 74 |
-| Snug | Flat | 42 x 32 | 16.07% | Hit | 205 | 55 |
+| Interlock | Flat | 42 x 32 | 16.07% | Hit | 75 | 49 |
+| Interlock | Fixed hierarchy | 62 x 40 | 54.52% | Miss | 2 | 22 |
+| Interlock | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 195 | 79 |
+| Snug | Flat | 42 x 32 | 16.07% | Hit | 205 | 53 |
 | Snug | Fixed hierarchy | — | — | Proven infeasible | — | 0.1 |
-| Snug | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 24 | 92 |
-| Exchange | Flat | 98 x 64 | 13.90% | Hit | 1 | 78 |
-| Exchange | Fixed hierarchy | 98 x 64 | 13.90% | Hit | 1 | 31 |
-| Exchange | Flexible hierarchy | 98 x 64 | 13.90% | Hit | 1 | 44 |
+| Snug | Flexible hierarchy | 42 x 32 | 16.07% | Hit | 24 | 66 |
+| Exchange | Flat | 98 x 64 | 13.90% | Hit | 1 | 57 |
+| Exchange | Fixed hierarchy | 98 x 64 | 13.90% | Hit | 129 | 27 |
+| Exchange | Flexible hierarchy | 98 x 64 | 13.90% | Hit | 129 | 54 |
 
-Time is wall time for the search on the shared build host, an observation
-the budget never cuts off and the slowest part of a loaded machine. `First trial` is the attempt that reached the
-reported area; the flat search was still improving at 205 where the
-flexible one had the same box at 3.
+Time measures wall time on the build host. `attempts_to_best` counts budgeted
+attempts through the first occurrence of the reported placement, including
+attempts spent on earlier assignments. Each assignment's trial-zero seed and
+any assignment skipped by an area proof cost zero attempts.
 
 Target hits: flat 3 of 3, fixed hierarchy 1 of 3, flexible hierarchy 3 of
 3. No search exhausted its budget; the fixed hierarchy is proved out of the
@@ -73,8 +73,8 @@ snug core. Every result passed the independent verifier.
   rectangle, which become footprints of their own. It keeps the fixed analog
   group whole.
 - **Fixed hierarchy** is the same manifest with every `flexible` flag
-  removed: each group is one rectangle, its alternatives included, so a
-  boundary between two groups is always a straight cut.
+  removed for placement. The benchmark keeps the same leaf-conserving
+  assignments as the flexible search and packs each selected group as one rectangle.
 - **Flexible hierarchy** is the fixture as declared.
 
 The comparison scores every result the same way, **leaf to outer box**: each
@@ -86,11 +86,11 @@ search's own rectangles: on the interlock case it is `true` for the fixed
 hierarchy, whose boxes pack within 40% of their own area while leaving
 54.5% of the leaf-to-outer-box area open.
 
-The hierarchy reaches the interlocked box in 3 and 24 attempts where the
-flat search needs 75 and 205: two rigid patterns are fewer things to move
-than five loose leaves, and both end as dense. The exchange is the same
-three ways, as it should be -- trading blocks changes which group holds what,
-not where a rectangle goes, and the leaves fill their boxes there.
+On Interlock, the flexible search first reached its best placement on the
+third attempt of its fourth assignment (3 × 64 + 3 = 195). Flat search
+reached the same area in 75 attempts. On Snug the order reversed, with 24
+attempts for the flexible search and 205 for flat. All three modes reached
+the same area on Exchange.
 
 ## Run and replay
 

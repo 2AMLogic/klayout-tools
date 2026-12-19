@@ -175,6 +175,8 @@ def _check_leaves(case: Case, placed: dict[str, Placement]) -> list[dict[str, An
     rectangles do: one held more often is duplicated, one held less often is
     missing.
     """
+    if not any(fp.flexible for fp in case.footprints.values()):
+        return []
     reference: Counter[str] = Counter()
     home: dict[str, list[str]] = {}
     for footprint_id, fp in sorted(case.footprints.items()):
@@ -183,7 +185,9 @@ def _check_leaves(case: Case, placed: dict[str, Placement]) -> list[dict[str, An
             home.setdefault(leaf.id, []).append(footprint_id)
     held: dict[str, list[str]] = {}
     for footprint_id, row in sorted(placed.items()):
-        for leaf in case.footprints[footprint_id].shape(row).leaves:
+        fp = case.footprints[footprint_id]
+        # Fixed groups reserve their inventory across all declared alternatives.
+        for leaf in fp.shape(row).leaves if fp.flexible else fp.leaves:
             held.setdefault(leaf.id, []).append(footprint_id)
     return [
         _violation("duplicate_leaf", ids, leaf=leaf)

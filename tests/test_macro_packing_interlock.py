@@ -257,6 +257,72 @@ def test_a_named_row_selects_between_rectangles_of_one_size(tmp_path):
     assert result["verification"]["geometry_legal"] is True
 
 
+def test_seed_resolves_named_and_blank_variant_fields_per_row(tmp_path):
+    case = INTERLOCK / "interlock-case.json"
+    witness = tmp_path / "named.csv"
+    original = fixtures.search(case, "--work-limit", 64, "--csv", witness)
+    rows = fixtures.read_rows(witness)
+    fixtures.write_rows(witness, _edit(rows, ana={"variant": ""}), NAMED)
+    assert fixtures.verify(case, witness).returncode == 0
+    seeded = fixtures.search(case, "--initial", witness, "--work-limit", 0)
+    assert seeded["best_trial"] == 0
+    for field in ("verification", "placement", "variants"):
+        assert seeded[field] == original[field]
+    # Omitting an ambiguous name selects the first declared shape of its size.
+    fixtures.write_rows(witness, _edit(rows, ctl={"variant": ""}), NAMED)
+    assert fixtures.verify(case, witness).returncode == 1
+    assert (
+        fixtures.search(case, "--initial", witness, "--work-limit", 0)["placement"]
+        is None
+    )
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize("obstacle", ["keepout", "movable"])
+def test_slide_uses_each_leafs_own_distance_to_a_blocker(
+    monkeypatch, vertical, obstacle
+):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    import macro_packing_refine as refine
+    import verify_macro_packing as oracle
+
+    def rect(x0, y0, x1, y1):
+        return oracle.Rect(y0, x0, y1, x1) if vertical else oracle.Rect(x0, y0, x1, y1)
+
+    def block(name, box, **kwargs):
+        return oracle.Footprint(
+            name, "block", box.x1 - box.x0, box.y1 - box.y0, **kwargs
+        )
+
+    def place(fp, box):
+        return oracle.Placement(fp.id, box.x0, box.y0, fp.width, fp.height)
+
+    core = rect(0, 0, 34, 20)
+    group = block(
+        "group",
+        rect(0, 0, 30, 20),
+        flexible=True,
+        leaves=(
+            oracle.Leaf("a", rect(0, 0, 10, 10)),
+            oracle.Leaf("b", rect(20, 10, 30, 20)),
+        ),
+    )
+    guard = rect(16, 10, 20, 20)
+    footprints = {group.id: group}
+    rows = [place(group, rect(4, 0, 34, 20))]
+    regions = {}
+    if obstacle == "keepout":
+        regions["guard"] = guard
+    else:
+        footprints["guard"] = block("guard", guard)
+        rows.append(place(footprints["guard"], guard))
+    case = oracle.Case("slide", core, regions, 2, (1, 1), footprints)
+    assert oracle.verify(case, rows)["geometry_legal"]
+    slid = refine.slide(case, rows, vertical)
+    assert slid[0] == place(group, rect(2, 0, 32, 20))
+    assert oracle.verify(case, slid)["geometry_legal"]
+
+
 def test_a_row_naming_no_declared_rectangle_is_rejected(tmp_path):
     case = INTERLOCK / "interlock-case.json"
     fixtures.search(case, "--work-limit", 64, "--csv", tmp_path / "named.csv")

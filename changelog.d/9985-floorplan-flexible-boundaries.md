@@ -7,8 +7,8 @@
   never taken. `scripts/verify_macro_packing.py` reads a flexible group leaf by
   leaf under its rectangle's orientation, reports `duplicate_leaf`,
   `missing_leaf` and `unknown_variant`, and accepts an optional trailing
-  `variant` column in a placement CSV, which the search writes for a case with
-  variants so that two rectangles of one size stay distinguishable. The
+  `variant` column in a placement CSV, which the search writes when a selected size
+  matches more than one declared rectangle. The
   free-space placer and its slide compaction moved to
   `scripts/macro_packing_refine.py` and place a flexible group as one rigid
   pattern. `scripts/benchmark_macro_packing.py --hierarchy` compares flat,

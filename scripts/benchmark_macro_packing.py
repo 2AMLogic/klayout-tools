@@ -263,7 +263,7 @@ def floorplan_benchmark(seed: int, work_limit: int) -> dict:
                     "initial_hpwl_nm": scorer(initial),
                     "initial_verification": verifier.verify(case, initial),
                     "placement_sha256": hashlib.sha256(
-                        floorplan.placement_csv(result.rows).encode()
+                        floorplan.witness_csv(case, result).encode()
                     ).hexdigest()
                     if result.rows
                     else None,
@@ -351,7 +351,9 @@ def leaf_score(
         ]
     return {
         key: value
-        for key, value in verifier.score(rects, case.target, True).items()
+        for key, value in verifier.score(
+            rects, case.target, True, case.inclusive
+        ).items()
         if key in SCORE_KEYS
     }
 
@@ -386,8 +388,20 @@ def hierarchy_benchmark(seed: int, work_limit: int) -> dict:
                 derived = Path(tmp) / f"{stem}-{mode}.json"
                 derived.write_text(json.dumps(derive(doc)), encoding="utf-8")
                 case = verifier.load_case(derived)
+                exchange_groups = (
+                    frozenset(
+                        i for i, fp in doc["footprints"].items() if fp.get("flexible")
+                    )
+                    if mode == "fixed_hierarchy"
+                    else frozenset()
+                )
                 t0 = time.monotonic_ns()
-                result = floorplan.search(case, seed=seed, work_limit=work_limit)
+                result = floorplan.search(
+                    case,
+                    seed=seed,
+                    work_limit=work_limit,
+                    extra_exchange_groups=exchange_groups,
+                )
                 rows.append(
                     {
                         "case_id": case.case_id,
@@ -399,7 +413,7 @@ def hierarchy_benchmark(seed: int, work_limit: int) -> dict:
                         "elapsed_ns": time.monotonic_ns() - t0,
                         "outcome": result.outcome,
                         "proof": result.proof,
-                        "best_trial": result.best_trial,
+                        "attempts_to_best": result.attempts_to_best,
                         "variants": result.plan.selection if result.plan else None,
                         "oracle_target_met": (
                             result.verification["target_met"]
@@ -412,7 +426,7 @@ def hierarchy_benchmark(seed: int, work_limit: int) -> dict:
                         if result.rows
                         else None,
                         "placement_sha256": hashlib.sha256(
-                            floorplan.placement_csv(result.rows).encode()
+                            floorplan.witness_csv(case, result).encode()
                         ).hexdigest()
                         if result.rows
                         else None,

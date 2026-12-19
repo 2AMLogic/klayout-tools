@@ -13,6 +13,7 @@ two interlock -- while the free-space bookkeeping still reserves each leaf.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from functools import partial
 
 from macro_packing_case import Case, Footprint
@@ -229,30 +230,31 @@ def slide(case: Case, rows: list[Placement], vertical: bool) -> list[Placement]:
         if case.core
         else min(r.x0 for cells in boxes.values() for r in cells)
     )
-    obstacles = [axes(r) for r in case.regions.values()]
-    obstacles.extend(rect for name in case.fixed for rect in boxes[name])
+    regions = [axes(r) for r in case.regions.values()]
     shifts: dict[str, int] = {}
     for name in sorted(boxes, key=lambda i: (min(r.x0 for r in boxes[i]), i)):
         if name in case.fixed:
             continue
         cells = boxes[name]
+        # A protruding leaf can also be blocked by a group still to slide.
+        obstacles = [
+            *regions,
+            *(r for other in boxes if other != name for r in boxes[other]),
+        ]
         stops = (
-            b.x1 + gap
+            b.x1 + gap - r.x0
             for r in cells
             for b in obstacles
             if b.x1 + gap <= r.x0 and max(r.y0 - b.y1, b.y0 - r.y1) < gap
         )
-        left = max(origin, max(stops, default=origin))
-        shifts[name] = left - min(r.x0 for r in cells)
+        boundary = origin - min(r.x0 for r in cells)
+        shifts[name] = max(boundary, max(stops, default=boundary))
         boxes[name] = [r.moved(shifts[name], 0) for r in cells]
-        obstacles.extend(boxes[name])
     return [
-        Placement(
-            p.id,
-            p.x if vertical else p.x + shifts.get(p.id, 0),
-            p.y + shifts.get(p.id, 0) if vertical else p.y,
-            p.width,
-            p.height,
+        replace(
+            p,
+            x=p.x if vertical else p.x + shifts.get(p.id, 0),
+            y=p.y + shifts.get(p.id, 0) if vertical else p.y,
         )
         for p in rows
     ]

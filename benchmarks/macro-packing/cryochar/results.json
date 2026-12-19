@@ -3,10 +3,10 @@
   "regular_nets": 1363,
   "terminals": 3472,
   "pins_sha256": "e3ba277a70a864f5694a18b7a786aba89632c7321a3b08fbc273b7f9d12035f8",
-  "runner_sha256": "a0a7e1ec5268f06bfdef799df19fe42dcb741cf7d05ed92dd1d429d0b47009ce",
-  "search_sha256": "0151a51fe0868a421bcaf5f69f86b3c6ff91689c847c513e64c8efa9f583f28e",
+  "runner_sha256": "218f37941687eb4ede02d11f43b46007ac3f063ec1ae51ac4c054ce7523b47ce",
+  "search_sha256": "610261b5dcdf1e508b374cf5ff413a227426d380e1e79ad2a34c31d22ced5aa8",
   "column_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
-  "verifier_sha256": "44798d46543c52a2e3bcdf82f196d976182a8d40c733f284d331f883d3eba710",
+  "verifier_sha256": "4a825d9ef9755d36768fb17af66a6c38c71d9718735df5c6a7417dfd71dec3a2",
   "rows": [
     {
       "case_id": "cryochar-carrier-45",
@@ -16,7 +16,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 5535588,
+      "elapsed_ns": 6398104,
       "outcome": "budget_exhausted",
       "best_trial": null,
       "verification": null,
@@ -282,7 +282,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 6452719,
+      "elapsed_ns": 8358726,
       "outcome": "verified_geometry",
       "best_trial": 0,
       "verification": {
@@ -331,7 +331,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 15214949691,
+      "elapsed_ns": 12855642583,
       "outcome": "budget_exhausted",
       "best_trial": 1873,
       "verification": {
@@ -613,7 +613,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 15346048761,
+      "elapsed_ns": 12006529912,
       "outcome": "verified_geometry",
       "best_trial": 1580,
       "verification": {
@@ -662,7 +662,7 @@
       "initial": "expanded_witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 17510799758,
+      "elapsed_ns": 8900222214,
       "outcome": "verified_geometry",
       "best_trial": 1580,
       "verification": {
@@ -711,7 +711,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 3946690560,
+      "elapsed_ns": 1825157780,
       "outcome": "verified_geometry",
       "best_trial": 1791,
       "verification": {
@@ -760,7 +760,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 4792822,
+      "elapsed_ns": 3318881,
       "outcome": "budget_exhausted",
       "best_trial": null,
       "verification": null,
@@ -946,7 +946,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 8883922,
+      "elapsed_ns": 4193242,
       "outcome": "verified_geometry",
       "best_trial": 0,
       "verification": {
@@ -995,7 +995,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 15622306682,
+      "elapsed_ns": 9267516423,
       "outcome": "budget_exhausted",
       "best_trial": 1993,
       "verification": {
@@ -1197,7 +1197,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 15136934214,
+      "elapsed_ns": 8563360993,
       "outcome": "verified_geometry",
       "best_trial": 1,
       "verification": {
@@ -1246,7 +1246,7 @@
       "initial": "expanded_witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 14542347188,
+      "elapsed_ns": 8580988579,
       "outcome": "verified_geometry",
       "best_trial": 1,
       "verification": {
@@ -1295,7 +1295,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 3862865376,
+      "elapsed_ns": 1893370578,
       "outcome": "verified_geometry",
       "best_trial": 0,
       "verification": {
