@@ -338,3 +338,79 @@ def test_interrupt_during_the_initial_spawn_marks_every_member_interrupted(
         sim_set.SET_INTERRUPTED_CODE
     ] * 3
     assert sched.stopping
+
+
+def test_scan_holds_a_stalled_member_for_its_retries_then_gives_up(
+    tmp_path, monkeypatch
+):
+    """Issue #9993 at the scheduler: with a ``--capacity-retries`` pass to
+    spend, a member whose job stalls is held for its worker instead of being
+    ended ``not_launched``. Once the worker has not taken the request for the
+    grace window, the member ends as before and can no longer be re-submitted."""
+    clock = _FakeClock()
+    monkeypatch.setattr(sim_set_runtime.time, "monotonic", clock)
+    sched = _scheduler(tmp_path, clock, members=1)
+    sched.capacity_retries = 1
+    tracker = sched.trackers[0]
+    tracker.on_job("job-stuck")
+    clock.now += 10.5
+
+    with sched.cond:
+        assert sched._next_index() == 0
+        sched._scan_stalled()
+        assert sched.results == [None] and sched.abandoned == set()
+        clock.now += sim_set_runtime.STALL_RETRY_GRACE_S - 0.5
+        sched._scan_stalled()
+        assert sched.results == [None]
+        clock.now += 1.0
+        sched._scan_stalled()
+    (entry,) = sched.results
+    assert entry["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
+    assert "klt sim --cancel job-stuck" in entry["error"]["message"]
+    assert "capacity_retries" not in entry
+    assert tracker.capacity_retry(1, True) == ([], None)
+
+
+def test_a_job_that_launches_after_the_request_ends_the_hold(tmp_path, monkeypatch):
+    """Issue #9993: a job the scan asked to retry that launches after all
+    leaves the member running on; the request is dropped, so a later stall of
+    the same member is asked for afresh."""
+    clock = _FakeClock()
+    monkeypatch.setattr(sim_set_runtime.time, "monotonic", clock)
+    sched = _scheduler(tmp_path, clock, members=1)
+    sched.capacity_retries = 1
+    tracker = sched.trackers[0]
+    tracker.on_job("job-late")
+    clock.now += 10.5
+
+    with sched.cond:
+        assert sched._next_index() == 0
+        sched._scan_stalled()
+        assert sched.results == [None]
+        tracker.on_state("job-late", "running")
+        clock.now += 5000.0
+        sched._scan_stalled()
+        assert sched.results == [None]
+        tracker.on_job("job-next")
+        clock.now += 10.5
+        sched._scan_stalled()
+        assert sched.results == [None]
+    assert tracker.capacity_retry(1, True) == (["job-next"], 1)
+
+
+def test_a_job_a_resubmit_withdrew_cannot_end_the_member_again(tmp_path):
+    """Issue #9993: the scan of a live member skips a job an earlier re-submit
+    withdrew, even when the fleet refused the cancel and it stays ``pending``;
+    the admission gate, reading an abandoned member, still counts it as held."""
+    clock = _FakeClock()
+    tracker = _ShardTracker(clock=clock)
+    tracker.on_job("job-zombie")
+    assert tracker.capacity_retry(1, True) == (["job-zombie"], 1)
+    tracker.on_job("job-live")
+    tracker.on_state("job-live", "running")
+    clock.now += 10.5
+
+    assert tracker.stalled_job(10.0, live=True) is None
+    assert tracker.stalled_job(10.0) == "job-zombie"
+    assert tracker.hold_for_retry(10.0, 900.0, 3) is False
+    assert tracker.capacity_retry(3, True) == ([], 2)

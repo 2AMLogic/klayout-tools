@@ -1,0 +1,23 @@
+- **`klt sim --batch-set` re-submits a member whose launch waited out
+  `--wait-for-capacity`, cancelling the stuck job first, and its
+  `not_launched` message names the recovery that runs** (#9993; additive -- a
+  new optional `requests[].capacity_retries`, stderr lines, no
+  `schema_version` bump). A member whose job was accepted but stayed
+  `pending` past the whole budget ended `not_launched` even with
+  `--capacity-retries N`: that flag re-submitted only a request whose run
+  raised `batch_no_capacity` / `batch_concurrency_cap`, and on a saturated
+  fleet the set's scan saw the stall first. It is the same refusal, and is
+  now treated the same way: with a pass to spend the member is handed back to
+  its own worker, which cancels the job left queued through `klt sim
+  --cancel`'s path (the fleet's cancel verb reaches a queued job since
+  2am#8954) and submits the request again, up to `N` more times with doubling
+  backoff, announcing each pass on stderr (`klt sim: <request>: batch job
+  <id> did not launch within <N>s (still pending); cancelling <id> and
+  re-submitting the member (retry 1 of 3) in 5s`). The entry carries
+  `capacity_retries` when any pass was spent, whether the member then
+  finished or not. A capacity code raised by the run cancels the job the
+  refused launch left queued the same way. Without `--capacity-retries`
+  nothing changes but the message: it no longer points at `--attach`, which
+  only waits on a job that never boots, and names `klt sim --cancel <job id>`
+  followed by a fresh submit (keeping `--job-status <job id>`). See
+  `docs/cli/sim.md`, "Submitting a set of requests".

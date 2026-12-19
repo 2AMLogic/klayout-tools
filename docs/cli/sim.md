@@ -2003,9 +2003,12 @@ or unknown to the fleet tag) fails with `error.code:
 "batch_cancel_nothing_to_cancel"`; any other script failure surfaces its
 bucket-redacted stderr. A job that was **accepted into the queue but never
 provisioned** (`--job-status` reads `state: "pending"` — for example after a
-`--wait-for-capacity` budget ran out) is refused the same way
-([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): the fleet's
-cancel verb short-circuits before the `status.json` write that would keep
+`--wait-for-capacity` budget ran out) is cancelled like any other on a fleet
+provisioner since 2am#8954: with no instance to terminate only `status.json`
+is marked `cancelled`, and no later launch of the job can create an instance.
+An older provisioner refuses it with the code above instead
+([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): its cancel
+verb short-circuits before the `status.json` write that would keep
 `reconcile` from later launching it, so the client cannot withdraw a queued
 job, and `klt` never writes `status.json` itself. After that refusal, klt adds
 `error.hint` if `status.json` explicitly reports `pending`, or if S3 confirms
@@ -2385,7 +2388,19 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   [#3520](https://github.com/2AMLogic/klayout-tools/issues/3520)) additionally
   re-submits such a request up to `N` more times with doubling backoff
   (5s, 10s, ...). Only those two codes are retried -- never another failure,
-  and never on local ngspice.
+  and never on local ngspice. The same passes cover a job that stayed
+  `pending` past the whole `--wait-for-capacity` budget ("Stuck or
+  interrupted members" below;
+  [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)): that is
+  the same refusal, seen by the set before the launch gave up. Before each
+  re-submit the member's worker cancels the job the refused launch left
+  queued (`klt sim --cancel <job id>`'s path), announces the pass on stderr
+  (`klt sim: <request>: batch job <id> did not launch within <N>s (still
+  pending); cancelling <id> and re-submitting the member (retry 1 of 3) in
+  5s`) and the entry carries an additive integer `capacity_retries` -- how
+  many re-submits were spent, present only when at least one was. A cancel
+  the fleet refuses is reported on stderr with the command to run; the
+  member is re-submitted all the same.
 
   On a **sharded single request** (`remote.hosts > 1`, or a split job)
   `--capacity-retries N` ([#5567](https://github.com/2AMLogic/klayout-tools/issues/5567))
@@ -2485,11 +2500,15 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   whose job was accepted but stays `pending` longer than that budget becomes an
   entry with `status: "error"`, `exit_code: 4` and `error.code: "not_launched"`;
   its job id stays in `job_ids` and the manifest so it can be read with
-  `--job-status` and re-attached (`--attach <job id>`, or `--attach
-  <batch-shards.json>` for a sharded member). A job that is still `pending`
-  cannot be cancelled from the client — `--cancel` refuses it, see
-  [#8359](https://github.com/2AMLogic/klayout-tools/issues/8359) under
-  "`--cancel JOB_ID`". Finished members keep their results.
+  `--job-status`. Such a job has no instance to collect from -- `--attach`
+  only waits on it -- so the message names the recovery that runs: `klt sim
+  --cancel <job id>` (the fleet's cancel verb marks a queued job `cancelled`,
+  and no later launch of it creates an instance), then a fresh submit. With
+  `--capacity-retries N` (above) the set does both itself, up to `N` times:
+  the stalled member is handed back to its own worker, which cancels the job
+  and submits the request again while holding its `--max-in-flight` slot
+  ("Capacity refusals"). Without the flag nothing changes. Finished members
+  keep their results.
   A shard whose launch the fleet refused for capacity (`batch_no_capacity` /
   `batch_concurrency_cap`) while a capacity-retry pass can still re-launch it
   ([#9725](https://github.com/2AMLogic/klayout-tools/issues/9725); the default
@@ -2659,9 +2678,11 @@ failed, nothing errored) or `error` (any request errored or was refused, or any
 request's own status was `error`/`not_checked`/`inconclusive`). Entries also
 carry additive fields that appear only when they apply: `interrupted: true`
 (the client stopped the member), `shards[]` (per-shard summary, below),
-`expected_report` (a `not_launched` member that holds a job) and
+`expected_report` (a `not_launched` member that holds a job),
 `interrupted_retries` (how many `--retry-interrupted` resumes the member used,
-at least `1`).
+at least `1`) and `capacity_retries` (how many `--capacity-retries` re-submits
+the set spent on the member, at least `1`; issue
+[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)).
 
 **Exit code:** the worst per-request code -- `0` all passed, `3` a measurement
 failed, `4` at least one request errored or was refused (**a partial set exits

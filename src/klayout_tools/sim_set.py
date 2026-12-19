@@ -10,7 +10,9 @@ else is unchanged and reused -- each request runs through
 capacity-refusal backoff/jitter is :func:`klayout_tools.sim_batch.launch_job`'s
 own (``request.batch.capacity_wait_s``). The only retries here are opt-in
 and bounded, with doubling backoff -- ``capacity_retries`` (issue #3520)
-re-submits a request refused for capacity, ``retry_interrupted`` (issue #9310)
+re-submits a request refused for capacity, as the run's capacity code or as a
+job the set's scan sees stay ``pending`` past the wait budget (issue #9993,
+the stuck job cancelled first), ``retry_interrupted`` (issue #9310)
 resumes one the fleet's Spot reclaim interrupted -- and any other failure is
 never retried.
 
@@ -37,22 +39,29 @@ from typing import Any
 
 from .output_lock import OutputLockError
 from .sim import SimError, run_sim
-from .sim_batch import BATCH_CONCURRENCY_CAP_CODE, BATCH_NO_CAPACITY_CODE
 from .sim_batch_observer import JobObserver, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_member import (
+    CAPACITY_CODES,  # noqa: F401  (re-exported)
+    CAPACITY_RETRY_BACKOFF_S,
+    _with_member_capacity_retries,
     announce_resume,
     attempt_kwargs,
+    cancel_stalled_job,
     collect_partial_attach,
     collected_fields,
+    print_set_text,  # noqa: F401  (re-exported for the CLI)
     raised_fields,
+    resubmit,
     resume_due,
+    shard_text_lines,  # noqa: F401  (re-exported)
 )
 from .sim_set_runtime import (
     NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
     REPORT_FILENAME,
     SET_INTERRUPTED_CODE,  # noqa: F401  (re-exported)
+    _launch_budget,
     _Manifest,
     _MemberScheduler,
     _record_job,
@@ -66,13 +75,6 @@ DEFAULT_MAX_IN_FLIGHT = 4
 
 #: Name of the incrementally-updated request -> directory/job map (issue #3520).
 MANIFEST_FILENAME = "set-manifest.json"
-
-#: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
-CAPACITY_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
-
-#: Base backoff (seconds) between capacity retries and between the
-#: ``retry_interrupted`` resumes (issue #9310); doubles per attempt.
-CAPACITY_RETRY_BACKOFF_S = 5.0
 
 #: Seconds between the set's checks for a stalled / interrupted member.
 SET_POLL_INTERVAL_S = 1.0
@@ -134,16 +136,6 @@ def _check_aggregate_destination(aggregate_path: str | None, dirs: list[str]) ->
             )
 
 
-def shard_text_lines(entry: dict[str, Any]) -> list[str]:
-    """Text-mode per-shard summary lines for one request entry."""
-    return [
-        f"    shard {sh['job_id']}: {sh['last_state']}  "
-        f"interrupted_observations={sh['interrupted_observations']}"
-        + (f" ({sh['error']['message']})" if "error" in sh else "")
-        for sh in entry.get("shards") or ()
-    ]
-
-
 def _run_one(
     index: int,
     path: str,
@@ -158,6 +150,7 @@ def _run_one(
     portable_base: str | None = None,
     retry_interrupted: int = 0,
     launch_budget_s: float | None = None,
+    cancel: Callable[[str, str], Any] = cancel_stalled_job,
 ) -> dict[str, Any]:
     tracker = tracker if tracker is not None else _ShardTracker()
     entry: dict[str, Any] = {
@@ -172,11 +165,11 @@ def _run_one(
         "shards": [],
     }
     attempt = 0
-    refusals = 0
     interrupted_retries = 0
     resuming = False
     while True:
         attempt += 1
+        tracker.clear_stall_retry()
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
         try:
@@ -211,10 +204,12 @@ def _run_one(
             sleep(backoff)
             continue
         except (SimError, OutputLockError) as exc:
-            code = getattr(exc, "code", None)
-            if code in CAPACITY_CODES and refusals < capacity_retries:
-                refusals += 1
-                sleep(CAPACITY_RETRY_BACKOFF_S * 2 ** (refusals - 1))
+            backoff = resubmit(
+                tracker, exc, capacity_retries, path, launch_budget_s, cancel
+            )
+            if backoff is not None:
+                entry["capacity_retries"] = tracker.retries_spent
+                sleep(backoff)
                 continue
             entry["exit_code"], entry["error"] = raised_fields(exc)
         except Exception as exc:  # one request must never sink its siblings
@@ -276,42 +271,13 @@ def _preflight_set(
         )
 
 
-def print_set_text(report: dict) -> None:
-    if report.get("dry_run"):
-        print("dry run: every member passed preflight; nothing was submitted")
-    print(
-        f"status: {report['status']}  requests: {report['request_count']}  "
-        f"submitted: {report['submitted']}  refused: {report['refused']}  "
-        f"max_in_flight: {report['max_in_flight']}"
-    )
-    for entry in report["requests"]:
-        line = f"  {entry['request']}  [{entry['status']}]"
-        if entry["job_ids"]:
-            line += f"  job={','.join(entry['job_ids'])}"
-        error = entry["error"]
-        if error:
-            line += f"  {error['code'] or 'error'}: {error['message']}"
-        if entry.get("interrupted_retries"):
-            line += f"  interrupted_retries={entry['interrupted_retries']}"
-        print("\n".join([line, *shard_text_lines(entry)]))
-
-
-def _launch_budget(capacity_wait_s: Any) -> float | None:
-    """The pending-job budget (issue #5324): ``capacity_wait_s`` when it is a
-    positive number, else ``None`` (no bound -- the pre-existing behaviour)."""
-    if isinstance(capacity_wait_s, bool) or not isinstance(
-        capacity_wait_s, int | float
-    ):
-        return None
-    return float(capacity_wait_s) if capacity_wait_s > 0 else None
-
-
 def _execute_members(
     paths: list[str],
     manifest: _Manifest,
     workers: int,
     launch_budget: float | None,
     run_member: Callable[[int, _ShardTracker], dict[str, Any]],
+    capacity_retries: int = 0,
 ) -> list[dict[str, Any]]:
     """Run every member on at most ``workers`` daemon threads and return one
     entry per member, always (issue #5324).
@@ -330,18 +296,19 @@ def _execute_members(
     ``not_launched`` entries instead of being submitted -- but, once no live
     member remains to run them (#6278); while another member is still running,
     its worker keeps draining the unstarted members at the reduced
-    concurrency."""
+    concurrency.
+
+    Issue #9993: with ``capacity_retries`` a stalled member whose worker can
+    still re-submit it is held live instead of being abandoned, until
+    ``hold_for_retry`` in :mod:`klayout_tools.sim_set_tracker` gives up."""
     return _MemberScheduler(
-        paths, manifest, launch_budget, SET_POLL_INTERVAL_S, run_member
+        paths,
+        manifest,
+        launch_budget,
+        SET_POLL_INTERVAL_S,
+        run_member,
+        capacity_retries,
     ).run(workers)
-
-
-def _with_member_capacity_retries(
-    run_kwargs: dict[str, Any], count: int | None
-) -> dict[str, Any]:
-    """``run_kwargs`` with each member's own capacity-retry pass count set to
-    the caller's explicit ``count`` (issue #9725); unchanged when ``None``."""
-    return run_kwargs if count is None else {**run_kwargs, "capacity_retries": count}
 
 
 def run_sim_set(
@@ -354,6 +321,7 @@ def run_sim_set(
     member_capacity_retries: int | None = None,
     retry_interrupted: int = 0,
     sleep: Callable[[float], None] = time.sleep,
+    cancel: Callable[[str, str], Any] = cancel_stalled_job,
     preflight: Callable[..., Any] | None = None,
     dry_run: bool = False,
     collect_partial: bool = False,
@@ -365,7 +333,13 @@ def run_sim_set(
     the aggregate envelope. Per-request failures are entries, never raised.
 
     ``capacity_retries`` (default 0: off) re-submits a request refused with a
-    capacity code up to that many more times, with doubling backoff.
+    capacity code up to that many more times, with doubling backoff. A member
+    whose job stays ``pending`` past ``capacity_wait_s`` is the same refusal
+    seen by the set (issue #9993): with a pass to spend it is not ended
+    ``not_launched`` but handed back to its own worker, which cancels the
+    job left queued through ``cancel(path, job_id)`` (default: ``klt sim
+    --cancel``'s path) and submits again. Each re-submit is announced on
+    stderr and counted in the entry's additive ``capacity_retries``.
     ``member_capacity_retries`` (issue #9725) is the caller's *explicit*
     ``--capacity-retries`` for each sharded member's own capacity-retry
     passes, which default on in the request; ``None`` leaves each request's
@@ -471,7 +445,9 @@ def run_sim_set(
             reference_dir if portable_paths else None,
             retry_interrupted,
             launch_budget_s=launch_budget,
+            cancel=cancel,
         ),
+        capacity_retries,
     )
 
     # A previously absent file can now resolve through a filesystem case alias.
