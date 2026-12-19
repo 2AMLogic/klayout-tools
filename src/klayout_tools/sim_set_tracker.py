@@ -13,7 +13,15 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
+
+from .sim_errors import SimError
+
+
+class _Stall(NamedTuple):
+    job_id: str
+    held: bool
+    failure: tuple[str, dict[str, Any]] | None
 
 
 class _ShardTracker:
@@ -35,7 +43,7 @@ class _ShardTracker:
         self._clock = clock
         self._jobs: dict[str, dict[str, Any]] = {}
         self._retries_spent = 0
-        self._stall_requested_at: float | None = None
+        self._stall_request: tuple[str, float] | None = None
         self._closed = False
 
     def on_job(self, job_id: str) -> None:
@@ -86,47 +94,40 @@ class _ShardTracker:
             if not awaiting:
                 job["since"] = self._clock()
 
-    def failed_job(self) -> tuple[str, dict[str, Any]] | None:
-        """An observed failed shard, preferring one with a runner error."""
+    def _failed_job(self) -> tuple[str, dict[str, Any]] | None:
+        """An observed failed shard, preferring one with a runner error (lock held)."""
         first_failed = None
-        with self._lock:
-            for job_id, job in self._jobs.items():
-                if job["last_state"] != "failed":
-                    continue
-                if job.get("error"):
-                    return job_id, job["error"]
-                if first_failed is None:
-                    first_failed = job_id
+        for job_id, job in self._jobs.items():
+            if job["last_state"] != "failed":
+                continue
+            if job.get("error"):
+                return job_id, job["error"]
+            if first_failed is None:
+                first_failed = job_id
         return (first_failed, {}) if first_failed is not None else None
 
-    def stalled_job(
-        self, budget_s: float, since_floor: float | None = None, *, live: bool = False
+    def _stalled_job(
+        self, now: float, budget_s: float, since_floor: float | None = None
     ) -> str | None:
-        """A job id that has sat in ``pending`` for more than ``budget_s`` --
-        since its last state change, floored at ``since_floor`` when that is
-        later (issue #6324: the admission gate floors the window at the
-        member's abandonment, so a job already held then keeps a full window
-        measured from the abandonment while a shard accepted later gets its
-        own).
-
-        ``live`` (issue #9993: the scan of a member still running) skips a
-        job an earlier ``--capacity-retries`` re-submit withdrew, so a cancel
-        the fleet refused cannot end the member a second time; the admission
-        gate, reading an abandoned member, still counts it as held."""
-        now = self._clock()
-        with self._lock:
-            for job_id, job in self._jobs.items():
-                since = job["since"]
-                if since_floor is not None and since_floor > since:
-                    since = since_floor
-                if (
-                    job["last_state"] == "pending"
-                    and not job.get("awaiting_retry")
-                    and not (live and job.get("withdrawn"))
-                    and now - since > budget_s
-                ):
-                    return job_id
+        """First pending job past its budget in this snapshot (lock held)."""
+        for job_id, job in self._jobs.items():
+            since = job["since"]
+            if since_floor is not None:
+                since = max(since, since_floor)
+            if (
+                job["last_state"] == "pending"
+                and not job.get("awaiting_retry")
+                and now - since > budget_s
+            ):
+                return job_id
         return None
+
+    def stalled_job(
+        self, budget_s: float, since_floor: float | None = None
+    ) -> str | None:
+        """For the admission gate, age held jobs from at least the abandonment."""
+        with self._lock:
+            return self._stalled_job(self._clock(), budget_s, since_floor)
 
     def pending_job(self) -> str | None:
         """A job id last seen ``pending``, in first-sight order (issue
@@ -138,59 +139,58 @@ class _ShardTracker:
                     return job_id
         return None
 
-    def hold_for_retry(self, budget_s: float, grace_s: float, limit: int) -> bool:
-        """Issue #9993 (the set's scan of a member still running; one lock
-        with :meth:`capacity_retry` on the member's worker): whether to keep
-        the member live for a ``--capacity-retries`` re-submit instead of
-        ending it ``not_launched`` for a job ``pending`` past ``budget_s``.
-        The first such scan asks the worker for the retry when a pass is
-        unspent; each later one keeps holding it while the worker can still
-        take that request. ``False`` when the member is closed, no pass is
-        left, or the request has outlived ``grace_s`` with the job still
-        pending -- its ``run`` never returned -- and for a request whose jobs
-        have all left ``pending`` (one launched after all): it is dropped,
-        nothing being left to re-submit."""
+    def scan_stall(self, budget_s: float, grace_s: float, limit: int) -> _Stall | None:
+        """Decide whether to hold or close a member at one instant under the lock."""
         with self._lock:
-            if self._closed or not self._stalled(budget_s):
-                self._stall_requested_at = None
-                return False
-            if self._stall_requested_at is None:
-                if self._retries_spent >= limit:
-                    return False
-                self._stall_requested_at = self._clock()
-            return self._clock() - self._stall_requested_at <= grace_s
+            now = self._clock()
+            job_id = self._stalled_job(now, budget_s)
+            if job_id is None:
+                self._stall_request = None
+                return None
+            failure = self._failed_job()
+            if failure is None and self._retries_spent < limit and not self._closed:
+                if self._stall_request is None or self._stall_request[0] != job_id:
+                    self._stall_request = (job_id, now)
+                if now - self._stall_request[1] <= grace_s:
+                    return _Stall(job_id, True, None)
+            self._closed = True
+            return _Stall(job_id, False, failure)
 
     def capacity_retry(self, limit: int, refused: bool) -> tuple[list[str], int | None]:
-        """Issue #9993 (the member's worker, once its ``run`` has ended):
-        ``(stalled, spent)``. ``stalled`` names the jobs still ``pending`` --
-        those the re-submit cancels before it submits again -- and ``spent``
-        is how many passes are used after this one. ``None`` in its place
-        means the member is not re-submitted: the set closed it, no pass is
-        left, or ``refused`` is false (the ``run`` did not raise a capacity
-        code, so some other failure ends it, as before). A job taken is
-        marked withdrawn, so one a cancel the fleet refuses can neither stall
-        the member again nor be taken twice; a stall retry asked of the
-        worker is cleared either way."""
+        """Plan a replacement after the run returns, without spending the pass.
+        A timeout needs the scan's original job to still be pending. A capacity
+        refusal can precede the scan or even job registration."""
         with self._lock:
-            self._stall_requested_at = None
-            if self._closed or not refused or self._retries_spent >= limit:
+            if self._closed or self._retries_spent >= limit:
                 return [], None
-            stalled = [
-                job_id
-                for job_id, job in self._jobs.items()
-                if job["last_state"] == "pending" and not job.get("withdrawn")
+            if not refused:
+                if self._stall_request is None or any(
+                    job["last_state"] not in ("pending", "cancelled", "done")
+                    for job in self._jobs.values()
+                ):
+                    return [], None
+                job_id, requested_at = self._stall_request
+                job = self._jobs[job_id]
+                if (
+                    job["last_state"] != "pending"
+                    or job.get("awaiting_retry")
+                    or job["since"] > requested_at
+                ):
+                    return [], None
+            pending = [
+                j for j, job in self._jobs.items() if job["last_state"] == "pending"
             ]
-            for job_id in stalled:
-                self._jobs[job_id]["withdrawn"] = True
-            self._retries_spent += 1
-            return stalled, self._retries_spent
+            return pending, self._retries_spent + 1
 
-    def clear_stall_retry(self) -> None:
-        """Issue #9993: drop any stall retry asked of this member before its
-        next ``run``: a request is only meaningful while the ``run`` it was
-        made against is in flight."""
+    def start_attempt(self, *, capacity_retry: bool) -> int:
+        """Admit the attempt and return the number of capacity retries started."""
         with self._lock:
-            self._stall_requested_at = None
+            if self._closed:
+                raise SimError("batch-set member closed before the attempt started")
+            self._stall_request = None
+            if capacity_retry:
+                self._retries_spent += 1
+            return self._retries_spent
 
     def close(self) -> None:
         """Issue #9993 (the set, finishing a member whose worker is still
@@ -205,28 +205,12 @@ class _ShardTracker:
         with self._lock:
             return self._retries_spent
 
-    def _stalled(self, budget_s: float) -> bool:
-        """(caller holds ``_lock``) a job is ``pending`` past ``budget_s``
-        that no re-submit has withdrawn."""
-        now = self._clock()
-        return any(
-            job["last_state"] == "pending"
-            and not job.get("awaiting_retry")
-            and not job.get("withdrawn")
-            and now - job["since"] > budget_s
-            for job in self._jobs.values()
-        )
-
     def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
         """Per-shard rows (job id order of first sight); shards a
         ``--collect-partial`` read left unfinished carry the state it read."""
         with self._lock:
             jobs = {
-                k: {
-                    x: y
-                    for x, y in v.items()
-                    if x not in ("since", "awaiting_retry", "withdrawn")
-                }
+                k: {x: y for x, y in v.items() if x not in ("since", "awaiting_retry")}
                 for k, v in self._jobs.items()
             }
         remote = ((report or {}).get("environment") or {}).get("remote") or {}

@@ -184,8 +184,8 @@ def _unfinished_entry(
     }
     if code == NOT_LAUNCHED_CODE and job_ids:
         entry["expected_report"] = os.path.join(member["dir"], REPORT_FILENAME)
-    if tracker.retries_spent:
-        entry["capacity_retries"] = tracker.retries_spent
+    if spent := tracker.retries_spent:
+        entry["capacity_retries"] = spent
     return entry
 
 
@@ -337,14 +337,13 @@ class _MemberScheduler:
             if self.results[index] is not None:
                 continue
             tracker = self.trackers[index]
-            held = tracker.hold_for_retry(
+            stall = tracker.scan_stall(
                 self.launch_budget, STALL_RETRY_GRACE_S, self.capacity_retries
             )
-            job_id = tracker.stalled_job(self.launch_budget, live=True)
-            failure = tracker.failed_job()
-            if job_id is None or (held and failure is None):
+            if stall is None or stall.held:
                 continue
-            if failure is None:
+            job_id = stall.job_id
+            if stall.failure is None:
                 self._finish(
                     index,
                     NOT_LAUNCHED_CODE,
@@ -353,7 +352,7 @@ class _MemberScheduler:
                     f"{_pending_job_advice(job_id)}",
                 )
             else:
-                failed_id, error = failure
+                failed_id, error = stall.failure
                 message = f"batch job {failed_id} failed"
                 if error:
                     message += f": {error['message']}"

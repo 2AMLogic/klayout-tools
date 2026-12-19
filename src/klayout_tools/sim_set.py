@@ -53,8 +53,8 @@ from .sim_set_member import (
     collected_fields,
     print_set_text,  # noqa: F401  (re-exported for the CLI)
     raised_fields,
-    resubmit,
     resume_due,
+    run_with_capacity_retries,
     shard_text_lines,  # noqa: F401  (re-exported)
 )
 from .sim_set_runtime import (
@@ -167,33 +167,47 @@ def _run_one(
     attempt = 0
     interrupted_retries = 0
     resuming = False
-    while True:
+    record = _record_job(manifest, index)
+
+    def _on_job(job_id: str) -> None:
+        record(job_id)
+        tracker.on_job(job_id)
+
+    observer = JobObserver(
+        path,
+        _on_job,
+        tracker.on_state,
+        tracker.on_failure,
+        tracker.on_awaiting_retry,
+        launch_budget_s=launch_budget_s,
+    )
+
+    def run_attempt(capacity_retry: bool) -> dict[str, Any]:
+        nonlocal attempt
+        if spent := tracker.start_attempt(capacity_retry=capacity_retry):
+            entry["capacity_retries"] = spent
         attempt += 1
-        tracker.clear_stall_retry()
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
-        try:
-            record = _record_job(manifest, index)
-
-            def _on_job(job_id: str, _record: Callable[[str], None] = record) -> None:
-                _record(job_id)
-                tracker.on_job(job_id)
-
-            observer = JobObserver(
+        with observe_batch_jobs(observer):
+            return run(
                 path,
-                _on_job,
-                tracker.on_state,
-                tracker.on_failure,
-                tracker.on_awaiting_retry,
-                launch_budget_s=launch_budget_s,
+                artifacts_dir=directory,
+                backend="batch",
+                **attempt_kwargs(attach or {}, run_kwargs, resuming),
             )
-            with observe_batch_jobs(observer):
-                report = run(
-                    path,
-                    artifacts_dir=directory,
-                    backend="batch",
-                    **attempt_kwargs(attach or {}, run_kwargs, resuming),
-                )
+
+    try:
+        while True:
+            report = run_with_capacity_retries(
+                run_attempt,
+                tracker,
+                capacity_retries,
+                path,
+                launch_budget_s,
+                cancel,
+                sleep,
+            )
             if not resume_due(report, interrupted_retries, retry_interrupted):
                 break
             interrupted_retries += 1
@@ -202,18 +216,8 @@ def _run_one(
             backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (interrupted_retries - 1)
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
-            continue
-        except (SimError, OutputLockError) as exc:
-            backoff = resubmit(
-                tracker, exc, capacity_retries, path, launch_budget_s, cancel
-            )
-            if backoff is not None:
-                entry["capacity_retries"] = tracker.retries_spent
-                sleep(backoff)
-                continue
-            entry["exit_code"], entry["error"] = raised_fields(exc)
-        except Exception as exc:  # one request must never sink its siblings
-            entry["exit_code"], entry["error"] = raised_fields(exc)
+    except Exception as exc:  # one request must never sink its siblings
+        entry.update(raised_fields(exc))
         entry["shards"] = tracker.summary(None)
         if manifest:
             manifest.update(index, status="error")
@@ -300,7 +304,7 @@ def _execute_members(
 
     Issue #9993: with ``capacity_retries`` a stalled member whose worker can
     still re-submit it is held live instead of being abandoned, until
-    ``hold_for_retry`` in :mod:`klayout_tools.sim_set_tracker` gives up."""
+    ``scan_stall`` in :mod:`klayout_tools.sim_set_tracker` gives up."""
     return _MemberScheduler(
         paths,
         manifest,

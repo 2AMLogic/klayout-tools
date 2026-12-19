@@ -12,10 +12,13 @@
   --cancel`'s path (the fleet's cancel verb reaches a queued job since
   2am#8954) and submits the request again, up to `N` more times with doubling
   backoff, announcing each pass on stderr (`klt sim: <request>: batch job
-  <id> did not launch within <N>s (still pending); cancelling <id> and
+  <id> did not launch within <N>s (still pending); cancelled <id> and
   re-submitting the member (retry 1 of 3) in 5s`). The entry carries
   `capacity_retries` when any pass was spent, whether the member then
-  finished or not. A capacity code raised by the run cancels the job the
+  finished or not. A poll timeout retries a stall the scheduler confirmed
+  if the job is still pending. A failed cancellation keeps the outstanding
+  job IDs for recovery. An interruption during backoff leaves the retry
+  unspent. A capacity code raised by the run cancels the job the
   refused launch left queued the same way. Without `--capacity-retries`
   nothing changes but the message: it no longer points at `--attach`, which
   only waits on a job that never boots, and names `klt sim --cancel <job id>`

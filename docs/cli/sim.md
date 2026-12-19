@@ -2391,16 +2391,19 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   and never on local ngspice. The same passes cover a job that stayed
   `pending` past the whole `--wait-for-capacity` budget ("Stuck or
   interrupted members" below;
-  [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)): that is
-  the same refusal, seen by the set before the launch gave up. Before each
-  re-submit the member's worker cancels the job the refused launch left
-  queued (`klt sim --cancel <job id>`'s path), announces the pass on stderr
+  [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)). A
+  poll timeout also qualifies when the scheduler saw that stall and the
+  same job is still pending when polling ends. Before each re-submit the
+  member's worker cancels each outstanding queued job through
+  `klt sim --cancel <job id>` and announces the pass on stderr
   (`klt sim: <request>: batch job <id> did not launch within <N>s (still
-  pending); cancelling <id> and re-submitting the member (retry 1 of 3) in
+  pending); cancelled <id> and re-submitting the member (retry 1 of 3) in
   5s`) and the entry carries an additive integer `capacity_retries` -- how
-  many re-submits were spent, present only when at least one was. A cancel
-  the fleet refuses is reported on stderr with the command to run; the
-  member is re-submitted all the same.
+  many fresh attempts started, present only when at least one did. If the
+  fleet cannot confirm cancellation, the member ends in error with the
+  outstanding job IDs for recovery. Its error carries the fleet's refusal
+  code, or `batch_cancel_failed` when the fleet supplied no code. An
+  interruption during backoff leaves that retry unspent.
 
   On a **sharded single request** (`remote.hosts > 1`, or a split job)
   `--capacity-retries N` ([#5567](https://github.com/2AMLogic/klayout-tools/issues/5567))

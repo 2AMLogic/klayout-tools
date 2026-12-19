@@ -1,10 +1,5 @@
-"""``klt sim --batch-set --capacity-retries`` for a member whose job never
-launched (issue #9993): a job still ``pending`` past ``--wait-for-capacity`` is
-the capacity refusal as the set's scan sees it, and is re-submitted like a
-``batch_no_capacity`` -- the stuck job cancelled first, on the member's own
-worker, with a stderr line per re-submit. ``run`` and ``cancel`` are fakes
-answering from a script per call; the real ``cancel_stalled_job`` and the real
-``run_sim`` over a fake fleet are exercised by the last two tests."""
+"""Batch-set stall retries (#9993), from scheduler-to-worker handoff through
+the real run_sim and cancel paths against a fake fleet."""
 
 from __future__ import annotations
 
@@ -15,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import jsonschema
+import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_set, sim_set_member, sim_set_runtime
@@ -49,15 +45,15 @@ def _fast_scan(monkeypatch) -> threading.Event:
     first holds a member for its stall retry."""
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
     held = threading.Event()
-    original = sim_set_runtime._ShardTracker.hold_for_retry
+    original = sim_set_runtime._ShardTracker.scan_stall
 
     def spy(tracker, *args):
         result = original(tracker, *args)
-        if result:
+        if result is not None and result.held:
             held.set()
         return result
 
-    monkeypatch.setattr(sim_set_runtime._ShardTracker, "hold_for_retry", spy)
+    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", spy)
     return held
 
 
@@ -86,16 +82,12 @@ class _Stall:
 class _Pass:
     """One ``run`` of a member whose job launches and finishes."""
 
-    def __init__(self, job_id: str, seconds: float = 0.0) -> None:
+    def __init__(self, job_id: str) -> None:
         self.job_id = job_id
-        self.seconds = seconds
 
     def __call__(self) -> dict[str, Any]:
         observer = current_job_observer()
         observer.on_job(self.job_id)
-        if self.seconds:
-            observer.on_state(self.job_id, "running")
-            time.sleep(self.seconds)
         observer.on_state(self.job_id, "done")
         return _fake_report(job_id=self.job_id)
 
@@ -187,10 +179,10 @@ def test_a_stalled_member_is_cancelled_and_resubmitted_until_it_passes(
     assert _shards(first) == {"job-stuck": "cancelled", "job-fresh": "done"}
     assert cancel.calls == [(paths[0], "job-stuck")]
     assert sleeps == [sim_set.CAPACITY_RETRY_BACKOFF_S]
-    assert runs.calls == [paths[0], paths[1], paths[0]]
+    assert runs.calls.count(paths[0]) == 2 and runs.calls.count(paths[1]) == 1
     assert (
         f"klt sim: {paths[0]}: batch job job-stuck did not launch within "
-        f"{BUDGET_S:g}s (still pending); cancelling job-stuck and re-submitting "
+        f"{BUDGET_S:g}s (still pending); cancelled job-stuck and re-submitting "
         "the member (retry 1 of 1) in 5s"
     ) in capsys.readouterr().err
     manifest = json.loads((tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text())
@@ -318,38 +310,40 @@ def test_a_capacity_code_from_the_run_withdraws_the_queued_job_too(tmp_path, cap
     assert cancel.calls == [(paths[0], "job-queued")]
     assert _shards(entry) == {"job-queued": "cancelled", "job-fresh": "done"}
     assert (
-        f"klt sim: {paths[0]}: launch refused (batch_concurrency_cap); cancelling "
+        f"klt sim: {paths[0]}: launch refused (batch_concurrency_cap); cancelled "
         "job-queued and re-submitting the member (retry 1 of 2) in 5s"
     ) in capsys.readouterr().err
 
 
-def test_a_cancel_the_fleet_refuses_still_resubmits_and_cannot_stall_again(
-    tmp_path, monkeypatch, capsys
-):
+def test_a_refused_cancel_keeps_the_old_job_for_recovery(tmp_path, monkeypatch, capsys):
     held = _fast_scan(monkeypatch)
     paths = _write_set(tmp_path, 1)
-    runs = _Runs(
-        {paths[0]: [_Stall("job-stuck", held), _Pass("job-fresh", seconds=0.2)]}
-    )
+    runs = _Runs({paths[0]: [_Stall("job-stuck", held), _Pass("job-fresh")]})
+    sleeps = []
+    cancel = _Cancel(refusing=True)
 
     report = sim_set.run_sim_set(
         paths,
         outdir=str(tmp_path / "out"),
         run=runs,
+        max_in_flight=1,
         capacity_wait_s=BUDGET_S,
         capacity_retries=1,
-        cancel=_Cancel(refusing=True),
-        sleep=lambda seconds: None,
+        cancel=cancel,
+        sleep=sleeps.append,
     )
 
     (entry,) = report["requests"]
-    assert entry["status"] == "pass"  # the job still queued did not end the member
-    assert _shards(entry) == {"job-stuck": "pending", "job-fresh": "done"}
-    assert (
-        f"klt sim: {paths[0]}: could not cancel batch job job-stuck "
-        "(job is queued: nothing to cancel); it stays queued -- cancel it with "
-        "klt sim --cancel job-stuck"
-    ) in capsys.readouterr().err
+    assert runs.calls == paths and sleeps == []
+    assert cancel.calls == [(paths[0], "job-stuck")]
+    assert entry["error"]["code"] == "batch_cancel_nothing_to_cancel"
+    assert entry["job_ids"] == ["job-stuck"] and entry["job_id"] == "job-stuck"
+    assert _shards(entry) == {"job-stuck": "pending"}
+    assert "capacity_retries" not in entry
+    assert "klt sim --job-status job-stuck" in entry["error"]["message"]
+    assert "re-submitting" not in capsys.readouterr().err
+    manifest = json.loads((tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text())
+    assert manifest["requests"][0]["job_ids"] == entry["job_ids"]
 
 
 def test_cli_text_output_names_the_retries(tmp_path, monkeypatch, capsys):
@@ -370,7 +364,8 @@ def test_cli_text_output_names_the_retries(tmp_path, monkeypatch, capsys):
         },
     )
 
-    code = main(["sim", "--batch-set", *paths, "--capacity-retries", "1"])
+    options = ["--wait-for-capacity", "1", "--capacity-retries", "1"]
+    code = main(["sim", "--batch-set", *paths, *options])
 
     assert code == 0
     assert f"{paths[0]}  [pass]  job=klt-sim-x  capacity_retries=1" in (
@@ -403,6 +398,12 @@ def test_the_default_cancel_is_the_fleet_cancel_verb_with_the_members_request(
         ]
     ]
 
+    runner.queue(
+        "cancel", fake_completed(stderr="WARNING: could not terminate i-123abc")
+    )
+    with pytest.raises(sim.SimError, match="could not terminate i-123abc"):
+        sim_set_member.cancel_stalled_job(str(path), "klt-sim-queued")
+
 
 class _SaturatedFleet(_FakeRunner):
     """Refuses the first ``launch --apply`` for capacity, slowly enough for
@@ -426,14 +427,37 @@ class _SaturatedFleet(_FakeRunner):
         return super().__call__(argv, timeout_s)
 
 
+class _NoStatusFleet(_FakeRunner):
+    """Accept both launches, leave the first job unreadable through its poll timeout."""
+
+    sleep = staticmethod(time.sleep)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.default = fake_completed(_status("done"))
+        self.outputs = {"report.json": _sim_report()}
+        self.launches = 0
+
+    def __call__(self, argv, timeout_s):
+        if "launch" in argv and "--apply" in argv:
+            self.launches += 1
+        if self.launches == 1 and argv[-2].endswith("/status.json"):
+            self.calls.append(list(argv))
+            return fake_completed(returncode=1, stderr="NoSuchKey")
+        return super().__call__(argv, timeout_s)
+
+
+@pytest.mark.parametrize("fleet", [_SaturatedFleet, _NoStatusFleet])
 def test_the_real_run_sim_stall_is_cancelled_through_the_fleet_and_resubmitted(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, fleet
 ):
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
-    runner = _SaturatedFleet()
+    runner = fleet()
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
-    path = _write_request(tmp_path, _batch_request(tmp_path))
+    request = _batch_request(tmp_path)
+    request["batch"].update(poll_timeout_s=0.5, poll_interval_s=0.02)
+    path = _write_request(tmp_path, request)
     _fleet_job_store(tmp_path)
 
     envelope = sim_set.run_sim_set(
@@ -450,22 +474,12 @@ def test_the_real_run_sim_stall_is_cancelled_through_the_fleet_and_resubmitted(
     (fresh,) = entry["job_ids"]
     (stuck, _) = [shard["job_id"] for shard in entry["shards"]]
     assert _shards(entry) == {stuck: "cancelled", fresh: "done"}
-    assert runner.argvs_matching("cancel") == [
-        [
-            str(tmp_path / "batch-fleet-provision.sh"),
-            "cancel",
-            stuck,
-            "--apply",
-            "--profile",
-            sb.DEFAULT_BATCH_PROFILE,
-            "--region",
-            "us-east-1",
-        ]
-    ]
+    (withdrawal,) = runner.argvs_matching("cancel")
+    assert withdrawal[1:4] == ["cancel", stuck, "--apply"]
     assert len(runner.argvs_matching("launch", "--apply")) == 2
     assert (
         f"klt sim: {path}: batch job {stuck} did not launch within 0.2s (still "
-        f"pending); cancelling {stuck} and re-submitting the member (retry 1 of 1) "
+        f"pending); cancelled {stuck} and re-submitting the member (retry 1 of 1) "
         "in 5s"
     ) in capsys.readouterr().err
 

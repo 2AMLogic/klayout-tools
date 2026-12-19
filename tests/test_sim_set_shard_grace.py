@@ -398,19 +398,81 @@ def test_a_job_that_launches_after_the_request_ends_the_hold(tmp_path, monkeypat
     assert tracker.capacity_retry(1, True) == (["job-next"], 1)
 
 
-def test_a_job_a_resubmit_withdrew_cannot_end_the_member_again(tmp_path):
-    """Issue #9993: the scan of a live member skips a job an earlier re-submit
-    withdrew, even when the fleet refused the cancel and it stays ``pending``;
-    the admission gate, reading an abandoned member, still counts it as held."""
+def test_a_launch_after_the_hold_invalidates_the_timeout_retry():
     clock = _FakeClock()
     tracker = _ShardTracker(clock=clock)
-    tracker.on_job("job-zombie")
-    assert tracker.capacity_retry(1, True) == (["job-zombie"], 1)
-    tracker.on_job("job-live")
-    tracker.on_state("job-live", "running")
+    tracker.on_job("slow")
     clock.now += 10.5
+    assert tracker.scan_stall(10.0, 900.0, 1).held
+    tracker.on_state("slow", "running")
+    tracker.on_job("new-pending")
+    assert tracker.capacity_retry(1, False) == ([], None)
+    tracker.on_state("slow", "done")
+    assert tracker.capacity_retry(1, False) == ([], None)
 
-    assert tracker.stalled_job(10.0, live=True) is None
-    assert tracker.stalled_job(10.0) == "job-zombie"
-    assert tracker.hold_for_retry(10.0, 900.0, 3) is False
-    assert tracker.capacity_retry(3, True) == ([], 2)
+
+def test_one_scan_crossing_the_launch_deadline_keeps_the_retry(tmp_path):
+    # Job registration, followed by clock readings on either side of the deadline.
+    times = iter([0.0, 9.999999, 10.000001])
+    sched = _scheduler(tmp_path, lambda: next(times), members=1)
+    sched.capacity_retries = 1
+    sched.trackers[0].on_job("stuck")
+    with sched.cond:
+        sched._next_index()
+        sched._scan_stalled()
+        assert sched.results == [None]
+        sched._scan_stalled()
+        assert sched.results == [None]
+    assert sched.trackers[0].capacity_retry(1, False) == (["stuck"], 1)
+
+
+def test_closing_during_capacity_backoff_prevents_the_next_run(tmp_path, monkeypatch):
+    in_backoff = threading.Event()
+    release = threading.Event()
+    worker_done = threading.Event()
+    runs = []
+
+    def run(path, **kwargs):
+        runs.append(path)
+        current_job_observer().on_job("stuck")
+        raise sim_set.SimError("full", code="batch_no_capacity")
+
+    def sleep(seconds):
+        in_backoff.set()
+        assert release.wait(5)
+
+    def run_member(index, tracker):
+        try:
+            return sim_set._run_one(
+                index,
+                sched.paths[index],
+                str(tmp_path),
+                run,
+                {},
+                manifest=sched.manifest,
+                capacity_retries=1,
+                sleep=sleep,
+                tracker=tracker,
+                cancel=lambda *_: None,
+            )
+        finally:
+            worker_done.set()
+
+    sched = _scheduler(tmp_path, _FakeClock(), members=1, run_member=run_member)
+
+    def interrupt_in_backoff():
+        assert in_backoff.wait(5)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sched, "_scan_stalled", interrupt_in_backoff)
+    try:
+        (entry,) = sched.run(1)
+    finally:
+        release.set()
+        assert worker_done.wait(5)
+    assert runs == sched.paths
+    assert entry["error"]["code"] == sim_set.SET_INTERRUPTED_CODE
+    assert "capacity_retries" not in entry
+    assert entry["job_ids"] == ["stuck"]
+    manifest = json.loads((tmp_path / "set-manifest.json").read_text())
+    assert manifest["requests"][0]["attempts"] == 1
