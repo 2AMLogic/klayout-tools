@@ -50,7 +50,7 @@ def _analysis_kind(
     if analysis is None:
         return None
     if "steps" not in analysis:
-        return analysis["kind"]
+        return analysis["kind"].lower()
     active = None
     for marker in _STEP_MARKER_RE.finditer(log, 0, offset):
         active = int(marker[2]) if marker[1] == "begin" else None
@@ -80,7 +80,7 @@ def _startup_message(kind: str | None, stepping: str, raw: str, detail: str) -> 
     else:
         owner = f" for the {kind} analysis" if kind else ""
         phase = (
-            f"ngspice could not find the initial operating point{owner} "
+            f"ngspice failed to solve an operating point{owner} "
             "after source stepping failed"
         )
         if kind is None:

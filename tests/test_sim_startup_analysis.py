@@ -1,5 +1,7 @@
 """Attribute operating-point fallback failures to the analysis that ran them."""
 
+from pathlib import Path
+
 import pytest
 
 from helpers.subprocess_fakes import _stub_subprocess_run
@@ -40,7 +42,8 @@ def test_first_failure_in_shared_banner_deck_belongs_to_op():
 
 def test_partial_log_without_an_analysis_explains_the_operating_point_failure():
     timestep, _ = sim.classify_diagnostics(_REPORTED_LOG)
-    assert "could not find the initial operating point" in timestep["message"]
+    assert "failed to solve an operating point" in timestep["message"]
+    assert "initial" not in timestep["message"]
     assert "for a transient this means no result past t = 0" in timestep["message"]
     assert "ngspice build that ran this deck" in timestep["message"]
     # `classify_diagnostics` also feeds `op-lint` / `op-sanity` reports, whose
@@ -59,7 +62,7 @@ def test_partial_step_log_uses_the_active_step(index, kind):
     assert expected in timestep["message"]
 
 
-@pytest.mark.parametrize("kind", ["op", "tran"])
+@pytest.mark.parametrize("kind", ["op", "tran", "TRAN"])
 def test_truncated_log_uses_requested_analysis(tmp_path, monkeypatch, kind):
     (tmp_path / "body.spice").write_text("V1 out 0 1\n")
     request = _write_request(
@@ -76,8 +79,34 @@ def test_truncated_log_uses_requested_analysis(tmp_path, monkeypatch, kind):
         d for d in corner["diagnostics"] if d["code"] == "timestep_too_small"
     )
     assert ("ngspice aborted the transient at startup" in diagnostic["message"]) == (
-        kind == "tran"
+        kind.lower() == "tran"
     )
+    assert ("no result past t = 0" in diagnostic["message"]) == (kind.lower() == "tran")
+
+
+@SKIP_NO_NGSPICE
+def test_dc_sweep_reports_a_failed_operating_point_after_valid_bias_points(tmp_path):
+    (tmp_path / "body.spice").write_text(
+        "V1 in 0 1\nB1 out 0 V = sqrt(-v(in))\nR1 out 0 1k\n"
+    )
+    request = _write_request(
+        tmp_path,
+        {
+            "netlist": "body.spice",
+            "analysis": {"kind": "dc", "args": "V1 -1 1 0.5"},
+            "options": {"keep_artifacts": True},
+        },
+    )
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "artifacts"))
+    (corner,) = report["corners"]
+    log = Path(corner["artifacts"]["log"]).read_text()
+    assert "v1 = 0.5" in log  # The sweep started at -1 V.
+    diagnostic = next(
+        d for d in corner["diagnostics"] if d["code"] == "timestep_too_small"
+    )
+    message = diagnostic["message"]
+    assert "failed to solve an operating point for the dc analysis" in message
+    assert "initial" not in message
 
 
 @SKIP_NO_NGSPICE
