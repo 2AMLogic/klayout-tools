@@ -193,10 +193,10 @@ def _run_sweep(args: argparse.Namespace) -> int:
         return write_failure
     if report.get("status") == "submitted" and getattr(args, "submit_only", False):
         # Issue #3073: submitted, not run -- there is no verdict to grade.
-        renderer = _print_submitted_text
+        submit_renderer = _print_submitted_text
         if report.get("sharded"):  # no single job to name (#9977)
-            renderer = partial(print_sharded_submit_text, args=args)
-        emit_success(report, args.format, renderer)
+            submit_renderer = partial(print_sharded_submit_text, args=args)
+        emit_success(report, args.format, submit_renderer)
         return EXIT_PASS
 
     if report.get("dry_run"):
