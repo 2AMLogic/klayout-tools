@@ -107,6 +107,46 @@ def test_allocated_instance_survives_slow_boot(
     assert fleet.argvs_matching("status", "--json")
 
 
+class _DelayedInventoryFleet(_BootingFleet):
+    """The launch acknowledges allocation before EC2 inventory can see it."""
+
+    def __call__(self, argv, timeout_s):
+        if argv[1:3] == ["status", "--json"] and (
+            self.clock.monotonic() - self.allocated_at < 0.15
+        ):
+            self.calls.append(list(argv))
+            return fake_completed(json.dumps(inventory()))
+        result = super().__call__(argv, timeout_s)
+        if "launch" in argv and "--apply" in argv:
+            return fake_completed(
+                f"  i-0123456789abcdef0\nlaunched 1 instance(s) for job {self.job}\n"
+            )
+        return result
+
+
+@pytest.mark.parametrize("status_read", [None, fake_completed('{"state":"pending"}')])
+def test_confirmed_allocation_survives_delayed_inventory(
+    tmp_path, monkeypatch, status_read
+):
+    clock = _FakeClock()
+    fleet = _DelayedInventoryFleet(True, status_read, clock)
+    path = _setup(tmp_path, monkeypatch, fleet)
+    _clocked_polls(monkeypatch, clock)
+    result = sim_set.run_sim_set(
+        [path],
+        outdir=str(tmp_path / "out"),
+        capacity_wait_s=0.05,
+        capacity_retries=1,
+        sleep=lambda _: None,
+    )
+    (entry,) = result["requests"]
+    (launch,) = fleet.argvs_matching("launch", "--apply")
+    assert fleet.argvs_matching("cancel") == []
+    assert entry["status"] == "not_checked" and entry["error"] is None
+    assert entry["job_ids"] == [launch[3]]
+    assert "capacity_retries" not in entry
+
+
 @pytest.mark.parametrize(
     "refusal,code",
     [(_CAPACITY_REFUSAL, "batch_no_capacity"), (_CAP_REFUSAL, "batch_concurrency_cap")],
@@ -192,3 +232,23 @@ def test_direct_refusal_cannot_resubmit_an_already_observed_live_job():
     tracker.on_state("live", "running")
     assert tracker.capacity_retry(1, "launch_refusal") == ([], None)
     assert tracker.outstanding_jobs == ["live"]
+
+
+def test_confirmed_allocation_blocks_retry_of_a_pending_sibling():
+    tracker = sim_set_runtime._ShardTracker()
+    tracker.on_job("booting")
+    tracker.on_launched("booting", True)
+    tracker.on_job("queued")
+    assert tracker.capacity_retry(1, "launch_refusal") == ([], None)
+    assert tracker.outstanding_jobs == ["booting", "queued"]
+
+
+def test_resumed_job_seen_running_again_blocks_retry():
+    tracker = sim_set_runtime._ShardTracker()
+    tracker.on_state("reclaimed", "interrupted")
+    tracker.start_attempt(capacity_retry=False, resuming_interrupted=True)
+    tracker.on_job("queued")
+    assert tracker.capacity_retry(1, "launch_refusal") == (["queued"], 1)
+    tracker.on_state("reclaimed", "running")
+    assert tracker.capacity_retry(1, "launch_refusal") == ([], None)
+    assert tracker.outstanding_jobs == ["reclaimed", "queued"]

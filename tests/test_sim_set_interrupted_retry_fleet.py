@@ -12,15 +12,18 @@ from pathlib import Path
 
 import jsonschema
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_set
 from klayout_tools.sim_batch_contract import BATCH_JOB_INTERRUPTED_CODE
+from test_sim_batch_fleet_status import inventory
 from test_sim_decks import (
     _FakeFleet,
     batch_deck_request,
     install_fake_batch,
     write_request,
 )
+from test_sim_set_stall_retry import _fleet_job_store, _shards
 
 SET_SCHEMA_PATH = (
     Path(__file__).resolve().parents[1]
@@ -195,3 +198,66 @@ def test_a_reclaimed_corner_member_is_resumed_through_the_real_run_sim(
         f"klt sim: {paths[0]}: job interrupted (Spot reclaimed); resuming member "
         "(retry 1 of 1) in 5s"
     ) in err
+
+
+def test_capacity_retry_after_reclaimed_corner_resume(tmp_path, monkeypatch):
+    """A resumed job's capacity refusal can be retried with its old history intact."""
+    from test_sim_batch import (
+        _CAPACITY_REFUSAL,
+        _batch_request,
+        _FakeRunner,
+        _install_fake_batch_transport,
+        _sim_report,
+        _status,
+        _write_body,
+    )
+
+    monkeypatch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.01)
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    _fleet_job_store(tmp_path)
+    request = _batch_request(tmp_path)
+    request["batch"]["interrupted_grace_s"] = 0.05
+    path = write_request(tmp_path, request)
+    jobs = []
+
+    def transport(argv, timeout):
+        if "launch" in argv and "--apply" in argv:
+            jobs.append(argv[3])
+            if len(jobs) == 2:
+                runner.calls.append(list(argv))
+                return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
+        if jobs and argv[-2].endswith(f"/{jobs[0]}/status.json"):
+            return fake_completed(_status("interrupted"))
+        if len(jobs) >= 2 and argv[-2].endswith(f"/{jobs[1]}/status.json"):
+            return fake_completed('{"state":"pending"}')
+        return runner(argv, timeout)
+
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    result = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(tmp_path / "out"),
+        retry_interrupted=1,
+        capacity_retries=1,
+        sleep=lambda _: None,
+    )
+    (entry,) = result["requests"]
+    reclaimed, refused, fresh = jobs
+    (cancel,) = runner.argvs_matching("cancel")
+    assert cancel[2] == refused
+    assert runner.calls.index(cancel) < runner.calls.index(
+        runner.argvs_matching("launch", "--apply")[-1]
+    )
+    assert entry["status"] == "not_checked" and entry["error"] is None
+    assert entry["job_ids"] == [fresh]
+    assert entry["capacity_retries"] == entry["interrupted_retries"] == 1
+    assert _shards(entry) == {
+        reclaimed: "interrupted",
+        refused: "cancelled",
+        fresh: "done",
+    }

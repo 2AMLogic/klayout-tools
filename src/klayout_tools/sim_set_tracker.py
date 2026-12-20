@@ -28,6 +28,10 @@ class _Stall(NamedTuple):
     failure: tuple[str, dict[str, Any]] | None
 
 
+def _unallocated_pending(job: dict[str, Any]) -> bool:
+    return job["last_state"] == "pending" and not job.get("allocation_confirmed")
+
+
 class _ShardTracker:
     """Issue #5014: what this client observed of each batch job (shard) of one
     member -- last state and how many times it saw ``interrupted``. Observed
@@ -47,6 +51,7 @@ class _ShardTracker:
         self._clock = clock
         self._jobs: dict[str, dict[str, Any]] = {}
         self._publishing: set[str] = set()
+        self._resumed_interruptions: set[str] = set()
         self._retries_spent = 0
         self._stall_request: tuple[str, float] | None = None
         self._outstanding: list[str] = []
@@ -64,11 +69,14 @@ class _ShardTracker:
                 "since": self._clock(),
             }
 
-    def on_launched(self, job_id: str) -> None:
+    def on_launched(self, job_id: str, allocated: bool) -> None:
         """A successful launch can still be booting without status.json."""
         with self._lock:
             self._register_pending(job_id)
+            self._resumed_interruptions.discard(job_id)
             self._jobs[job_id]["launch_acknowledged"] = True
+            if allocated:
+                self._jobs[job_id]["allocation_confirmed"] = True
 
     def on_state(self, job_id: str, state: str) -> None:
         with self._lock:
@@ -83,6 +91,7 @@ class _ShardTracker:
             if job["last_state"] != state:
                 job["since"] = self._clock()
                 job.pop("error", None)
+                self._resumed_interruptions.discard(job_id)
             job["last_state"] = state
             if state == "interrupted":
                 job["interrupted_observations"] += 1
@@ -133,7 +142,7 @@ class _ShardTracker:
             if since_floor is not None:
                 since = max(since, since_floor)
             if (
-                job["last_state"] == "pending"
+                _unallocated_pending(job)
                 and not job.get("awaiting_retry")
                 and (include_acknowledged or not job.get("launch_acknowledged"))
                 and now - since > budget_s
@@ -149,7 +158,7 @@ class _ShardTracker:
             return self._stalled_job(self._clock(), budget_s, since_floor)
 
     def expired_pending_job(self, budget_s: float) -> str | None:
-        """A worker can verify pending jobs even after a launch acknowledgement."""
+        """A worker can verify a pending job after an unconfirmed launch."""
         with self._lock:
             if self._failed_job() is not None:
                 return None
@@ -199,7 +208,7 @@ class _ShardTracker:
                 if signal != "reported_refusal":
                     pending = [
                         j
-                        for j, job in self._jobs.items()
+                        for j, job in self._active_jobs()
                         if job["last_state"] not in BATCH_TERMINAL_STATES
                     ]
                 self._hold_pending(pending)
@@ -209,8 +218,9 @@ class _ShardTracker:
     def _can_retry(self, refused: bool, budget_s: float | None = None) -> bool:
         """A timeout needs a pending job whose launch budget has elapsed."""
         if any(
-            job["last_state"] not in ("pending", "cancelled", "done")
-            for job in self._jobs.values()
+            job["last_state"] not in ("cancelled", "done")
+            and not _unallocated_pending(job)
+            for _, job in self._active_jobs()
         ):
             return False
         if refused:
@@ -224,7 +234,7 @@ class _ShardTracker:
         job_id, requested_at = self._stall_request
         job = self._jobs[job_id]
         return (
-            job["last_state"] == "pending"
+            _unallocated_pending(job)
             and not job.get("awaiting_retry")
             and job["since"] <= requested_at
         )
@@ -237,7 +247,7 @@ class _ShardTracker:
             job = self._jobs.get(job_id)
             return (
                 job is not None
-                and job["last_state"] == "pending"
+                and _unallocated_pending(job)
                 and self._clock() - job["since"] > budget_s
             )
 
@@ -294,12 +304,32 @@ class _ShardTracker:
             with self._lock:
                 self._publishing.remove(job_id)
 
-    def start_attempt(self, *, capacity_retry: bool) -> int:
+    def _active_jobs(self) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Jobs relevant to dispatch, excluding historical resumed interruptions.
+
+        A subsequent state change makes a previously interrupted job active again.
+        The caller holds the tracker lock.
+        """
+        return (
+            (job_id, job)
+            for job_id, job in self._jobs.items()
+            if job_id not in self._resumed_interruptions
+        )
+
+    def start_attempt(
+        self, *, capacity_retry: bool, resuming_interrupted: bool = False
+    ) -> int:
         """Admit the attempt and return the number of capacity retries started."""
         with self._lock:
             if self._closed:
                 raise SimError("batch-set member closed before the attempt started")
             self._stall_request = None
+            if resuming_interrupted:
+                self._resumed_interruptions.update(
+                    job_id
+                    for job_id, job in self._jobs.items()
+                    if job["last_state"] == "interrupted"
+                )
             if capacity_retry:
                 self._retries_spent += 1
             return self._retries_spent
@@ -327,7 +357,13 @@ class _ShardTracker:
                 k: {
                     x: y
                     for x, y in v.items()
-                    if x not in ("since", "awaiting_retry", "launch_acknowledged")
+                    if x
+                    not in (
+                        "since",
+                        "awaiting_retry",
+                        "launch_acknowledged",
+                        "allocation_confirmed",
+                    )
                 }
                 for k, v in self._jobs.items()
             }

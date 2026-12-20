@@ -1261,7 +1261,7 @@ def launch_job(
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
                 with sim_batch_observer.launch_phase(on_phase):
-                    _run_checked(
+                    result = _run_checked(
                         run,
                         argv,
                         _BATCH_LAUNCH_TIMEOUT_S,
@@ -1269,7 +1269,7 @@ def launch_job(
                         classify=_classify_launch_failure,
                         redact=config.bucket,
                     )
-            sim_batch_observer.report_launched(job_id)
+            sim_batch_observer.report_launched(job_id, result.stdout)
             return tally.observed()
         except BatchError as exc:
             if exc.code not in _RETRYABLE_LAUNCH_CODES:

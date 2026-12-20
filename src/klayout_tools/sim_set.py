@@ -176,7 +176,10 @@ def _run_one(
 
     def run_attempt(capacity_retry: bool) -> dict[str, Any]:
         nonlocal attempt
-        if spent := tracker.start_attempt(capacity_retry=capacity_retry):
+        if spent := tracker.start_attempt(
+            capacity_retry=capacity_retry,
+            resuming_interrupted=resuming and not capacity_retry,
+        ):
             entry["capacity_retries"] = spent
         attempt += 1
         if manifest:
