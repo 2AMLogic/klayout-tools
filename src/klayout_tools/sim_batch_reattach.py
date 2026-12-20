@@ -224,8 +224,7 @@ def _try_reattach_job(
             any(d.get("code") == code for d in corner.get("diagnostics") or [])
             for corner in corners
         ):
-            if code == "batch_job_interrupted":
-                sim_batch_observer.report_resumed_interruption(job_id)
+            sim_batch_observer.report_replaced_job(job_id)
             print(
                 f"klt sim: notice: batch job {job_id} {what}; submitting "
                 f"{resubmit_what} again",

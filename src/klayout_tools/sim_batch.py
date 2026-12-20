@@ -2622,10 +2622,9 @@ def _run_batch_job(
     and poll timeouts yield unrun corner reports; transport errors raise
     :class:`BatchError`.
 
-    Attach polls an existing job with a job.json (#2978). It launches only
-    when the shard map records an unlaunched job and status.json is absent
-    (#3896). Spot-reclaimed jobs keep polling. The phase hook records submit,
-    launch and capacity refusal (#4018); launch_kwargs is passed to launch_job.
+    Attach verifies job.json before tracking stalls and polling (#2978). It
+    launches only a recorded unlaunched job with no status.json (#3896).
+    The phase hook records submit, launch and capacity refusal (#4018).
     ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
@@ -2650,6 +2649,7 @@ def _run_batch_job(
                 code=BATCH_UNKNOWN_JOB_CODE,
             )
         submitted = _submitted_job_config(config, job_id, runner)
+        sim_batch_observer.notify_attached(job_id)
         attach_timestamps: dict[str, str | None] = {
             "client_submitted_at": None,
             "client_launched_at": None,

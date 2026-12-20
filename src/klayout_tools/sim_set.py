@@ -201,7 +201,8 @@ def _run_one(
                 if launch_budget_s is not None and capacity_retries
                 else None
             ),
-            on_resumed_interruption=tracker.on_resumed_interruption,
+            on_replaced_job=tracker.on_replaced_job,
+            on_attached=_on_job if capacity_retries else None,
         )
         with observe_batch_jobs(observer):
             return run(

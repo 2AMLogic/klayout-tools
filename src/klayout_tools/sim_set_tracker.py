@@ -51,7 +51,7 @@ class _ShardTracker:
         self._clock = clock
         self._jobs: dict[str, dict[str, Any]] = {}
         self._publishing: set[str] = set()
-        self._resumed_interruptions: set[str] = set()
+        self._historical_jobs: set[str] = set()
         self._retries_spent = 0
         self._stall_request: tuple[str, float] | None = None
         self._outstanding: list[str] = []
@@ -81,7 +81,7 @@ class _ShardTracker:
             return
         with self._lock:
             self._register_pending(job_id)
-            self._resumed_interruptions.discard(job_id)
+            self._historical_jobs.discard(job_id)
             self._jobs[job_id]["launch_acknowledged"] = True
             if allocated:
                 self._jobs[job_id]["allocation_confirmed"] = True
@@ -99,17 +99,17 @@ class _ShardTracker:
             if job["last_state"] != state:
                 job["since"] = self._clock()
                 job.pop("error", None)
-                self._resumed_interruptions.discard(job_id)
+                self._historical_jobs.discard(job_id)
             job["last_state"] = state
             if state == "interrupted":
                 job["interrupted_observations"] += 1
 
-    def on_resumed_interruption(self, job_id: str) -> None:
-        """The reattach exhausted its grace and will submit a replacement."""
+    def on_replaced_job(self, job_id: str) -> None:
+        """The resume policy will replace a failed or interrupted job."""
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is not None and job["last_state"] == "interrupted":
-                self._resumed_interruptions.add(job_id)
+            if job is not None and job["last_state"] in ("failed", "interrupted"):
+                self._historical_jobs.add(job_id)
 
     def on_failure(self, job_id: str, error: dict[str, Any]) -> None:
         with self._lock:
@@ -134,7 +134,7 @@ class _ShardTracker:
     def _failed_job(self) -> tuple[str, dict[str, Any]] | None:
         """An observed failed shard, preferring one with a runner error (lock held)."""
         first_failed = None
-        for job_id, job in self._jobs.items():
+        for job_id, job in self._active_jobs():
             if job["last_state"] != "failed":
                 continue
             if job.get("error"):
@@ -320,15 +320,15 @@ class _ShardTracker:
                 self._publishing.remove(job_id)
 
     def _active_jobs(self) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Jobs relevant to dispatch, excluding historical resumed interruptions.
+        """Jobs relevant to dispatch, excluding jobs replaced during resume.
 
-        A subsequent state change makes a previously interrupted job active again.
+        A subsequent state change makes a historical job active again.
         The caller holds the tracker lock.
         """
         return (
             (job_id, job)
             for job_id, job in self._jobs.items()
-            if job_id not in self._resumed_interruptions
+            if job_id not in self._historical_jobs
         )
 
     def start_attempt(
@@ -340,7 +340,7 @@ class _ShardTracker:
                 raise SimError("batch-set member closed before the attempt started")
             self._stall_request = None
             if resuming_interrupted:
-                self._resumed_interruptions.update(
+                self._historical_jobs.update(
                     job_id
                     for job_id, job in self._jobs.items()
                     if job["last_state"] == "interrupted"

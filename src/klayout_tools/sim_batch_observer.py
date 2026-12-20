@@ -46,8 +46,10 @@ class JobObserver:
     #: Raises if the set closed this member while a shard was waiting to dispatch.
     admit_dispatch: Callable[[], None] | None = None
     publication: Callable[[str], contextlib.AbstractContextManager[None]] | None = None
-    #: A resumed attach remained interrupted past grace and will submit afresh.
-    on_resumed_interruption: Callable[[str], None] | None = None
+    #: A resumed attach failed or stayed interrupted and will submit afresh.
+    on_replaced_job: Callable[[str], None] | None = None
+    #: A verified existing job is about to be attached, before polling status.
+    on_attached: Callable[[str], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -119,6 +121,13 @@ def notify_staged(job_id: str) -> None:
         observer.on_job(job_id)
 
 
+def notify_attached(job_id: str) -> None:
+    """Track a verified existing job before its first status read for stall retries."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_attached is not None:
+        observer.on_attached(job_id)
+
+
 def report_launched(job_id: str, output: str | None) -> None:
     """Preserve the provisioner's positive allocation summary through boot.
 
@@ -143,11 +152,11 @@ def report_submitted(job_id: str) -> None:
     report_progress(job_id, "submitted", current_job_observer())
 
 
-def report_resumed_interruption(job_id: str) -> None:
-    """Preserve the interrupted job as history when resume submits afresh."""
+def report_replaced_job(job_id: str) -> None:
+    """Preserve the old job as history when resume submits afresh."""
     observer = current_job_observer()
-    if observer is not None and observer.on_resumed_interruption is not None:
-        observer.on_resumed_interruption(job_id)
+    if observer is not None and observer.on_replaced_job is not None:
+        observer.on_replaced_job(job_id)
 
 
 def retry_observer(retries: int) -> JobObserver | None:
