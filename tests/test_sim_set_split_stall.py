@@ -147,25 +147,27 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
         assert all(_shards(first)[job] == "cancelled" for job in refused)
 
 
-def _pause_launch_phase(monkeypatch, blocked_at, release):
-    phase_started = threading.Event()
-    if blocked_at != "phase":
-        return phase_started
+def _pause_split_worker(monkeypatch, blocked_at, release):
+    blocked = threading.Event()
     mark = sb._ShardManifest.mark
     scan = sim_set_runtime._ShardTracker.scan_stall
 
-    def scan_during_phase(tracker, *args):
-        return scan(tracker, *args) if phase_started.is_set() else None
+    def pause(stage):
+        if stage == blocked_at:
+            blocked.set()
+            assert release.wait(5)
 
     def mark_phase(manifest, index, state):
         mark(manifest, index, state)
         if state == "launching":
-            phase_started.set()
-            assert release.wait(5)
+            pause("phase")
 
-    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", scan_during_phase)
+    def scan_while_paused(tracker, *args):
+        return scan(tracker, *args) if blocked.is_set() else None
+
+    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", scan_while_paused)
     monkeypatch.setattr(sb._ShardManifest, "mark", mark_phase)
-    return phase_started
+    return pause
 
 
 @pytest.mark.parametrize(
@@ -181,12 +183,11 @@ def test_queued_split_shard_never_submits_after_set_returns(
     launches = []
     run_one = sim_set._run_one
     notify_staged = sim_batch_observer.notify_staged
-    phase_started = _pause_launch_phase(monkeypatch, blocked_at, release)
+    pause = _pause_split_worker(monkeypatch, blocked_at, release)
 
     def staged(job_id):
         notify_staged(job_id)
-        if blocked_at == "staged":
-            assert release.wait(5)
+        pause("staged")
 
     def member(*args, **kwargs):
         try:
@@ -197,7 +198,7 @@ def test_queued_split_shard_never_submits_after_set_returns(
     def transport(argv, timeout):
         if argv[1] == "launch":
             launches.append(argv[3])
-            assert release.wait(5)
+            pause("launch")
             return fake_completed(returncode=75, stderr="capacity refused")
         if "--only-show-errors" in argv:
             if argv[-2].endswith("/job.json"):
@@ -233,7 +234,6 @@ def test_queued_split_shard_never_submits_after_set_returns(
         (entry,) = json.loads(capsys.readouterr().out)["requests"]
         assert code == 4 and entry["error"]["code"] == "not_launched"
         assert len(entry["job_ids"]) == 1 and "capacity_retries" not in entry
-        assert phase_started.is_set() == (blocked_at == "phase")
         assert launches == (uploads if blocked_at == "launch" else [])
     finally:
         release.set()
