@@ -24,6 +24,60 @@ pytestmark = pytest.mark.usefixtures("_no_host_fleet_config")
 
 
 @pytest.mark.parametrize(
+    ("deck_id", "report_out", "explicit_outdir"),
+    [
+        (_MAP, None, True),
+        (_MAP, None, False),
+        ("d2", "out/d2", True),
+        ("d2", "alias/d2", True),
+    ],
+)
+def test_submit_files_cannot_occupy_a_deck_directory(
+    tmp_path, monkeypatch, capsys, deck_id, report_out, explicit_outdir
+):
+    fleet, calls = _install(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    request = _request(tmp_path)
+    request["decks"][2]["id"] = deck_id
+    path = str(write_request(tmp_path, request))
+    out = tmp_path / ("out" if explicit_outdir else ".klt/sim")
+    (tmp_path / "alias").symlink_to(out)
+    args = _submit_args(path, "2")
+    if explicit_outdir:
+        args.extend(["-o", str(out)])
+    if report_out:
+        args.extend(["--report-out", report_out])
+
+    code = main(args)
+
+    captured = capsys.readouterr()
+    assert code == 1 and captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["code"] == "batch_deck_directory_collision"
+    assert str(out / deck_id) in error["message"]
+    assert (report_out or _MAP) in error["message"]
+    assert calls == [] and not fleet.specs
+    assert not out.exists()
+
+
+def test_receipt_can_use_the_deck_name_outside_the_collection_directory(
+    tmp_path, monkeypatch, capsys
+):
+    fleet, calls = _install(monkeypatch)
+    path = str(write_request(tmp_path, _request(tmp_path)))
+    receipt = tmp_path / "d2"
+
+    code = main(
+        _submit_args(
+            path, "2", "-o", str(tmp_path / "out"), "--report-out", str(receipt)
+        )
+    )
+
+    assert code == 0 and len(fleet.specs) == calls.count("launch") == 3
+    assert json.loads(receipt.read_text()) == json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
     ("batch", "overrides"),
     [
         ({"max_concurrent_jobs": 0}, ["--max-concurrent-jobs", "3"]),

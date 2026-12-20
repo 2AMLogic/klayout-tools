@@ -22,7 +22,8 @@ that already holds a map (resuming a partially launched map is issue
 so a map that cannot be written fails the submit with nothing uploaded or
 launched. A shard whose submit or launch then fails ends the submit with an
 error naming the shard and the map, which is kept as it stands.
-The caller's ``--report-out`` destination must not be that map. The split
+The shard map and the caller's ``--report-out`` destination must be distinct
+and leave each deck's collection directory available for attach. The split
 submit owns the output directory from the occupied-map check through launch.
 
 :mod:`sim_decks` imports this module lazily, inside its ``--submit-only``
@@ -57,6 +58,8 @@ from .sim_errors import SimError
 CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
 #: ``error.code`` of a ``--report-out`` that is the shard map being written.
 REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
+#: A submit output would occupy a directory needed to collect a deck.
+DECK_DIRECTORY_COLLISION_CODE = "batch_deck_directory_collision"
 #: ``error.code`` of an output directory that already holds a shard map.
 SHARD_MAP_EXISTS_CODE = "batch_shard_manifest_exists"
 #: ``error.code`` of a shard map that could not be written.
@@ -140,6 +143,7 @@ def submit_split(
     with hold_output_dir(outdir):
         if os.path.lexists(map_path):
             raise _occupied(map_path)
+        _check_collection_dirs(prepared, outdir, map_path, report_out)
         manifest, jobs = _record(request, prepared, outdir, map_path)
         _launch(manifest, prepared, jobs, map_path)
     return _receipt(request, prepared, jobs, map_path)
@@ -154,6 +158,25 @@ def _refuse_report_out(report_out: str | None, map_path: str) -> None:
             "map --attach can read. Pass another --report-out path",
             code=REPORT_OUT_COLLISION_CODE,
         )
+
+
+def _check_collection_dirs(
+    prepared: list[_Slice], outdir: str, map_path: str, report_out: str | None
+) -> None:
+    """Attach installs each deck's tree at ``outdir/<deck id>``."""
+    outputs = {os.path.realpath(map_path): f"the shard map '{map_path}'"}
+    if report_out:
+        outputs[os.path.realpath(report_out)] = f"--report-out '{report_out}'"
+    for shard in prepared:
+        for deck_id in shard.ids:
+            directory = os.path.join(outdir, deck_id)
+            output = outputs.get(os.path.realpath(directory))
+            if output is not None:
+                raise SimError(
+                    f"--attach needs '{directory}' as a directory for deck "
+                    f"'{deck_id}'. Submitting would use that path for {output}",
+                    code=DECK_DIRECTORY_COLLISION_CODE,
+                )
 
 
 def _prepare(

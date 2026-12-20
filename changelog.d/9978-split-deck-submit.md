@@ -19,7 +19,7 @@
   map, while `--wait-for-capacity` and `--max-concurrent-jobs` stay out.
   The request-identity check and `--collect-partial` behave as for a
   blocking run's map; a slice the fleet never launched is reported
-  `unlaunched`. Four refusals, all before the first upload:
+  `unlaunched`. Before the first upload, the submit can return
   `submit_only_concurrency_cap` when the effective
   `batch.max_concurrent_jobs` / `--max-concurrent-jobs` is below the slice
   count (a submit-only client launches every job before it exits, so it
@@ -31,6 +31,8 @@
   holds a `batch-shards.json`, which is left untouched (resuming a partially
   launched map is issue #9979); and `batch_shard_manifest_unwritable` when
   the map cannot be written, in which case nothing is uploaded or launched.
+  It also returns `batch_deck_directory_collision` before upload when the
+  map or receipt would occupy a directory that `--attach` needs for a deck.
   The split submit holds the output-directory lock through its final map
   write; a competing run receives `outdir_locked`.
   A slice the profile refuses for capacity waits out its budget with the
