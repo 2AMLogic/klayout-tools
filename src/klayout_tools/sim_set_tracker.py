@@ -14,10 +14,11 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, Literal, NamedTuple
 
 from .sim_batch_contract import BATCH_TERMINAL_STATES
-from .sim_batch_observer import INSTANCE_LISTED_STATE
+from .sim_batch_observer import INSTANCE_LISTED_STATE, JobObserver
 from .sim_errors import ShardDispatchClosed, SimError
 
 RetrySignal = Literal["launch_refusal", "reported_refusal", "poll_timeout"]
@@ -51,12 +52,43 @@ class _ShardTracker:
         self._lock = threading.Lock()
         self._clock = clock
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._allocation_records: dict[str, Callable[[], None]] = {}
         self._publishing: set[str] = set()
         self._historical_jobs: set[str] = set()
         self._retries_spent = 0
         self._stall_request: tuple[str, float] | None = None
         self._outstanding: list[str] = []
         self._closed = False
+
+    def observer(
+        self,
+        path: str,
+        record_job: Callable[[str], None],
+        capacity_retries: int,
+        launch_budget_s: float | None,
+    ) -> JobObserver:
+        """Callbacks shared by the worker's submit, attach and inventory paths."""
+        return JobObserver(
+            path,
+            record_job,
+            self.on_state,
+            self.on_failure,
+            self.on_awaiting_retry,
+            on_launched=partial(
+                self.on_launched, defer_unconfirmed=bool(capacity_retries)
+            ),
+            launch_budget_s=launch_budget_s,
+            admit_dispatch=self.admit_dispatch,
+            publication=self.publication,
+            stall_retry_requested=(
+                partial(self.stall_retry_requested, budget_s=launch_budget_s)
+                if launch_budget_s is not None and capacity_retries
+                else None
+            ),
+            on_replaced_job=self.on_replaced_job,
+            on_allocation_record=self.bind_allocation_record,
+            on_attached=record_job if capacity_retries else None,
+        )
 
     def on_job(self, job_id: str) -> None:
         with self._lock:
@@ -87,7 +119,12 @@ class _ShardTracker:
             if allocated:
                 self._jobs[job_id]["allocation_confirmed"] = True
 
+    def bind_allocation_record(self, job_id: str, persist: Callable[[], None]) -> None:
+        with self._lock:
+            self._allocation_records[job_id] = persist
+
     def on_state(self, job_id: str, state: str) -> None:
+        persist = None
         with self._lock:
             job = self._jobs.setdefault(
                 job_id,
@@ -110,6 +147,9 @@ class _ShardTracker:
                 # inventory read that no longer lists the instance) must not
                 # make a booting job look queued.
                 job["allocation_confirmed"] = True
+                persist = self._allocation_records.get(job_id)
+        if persist is not None:
+            persist()
 
     def on_replaced_job(self, job_id: str) -> None:
         """The resume policy will replace a failed or interrupted job."""
@@ -346,6 +386,7 @@ class _ShardTracker:
             if self._closed:
                 raise SimError("batch-set member closed before the attempt started")
             self._stall_request = None
+            self._allocation_records.clear()
             if resuming_interrupted:
                 self._historical_jobs.update(
                     job_id

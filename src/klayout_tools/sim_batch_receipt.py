@@ -9,7 +9,8 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
-from typing import Any, NamedTuple
+from functools import partial
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import sim_staging
 from ._digest import normalize_sha256
@@ -18,6 +19,9 @@ from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_contract_worker import _bounded_str
 from .sim_errors import SimError
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
+
+if TYPE_CHECKING:
+    from .sim_batch import _ShardManifest
 
 COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
 
@@ -190,15 +194,67 @@ def receipt_records_failure(path: str, job_id: str) -> bool:
 
 
 def receipt_confirms_allocation(path: str, job_id: str) -> bool:
-    """Whether the launch of ``job_id`` recorded the provisioner's allocation
-    confirmation (issue #9993). A receipt for another job, or an older one
-    without the field, confirms nothing."""
+    """Whether the receipt recorded a confirmed instance for this exact job."""
     receipt = _read_receipt_file(path)
     return (
         receipt is not None
         and receipt.get("job_id") == job_id
         and receipt.get("allocation_confirmed") is True
     )
+
+
+def shard_confirms_allocation(
+    shard: tuple[_ShardManifest, int] | None, job_id: str
+) -> bool:
+    """Read the allocation flag for this job, including a shard retried in this run."""
+    if shard is None:
+        return False
+    manifest, index = shard
+    key = str(index)
+    with manifest._lock:
+        entry = manifest._entries.get(key, manifest.prior.get(key, {}))
+        return (
+            entry.get("job_id") == job_id and entry.get("allocation_confirmed") is True
+        )
+
+
+def _confirm_receipt(path: str, job_id: str) -> None:
+    from . import sim_batch
+
+    receipt = _read_receipt_file(path)
+    if receipt is not None and receipt.get("job_id") == job_id:
+        sim_batch._write_batch_receipt(path, {**receipt, "allocation_confirmed": True})
+
+
+def bind_allocation_record(
+    job_id: str, path: str, shard: tuple[_ShardManifest, int] | None
+) -> None:
+    """Keep a writer for this job while a batch set may still probe its inventory."""
+    from .sim_batch_observer import current_job_observer
+
+    observer = current_job_observer()
+    if observer is None or observer.on_allocation_record is None:
+        return
+    if shard is None:
+        persist = partial(_confirm_receipt, path, job_id)
+    else:
+        manifest, index = shard
+        persist = partial(manifest.mark, index, "allocated", job_id=job_id)
+    observer.on_allocation_record(job_id, persist)
+
+
+def update_poll_receipt(
+    path: str | None, original: dict[str, Any] | None, **fields: Any
+) -> None:
+    """Complete a submit receipt, preserving any evidence recorded during the poll."""
+    from . import sim_batch
+
+    if path is None or original is None:
+        return
+    current = _read_receipt_file(path)
+    if current is not None and current.get("job_id") != original["job_id"]:
+        return
+    sim_batch._write_batch_receipt(path, {**original, **(current or {}), **fields})
 
 
 def _records_closure(

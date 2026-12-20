@@ -303,7 +303,7 @@ def launch_prepared_job(
     job_id = new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner)
-        launch_job(config, job_id, runner=runner)
+        observed = launch_job(config, job_id, runner=runner)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -319,6 +319,11 @@ def launch_prepared_job(
                 "profile": getattr(config, "profile", None),
                 "launched_at": launched_at,
                 **receipt_identity,
+                **(
+                    {"allocation_confirmed": True}
+                    if observed is not None and observed.allocated
+                    else {}
+                ),
                 "state": None,
             },
         )

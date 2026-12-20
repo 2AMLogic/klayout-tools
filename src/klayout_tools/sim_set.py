@@ -35,12 +35,13 @@ import json
 import os
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from functools import partial
 from typing import Any
 
-from .output_lock import OutputLockError
+from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
-from .sim_batch_observer import JobObserver, observe_batch_jobs
+from .sim_batch_observer import observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_member import (
@@ -137,6 +138,7 @@ def _check_aggregate_destination(aggregate_path: str | None, dirs: list[str]) ->
             )
 
 
+@owns_run
 def _run_one(
     index: int,
     path: str,
@@ -152,7 +154,12 @@ def _run_one(
     retry_interrupted: int = 0,
     launch_budget_s: float | None = None,
     cancel: Callable[[str, str], Any] = cancel_stalled_job,
+    *,
+    _ownership: ExitStack,
 ) -> dict[str, Any]:
+    # Inventory probes can update a resume record after run_sim returns.
+    owned_run = partial(run_sim, _ownership=_ownership)
+    member_run = owned_run if run is run_sim and capacity_retries else run
     tracker = tracker if tracker is not None else _ShardTracker()
     entry: dict[str, Any] = {
         "index": index,
@@ -184,28 +191,9 @@ def _run_one(
         attempt += 1
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
-        observer = JobObserver(
-            path,
-            _on_job,
-            tracker.on_state,
-            tracker.on_failure,
-            tracker.on_awaiting_retry,
-            on_launched=partial(
-                tracker.on_launched, defer_unconfirmed=bool(capacity_retries)
-            ),
-            launch_budget_s=launch_budget_s,
-            admit_dispatch=tracker.admit_dispatch,
-            publication=tracker.publication,
-            stall_retry_requested=(
-                partial(tracker.stall_retry_requested, budget_s=launch_budget_s)
-                if launch_budget_s is not None and capacity_retries
-                else None
-            ),
-            on_replaced_job=tracker.on_replaced_job,
-            on_attached=_on_job if capacity_retries else None,
-        )
+        observer = tracker.observer(path, _on_job, capacity_retries, launch_budget_s)
         with observe_batch_jobs(observer):
-            return run(
+            return member_run(
                 path,
                 artifacts_dir=directory,
                 backend="batch",

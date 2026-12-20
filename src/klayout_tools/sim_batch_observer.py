@@ -57,6 +57,8 @@ class JobObserver:
     on_replaced_job: Callable[[str], None] | None = None
     #: A verified existing job is about to be attached, before polling status.
     on_attached: Callable[[str], None] | None = None
+    #: Bind the job's durable record for inventory probes, including after polling.
+    on_allocation_record: Callable[[str, Callable[[], None]], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -128,20 +130,26 @@ def notify_staged(job_id: str) -> None:
         observer.on_job(job_id)
 
 
-def notify_attached(job_id: str, receipt_path: str | None = None) -> None:
+def notify_attached(
+    job_id: str, receipt_path: str | None = None, *, allocated: bool = False
+) -> None:
     """Track a verified existing job before its first status read for stall retries.
 
-    The submit receipt at ``receipt_path`` keeps the provisioner's allocation
-    confirmation from the launch, which this invocation never saw: restore it
-    so a booting instance is not mistaken for a queued job."""
+    Restore confirmation from the shard map or matching receipt before the
+    scheduler can observe the attachment as pending."""
     observer = current_job_observer()
     if observer is not None and observer.on_attached is not None:
-        observer.on_attached(job_id)
-        if observer.on_launched is not None and receipt_path is not None:
-            from .sim_batch_receipt import receipt_confirms_allocation
+        from .sim_batch_receipt import receipt_confirms_allocation
 
-            if receipt_confirms_allocation(receipt_path, job_id):
-                observer.on_launched(job_id, True)
+        if observer.on_launched is not None and (
+            allocated
+            or (
+                receipt_path is not None
+                and receipt_confirms_allocation(receipt_path, job_id)
+            )
+        ):
+            observer.on_launched(job_id, True)
+        observer.on_attached(job_id)
 
 
 def report_launched(job_id: str, output: str | None) -> bool:

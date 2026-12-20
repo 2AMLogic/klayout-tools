@@ -2360,8 +2360,8 @@ Right after `launch` succeeds — before the first poll — the client writes
 default `<request dir>/.klt/sim`; a sharded run writes
 `batch-receipt-<job-id>.json` per shard). It holds `job_id`,
 `jobs_prefix`, `region`, `profile`, `launched_at` (UTC),
-`allocation_confirmed` (present, as `true`, only when the provisioner's launch
-summary confirmed an instance for the job;
+`allocation_confirmed` (present as `true` when the launch summary or the
+fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
 `request_sha256`,
 `netlist_sha256` (present only when a netlist digest is recorded),
@@ -2478,10 +2478,11 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   existing `job.json`, and reads the fleet instance inventory to confirm no
   instance is allocated. A successful launch can precede the first harness
   status write; an acknowledged launch stays under observation during boot.
-  That confirmation is not forgotten: the submit receipt records it, so a
-  `--resume` of the same output directory re-attaches the job as allocated, and
-  an inventory read that lists the job's instance keeps it confirmed after the
-  harness publishes `pending` or a later read omits the instance.
+  The client saves positive allocation evidence by job ID in the submit receipt
+  or the shard's `batch-shards.json` entry. This includes launches made by
+  `--submit-only` and by a shard retry. On `--resume` the worker keeps a
+  confirmed job even if its harness still reports `pending` or the fleet
+  inventory temporarily omits its instance.
   After each shard cancellation, the worker rechecks the next shard before
   cancelling it. If that shard has started, the member keeps its job ID for
   recovery and stops the retry.

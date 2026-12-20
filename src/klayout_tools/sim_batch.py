@@ -1233,8 +1233,8 @@ def launch_job(
     ``history`` (#9729). All other failures (including
     :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Under sharded sim
     dispatch, applies the scoped AWS metadata timeout/attempt defaults.
-    ``on_phase`` records ``launching`` before each paid command and
-    ``launch_refused`` on a confirmed capacity refusal.
+    ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
+    on a capacity refusal, and ``allocated`` when the fleet confirms an instance.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1266,6 +1266,8 @@ def launch_job(
                         redact=config.bucket,
                     )
             allocated = sim_batch_observer.report_launched(job_id, result.stdout)
+            if allocated:
+                on_phase("allocated")
             return tally.observed(allocated)
         except BatchError as exc:
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
@@ -2433,28 +2435,20 @@ class _ShardManifest:
         "collected": "collected_at",
     }
 
-    def mark(self, index: int, state: str) -> None:
+    def mark(self, index: int, state: str, *, job_id: str | None = None) -> None:
         """Advance shard ``index`` to ``state`` and stamp its timestamp. A
         field already stamped is preserved. A capacity refusal returns an
         attempted launch to submitted so it can safely be retried."""
+        from . import sim_batch_shard_map
+
         key = str(index)
         with self._lock:
             entry = self._entries.get(key, self.prior.get(key))
-            if entry is None:
+            if entry is None or (job_id is not None and entry["job_id"] != job_id):
                 return
-            current = entry.get("state")
-            if state in ("launch_refused", "launch_skipped"):
-                if current != "launching":
-                    return
-                updated = {**entry, "state": "submitted"}
-            else:
-                order = list(self._STATE_FIELDS)
-                if current in order and order.index(current) >= order.index(state):
-                    return
-                field = self._STATE_FIELDS[state]
-                updated = {**entry, "state": state}
-                if entry.get(field) is None:
-                    updated[field] = datetime.now(timezone.utc).isoformat()
+            updated = sim_batch_shard_map.advance_entry(entry, state)
+            if updated is None:
+                return
             # A sibling may publish immediately after this lock is released.
             # Commit the transition in memory only after its write succeeds.
             entries = {**self._entries, key: updated}
@@ -2607,6 +2601,7 @@ def _run_batch_job(
     attach: bool = False,
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
+    shard_record: tuple[_ShardManifest, int] | None = None,
     batch_netlist: BatchNetlist | None = None,
     captured_netlist: sim_staging.StagedNetlist | None = None,
     on_phase: Callable[[str], None] | None = None,
@@ -2639,6 +2634,7 @@ def _run_batch_job(
     receipt_path = os.path.join(
         artifacts_dir, BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name
     )
+    sim_batch_receipt.bind_allocation_record(job_id, receipt_path, shard_record)
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         if not job_exists(config, job_id, runner=runner):
@@ -2649,7 +2645,11 @@ def _run_batch_job(
                 code=BATCH_UNKNOWN_JOB_CODE,
             )
         submitted = _submitted_job_config(config, job_id, runner)
-        sim_batch_observer.notify_attached(job_id, receipt_path)
+        sim_batch_observer.notify_attached(
+            job_id,
+            receipt_path,
+            allocated=sim_batch_receipt.shard_confirms_allocation(shard_record, job_id),
+        )
         attach_timestamps: dict[str, str | None] = {
             "client_submitted_at": None,
             "client_launched_at": None,
@@ -2814,11 +2814,9 @@ def _poll_and_collect(
             ),
         )
     except BatchPollTimeout as exc:
-        if receipt_path is not None and receipt is not None:
-            _write_batch_receipt(
-                receipt_path,
-                {**receipt, "poll_timed_out": True, "last_state": exc.last_state},
-            )
+        sim_batch_receipt.update_poll_receipt(
+            receipt_path, receipt, poll_timed_out=True, last_state=exc.last_state
+        )
         return (
             _poll_timeout_corners(corner_points, measurements_spec, exc),
             None,
@@ -2838,15 +2836,12 @@ def _poll_and_collect(
         )
 
     timestamps["client_status_terminal_at"] = now()
-    if receipt_path is not None and receipt is not None:
-        _write_batch_receipt(
-            receipt_path,
-            {
-                **receipt,
-                "state": status.get("state"),
-                "completed_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+    sim_batch_receipt.update_poll_receipt(
+        receipt_path,
+        receipt,
+        state=status.get("state"),
+        completed_at=datetime.now(timezone.utc).isoformat(),
+    )
     environment = {**batch_environment(config, job_id, status), **timestamps}
     environment.update(capacity_wait_field(config, capacity_wait))
     if status.get("state") != "done" and (
@@ -3294,7 +3289,8 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            self.watch.phase(index, state, job_id)
+            if state != "allocated":
+                self.watch.phase(index, state, job_id)
             if self.manifest is None:
                 return
             self.manifest.mark(index, state)
@@ -3356,6 +3352,9 @@ class _BatchFleetRun:
                 explicit_points=shard_points,
                 request_dir=self.request_dir,
                 receipt_name=f"batch-receipt-{job_id}.json",
+                shard_record=(self.manifest, index)
+                if self.manifest is not None and index is not None
+                else None,
                 attach=attach,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index, job_id, shard_points),

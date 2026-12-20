@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Collection, Sequence
+from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch
@@ -96,6 +97,27 @@ def pending_entry(index: int, job_id: str, digest: str, **extra: Any) -> dict[st
         "interrupted_at": None,
         **{k: v for k, v in extra.items() if v is not None},
     }
+
+
+def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
+    """Apply a launch phase to one shard, preserving prior allocation evidence."""
+    current = entry.get("state")
+    if phase in ("launch_refused", "launch_skipped"):
+        return {**entry, "state": "submitted"} if current == "launching" else None
+
+    stamps = sim_batch._ShardManifest._STATE_FIELDS
+    order = list(stamps)
+    state = "launched" if phase == "allocated" else phase
+    evidence = {"allocation_confirmed": True} if phase == "allocated" else {}
+    if current in order and order.index(current) >= order.index(state):
+        if evidence and entry.get("allocation_confirmed") is not True:
+            return {**entry, **evidence}
+        return None
+    updated = {**entry, "state": state, **evidence}
+    field = stamps[state]
+    if entry.get(field) is None:
+        updated[field] = datetime.now(timezone.utc).isoformat()
+    return updated
 
 
 def dispatch_entries(
