@@ -2405,7 +2405,10 @@ other commands, or a checked command using an option/form the reader does not
 understand (`-add_delay`, `-waveform`, braces, `$variables`) -- goes to
 `unchecked`. Each command reads only its own flag pair: `-setup` or `-hold` on
 an I/O-delay command, and `-min` or `-max` on `set_clock_uncertainty`, are
-unsupported options and put the line in `unchecked`.
+unsupported options and put the line in `unchecked`. An I/O-delay command
+takes at most one of `-min` and `-max`: a line with both, in either order,
+constrains both bounds with one value, and the reader leaves it in
+`unchecked` rather than read it as `-min` alone (issue #10044).
 `unchecked_supported_count` is the number of those lines whose
 command is in the checked subset -- an unsupported option or a malformed
 argument counts one, a command outside the subset counts none. It is present
