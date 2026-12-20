@@ -1,0 +1,294 @@
+{
+  "schema_version": 1,
+  "case_id": "five_transistor_ota",
+  "units": "nm",
+  "source": {
+    "recipe": "../../design-agent/layout-corpus/five-transistor-ota/recipe.json",
+    "generator": "make_ota_cells.py",
+    "cells": {
+      "tail": {
+        "path": "ota/tail.gds",
+        "sha256": "3f300610ec243f327da78d7a52c7c2a226294ff50de71b37a8b9eef6f6787119"
+      },
+      "diffpair": {
+        "path": "ota/diffpair.gds",
+        "sha256": "55bd3bcd016bc1c0920c24c73d29cf0a89f379b52b0dcc6366bae87d4d495723"
+      },
+      "mirror": {
+        "path": "ota/mirror.gds",
+        "sha256": "1b7825d05f91b0ebd1bec76e2e4627931f77a273d347f7d14b57e0ecc6723052"
+      }
+    },
+    "recipe_sha256": "11e7882215d45dc621dbe4056190dc4c35448e464aa3aa0f0d305adde8823da6"
+  },
+  "core_nm": [
+    0,
+    0,
+    100000,
+    100000
+  ],
+  "regions_nm": {},
+  "clearance_nm": 1000,
+  "target": {
+    "open_fraction_max": [
+      3,
+      100
+    ],
+    "comparison": "strict"
+  },
+  "pdk": {
+    "variant": "sky130A"
+  },
+  "connectivity": [
+    {
+      "net": "TAIL_A",
+      "pins": [
+        {
+          "block": "tail",
+          "port": "U0_D"
+        },
+        {
+          "block": "diffpair",
+          "port": "Q1_1_S"
+        }
+      ]
+    },
+    {
+      "net": "TAIL_B",
+      "pins": [
+        {
+          "block": "tail",
+          "port": "U0_D"
+        },
+        {
+          "block": "diffpair",
+          "port": "Q2_1_S"
+        }
+      ]
+    },
+    {
+      "net": "N1",
+      "pins": [
+        {
+          "block": "diffpair",
+          "port": "Q1_1_D"
+        },
+        {
+          "block": "mirror",
+          "port": "M1_1_S"
+        }
+      ]
+    },
+    {
+      "net": "VOUT",
+      "pins": [
+        {
+          "block": "diffpair",
+          "port": "Q2_1_D"
+        },
+        {
+          "block": "mirror",
+          "port": "M2_1_S"
+        }
+      ]
+    }
+  ],
+  "router": {
+    "layer_role": "metal",
+    "width_um": 0.17
+  },
+  "checks": {
+    "drc": {
+      "deck": "sky130"
+    },
+    "lvs": {
+      "deck": "sky130",
+      "reference": "../../design-agent/layout-corpus/five-transistor-ota/netlist.spice"
+    }
+  },
+  "footprints": {
+    "tail": {
+      "kind": "mos_array",
+      "width_nm": 2090,
+      "height_nm": 10720,
+      "layout": {
+        "gds_path": "ota/tail.gds",
+        "cell_name": "ota_tail"
+      },
+      "ports": [
+        {
+          "name": "U0_S",
+          "x_nm": 335,
+          "y_nm": 5150,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "U0_D",
+          "x_nm": 1755,
+          "y_nm": 5150,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        },
+        {
+          "name": "U0_G",
+          "x_nm": 1045,
+          "y_nm": 10510,
+          "layer": {
+            "layer": 66,
+            "datatype": 20
+          },
+          "direction_deg": 90
+        }
+      ]
+    },
+    "diffpair": {
+      "kind": "diff_pair",
+      "width_nm": 1590,
+      "height_nm": 17840,
+      "layout": {
+        "gds_path": "ota/diffpair.gds",
+        "cell_name": "ota_diffpair"
+      },
+      "ports": [
+        {
+          "name": "Q1_1_S",
+          "x_nm": 335,
+          "y_nm": 4150,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "Q1_1_D",
+          "x_nm": 1255,
+          "y_nm": 4150,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        },
+        {
+          "name": "Q1_1_G",
+          "x_nm": 795,
+          "y_nm": 8510,
+          "layer": {
+            "layer": 66,
+            "datatype": 20
+          },
+          "direction_deg": 90
+        },
+        {
+          "name": "Q2_1_S",
+          "x_nm": 335,
+          "y_nm": 13270,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "Q2_1_D",
+          "x_nm": 1255,
+          "y_nm": 13270,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        },
+        {
+          "name": "Q2_1_G",
+          "x_nm": 795,
+          "y_nm": 17630,
+          "layer": {
+            "layer": 66,
+            "datatype": 20
+          },
+          "direction_deg": 90
+        }
+      ]
+    },
+    "mirror": {
+      "kind": "diff_pair",
+      "width_nm": 2090,
+      "height_nm": 13840,
+      "layout": {
+        "gds_path": "ota/mirror.gds",
+        "cell_name": "ota_mirror"
+      },
+      "ports": [
+        {
+          "name": "M1_1_S",
+          "x_nm": 335,
+          "y_nm": 3150,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "M1_1_D",
+          "x_nm": 1755,
+          "y_nm": 3150,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        },
+        {
+          "name": "M1_1_G",
+          "x_nm": 1045,
+          "y_nm": 6510,
+          "layer": {
+            "layer": 66,
+            "datatype": 20
+          },
+          "direction_deg": 90
+        },
+        {
+          "name": "M2_1_S",
+          "x_nm": 335,
+          "y_nm": 10270,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "M2_1_D",
+          "x_nm": 1755,
+          "y_nm": 10270,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        },
+        {
+          "name": "M2_1_G",
+          "x_nm": 1045,
+          "y_nm": 13630,
+          "layer": {
+            "layer": 66,
+            "datatype": 20
+          },
+          "direction_deg": 90
+        }
+      ]
+    }
+  }
+}

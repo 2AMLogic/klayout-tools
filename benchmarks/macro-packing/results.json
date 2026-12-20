@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "runner_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
-  "verifier_sha256": "f18e78eee19316fa4684dde9e1c3bf69e8aa688a5b9c161ffa09f93070666b9e",
+  "verifier_sha256": "48017927b520a9470030da6707a998db306182c7abd7ed890f604462e95b99ac",
   "constraints": {
     "coordinate_frame": "absolute lower-left corners in nm",
     "order": "ascending string ID",
@@ -22,8 +22,8 @@
       "placement_csv": "small-placement.csv",
       "placement_sha256": "897a24336474e7060034b91a5002c5db62e915ff6573ac1a5805dda97903e1a8",
       "status": "legal",
-      "elapsed_ns": 204659,
-      "first_legal_ns": 204659,
+      "elapsed_ns": 336984,
+      "first_legal_ns": 336984,
       "first_target_ns": null,
       "score": {
         "bbox_nm": [
@@ -50,8 +50,8 @@
       "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
       "timing_kind": "placement_and_verification",
       "status": "legal",
-      "elapsed_ns": 243757,
-      "first_legal_ns": 243757,
+      "elapsed_ns": 343646,
+      "first_legal_ns": 343646,
       "first_target_ns": null,
       "score": {
         "bbox_nm": [
@@ -80,9 +80,9 @@
       "placement_csv": "gf180-placement.csv",
       "placement_sha256": "1652c05976a9fd97f6f0564cb45af21b97608bfa101b81d246dc4b6b7811a942",
       "status": "legal",
-      "elapsed_ns": 748102,
-      "first_legal_ns": 748102,
-      "first_target_ns": 748102,
+      "elapsed_ns": 1603817,
+      "first_legal_ns": 1603817,
+      "first_target_ns": 1603817,
       "score": {
         "bbox_nm": [
           490000,
@@ -108,7 +108,7 @@
       "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
       "timing_kind": "placement_and_verification",
       "status": "rejected",
-      "elapsed_ns": 1728221,
+      "elapsed_ns": 2113961,
       "first_legal_ns": null,
       "first_target_ns": null,
       "score": null,

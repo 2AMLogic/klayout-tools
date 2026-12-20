@@ -490,11 +490,11 @@ def _imported(path: Path) -> set[str]:
 
 
 def test_script_imports_only_the_standard_library():
-    """No install needed: the script and its three sibling loaders are stdlib-only."""
+    """No install needed: the script and its four sibling loaders are stdlib-only."""
     loader = SCRIPT.with_name("macro_packing_case.py")
-    variants = loader.with_name("macro_packing_variants.py")
-    routing = loader.with_name("macro_packing_routing.py")
-    assert _imported(SCRIPT) <= sys.stdlib_module_names | {loader.stem}
-    assert _imported(loader) <= sys.stdlib_module_names | {variants.stem, routing.stem}
-    assert _imported(variants) <= sys.stdlib_module_names
-    assert _imported(routing) <= sys.stdlib_module_names | {variants.stem}
+    siblings = ["macro_packing_variants", "macro_packing_routing", "macro_packing_flow"]
+    stdlib, paths = sys.stdlib_module_names, [SCRIPT, loader]
+    allowed = [{loader.stem}, set(siblings), set(), {siblings[0]}, {siblings[0]}]
+    paths += [loader.with_name(f"{name}.py") for name in siblings]
+    for path, own in zip(paths, allowed, strict=True):
+        assert _imported(path) <= stdlib | own

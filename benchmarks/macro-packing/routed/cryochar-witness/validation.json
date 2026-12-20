@@ -1,0 +1,255 @@
+{
+  "schema_version": 1,
+  "witness": {
+    "repo": "2AMLogic/gf180-cryo-char",
+    "commit": "13d942fc0f37e44a5fb9cd2ead4b1455cbcbbc2b",
+    "record": "routing.json",
+    "record_sha256": "148579e859aa5b22c66b9ecf53fb60e5af4d9cd0506d464b5a03b063921a4ea0",
+    "interface_sha256": "96a6cca38519609e2a0ab043c871242ca76082b33e9cec8095c3847a1ddf1cb4",
+    "banks_gds_sha256": "9bdc810d0b6108fda2fe65d40eccd3212bb750bd520ddf5fd4e899c64c5ab9c0",
+    "banks_record_sha256": "cd7841a856369ea39e5f87176983e5a71bd2a8085ccd73f515cfc7f0f410d625",
+    "mim_abstract_sha256": "c1c78cfde6edbfdf14900eb30d338fde7a6baa4473b15c9eb51d5a22380fcbdf",
+    "open_pdks_commit": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+    "klt": "0.9.2",
+    "klayout": "0.30.14",
+    "pads": "flow/shuttle-stream/frame.artifacts.json: the configured nine-analog-pad frame",
+    "gds_sha256": "4fa1f32412c5a42172bf589aa181d068d590ede793bdff1a7d495885e72a55f3"
+  },
+  "geometry": {
+    "footprints": 33,
+    "declared_footprints": 33,
+    "sizes_match_case": true,
+    "core_nm": [
+      442400,
+      442960,
+      3489920,
+      4676560
+    ],
+    "core_matches_case": true,
+    "regions_nm": {
+      "decoder": [
+        1600000,
+        1900000,
+        1844420,
+        2144420
+      ],
+      "oscillator": [
+        1600000,
+        2200000,
+        1801320,
+        2603860
+      ]
+    },
+    "bbox_nm": [
+      490000,
+      3100000,
+      3370800,
+      4660000
+    ],
+    "occupied_area_nm2": 3406814400000,
+    "enclosing_area_nm2": 4494048000000,
+    "open_area_nm2": 1087233600000,
+    "open_fraction": 0.24192745604853352,
+    "target_met": false,
+    "min_bank_gap_nm": 4000,
+    "outside_core": []
+  },
+  "checks": {
+    "pin_entry": {
+      "verdict": "pass",
+      "mim_nets": 8,
+      "pins_reached": 16,
+      "pad_landings": 9,
+      "landings_span_the_fingers": true,
+      "unreached": []
+    },
+    "connectivity": {
+      "verdict": "pass",
+      "probe": [],
+      "buses": {
+        "F1": {
+          "banks": 29,
+          "pins_on_net": 30,
+          "one_net": true
+        },
+        "F2": {
+          "banks": 29,
+          "pins_on_net": 30,
+          "one_net": true
+        },
+        "F3": {
+          "banks": 23,
+          "pins_on_net": 24,
+          "one_net": true
+        },
+        "F4": {
+          "banks": 11,
+          "pins_on_net": 12,
+          "one_net": true
+        },
+        "GUARD": {
+          "banks": 0,
+          "pins_on_net": 1,
+          "one_net": true
+        },
+        "S1": {
+          "banks": 29,
+          "pins_on_net": 30,
+          "one_net": true
+        },
+        "S2": {
+          "banks": 29,
+          "pins_on_net": 30,
+          "one_net": true
+        },
+        "S3": {
+          "banks": 23,
+          "pins_on_net": 24,
+          "one_net": true
+        },
+        "S4": {
+          "banks": 11,
+          "pins_on_net": 12,
+          "one_net": true
+        }
+      },
+      "mim_nets": 8,
+      "controls": {
+        "cut_riser": 1,
+        "trunk_short": 30
+      }
+    },
+    "power_grid": {
+      "verdict": "not_routed",
+      "name_joined": [
+        "vdd",
+        "vss",
+        "men<m>",
+        "men_b<m>"
+      ],
+      "reason": "the supplies and the decoder controls are not routed here: the supply grid is #91's integration and the complements come from the decoder (#119, #124)",
+      "min_bank_gap_nm": 4000,
+      "supply_corridor_nm": 4000,
+      "supply_corridor_kept": true,
+      "row_channel_nm": 16000,
+      "sense_clearance_um": {
+        "decoder": 957.33,
+        "oscillator": 497.89
+      },
+      "sense_clearance_positive": true
+    },
+    "design_rules": {
+      "verdict": "pass",
+      "curated": {
+        "status": "clean",
+        "violations": 0,
+        "rules": 67
+      },
+      "native": {
+        "status": "density_only",
+        "violations": 8,
+        "rule_counts": {
+          "DCF.1b": 1,
+          "M1.4": 1,
+          "M2.4": 1,
+          "M3.4": 1,
+          "M4.4": 1,
+          "M5.4": 1,
+          "MT.3": 1,
+          "PL.8": 1
+        },
+        "density_rules_only": true,
+        "control": {
+          "fault": "two Metal2 lines 0.1 um apart at (2200, 4600) um",
+          "rules": {
+            "M2.2a": 4,
+            "M2.4": 1
+          }
+        }
+      }
+    },
+    "parasitic_limits": {
+      "verdict": "miss",
+      "within": [
+        "ro"
+      ],
+      "missed": [
+        "diode",
+        "fet",
+        "fet_substrate",
+        "meander",
+        "mim",
+        "moscap_body",
+        "moscap_substrate",
+        "moscap_substrate_body",
+        "pres",
+        "via_chain"
+      ],
+      "classes": {
+        "fet_substrate": {
+          "loading_pa": 10400.5924,
+          "allocation_pa": 0.005,
+          "off_branches": 246
+        },
+        "fet": {
+          "loading_pa": 12514.5339,
+          "allocation_pa": 0.005,
+          "off_branches": 296
+        },
+        "moscap_substrate": {
+          "loading_pa": 839.6972,
+          "allocation_pa": 3.5,
+          "off_branches": 70
+        },
+        "moscap_body": {
+          "loading_pa": 2399.1348,
+          "allocation_pa": 18,
+          "off_branches": 200
+        },
+        "moscap_substrate_body": {
+          "loading_pa": 1823.3425,
+          "allocation_pa": 18,
+          "off_branches": 152
+        },
+        "diode": {
+          "loading_pa": 6933.7282,
+          "allocation_pa": 0.005,
+          "off_branches": 164
+        },
+        "mim": {
+          "loading_pa": 1967.2906,
+          "allocation_pa": 4.1,
+          "off_branches": 164
+        },
+        "pres": {
+          "loading_pa": 1967.2906,
+          "allocation_pa": 4.9,
+          "off_branches": 164
+        },
+        "meander": {
+          "loading_pa": 1775.3598,
+          "allocation_pa": 13,
+          "off_branches": 148
+        },
+        "via_chain": {
+          "loading_pa": 1775.3598,
+          "allocation_pa": 74,
+          "off_branches": 148
+        },
+        "ro": {
+          "loading_pa": 5580.8057,
+          "allocation_pa": 100000,
+          "off_branches": 132
+        }
+      }
+    }
+  },
+  "verdicts": {
+    "pin_entry": "pass",
+    "connectivity": "pass",
+    "power_grid": "not_routed",
+    "design_rules": "pass",
+    "parasitic_limits": "miss"
+  },
+  "routed": true
+}

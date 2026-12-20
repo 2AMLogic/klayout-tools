@@ -11,10 +11,39 @@ replay and pin-based wirelength. [Search inputs and results](cryochar/README.md)
 through the hierarchy, [flexible group boundaries](interlock/README.md)
 let adjacent groups interlock or trade blocks (#9985), and
 [routing space](space/README.md) reserves channels, corridors and pin access
-(#10004).
+(#10004), and [routed candidates](routed-candidates/README.md) feed the
+search's legal placements through routing and the project checks (#10005).
 
 The [held-out routed benchmark](routed/README.md) records placement,
-physical routing and required checks on its frozen corpus.
+physical routing and required checks on its frozen corpus, and the
+[GF180 CryoChar routing](routed/cryochar-witness/README.md) is the real
+routed analog design Phase 4 validates against.
+
+## The comparison
+
+[comparison.json](comparison.json) holds every measured row by design
+family, each with its leaf-to-outer-box open area, its 3% verdict, its
+routed verdict where a flow ran, its runtime and its failures; the three
+candidate flows are kept under `flows`. Rebuild it from the record, or
+re-measure the flows (the sky130A PDK resolvable):
+
+```sh
+python3 scripts/compare_macro_packing.py
+uv run --frozen python scripts/compare_macro_packing.py --measure \
+    > benchmarks/macro-packing/comparison.json
+```
+
+| Family | Cases | Target hits | Routed cases | Routed hits | Placements failed | Routes failed |
+|---|---:|---:|---:|---:|---:|---:|
+| Exact | 4 | 1 | 2 | 1 | 0 | 6 |
+| GF180 | 15 | 9 | 1 | 0 | 3 | 0 |
+| Hierarchical | 9 | 7 | 0 | 0 | 1 | 0 |
+| Held-out routed | 2 | 0 | 2 | 0 | 0 | 6 |
+
+By search: flat 3 of 3 target hits, fixed hierarchy 1 of 3 (one proven
+infeasible), flexible hierarchy 3 of 3; the 33-macro witness meets 3% by
+geometry and the routed selection path, at 24.19% open, does not. Runtimes
+are in the record.
 
 ## Run the comparison
 
@@ -131,6 +160,9 @@ integer conversion limit, the verifier exits `2` with the error code
 | `target.comparison` | `"strict"` (default) requires an open fraction below the cap. `"inclusive"` also accepts equality. |
 | `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint, and [variants](variants/README.md): further rectangles, each with the layout that realizes it. A group may declare `flexible: true`. |
 | `routing` | Optional [routing space](space/README.md) (#10004): `channels[]` (`{name, between, clearance_nm}`) two footprints keep between them, `corridors_nm` (named `[x0, y0, x1, y1]`, as `regions_nm`) no footprint may cover, and `access_nm`, the depth of the access window of every port that declares `access_sides`. |
+| `connectivity` | Optional [routed-candidates flow](routed-candidates/README.md) (#10005): `[{net, pins: [{block, port}]}]`, the connections to route, as `klt gen-compose` `connectivity[]` names them. |
+| `router` | The `klt gen-compose` `routing` object the candidates are routed with: `{layer_role, width_um}`. |
+| `checks` | The project checks on the routed stream: `drc` `{deck, top?}`, `lvs` `{deck, reference, top?}`. |
 
 A declared footprint is one axis-aligned rectangle. A complete hard macro --
 a MIM macro included -- is one footprint whatever its internal hierarchy:

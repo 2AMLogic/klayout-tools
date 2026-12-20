@@ -25,6 +25,12 @@ is the sibling ``macro_packing_routing.py``; :meth:`Footprint.pin_access`
 places a pin's windows, and :attr:`Case.routing` carries the declaration
 into every flat case a variant selection reduces a case to.
 
+A case may also declare the routing and project-check flow its legal
+candidates are fed through (#10005): :attr:`Case.connectivity`, the nets to
+route between block ports, :attr:`Case.router` and :attr:`Case.checks`. The
+sibling ``macro_packing_flow.py`` reads them; the verifier ignores them, and
+a case that declares none is exactly the case it was.
+
 Standard library only, like the verifier: ``python3
 scripts/verify_macro_packing.py`` runs from a clean checkout with a bare
 interpreter. Every failure to read or validate an input raises
@@ -41,6 +47,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from macro_packing_flow import Net, load_flow
 from macro_packing_routing import (  # noqa: F401  (re-exported for the other scripts)
     Routing,
     load_routing,
@@ -221,6 +228,12 @@ class Case:
     pdk: dict[str, Any] | None = None
     #: The routing space the case declares (#10004); empty when it declares none.
     routing: Routing = field(default_factory=Routing)
+    #: The flow the legal candidates are fed through (#10005): the nets to
+    #: route, the ``klt gen-compose`` ``routing`` object and the project checks
+    #: on the routed stream. All empty when the case declares no flow.
+    connectivity: tuple[Net, ...] = ()
+    router: dict[str, Any] | None = None
+    checks: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def has_variants(self) -> bool:
@@ -405,6 +418,7 @@ def load_case(path: Path) -> Case:
         _name(n, "regions_nm key"): _rectangle(r, f"regions_nm['{n}']")
         for n, r in regions.items()
     }
+    nets, router, checks = load_flow(doc, footprints)
     return Case(
         case_id=_name(doc.get("case_id"), "case_id"),
         core=core,
@@ -418,6 +432,9 @@ def load_case(path: Path) -> Case:
         pins=_pins(doc, footprints),
         pdk=_pdk(doc.get("pdk")),
         routing=load_routing(doc, footprints, core, regions),
+        connectivity=nets,
+        router=router,
+        checks=checks,
     )
 
 

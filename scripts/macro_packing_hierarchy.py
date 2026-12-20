@@ -23,10 +23,9 @@ turns it into a ``klt gen-compose`` request with the selected layout per
 child. :func:`pin_locations` reports where each of the case's top-level pins
 lands, as a claim the written stream is checked against independently.
 
-A flat case keeps the routing space the case declares (#10004), with the
-selected rectangle's pins, so every assignment is searched and judged under
-the same channels, corridors and access sides. The search also keeps the
-best few distinct legal placements it meets, :class:`Candidate`, for routed
+A flat case keeps the routing space the case declares (#10004) and the
+flow its candidates are fed through (#10005). The search keeps the best few
+distinct legal placements it meets, :class:`Candidate`, for routed
 verification: their verdicts are the geometry oracle's alone.
 """
 
@@ -120,6 +119,9 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
         pins=case.pins,
         pdk=case.pdk,
         routing=case.routing,
+        connectivity=case.connectivity,
+        router=case.router,
+        checks=case.checks,
     )
 
 

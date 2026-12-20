@@ -1,0 +1,2120 @@
+{
+  "schema_version": 1,
+  "target": {
+    "open_fraction_max": [
+      3,
+      100
+    ],
+    "comparison": "strict"
+  },
+  "open_area": "leaf to outer box: the tight box of the placed leaves, uncovered",
+  "families": {
+    "exact": {
+      "cases": 4,
+      "target_hits": 1,
+      "routed_cases": 2,
+      "routed_hits": 1,
+      "placements_failed": 0,
+      "routes_failed": 6,
+      "elapsed_ns": 3034588832
+    },
+    "gf180": {
+      "cases": 15,
+      "target_hits": 9,
+      "routed_cases": 1,
+      "routed_hits": 0,
+      "placements_failed": 3,
+      "routes_failed": 0,
+      "elapsed_ns": 67121074863
+    },
+    "hierarchical": {
+      "cases": 9,
+      "target_hits": 7,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 1,
+      "routes_failed": 0,
+      "elapsed_ns": 266551506
+    },
+    "routed": {
+      "cases": 2,
+      "target_hits": 0,
+      "routed_cases": 2,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 6,
+      "elapsed_ns": 6519131510
+    }
+  },
+  "searches": {
+    "explicit_replay": {
+      "cases": 4,
+      "target_hits": 3,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 13875975
+    },
+    "compact_column": {
+      "cases": 5,
+      "target_hits": 0,
+      "routed_cases": 1,
+      "routed_hits": 0,
+      "placements_failed": 3,
+      "routes_failed": 0,
+      "elapsed_ns": 1840147467
+    },
+    "flat": {
+      "cases": 3,
+      "target_hits": 3,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 100967824
+    },
+    "fixed_hierarchy": {
+      "cases": 3,
+      "target_hits": 1,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 1,
+      "routes_failed": 0,
+      "elapsed_ns": 39997188
+    },
+    "flexible_hierarchy": {
+      "cases": 3,
+      "target_hits": 3,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 125586494
+    },
+    "maxrects/column": {
+      "cases": 2,
+      "target_hits": 0,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 22740291123
+    },
+    "maxrects/witness": {
+      "cases": 2,
+      "target_hits": 2,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 20488181287
+    },
+    "maxrects/expanded_witness": {
+      "cases": 2,
+      "target_hits": 2,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 20268705086
+    },
+    "pair_exchange": {
+      "cases": 2,
+      "target_hits": 2,
+      "routed_cases": 0,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 3600120983
+    },
+    "recorded/route.py": {
+      "cases": 1,
+      "target_hits": 0,
+      "routed_cases": 1,
+      "routed_hits": 0,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 0
+    },
+    "maxrects/candidates": {
+      "cases": 3,
+      "target_hits": 1,
+      "routed_cases": 3,
+      "routed_hits": 1,
+      "placements_failed": 0,
+      "routes_failed": 12,
+      "elapsed_ns": 7723473284
+    }
+  },
+  "rows": [
+    {
+      "family": "exact",
+      "fixture": "two-squares",
+      "search": "explicit_replay",
+      "open_fraction": 0.047619047619047616,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 336984
+    },
+    {
+      "family": "exact",
+      "fixture": "two-squares",
+      "search": "compact_column",
+      "open_fraction": 0.047619047619047616,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 343646
+    },
+    {
+      "family": "gf180",
+      "fixture": "gf180-cryo-char-4um",
+      "search": "explicit_replay",
+      "open_fraction": 0.029552878377066508,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 1603817
+    },
+    {
+      "family": "gf180",
+      "fixture": "gf180-cryo-char-4um",
+      "search": "compact_column",
+      "open_fraction": null,
+      "target_met": null,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 1,
+      "routes_failed": 0,
+      "elapsed_ns": 2113961
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "interlock-case.json",
+      "search": "flat",
+      "open_fraction": 0.16071428571428573,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 38366356,
+      "oracle_target_met": true
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "interlock-case.json",
+      "search": "fixed_hierarchy",
+      "open_fraction": 0.5451612903225806,
+      "target_met": false,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 24411144,
+      "oracle_target_met": true
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "interlock-case.json",
+      "search": "flexible_hierarchy",
+      "open_fraction": 0.16071428571428573,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 53922362,
+      "oracle_target_met": true
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "snug-case.json",
+      "search": "flat",
+      "open_fraction": 0.16071428571428573,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 30964970,
+      "oracle_target_met": true
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "snug-case.json",
+      "search": "fixed_hierarchy",
+      "open_fraction": null,
+      "target_met": null,
+      "outcome": "proven_infeasible",
+      "routed": null,
+      "placements_failed": 1,
+      "routes_failed": 0,
+      "elapsed_ns": 85440,
+      "oracle_target_met": null
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "snug-case.json",
+      "search": "flexible_hierarchy",
+      "open_fraction": 0.16071428571428573,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 39221379,
+      "oracle_target_met": true
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "exchange-case.json",
+      "search": "flat",
+      "open_fraction": 0.13903061224489796,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 31636498,
+      "oracle_target_met": true
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "exchange-case.json",
+      "search": "fixed_hierarchy",
+      "open_fraction": 0.13903061224489796,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 15500604,
+      "oracle_target_met": true
+    },
+    {
+      "family": "hierarchical",
+      "fixture": "exchange-case.json",
+      "search": "flexible_hierarchy",
+      "open_fraction": 0.13903061224489796,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 32442753,
+      "oracle_target_met": true
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-carrier-45",
+      "search": "compact_column",
+      "open_fraction": null,
+      "target_met": null,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 1,
+      "routes_failed": 0,
+      "elapsed_ns": 5067535
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-carrier-45",
+      "search": "explicit_replay",
+      "open_fraction": 0.029095552124908584,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 7768856
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-carrier-45",
+      "search": "maxrects/column",
+      "open_fraction": 0.053952370804788846,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 11957059974
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-carrier-45",
+      "search": "maxrects/witness",
+      "open_fraction": 0.02898576270373914,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 10668567030
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-carrier-45",
+      "search": "maxrects/expanded_witness",
+      "open_fraction": 0.02898576270373914,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 10279083626
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-carrier-45",
+      "search": "pair_exchange",
+      "open_fraction": 0.029095552124908584,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 1689770792
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-isolated-ring-45",
+      "search": "compact_column",
+      "open_fraction": null,
+      "target_met": null,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 1,
+      "routes_failed": 0,
+      "elapsed_ns": 3055897
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-isolated-ring-45",
+      "search": "explicit_replay",
+      "open_fraction": 0.029488847638277905,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 4166318
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-isolated-ring-45",
+      "search": "maxrects/column",
+      "open_fraction": 0.05113127511969122,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 10783231149
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-isolated-ring-45",
+      "search": "maxrects/witness",
+      "open_fraction": 0.029488847638277905,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 9819614257
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-isolated-ring-45",
+      "search": "maxrects/expanded_witness",
+      "open_fraction": 0.029488847638277905,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 9989621460
+    },
+    {
+      "family": "gf180",
+      "fixture": "cryochar-isolated-ring-45",
+      "search": "pair_exchange",
+      "open_fraction": 0.029488847638277905,
+      "target_met": true,
+      "outcome": "verified_geometry",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 1910350191
+    },
+    {
+      "family": "gf180",
+      "fixture": "gf180-selection-top",
+      "search": "recorded/route.py",
+      "open_fraction": 0.24192745604853352,
+      "target_met": false,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": null,
+      "checks": {
+        "pin_entry": "pass",
+        "connectivity": "pass",
+        "power_grid": "not_routed",
+        "design_rules": "pass",
+        "parasitic_limits": "miss"
+      }
+    },
+    {
+      "family": "routed",
+      "fixture": "five-transistor-ota",
+      "search": "compact_column",
+      "open_fraction": 0.42506247438982864,
+      "target_met": false,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 1829566428,
+      "checks_failed": 0
+    },
+    {
+      "family": "exact",
+      "fixture": "routed_candidates",
+      "search": "maxrects/candidates",
+      "open_fraction": 0.0196078431372549,
+      "target_met": true,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 4,
+      "elapsed_ns": 2736696005,
+      "routes_failed_at": {
+        "routing": 4,
+        "readback": 0,
+        "checks": 0
+      }
+    },
+    {
+      "family": "exact",
+      "fixture": "dense_pair",
+      "search": "maxrects/candidates",
+      "open_fraction": null,
+      "target_met": null,
+      "outcome": "route_rejected",
+      "routed": "rejected",
+      "placements_failed": 0,
+      "routes_failed": 2,
+      "elapsed_ns": 297212197,
+      "routes_failed_at": {
+        "routing": 2,
+        "readback": 0,
+        "checks": 0
+      }
+    },
+    {
+      "family": "routed",
+      "fixture": "five_transistor_ota",
+      "search": "maxrects/candidates",
+      "open_fraction": 0.4239154320345119,
+      "target_met": false,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 6,
+      "elapsed_ns": 4689565082,
+      "routes_failed_at": {
+        "routing": 6,
+        "readback": 0,
+        "checks": 0
+      }
+    }
+  ],
+  "flows": {
+    "routed_candidates": {
+      "schema_version": 1,
+      "case_id": "routed_candidates",
+      "outcome": "verified_routed",
+      "open_fraction": 0.0196078431372549,
+      "target_met": true,
+      "search": {
+        "seed": 9278,
+        "work_limit": 64,
+        "outcome": "verified_geometry",
+        "proof": null,
+        "best_trial": 0,
+        "verification": {
+          "schema_version": 1,
+          "case_id": "routed_candidates",
+          "geometry_legal": true,
+          "violations": [],
+          "bbox_nm": [
+            0,
+            0,
+            30600,
+            10000
+          ],
+          "occupied_area_nm2": 300000000,
+          "enclosing_area_nm2": 306000000,
+          "open_area_nm2": 6000000,
+          "open_fraction": 0.0196078431372549,
+          "target_met": true
+        },
+        "candidate_limit": 8,
+        "candidates": 6
+      },
+      "flow": {
+        "stages": [
+          "routing",
+          "readback",
+          "checks"
+        ],
+        "checks": [
+          "drc"
+        ],
+        "attempted": 6,
+        "candidates": [
+          {
+            "index": 0,
+            "attempts_to_best": 0,
+            "variants": {
+              "cap": "default",
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 20.6,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "sig",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "vertical jog needs a channel >= width 0.42um but the gap between blocks is only 0.3um"
+                }
+              ],
+              "unrouted_nets": [
+                "sig"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.0196078431372549,
+            "target_met": true,
+            "elapsed_ns": 171208578,
+            "dir": "candidate-0",
+            "output": "candidate-0/routed.gds"
+          },
+          {
+            "index": 1,
+            "attempts_to_best": 5,
+            "variants": {
+              "cap": "default",
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 20.6,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "sig",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "vertical jog needs a channel >= width 0.42um but the gap between blocks is only 0.3um"
+                }
+              ],
+              "unrouted_nets": [
+                "sig"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.0196078431372549,
+            "target_met": true,
+            "elapsed_ns": 146251427,
+            "dir": "candidate-1",
+            "output": "candidate-1/routed.gds"
+          },
+          {
+            "index": 2,
+            "attempts_to_best": 6,
+            "variants": {
+              "cap": "default",
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 20.6,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 10.3,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "sig",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "vertical jog needs a channel >= width 0.42um but the gap between blocks is only 0.3um"
+                }
+              ],
+              "unrouted_nets": [
+                "sig"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.0196078431372549,
+            "target_met": true,
+            "elapsed_ns": 158986920,
+            "dir": "candidate-2",
+            "output": "candidate-2/routed.gds"
+          },
+          {
+            "index": 3,
+            "attempts_to_best": 10,
+            "variants": {
+              "cap": "default",
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 20.6,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 10.3,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "sig",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "vertical jog needs a channel >= width 0.42um but the gap between blocks is only 0.3um"
+                }
+              ],
+              "unrouted_nets": [
+                "sig"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.0196078431372549,
+            "target_met": true,
+            "elapsed_ns": 154452059,
+            "dir": "candidate-3",
+            "output": "candidate-3/routed.gds"
+          },
+          {
+            "index": 4,
+            "attempts_to_best": 12,
+            "variants": {
+              "cap": "default",
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 20.6,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "checks",
+            "verdict": "passed",
+            "failed": null,
+            "open_fraction": 0.0196078431372549,
+            "target_met": true,
+            "elapsed_ns": 1021260784,
+            "dir": "candidate-4",
+            "output": "candidate-4/routed.gds",
+            "checks": {
+              "drc": "candidate-4/drc.json"
+            }
+          },
+          {
+            "index": 5,
+            "attempts_to_best": 50,
+            "variants": {
+              "cap": "default",
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 20.6,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "checks",
+            "verdict": "passed",
+            "failed": null,
+            "open_fraction": 0.0196078431372549,
+            "target_met": true,
+            "elapsed_ns": 1077716013,
+            "dir": "candidate-5",
+            "output": "candidate-5/routed.gds",
+            "checks": {
+              "drc": "candidate-5/drc.json"
+            }
+          }
+        ],
+        "elapsed_ns": 2730421060
+      },
+      "selected": {
+        "index": 4,
+        "attempts_to_best": 12,
+        "variants": {
+          "cap": "default",
+          "sink": "default",
+          "src": "default"
+        },
+        "orientations": {
+          "cap": "none",
+          "sink": "none",
+          "src": "none"
+        },
+        "placement": {
+          "strategy": "explicit",
+          "order": [
+            "cap",
+            "sink",
+            "src"
+          ],
+          "target_bbox_um": {
+            "cap": {
+              "x": 10.3,
+              "y": 0.0
+            },
+            "sink": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "src": {
+              "x": 20.6,
+              "y": 0.0
+            }
+          }
+        },
+        "pins": [],
+        "ports": [
+          {
+            "net": "sig",
+            "block": "src",
+            "port": "out",
+            "layer": {
+              "layer": 68,
+              "datatype": 20
+            },
+            "x_um": 30.6,
+            "y_um": 5.0,
+            "direction_deg": 0
+          },
+          {
+            "net": "sig",
+            "block": "sink",
+            "port": "in",
+            "layer": {
+              "layer": 68,
+              "datatype": 20
+            },
+            "x_um": 0.0,
+            "y_um": 5.5,
+            "direction_deg": 180
+          }
+        ],
+        "route": {
+          "status": "complete",
+          "nets": [
+            {
+              "net": "sig",
+              "status": "routed",
+              "routed": true,
+              "landed_on_block": true,
+              "reason": null
+            }
+          ],
+          "unrouted_nets": []
+        },
+        "geometry": {
+          "schema_version": 1,
+          "case_id": "routed_candidates",
+          "geometry_legal": true,
+          "violations": [],
+          "bbox_nm": [
+            0,
+            0,
+            30600,
+            10000
+          ],
+          "occupied_area_nm2": 300000000,
+          "enclosing_area_nm2": 306000000,
+          "open_area_nm2": 6000000,
+          "open_fraction": 0.0196078431372549,
+          "target_met": true
+        },
+        "layout": {
+          "cell_name": "routed_candidates",
+          "output": "candidate-4/routed.gds",
+          "blocks": [
+            {
+              "id": "cap",
+              "cell_name": "cap",
+              "placed_cell_name": "cap__cap",
+              "orientation": "none",
+              "offset_um": {
+                "x": 10.3,
+                "y": 0.0
+              },
+              "bbox_um": {
+                "x0": 10.3,
+                "y0": 0.0,
+                "x1": 20.3,
+                "y1": 10.0
+              },
+              "source_digest": "sha256:51e3419219cd032fc538b0a504fce117d4b942acc38779fdf7d112a93d7d18db"
+            },
+            {
+              "id": "sink",
+              "cell_name": "sink",
+              "placed_cell_name": "sink__sink",
+              "orientation": "none",
+              "offset_um": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "bbox_um": {
+                "x0": 0.0,
+                "y0": 0.0,
+                "x1": 10.0,
+                "y1": 10.0
+              },
+              "source_digest": "sha256:51e3419219cd032fc538b0a504fce117d4b942acc38779fdf7d112a93d7d18db"
+            },
+            {
+              "id": "src",
+              "cell_name": "src",
+              "placed_cell_name": "src__src",
+              "orientation": "none",
+              "offset_um": {
+                "x": 20.6,
+                "y": 0.0
+              },
+              "bbox_um": {
+                "x0": 20.6,
+                "y0": 0.0,
+                "x1": 30.6,
+                "y1": 10.0
+              },
+              "source_digest": "sha256:51e3419219cd032fc538b0a504fce117d4b942acc38779fdf7d112a93d7d18db"
+            }
+          ],
+          "bbox_um": {
+            "x0": 0.0,
+            "y0": 0.0,
+            "x1": 30.6,
+            "y1": 10.0
+          }
+        },
+        "checks": {
+          "drc": "clean"
+        }
+      },
+      "elapsed_ns": 2736696005
+    },
+    "dense_pair": {
+      "schema_version": 1,
+      "case_id": "dense_pair",
+      "outcome": "route_rejected",
+      "open_fraction": null,
+      "target_met": null,
+      "search": {
+        "seed": 9278,
+        "work_limit": 64,
+        "outcome": "verified_geometry",
+        "proof": null,
+        "best_trial": 0,
+        "verification": {
+          "schema_version": 1,
+          "case_id": "dense_pair",
+          "geometry_legal": true,
+          "violations": [],
+          "bbox_nm": [
+            0,
+            0,
+            20300,
+            10000
+          ],
+          "occupied_area_nm2": 200000000,
+          "enclosing_area_nm2": 203000000,
+          "open_area_nm2": 3000000,
+          "open_fraction": 0.014778325123152709,
+          "target_met": true
+        },
+        "candidate_limit": 8,
+        "candidates": 2
+      },
+      "flow": {
+        "stages": [
+          "routing",
+          "readback",
+          "checks"
+        ],
+        "checks": [
+          "drc"
+        ],
+        "attempted": 2,
+        "candidates": [
+          {
+            "index": 0,
+            "attempts_to_best": 0,
+            "variants": {
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "sink": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 10.3,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "sig",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "vertical jog needs a channel >= width 0.42um but the gap between blocks is only 0.3um"
+                }
+              ],
+              "unrouted_nets": [
+                "sig"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.014778325123152709,
+            "target_met": true,
+            "elapsed_ns": 152485610,
+            "dir": "candidate-0",
+            "output": "candidate-0/routed.gds"
+          },
+          {
+            "index": 1,
+            "attempts_to_best": 4,
+            "variants": {
+              "sink": "default",
+              "src": "default"
+            },
+            "orientations": {
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "sink": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "sig",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "vertical jog needs a channel >= width 0.42um but the gap between blocks is only 0.3um"
+                }
+              ],
+              "unrouted_nets": [
+                "sig"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.014778325123152709,
+            "target_met": true,
+            "elapsed_ns": 139820918,
+            "dir": "candidate-1",
+            "output": "candidate-1/routed.gds"
+          }
+        ],
+        "elapsed_ns": 292518364
+      },
+      "selected": null,
+      "elapsed_ns": 297212197
+    },
+    "five_transistor_ota": {
+      "schema_version": 1,
+      "case_id": "five_transistor_ota",
+      "outcome": "verified_routed",
+      "open_fraction": 0.4239154320345119,
+      "target_met": false,
+      "search": {
+        "seed": 9278,
+        "work_limit": 64,
+        "outcome": "budget_exhausted",
+        "proof": null,
+        "best_trial": 5,
+        "verification": {
+          "schema_version": 1,
+          "case_id": "five_transistor_ota",
+          "geometry_legal": true,
+          "violations": [],
+          "bbox_nm": [
+            0,
+            0,
+            2090,
+            44400
+          ],
+          "occupied_area_nm2": 79696000,
+          "enclosing_area_nm2": 92796000,
+          "open_area_nm2": 13100000,
+          "open_fraction": 0.14116987801198327,
+          "target_met": false
+        },
+        "candidate_limit": 8,
+        "candidates": 8
+      },
+      "flow": {
+        "stages": [
+          "routing",
+          "readback",
+          "checks"
+        ],
+        "checks": [
+          "drc",
+          "lvs"
+        ],
+        "attempted": 8,
+        "candidates": [
+          {
+            "index": 0,
+            "attempts_to_best": 5,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 26.56
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 11.72
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "TAIL_A",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "TAIL_B",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "N1",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 4.695um of block 'diffpair''s interior on the side *away* from its own pin 'Q1_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 30.71) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                },
+                {
+                  "net": "VOUT",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 13.81um of block 'diffpair''s interior on the side *away* from its own pin 'Q2_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20) rejected: crosses already-routed net 'TAIL_A'; (69, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 39.83) on layer (68, 20)) overlaps already-routed net 'TAIL_B' on that plane (pitch 0um) ..."
+                }
+              ],
+              "unrouted_nets": [
+                "N1",
+                "VOUT"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.14116987801198327,
+            "target_met": false,
+            "elapsed_ns": 193969908,
+            "dir": "candidate-0",
+            "output": "candidate-0/routed.gds"
+          },
+          {
+            "index": 1,
+            "attempts_to_best": 6,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 26.56
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 14.84
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "TAIL_A",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "TAIL_B",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "N1",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 4.695um of block 'diffpair''s interior on the side *away* from its own pin 'Q1_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 30.71) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                },
+                {
+                  "net": "VOUT",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 13.81um of block 'diffpair''s interior on the side *away* from its own pin 'Q2_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20) rejected: crosses already-routed net 'TAIL_A'; (69, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 39.83) on layer (68, 20)) overlaps already-routed net 'TAIL_B' on that plane (pitch 0um) ..."
+                }
+              ],
+              "unrouted_nets": [
+                "N1",
+                "VOUT"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.14116987801198327,
+            "target_met": false,
+            "elapsed_ns": 163571026,
+            "dir": "candidate-1",
+            "output": "candidate-1/routed.gds"
+          },
+          {
+            "index": 2,
+            "attempts_to_best": 10,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 30.56
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 18.84
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "TAIL_A",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "TAIL_B",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "N1",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 14.23um of block 'diffpair''s interior on the side *away* from its own pin 'Q1_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 4.15) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                },
+                {
+                  "net": "VOUT",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 5.115um of block 'diffpair''s interior on the side *away* from its own pin 'Q2_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 13.27) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                }
+              ],
+              "unrouted_nets": [
+                "N1",
+                "VOUT"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.14116987801198327,
+            "target_met": false,
+            "elapsed_ns": 167181594,
+            "dir": "candidate-2",
+            "output": "candidate-2/routed.gds"
+          },
+          {
+            "index": 3,
+            "attempts_to_best": 11,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 18.84
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 33.68
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "TAIL_A",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "TAIL_B",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "N1",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 14.23um of block 'diffpair''s interior on the side *away* from its own pin 'Q1_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 4.15) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                },
+                {
+                  "net": "VOUT",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 5.115um of block 'diffpair''s interior on the side *away* from its own pin 'Q2_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 13.27) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                }
+              ],
+              "unrouted_nets": [
+                "N1",
+                "VOUT"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.14116987801198327,
+            "target_met": false,
+            "elapsed_ns": 179256477,
+            "dir": "candidate-3",
+            "output": "candidate-3/routed.gds"
+          },
+          {
+            "index": 4,
+            "attempts_to_best": 12,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 14.84
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 33.68
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "TAIL_A",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "TAIL_B",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "N1",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 4.695um of block 'diffpair''s interior on the side *away* from its own pin 'Q1_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 18.99) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                },
+                {
+                  "net": "VOUT",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 13.81um of block 'diffpair''s interior on the side *away* from its own pin 'Q2_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 28.11) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                }
+              ],
+              "unrouted_nets": [
+                "N1",
+                "VOUT"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.14116987801198327,
+            "target_met": false,
+            "elapsed_ns": 155113139,
+            "dir": "candidate-4",
+            "output": "candidate-4/routed.gds"
+          },
+          {
+            "index": 5,
+            "attempts_to_best": 23,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 11.72
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 30.56
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "routing",
+            "verdict": "unrouted",
+            "failed": {
+              "stage": "routing",
+              "nets": [
+                {
+                  "net": "TAIL_A",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "TAIL_B",
+                  "status": "routed",
+                  "routed": true,
+                  "landed_on_block": true,
+                  "reason": null
+                },
+                {
+                  "net": "N1",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 14.23um of block 'diffpair''s interior on the side *away* from its own pin 'Q1_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 15.87) on layer (68, 20)) overlaps already-routed net 'TAIL_A' on that plane (pitch 0um) ..."
+                },
+                {
+                  "net": "VOUT",
+                  "status": "unrouted",
+                  "routed": false,
+                  "landed_on_block": null,
+                  "reason": "backbone's 0.17um-wide drawn path crosses 5.115um of block 'diffpair''s interior on the side *away* from its own pin 'Q2_1_D' (which faces 0deg) -- that pin's 0.42um edge margin only describes the approach on the side it faces, so this route reaches the pin from behind, crossing whatever the block draws in between (another device's terminal, a strap) and drawing a silent short to it (issue #1895); connect this pin from the side its port faces, supply waypoints_um that bring the approach around to that side, or route to a layer_role with a metal2/via stack instead (or configure routing.cross_block_layer_role, issue #1168); plane climb: (68, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at (1.255, 24.99) on layer (68, 20)) overlaps already-routed net 'TAIL_B' on that plane (pitch 0um) ..."
+                }
+              ],
+              "unrouted_nets": [
+                "N1",
+                "VOUT"
+              ],
+              "unlanded_nets": []
+            },
+            "open_fraction": 0.14116987801198327,
+            "target_met": false,
+            "elapsed_ns": 161068034,
+            "dir": "candidate-5",
+            "output": "candidate-5/routed.gds"
+          },
+          {
+            "index": 6,
+            "attempts_to_best": 45,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "mirror": {
+                  "x": 2.59,
+                  "y": 0.0
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 18.84
+                }
+              }
+            },
+            "stage_reached": "checks",
+            "verdict": "passed",
+            "failed": null,
+            "open_fraction": 0.4239154320345119,
+            "target_met": false,
+            "elapsed_ns": 1844803115,
+            "dir": "candidate-6",
+            "output": "candidate-6/routed.gds",
+            "checks": {
+              "drc": "candidate-6/drc.json",
+              "lvs": "candidate-6/lvs.json"
+            }
+          },
+          {
+            "index": 7,
+            "attempts_to_best": 0,
+            "variants": {
+              "diffpair": "default",
+              "mirror": "default",
+              "tail": "default"
+            },
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "mirror": {
+                  "x": 2.59,
+                  "y": 0.0
+                },
+                "tail": {
+                  "x": 5.68,
+                  "y": 0.0
+                }
+              }
+            },
+            "stage_reached": "checks",
+            "verdict": "passed",
+            "failed": null,
+            "open_fraction": 0.42506247438982864,
+            "target_met": false,
+            "elapsed_ns": 1815527255,
+            "dir": "candidate-7",
+            "output": "candidate-7/routed.gds",
+            "checks": {
+              "drc": "candidate-7/drc.json",
+              "lvs": "candidate-7/lvs.json"
+            }
+          }
+        ],
+        "elapsed_ns": 4681294143
+      },
+      "selected": {
+        "index": 6,
+        "attempts_to_best": 45,
+        "variants": {
+          "diffpair": "default",
+          "mirror": "default",
+          "tail": "default"
+        },
+        "orientations": {
+          "diffpair": "none",
+          "mirror": "none",
+          "tail": "none"
+        },
+        "placement": {
+          "strategy": "explicit",
+          "order": [
+            "diffpair",
+            "mirror",
+            "tail"
+          ],
+          "target_bbox_um": {
+            "diffpair": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "mirror": {
+              "x": 2.59,
+              "y": 0.0
+            },
+            "tail": {
+              "x": 0.0,
+              "y": 18.84
+            }
+          }
+        },
+        "pins": [],
+        "ports": [
+          {
+            "net": "TAIL_A",
+            "block": "tail",
+            "port": "U0_D",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 1.755,
+            "y_um": 23.99,
+            "direction_deg": 0
+          },
+          {
+            "net": "TAIL_A",
+            "block": "diffpair",
+            "port": "Q1_1_S",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 0.335,
+            "y_um": 4.15,
+            "direction_deg": 180
+          },
+          {
+            "net": "TAIL_B",
+            "block": "tail",
+            "port": "U0_D",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 1.755,
+            "y_um": 23.99,
+            "direction_deg": 0
+          },
+          {
+            "net": "TAIL_B",
+            "block": "diffpair",
+            "port": "Q2_1_S",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 0.335,
+            "y_um": 13.27,
+            "direction_deg": 180
+          },
+          {
+            "net": "N1",
+            "block": "diffpair",
+            "port": "Q1_1_D",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 1.255,
+            "y_um": 4.15,
+            "direction_deg": 0
+          },
+          {
+            "net": "N1",
+            "block": "mirror",
+            "port": "M1_1_S",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 2.925,
+            "y_um": 3.15,
+            "direction_deg": 180
+          },
+          {
+            "net": "VOUT",
+            "block": "diffpair",
+            "port": "Q2_1_D",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 1.255,
+            "y_um": 13.27,
+            "direction_deg": 0
+          },
+          {
+            "net": "VOUT",
+            "block": "mirror",
+            "port": "M2_1_S",
+            "layer": {
+              "layer": 67,
+              "datatype": 20
+            },
+            "x_um": 2.925,
+            "y_um": 10.27,
+            "direction_deg": 180
+          }
+        ],
+        "route": {
+          "status": "complete",
+          "nets": [
+            {
+              "net": "TAIL_A",
+              "status": "routed",
+              "routed": true,
+              "landed_on_block": true,
+              "reason": null
+            },
+            {
+              "net": "TAIL_B",
+              "status": "routed",
+              "routed": true,
+              "landed_on_block": true,
+              "reason": null
+            },
+            {
+              "net": "N1",
+              "status": "routed",
+              "routed": true,
+              "landed_on_block": true,
+              "reason": null
+            },
+            {
+              "net": "VOUT",
+              "status": "routed",
+              "routed": true,
+              "landed_on_block": true,
+              "reason": null
+            }
+          ],
+          "unrouted_nets": []
+        },
+        "geometry": {
+          "schema_version": 1,
+          "case_id": "five_transistor_ota",
+          "geometry_legal": true,
+          "violations": [],
+          "bbox_nm": [
+            0,
+            0,
+            4680,
+            29560
+          ],
+          "occupied_area_nm2": 79696000,
+          "enclosing_area_nm2": 138340800,
+          "open_area_nm2": 58644800,
+          "open_fraction": 0.4239154320345119,
+          "target_met": false
+        },
+        "layout": {
+          "cell_name": "five_transistor_ota",
+          "output": "candidate-6/routed.gds",
+          "blocks": [
+            {
+              "id": "diffpair",
+              "cell_name": "ota_diffpair",
+              "placed_cell_name": "diffpair__ota_diffpair",
+              "orientation": "none",
+              "offset_um": {
+                "x": 0.125,
+                "y": 0.15
+              },
+              "bbox_um": {
+                "x0": 0.0,
+                "y0": 0.0,
+                "x1": 1.59,
+                "y1": 17.84
+              },
+              "source_digest": "sha256:9fd8320b6e4fd290f40a8dc5056f75016ae1ca831d39ffe29166a38d074798a5"
+            },
+            {
+              "id": "mirror",
+              "cell_name": "ota_mirror",
+              "placed_cell_name": "mirror__ota_mirror",
+              "orientation": "none",
+              "offset_um": {
+                "x": 2.715,
+                "y": 0.15
+              },
+              "bbox_um": {
+                "x0": 2.59,
+                "y0": 0.0,
+                "x1": 4.68,
+                "y1": 13.84
+              },
+              "source_digest": "sha256:aeb86efc6636a03ffca6a144eca1d23e6e9626ebd21dec6ec102e7adebfcf907"
+            },
+            {
+              "id": "tail",
+              "cell_name": "ota_tail",
+              "placed_cell_name": "tail__ota_tail",
+              "orientation": "none",
+              "offset_um": {
+                "x": 0.125,
+                "y": 18.99
+              },
+              "bbox_um": {
+                "x0": 0.0,
+                "y0": 18.84,
+                "x1": 2.09,
+                "y1": 29.56
+              },
+              "source_digest": "sha256:aa75269c17a12d07f75c94fc4186635dff2d102f90137cfb009c9bfed1206cfe"
+            }
+          ],
+          "bbox_um": {
+            "x0": 0.0,
+            "y0": 0.0,
+            "x1": 4.68,
+            "y1": 29.56
+          }
+        },
+        "checks": {
+          "drc": "clean",
+          "lvs": "match"
+        }
+      },
+      "elapsed_ns": 4689565082
+    }
+  }
+}
