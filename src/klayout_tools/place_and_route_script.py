@@ -46,7 +46,7 @@ from .place_and_route_clock import _io_delay_lines as _io_delay_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
-from .place_and_route_layers import _ROUTING_LAYER_RANGE
+from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
 from .place_and_route_macro_halo import merge_macro_margins
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
@@ -797,6 +797,7 @@ def _stage_script_lines(
     placement_density: float | None = None,
     route_congestion_iterations: int | None = None,
     route_allow_congestion: bool = False,
+    route_layers: RouteLayerSettings | None = None,
     library: dict[str, Any] | None = None,
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
@@ -959,10 +960,8 @@ def _stage_script_lines(
         row_rail_active = power is None and cell_library in _ROW_RAIL_STRAP
         if row_rail_active:
             lines += _row_rail_lines(cell_library)
-        lines += [
-            f"set_routing_layers -signal {routing_range}",
-            global_route_call,
-        ]
+        lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
+        lines.append(global_route_call)
         lines += detailed_route_lines(
             output_dir, hdl_toplevel, seed, 0, max_antenna_repair_iterations
         )

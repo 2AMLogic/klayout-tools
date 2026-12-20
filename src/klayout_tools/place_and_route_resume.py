@@ -29,6 +29,9 @@ COMMIT_SCHEMA = "klt.place_and_route.stage_commit/1"
 #: script text and input-file hashes already pin everything that does.
 _REQUEST_HASH_EXCLUDE = ("target_stage", "threads", "stage_timeout_s")
 
+# Route acceptance also depends on Python checks that do not change the Tcl.
+_ROUTE_CHECK_VERSION = b"route_blocked_gcell_overflow\0"
+
 
 def commit_path(output_dir: str, hdl_toplevel: str, stage: str) -> str:
     return os.path.join(output_dir, f"{hdl_toplevel}_{stage}.commit.json")
@@ -55,6 +58,8 @@ def stage_input_hash(
     # Invalidate pre-gate checkpoints and any descendants chained to them.
     if stage in DETAILED_PLACEMENT_STAGES:
         digest.update(b"DPL-0701\0")
+    if stage == "route":
+        digest.update(_ROUTE_CHECK_VERSION)
     digest.update((previous_hash or "").encode())
     trimmed = {k: v for k, v in request.items() if k not in _REQUEST_HASH_EXCLUDE}
     digest.update(json.dumps(trimmed, sort_keys=True, default=str).encode())
