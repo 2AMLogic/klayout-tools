@@ -66,7 +66,7 @@ from .place_and_route_script import (
     _wire_rc_lines,
 )
 from .place_and_route_spef_macros import abstract_cell_kwargs
-from .place_and_route_stage_output import _check_multicycle_error, _engine_error_message
+from .place_and_route_stage_output import _check_request_errors, _engine_error_message
 from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
 
 
@@ -709,7 +709,7 @@ def _post_route_spef_metrics(
         engine_logs=engine_logs,
         repo_root=repo_root,
     )
-    _check_multicycle_error(completed)
+    _check_request_errors(completed)
     with completed.diagnostics(PlaceAndRouteError):
         if completed.returncode != 0:
             raise PlaceAndRouteError(_engine_error_message("route_spef_sta", completed))
@@ -957,7 +957,7 @@ def _run_corner_sweep(
         engine_logs=engine_logs,
         repo_root=repo_root,
     )
-    _check_multicycle_error(completed)
+    _check_request_errors(completed)
     with completed.diagnostics(PlaceAndRouteError):
         if completed.returncode != 0:
             raise PlaceAndRouteError(
@@ -1050,7 +1050,7 @@ def _run_corner_sweep(
             engine_logs=engine_logs,
             repo_root=repo_root,
         )
-        _check_multicycle_error(corner_completed)
+        _check_request_errors(corner_completed)
         with corner_completed.diagnostics(PlaceAndRouteError):
             if corner_completed.returncode != 0:
                 raise PlaceAndRouteError(

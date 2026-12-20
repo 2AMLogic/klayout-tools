@@ -10,6 +10,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from helpers.drc_verdicts import assert_transcribed_rules_pass
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
@@ -56,7 +57,8 @@ def test_diode_drc_clean_and_extracts_expected_class(
     assert report["device_count"] == 1
 
     drc = run_drc(gds, "sky130")
-    assert drc["status"] == "clean", drc["violations"]
+    # The 11 V classes are `hvi`-marked, so `clean_partial` (#10032).
+    assert_transcribed_rules_pass(drc)
 
     extracted = run_extract(gds, "sky130", output=str(tmp_path / "d.spice"))
     assert extracted["device_counts"] == {device: 1}

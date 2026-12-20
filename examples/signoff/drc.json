@@ -262,13 +262,14 @@
       "cap2m.11",
       "cap2m.2b",
       "cap2m.2b_a",
-      "cap2m.3_a",
-      "cap2m.5",
+      "cap2m.3",
       "capm.10",
       "capm.11",
       "capm.2b",
       "capm.2b_a",
-      "capm.5",
+      "capm.3 (sky130A.lydrc)",
+      "capm.4 (sky130A.lydrc)",
+      "capm.5 (sky130A.lydrc)",
       "capm.6",
       "capm.7",
       "capm.8",
@@ -1194,7 +1195,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:4c9f613f8c991fb5bac882b4db0ee4a22cb6b8a6b8c93bc7e7869c2c8ceefc7a",
+      "content_hash": "sha256:293a797ec83ffe99843aefb706a2af006bb4a99ebb918687cc7f4ada0c7fa257",
       "released": null
     },
     "input": {

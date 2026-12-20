@@ -12,10 +12,13 @@ sky130 DRC deck and extraction at the reporter's widths, the measured
 
 import pytest
 
+from helpers.drc_verdicts import assert_transcribed_rules_pass
+from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
 from test_gen_diff_pair_strap import (
     _DEVICE_PORTS,
     _assert_drc_clean_and_extracts_two_legs,
+    _assert_extracts_two_legs,
     _device_ports,
     _make_install,
     _strap_request,
@@ -264,13 +267,13 @@ _WIDTHS = [0.42, 0.5, 1.0, 2.0, 2.35]
 
 @pytest.mark.parametrize("ring", [False, True])
 @pytest.mark.parametrize("w_um", _WIDTHS)
-def test_narrow_widths_are_drc_clean_and_extract_two_legs(
+def test_narrow_hvi_widths_are_clean_partial_and_extract_two_legs(
     tmp_path, pdk_root, w_um, ring
 ):
     """The reporter's request (issue #8610: sky130 HVI NFET, `l_um=0.5`,
-    `splits=2`, gate contacts) through the public generator is curated-deck
-    DRC clean and extracts two legs on six distinct nets, with and without
-    the guard ring; the channel note appears exactly below 2.35 um."""
+    `splits=2`, gate contacts) passes the transcribed rules and extracts
+    two legs on six distinct nets with and without the guard ring. Only the
+    HVI family is skipped. The channel note appears exactly below 2.35 um."""
     name = f"dp_narrow_{w_um}_{int(ring)}"
     report = generate(
         _strap_request(
@@ -288,7 +291,13 @@ def test_narrow_widths_are_drc_clean_and_extract_two_legs(
     assert _device_ports(report) == _DEVICE_PORTS
     channel_notes = [n for n in report["drc_hints"]["notes"] if "channel" in n]
     assert bool(channel_notes) == (w_um < 2.35), channel_notes
-    _assert_drc_clean_and_extracts_two_legs(tmp_path, name, 2)
+    drc = run_drc(str(tmp_path / f"{name}.gds"), "sky130")
+    assert_transcribed_rules_pass(drc)
+    assert drc["status"] == "clean_partial"
+    assert [record["id"] for record in drc["coverage"]["skipped"]] == [
+        'drc.unmodeled_family:["hvi"]'
+    ]
+    _assert_extracts_two_legs(tmp_path, name, 2)
 
 
 @pytest.mark.parametrize(

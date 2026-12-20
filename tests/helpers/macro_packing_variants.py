@@ -36,12 +36,13 @@ HEADER = ["id", "x_nm", "y_nm", "width_nm", "height_nm"]
 NAMED = [*HEADER, "variant"]
 
 
-def run(script: Path, *args, check=True) -> subprocess.CompletedProcess[str]:
+def run(script: Path, *args, check=True, cwd=None) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         [sys.executable, str(script), *map(str, args)],
         capture_output=True,
         text=True,
         check=False,
+        cwd=cwd,
     )
     if check:
         assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr

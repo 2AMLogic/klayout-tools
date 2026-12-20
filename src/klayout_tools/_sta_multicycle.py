@@ -9,11 +9,11 @@ ratchet, issue #2766) in the shape of
 :mod:`klayout_tools._sta_clock_uncertainty`: pure functions, a lazy
 ``PostRouteStaError`` import, and no verb-module import at load time -- so
 ``place_and_route`` (issue #6923) can reuse the validator and the paired
-emitter without loading the ``klt sta`` verb. It also hosts the older
-``constraints.false_path_from`` validator and ``set_false_path`` emitter
-(issue #2968), moved here unchanged for the same ratchet: both fields are
-``klt sta`` timing exceptions emitted between the I/O delays and the report
-block.
+emitter without loading the ``klt sta`` verb. Its sibling ``klt sta``
+timing exceptions -- ``constraints.false_path_from`` (issue #2968) and the
+edge-qualified ``constraints.false_path_edges`` (issue #10036) -- live in
+:mod:`klayout_tools._sta_false_paths`; both families are emitted between the
+I/O delays and the report block.
 
 Selector grammar (bounded, data-only): ``from``/``to``/``through`` are each
 one non-empty string over ``[A-Za-z0-9_./*?\\[\\]]`` -- ``*`` and ``?`` are
@@ -26,6 +26,18 @@ pins. Roles are resolved with the engine inside the session
 liberty clock pin, decided by the engine's own ``is_clock`` pin property --
 never by a regex on the netlist), and every selector is emitted through
 :func:`klayout_tools._tcl.tcl_literal` so it is quoted as data.
+
+Ports and edges (issue #10036) are opt-in, so a request without them
+generates a byte-identical script. Per side an entry names exactly one of
+``from`` / ``from_port`` (resp. ``to`` / ``to_port``): a ``*_port`` selector
+resolves through ``get_ports -quiet`` only, a legacy ``from``/``to`` through
+``get_cells``/``get_pins`` only, never a fallback from one to the other. An
+optional ``from_edge`` / ``to_edge`` (``rise`` | ``fall``) turns the
+``-from`` / ``-to`` option of every emitted and measured selection into
+``-rise_from`` / ``-fall_from`` / ``-rise_to`` / ``-fall_to``. Any such
+qualifier selects the qualified form of the resolution block (the per-entry
+loop tuple carries each endpoint's kind, request key and option); an
+unqualified request keeps the #6921 block byte for byte.
 
 The measurement itself -- the per-entry ``find_timing_paths`` over the
 identical ``-from/-through/-to`` selection in the with-run and in one extra
@@ -40,13 +52,30 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from ._jsonnum import is_int
-from ._sta_request_diag import validate_name_list
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
 
-#: Entry keys: ``from``/``to``/``setup``/``hold`` required, ``through``
-#: optional. Anything else is a request error.
-MULTICYCLE_KEYS = ("from", "through", "to", "setup", "hold")
+#: Entry keys: per side exactly one of ``from`` / ``from_port`` (resp.
+#: ``to`` / ``to_port``) and ``setup`` / ``hold`` required; ``through``,
+#: ``from_edge`` and ``to_edge`` optional. Anything else is a request error.
+MULTICYCLE_KEYS = (
+    "from",
+    "from_port",
+    "from_edge",
+    "through",
+    "to",
+    "to_port",
+    "to_edge",
+    "setup",
+    "hold",
+)
+
+#: The edge a qualified endpoint may name, spelled as the SDC option infix
+#: (``-rise_from``, ``-fall_to``, ...). Anything else is a request error.
+EDGES = ("rise", "fall")
+
+#: The request keys that switch an entry to the qualified resolution form.
+_QUALIFIER_KEYS = ("from_port", "to_port", "from_edge", "to_edge")
 
 #: The bounded selector alphabet: letters, digits, ``_ . / [ ]`` plus the
 #: two wildcards ``*`` and ``?``. ``[``/``]`` are literal (bus names), so a
@@ -114,6 +143,29 @@ def _validate_multiplier(value: Any, field: str) -> int:
     return value
 
 
+def _validate_edge(value: Any, field: str) -> str:
+    if value not in EDGES:
+        raise PostRouteStaError(f"{field} must be 'rise' or 'fall' (got {value!r})")
+    return value
+
+
+def _validate_endpoint(entry: dict[str, Any], field: str, side: str) -> dict[str, Any]:
+    """One endpoint's validated selector keys (``side`` is ``from``/``to``):
+    ``{from: sel}`` or ``{from_port: sel}`` -- exactly one of the two, both
+    over the same bounded selector grammar -- plus ``{from_edge: ...}`` when
+    the edge is qualified. A side naming neither key keeps the #6921
+    ``.from must be a non-empty selector string`` error."""
+    port_key = f"{side}_port"
+    if side in entry and port_key in entry:
+        raise PostRouteStaError(f"{field} must not give both {side} and {port_key}")
+    key = port_key if port_key in entry else side
+    validated = {key: _validate_selector(entry.get(key), f"{field}.{key}")}
+    edge_key = f"{side}_edge"
+    if edge_key in entry:
+        validated[edge_key] = _validate_edge(entry[edge_key], f"{field}.{edge_key}")
+    return validated
+
+
 def _validate_multicycle_entry(entry: Any, index: int) -> dict[str, Any]:
     field = f"constraints.multicycle_paths[{index}]"
     if not isinstance(entry, dict):
@@ -130,9 +182,9 @@ def _validate_multicycle_entry(entry: Any, index: int) -> dict[str, Any]:
         through = _validate_selector(through, f"{field}.through")
     return {
         "index": index,
-        "from": _validate_selector(entry.get("from"), f"{field}.from"),
+        **_validate_endpoint(entry, field, "from"),
         "through": through,
-        "to": _validate_selector(entry.get("to"), f"{field}.to"),
+        **_validate_endpoint(entry, field, "to"),
         "setup": _validate_multiplier(entry.get("setup"), f"{field}.setup"),
         "hold": _validate_multiplier(entry.get("hold"), f"{field}.hold"),
     }
@@ -180,6 +232,118 @@ _CHECK_CONNECTED = (
     "        }",
 )
 
+#: The resolution loop's per-entry variables: the #6921 four, or -- in the
+#: qualified form -- each endpoint's kind, request key and option too, after
+#: its selector (``klt_fkind`` is ``port`` or ``cells``).
+_LEGACY_LOOP_VARS = "{klt_i klt_from klt_thr klt_to}"
+_QUALIFIED_LOOP_VARS = (
+    "{klt_i klt_from klt_fkind klt_fkey klt_fopt klt_thr klt_to klt_tkind "
+    "klt_tkey klt_topt}"
+)
+
+
+def _endpoint_key(entry: dict[str, Any], side: str) -> str:
+    """The request key one validated endpoint's selector came from."""
+    return f"{side}_port" if f"{side}_port" in entry else side
+
+
+def endpoint_flag(entry: dict[str, Any], side: str) -> str:
+    """``-from`` / ``-to``, or ``-rise_from`` / ``-fall_from`` / ``-rise_to``
+    / ``-fall_to`` when the endpoint's edge is qualified: the option every
+    ``set_multicycle_path``, ``find_timing_paths`` and P&R connectivity
+    query over the selection takes, so the applied exception, the
+    measurement and the validation always cover the same paths (#10036)."""
+    edge = entry.get(f"{side}_edge")
+    return f"-{side}" if edge is None else f"-{edge}_{side}"
+
+
+def selector_fields(entry: dict[str, Any], side: str) -> dict[str, Any]:
+    """A validated endpoint's request-spelled selector keys, echoed as
+    requested: ``{from: sel}`` or ``{from_port: sel}``, plus ``from_edge``
+    when qualified -- nothing else, so a legacy endpoint's records stay
+    byte-identical."""
+    return {
+        key: entry[key]
+        for key in (side, f"{side}_port", f"{side}_edge")
+        if key in entry
+    }
+
+
+def _resolution_words(entry: dict[str, Any], qualified: bool) -> list[str]:
+    """One entry's words in the resolution loop's list: ``index from through
+    to``, with each endpoint's kind, request key and option after its
+    selector in the qualified form."""
+    words = [str(entry["index"])]
+    for side in ("from", "to"):
+        key = _endpoint_key(entry, side)
+        words.append(_tcl_literal(entry[key]))
+        if qualified:
+            words += [
+                "port" if key != side else "cells",
+                key,
+                endpoint_flag(entry, side),
+            ]
+        if side == "from":
+            through = entry["through"]
+            words.append(_tcl_literal(through) if through is not None else "{}")
+    return words
+
+
+def _endpoint_resolution(side: str, qualified: bool) -> list[str]:
+    """The in-loop resolution of one endpoint: the resolver call, the
+    unclocked-register and matched-nothing rejections (naming ``from`` /
+    ``to``, or ``from_port`` / ``to_port`` for a port selector), and the
+    ``klt_mcp_<side>`` assignment."""
+    kind, key = "", side
+    if qualified:
+        kind, key = f" $klt_{side[0]}kind", f"$klt_{side[0]}key"
+    return [
+        f"        lassign [klt_mcp_end_objs $klt_{side}{kind}] "
+        "klt_regs klt_unclk klt_pins",
+        "        if {[llength $klt_unclk] > 0} {",
+        f'            error "{key} unclocked_register '
+        '[get_full_name [lindex $klt_unclk 0]]"',
+        "        }",
+        "        if {[llength $klt_regs] == 0 && [llength $klt_pins] == 0} {",
+        f'            error "{key} matched_nothing"',
+        "        }",
+        f"        set klt_mcp_{side}($klt_i) [concat $klt_regs $klt_pins]",
+    ]
+
+
+def _connected_check(qualified: bool) -> tuple[str, ...]:
+    """``_CHECK_CONNECTED`` for one form: the qualified loop names each
+    entry's own edge-qualified options, so P&R's connectivity probe covers
+    the same paths the applied exception does."""
+    if not qualified:
+        return _CHECK_CONNECTED
+    return (
+        _CHECK_CONNECTED[0]
+        .replace("-from ", "$klt_fopt ")
+        .replace("-to ", "$klt_topt "),
+        *_CHECK_CONNECTED[1:],
+    )
+
+
+def _selection(entry: dict[str, Any]) -> str:
+    """The Tcl words selecting one entry's paths in every session command:
+    ``<from option> $klt_mcp_from(<i>) [-through $klt_mcp_thr(<i>)] <to
+    option> $klt_mcp_to(<i>)``."""
+    index = entry["index"]
+    through = f" -through $klt_mcp_thr({index})" if entry["through"] is not None else ""
+    return (
+        f"{endpoint_flag(entry, 'from')} $klt_mcp_from({index}){through} "
+        f"{endpoint_flag(entry, 'to')} $klt_mcp_to({index})"
+    )
+
+
+def _qualified(entries: list[dict[str, Any]]) -> bool:
+    """Whether any entry names a port selector or an edge qualifier, which
+    selects the qualified resolution form for the whole block (one loop
+    shape per session; the entries without qualifiers ride along as
+    ``cells`` endpoints with plain ``-from``/``-to``)."""
+    return any(key in entry for entry in entries for key in _QUALIFIER_KEYS)
+
 
 def multicycle_lines(
     entries: list[dict[str, Any]] | None,
@@ -193,10 +357,11 @@ def multicycle_lines(
        (``klt_mcp_end_objs``): ``get_cells -quiet <sel>`` filtered to
        registers (an instance with a liberty clock pin -- the engine's own
        ``is_clock`` pin property) plus ``get_pins -quiet <sel>`` for
-       ``from``/``to``; pins only for ``through``. An unclocked register, a
-       selector matching nothing, and a ``through`` matching no pin are
-       ``MCPERR`` rows that end the session with exit 3 -- request errors
-       naming the entry index, surfaced by
+       ``from``/``to``; pins only for ``through``; ``get_ports -quiet
+       <sel>`` for ``from_port``/``to_port`` (#10036). An unclocked
+       register, a selector matching nothing, and a ``through`` matching no
+       pin are ``MCPERR`` rows that end the session with exit 3 -- request
+       errors naming the entry index, surfaced by
        :func:`multicycle_request_error`.
     2. **Apply** each entry as a paired ``set_multicycle_path <setup>
        -setup ...`` / ``<hold> -hold ...`` over the identical selection,
@@ -208,21 +373,31 @@ def multicycle_lines(
     P&R uses ``validate`` to check for a connecting timed path at floorplan,
     then ``apply`` to restore the paired constraints in later sessions.
     ``None``/``[]`` emit nothing at all, so a request without entries
-    generates a byte-identical script."""
+    generates a byte-identical script; so does a request whose entries use
+    no port or edge qualifier (the #6921 block, unchanged)."""
     if not entries:
         return []
+    qualified = _qualified(entries)
+    loop_vars = _QUALIFIED_LOOP_VARS if qualified else _LEGACY_LOOP_VARS
     resolved = " ".join(
-        f"{entry['index']} {_tcl_literal(entry['from'])} "
-        + (_tcl_literal(entry["through"]) if entry["through"] is not None else "{}")
-        + f" {_tcl_literal(entry['to'])}"
-        for entry in entries
+        " ".join(_resolution_words(entry, qualified)) for entry in entries
     )
     lines = [
         "set klt_mcp_errors {}",
+        *(
+            # The qualified form: a `port` kind resolves through get_ports
+            # only -- no register test applies to a top-level port.
+            [
+                "proc klt_mcp_end_objs {klt_sel {klt_kind cells}} {",
+                '    if {$klt_kind eq "port"} { '
+                "return [list {} {} [get_ports -quiet $klt_sel]] }",
+            ]
+            if qualified
+            else ["proc klt_mcp_end_objs {klt_sel} {"]
+        ),
         # A register is an instance with a liberty clock pin (is_clock);
         # "clocked" adds the applied-clock test (clocks), so an unclocked
         # register is named as such instead of silently excepting nothing.
-        "proc klt_mcp_end_objs {klt_sel} {",
         "    set klt_regs {}",
         "    set klt_unclk {}",
         "    foreach klt_c [get_cells -quiet $klt_sel] {",
@@ -239,32 +414,16 @@ def multicycle_lines(
         "    }",
         "    return [list $klt_regs $klt_unclk [get_pins -quiet $klt_sel]]",
         "}",
-        "foreach {klt_i klt_from klt_thr klt_to} [list " + resolved + "] {",
+        f"foreach {loop_vars} [list " + resolved + "] {",
         "    if {[catch {",
-        "        lassign [klt_mcp_end_objs $klt_from] klt_regs klt_unclk klt_pins",
-        "        if {[llength $klt_unclk] > 0} {",
-        '            error "from unclocked_register '
-        '[get_full_name [lindex $klt_unclk 0]]"',
-        "        }",
-        "        if {[llength $klt_regs] == 0 && [llength $klt_pins] == 0} {",
-        '            error "from matched_nothing"',
-        "        }",
-        "        set klt_mcp_from($klt_i) [concat $klt_regs $klt_pins]",
+        *_endpoint_resolution("from", qualified),
         '        if {$klt_thr ne ""} {',
         "            set klt_mcp_thr($klt_i) [get_pins -quiet $klt_thr]",
         "            if {[llength $klt_mcp_thr($klt_i)] == 0} { "
         'error "through matched_nothing" }',
         "        }",
-        "        lassign [klt_mcp_end_objs $klt_to] klt_regs klt_unclk klt_pins",
-        "        if {[llength $klt_unclk] > 0} {",
-        '            error "to unclocked_register '
-        '[get_full_name [lindex $klt_unclk 0]]"',
-        "        }",
-        "        if {[llength $klt_regs] == 0 && [llength $klt_pins] == 0} {",
-        '            error "to matched_nothing"',
-        "        }",
-        "        set klt_mcp_to($klt_i) [concat $klt_regs $klt_pins]",
-        *(_CHECK_CONNECTED if mode == "validate" else ()),
+        *_endpoint_resolution("to", qualified),
+        *(_connected_check(qualified) if mode == "validate" else ()),
         "    } klt_mcp_msg]} {",
         "        lappend klt_mcp_errors [list $klt_i $klt_mcp_msg]",
         "    }",
@@ -279,30 +438,23 @@ def multicycle_lines(
         "}",
     ]
     for entry in entries:
-        index = entry["index"]
-        through = (
-            f" -through $klt_mcp_thr({index})" if entry["through"] is not None else ""
-        )
+        selection = _selection(entry)
         for multiplier, kind in ((entry["setup"], "-setup"), (entry["hold"], "-hold")):
             lines.append(
                 f"set_multicycle_path {multiplier} {kind} "
-                f"-from $klt_mcp_from({index}){through} "
-                f"-to $klt_mcp_to({index}){_mcp_tag(index)}"
+                f"{selection}{_mcp_tag(entry['index'])}"
             )
     if mode != "measure":
         return lines
     lines.append(f'puts "{MCP_BEGIN}"')
     for entry in entries:
         index = entry["index"]
-        through = (
-            f" -through $klt_mcp_thr({index})" if entry["through"] is not None else ""
-        )
+        selection = _selection(entry)
         for side in ("max", "min"):
             lines += [
                 "if {[catch {",
                 "    foreach klt_pe [find_timing_paths "
-                f"-from $klt_mcp_from({index}){through} "
-                f"-to $klt_mcp_to({index}) -path_delay {side} "
+                f"{selection} -path_delay {side} "
                 f"-group_path_count {_MCP_GROUP_PATH_COUNT} "
                 "-endpoint_path_count 1] {",
                 '                puts "MCP\\t' + str(index) + f"\\t{side}\\t"
@@ -328,39 +480,4 @@ def without_script_lines(lines: list[str], index: int) -> list[str]:
         line
         for line in lines
         if not line.endswith(tag) and not line.startswith("write_sdf ")
-    ]
-
-
-# --------------------------------------------------------------------------- #
-# false_path_from (issue #2968), moved from post_route_sta.py unchanged for
-# the per-file size ratchet when this module was added (issue #6921).
-# --------------------------------------------------------------------------- #
-
-
-def _validate_false_path_from(
-    constraints: dict[str, Any], clock_port: str
-) -> list[str] | None:
-    """``constraints.false_path_from`` (issue #2968): optional list of unique
-    literal input-port names (one scalar port or one bus bit, e.g.
-    ``cfg[3]`` -- the same key rules as ``_validate_report_ports``) whose
-    paths are excluded from timing with ``set_false_path -from``. Returns the
-    list, or ``None`` when the field is omitted *or* empty (nothing is
-    emitted, so the generated Tcl is byte-identical to a request without
-    it). Existence and direction are verified inside the engine session
-    (``_port_check_lines``); the clock port is rejected here."""
-    return validate_name_list(
-        constraints,
-        "false_path_from",
-        list_kind="input port",
-        clock_port=clock_port,
-        clock_reason="a false path from the clock would untime every register",
-    )
-
-
-def _false_path_lines(false_path_from: list[str] | None) -> list[str]:
-    """``set_false_path -from`` per ``constraints.false_path_from`` port
-    (issue #2968), emitted after the I/O-delay lines. Nothing when unset."""
-    return [
-        f"set_false_path -from [get_ports {_tcl_literal(port)}]"
-        for port in false_path_from or ()
     ]

@@ -7,6 +7,7 @@ import re
 from collections.abc import Collection
 from typing import Any
 
+from ._jsonnum import require_finite_number
 from ._sta_request_diag import extract_block
 from ._tcl import tcl_literal
 from .post_route_sta_errors import PostRouteStaError
@@ -16,7 +17,11 @@ _END = "===KLT_STA_GENERATED_CLOCKS_END==="
 # Numeric indices are literal pin-name characters. Other bracket expressions
 # would be selectors, and the request names exactly one linked pin.
 _PIN = re.compile(r'(?:[^\s\x00-\x1f\x7f\\{};$"*?\[\]]|\[[0-9]+\])+')
-_KEYS = {"source", "pin", "divide_by", "edges"}
+_KEYS = {"source", "pin", "divide_by", "edges", "source_latency_ns"}
+
+_MISSING_PATH_CODE = "STA-1062"
+_MISSING_PATH_RE = re.compile(r"\[WARNING STA-1062\]\s*(.*)")
+_MISSING_PATH_CLOCK_RE = re.compile(r"generated clock (\S+) source pin ")
 
 
 def _ratio(entry: dict[str, Any], where: str) -> dict[str, Any]:
@@ -41,6 +46,10 @@ def _ratio(entry: dict[str, Any], where: str) -> dict[str, Any]:
 
 
 def _entry(value: Any, index: int, declared: Collection[object]) -> dict[str, Any]:
+    """One declaration as its response row. An optional ``source_latency_ns``
+    is any finite number, stored as a float and absent when omitted; the
+    engine applies a negative insertion exactly as ``set_clock_latency
+    -source`` writes it."""
     where = f"request.constraints.generated_clocks[{index}]"
     if not isinstance(value, dict):
         raise PostRouteStaError(f"{where} must be an object")
@@ -58,13 +67,21 @@ def _entry(value: Any, index: int, declared: Collection[object]) -> dict[str, An
     name = f"klt_gen_clk_{index}"
     if name in declared:
         raise PostRouteStaError(f"{where}: generated name '{name}' is a declared clock")
-    return {
+    entry: dict[str, Any] = {
         "index": index,
         "name": name,
         "source": source,
         "pin": pin,
         **_ratio(value, where),
     }
+    if "source_latency_ns" in value:
+        entry["source_latency_ns"] = require_finite_number(
+            value["source_latency_ns"],
+            PostRouteStaError,
+            f"{where}.source_latency_ns",
+            message="{field} must be a finite number, got {value!r}",
+        )
+    return entry
 
 
 def validate(
@@ -90,7 +107,13 @@ def validate(
 def constraint_lines(
     rows: list[dict[str, Any]], begin: str, end: str, exit_code: int
 ) -> list[str]:
-    """Resolve every target and source before defining the first generated clock."""
+    """Resolve every target and source before defining the first generated clock.
+
+    A declared ``source_latency_ns`` follows its ``create_generated_clock``
+    as ``set_clock_latency -source`` on that clock alone: OpenSTA consults
+    the explicit insertion before tracing the master clock through the
+    divider, so it replaces a traced CLK->Q insertion and stands in where
+    the trace fails."""
     if not rows:
         return []
     lines = []
@@ -123,6 +146,11 @@ def constraint_lines(
             f"create_generated_clock -name {row['name']} "
             f"-source $klt_gen_source_{index} {ratio} $klt_gen_pin_{index}"
         )
+        if "source_latency_ns" in row:
+            lines.append(
+                f"set_clock_latency -source {row['source_latency_ns']} "
+                f"[get_clocks {row['name']}]"
+            )
     return lines
 
 
@@ -162,7 +190,52 @@ def _measurement(columns: list[str]) -> dict[str, Any]:
     return result
 
 
-def response(extras: dict[str, Any] | None, stdout: str) -> dict[str, Any]:
+def missing_path_warnings(
+    names: Collection[str], *streams: str
+) -> dict[str, list[str]]:
+    """Each generated clock's distinct STA-1062 diagnostics (first-seen order
+    across every stream) from one engine session, keyed by clock name.
+
+    OpenSTA emits the code when a propagated master clock never reaches a
+    generated clock's source pin, so the master's tree and the divider's
+    CLK->Q arc are absent from the generated clock's arrival; an ideal master
+    never triggers it, and the warning stays when an explicit source latency
+    is set. Both output streams are scanned because OpenROAD builds differ in
+    which one carries the logger's warnings; a diagnostic repeated across
+    them, or repeated within one, is kept once. A line is scoped to the clock
+    OpenSTA names after ``generated clock``; a message whose shape is not
+    that sentence falls back to the clocks it names as whole words.
+    """
+    found: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for stream in streams:
+        for line in stream.splitlines():
+            match = _MISSING_PATH_RE.search(line)
+            if match is None:
+                continue
+            message = match.group(1).strip()
+            if message in seen:
+                continue
+            seen.add(message)
+            named = _MISSING_PATH_CLOCK_RE.search(message)
+            clocks = (
+                [named.group(1)]
+                if named
+                else [
+                    name
+                    for name in names
+                    if re.search(rf"\b{re.escape(name)}\b", message)
+                ]
+            )
+            for clock in clocks:
+                if clock in names:
+                    found.setdefault(clock, []).append(message)
+    return found
+
+
+def response(
+    extras: dict[str, Any] | None, stdout: str, stderr: str = ""
+) -> dict[str, Any]:
     rows = (extras or {}).get("generated_clocks", [])
     if not rows:
         return {}
@@ -171,9 +244,18 @@ def response(extras: dict[str, Any] | None, stdout: str) -> dict[str, Any]:
         columns = line.split("\t")
         if len(columns) == 3:
             evidence[columns[0]] = columns[1:]
+    missing = missing_path_warnings([row["name"] for row in rows], stdout, stderr)
     return {
         "generated_clocks": [
-            {**row, **_measurement(evidence.get(row["name"], ["", ""]))} for row in rows
+            {
+                **row,
+                **_measurement(evidence.get(row["name"], ["", ""])),
+                "warnings": [
+                    {"code": _MISSING_PATH_CODE, "message": message}
+                    for message in missing.get(row["name"], [])
+                ],
+            }
+            for row in rows
         ]
     }
 

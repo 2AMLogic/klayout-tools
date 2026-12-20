@@ -1719,11 +1719,18 @@ share a timed path before placement starts. Every checkpoint, corner sweep and
 SPEF timing session reapplies the pair after restoring the design and clocks.
 An invalid entry exits with status 1 and names its request index.
 
+Either side may instead name a top-level port (`from_port` / `to_port`) and
+carry an edge qualifier (`from_edge` / `to_edge`, `"rise"` | `"fall"`), as in
+issue #10036: the floorplan connectivity check and every reapplied pair use
+the same edge-qualified selection, and the echo keeps the request spelling.
+A request using none of these keys generates the #6923 Tcl byte for byte.
+
 The response echoes `multicycle_paths` in request order, including each index
 and an optional `through` value (`null` when omitted). Each rebuilt corner
 carries its own echo. Omitted or empty entries leave the Tcl and response
 unchanged. All checks run in the existing engine sessions. For selector syntax
 and path-specific timing measurements, see [standalone STA multicycle paths](sta.md#multicycle-paths-constraintsmulticycle_paths-issue-6921).
+`constraints.false_path_edges` is `klt sta` only and is rejected here.
 
 ### Timing-repair margins
 
@@ -1779,6 +1786,88 @@ Omitting both fields emits the bare `repair_timing` / `repair_timing -hold`
 lines and leaves the generated Tcl byte-identical to before these fields
 existed. Either field on an unconstrained run is an error: no repair runs
 to carry a margin.
+
+### Generated clocks
+
+A register can make a clock: a toggle flip-flop whose Q clocks other
+registers divides the root clock by two. Without a declaration that net is an
+ordinary signal net — whatever fanout buffering `repair_design` inserts,
+not a clock tree — and no path in the domain is timed, so
+`setup_violation_count: 0` reads clean while `klt sta` on the same DEF, given
+`generated_clocks`, reports violations there. Declare it with
+`constraints.generated_clocks`, in `klt sta`'s shape
+([standalone STA generated clocks](sta.md#generated-clocks)):
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 10.0,
+  "generated_clocks": [{"source": "clk", "pin": "div_ff/Q", "divide_by": 2}]
+}
+```
+
+Every session that re-emits the root clocks then also emits, right after
+them, the target check and one `create_generated_clock` per entry:
+
+```tcl
+set klt_gen_source_0 [get_ports -quiet [list clk]]
+if {[llength $klt_gen_source_0] != 1} { ...; exit 3 }
+set klt_gen_pin_0 [get_pins -quiet [list div_ff/Q]]
+if {[llength $klt_gen_pin_0] != 1} { ...; exit 3 }
+create_generated_clock -name klt_gen_clk_0 -source $klt_gen_source_0 -divide_by 2 $klt_gen_pin_0
+```
+
+That is each stage script, the corner sweep and the `post_route_spef` pass,
+since `read_db` carries no SDC state. Three things follow:
+
+- **CTS.** The `cts` stage resolves every declared clock's source net — the
+  port's net for a root clock, the declared pin's net for a generated clock
+  — and names them all in `-clk_nets`, so the divider's Q net gets a real
+  tree instead of signal-net buffering.
+- **Timing repair and the sweep.** The derived domain's registers are clocked
+  in every session, so `repair_timing` (`place`, and the CTS hold pass) and
+  the corner sweep time them. Each generated clock belongs to its source
+  port's asynchronous clock group when that port appears in `clock_groups`.
+  Paths within the group remain timed. `generated_clocks` reports the engine's
+  measured period and register count as the evidence.
+- **Request errors.** Validation is `klt sta`'s: same keys, same rules,
+  messages prefixed `request.constraints.generated_clocks[<i>]`. A `source`
+  or `pin` that names no — or several — linked objects stops the first
+  session that resolves it with
+  `constraints.generated_clocks[<i>].<field>: <name> matches <n> linked pins`
+  (exit 1, the shared error envelope).
+
+Measured on OpenROAD `26Q3-1510-g6cb3f2b704` with `sky130_fd_sc_hd`: a
+toggle flip-flop (an inverter feeding its own D) driving four registers,
+beside one register on the root clock. Declared, the CTS log reads
+`Running TritonCTS with user-specified clock roots: clk div_q` and
+`Clock net "div_q" has 5 sinks` (the four registers plus the feedback
+inverter's input), the CTS DEF carries `clkbuf_0_div_q`, and every stage
+reports `klt_gen_clk_0` at 20 ns with four clocked registers. Undeclared, the
+same net gets no tree and `timing_coverage.unclocked_registers` is `4`.
+
+### Timing coverage (`timing_coverage`, issue #10034)
+
+`timing_status: "constrained"` says the slack fields are measurements; it
+does not say every register was timed. Every stage counts the registers that
+no declared clock reaches, and the response reports the last stage's count:
+
+```json
+"timing_coverage": {
+  "unclocked_registers": 4,
+  "corner_sweep_excludes_unclocked_registers": true
+}
+```
+
+A positive count adds a `warnings[]` entry with the number,
+because the post-route corner sweep (`corners[]`,
+`worst_setup_slack_ns`, `worst_hold_slack_ns`) and `spef_sta` then time no
+path through those registers: `setup_violation_count: 0` does not cover that
+domain. With no clocks declared, the count includes every register OpenSTA
+finds in the linked design. A measured zero sets the exclusion flag to
+`false`. If the engine omits the count, both fields are `null`.
+Sign that domain off with
+`klt sta` on the routed DEF, or declare the clock as above.
 
 ### Detect the sentinel mechanically: `timing_status`
 
@@ -3328,6 +3417,7 @@ live re-measurement above.
 | `power.connects[].split_cuts` | object \| omitted | → `add_pdn_connect -split_cuts`, passed to OpenROAD verbatim. `{ layer: string, width_um: positive number }`, both required together when given. On `pdngen` the named layer's two adjacent via stacks become single-cut vias on a `width_um` pitch (issue #9239), so the effective value — a preset's `connects` override included — is checked against the loaded tech LEF before any stage runs, and `warnings[]` names: each adjacent stack whose `VIARULE ... GENERATE` cut is wider than the pitch (overlapping cuts); a pitch that is not a multiple of `MANUFACTURINGGRID` (exact decimal comparison); and every check that could not be made (no generate rule or cut `RECT` for a stack, disagreeing candidate rules, a split layer no via stack of that connect touches, no declared grid). A split that passes every check adds nothing; nothing is refused and the tuning is still applied. On the gf180mcu 7T/9T 5 V libraries a completed route additionally reports `power.split_cuts_drc` — see "Split-cut pitch and deck checks" below. On the measured `{Metal3 0.128}` tuning the deck is known to trip the seven rules listed there (issues #7311, #4301). |
 | `constraints.clocks` | array of objects, optional | Real root clocks in order. Each entry requires a unique linked port name and a positive, finite scalar `period_ns`. The list must contain at least one clock and is mutually exclusive with both scalar clock fields. |
 | `constraints.clock_groups` | array of arrays, optional | At least two non-empty groups of port names from `constraints.clocks`. Paths between different groups are asynchronous. |
+| `constraints.generated_clocks` | array of objects, optional | Derived clocks (issue #10034) in `klt sta`'s shape: each entry names a declared root clock port in `source`, one literal linked pin in `pin` (numeric bus indices allowed, e.g. `divider[2]/Q`), and exactly one of `divide_by` (an integer of at least two) or `edges` (three increasing positive integers). Validation, error messages and the generated `klt_gen_clk_<i>` names are `klt sta`'s; a malformed entry is a request error naming its index. Every session that re-emits the root clocks emits `create_generated_clock` after them (each stage, the corner sweep, the `post_route_spef` pass), the generated clock's pin is a CTS root, and its domain is timed by `repair_timing` and the corner sweep. Omitted or `[]` emits nothing. See [Generated clocks](#generated-clocks). |
 | `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). Optional at every stage. **Unconstrained run** (issue #5672, additive): with all clock fields omitted, `place`/`cts`/`route` still run — global placement keeps its routability optimization and omits `-timing_driven`, no `create_clock` is emitted, and the timing-driven passes `repair_design` and `repair_timing` (`place`) and `clock_tree_synthesis` and `repair_timing -hold` (`cts`) are skipped, any clock net is routed as an ordinary signal net, `timing_status` is `"unconstrained"`, and `warnings` names every skipped pass. This lets a timing-free (structural) standard-cell Liberty reach routing; a caller who merely *forgot* the period gets the same unoptimised result, hence the warning. **Virtual clock** (issue #4913, additive): `clock_period_ns` *without* `clock_port` defines a port-less clock (`create_clock -name klt_virtual_clk -period P`) for purely combinational blocks; `input_delay_ns`/`output_delay_ns` then apply to every input/output, so slack is the real input-to-output budget (`period - in - out`) and `timing_status` is `constrained`. CTS is skipped (no registers). `clock_port` without `clock_period_ns`, or a non-positive period, is still an error. |
 | `constraints.multicycle_paths` | array of objects, optional | Paired setup and hold exceptions for clocked paths. See [Multicycle paths](#multicycle-paths). |
 | `constraints.max_transition_ns` | number \| omitted | Additive field (issue #1709) → `set_max_transition <ns> [current_design]`. Positive number when given. Emitted right after the clock constraint (`create_clock`), before `repair_design`/`repair_timing`, aiming that already-generated optimiser at a caller-given max-slew target instead of only whatever limit the resolved liberty deck declares. Omitted (the default) emits no `set_max_transition` line, byte-identical to this command's behavior before this field existed. |
@@ -3867,6 +3957,8 @@ uncapped.
 | `hdl_toplevel` | string | Echo of the request. |
 | `status` | string | `"failed"` when OpenROAD reports a wholly unrouted multi-terminal signal net or the final GDS shows a split routed net. Both outcomes retain the full report. Other completed runs report `"ok"`. |
 | `clock_roots` | array of objects | OpenSTA's real root clocks at the last completed stage, in request order. Each entry gives the linked `port`, measured `period_ns`, and number of sequential cells clocked by it (`clocked_registers`). Each `stages[]` entry carries its own inventory. Virtual and unconstrained runs report an empty array. |
+| `generated_clocks` | array of objects | Additive field (issue #10034). The request's `constraints.generated_clocks` at the last completed stage, each with its `index`, generated `name`, `source`, `pin`, `divide_by` or `edges`, measured `period_ns` and number of sequential cells clocked by it (`clocked_registers`) — the same evidence `klt sta` reports for a generated clock. Each `stages[]` entry carries its own inventory; `[]` when none were declared. |
+| `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
 | `stage_reached` | string | The last stage this run actually completed. Always equal to or beyond the request's own `target_stage` in a successful response. |
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |

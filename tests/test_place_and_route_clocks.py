@@ -1,11 +1,15 @@
 """Independent root clocks in implementation and post-route timing."""
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_clock import ClockConstraints
 from klayout_tools.place_and_route_request import _validate_constraints
+from klayout_tools.place_and_route_unconstrained import cts_stage_lines
 from test_place_and_route import (
     _REAL_GF180MCU_7T_PNR_VARIANT,
     _STAGE_METRICS,
@@ -121,6 +125,48 @@ def test_missing_engine_inventory_names_the_dropped_clock():
         clocks.inventory(
             {"clock__period_ns__636c6b5f61": 40, "clock__registers__636c6b5f61": 1}
         )
+
+
+def _cts(clocks: ClockConstraints) -> str:
+    return "\n".join(cts_stage_lines(False, "buf", clocks, [], "out", "top"))
+
+
+def test_cts_uses_divider_pin_despite_a_port_named_after_the_generated_clock(tmp_path):
+    tcl = shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires tclsh")
+    # The port named klt_gen_clk_0 is connected to data_net, unlike div_ff/Q.
+    prelude = """
+namespace eval ord {proc get_db_block {} {return block}}
+proc block {op name} {return [dict get {clk root klt_gen_clk_0 data} $name]}
+proc root {op} {return root_net}
+proc data {op} {return data_net}
+proc root_net {op} {return clk}
+proc data_net {op} {return data_net}
+proc all_clocks {} {return {clk klt_gen_clk_0}}
+proc all_registers {args} {return ff}
+proc get_name {clk} {return $clk}
+proc get_property {clk prop} {return [dict get {clk clk klt_gen_clk_0 div_ff/Q} $clk]}
+proc get_nets {flag pin} {return [dict get {div_ff/Q div_q} $pin]}
+proc get_full_name {net} {return $net}
+proc clock_tree_synthesis {args} {
+    puts [lindex $args [expr {[lsearch $args -clk_nets] + 1}]]
+}
+foreach cmd {estimate_parasitics repair_timing detailed_placement write_def} {
+    proc $cmd {args} {}
+}
+"""
+    script = tmp_path / "cts.tcl"
+    constraints = {
+        "clock_port": "clk",
+        "clock_period_ns": 10,
+        "generated_clocks": [{"source": "clk", "pin": "div_ff/Q", "divide_by": 2}],
+    }
+    clocks, *_ = _validate_constraints(constraints)
+    script.write_text(prelude + _cts(clocks))
+    result = subprocess.run([tcl, script], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "clk div_q"
+    assert "-clk_nets" not in _cts(ClockConstraints("clk", 10.0))
 
 
 def _pair_request(tmp_path, constraints, stage="route"):

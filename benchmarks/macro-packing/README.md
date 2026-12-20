@@ -11,10 +11,54 @@ replay and pin-based wirelength. [Search inputs and results](cryochar/README.md)
 through the hierarchy, [flexible group boundaries](interlock/README.md)
 let adjacent groups interlock or trade blocks (#9985), and
 [routing space](space/README.md) reserves channels, corridors and pin access
-(#10004).
+(#10004), and [routed candidates](routed-candidates/README.md) feed the
+search's legal placements through routing and the project checks (#10005).
 
 The [held-out routed benchmark](routed/README.md) records placement,
-physical routing and required checks on its frozen corpus.
+physical routing and required checks on its frozen corpus, and the
+[GF180 CryoChar routing](routed/cryochar-witness/README.md) is the real
+routed analog design Phase 4 validates against.
+
+## The comparison
+
+[comparison.json](comparison.json) holds every measured row by design
+family. Rows report leaf-to-outer-box open area, the strict 3% verdict,
+routing and check results where available, runtime and failures. The
+`flows` records show each routed candidate. The `paired` records compare
+flat and grouped placement on the same case files. Rebuild the report
+offline or re-measure it with sky130A available.
+
+```sh
+python3 scripts/compare_macro_packing.py
+uv run --frozen python scripts/compare_macro_packing.py --measure \
+    > benchmarks/macro-packing/comparison.json
+```
+
+Each paired search has 65 placement trials including seeds, seed 9278
+and a cap of eight route candidates. The grouped search divides those
+trials among its child groups and the parent. It expands the parent
+placements to the original footprints and uses the same geometry verifier
+and configured routing and project checks as the flat search. The five
+GF180 groups pair consecutive banks 00–09. The OTA group binds the
+differential pair and current mirror. Group membership is in the record.
+
+| Paired case | Flat open area | Grouped open area | Routing result |
+|---|---:|---:|---|
+| Two squares | 4.76% | 4.76% | Geometry only |
+| Three-block exact fixture | 1.96% | 1.96% | Both routed with clean DRC |
+| Dense pair | 1.48% | 1.48% | Both rejected in routing |
+| GF180 CryoChar 33-macro witness | 7.44% | 16.24% | Geometry only |
+| Five-transistor OTA | 42.39% | 52.92% | Both routed with clean DRC and matching LVS |
+
+Open area for a rejected route describes the best legal geometry. The
+family totals count search runs, and separately count unique fixtures and
+designs. The frozen held-out corpus contains one OTA design. Its historical
+column and candidate results plus the two paired searches account for
+four routed runs, with zero 3% hits. The interlock fixtures retain their
+individual target verdicts in `fixture_target_met`. The comparison's
+`target_met` uses a strict 3% across all families. The pinned GF180
+explicit replay measures 2.96% open. The separate routed selection
+measurement is 24.19% open and misses its parasitic allocations.
 
 ## Run the comparison
 
@@ -131,6 +175,9 @@ integer conversion limit, the verifier exits `2` with the error code
 | `target.comparison` | `"strict"` (default) requires an open fraction below the cap. `"inclusive"` also accepts equality. |
 | `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint, and [variants](variants/README.md): further rectangles, each with the layout that realizes it. A group may declare `flexible: true`. |
 | `routing` | Optional [routing space](space/README.md) (#10004): `channels[]` (`{name, between, clearance_nm}`) two footprints keep between them, `corridors_nm` (named `[x0, y0, x1, y1]`, as `regions_nm`) no footprint may cover, and `access_nm`, the depth of the access window of every port that declares `access_sides`. |
+| `connectivity` | Optional [routed-candidates flow](routed-candidates/README.md) (#10005): `[{net, pins: [{block, port}]}]`, the connections to route, as `klt gen-compose` `connectivity[]` names them. |
+| `router` | The `klt gen-compose` `routing` object the candidates are routed with: `{layer_role, width_um}`. |
+| `checks` | The project checks on the routed stream: `drc` `{deck, top?}`, `lvs` `{deck, reference, top?}`. |
 
 A declared footprint is one axis-aligned rectangle. A complete hard macro --
 a MIM macro included -- is one footprint whatever its internal hierarchy:

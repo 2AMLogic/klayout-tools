@@ -93,6 +93,66 @@ def test_each_session_applies_paired_exceptions_after_clock_creation(
                 assert text.index(statements[-1]) < text.index(op)
 
 
+def test_qualified_entry_rides_every_session_with_its_edge(tmp_path, monkeypatch):
+    """Issue #10036: a port selector with an edge qualifier reaches every
+    session -- the floorplan connectivity probe and each reapplied pair use
+    the edge-qualified selection -- and the echo keeps the request spelling."""
+    request = _setup_success_env(
+        tmp_path,
+        monkeypatch,
+        constraints={
+            **CLOCK,
+            "multicycle_paths": [
+                {
+                    "from_port": "clk",
+                    "from_edge": "rise",
+                    "to": FEEDBACK["to"],
+                    "setup": FEEDBACK["setup"],
+                    "hold": FEEDBACK["hold"],
+                }
+            ],
+        },
+        post_route_spef=True,
+    )
+    _make_pdk_install(tmp_path / "install", "sky130A", corner="ss_100C_1v60")
+    _stub_openroad_success_with_post_route_spef(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+    _stub_run_extract_for_post_route_spef(monkeypatch)
+    report = run_place_and_route(request)
+    assert report["multicycle_paths"] == [
+        {
+            "from_port": "clk",
+            "from_edge": "rise",
+            "to": "ff_fb",
+            "setup": 4,
+            "hold": 3,
+            "index": 0,
+            "through": None,
+        }
+    ]
+    scripts = sorted((tmp_path / ".klt/place-and-route").glob("pnr_*.tcl"))
+    assert len(scripts) == 8
+    for script in scripts:
+        text = script.read_text()
+        statements = [
+            line
+            for line in text.splitlines()
+            if line.startswith("set_multicycle_path ")
+        ]
+        assert len(statements) == 2
+        assert all(
+            "-rise_from $klt_mcp_from(0) -to $klt_mcp_to(0)" in line
+            for line in statements
+        )
+        assert "klt_mcp_end_objs $klt_from $klt_fkind" in text
+        probe = (
+            "set klt_args [list $klt_fopt $klt_mcp_from($klt_i) "
+            "$klt_topt $klt_mcp_to($klt_i)]"
+        )
+        assert (probe in text) == script.stem.endswith("_floorplan")
+        assert "===KLT_STA_MCP_BEGIN===" not in text
+
+
 def test_partial_resume_reapplies_and_multiplier_change_invalidates(
     tmp_path, monkeypatch
 ):

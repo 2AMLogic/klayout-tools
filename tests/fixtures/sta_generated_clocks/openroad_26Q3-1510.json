@@ -159,6 +159,114 @@
         "foreach name {clk klt_gen_clk_0} { puts \"PROPAGATED $name [get_property [get_clocks $name] is_propagated]\" }"
       ],
       "probe_stdout": "PROPAGATED clk 1\nPROPAGATED klt_gen_clk_0 1"
+    },
+    {
+      "name": "latency-omitted",
+      "generated_clocks": [
+        {
+          "source": "clk",
+          "pin": "div_ff/Q",
+          "divide_by": 2
+        }
+      ],
+      "stdout": "===KLT_STA_GENERATED_CLOCKS_BEGIN===\nklt_gen_clk_0\t20.000000\t1\n===KLT_STA_GENERATED_CLOCKS_END===\n===KLT_STA_CONSTRAINT_COMPLETENESS_BEGIN===\nCHECK\tunconstrained_endpoints\t3\nITEM\tunconstrained_endpoints\tbase_q\nITEM\tunconstrained_endpoints\tslow_q\nITEM\tunconstrained_endpoints\tsource_ff/D\nCHECK\tunclocked_registers\t0\n===KLT_STA_CONSTRAINT_COMPLETENESS_END===",
+      "stderr": "",
+      "unclocked": [],
+      "unconstrained": [
+        "base_q",
+        "slow_q",
+        "source_ff/D"
+      ],
+      "design": "divider.def",
+      "design_sha256": "d5a3b285a3e33d649621926ad4db3c17bdf15f4c5857613ca9cc2aaed179dbad",
+      "spef": "divider.spef",
+      "spef_sha256": "db6fbb4c4b6dd5ed7047d6d7ed3fbeabf04d3923740cb04a30493c1a071a1efa",
+      "probe_tcl": [
+        "report_checks -from [get_pins source_ff/Q] -to [get_pins sink_ff/D] -format full_clock_expanded -digits 5"
+      ],
+      "probe_stdout": "Startpoint: source_ff (rising edge-triggered flip-flop clocked by clk)\nEndpoint: sink_ff (rising edge-triggered flip-flop clocked by klt_gen_clk_0)\nPath Group: klt_gen_clk_0\nPath Type: max\n     Delay       Time   Description\n---------------------------------------------------------------\n  10.00000   10.00000   clock clk (rise edge)\n   0.00000   10.00000   clock source latency\n   0.00000   10.00000 ^ clk (in)\n   0.01755   10.01755 ^ source_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.41840   10.43594 ^ source_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.00046   10.43640 ^ sink_ff/D (sky130_fd_sc_hd__dfxtp_1)\n             10.43640   data arrival time\n  20.00000   20.00000   clock klt_gen_clk_0 (rise edge)\n   0.00000   20.00000   clock source latency\n   0.00000   20.00000 ^ clk (in)\n   0.01755   20.01755 ^ div_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   1.20319   21.22073 ^ div_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.56975   21.79049 ^ sink_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   21.79049   clock reconvergence pessimism\n   0.02641   21.81689   library setup time\n             21.81689   data required time\n---------------------------------------------------------------\n             21.81689   data required time\n            -10.43640   data arrival time\n---------------------------------------------------------------\n             11.38049   slack (MET)"
+    },
+    {
+      "name": "latency-explicit",
+      "generated_clocks": [
+        {
+          "source": "clk",
+          "pin": "div_ff/Q",
+          "divide_by": 2,
+          "source_latency_ns": 1.5
+        }
+      ],
+      "stdout": "===KLT_STA_GENERATED_CLOCKS_BEGIN===\nklt_gen_clk_0\t20.000000\t1\n===KLT_STA_GENERATED_CLOCKS_END===\n===KLT_STA_CONSTRAINT_COMPLETENESS_BEGIN===\nCHECK\tunconstrained_endpoints\t3\nITEM\tunconstrained_endpoints\tbase_q\nITEM\tunconstrained_endpoints\tslow_q\nITEM\tunconstrained_endpoints\tsource_ff/D\nCHECK\tunclocked_registers\t0\n===KLT_STA_CONSTRAINT_COMPLETENESS_END===",
+      "stderr": "",
+      "unclocked": [],
+      "unconstrained": [
+        "base_q",
+        "slow_q",
+        "source_ff/D"
+      ],
+      "design": "divider.def",
+      "design_sha256": "d5a3b285a3e33d649621926ad4db3c17bdf15f4c5857613ca9cc2aaed179dbad",
+      "spef": "divider.spef",
+      "spef_sha256": "db6fbb4c4b6dd5ed7047d6d7ed3fbeabf04d3923740cb04a30493c1a071a1efa",
+      "probe_tcl": [
+        "report_checks -from [get_pins source_ff/Q] -to [get_pins sink_ff/D] -format full_clock_expanded -digits 5"
+      ],
+      "probe_stdout": "Startpoint: source_ff (rising edge-triggered flip-flop clocked by clk)\nEndpoint: sink_ff (rising edge-triggered flip-flop clocked by klt_gen_clk_0)\nPath Group: klt_gen_clk_0\nPath Type: max\n     Delay       Time   Description\n---------------------------------------------------------------\n  10.00000   10.00000   clock clk (rise edge)\n   0.00000   10.00000   clock source latency\n   0.00000   10.00000 ^ clk (in)\n   0.01755   10.01755 ^ source_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.41840   10.43594 ^ source_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.00046   10.43640 ^ sink_ff/D (sky130_fd_sc_hd__dfxtp_1)\n             10.43640   data arrival time\n  20.00000   20.00000   clock klt_gen_clk_0 (rise edge)\n   1.50000   21.50000   clock source latency\n   0.00000   21.50000 ^ div_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.56975   22.06975 ^ sink_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   22.06975   clock reconvergence pessimism\n   0.02641   22.09616   library setup time\n             22.09616   data required time\n---------------------------------------------------------------\n             22.09616   data required time\n            -10.43640   data arrival time\n---------------------------------------------------------------\n             11.65975   slack (MET)"
+    },
+    {
+      "name": "latency-missing-path",
+      "generated_clocks": [
+        {
+          "source": "clk",
+          "pin": "div_ff/Q",
+          "divide_by": 2
+        }
+      ],
+      "stdout": "[WARNING STA-1062] generated clock klt_gen_clk_0 source pin div_ff/Q missing paths from master clock clk.\n===KLT_STA_GENERATED_CLOCKS_BEGIN===\nklt_gen_clk_0\t20.000000\t1\n===KLT_STA_GENERATED_CLOCKS_END===\n===KLT_STA_CONSTRAINT_COMPLETENESS_BEGIN===\nCHECK\tunconstrained_endpoints\t4\nITEM\tunconstrained_endpoints\tbase_q\nITEM\tunconstrained_endpoints\tslow_q\nITEM\tunconstrained_endpoints\tdiv_ff/D\nITEM\tunconstrained_endpoints\tsource_ff/D\nCHECK\tunclocked_registers\t1\nITEM\tunclocked_registers\tdiv_ff/CLK\n===KLT_STA_CONSTRAINT_COMPLETENESS_END===",
+      "stderr": "",
+      "unclocked": [
+        "div_ff/CLK"
+      ],
+      "unconstrained": [
+        "base_q",
+        "slow_q",
+        "div_ff/D",
+        "source_ff/D"
+      ],
+      "design": "detached_divider.def",
+      "design_sha256": "5f4ed14c807bd15d713e68dbad9be2607e8450663fc3440f7a14d5c0102104f3",
+      "probe_tcl": [
+        "report_checks -from [get_pins source_ff/Q] -to [get_pins sink_ff/D] -format full_clock_expanded -digits 5"
+      ],
+      "probe_stdout": "Startpoint: source_ff (rising edge-triggered flip-flop clocked by clk)\nEndpoint: sink_ff (rising edge-triggered flip-flop clocked by klt_gen_clk_0)\nPath Group: klt_gen_clk_0\nPath Type: max\n     Delay       Time   Description\n---------------------------------------------------------------\n  10.00000   10.00000   clock clk (rise edge)\n   0.00000   10.00000   clock source latency\n   0.00000   10.00000 ^ clk (in)\n   0.00000   10.00000 ^ source_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.26882   10.26882 v source_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   10.26882 v sink_ff/D (sky130_fd_sc_hd__dfxtp_1)\n             10.26882   data arrival time\n  20.00000   20.00000   clock klt_gen_clk_0 (rise edge)\n   0.00000   20.00000   clock source latency\n   0.00000   20.00000 ^ div_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   20.00000 ^ sink_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   20.00000   clock reconvergence pessimism\n  -0.09841   19.90159   library setup time\n             19.90159   data required time\n---------------------------------------------------------------\n             19.90159   data required time\n            -10.26882   data arrival time\n---------------------------------------------------------------\n              9.63277   slack (MET)"
+    },
+    {
+      "name": "latency-missing-path-explicit",
+      "generated_clocks": [
+        {
+          "source": "clk",
+          "pin": "div_ff/Q",
+          "divide_by": 2,
+          "source_latency_ns": 1.5
+        }
+      ],
+      "stdout": "[WARNING STA-1062] generated clock klt_gen_clk_0 source pin div_ff/Q missing paths from master clock clk.\n===KLT_STA_GENERATED_CLOCKS_BEGIN===\nklt_gen_clk_0\t20.000000\t1\n===KLT_STA_GENERATED_CLOCKS_END===\n===KLT_STA_CONSTRAINT_COMPLETENESS_BEGIN===\nCHECK\tunconstrained_endpoints\t4\nITEM\tunconstrained_endpoints\tbase_q\nITEM\tunconstrained_endpoints\tslow_q\nITEM\tunconstrained_endpoints\tdiv_ff/D\nITEM\tunconstrained_endpoints\tsource_ff/D\nCHECK\tunclocked_registers\t1\nITEM\tunclocked_registers\tdiv_ff/CLK\n===KLT_STA_CONSTRAINT_COMPLETENESS_END===",
+      "stderr": "",
+      "unclocked": [
+        "div_ff/CLK"
+      ],
+      "unconstrained": [
+        "base_q",
+        "slow_q",
+        "div_ff/D",
+        "source_ff/D"
+      ],
+      "design": "detached_divider.def",
+      "design_sha256": "5f4ed14c807bd15d713e68dbad9be2607e8450663fc3440f7a14d5c0102104f3",
+      "probe_tcl": [
+        "report_checks -from [get_pins source_ff/Q] -to [get_pins sink_ff/D] -format full_clock_expanded -digits 5"
+      ],
+      "probe_stdout": "Startpoint: source_ff (rising edge-triggered flip-flop clocked by clk)\nEndpoint: sink_ff (rising edge-triggered flip-flop clocked by klt_gen_clk_0)\nPath Group: klt_gen_clk_0\nPath Type: max\n     Delay       Time   Description\n---------------------------------------------------------------\n  10.00000   10.00000   clock clk (rise edge)\n   0.00000   10.00000   clock source latency\n   0.00000   10.00000 ^ clk (in)\n   0.00000   10.00000 ^ source_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.26882   10.26882 v source_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   10.26882 v sink_ff/D (sky130_fd_sc_hd__dfxtp_1)\n             10.26882   data arrival time\n  20.00000   20.00000   clock klt_gen_clk_0 (rise edge)\n   1.50000   21.50000   clock source latency\n   0.00000   21.50000 ^ div_ff/Q (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   21.50000 ^ sink_ff/CLK (sky130_fd_sc_hd__dfxtp_1)\n   0.00000   21.50000   clock reconvergence pessimism\n  -0.09841   21.40159   library setup time\n             21.40159   data required time\n---------------------------------------------------------------\n             21.40159   data required time\n            -10.26882   data arrival time\n---------------------------------------------------------------\n             11.13277   slack (MET)"
     }
   ]
 }

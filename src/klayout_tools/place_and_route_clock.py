@@ -1,15 +1,37 @@
-"""Root-clock constraints shared by the P&R stages and post-route timing sessions."""
+"""Clock constraints shared by the P&R stages and post-route timing sessions:
+root clocks, asynchronous clock groups and generated clocks."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from . import _sta_generated_clocks as _generated
 from ._jsonnum import is_finite_number
+from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import PlaceAndRouteError
+from .post_route_sta_errors import PostRouteStaError
 
 VIRTUAL_CLOCK_NAME = "klt_virtual_clk"
+
+#: The ``request.constraints`` keys :func:`validate_clock_constraints` reads.
+CLOCK_CONSTRAINT_KEYS = frozenset(
+    {"clock_port", "clock_period_ns", "clocks", "clock_groups", "generated_clocks"}
+)
+
+#: Issue #10034: bracket the target check every session's generated-clock
+#: block resolves first -- one ``generated_clock\t<index>.<field>\t<problem>``
+#: row per source or pin that did not name exactly one linked object, an
+#: empty block meaning every ``constraints.generated_clocks`` entry resolved.
+#: ``klt sta``'s own check uses its own markers; a separate pair keeps the two
+#: verbs' sessions distinguishable in a retained log.
+_GENERATED_CLOCK_CHECK_BEGIN = "===KLT_PNR_GENERATED_CLOCK_CHECK_BEGIN==="
+_GENERATED_CLOCK_CHECK_END = "===KLT_PNR_GENERATED_CLOCK_CHECK_END==="
+#: Exit status that check stops the session with, before any stage work, so
+#: :func:`~klayout_tools.place_and_route_stage_output._check_request_errors`
+#: names the request entry instead of the generic engine failure.
+_GENERATED_CLOCK_CHECK_EXIT_CODE = 3
 
 
 def _pattern(port: str) -> str:
@@ -27,6 +49,10 @@ class ClockConstraints:
     period_ns: float | None = None
     secondary: tuple[tuple[str, float], ...] = ()
     groups: tuple[tuple[str, ...], ...] = ()
+    #: Validated ``constraints.generated_clocks`` (issue #10034) in request
+    #: order, in ``klt sta``'s shape: ``{index, name, source, pin,
+    #: divide_by | edges}``.
+    generated: tuple[dict[str, Any], ...] = ()
 
     @property
     def ports(self) -> tuple[str, ...]:
@@ -48,16 +74,19 @@ class ClockConstraints:
                 "}",
                 f"create_clock -name {name} -period {period} $klt_root",
             ]
-        if self.groups:
-            lines.append(
-                "set_clock_groups -asynchronous "
-                + " ".join(
-                    "-group [get_clocks [list "
-                    + " ".join(map(_tcl_literal, group))
-                    + "]]"
-                    for group in self.groups
-                )
-            )
+        lines += _generated.constraint_lines(
+            list(self.generated),
+            _GENERATED_CLOCK_CHECK_BEGIN,
+            _GENERATED_CLOCK_CHECK_END,
+            _GENERATED_CLOCK_CHECK_EXIT_CODE,
+        )
+        groups = []
+        for group in self.groups:
+            derived = [row["name"] for row in self.generated if row["source"] in group]
+            names = " ".join(map(_tcl_literal, (*group, *derived)))
+            groups.append(f"-group [get_clocks [list {names}]]")
+        if groups:
+            lines.append("set_clock_groups -asynchronous " + " ".join(groups))
         return lines
 
     def delay_lines(
@@ -85,6 +114,43 @@ class ClockConstraints:
             "}",
         ]
 
+    def coverage_lines(self) -> list[str]:
+        """Metrics for what the in-flow clocks reach (issue #10034): each
+        generated clock's period and register count, under the same
+        ``clock__*__<hex name>`` keys the root inventory uses, then
+        ``timing__unclocked__registers`` -- the registers no declared clock
+        reaches, i.e. the ones ``repair_timing`` and the corner sweep never
+        see. Without clocks every linked register is unclocked.
+        Callers emit this after the slack reports: OpenSTA
+        computes a generated clock's period on the first timing update, and
+        reads it as ``0`` before then."""
+        if self.period_ns is None:
+            return [
+                "utl::metric_integer timing__unclocked__registers "
+                "[llength [all_registers]]"
+            ]
+        lines = []
+        for row in self.generated:
+            key = row["name"].encode("utf-8").hex()
+            lines += [
+                f"set klt_gen_clk [get_clocks {_tcl_literal(row['name'])}]",
+                "utl::metric_float clock__period_ns__"
+                f"{key} [get_property $klt_gen_clk period]",
+                "utl::metric_integer clock__registers__"
+                f"{key} [llength [all_registers -clock $klt_gen_clk]]",
+            ]
+        lines.append(
+            "utl::metric_integer timing__unclocked__registers "
+            "[expr {[llength [all_registers]] - "
+            "[llength [all_registers -clock [all_clocks]]]}]"
+        )
+        return lines
+
+    def timing_inventory_lines(self) -> list[str]:
+        """Every line a stage script emits for the response's clock inventory:
+        :meth:`inventory_lines` followed by :meth:`coverage_lines`."""
+        return [*self.inventory_lines(), *self.coverage_lines()]
+
     def inventory(self, metrics: dict[str, Any]) -> list[dict[str, Any]]:
         roots = []
         for port in self.ports:
@@ -100,6 +166,68 @@ class ClockConstraints:
                 {"port": port, "period_ns": period, "clocked_registers": registers}
             )
         return roots
+
+    def coverage(self, metrics: dict[str, Any]) -> dict[str, Any]:
+        """:meth:`coverage_lines` read back from a stage's ``-metrics`` dump:
+        the ``generated_clocks`` inventory and the ``unclocked_registers``
+        count. A missing count stays unknown for any clock configuration."""
+        rows = []
+        for row in self.generated:
+            key = row["name"].encode("utf-8").hex()
+            try:
+                period = metrics[f"clock__period_ns__{key}"]
+                registers = metrics[f"clock__registers__{key}"]
+            except KeyError as exc:
+                raise PlaceAndRouteError(
+                    "OpenROAD did not report the inventory for generated clock "
+                    f"{row['name']!r} (request.constraints.generated_clocks"
+                    f"[{row['index']}])"
+                ) from exc
+            rows.append({**row, "period_ns": period, "clocked_registers": registers})
+        return {
+            "generated_clocks": rows,
+            "unclocked_registers": metrics.get("timing__unclocked__registers"),
+        }
+
+    def stage_inventory(self, metrics: dict[str, Any]) -> dict[str, Any]:
+        """The clock fields of one ``stages[]`` entry: ``clock_roots`` plus
+        :meth:`coverage`."""
+        return {"clock_roots": self.inventory(metrics), **self.coverage(metrics)}
+
+    def response_inventory(self, stage: dict[str, Any]) -> dict[str, Any]:
+        """The top-level clock fields, read off the last completed stage's own
+        entry: ``clock_roots``, ``generated_clocks`` and ``timing_coverage``.
+        The boolean states that the post-route sweep excludes the unclocked
+        registers whenever there are any (issue #10034)."""
+        unclocked = stage.get("unclocked_registers")
+        return {
+            "clock_roots": stage["clock_roots"],
+            "generated_clocks": stage.get("generated_clocks", []),
+            "timing_coverage": {
+                "unclocked_registers": unclocked,
+                "corner_sweep_excludes_unclocked_registers": (
+                    None if unclocked is None else unclocked > 0
+                ),
+            },
+        }
+
+
+def generated_clock_link_error(stdout: str) -> str | None:
+    """The request error for a session a generated-clock target check stopped
+    (issue #10034), or ``None`` when its block is absent or empty. The rows
+    are ``klt sta``'s own ``<side>\\t<index>.<field>\\t<problem>`` shape, so
+    :func:`klayout_tools._sta_generated_clocks.link_error` names the entry."""
+    block = _extract_block(
+        stdout, _GENERATED_CLOCK_CHECK_BEGIN, _GENERATED_CLOCK_CHECK_END
+    )
+    if block is None:
+        return None
+    rows: list[tuple[str, str, str]] = []
+    for line in block.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            rows.append((parts[0], parts[1], parts[2]))
+    return _generated.link_error(rows) if rows else None
 
 
 def _period(value: Any, field: str) -> float:
@@ -165,13 +293,7 @@ def _validate_root_list(constraints: dict[str, Any]) -> ClockConstraints:
     return ClockConstraints(port, period, tuple(secondary), groups)
 
 
-def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
-    if "clocks" in constraints:
-        return _validate_root_list(constraints)
-    if "clock_groups" in constraints:
-        raise PlaceAndRouteError(
-            "request.constraints.clock_groups requires constraints.clocks"
-        )
+def _validate_scalar_clock(constraints: dict[str, Any]) -> ClockConstraints:
     port = constraints.get("clock_port")
     period = constraints.get("clock_period_ns")
     if port is None and period is None:
@@ -183,6 +305,31 @@ def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
     return ClockConstraints(
         port, _period(period, "request.constraints.clock_period_ns")
     )
+
+
+def _generated_clocks(
+    constraints: dict[str, Any], ports: tuple[str, ...]
+) -> tuple[dict[str, Any], ...]:
+    """``klt sta``'s own validation and shape (:mod:`_sta_generated_clocks`),
+    surfaced as this verb's request error."""
+    try:
+        return tuple(_generated.validate(constraints, ports))
+    except PostRouteStaError as exc:
+        raise PlaceAndRouteError(str(exc)) from exc
+
+
+def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
+    if "clock_groups" in constraints and "clocks" not in constraints:
+        raise PlaceAndRouteError(
+            "request.constraints.clock_groups requires constraints.clocks"
+        )
+    clocks = (
+        _validate_root_list(constraints)
+        if "clocks" in constraints
+        else _validate_scalar_clock(constraints)
+    )
+    generated = _generated_clocks(constraints, clocks.ports)
+    return replace(clocks, generated=generated) if generated else clocks
 
 
 # Pins command units to ns / pF so the unit-less constraint numbers below and

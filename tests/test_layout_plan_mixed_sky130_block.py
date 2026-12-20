@@ -25,6 +25,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from helpers.drc_verdicts import assert_transcribed_rules_pass
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
@@ -417,15 +418,18 @@ def test_mixed_six_device_block_drc_clean_curated_sky130(tmp_path, pdk_root):
     reported. The block is clean as drawn -- no rule waived, no waivers
     document passed (the call has no such argument), and #5704's 2.16um
     xhigh end heads landed, so the historic end-head finding no longer
-    fires. The layers_checked assertion pins the clean verdict as real
-    coverage of the drawn stack, not a vacuous empty-deck pass.
+    fires. The layers_checked assertion pins the verdict as real coverage of
+    the drawn stack, not a vacuous empty-deck pass. The verdict is
+    `clean_partial` rather than `clean` since issue #10032: the block's
+    thick-oxide and MiM devices carry rule families the curated deck does not
+    transcribe, which it now records instead of passing over silently.
     """
     request = _request(tmp_path, pdk_root)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0
 
     report = run_drc(request["options"]["output"], "sky130")
-    assert report["status"] == "clean", report["violations"]
+    assert_transcribed_rules_pass(report)
     assert report["violation_count"] == 0
     checked = set(report["coverage"]["layers_checked"])
     assert {

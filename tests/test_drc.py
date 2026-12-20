@@ -6015,7 +6015,7 @@ def test_run_drc_sky130_upper_stack_layers_now_covered(tmp_path):
     met3-met5/via2-via4/capm/capm2 geometry -- previously invisible to
     `DECK` -- now shows up in `coverage.layers_checked` and no longer
     appears in `coverage.layers_in_stream_without_rules`, with a genuine
-    `status: clean` verdict (not a false "clean" from an empty rule set)."""
+    zero-finding verdict (not a false pass from an empty rule set)."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
 
@@ -6056,7 +6056,7 @@ def test_run_drc_sky130_upper_stack_layers_now_covered(tmp_path):
 
     report = run_drc(str(path), "sky130")
 
-    assert report["status"] == "clean"
+    assert report["status"] == "clean_partial"  # MiM rules unmodeled (#10032)
     assert report["violation_count"] == 0
     checked_layers = [
         "70/20",  # met3.drawing

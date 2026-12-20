@@ -225,7 +225,7 @@ def test_orchestrator_reexports_the_stage_output_helpers():
     from klayout_tools import place_and_route_stage_output as stage_output
 
     for name in (
-        "_check_multicycle_error",
+        "_check_request_errors",
         "_engine_error_message",
         "_count_antenna_violations",
         "_placement_routability_after",

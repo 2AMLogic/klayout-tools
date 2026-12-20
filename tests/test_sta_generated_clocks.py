@@ -173,12 +173,19 @@ def test_captured_divider_sessions():
         "control-def": "divider.def",
         "def": "divider.def",
         "propagated": "divider.def",
+        "latency-omitted": "divider.def",
+        "latency-explicit": "divider.def",
+        "latency-missing-path": "detached_divider.def",
+        "latency-missing-path-explicit": "detached_divider.def",
     }
     assert cases.keys() == designs.keys()
     for name, case in cases.items():
         assert case["design"] == designs[name]
         design = (_FIXTURE / case["design"]).read_bytes()
         assert hashlib.sha256(design).hexdigest() == case["design_sha256"]
+        if "spef" in case:
+            spef = (_FIXTURE / case["spef"]).read_bytes()
+            assert hashlib.sha256(spef).hexdigest() == case["spef_sha256"]
         stdout = case["stdout"]
         completeness = sta._parse_constraint_completeness(stdout)
         assert completeness["unclocked_registers"]["sample"] == case["unclocked"]
@@ -186,7 +193,7 @@ def test_captured_divider_sessions():
             completeness["unconstrained_endpoints"]["sample"] == case["unconstrained"]
         )
         extras = _extras(case["generated_clocks"])
-        response = generated.response(extras, stdout)
+        response = generated.response(extras, stdout, case.get("stderr", ""))
         if case["generated_clocks"]:
             row = response["generated_clocks"][0]
             assert row["period_ns"] == 20 and row["clocked_registers"] == 1

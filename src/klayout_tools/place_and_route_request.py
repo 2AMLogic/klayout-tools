@@ -31,6 +31,7 @@ from functools import partial
 from typing import Any
 
 from . import macros as macro_spec
+from . import place_and_route_clock as _clock
 from . import place_and_route_groups as groups_spec
 from ._dont_use import validate_patterns
 from ._jsonnum import is_finite_number, is_int, is_number
@@ -763,10 +764,7 @@ def _reject_wired_port_less_pins(
 
 
 _CONSTRAINT_KEYS = {
-    "clock_port",
-    "clock_period_ns",
-    "clocks",
-    "clock_groups",
+    *_clock.CLOCK_CONSTRAINT_KEYS,
     "max_transition_ns",
     "max_capacitance_pf",
     "max_fanout",

@@ -1934,7 +1934,7 @@ def test_mos_array_voltage_flavor_hvi_draws_marker_and_is_drc_clean(tmp_path, pd
     assert report["drc_hints"]["notes"] == []
 
     drc_report = run_drc(str(output), "sky130")
-    assert drc_report["status"] == "clean", drc_report["violations"]
+    assert drc_report["status"] == "clean_partial", drc_report["violations"]
 
 
 def test_mos_array_voltage_flavor_hvi_extracts_as_g5v0d10v5_pfet(tmp_path, pdk_root):
@@ -5164,7 +5164,7 @@ def test_cap_array_drc_clean_on_sky130(tmp_path, pdk_root):
 
     report = run_drc(str(gds_path), "sky130")
 
-    assert report["status"] == "clean", report["violations"]
+    assert report["status"] == "clean_partial", report["violations"]
 
 
 def _gen_parallel_cap(tmp_path, pdk_root, **params):
@@ -5203,7 +5203,7 @@ def test_cap_array_parallel_drc_clean_and_extracts_expected_c(
     )
 
     drc = run_drc(str(gds_path), "sky130")
-    assert drc["status"] == "clean", drc["violations"]
+    assert drc["status"] == "clean_partial", drc["violations"]
 
     extracted = run_extract(str(gds_path), "sky130")
     caps = [
@@ -5283,7 +5283,7 @@ def test_cap_array_stack_drc_clean_and_extracts_two_levels_on_two_nets(
     )
 
     drc = run_drc(str(gds_path), "sky130")
-    assert drc["status"] == "clean", drc["violations"]
+    assert drc["status"] == "clean_partial", drc["violations"]
 
     devices = run_extract(str(gds_path), "sky130")["devices"]
     low = [d for d in devices if d["class"] == "sky130_fd_pr__model__cap_mim"]
@@ -6614,7 +6614,7 @@ def test_diff_pair_voltage_flavor_hvi_draws_marker_and_is_drc_clean(
     assert report["drc_hints"]["notes"] == []
 
     drc_report = run_drc(str(output), "sky130")
-    assert drc_report["status"] == "clean"
+    assert drc_report["status"] == "clean_partial"
 
 
 def test_diff_pair_voltage_flavor_unknown_on_sky130_rejected(tmp_path, both_pdk_root):

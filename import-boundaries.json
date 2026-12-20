@@ -233,6 +233,7 @@
         "klayout_tools.drc_rule_progress",
         "klayout_tools.drc_sg13g2_implant",
         "klayout_tools.drc_text_exempt",
+        "klayout_tools.drc_unmodeled_families",
         "klayout_tools.drc_violation_cap"
       ]
     },
@@ -935,6 +936,7 @@
         "klayout_tools.decks.sky130_offgrid",
         "klayout_tools.decks.sky130_tap",
         "klayout_tools.decks.sky130_unmodeled",
+        "klayout_tools.decks.unmodeled_families",
         "klayout_tools.decks.unmodeled_notes",
         "klayout_tools.gf180mcu_ldmos",
         "klayout_tools.liberty_header_diff",
@@ -1624,6 +1626,7 @@
         "klayout_tools.cli.sta_cmd",
         "klayout_tools._sta_clock_transition",
         "klayout_tools._sta_clock_uncertainty",
+        "klayout_tools._sta_false_paths",
         "klayout_tools._sta_generated_clocks",
         "klayout_tools._sta_io_delay_clock",
         "klayout_tools._sta_multicycle",

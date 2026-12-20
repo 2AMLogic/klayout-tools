@@ -33,13 +33,30 @@ def _scopes(envelope: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [envelope]
 
 
+def _exception_endpoint(entry: dict[str, Any], side: str) -> dict[str, Any] | None:
+    """Preserve one valid selector and its optional edge qualifier."""
+    port_key = f"{side}_port"
+    if (side in entry) == (port_key in entry):
+        return None
+    key = port_key if port_key in entry else side
+    if not isinstance(entry[key], str) or not entry[key]:
+        return None
+    endpoint = {key: entry[key]}
+    edge_key = f"{side}_edge"
+    if edge_key in entry:
+        if entry[edge_key] not in ("rise", "fall"):
+            return None
+        endpoint[edge_key] = entry[edge_key]
+    return endpoint
+
+
 def _exception_entry(entry: Any) -> dict[str, Any] | None:
     """Project a measured record onto the exception that the session applied."""
     if not isinstance(entry, dict):
         return None
-    if not all(
-        isinstance(entry.get(key), str) and entry[key] for key in ("from", "to")
-    ):
+    source = _exception_endpoint(entry, "from")
+    target = _exception_endpoint(entry, "to")
+    if source is None or target is None:
         return None
     through = entry.get("through")
     if through is not None and (not isinstance(through, str) or not through):
@@ -49,8 +66,12 @@ def _exception_entry(entry: Any) -> dict[str, Any] | None:
     if not all(is_int(entry.get(key)) and entry[key] > 0 for key in ("setup", "hold")):
         return None
     return {
-        key: entry.get(key)
-        for key in ("index", "from", "through", "to", "setup", "hold")
+        "index": entry["index"],
+        **source,
+        "through": through,
+        **target,
+        "setup": entry["setup"],
+        "hold": entry["hold"],
     }
 
 
