@@ -803,12 +803,12 @@ def run_extract(
     ``"heartbeat"``; the default writes nothing.
 
     ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in
-    census-only mode: nothing is written beside the input (or anywhere
-    persistent) and the report carries ``netlist_path: null`` and
-    ``netlist_sha256: null``; every count/status field is identical to a
-    normal run. Incompatible with ``output`` and ``subcircuit_cell``/
-    ``subcircuit_output`` (both need the written netlist). ``False`` (the
-    default) is byte-identical to before this parameter existed.
+    census-only mode. It writes the full deck in a private temporary directory
+    and discards it. The writer contributes model substitution warnings to the
+    report. Counts are preserved, and the netlist path and hashes are null.
+    Case collisions in node or parasitic card names can pass because only
+    persistent decks are screened. Incompatible with ``output``,
+    ``subcircuit_cell``/``subcircuit_output`` and ``safe_spice_names``.
 
     ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``)
     is the opt-in final pass over the written deck that renames every node

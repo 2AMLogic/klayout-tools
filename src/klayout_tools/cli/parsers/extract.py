@@ -149,10 +149,13 @@ def add_extract_parser(
         action="store_true",
         default=False,
         help=(
-            "census-only run: write no netlist anywhere (nothing lands next "
-            "to the input) and report netlist_path/netlist_sha256 as null. "
-            "Counts and status are identical to a normal run. Cannot be "
-            "combined with -o/--output or --subcircuit/--subcircuit-output"
+            "write the full SPICE deck in a private temporary directory and "
+            "discard it. The default engine records narrow-width model "
+            "substitutions in warnings[] during the write. It skips case-collision "
+            "checks for node and parasitic card names, so a census can succeed "
+            "where a persistent deck is refused. Device and net counts are "
+            "preserved. netlist_path and both hashes are null. Incompatible "
+            "with -o/--output, --safe-spice-names and --subcircuit/--subcircuit-output"
         ),
     )
     extract_parser.add_argument(
