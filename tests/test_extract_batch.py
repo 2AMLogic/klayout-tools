@@ -378,7 +378,9 @@ def test_mismatched_netlist_hash_is_an_error(repo, fake, tmp_path, capsys):
 
 def test_no_netlist_run_ships_no_output(repo, fake, tmp_path):
     assert main(_argv(repo, tmp_path / "o.spice", "--no-netlist")) == 0
-    assert "output" not in json.loads(_tar_members(fake)["request.json"])
+    request = json.loads(_tar_members(fake)["request.json"])
+    assert request["no_netlist"] is True
+    assert "output" not in request
     assert not (tmp_path / "o.spice").exists()
 
 
