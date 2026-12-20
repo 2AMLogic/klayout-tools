@@ -1719,11 +1719,18 @@ share a timed path before placement starts. Every checkpoint, corner sweep and
 SPEF timing session reapplies the pair after restoring the design and clocks.
 An invalid entry exits with status 1 and names its request index.
 
+Either side may instead name a top-level port (`from_port` / `to_port`) and
+carry an edge qualifier (`from_edge` / `to_edge`, `"rise"` | `"fall"`), as in
+issue #10036: the floorplan connectivity check and every reapplied pair use
+the same edge-qualified selection, and the echo keeps the request spelling.
+A request using none of these keys generates the #6923 Tcl byte for byte.
+
 The response echoes `multicycle_paths` in request order, including each index
 and an optional `through` value (`null` when omitted). Each rebuilt corner
 carries its own echo. Omitted or empty entries leave the Tcl and response
 unchanged. All checks run in the existing engine sessions. For selector syntax
 and path-specific timing measurements, see [standalone STA multicycle paths](sta.md#multicycle-paths-constraintsmulticycle_paths-issue-6921).
+`constraints.false_path_edges` is `klt sta` only and is rejected here.
 
 ### Timing-repair margins
 

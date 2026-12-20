@@ -310,6 +310,9 @@ from ._sta_clock_uncertainty import (
 from ._sta_clock_uncertainty import (
     validate_clock_uncertainty as _validate_clock_uncertainty,
 )
+from ._sta_false_paths import _false_path_echo, _validate_false_path_edges
+from ._sta_false_paths import _false_path_lines as _false_path_lines
+from ._sta_false_paths import _validate_false_path_from as _validate_false_path_from
 from ._sta_io_delay_clock import IoDelayMap
 from ._sta_io_delay_clock import (
     check_port_delay_key as _check_port_delay_key,
@@ -317,11 +320,7 @@ from ._sta_io_delay_clock import (
 from ._sta_io_delay_clock import (
     validate_port_delay_maps as _validate_delay_maps,
 )
-from ._sta_multicycle import _false_path_lines as _false_path_lines
-from ._sta_multicycle import _validate_false_path_from
-from ._sta_multicycle import (
-    multicycle_lines as _multicycle_lines,
-)
+from ._sta_multicycle import multicycle_lines as _multicycle_lines
 from ._sta_multicycle import (
     validate_multicycle_paths as _validate_multicycle_paths,
 )
@@ -696,6 +695,7 @@ def run_sta(
             request["constraints"]
         ),
         false_path_from=_validate_false_path_from(request["constraints"], clock_port),
+        false_path_edges=_validate_false_path_edges(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
     )
     wire_load_model, wire_load_mode = _validate_wire_load_estimate(
@@ -984,6 +984,7 @@ class _StaConstraints:
     report_path_stages: bool
     max_violating_endpoints: int | None
     false_path_from: list[str] | None
+    false_path_edges: list[dict[str, str]] | None
     report_instances: list[str] | None
 
 
@@ -1191,9 +1192,7 @@ def _dispatch_sta(
     ):
         if field in corner_fields:
             response[field] = corner_fields[field]
-    # Echo the exclusions only when requested (#2968).
-    if run.constraints.false_path_from:
-        response["false_path_from"] = list(run.constraints.false_path_from)
+    response.update(_false_path_echo(run.constraints))  # only when requested
     if run.multicycle:  # additive (issue #6921): only when entries named
         for field in ("multicycle_paths", "multicycle_engine_sessions"):
             response[field] = corner_fields[field]
@@ -1349,6 +1348,7 @@ def _run_corner_session(
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
         clock_extras=clock_extras,
+        false_path_edges=constraints.false_path_edges,
         power_activity=run.power_activity,
         clock_uncertainty=run.clock_uncertainty,
         clock_transition=run.clock_transition,
@@ -1652,10 +1652,7 @@ def _run_multi_corner(
         # them -- see this function's own docstring for the exact shape.
         "corners": corner_entries,
     }
-    # Additive field (issue #2968): corner-invariant request echo, present only
-    # when the request named `constraints.false_path_from`.
-    if run.constraints.false_path_from:
-        response["false_path_from"] = list(run.constraints.false_path_from)
+    response.update(_false_path_echo(run.constraints))  # only when requested
     return response
 
 
@@ -2940,6 +2937,7 @@ def _build_sta_session_lines(
     clock_transition: float | None = None,
     multicycle_lines: list[str] | None = None,
     timing_derate: dict[str, float | None] | None = None,
+    false_path_edges: list[dict[str, str]] | None = None,
 ) -> list[str]:
     """Assemble constraints, parasitics and reports in their engine order."""
     lefs = [
@@ -2976,9 +2974,10 @@ def _build_sta_session_lines(
         false_path_from,
         report_instances,
         boundary,
+        false_path_edges,
     )
-    # Issue #6921: after the I/O delays/false paths (the port check
-    # keeps its stop-the-session precedence), before every report.
+    # Issue #6921: after the I/O delays/false paths, before every report
+    # (the port check keeps its stop-the-session precedence).
     lines += multicycle_lines or []
     lines += design.parasitic_lines(clock_port)
     lines += [

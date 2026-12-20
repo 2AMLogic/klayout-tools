@@ -12,7 +12,10 @@ from ._sta_multicycle import SELECTOR_CHARS
 _COMMAND = "set_multicycle_path"
 # Keep the final getter bracket separate from literal brackets in a bus name.
 _WORD = re.compile(r"\[\s*(?:get_cells|get_pins)\s+([^\s]+?)\s*\](?=\s|$)|(\S+)")
-_Key = tuple[str, str, str | None, str]
+#: One compared selection: ``(bound, from, from_edge, through, to, to_edge)``
+#: -- the edges are ``None`` for an unqualified endpoint and always ``None``
+#: on the SDC side, whose edge flags the reader does not parse (#10036).
+_Key = tuple[str, str, str | None, str | None, str, str | None]
 
 
 def _selector(token: re.Match[str] | None) -> str | None:
@@ -53,20 +56,46 @@ def parse_multicycle(line: str) -> dict[str, Any] | None:
     return {"cmd": _COMMAND, "bound": side, "value": multiplier, **selection}
 
 
+def _entry_selector(entry: dict[str, Any], side: str) -> str:
+    """The compared selector of one endpoint: a ``from_port``/``to_port``
+    name stands in for ``from``/``to`` (the getter is never compared)."""
+    key = f"{side}_port"
+    return entry[key] if key in entry else entry[side]
+
+
+def _qualified(selector: str, edge: str | None) -> str:
+    return selector if edge is None else f"{selector} ({edge})"
+
+
 def compare_multicycle(
     commands: list[dict[str, Any]], entries: list[dict[str, Any]] | None
 ) -> list[dict[str, Any]]:
-    """Cancel equal entries first so repeating or reordering a selection is stable."""
+    """Cancel equal entries first so repeating or reordering a selection is stable.
+
+    Issue #10036: a ``from_port``/``to_port`` selector compares by its name
+    like a cell or pin selector (the getter is never compared), and an edge
+    qualifier joins the key -- an SDC selection without that edge flag is a
+    different selection, never a match. The reader does not parse edge flags
+    or ``[get_ports S]``, so the SDC lines an edge- or port-qualified entry
+    corresponds to land in ``unchecked`` and their inferred absence is
+    suppressed by the caller, exactly as before."""
     requested: dict[_Key, list[int]] = defaultdict(list)
     for entry in entries or []:
         for side in ("setup", "hold"):
-            key = (side, entry["from"], entry.get("through"), entry["to"])
+            key = (
+                side,
+                _entry_selector(entry, "from"),
+                entry.get("from_edge"),
+                entry.get("through"),
+                _entry_selector(entry, "to"),
+                entry.get("to_edge"),
+            )
             requested[key].append(entry[side])
     unmatched: dict[_Key, list[dict[str, Any]]] = defaultdict(list)
     for cmd in commands:
         if cmd["cmd"] != _COMMAND:
             continue
-        key = (cmd["bound"], cmd["from"], cmd.get("through"), cmd["to"])
+        key = (cmd["bound"], cmd["from"], None, cmd.get("through"), cmd["to"], None)
         if cmd["value"] in requested[key]:
             requested[key].remove(cmd["value"])
         else:
@@ -74,8 +103,8 @@ def compare_multicycle(
 
     rows = []
     for key, values in requested.items():
-        side, source, through, target = key
-        subject = f"{source} -> {target}"
+        side, source, from_edge, through, target, to_edge = key
+        subject = f"{_qualified(source, from_edge)} -> {_qualified(target, to_edge)}"
         if through is not None:
             subject += f" through {through}"
         for cmd, value in zip_longest(unmatched[key], values):

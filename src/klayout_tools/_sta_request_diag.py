@@ -13,8 +13,12 @@ from typing import Literal
 
 from .post_route_sta_errors import PostRouteStaError
 
-#: Top-level keys ``run_sta`` reads (``schema`` is always allowed). Anything
-#: else is rejected (issue #5065) rather than silently dropped.
+#: Top-level keys ``run_sta`` accepts: the fields it reads (``schema`` is
+#: always allowed on top of these), plus ``_comment`` -- the inert annotation
+#: of issue #2822, which ``klt sta`` accepts like ``klt synthesize`` and
+#: ``klt place-and-route`` do (#10036). It is never read or echoed; any JSON
+#: value goes, and it is part of the hashed request like every other field.
+#: Anything else is rejected (issue #5065) rather than silently dropped.
 KNOWN_REQUEST_FIELDS = (
     "def",
     "verilog",
@@ -27,6 +31,7 @@ KNOWN_REQUEST_FIELDS = (
     "geometry_source",
     "macros",
     "sdc_check",
+    "_comment",
 )
 
 #: The flag that attaches a ``klt extract --spef`` SPEF's parasitics to pins:

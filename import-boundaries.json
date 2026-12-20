@@ -1623,6 +1623,7 @@
         "klayout_tools.cli.sta_cmd",
         "klayout_tools._sta_clock_transition",
         "klayout_tools._sta_clock_uncertainty",
+        "klayout_tools._sta_false_paths",
         "klayout_tools._sta_generated_clocks",
         "klayout_tools._sta_io_delay_clock",
         "klayout_tools._sta_multicycle",
