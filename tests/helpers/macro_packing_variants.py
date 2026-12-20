@@ -91,6 +91,10 @@ def space() -> dict:
 def unrouted(doc: dict) -> dict:
     """The same case with no routing space declared: the absent-constraint control."""
     del doc["routing"]
+    for block in doc["footprints"]:
+        for shape in shapes(doc, block):
+            for port in shape.get("ports", []):
+                port.pop("access_sides", None)
     return doc
 
 

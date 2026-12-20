@@ -217,7 +217,7 @@ def load_routing(
     """``routing`` as a case declares it, or an empty space when it has none."""
     raw = doc.get("routing")
     if raw is None:
-        return Routing()
+        raw = {}
     if not isinstance(raw, dict):
         _fail("invalid_routing", "routing must be an object")
     unknown = sorted(set(raw) - {"access_nm", "channels", "corridors_nm"})
@@ -226,13 +226,9 @@ def load_routing(
     access = raw.get("access_nm")
     if access is not None and (not _is_int(access) or access <= 0):
         _fail("invalid_routing", "routing.access_nm must be a positive integer")
-    pinned = any(
-        port.access_sides
-        for fp in footprints.values()
-        for shape in fp.shapes
-        for port in shape.ports
-    )
-    if pinned and access is None:
+    if access is None and any(
+        shape.has_pin_access for fp in footprints.values() for shape in fp.shapes
+    ):
         _fail("invalid_routing", "a port with access_sides needs routing.access_nm")
     return Routing(
         access,

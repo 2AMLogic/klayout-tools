@@ -104,9 +104,11 @@ All lengths are integer nanometres in the case's frame.
   verifier exits `2` with `invalid_routing`. Its area joins the area proof.
 - **Pin access.** A port may declare `access_sides`, a subset of `left`,
   `right`, `bottom`, `top`, in the rectangle's own frame; the case then needs
-  `routing.access_nm`. On each permitted side the pin has a window
-  `access_nm` deep and `2 × access_nm` wide, centred on the pin and outside
-  the rectangle. The rectangle's first orientation moves the window as it
+  a positive `routing.access_nm` even if only a named variant declares sides.
+  Every orientation listed for that rectangle must be one of `none`,
+  `mirror_x`, `mirror_y`, or `rotate_180`. On each permitted side the pin
+  has a window `access_nm` deep and `2 × access_nm` wide, centred on the pin
+  and outside the rectangle. The first orientation moves the window as it
   moves a leaf and renames its side: `mirror_x` and `rotate_180` swap left and
   right, `mirror_y` and `rotate_180` swap bottom and top. The pin is
   reachable when one permitted side's window lies inside the core, if the

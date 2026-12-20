@@ -408,11 +408,9 @@ def test_corridors_join_the_area_proof_and_the_outcomes_stay_distinct(tmp_path):
     ],
 )
 def test_malformed_routing_space_gives_no_verdict(tmp_path, routing, code, message):
-    doc = fixtures.space()
+    doc = fixtures.unrouted(fixtures.space())
     doc["regions_nm"] = {"decoder": [15, 15, 25, 25]}
     doc["routing"] = routing
-    for shape in fixtures.shapes(doc, "ana"):
-        shape["ports"][0].pop("access_sides")
     case = fixtures.manifest(tmp_path / "case.json", doc)
     proc = fixtures.verify(case, DENSE)
     assert (proc.returncode, proc.stdout) == (2, "")

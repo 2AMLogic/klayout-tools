@@ -99,6 +99,11 @@ class Variant:
     # A sealed alternative can omit geometry while retaining its default inventory.
     leaves: tuple[Leaf, ...] | None = None
 
+    @property
+    def has_pin_access(self) -> bool:
+        """Whether any port on this rectangle declares an access window."""
+        return any(port.access_sides for port in self.ports)
+
 
 # --- validators ----------------------------------------------------------------
 

@@ -36,7 +36,7 @@ from __future__ import annotations
 import csv
 import json
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -276,38 +276,32 @@ def _footprints(doc: dict) -> dict[str, Footprint]:
             layout=_layout(entry.get("layout"), where),
             ports=_ports(entry.get("ports"), where, width, height),
             leaves=_leaves(entry.get("leaves"), where, width, height) or (),
+            flexible=entry.get("flexible", False),
         )
-        out[footprint_id] = (
-            replace(fp, flexible=True) if _flexible(entry, fp, where) else fp
-        )
+        _validate_shapes(fp, where)
+        out[footprint_id] = fp
     return out
 
 
-def _flexible(entry: dict, fp: Footprint, where: str) -> bool:
-    """``flexible``: the group is placed and judged by the leaves of its rectangle.
-
-    Each rectangle it may take then needs leaves, read under an orientation
-    that keeps a rectangle's spans.
-    """
-    flexible = entry.get("flexible", False)
-    if not isinstance(flexible, bool):
+def _validate_shapes(fp: Footprint, where: str) -> None:
+    """Validate geometry that depends on the rectangle's orientation."""
+    if not isinstance(fp.flexible, bool):
         _fail("invalid_flexible", f"{where}.flexible must be true or false")
-    if not flexible:
-        return False
-    bare = [v.name for v in fp.shapes if not v.leaves]
-    if bare:
-        _fail(
-            "invalid_flexible",
-            f"{where}: rectangle '{bare[0]}' of a flexible group declares no leaves",
-        )
-    turned = [v.name for v in fp.shapes if not set(v.orientations) <= set(ORIENTATIONS)]
-    if turned:
-        _fail(
-            "invalid_orientations",
-            f"{where}: rectangle '{turned[0]}' declares an orientation other "
-            f"than {', '.join(ORIENTATIONS)}",
-        )
-    return True
+    for shape in fp.shapes:
+        if fp.flexible and not shape.leaves:
+            _fail(
+                "invalid_flexible",
+                f"{where}: rectangle '{shape.name}' of a flexible group "
+                "declares no leaves",
+            )
+        if not (fp.flexible or shape.has_pin_access):
+            continue
+        if not set(shape.orientations).issubset(ORIENTATIONS):
+            _fail(
+                "invalid_orientations",
+                f"{where}: rectangle '{shape.name}' declares an orientation other "
+                f"than {', '.join(ORIENTATIONS)}",
+            )
 
 
 def _fixed(doc: dict, footprints: dict[str, Footprint]) -> dict[str, tuple[int, int]]:
