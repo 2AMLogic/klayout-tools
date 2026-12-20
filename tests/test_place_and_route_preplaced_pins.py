@@ -81,9 +81,19 @@ SUBSET_PLACED = _def(_pin("clk"), *(_pin(f"\\{p}") for p in PORTS[1:-1]))
 # `_stage_script_lines` script text
 # --------------------------------------------------------------------------- #
 
+#: Issue #10034's timing-coverage metric, which every constrained stage now
+#: emits right after the clock inventory; spelled apart to fit one source line.
+_COVERAGE_METRIC = (
+    "utl::metric_integer timing__unclocked__registers "
+    "[expr {[llength [all_registers]] - "
+    "[llength [all_registers -clock [all_clocks]]]}]\n"
+)
+
 #: The ``place`` stage script exactly as generated before issue #8293, for
-#: ``_place_script``'s own arguments (captured from the pre-change tree).
-_PRE_CHANGE_GOLDEN = """\
+#: ``_place_script``'s own arguments (captured from the pre-change tree), plus
+#: the coverage metric above.
+_PRE_CHANGE_GOLDEN = (
+    """\
 read_db in.odb
 read_liberty l.lib
 set_dont_use {sky130_fd_sc_hd__lpflow_*}
@@ -115,7 +125,9 @@ foreach port [list clk] {
     utl::metric_float clock__period_ns__$key [get_property $clk period]
     utl::metric_integer clock__registers__$key [llength [all_registers -clock $clk]]
 }
-puts "===KLT_SETUP_VIOLATIONS_BEGIN==="
+"""
+    + _COVERAGE_METRIC
+    + """puts "===KLT_SETUP_VIOLATIONS_BEGIN==="
 report_check_types -max_delay -recovery -clock_gating_setup -violators -format end
 puts "===KLT_SETUP_VIOLATIONS_END==="
 puts "===KLT_HOLD_VIOLATIONS_BEGIN==="
@@ -124,6 +136,7 @@ puts "===KLT_HOLD_VIOLATIONS_END==="
 write_def /tmp/x/top.place.def
 write_db out.odb
 """
+)
 GOLDEN_LINES = _PRE_CHANGE_GOLDEN.splitlines()
 PLACE_PINS = "place_pins -hor_layers met3 -ver_layers met2"
 

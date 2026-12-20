@@ -16,6 +16,9 @@ Producers:
   and the row-rail fallback caveat (issue #1985), composed by
   :func:`_response_warnings`;
 - the antenna-repair skip caveat (:func:`_antenna_repair_warnings`);
+- what the declared clocks do not cover (:func:`clock_warnings`): an
+  unconstrained run's skipped passes (issue #5672) and the registers no
+  declared clock reaches (issue #10034, :func:`unclocked_registers_warning`).
 - the KLayout layer-map caveat (issue #4481) is composed by
   :func:`klayout_tools.place_and_route_layer_map.layer_map_warnings`, not
   here;
@@ -37,6 +40,7 @@ import os
 from typing import Any
 
 from . import _liberty_warnings
+from .place_and_route_clock import ClockConstraints
 from .place_and_route_power_audit import (
     power_delivery_warnings as power_delivery_warnings,
 )
@@ -46,6 +50,51 @@ from .place_and_route_power_audit import (
 from .place_and_route_script import (
     _antenna_diode_absent as _antenna_diode_absent,
 )
+from .place_and_route_unconstrained import unconstrained_warnings
+
+
+def unclocked_registers_warning(stage: dict[str, Any]) -> list[str]:
+    """Issue #10034: registers no in-flow clock reaches, counted at the last
+    completed ``stage`` (its ``unclocked_registers`` inventory field).
+
+    The usual cause is a divided clock driven by a register -- a toggle
+    flip-flop's Q -- that ``constraints.generated_clocks`` does not declare.
+    Nothing in the flow times them, so every timing field reads clean
+    without covering that domain; the entry says so, with the count, and
+    points at the request field that closes it. ``[]`` when none are
+    reported, which is also the case for an unconstrained run (its own
+    entry already says nothing was timed)."""
+    count = stage.get("unclocked_registers")
+    if not count:
+        return []
+    registers = "register" if count == 1 else "registers"
+    return [
+        f"{count} {registers} reached the '{stage['name']}' stage with no clock "
+        "reaching its clock pin in the in-flow constraints -- typically a divided "
+        "clock driven by a register (a toggle flip-flop's Q) that "
+        "request.constraints.generated_clocks does not declare. repair_timing "
+        "leaves their paths alone, clock_tree_synthesis gives them no clock "
+        "tree, and the post-route corner sweep (corners[], "
+        "worst_setup_slack_ns, worst_hold_slack_ns) and spef_sta exclude "
+        "them: timing_coverage.corner_sweep_excludes_unclocked_registers is "
+        "true, so setup_violation_count 0 does not cover this domain. Declare "
+        "the clock with constraints.generated_clocks (docs/cli/place-and-route."
+        "md, 'Generated clocks')."
+    ]
+
+
+def clock_warnings(
+    target_stage: str, clocks: ClockConstraints, stage: dict[str, Any]
+) -> list[str]:
+    """What the declared clocks do not cover: an unconstrained run's skipped
+    passes (:func:`~klayout_tools.place_and_route_unconstrained.
+    unconstrained_warnings`) and, issue #10034, the registers no clock
+    reaches at the last completed ``stage``
+    (:func:`unclocked_registers_warning`)."""
+    return [
+        *unconstrained_warnings(target_stage, clocks.port, clocks.period_ns),
+        *unclocked_registers_warning(stage),
+    ]
 
 
 def _antenna_repair_warnings(

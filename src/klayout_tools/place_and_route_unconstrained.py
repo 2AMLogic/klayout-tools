@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 
 from .place_and_route_base import STAGE_ORDER
+from .place_and_route_clock import ClockConstraints
 from .place_and_route_timing_repair import TimingRepairMargins
 
 
@@ -64,13 +65,21 @@ def unconstrained_warnings(
 def cts_stage_lines(
     unconstrained: bool,
     buf_cell: str,
-    ports: tuple[str, ...],
+    clocks: ClockConstraints,
     wire_rc_lines: list[str],
     output_dir: str,
     hdl_toplevel: str,
     margins: TimingRepairMargins | None = None,
 ) -> list[str]:
     """Only clock nets with registered fanout are candidates for TritonCTS (#1506).
+
+    A clock's root net is the one its source pin drives: the port's net for a
+    root clock, the declared pin's net for a generated clock (issue #10034),
+    so a divider register's Q net gets a real tree instead of whatever fanout
+    buffering ``repair_design`` happened to insert. ``-clk_nets`` names the
+    roots explicitly once more than one root clock exists or any generated
+    clock is declared; a lone root clock is left for TritonCTS to find, as
+    before.
 
     ``repair_timing -hold`` also carries the requested ``-setup_margin``/
     ``-hold_margin`` flags (issue #8464): the setup margin protects the
@@ -89,7 +98,8 @@ def cts_stage_lines(
         ]
     # TritonCTS tokenizes a space-separated string. Tcl list quoting adds literal
     # braces around bus-bit names such as clk[1], which OpenDB cannot find.
-    net_filter = ' -clk_nets [join $klt_cts_nets " "]' if len(ports) > 1 else ""
+    explicit_roots = len(clocks.ports) > 1 or bool(clocks.generated)
+    net_filter = ' -clk_nets [join $klt_cts_nets " "]' if explicit_roots else ""
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
@@ -97,7 +107,15 @@ def cts_stage_lines(
         "foreach clk [all_clocks] {",
         "    if {[llength [all_registers -clock $clk]] > 0} {",
         "        set term [[ord::get_db_block] findBTerm [get_name $clk]]",
-        "        lappend klt_cts_nets [[$term getNet] getName]",
+        # A generated clock has no port of its own: its declared pin is the root.
+        '        if {$term eq "NULL"} {',
+        "            foreach pin [get_property $clk sources] {",
+        "                lappend klt_cts_nets "
+        "[get_full_name [get_nets -of_objects $pin]]",
+        "            }",
+        "        } else {",
+        "            lappend klt_cts_nets [[$term getNet] getName]",
+        "        }",
         "    }",
         "}",
         "if {[llength $klt_cts_nets] > 0} {",

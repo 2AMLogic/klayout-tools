@@ -9,6 +9,7 @@ import pytest
 
 from klayout_tools import place_and_route
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_clock import ClockConstraints
 from klayout_tools.place_and_route_request import _validate_constraints
 from klayout_tools.place_and_route_script import _clock_lines
 from klayout_tools.place_and_route_unconstrained import unconstrained_warnings
@@ -99,9 +100,14 @@ def test_route_stage_has_no_clock_dependent_difference():
     unconstrained = _stage_lines("route")
     assert "clock_tree_synthesis" not in "\n".join(unconstrained)
     assert "detailed_route" in "\n".join(unconstrained)
-    # The constrained route stage differs only by its clock lines.
+    # The constrained route stage differs only by its clock lines and the
+    # timing-coverage metric (issue #10034), which an unconstrained run has no
+    # clock to measure.
     constrained = _stage_lines("route", clock_period_ns=10.0)
-    clock_lines = _clock_lines(None, 10.0)
+    clock_lines = [
+        *_clock_lines(None, 10.0),
+        *ClockConstraints(period_ns=10.0).coverage_lines(),
+    ]
     assert [ln for ln in constrained if ln not in clock_lines] == unconstrained
 
 
