@@ -9,6 +9,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import (
     sim_batch_cancel,
+    sim_batch_observer,
     sim_set,
     sim_set_member,
     sim_set_runtime,
@@ -441,3 +442,15 @@ def test_receipt_confirms_allocation_only_for_its_own_job(tmp_path):
     assert not receipt_confirms_allocation(str(path), "b")
     path.write_text(json.dumps({"job_id": "a"}))
     assert not receipt_confirms_allocation(str(path), "a")
+
+
+def test_attach_observer_can_track_a_job_without_a_launch_callback(tmp_path):
+    receipt = tmp_path / "batch-receipt.json"
+    receipt.write_text(json.dumps({"job_id": "job-1", "allocation_confirmed": True}))
+    attached = []
+    observer = sim_batch_observer.JobObserver("member", on_attached=attached.append)
+
+    with sim_batch_observer.observe_batch_jobs(observer):
+        sim_batch_observer.notify_attached("job-1", str(receipt))
+
+    assert attached == ["job-1"]
