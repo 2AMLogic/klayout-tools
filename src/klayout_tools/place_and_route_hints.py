@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_reports import parse_global_route_congestion
@@ -51,6 +52,23 @@ def grt_hint(stage: str, streams: str, stdout: str) -> str | None:
         f"max V {congestion['max_vertical_overflow']}); worst layer {worst} "
         f"with overflow {layers[worst]['total_overflow']}"
     )
+
+
+def pin_access_hint(stage: str, streams: str, warnings: Sequence[str]) -> str | None:
+    """``None``, or the pre-flight's pin-access warning when a ``route``
+    stage failed with ``DRT-0218`` and the pre-flight had flagged an
+    excluded-access risk (issue #10010).
+
+    Either alone is not a diagnosis -- an excluded pin shape does not prove
+    a net fails to route, and ``DRT-0218`` has other causes -- so the hint
+    is attached only when both pieces of evidence are present, and says
+    "possible". ``warnings`` is the run's slice from
+    :mod:`klayout_tools.place_and_route_pin_access`; with no risk flagged
+    it is empty and the error message is byte-identical to a pre-#10010 one.
+    """
+    if stage != "route" or not warnings or "DRT-0218" not in streams:
+        return None
+    return f"possible DRT-0218 cause, flagged at pre-flight: {warnings[0]}"
 
 
 #: Appended to ``place_and_route_request.py``'s netlist-not-found error: how
