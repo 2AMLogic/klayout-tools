@@ -52,8 +52,8 @@ def test_run_sta_false_path_edges_single_corner(tmp_path, monkeypatch):
     report = run_sta(request_path)
 
     script = scripts[0]
-    assert "set_false_path -rise_from [get_ports a_in]" in script
-    assert "set_false_path -fall_from [get_ports b_in]" in script
+    assert "set_false_path -rise_from [dict get $klt_ports_by_name a_in]" in script
+    assert "set_false_path -fall_from [dict get $klt_ports_by_name b_in]" in script
     assert "set_false_path -from" not in script
     # after the I/O delays, before every report -- the #2968 seam
     assert script.index("set_input_delay") < script.index("set_false_path -rise_from")
@@ -91,7 +91,10 @@ def test_run_sta_false_path_edges_multi_corner_every_session(tmp_path, monkeypat
     report = run_sta(request_path)
 
     assert len(scripts) == 2
-    assert all("set_false_path -rise_from [get_ports a_in]" in s for s in scripts)
+    assert all(
+        "set_false_path -rise_from [dict get $klt_ports_by_name a_in]" in s
+        for s in scripts
+    )
     # corner-invariant: hoisted once, never repeated per corner
     assert report["false_path_edges"] == _CUTS
     assert all("false_path_edges" not in entry for entry in report["corners"])
@@ -337,7 +340,7 @@ def test_live_engine_false_path_edges_cut_one_edge_and_keep_the_other_timed(
         pdk_variant="sky130A",
     )
     script = (cut_dir / ".klt" / "sta" / "sta_sampler.tcl").read_text()
-    assert "set_false_path -rise_from [get_ports clk_in]" in script
+    assert "set_false_path -rise_from [dict get $klt_ports_by_name clk_in]" in script
     assert "-fall_from" not in script
     assert cut["false_path_edges"] == [{"port": "clk_in", "edge": "rise"}]
     assert cut["worst_hold_slack_ns"] >= 0 and cut["hold_violation_count"] == 0

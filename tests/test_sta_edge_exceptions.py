@@ -2,8 +2,8 @@
 offline halves: the ``multicycle_paths[]`` validator and its qualified
 resolution/emission/measurement block, the edge-specific
 ``constraints.false_path_edges`` validator, emitter and port check, the
-response/error text of a qualified entry, and the SDC drift reader's take on
-one. The ``run_sta`` integration (stubbed engine) and the pinned-engine
+response/error text of a qualified entry. The ``run_sta`` integration
+(stubbed engine) and the pinned-engine
 clock-as-data regression live in ``test_sta_edge_exceptions_run.py``; the
 #6921 block every unqualified request still generates byte for byte is
 covered by ``test_sta_multicycle*.py``."""
@@ -29,8 +29,11 @@ from klayout_tools.post_route_sta_multicycle import (
     multicycle_response,
     no_timed_path_error,
 )
-from test_post_route_sta import _BOUNDARY_INPUT_DELAYS, _BOUNDARY_OUTPUT_DELAYS
-from test_sdc_check import _block
+from test_post_route_sta import (
+    _BOUNDARY_INPUT_DELAYS,
+    _BOUNDARY_OUTPUT_DELAYS,
+    _run_generated_tcl,
+)
 from test_sta_multicycle import _ENTRY, _MALFORMED_SELECTORS, _mcperr_block
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -89,16 +92,25 @@ def test_port_selectors_and_edges_normalize_as_requested():
     }
 
 
-def test_a_null_qualifier_is_an_absent_one():
-    (entry,) = validate_multicycle_paths(
-        {
-            "multicycle_paths": [
-                {**_ENTRY, "from_port": None, "from_edge": None, "to_port": None}
-            ]
-        }
-    )
-    assert "from_port" not in entry and "from_edge" not in entry
-    assert entry["from"] == "ff_fb"
+@pytest.mark.parametrize("side", ["from", "to"])
+@pytest.mark.parametrize("selector, port", [("ff", None), (None, "clk"), (None, None)])
+def test_both_selector_keys_are_rejected_even_if_null(side, selector, port):
+    entry = {**_ENTRY, side: selector, f"{side}_port": port}
+    with pytest.raises(
+        PostRouteStaError, match=f"must not give both {side} and {side}_port"
+    ):
+        validate_multicycle_paths({"multicycle_paths": [entry]})
+
+
+@pytest.mark.parametrize("side", ["from", "to"])
+def test_null_port_selector_is_rejected(side):
+    entry = {key: value for key, value in _ENTRY.items() if key != side}
+    with pytest.raises(
+        PostRouteStaError, match=rf"\[0\]\.{side}_port must be a non-empty"
+    ):
+        validate_multicycle_paths(
+            {"multicycle_paths": [{**entry, f"{side}_port": None}]}
+        )
 
 
 @pytest.mark.parametrize(
@@ -106,7 +118,6 @@ def test_a_null_qualifier_is_an_absent_one():
     [
         ({**_ENTRY, "from_port": "clk_in"}, "must not give both from and from_port"),
         ({**_ENTRY, "to_port": "q_out"}, "must not give both to and to_port"),
-        ({**_ENTRY, "from": None, "from_port": None}, "[0].from must be a non-empty"),
         (
             {"from": "ff_a", "to_edge": "fall", "setup": 2, "hold": 1},
             "[0].to must be a non-empty",
@@ -137,7 +148,7 @@ def test_each_side_names_exactly_one_selector_and_a_real_edge(entry, message):
         validate_multicycle_paths({"multicycle_paths": [entry]})
 
 
-@pytest.mark.parametrize("bad_edge", ["", "Rise", "both", 1, [], {}])
+@pytest.mark.parametrize("bad_edge", [None, "", "Rise", "both", 1, [], {}])
 @pytest.mark.parametrize("key", ["from_edge", "to_edge"])
 def test_edge_must_be_the_string_rise_or_fall(bad_edge, key):
     with pytest.raises(PostRouteStaError, match="must be 'rise' or 'fall'"):
@@ -407,8 +418,8 @@ def test_false_path_edge_lines_follow_the_plain_cuts_and_are_port_checked():
     )
     assert lines[-3:] == [
         "set_false_path -from [get_ports a_in]",
-        "set_false_path -rise_from [get_ports a_in]",
-        r"set_false_path -fall_from [get_ports cfg\[3\]]",
+        "set_false_path -rise_from [dict get $klt_ports_by_name a_in]",
+        r"set_false_path -fall_from [dict get $klt_ports_by_name cfg\[3\]]",
     ]
     text = "\n".join(lines)
     assert text.count("false_path_edge a_in {input inout bidirect}") == 1
@@ -445,52 +456,25 @@ def test_false_path_edge_port_check_errors_name_the_field():
     )
 
 
-# -- SDC drift: a qualified entry is compared by selector and edge ------------ #
-
-
-def _drift(tmp_path, sdc_lines, entry):
-    (validated,) = validate_multicycle_paths({"multicycle_paths": [entry]})
-    return _block(tmp_path, "\n".join(sdc_lines), clocks=[], multicycle=[validated])
-
-
-_PLAIN_PAIR = [
-    "set_multicycle_path -from a -to b -setup 4",
-    "set_multicycle_path 3 -hold -from a -to b",
-]
-
-
-def test_sdc_drift_never_matches_an_unqualified_line_to_a_qualified_entry(tmp_path):
-    out = _drift(
-        tmp_path,
-        _PLAIN_PAIR,
-        {"from": "a", "to": "b", "setup": 4, "hold": 3, "from_edge": "rise"},
-    )
-    assert out["status"] == "drift" and out["unchecked"] == []
-    assert {(r["sdc_value"], r["request_value"]) for r in out["mismatches"]} == {
-        (None, 4),
-        (None, 3),
-        (4, None),
-        (3, None),
-    }
-    assert {r["subject"] for r in out["mismatches"]} == {"a (rise) -> b", "a -> b"}
-
-
-def test_sdc_drift_edge_flag_lines_stay_unchecked_without_a_false_absence(tmp_path):
-    edged = [
-        "set_multicycle_path -rise_from a -to b -setup 4",
-        "set_multicycle_path 3 -hold -rise_from a -to b",
+def test_false_path_edges_use_the_checked_literal_port_object(tmp_path):
+    names = {"pi_clk": "clk", "pi_a": "{port", "pi_b": "sp ace"}
+    dirs = {port: "input" for port in names}
+    lines = [
+        "proc all_inputs {} { return {pi_clk pi_a pi_b} }",
+        "proc all_outputs {} { return {} }",
+        "proc set_false_path {args} { lappend ::klt_calls $args }",
     ]
-    entry = {"from": "a", "to": "b", "setup": 4, "hold": 3, "from_edge": "rise"}
-    out = _drift(tmp_path, edged, entry)
-    assert out["status"] == "match" and out["mismatches"] == []
-    assert [u["command"] for u in out["unchecked"]] == ["set_multicycle_path"] * 2
-    # ... while a qualified entry the SDC lacks entirely is still reported
-    absent = _drift(tmp_path, [], entry)
-    assert [r["request_value"] for r in absent["mismatches"]] == [4, 3]
-
-
-def test_sdc_drift_compares_a_port_selector_by_its_name(tmp_path):
-    out = _drift(
-        tmp_path, _PLAIN_PAIR, {"from_port": "a", "to_port": "b", "setup": 4, "hold": 3}
+    lines += post_route_sta._request_io_delay_lines(
+        "clk",
+        None,
+        None,
+        None,
+        None,
+        false_path_edges=[
+            {"port": "{port", "edge": "rise"},
+            {"port": "sp ace", "edge": "fall"},
+        ],
     )
-    assert out["status"] == "match" and out["mismatches"] == []
+    done = _run_generated_tcl(tmp_path, names, dirs, lines)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "CALLS {{-rise_from pi_a} {-fall_from pi_b}}" in done.stdout

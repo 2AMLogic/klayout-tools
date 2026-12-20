@@ -155,14 +155,14 @@ def _validate_endpoint(entry: dict[str, Any], field: str, side: str) -> dict[str
     over the same bounded selector grammar -- plus ``{from_edge: ...}`` when
     the edge is qualified. A side naming neither key keeps the #6921
     ``.from must be a non-empty selector string`` error."""
-    selector, port = entry.get(side), entry.get(f"{side}_port")
-    if selector is not None and port is not None:
-        raise PostRouteStaError(f"{field} must not give both {side} and {side}_port")
-    key = f"{side}_port" if selector is None and port is not None else side
+    port_key = f"{side}_port"
+    if side in entry and port_key in entry:
+        raise PostRouteStaError(f"{field} must not give both {side} and {port_key}")
+    key = port_key if port_key in entry else side
     validated = {key: _validate_selector(entry.get(key), f"{field}.{key}")}
-    edge = entry.get(f"{side}_edge")
-    if edge is not None:
-        validated[f"{side}_edge"] = _validate_edge(edge, f"{field}.{side}_edge")
+    edge_key = f"{side}_edge"
+    if edge_key in entry:
+        validated[edge_key] = _validate_edge(entry[edge_key], f"{field}.{edge_key}")
     return validated
 
 

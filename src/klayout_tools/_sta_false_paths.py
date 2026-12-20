@@ -14,9 +14,10 @@ emits both) and :mod:`klayout_tools.post_route_sta` share one definition.
 it may not name the primary clock port (that would untime every register).
 ``false_path_edges`` cuts only the paths one edge (``rise`` | ``fall``) of
 one top-level port launches -- ``set_false_path -rise_from`` /
-``-fall_from [get_ports <port>]`` -- so it *may* name the clock port: a
-clock-as-data sampler whose data transition lands in the capture window on
-one edge only gets that edge cut, and the opposite-edge check stays timed.
+``-fall_from`` on the checked literal port object -- so it *may* name the
+clock port: a clock-as-data sampler whose data transition lands in the
+capture window on one edge only gets that edge cut, and the opposite-edge
+check stays timed.
 """
 
 from __future__ import annotations
@@ -133,12 +134,14 @@ def _validate_false_path_edges(
 def _false_path_edge_lines(
     false_path_edges: list[dict[str, str]] | None,
 ) -> list[str]:
-    """``set_false_path -rise_from|-fall_from [get_ports <port>]`` per
-    ``constraints.false_path_edges`` entry, in request order, after the
-    ``false_path_from`` cuts (issue #10036). Nothing when unset."""
+    """Cut each requested edge using the exact port object checked earlier.
+
+    Emit in request order after the plain false-path cuts (issue #10036).
+    Nothing when unset.
+    """
     return [
         f"set_false_path -{entry['edge']}_from "
-        f"[get_ports {_tcl_literal(entry['port'])}]"
+        f"[dict get $klt_ports_by_name {_tcl_literal(entry['port'])}]"
         for entry in false_path_edges or ()
     ]
 

@@ -5835,6 +5835,8 @@ When a cited STA run reports multicycle exceptions, its check and item 5
 citation carry `detail.applied_exceptions`. The block identifies the STA
 request by `request_sha256` and lists each reporting corner with the
 `index`, `from`, `through`, `to`, `setup` and `hold` of its applied paths.
+Port selectors appear as `from_port` or `to_port`, and any edge qualifiers
+are preserved as `from_edge` and `to_edge`.
 A missing digest or malformed path list appears as `null`. Corners without
 entries contribute no row. Item 5 also carries this detail when exactly one
 of its passing STA citations reports exceptions. Each citation retains its
