@@ -24,9 +24,17 @@
   `--submit-only`. A final confirmed pending job
   reports `not_launched` when retry passes are exhausted, regardless of
   scheduler timing.
-  A refused or unsupported queued-only withdrawal keeps the outstanding
-  job IDs for recovery. An interruption during backoff leaves the retry
-  unspent. A capacity code raised by the run cancels the job the
+  A refused queued-only withdrawal keeps the outstanding job IDs for
+  recovery. A provisioner without `cancel-queued` (its parser answers
+  `unknown argument`; error code `batch_cancel_unsupported`; the fleet side is
+  tracked in #10053) makes the stall retry client groundwork only: a capacity
+  refusal raised by the run still re-submits the member as before, leaving
+  the refused job queued, and a returned refusal or poll timeout keeps its
+  job IDs, with a notice on stderr either way. The recovery message says
+  `--capacity-retries` withdraws the job itself only against a provisioner
+  that supports it. A re-attached job's allocation evidence is checked before
+  every paid launch attempt, including after a refusal's backoff. An
+  interruption during backoff leaves the retry unspent. A capacity code raised by the run cancels the job the
   refused launch left queued the same way. When the set closes a member,
   queued shards stop before publishing a job or launching it, including with
   retries disabled. If a descriptor upload is already in flight, its job ID

@@ -55,6 +55,14 @@ CANCEL_NOTHING_TO_CANCEL_CODE = "batch_cancel_nothing_to_cancel"
 #: for ``launch`` refusals (the script exits ``1`` for every one of them).
 _NOTHING_TO_CANCEL_MARKER = "nothing to cancel"
 
+#: Machine-readable ``error.code`` when the provisioner does not know the
+#: queued-only withdrawal verb (``cancel-queued``): its argument parser answers
+#: ``unknown argument: cancel-queued (try --help)`` and exits 2. The fleet
+#: dependency is tracked in issue #10053.
+CANCEL_UNSUPPORTED_CODE = "batch_cancel_unsupported"
+
+_UNSUPPORTED_MARKER = "unknown argument: cancel-queued"
+
 _FAILED_TERMINATION = re.compile(r"\bcould not terminate (i-[a-z0-9]+)(?=\s|[.,:]|$)")
 
 _S3_READ_ERROR = re.compile(
@@ -242,7 +250,11 @@ def cancel_job_with_destination(
 
 
 def withdraw_queued_job(request: dict[str, Any], job_id: str) -> None:
-    """Require an acknowledgement from the fleet's atomic cancel-queued verb."""
+    """Require an acknowledgement from the fleet's atomic cancel-queued verb.
+
+    A provisioner that does not know the verb raises
+    :data:`CANCEL_UNSUPPORTED_CODE`; the manual ``cancel`` verb is never a
+    substitute, because it also terminates a running instance."""
     _, result = _run_cancel(request, job_id, "cancel-queued", None)
     if failed := _FAILED_TERMINATION.findall(result.stderr or ""):
         raise SimError(f"fleet could not terminate {', '.join(failed)}")
@@ -335,8 +347,12 @@ def _nothing_to_cancel(
 
 def _classify_cancel_failure(stderr: str, _returncode: int) -> str | None:
     """:data:`CANCEL_NOTHING_TO_CANCEL_CODE` when the failed cancel's stderr
-    is the provisioner's "nothing to cancel" refusal, else ``None`` (every
-    other failure stays unclassified, as with ``launch``)."""
+    is the provisioner's "nothing to cancel" refusal,
+    :data:`CANCEL_UNSUPPORTED_CODE` when its parser rejects ``cancel-queued``,
+    else ``None`` (every other failure stays unclassified, as with
+    ``launch``)."""
     if _NOTHING_TO_CANCEL_MARKER in stderr:
         return CANCEL_NOTHING_TO_CANCEL_CODE
+    if _UNSUPPORTED_MARKER in stderr:
+        return CANCEL_UNSUPPORTED_CODE
     return None

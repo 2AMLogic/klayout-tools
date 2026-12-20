@@ -47,11 +47,14 @@ def _pending_job_advice(job_id: str) -> str:
     instance), and on a saturated fleet the recovery that ran was a cancel
     followed by a fresh submit, while ``--attach`` waits on a job no instance
     boots. Name the status read, the cancel and the fresh submit -- a set's
-    own ``--capacity-retries`` does both itself."""
+    own ``--capacity-retries`` does both itself, but only against a
+    provisioner with queued-only withdrawal (``cancel-queued``, issue #10053);
+    with any other the job stays queued for the manual recovery."""
     return (
         f"check it with klt sim --job-status {job_id}; cancel it with "
         f"klt sim --cancel {job_id}, then submit the request again -- a set's "
-        "--capacity-retries does this itself"
+        "--capacity-retries does this itself only when the fleet's provisioner "
+        "supports queued-only withdrawal (cancel-queued, klayout-tools#10053)"
     )
 
 

@@ -43,6 +43,10 @@ _CAPPED_INTERRUPTED_GRACE_S = 300.0
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
 
+class _AllocationIdentified(Exception):
+    """An instance for the re-attached job was identified before a paid launch."""
+
+
 def _resume_attach_config(config: _ConfigT, grace_s: float) -> _ConfigT:
     """``config`` with the interrupted grace shortened to ``grace_s`` for a
     resumed re-attach (issues #5371, #5459). A job still ``interrupted``
@@ -158,18 +162,30 @@ def _launch_attached_if_unlaunched(
     (issue #9729), or ``(None, None)`` when no launch was needed."""
     from .sim_batch import _read_status, _run_subprocess, launch_job
 
+    def identified() -> bool:
+        return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
+
+    def gated(state: str) -> None:
+        # ``launch_job`` reports "launching" before every paid command, also
+        # after a refusal's backoff, when a sibling may have listed the instance.
+        if state == "launching" and identified():
+            raise _AllocationIdentified
+        notify(state)
+
     run = runner if runner is not None else _run_subprocess
     status = _read_status(config, job_id, run)
-    if status is not None or sim_batch_receipt.attached_allocation_confirmed(
-        config, job_id, *record
-    ):
+    if status is not None or identified():
         notify("launched")
         return None, None
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_job(
-        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
-    )
+    try:
+        observed = launch_job(
+            config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
+        )
+    except _AllocationIdentified:
+        notify("launched")  # keep polling the original job; never launch it again
+        return None, None
     launched_at = now()
     notify("launched")
     sys.stderr.write(

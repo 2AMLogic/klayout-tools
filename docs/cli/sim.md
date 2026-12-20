@@ -2482,7 +2482,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   or the shard's `batch-shards.json` entry. An instance seen while checking
   another request on the same fleet counts, even if the owning member already
   returned or the shard attaches later and subsequent inventories omit it.
-  This includes launches made by `--submit-only` and by a shard retry.
+  This includes launches made by `--submit-only` and by a shard retry. A
+  re-attached shard checks that evidence again before every paid launch
+  attempt, including after a capacity refusal's backoff, and keeps polling
+  the original job once an instance has been identified.
   On `--resume` the worker keeps a
   confirmed job even if its harness still reports `pending` or the fleet
   inventory temporarily omits its instance.
@@ -2495,7 +2498,17 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   operation. It must refuse if a launch or allocation won the race, prevent a
   later launch of a withdrawn job, and return JSON with the matching `job_id`
   and `state: "cancelled"` on success. A provisioner that only offers manual
-  `cancel` cannot perform this retry. The member retains the outstanding IDs.
+  `cancel` cannot perform this retry, and the client never substitutes that
+  verb, which also terminates a running instance. The fleet side is tracked in
+  [#10053](https://github.com/2AMLogic/klayout-tools/issues/10053), so a stall
+  retry is client groundwork until a compatible provisioner revision is
+  verified. Against a provisioner whose parser answers `unknown argument:
+  cancel-queued` (error code `batch_cancel_unsupported`) a member whose run
+  raised a capacity refusal is still re-submitted, as before this verb, and
+  the refused job stays queued for `klt sim --cancel <job id>`. A returned
+  report that carried a refusal or a poll timeout ends the pass instead. Either
+  way a notice on stderr names the jobs left queued, and the member retains
+  the outstanding IDs.
   After confirmed withdrawal, the worker announces the pass on stderr
   (`klt sim: <request>: batch job <id> did not launch within <N>s (still
   pending); cancelled <id> and re-submitting the member (retry 1 of 3) in

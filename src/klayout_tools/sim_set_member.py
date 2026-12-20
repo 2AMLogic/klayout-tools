@@ -340,6 +340,10 @@ def _withdraw_for_retry(
             tracker.admit_dispatch()
             cancel(path, job_id)
         except Exception as cause:
+            if getattr(cause, "code", None) == _cancel_unsupported_code():
+                return _without_withdrawal(
+                    path, tracker, signal, pending, index, number
+                )
             tracker.hold_pending(pending[index:])
             raise SimError(
                 f"could not withdraw batch job {job_id} ({cause}); "
@@ -348,6 +352,48 @@ def _withdraw_for_retry(
             ) from cause
         tracker.on_state(job_id, CANCELLED_STATE)
     return pending, number
+
+
+def _cancel_unsupported_code() -> str:
+    from .sim_batch_cancel import CANCEL_UNSUPPORTED_CODE
+
+    return CANCEL_UNSUPPORTED_CODE
+
+
+def _without_withdrawal(
+    path: str,
+    tracker: _ShardTracker,
+    signal: RetrySignal,
+    pending: list[str],
+    index: int,
+    number: int,
+) -> tuple[list[str], int | None]:
+    """The member's provisioner has no queued-only withdrawal (issue #10053).
+
+    A launch refusal raised by the run keeps the retry it always had: submit
+    the request again and leave the refused job queued, since the manual
+    ``cancel`` verb would also terminate a job that started meanwhile. The
+    scan then ignores the left job, which no later launch of this member
+    waits on. A returned report (a reported refusal or a poll timeout) was
+    never retried before the stall retry existed, so it ends the pass and
+    keeps the outstanding job IDs."""
+    left = pending[index:]
+    refused = signal == "launch_refusal"
+    action = "re-submitting without withdrawing" if refused else "not re-submitting"
+    print(
+        f"klt sim: notice: {path}: the fleet's provisioner does not support "
+        f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
+        f"{', '.join(left)}; cancel a job that stays queued with "
+        "klt sim --cancel <job id>",
+        file=sys.stderr,
+        flush=True,
+    )
+    if not refused:
+        tracker.hold_pending(left)
+        return left, None
+    for job_id in left:
+        tracker.on_awaiting_retry(job_id, True)
+    return pending[:index], number
 
 
 def _announce_capacity_retry(
