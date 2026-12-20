@@ -11,6 +11,17 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-20
 
+- **PR #10018**: feat: model routing space and pin access in the macro-packing search
+- **PR #10030**: fix(netlist): add xschem's stock devices library to the search path
+- **PR #10025**: fix: verify global routing detours around blocked macro interiors
+- **PR #10028**: fix: sim waveform_vectors accepts device currents; failed writes warn
+- **PR #10027**: feat: resume partially launched split deck submissions
+- **PR #10019**: feat: warn when the signal range closes standard-cell pin access
+- **Issue #10004** (closed): [Epic #8890] Phase 4: model routing space and pin access in packing search
+- **Issue #10029** (closed): klt netlist: stock devices/ symbols are unresolved with a resolved PDK and no project rcfile
+- **Issue #10026** (closed): klt sim: options.waveform_vectors cannot name a .save @dev[param] device current, and the failed write is silent (waveform: null, status pass, no diagnostic)
+- **Issue #9979** (closed): sim decks (split): resume --submit-only from a partially launched shard map, reusing the corner contract
+- **Issue #10010** (closed): place-and-route: diagnose excluded standard-cell pin access before detailed routing
 - **PR #10024**: fix(sim): stop reading #branch current vectors as step references
 - **PR #10013**: feat: bound local OpenROAD stages with a request timeout
 - **PR #10021**: fix: name failing antenna repair and keep its congestion report
