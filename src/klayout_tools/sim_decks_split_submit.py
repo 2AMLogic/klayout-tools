@@ -22,8 +22,8 @@ that already holds a map (resuming a partially launched map is issue
 so a map that cannot be written fails the submit with nothing uploaded or
 launched. A shard whose submit or launch then fails ends the submit with an
 error naming the shard and the map, which is kept as it stands.
-:func:`refuse_report_out` is the one check the run cannot make itself: the
-caller's ``--report-out`` destination, which must not be that map.
+The caller's ``--report-out`` destination must not be that map. The split
+submit owns the output directory from the occupied-map check through launch.
 
 :mod:`sim_decks` imports this module lazily, inside its ``--submit-only``
 branch; this module imports :mod:`sim_decks` at load time.
@@ -49,8 +49,8 @@ from . import (
     sim_decks_batch,
     sim_decks_split,
 )
+from .output_lock import hold_output_dir
 from .sim_errors import SimError
-from .sim_request_overrides import _with_max_units_override
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
@@ -95,6 +95,7 @@ def submit(
     *,
     outdir: str,
     artifacts_dir: str | None,
+    report_out: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for the deck list ``request``: the one job's
     receipt, or :func:`submit_split`'s when the split cap cuts the list.
@@ -103,7 +104,13 @@ def submit(
     ``batch-receipt.json`` is written."""
     slices = sim_decks_split.plan_slices(request, units)
     if len(slices) > 1:
-        return submit_split(request, slices, request_dir=request_dir, outdir=outdir)
+        return submit_split(
+            request,
+            slices,
+            request_dir=request_dir,
+            outdir=outdir,
+            report_out=report_out,
+        )
     files, worker_request = sim_decks.stage_deck_job(request, request_dir=request_dir)
     return sim_decks_batch._submit_decks_batch_only(
         request, files, worker_request, artifacts_dir=artifacts_dir
@@ -116,6 +123,7 @@ def submit_split(
     *,
     request_dir: str,
     outdir: str,
+    report_out: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for the ``slices`` of ``request``: the sharded
     submission receipt of :func:`sim_batch_async.submit_only`, its
@@ -125,67 +133,27 @@ def submit_split(
     dispatcher folds the flag into ``batch.capacity_wait_s`` before this
     runs, and a submit returns no report to carry the flag's provenance.
     """
+    map_path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
+    _refuse_report_out(report_out, map_path)
     prepared = _prepare(request, slices, request_dir=request_dir)
     _refuse_capped_concurrency(prepared)
-    map_path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
-    if os.path.lexists(map_path):
-        raise _occupied(map_path)
-    manifest, jobs = _record(request, prepared, outdir, map_path)
-    _launch(manifest, prepared, jobs, map_path)
+    with hold_output_dir(outdir):
+        if os.path.lexists(map_path):
+            raise _occupied(map_path)
+        manifest, jobs = _record(request, prepared, outdir, map_path)
+        _launch(manifest, prepared, jobs, map_path)
     return _receipt(request, prepared, jobs, map_path)
 
 
-def refuse_report_out(
-    request_path: str,
-    report_out: str | None,
-    *,
-    outdir: str | None,
-    max_units_per_job: int | None,
-) -> None:
-    """Refuse a ``--report-out`` that resolves to the shard map a
-    ``--submit-only`` of the deck list at ``request_path`` writes (issue
-    #9978): the submitted receipt is written to it after the launch and
-    would replace the only map ``--attach`` can read, so it is refused
-    before anything is uploaded.
-
-    ``outdir`` is ``-o`` as given -- the map is the one under the deck
-    output directory it resolves to -- and ``max_units_per_job`` the CLI
-    override. The list is planned as the run plans it, so only a list that
-    really splits is refused, and a request this cannot plan (not a deck
-    list, or one the run will reject) is left to the run.
-    """
-    if not report_out:
-        return
-    request_dir = os.path.dirname(os.path.abspath(request_path))
-    map_path = os.path.join(
-        sim_decks.resolve_deck_outdir(outdir, request_dir),
-        sim_batch.BATCH_SHARDS_FILENAME,
-    )
-    if os.path.realpath(report_out) != os.path.realpath(map_path):
-        return
-    try:
-        splits = _splits(request_path, request_dir, max_units_per_job)
-    except (SimError, sim_batch.BatchError):
-        return
-    if splits:
+def _refuse_report_out(report_out: str | None, map_path: str) -> None:
+    """Check the caller's receipt destination against the actual split map."""
+    if report_out and os.path.realpath(report_out) == os.path.realpath(map_path):
         raise SimError(
             f"--report-out '{report_out}' is the shard map this --submit-only "
             f"writes ('{map_path}'): the submitted receipt would replace the only "
             "map --attach can read. Pass another --report-out path",
             code=REPORT_OUT_COLLISION_CODE,
         )
-
-
-def _splits(request_path: str, request_dir: str, max_units_per_job: int | None) -> bool:
-    """Whether the deck list at ``request_path`` is cut into several jobs
-    under its split cap, planned the way :func:`sim.run_sim` plans it."""
-    from .sim import load_request
-
-    request = _with_max_units_override(load_request(request_path), max_units_per_job)
-    units = sim_decks.plan_deck_units(
-        request, request_dir=request_dir, allow_worker_form=False
-    )
-    return len(sim_decks_split.plan_slices(request, units)) > 1
 
 
 def _prepare(

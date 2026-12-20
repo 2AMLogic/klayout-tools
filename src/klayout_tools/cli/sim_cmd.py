@@ -60,7 +60,6 @@ from .sim_measurement_text import print_measurement_head, print_monte_carlo
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
-from .sim_report_out import _refuse_map_report_out as _refuse_map_report_out
 from .sim_report_out import _write_report_out as _write_report_out
 
 EXIT_PASS = 0
@@ -137,7 +136,7 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )
-    return _refuse_map_report_out(args)
+    return None
 
 
 def run(args: argparse.Namespace) -> int:
@@ -181,6 +180,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             pdk_root=getattr(args, "pdk_root", None),
             collect_partial=getattr(args, "collect_partial", False),
             timeout_s=getattr(args, "timeout_s", None),
+            report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
         return emit_error("sim", str(exc), args.format, code=exc.code)

@@ -31,6 +31,8 @@
   holds a `batch-shards.json`, which is left untouched (resuming a partially
   launched map is issue #9979); and `batch_shard_manifest_unwritable` when
   the map cannot be written, in which case nothing is uploaded or launched.
+  The split submit holds the output-directory lock through its final map
+  write; a competing run receives `outdir_locked`.
   A slice the profile refuses for capacity waits out its budget with the
   "waiting for capacity" lines (issue #9976), and a wait that ends
   unlaunched fails the submit with the refusal's own code, naming the slice

@@ -372,18 +372,19 @@ def test_an_unsplit_deck_list_keeps_writing_its_receipt_wherever_it_points(
     assert len(fleet.specs) == 1
 
 
-def test_the_report_out_check_leaves_other_requests_to_the_run(tmp_path):
-    """A request the check cannot plan as a deck list is not refused: the
-    run reports whatever is wrong with it, as before."""
+def test_the_report_out_check_leaves_other_requests_to_the_run(tmp_path, capsys):
+    """A malformed corner request receives its own error from the run."""
     corner = tmp_path / "grid.json"
     corner.write_text(json.dumps({"netlist": "tb.spice", "corners": {}}))
+    out = tmp_path / "out"
 
-    split_submit.refuse_report_out(
-        str(corner),
-        str(tmp_path / "out" / _MAP),
-        outdir=str(tmp_path / "out"),
-        max_units_per_job=1,
+    code = main(
+        _submit_args(str(corner), "1", "-o", str(out), "--report-out", str(out / _MAP))
     )
+
+    assert code == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error.get("code") != split_submit.REPORT_OUT_COLLISION_CODE
 
 
 def _occupy(map_path: Path, kind: str) -> None:

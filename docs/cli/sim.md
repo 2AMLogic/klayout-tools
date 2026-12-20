@@ -1889,7 +1889,9 @@ replace the only map `--attach` can read), and an output directory that already
 holds a `batch-shards.json` (`batch_shard_manifest_exists`: use a new `-o`;
 resuming a partially launched map is
 [#9979](https://github.com/2AMLogic/klayout-tools/issues/9979), and the
-existing map is left untouched). A map that cannot be written fails the submit
+existing map is left untouched). The split submit owns its output directory
+through the last map write; a concurrent run on that directory fails with
+`outdir_locked`. A map that cannot be written fails the submit
 (`batch_shard_manifest_unwritable`) with nothing uploaded or launched. A slice
 the profile refuses for capacity waits out its `capacity_wait_s` with the
 "waiting for capacity" lines of "Capacity refusal and `batch_no_capacity`"; a
