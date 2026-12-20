@@ -40,6 +40,7 @@ def test_match_with_hash_and_comments(tmp_path):
     )
     assert out["status"] == "match"
     assert out["mismatches"] == [] and out["unchecked"] == []
+    assert out["unchecked_supported_count"] == 0
     assert out["path"]["content_hash"].startswith("sha256:")
 
 
@@ -151,6 +152,7 @@ def test_run_sta_attaches_block_only_when_requested(tmp_path, monkeypatch):
     )
     out = run_sta(_request(tmp_path, sdc_check={"path": "c.sdc"}))
     assert out["sdc_drift"]["status"] == "match"
+    assert out["sdc_drift"]["unchecked_supported_count"] == 0
 
 
 _UNCHECKED_SDC = (
@@ -179,6 +181,7 @@ def test_unchecked_forms_only_suppress_inferred_absence(tmp_path, parsed_period)
             ("create_clock", "set_input_delay", "set_output_delay"), 1
         )
     ]
+    assert result["unchecked_supported_count"] == 3
     if parsed_period is None:
         assert result["mismatches"] == []
         assert result["status"] == "match"
@@ -216,6 +219,7 @@ def test_unchecked_uncertainty_keeps_parsed_sdc_only_value(tmp_path):
     )
     result = _block(tmp_path, sdc, clock_uncertainty={"setup_ns": 0.1})
     assert [u["line"] for u in result["unchecked"]] == [2]
+    assert result["unchecked_supported_count"] == 1
     assert result["mismatches"] == [
         {
             "command": "set_clock_uncertainty",
@@ -285,3 +289,132 @@ def test_per_port_delay_coverage_is_specific_to_port_bound_and_clock(
         assert m["request_value"] == entry[f"{m['bound']}_ns"]
         if explicit == "wrong":
             assert (m["sdc_clock"], m["request_clock"]) == ("clk", "dqs")
+
+
+def test_getter_names_keep_literal_bus_brackets():
+    commands, unchecked = parse_sdc(
+        "set_input_delay  -clock clk -min 0.15 [get_ports data[3]]\n"
+        "set_output_delay -clock clk -max 0.60 [get_ports q[0]]\n"
+        "set_clock_uncertainty -setup 0.1 [get_clocks clk[0]]\n"
+        "create_clock -period 2.0 [get_ports clk[0]]\n"
+        "set_input_delay -clock clk \\\n  -max 0.3 [get_ports mem[1][0]]\n"
+    )
+    assert unchecked == []
+    assert [(c["cmd"], c["subject"], c["line"]) for c in commands] == [
+        ("set_input_delay", "data[3]", 1),
+        ("set_output_delay", "q[0]", 2),
+        ("set_clock_uncertainty", "clk[0]", 3),
+        ("create_clock", "clk[0]", 4),
+        ("set_input_delay", "mem[1][0]", 5),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "set_input_delay 0.15 -clock clk [get_ports {data[3]}]",
+        "set_input_delay 0.15 -clock clk [get_ports data[3] q[0]]",
+        "set_input_delay 0.15 -clock clk [get_ports data[3]",
+        "set_input_delay 0.15 -clock clk [get_ports [get_pins data[3]]]",
+        "set_input_delay 0.15 -clock clk [expr 1 + 2]",
+        "set_clock_uncertainty 0.1 [get_clocks {clk[0]}]",
+        "create_clock -period 2.0 [get_ports clk]]",
+    ],
+)
+def test_getter_forms_the_reader_cannot_bound_stay_unchecked(line):
+    commands, unchecked = parse_sdc(line)
+    assert commands == []
+    assert unchecked == [
+        {
+            "command": line.split()[0],
+            "line": 1,
+            "reason": "unsupported option or argument form",
+        }
+    ]
+
+
+_BUS_SDC = (
+    "create_clock -name clk -period 2.0 [get_ports clk]\n"
+    "create_clock -name clk_pix -period 2.0 [get_ports clk_pix]\n"
+    "set_input_delay  -clock clk_pix -min 0.15 [get_ports data[3]]\n"
+    "set_output_delay -clock clk     -max 0.60 [get_ports q[0]]\n"
+)
+_BUS_DELAYS = dict(
+    clocks=[*CLOCKS, {"port": "clk_pix", "period_ns": 2.0}],
+    input_delays={"data[3]": {"min_ns": 0.15, "clock": "clk_pix"}},
+    output_delays={"q[0]": {"max_ns": 0.6}},
+)
+
+
+def test_bus_bit_delays_match_then_report_drift_with_subject_and_line(tmp_path):
+    ok = _block(tmp_path, _BUS_SDC, **_BUS_DELAYS)
+    assert ok["status"] == "match"
+    assert ok["mismatches"] == [] and ok["unchecked"] == []
+    assert ok["unchecked_supported_count"] == 0
+    changed = _block(
+        tmp_path,
+        _BUS_SDC,
+        **{**_BUS_DELAYS, "output_delays": {"q[0]": {"max_ns": 0.7}}},
+    )
+    assert changed["status"] == "drift"
+    assert all(
+        (m["command"], m["subject"], m["bound"], m["sdc_value"], m["request_value"])
+        == ("set_output_delay", "q[0]", "max", 0.6, 0.7)
+        for m in changed["mismatches"]
+    )
+    (sourced,) = [m for m in changed["mismatches"] if "line" in m]
+    assert sourced == {
+        "command": "set_output_delay",
+        "subject": "q[0]",
+        "bound": "max",
+        "sdc_value": 0.6,
+        "request_value": 0.7,
+        "line": 4,
+    }
+    changed = _block(
+        tmp_path,
+        _BUS_SDC,
+        **{
+            **_BUS_DELAYS,
+            "input_delays": {"data[3]": {"min_ns": 0.25, "clock": "clk_pix"}},
+        },
+    )
+    (sourced,) = [m for m in changed["mismatches"] if "line" in m]
+    assert (sourced["subject"], sourced["line"], sourced["sdc_value"]) == (
+        "data[3]",
+        3,
+        0.15,
+    )
+    assert sourced["request_value"] == 0.25
+
+
+def test_unchecked_supported_count_counts_only_checked_subset_commands(tmp_path):
+    out = _block(
+        tmp_path,
+        "create_clock -period 2.0 [get_ports clk]\n"
+        "set_input_delay 1 -add_delay -clock clk [all_inputs]\n"
+        "set_output_delay 1.0 [all_outputs]\n"
+        "set_clock_transition 0.15 [get_clocks clk]\n",
+    )
+    assert [(u["line"], u["reason"]) for u in out["unchecked"]] == [
+        (2, "unsupported option or argument form"),
+        (3, "unsupported option or argument form"),
+        (4, "command not in the checked subset"),
+    ]
+    assert out["unchecked_supported_count"] == 2
+    assert out["status"] == "match"
+
+
+def test_parsed_drift_stays_visible_beside_unchecked_lines(tmp_path):
+    out = _block(
+        tmp_path,
+        "create_clock -period 2.5 [get_ports clk]\n"
+        "set_input_delay $v -clock clk [all_inputs]\n"
+        "set_case_analysis 0 mode\n",
+        input_delay_ns=4.0,
+    )
+    assert out["status"] == "drift"
+    assert [(m["command"], m["sdc_value"]) for m in out["mismatches"]] == [
+        ("create_clock", 2.5)
+    ]
+    assert out["unchecked_supported_count"] == 1

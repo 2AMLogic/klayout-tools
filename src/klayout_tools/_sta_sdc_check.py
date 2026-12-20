@@ -7,7 +7,9 @@ small **pure-Python** reader -- no Tcl is executed, nothing reaches OpenSTA, the
 SDC is never a constraint source -- and compares the supported commands
 (``create_clock``, ``set_input_delay``, ``set_output_delay``,
 ``set_clock_uncertainty`` and ``set_multicycle_path``) with the request. Other commands
-and unsupported forms appear by name in ``unchecked``.
+and unsupported forms appear by name in ``unchecked``; the response counts the
+supported ones among them as ``unchecked_supported_count``, because ``status``
+is ``match`` whenever no *parsed* command disagrees (issue #10037).
 
 Drift is data, not a gate: the response block is informational and the exit
 code is unaffected. Split out of ``post_route_sta.py`` (per-file size ratchet,
@@ -28,7 +30,7 @@ from ._sta_sdc_multicycle import compare_multicycle, parse_multicycle
 from .post_route_sta_errors import PostRouteStaError
 
 _TOLERANCE = 1e-9
-_TOKEN = re.compile(r"\[[^\]]*\]|\S+")
+_TOKEN = re.compile(r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]|\S+")
 _SUPPORTED = (
     "create_clock",
     "set_input_delay",
@@ -391,7 +393,9 @@ def sdc_drift_block(
     multicycle: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The response's ``sdc_drift`` block: file identity + hash, each
-    mismatch, every unchecked command, and ``status`` (``match``/``drift``)."""
+    mismatch, every unchecked command, ``unchecked_supported_count`` (how
+    many of those are a supported command the reader could not read) and
+    ``status`` (``match``/``drift``)."""
     try:
         with open(sdc_path, "rb") as handle:
             raw = handle.read()
@@ -440,6 +444,9 @@ def sdc_drift_block(
         },
         "mismatches": mismatches,
         "unchecked": unchecked,
+        "unchecked_supported_count": sum(
+            entry["command"] in _SUPPORTED for entry in unchecked
+        ),
         "status": "drift" if mismatches else "match",
     }
 

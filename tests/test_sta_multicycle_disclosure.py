@@ -64,6 +64,26 @@ def test_sdc_multicycle_matching_and_mismatch_values(tmp_path):
         )
 
 
+def test_sdc_multicycle_get_pins_selector_keeps_bus_brackets(tmp_path):
+    entry = {**ENTRY, "through": "mux/Z[0]"}
+    lines = [
+        "set_multicycle_path -from [get_pins bank/a[0]] -through [get_pins mux/Z[0]]"
+        " -to [get_pins ff*/D] -setup 4",
+        "set_multicycle_path 3 -hold -from [get_pins bank/a[0]] -to ff*/D"
+        " -through mux/Z[0]",
+    ]
+    out = drift(tmp_path, lines, [entry])
+    assert out["status"] == "match"
+    assert out["unchecked"] == [] and out["unchecked_supported_count"] == 0
+    (changed,) = drift(tmp_path, lines, [{**entry, "setup": 5}])["mismatches"]
+    assert (changed["bound"], changed["from"], changed["through"], changed["line"]) == (
+        "setup",
+        "bank/a[0]",
+        "mux/Z[0]",
+        1,
+    )
+
+
 def test_repeated_selection_and_optional_through(tmp_path):
     first = {"from": "a", "to": "b", "setup": 3, "hold": 2}
     second = {**first, "setup": 4}
