@@ -145,8 +145,8 @@ class _SetClock:
         tracker, scan = rt._ShardTracker, rt._MemberScheduler._scan_stalled
 
         class _Tracker(tracker):
-            def __init__(self) -> None:
-                super().__init__(clock=set_clock.clock.monotonic)
+            def __init__(self, *, inventory) -> None:
+                super().__init__(clock=set_clock.clock.monotonic, inventory=inventory)
 
             def on_state(self, job_id: str, state: str) -> None:
                 super().on_state(job_id, state)

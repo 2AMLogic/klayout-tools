@@ -106,6 +106,9 @@ def _pending_poll_interval(
         or observer.stall_retry_requested is None
     ):
         return interval_s
+    # A sibling may already have seen this job, even before its attachment.
+    if observer.on_inventory is not None:
+        observer.on_inventory(config, set())
     if observer.stall_retry_requested(job_id):
         from .sim_batch_cancel import withdrawal_state
 

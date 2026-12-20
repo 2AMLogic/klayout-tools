@@ -11,12 +11,16 @@ import contextlib
 import contextvars
 import re
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .sim_errors import ShardDispatchClosed
+
+if TYPE_CHECKING:
+    from .sim_batch import BatchConfig
 
 #: What a fleet probe reports through ``on_state`` when the inventory lists an
 #: instance for the job (``sim_batch_cancel.withdrawal_state``). It is never a
@@ -24,6 +28,23 @@ from .sim_errors import ShardDispatchClosed
 #: ``pending`` must not erase, even if the next inventory read omits the
 #: instance.
 INSTANCE_LISTED_STATE = "launched"
+
+
+class FleetAllocations:
+    """Positive instance sightings shared for the lifetime of one batch set."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen: dict[tuple[str, str, str | None], frozenset[str]] = {}
+
+    def observe(self, config: BatchConfig, listed: set[str]) -> frozenset[str]:
+        # These are the destination arguments to the fleet inventory command.
+        fleet = (config.provision_script, config.profile, config.region)
+        with self._lock:
+            seen = self._seen.get(fleet, frozenset())
+            if not listed.issubset(seen):
+                seen = self._seen[fleet] = seen.union(listed)
+            return seen
 
 
 @dataclass(frozen=True)
@@ -59,8 +80,8 @@ class JobObserver:
     on_attached: Callable[[str], None] | None = None
     #: Bind the job's durable record for inventory probes, including after polling.
     on_allocation_record: Callable[[str, Callable[[], None]], None] | None = None
-    #: Record the fleet snapshot and report whether it lists an active member job.
-    on_inventory: Callable[[set[str]], bool] | None = None
+    #: Remember sightings and report whether any active member job has been listed.
+    on_inventory: Callable[[BatchConfig, set[str]], bool] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -133,7 +154,11 @@ def notify_staged(job_id: str) -> None:
 
 
 def notify_attached(
-    job_id: str, receipt_path: str | None = None, *, allocated: bool = False
+    config: BatchConfig,
+    job_id: str,
+    receipt_path: str | None = None,
+    *,
+    allocated: bool = False,
 ) -> None:
     """Track a verified existing job before its first status read for stall retries.
 
@@ -152,6 +177,8 @@ def notify_attached(
         ):
             observer.on_launched(job_id, True)
         observer.on_attached(job_id)
+        if observer.on_inventory is not None:
+            observer.on_inventory(config, set())
 
 
 def report_launched(job_id: str, output: str | None) -> bool:

@@ -231,6 +231,8 @@ def _withdrawal_probe(path: str, tracker: _ShardTracker) -> Callable[[str], str 
     except (OSError, ValueError, SimError, sim_batch.BatchError):
         return lambda _job_id: None
 
+    tracker.on_inventory(config, set())
+
     def probe(job_id: str) -> str | None:
         state = withdrawal_state(
             config, job_id, sim_batch._run_subprocess, tracker.on_inventory
@@ -340,6 +342,9 @@ def _withdraw_for_retry(
                 state = probe(job_id)
                 if state != "pending":
                     raise SimError(f"fleet state is {state or 'unknown'}")
+            if tracker.refresh_allocations():
+                tracker.hold_pending(pending[index:])
+                return pending[index:], None
             tracker.admit_dispatch()
             cancel(path, job_id)
         except Exception as cause:

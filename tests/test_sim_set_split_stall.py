@@ -43,9 +43,9 @@ def test_deck_launch_budget_without_retries(tmp_path, monkeypatch, count, alloca
     run_one = sim_set._run_one
 
     class Tracker(original):
-        def __init__(self):
+        def __init__(self, *, inventory):
             self.now = 0.0
-            super().__init__(lambda: self.now)
+            super().__init__(lambda: self.now, inventory=inventory)
 
         def scan_stall(self, *args):
             self.now = 2 * BUDGET_S if past_budget.is_set() else 0.0
@@ -286,7 +286,7 @@ def test_pending_poll_remembers_a_sibling_after_it_disappears_from_inventory(tmp
     with sim_batch_observer.observe_batch_jobs(observer):
         sim_batch_unstarted._pending_poll_interval(config, "b", "pending", transport)
     tracker.on_state("a", "pending")
-    assert withdrawal_state(config, "a", transport, tracker.on_inventory) == "pending"
+    assert withdrawal_state(config, "a", transport, tracker.on_inventory) is None
     assert tracker.capacity_retry(1, "poll_timeout", BUDGET_S) == ([], None)
     assert tracker.outstanding_jobs == ["a", "b"]
 

@@ -2646,6 +2646,7 @@ def _run_batch_job(
             )
         submitted = _submitted_job_config(config, job_id, runner)
         sim_batch_observer.notify_attached(
+            config,
             job_id,
             receipt_path,
             allocated=sim_batch_receipt.shard_confirms_allocation(shard_record, job_id),

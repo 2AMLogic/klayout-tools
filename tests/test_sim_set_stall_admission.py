@@ -38,8 +38,8 @@ def test_stall_stops_poll_before_grace_expires(
         return now
 
     class ClockedTracker(sim_set_runtime._ShardTracker):
-        def __init__(self):
-            super().__init__(clock)
+        def __init__(self, *, inventory):
+            super().__init__(clock, inventory=inventory)
 
         def scan_stall(self, *args):
             result = super().scan_stall(*args)
@@ -175,8 +175,8 @@ def test_timeout_between_scheduler_scans_honors_the_elapsed_launch_budget(
         return now
 
     class ClockedTracker(sim_set_runtime._ShardTracker):
-        def __init__(self):
-            super().__init__(clock)
+        def __init__(self, *, inventory):
+            super().__init__(clock, inventory=inventory)
 
         def scan_stall(self, *args):
             if scanned.is_set() or self.pending_job() is None:

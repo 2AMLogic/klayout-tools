@@ -263,7 +263,7 @@ def withdrawal_state(
     config: sim_batch.BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
-    on_inventory: Callable[[set[str]], bool] | None = None,
+    on_inventory: Callable[[sim_batch.BatchConfig, set[str]], bool] | None = None,
 ) -> str | None:
     """Confirm a queued job has no live instance before authorizing withdrawal.
 
@@ -282,7 +282,7 @@ def withdrawal_state(
     except Exception:  # A failed inventory read cannot establish absence.
         return None
     listed = {job["job_id"] for job in inventory["jobs"]}
-    member_listed = on_inventory(listed - {None}) if on_inventory else False
+    member_listed = on_inventory(config, listed - {None}) if on_inventory else False
     if job_id in listed:
         return INSTANCE_LISTED_STATE
     if member_listed or None in listed:

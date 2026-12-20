@@ -1,12 +1,14 @@
 """Allocation evidence that a resumed corner request needs before withdrawal."""
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch, sim_batch_resume, sim_set
+from klayout_tools import sim, sim_batch, sim_batch_resume, sim_set, sim_set_member
+from klayout_tools.sim_batch_observer import FleetAllocations, current_job_observer
 from test_sim_batch import _CAPACITY_REFUSAL, _FakeClock
 from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_set_withdrawal_races import _clocked_polls, _ResumedBootFleet, _setup
@@ -186,3 +188,186 @@ def test_inventory_evidence_cannot_be_transferred_to_a_replacement(tmp_path, sha
         assert not sim_batch_receipt.shard_confirms_allocation(shard, "old")
     else:
         assert sim_batch_receipt.receipt_confirms_allocation(str(path), "new")
+
+
+def test_resumed_shard_remembers_inventory_seen_before_its_attach(
+    tmp_path, monkeypatch
+):
+    clock = _FakeClock()
+    fleet = _ResumedBootFleet(False, clock)
+    path = Path(_setup(tmp_path, monkeypatch, fleet, poll_timeout=0.3))
+    _clocked_polls(monkeypatch, clock)
+    monkeypatch.setattr(sim_batch, "_abortable_sleep", lambda _abort: clock.sleep)
+    monkeypatch.setattr(sim_batch_resume, "_STATUS_READ_BACKOFF_S", 0)
+    request = json.loads(path.read_text())
+    request["corners"] = {"temperature_c": [27, 50]}
+    request["batch"].update(max_units_per_job=1, max_concurrent_jobs=1)
+    path.write_text(json.dumps(request))
+    out = tmp_path / "out"
+    directory = out / "request"
+    sim.run_sim(str(path), artifacts_dir=str(directory), submit_only=True)
+    shard_map = directory / sim_batch.BATCH_SHARDS_FILENAME
+    first, later = [
+        row["job_id"] for row in json.loads(shard_map.read_text())["shards"]
+    ]
+    launches = fleet.argvs_matching("launch", "--apply")
+    probes = []
+    polling = None
+
+    def transport(argv, timeout):
+        nonlocal polling
+        if argv[-2].endswith("/status.json"):
+            polling = argv[-2].split("/")[-2]
+            if polling in (first, later) and polling not in fleet.cancelled:
+                return fake_completed('{"state":"pending"}')
+        if argv[1:3] == ["status", "--json"]:
+            probes.append(polling)
+            rows = [instance("i-later", later, AT)] if len(probes) == 1 else []
+            return fake_completed(json.dumps(inventory(*rows)))
+        return fleet(argv, timeout)
+
+    monkeypatch.setattr(sim_batch, "_run_subprocess", transport)
+    result = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(out),
+        resume=True,
+        capacity_wait_s=0.05,
+        capacity_retries=1,
+        sleep=lambda _: None,
+    )
+    assert probes[0] == first
+    assert not fleet.cancelled
+    assert fleet.argvs_matching("launch", "--apply") == launches
+    (entry,) = result["requests"]
+    assert set(entry["job_ids"]) == {first, later}
+    assert "capacity_retries" not in entry
+    (confirmed,) = [
+        row["job_id"]
+        for row in json.loads(shard_map.read_text())["shards"]
+        if row.get("allocation_confirmed")
+    ]
+    assert confirmed == later
+
+
+class _ConcurrentFleet(_ResumedBootFleet):
+    """Let the queued member probe first, while the listed member is polling."""
+
+    def __init__(self, clock):
+        super().__init__(False, clock)
+        self.jobs = {"request": [], "second": []}
+        self.listed = None
+        self.listed_during_poll = None
+        self.other_launched = threading.Event()
+        self.first_withdrawn = threading.Event()
+
+    def __call__(self, argv, timeout):
+        queued, sibling = self.jobs["request"], self.jobs["second"]
+        if argv[1] == "launch" and "--apply" in argv:
+            member = Path(current_job_observer().label).stem
+            self.jobs[member].append(argv[3])
+            if member == "second":
+                self.other_launched.set()
+        if argv[1:3] == ["status", "--json"]:
+            assert self.other_launched.wait(5)
+            if self.listed is None:
+                self.listed = sibling[0]
+                self.listed_during_poll = current_job_observer() is not None
+                return fake_completed(
+                    json.dumps(inventory(instance("i-second", self.listed, AT)))
+                )
+            return fake_completed(json.dumps(inventory()))
+        if argv[-2].endswith("/status.json"):
+            job = argv[-2].split("/")[-2]
+            if [job] == sibling[:1]:
+                assert self.first_withdrawn.wait(5)
+            if job in queued[:1] + sibling[:1] and job not in self.cancelled:
+                return fake_completed('{"state":"pending"}')
+        if argv[1] == "cancel" and argv[2] == queued[0]:
+            self.first_withdrawn.set()
+        return super().__call__(argv, timeout)
+
+
+@pytest.mark.parametrize(
+    "same_fleet", [True, False], ids=["same-fleet", "different-region"]
+)
+@pytest.mark.parametrize(
+    "poll_interval", [0.01, 0.3], ids=["poll-probe", "pre-cancel-probe"]
+)
+def test_inventory_seen_by_a_concurrent_member(
+    tmp_path, monkeypatch, same_fleet, poll_interval
+):
+    clock = _FakeClock()
+    fleet = _ConcurrentFleet(clock)
+    first = Path(_setup(tmp_path, monkeypatch, fleet, poll_timeout=0.3))
+    second = tmp_path / "second.json"
+    request = json.loads(first.read_text())
+    request["batch"]["poll_interval_s"] = poll_interval
+    first.write_text(json.dumps(request))
+    if not same_fleet:
+        request["batch"]["region"] = "us-west-2"
+    second.write_text(json.dumps(request))
+    _clocked_polls(monkeypatch, clock)
+    out = tmp_path / "out"
+    result = sim_set.run_sim_set(
+        [str(first), str(second)],
+        outdir=str(out),
+        capacity_wait_s=0.05,
+        capacity_retries=1,
+        max_in_flight=2,
+        sleep=lambda _: None,
+    )
+    queued, sibling = result["requests"]
+    original, replacement = fleet.jobs["request"]
+    assert fleet.listed == fleet.jobs["second"][0]
+    assert fleet.listed_during_poll == (poll_interval < 0.3)
+    assert original in fleet.cancelled and queued["job_ids"] == [replacement]
+    assert queued["capacity_retries"] == 1
+    if same_fleet:
+        assert fleet.jobs["second"] == [fleet.listed]
+        assert fleet.cancelled == {original}
+        assert (
+            sibling["job_ids"] == [fleet.listed] and "capacity_retries" not in sibling
+        )
+        receipt = json.loads((out / "second/batch-receipt.json").read_text())
+        assert (
+            receipt["job_id"] == fleet.listed
+            and receipt["allocation_confirmed"] is True
+        )
+    else:
+        other_queued, other_replacement = fleet.jobs["second"]
+        assert fleet.cancelled == {original, other_queued}
+        assert (
+            sibling["job_ids"] == [other_replacement]
+            and sibling["capacity_retries"] == 1
+        )
+
+
+def test_peer_lists_job_during_the_final_status_read(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    path = _setup(tmp_path, monkeypatch, _ResumedBootFleet(False, clock))
+    config = sim_batch.resolve_batch_config(
+        sim.load_request(path), corner_count=0, timeout_s=0, check_runner=False
+    )
+    allocations = FleetAllocations()
+    owner = sim_set._ShardTracker(inventory=allocations)
+    peer = sim_set._ShardTracker(inventory=allocations)
+    owner.on_job("booting")
+    checked_inventory = False
+
+    def transport(argv, timeout):
+        nonlocal checked_inventory
+        if argv[1:3] == ["status", "--json"]:
+            checked_inventory = True
+            return fake_completed(json.dumps(inventory()))
+        assert argv[-2].endswith("/booting/status.json")
+        if checked_inventory:
+            peer.on_inventory(config, {"booting"})
+        return fake_completed('{"state":"pending"}')
+
+    monkeypatch.setattr(sim_batch, "_run_subprocess", transport)
+    cancelled = []
+    pending, retry = sim_set_member._withdraw_for_retry(
+        path, owner, 1, "launch_refusal", lambda _path, job: cancelled.append(job), None
+    )
+    assert checked_inventory and not cancelled
+    assert retry is None and owner.outstanding_jobs == pending == ["booting"]

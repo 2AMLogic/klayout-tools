@@ -2479,7 +2479,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   instance is allocated. A successful launch can precede the first harness
   status write; an acknowledged launch stays under observation during boot.
   The client saves positive allocation evidence by job ID in the submit receipt
-  or the shard's `batch-shards.json` entry. This includes launches made by
+  or the shard's `batch-shards.json` entry. An instance seen while checking
+  another request on the same fleet counts, even if the owning shard attaches
+  later and subsequent inventory reads omit it. This includes launches made by
   `--submit-only` and by a shard retry. On `--resume` the worker keeps a
   confirmed job even if its harness still reports `pending` or the fleet
   inventory temporarily omits its instance.

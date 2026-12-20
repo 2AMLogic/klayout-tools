@@ -15,11 +15,14 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from .sim_batch_contract import BATCH_TERMINAL_STATES
-from .sim_batch_observer import INSTANCE_LISTED_STATE, JobObserver
+from .sim_batch_observer import INSTANCE_LISTED_STATE, FleetAllocations, JobObserver
 from .sim_errors import ShardDispatchClosed, SimError
+
+if TYPE_CHECKING:
+    from .sim_batch import BatchConfig
 
 RetrySignal = Literal["launch_refusal", "reported_refusal", "poll_timeout"]
 
@@ -48,7 +51,14 @@ class _ShardTracker:
     whether the set has closed the member -- each read and written under the
     one lock."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        inventory: FleetAllocations | None = None,
+    ) -> None:
+        self._inventory = inventory if inventory is not None else FleetAllocations()
+        self._fleet: BatchConfig | None = None
         self._lock = threading.Lock()
         self._clock = clock
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -124,17 +134,30 @@ class _ShardTracker:
         with self._lock:
             self._allocation_records[job_id] = persist
 
-    def on_inventory(self, listed: set[str]) -> bool:
+    def on_inventory(self, config: BatchConfig, listed: set[str]) -> bool:
+        with self._lock:
+            self._fleet = config
+        return self._confirm_listed(self._inventory.observe(config, listed), listed)
+
+    def refresh_allocations(self) -> bool:
+        """Replay sibling observations on the owning worker before withdrawal."""
+        with self._lock:
+            fleet = self._fleet
+        return fleet is not None and self.on_inventory(fleet, set())
+
+    def _confirm_listed(
+        self, seen: set[str] | frozenset[str], listed: set[str]
+    ) -> bool:
         """Remember instances for this member without reviving completed jobs."""
         writers = []
         with self._lock:
             active = False
-            for job_id in (listed & self._jobs.keys()) - self._historical_jobs:
+            for job_id in (seen & self._jobs.keys()) - self._historical_jobs:
                 job = self._jobs[job_id]
                 if job["last_state"] in BATCH_TERMINAL_STATES:
                     continue
                 active = True
-                if job["last_state"] == "pending":
+                if job_id in listed and job["last_state"] == "pending":
                     job.update(last_state=INSTANCE_LISTED_STATE, since=self._clock())
                 if not job.get("allocation_confirmed"):
                     job["allocation_confirmed"] = True
@@ -147,7 +170,7 @@ class _ShardTracker:
     def on_state(self, job_id: str, state: str) -> None:
         if state == INSTANCE_LISTED_STATE:
             self.on_job(job_id)
-            self.on_inventory({job_id})
+            self._confirm_listed({job_id}, {job_id})
             return
         with self._lock:
             job = self._jobs.setdefault(

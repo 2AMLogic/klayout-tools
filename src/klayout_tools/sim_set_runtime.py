@@ -16,6 +16,7 @@ from typing import Any
 
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S
 from .sim_batch_failure import BATCH_JOB_FAILED_CODE
+from .sim_batch_observer import FleetAllocations
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
 
 #: Report written in each member's assigned directory once collection succeeds.
@@ -232,7 +233,8 @@ class _MemberScheduler:
         self.poll_interval_s = poll_interval_s
         self.run_member = run_member
         self.capacity_retries = capacity_retries
-        self.trackers = [_ShardTracker() for _ in paths]
+        inventory = FleetAllocations()
+        self.trackers = [_ShardTracker(inventory=inventory) for _ in paths]
         self.results: list[dict[str, Any] | None] = [None] * len(paths)
         self.started: set[int] = set()
         self.abandoned: set[int] = set()

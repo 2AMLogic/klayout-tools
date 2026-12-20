@@ -20,6 +20,7 @@ from test_sim_batch import (
     _CAP_REFUSAL,
     _CAPACITY_REFUSAL,
     _batch_request,
+    _config,
     _FakeClock,
     _install_fake_batch_transport,
     _sim_report,
@@ -46,8 +47,8 @@ def _clocked_polls(monkeypatch, clock):
     """Use one simulated clock for the poller's and scheduler's deadlines."""
 
     class Tracker(sim_set_runtime._ShardTracker):
-        def __init__(self):
-            super().__init__(clock.monotonic)
+        def __init__(self, *, inventory):
+            super().__init__(clock.monotonic, inventory=inventory)
 
     monkeypatch.setattr(sim_set_runtime, "_ShardTracker", Tracker)
     monkeypatch.setattr(
@@ -451,6 +452,6 @@ def test_attach_observer_can_track_a_job_without_a_launch_callback(tmp_path):
     observer = sim_batch_observer.JobObserver("member", on_attached=attached.append)
 
     with sim_batch_observer.observe_batch_jobs(observer):
-        sim_batch_observer.notify_attached("job-1", str(receipt))
+        sim_batch_observer.notify_attached(_config(tmp_path), "job-1", str(receipt))
 
     assert attached == ["job-1"]
