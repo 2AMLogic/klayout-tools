@@ -174,16 +174,20 @@ _NO_REPORT_REASON = (
 )
 
 
-def clear_congestion_report(stage: str, output_dir: str, hdl_toplevel: str) -> None:
+def clear_congestion_report(
+    stage: str, output_dir: str, hdl_toplevel: str
+) -> str | None:
     """Remove any pre-existing ``*_route_congestion.rpt`` before the route
     stage launches OpenROAD, so a leftover report in a reused output directory
     can never be mistaken for this attempt's evidence (issue #6952)."""
     if stage != "route":
-        return
+        return None
+    path = congestion_report_path(output_dir, hdl_toplevel)
     try:
-        os.unlink(congestion_report_path(output_dir, hdl_toplevel))
+        os.unlink(path)
     except FileNotFoundError:
         pass
+    return path
 
 
 def route_failure_congestion(

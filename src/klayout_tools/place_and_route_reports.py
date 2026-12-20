@@ -8,6 +8,8 @@ import re
 import tempfile
 from typing import Any
 
+from .place_and_route_detour import detour_congestion
+
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
 # ``Layer: met1`` spelling. Retain all four identity fields: two violations
 # at the same coordinates can still differ in type, source, or layer.
@@ -310,6 +312,9 @@ def parse_congestion_report(
 def parse_global_route_congestion(stdout: str) -> dict[str, Any] | None:
     """Parse the first ``GRT-0096`` congestion table (and ``GRT-0014`` routed
     net count) from ``global_route -verbose`` output; ``None`` if absent."""
+    if "\nKLT_VERIFIED_GCELL_DETOUR\n" in stdout:
+        routed = _GRT_ROUTED_NETS_RE.search(stdout)
+        return detour_congestion(stdout, int(routed.group(1)) if routed else None)
     marker = stdout.find("Final congestion report:")
     if marker < 0:
         return None

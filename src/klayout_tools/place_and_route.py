@@ -47,11 +47,7 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_engine import (
-    count_violations,
-    openroad_version,
-    run_openroad,
-)
+from ._openroad_engine import count_violations, openroad_version
 from ._openroad_io import read_metrics, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
@@ -116,6 +112,7 @@ from .place_and_route_cell_libraries import _TAPCELL_CELLS as _TAPCELL_CELLS
 
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_deck_warnings import deck_warnings
+from .place_and_route_detour import run_stage
 from .place_and_route_fences import checked_fence_reports, fence_failure_context
 
 # The DEF->GDS merge subsystem (issue #1090/#438/#1032/#1029/#1488) lives in
@@ -1152,12 +1149,14 @@ def _run_single_corner(
             previous_hash = stage_hash
             continue
         logs_before = len(engine_logs)
-        _route_overflow.clear_congestion_report(stage, output_dir, hdl_toplevel)
+        report_path = _route_overflow.clear_congestion_report(
+            stage, output_dir, hdl_toplevel
+        )
 
-        completed = run_openroad(
+        completed = run_stage(
             script_path,
             metrics_path,
-            error_cls=PlaceAndRouteError,
+            report_path=report_path,
             threads=threads,
             engine_logs=engine_logs,
             repo_root=out_root,

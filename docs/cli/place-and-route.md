@@ -2099,34 +2099,43 @@ Records naming an individual layer remain available in `overflow_regions`
 and `overflow_by_region`. Another layer over the same macro can still carry
 the net.
 
-On either engine exit, a blocked edge produces the error code
-`route_blocked_gcell_overflow`, including when `route_allow_congestion` is
-true. The message names up to five nets, identifies edges inside macro
-footprints and in adjacent keep-out bands, and counts additional names in
-the 20-net detail list separately from those omitted. For example, two
-nets sharing one blocked edge of overflow 2 contribute one edge and two
-overflow units to the total. Each net's `edge_overflow_sum` is 2.
+When FastRoute marks a zero-capacity aggregate edge, klt gives OpenROAD's
+experimental CUGR solver one attempt from the same CTS checkpoint with the
+requested routing layers and capacity adjustments. Before detailed routing, klt
+requires a fresh, empty CUGR congestion report and checks each planar
+segment against FastRoute's adjusted capacity on its selected layer and
+direction. This uses a FastRoute grid initialized with no wire demand, so
+its OpenDB usage counts the tracks lost to blockages and adjustments.
+Pin-access vias can still reach the signal layers. Over-macro tracks with
+capacity remain usable.
 
-With `--resume`, a checkpoint written before this check replays the route
-stage. Earlier stages remain eligible for reuse.
+klt checks the guides again after antenna repair and requires a routed
+design. A verified detour reports zero global overflow. The CUGR run has
+its own retained engine log. Its fractional layer table uses a different
+schema, so the FastRoute layer breakdown is unavailable on this path.
 
-Regression, on the real engine: `tests/fixtures/place_and_route/
-blocked_gcell_macro_*.lef` are hard macros with `met2`-`met5` obstructed
-over the whole footprint and `met1` everywhere but two 3.5 um notches behind
-edge pins `L` and `R`, joined by one net. A 345 um square macro leaves the
-detour over its top edge within the engine's search: global routing takes
-it, both pins are reached with zero route DRC violations and no
-zero-capacity record. A 69 x 552 um macro puts the detour outside that
-search: the engine routes `n1` through the interior, ten zero-capacity
-segments, and klt refuses the route with the diagnostic. Both runs are
-`tests/test_place_and_route_blocked_gcell_live.py`'s `live_openroad`
-tests (`post-route-sta-live` lane); the stubbed-engine cases beside them are
-`tests/test_place_and_route_blocked_gcell.py`.
+If the solver cannot produce a verified detour, the original
+`route_blocked_gcell_overflow` diagnostic names the nets on the blocked
+edges. This also applies with `route_allow_congestion: true`. Up to five
+names appear in the message and up to 20 in
+`congestion.global_route.blocked_gcell_segments`. Two nets sharing one
+edge of overflow 2 contribute one edge and two units to the total. Each
+net's `edge_overflow_sum` is 2. With `--resume`, older route checkpoints
+replay while earlier matching stages remain eligible for reuse.
 
-The diagnostic works with the pinned OpenROAD version. Issue #10002 tracks
-the engine change needed to take a legal detour on a previously failing
-design. The single retry for each chip waits for a klt release carrying that
-routing fix. [sky130-riscv-soc #37](https://github.com/2AMLogic/sky130-riscv-soc/issues/37),
+On the pinned OpenROAD `26Q3-1510-g6cb3f2b704` with sky130A, FastRoute
+finds the detour around the 345 µm square macro on its first attempt.
+For the 69 × 552 µm fixture it reports ten blocked edges on `n1`.
+The checked CUGR route connects both edge pins with zero DRC violations.
+The 544 µm die-spanning wall cuts every eligible layer and produces the
+named diagnostic in both congestion modes. The engine-backed regression
+reads the tall fixture's final global segments from the route checkpoint.
+See `tests/test_place_and_route_blocked_gcell_live.py`.
+
+For the downstream retry, pin the klt version whose release notes announce
+the checked detour and use the pinned OpenROAD build above, the oldest
+verified for this path. Each chip has one retry.
+[sky130-riscv-soc #37](https://github.com/2AMLogic/sky130-riscv-soc/issues/37),
 [sky130-npu #43](https://github.com/2AMLogic/sky130-npu/issues/43).
 
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
@@ -3217,7 +3226,7 @@ live re-measurement above.
 | `route_layer_adjustments` | object \| omitted | Map a layer or inclusive layer range to a fractional reduction in global routing capacity. For example, `{"met1-met5": 0.2}` reserves 20% of the capacity on each layer from `met1` through `met5`. See [Global routing layers](#global-routing-layers). |
 | `route_clock_layers` | string \| omitted | Inclusive clock-net routing range in `"low-high"` form, for example `"met3-met5"`. The signal range still comes from `library.route_layers` or the platform default. |
 | `route_congestion_iterations` | integer \| omitted | `>= 1`; omitted emits no flag. Passed as `global_route -congestion_iterations <n>` (issue #4716). Accepted but unused when `target_stage` stops before `route`. |
-| `route_allow_congestion` | boolean \| omitted | Default `false` (no flag). `true` emits `global_route -allow_congestion` so the route stage continues past residual global-routing overflow (issue #4716); the final congestion report is still scraped into the response. It cannot carry a segment through a fully blocked GCell: such a route fails the stage with `route_blocked_gcell_overflow` whatever the engine's exit status (issue #10002, see "Fully blocked GCells"). |
+| `route_allow_congestion` | boolean \| omitted | Default `false` (no flag). `true` emits `global_route -allow_congestion` so the route stage continues past residual global-routing overflow (issue #4716); the final congestion report is still scraped into the response. A segment through a fully blocked GCell triggers a checked detour. An unresolved crossing fails with `route_blocked_gcell_overflow` (issue #10002, see "Fully blocked GCells"). |
 | `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |

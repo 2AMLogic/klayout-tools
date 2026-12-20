@@ -1027,6 +1027,7 @@
         "klayout_tools.place_and_route_deck_warnings",
         "klayout_tools.place_and_route_def_drcfill",
         "klayout_tools.place_and_route_def_syntax",
+        "klayout_tools.place_and_route_detour",
         "klayout_tools.def_backannotation",
         "klayout_tools.def_backannotation_graph",
         "klayout_tools.def_backannotation_pins",

@@ -15,6 +15,10 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- `klt place-and-route` retries fully blocked GCell crossings with a verified
+  CUGR detour (#10002). For the single sky130-riscv-soc#37 and sky130-npu#43
+  retries, pin this release with OpenROAD `26Q3-1510-g6cb3f2b704`.
+
 ## 0.10.8 (2026-12-19)
 
 ## 0.10.7 (2026-12-17)

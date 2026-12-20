@@ -43,6 +43,7 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
+from .place_and_route_detour import finish_detour_lines, global_route_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
@@ -753,19 +754,6 @@ def _global_placement_call(
     return f"global_placement -density {used} {flags}"
 
 
-def _global_route_congestion_flags(
-    iterations: int | None, allow_congestion: bool
-) -> str:
-    """Opt-in ``global_route`` congestion flags, each omitted by default
-    (issue #4716). Returns a string with a leading space per flag, or ``""``."""
-    flags = ""
-    if iterations is not None:
-        flags += f" -congestion_iterations {iterations}"
-    if allow_congestion:
-        flags += " -allow_congestion"
-    return flags
-
-
 def _stage_script_lines(
     *,
     stage: str,
@@ -935,16 +923,7 @@ def _stage_script_lines(
         # `-verbose` (#2994) prints the per-layer congestion table and
         # `-congestion_report_file` (#5313) the per-GCell violation list the
         # response's `congestion` block scrapes; routing results unchanged.
-        global_route_call = "global_route -verbose -congestion_report_file " + (
-            os.path.join(output_dir, f"{hdl_toplevel}_route_congestion.rpt")
-        )
-        if route_critical_nets_percentage:
-            global_route_call += (
-                f" -critical_nets_percentage {route_critical_nets_percentage}"
-            )
-        global_route_call += _global_route_congestion_flags(
-            route_congestion_iterations, route_allow_congestion
-        )
+        report_path = os.path.join(output_dir, f"{hdl_toplevel}_route_congestion.rpt")
         # Row-rail fallback (issue #1442): only when `request.power` was
         # *not* given -- a `request.power`-bearing run already got a real
         # PDN (including, when the caller's own `straps[]` name a met1
@@ -961,7 +940,12 @@ def _stage_script_lines(
         if row_rail_active:
             lines += _row_rail_lines(cell_library)
         lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
-        lines.append(global_route_call)
+        lines += global_route_lines(
+            report_path,
+            route_critical_nets_percentage,
+            route_congestion_iterations,
+            route_allow_congestion,
+        )
         lines += detailed_route_lines(
             output_dir, hdl_toplevel, seed, 0, max_antenna_repair_iterations
         )
@@ -992,6 +976,7 @@ def _stage_script_lines(
                 pass_index,
                 max_antenna_repair_iterations,
             )
+        lines += finish_detour_lines(max_antenna_repair_iterations)
         lines += _antenna_check_lines()
         # Issue #2994: unrouted-net count, over the routing the antenna
         # check above just reported on.
