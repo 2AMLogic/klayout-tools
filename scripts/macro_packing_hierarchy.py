@@ -9,6 +9,14 @@ the only checker. A footprint without variants is one fixed rectangle in every
 assignment, which is what keeps a matched group atomic unless its author
 supplies alternatives.
 
+The declared rectangles are the bounded set of alternatives a child offers
+its parent. Adjacent groups may trade blocks through them (#9985): an
+assignment is searched only when its rectangles together hold every leaf
+exactly as often as the default rectangles do, so no block is dropped or
+doubled, and a group a fixed partner never releases is never exchanged. A
+group declared flexible then reaches the flat search with its leaves, which
+is what lets the refinement interlock it with a neighbour.
+
 The selection is replayed on the existing explicit placement path:
 :func:`explicit` is the Phase 1 replay object, and :func:`compose_request`
 turns it into a ``klt gen-compose`` request with the selected layout per
@@ -20,15 +28,16 @@ from __future__ import annotations
 
 import itertools
 import math
+from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from macro_packing_case import Case, Footprint
-from macro_packing_variants import DEFAULT_VARIANT, Port, Variant
-from verify_macro_packing import Placement
+from macro_packing_variants import FLIPS_X, FLIPS_Y, Port, Variant
+from verify_macro_packing import Placement, union_area
 
 from klayout_tools.gen_compose import GenComposeError, read_cell_bbox_um
 from klayout_tools.gen_compose_base import orient_port
@@ -37,8 +46,6 @@ NM_PER_UM = 1000
 #: Assignments beyond this cost more in seeds and verifications than a search
 #: can use; the author should narrow the variants instead.
 MAX_ASSIGNMENTS = 256
-_FLIPS_X = ("mirror_x", "rotate_180")
-_FLIPS_Y = ("mirror_y", "rotate_180")
 
 
 @dataclass
@@ -49,6 +56,7 @@ class SearchResult:
     best_trial: int | None = None
     proof: str | None = None
     plan: VariantPlan | None = None
+    attempts_to_best: int | None = None
 
 
 @dataclass(frozen=True)
@@ -67,7 +75,13 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
         footprint_id, fp = item
         variant = chosen[footprint_id]
         return footprint_id, Footprint(
-            footprint_id, fp.kind, variant.width, variant.height, variant.orientations
+            footprint_id,
+            fp.kind,
+            variant.width,
+            variant.height,
+            variant.orientations,
+            leaves=variant.leaves or (),
+            flexible=fp.flexible,
         )
 
     return Case(
@@ -85,20 +99,45 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
     )
 
 
-def plans(case: Case) -> list[VariantPlan]:
-    """Every assignment of one declared variant per child, all-default first."""
+def plans(
+    case: Case, extra_exchange_groups: frozenset[str] = frozenset()
+) -> list[VariantPlan]:
+    """Admissible assignments, all-default first.
+
+    Only explicitly flexible groups trade leaves. Fixed groups retain their
+    declared alternatives, whose leaf geometry is optional. The sealed
+    benchmark keeps the original exchange groups while packing solid boxes.
+    """
     ids = sorted(case.footprints)
-    shapes = [case.footprints[i].shapes for i in ids]
-    if math.prod(map(len, shapes)) > MAX_ASSIGNMENTS:
+    shapes = {i: case.footprints[i].shapes for i in ids}
+    if math.prod(map(len, shapes.values())) > MAX_ASSIGNMENTS:
         raise ValueError(
             f"{case.case_id}: more than {MAX_ASSIGNMENTS} variant assignments"
         )
+    exchange_groups = extra_exchange_groups.union(
+        i for i in ids if case.footprints[i].flexible
+    )
+    if exchange_groups:
+        for i in shapes.keys() - exchange_groups:
+            fp = case.footprints[i]
+            inventory = fp.leaf_ids(fp.default)
+            shapes[i] = tuple(v for v in shapes[i] if fp.leaf_ids(v) == inventory)
+    reference = Counter(
+        leaf.id for i in exchange_groups for leaf in case.footprints[i].leaves
+    )
     out = []
-    for picked in itertools.product(*shapes):
+    for picked in itertools.product(*shapes.values()):
         chosen = dict(zip(ids, picked, strict=True))
-        flat = case
-        if any(v.name != DEFAULT_VARIANT for v in picked):
-            flat = _flat_case(case, chosen)
+        if (
+            Counter(
+                leaf
+                for i in exchange_groups
+                for leaf in case.footprints[i].leaf_ids(chosen[i])
+            )
+            != reference
+        ):
+            continue
+        flat = _flat_case(case, chosen) if case.has_variants else case
         out.append(VariantPlan({i: v.name for i, v in chosen.items()}, flat, chosen))
     return out
 
@@ -109,28 +148,42 @@ def slices(work_limit: int, count: int) -> list[int]:
     return [base + (index < extra) for index in range(count)]
 
 
+def covered_area(fp: Footprint, variant: Variant) -> int:
+    """What a footprint covers at a rectangle: itself, or a flexible group's leaves."""
+    row = Placement(fp.id, 0, 0, variant.width, variant.height, variant.name)
+    return union_area([rect for _, rect in fp.occupied(row)])
+
+
 def infeasibility_proof(case: Case) -> str | None:
-    """Phase 1's area proof, at the smallest declared variant of every footprint."""
+    """Phase 1's area proof, at the smallest declared variant of every footprint.
+
+    A flexible group counts its leaves, not the box around them, so two groups
+    whose boxes overrun a core may still interlock inside it.
+    """
     if case.core is None:
         return None
     smallest = sum(
-        min(v.width * v.height for v in fp.shapes) for fp in case.footprints.values()
+        min(covered_area(fp, v) for v in fp.shapes) for fp in case.footprints.values()
     )
     return "footprint area exceeds core area" if smallest > case.core.area else None
 
 
-def _seed_plan(assignments: list[VariantPlan], initial: list[Placement]) -> int:
-    """The assignment whose rectangles a supplied seed carries.
-
-    An illegal seed reaches no assignment; the first takes it, so it is still
-    evaluated and rejected at trial zero as on a case without variants.
-    """
-    rows = {row.id: (row.width, row.height) for row in initial}
+def _assignment_seeds(
+    case: Case, assignments: list[VariantPlan], initial: list[Placement] | None
+) -> dict[int, list[Placement]]:
+    """Resolve each seed row as the oracle does before dropping variant names."""
+    if initial is None:
+        return {}
+    selection = {
+        row.id: row.variant or case.footprints[row.id].shape(row).name
+        for row in initial
+        if row.id in case.footprints
+    }
     for index, plan in enumerate(assignments):
-        shapes = {i: (fp.width, fp.height) for i, fp in plan.case.footprints.items()}
-        if all(rows.get(i) == shape for i, shape in shapes.items()):
-            return index
-    return 0
+        if plan.selection == selection:
+            return {index: [replace(row, variant="") for row in initial]}
+    # Keep unmatched names and dimensions intact for trial-zero rejection.
+    return {0: initial}
 
 
 def _rank(result: SearchResult) -> tuple[bool, int]:
@@ -139,6 +192,17 @@ def _rank(result: SearchResult) -> tuple[bool, int]:
     verdict = result.verification
     assert verdict is not None
     return (not verdict["target_met"], verdict["enclosing_area_nm2"])
+
+
+def _witness_rows(
+    case: Case, plan: VariantPlan, rows: list[Placement]
+) -> list[Placement]:
+    """Name the selection when dimensions alone cannot replay the placement."""
+    for row in rows:
+        shapes = case.footprints[row.id].shapes
+        if sum((v.width, v.height) == (row.width, row.height) for v in shapes) > 1:
+            return [replace(p, variant=plan.selection[p.id]) for p in rows]
+    return rows
 
 
 def search(
@@ -150,37 +214,54 @@ def search(
     tie_break: Callable[[list[Placement]], int] | None,
     engine: str,
     flat: Callable[..., SearchResult],
+    extra_exchange_groups: frozenset[str] = frozenset(),
 ) -> SearchResult:
     """Search every variant assignment under one work limit; keep the best result.
 
     Each assignment gets an equal share of ``work_limit`` and its own seed
     derived from ``seed``. A supplied ``initial`` seeds the assignment whose
-    rectangles it carries. The smallest variant of every footprint exceeding
-    the core area together is the Phase 1 proof, reported as
-    ``proven_infeasible``; otherwise the outcome is the best result's own.
+    rectangles it carries. An area proof can rule out the whole case at once
+    or each admissible assignment in turn.
     """
     proof = infeasibility_proof(case)
     if proof is not None:
         return SearchResult([], None, "proven_infeasible", proof=proof)
-    assignments = plans(case)
+    assignments = plans(case, extra_exchange_groups)
     budget = slices(work_limit, len(assignments))
-    seeded = _seed_plan(assignments, initial) if initial is not None else None
+    seeds = _assignment_seeds(case, assignments, initial)
+    spent = 0
+    proven = 0
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
         result = flat(
             plan.case,
             seed=seed + index,
             work_limit=budget[index],
-            initial=initial if index == seeded else None,
+            initial=seeds.get(index),
             tie_break=tie_break,
             engine=engine,
         )
+        if result.proof is not None:
+            proven += 1
+            continue
         if result.rows and (best is None or _rank(result) < _rank(best[0])):
+            assert result.best_trial is not None
+            result.attempts_to_best = spent + result.best_trial
             best = (result, plan)
+        spent += budget[index]
+    if proven == len(assignments):
+        return SearchResult(
+            [],
+            None,
+            "proven_infeasible",
+            proof="footprint area exceeds core area for every admissible assignment",
+        )
     if best is None:
         return SearchResult([], None, "budget_exhausted")
-    best[0].plan = best[1]
-    return best[0]
+    result, plan = best
+    result.plan = plan
+    result.rows = _witness_rows(case, plan, result.rows)
+    return result
 
 
 # --- replay --------------------------------------------------------------------
@@ -225,8 +306,8 @@ def oriented_offset(port: Port, variant: Variant, orientation: str) -> tuple[int
     The compose orientations only flip signs, so this holds whatever the
     layout cell's own origin is.
     """
-    x = variant.width - port.x if orientation in _FLIPS_X else port.x
-    y = variant.height - port.y if orientation in _FLIPS_Y else port.y
+    x = variant.width - port.x if orientation in FLIPS_X else port.x
+    y = variant.height - port.y if orientation in FLIPS_Y else port.y
     return x, y
 
 

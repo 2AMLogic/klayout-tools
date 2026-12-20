@@ -46,8 +46,64 @@ def test_parent_box_shrinks_with_a_wider_shorter_variant_than_the_default(tmp_pa
     assert (proc.returncode, proc.stderr) == (0, "")
     assert json.loads(proc.stdout) == wide["verification"]
     rows = {row["id"]: row for row in csv.DictReader(witness.open())}
+    assert list(rows["pair"]) == fixtures.HEADER
     assert (rows["pair"]["width_nm"], rows["pair"]["height_nm"]) == ("50", "20")
     assert (rows["pad"]["width_nm"], rows["pad"]["height_nm"]) == ("80", "20")
+
+
+@pytest.mark.parametrize("flexible_pad", [False, True])
+@pytest.mark.parametrize("omit_leaves", [False, True])
+def test_sealed_variant_with_optional_leaf_geometry(
+    tmp_path, flexible_pad, omit_leaves
+):
+    doc = fixtures.document()
+    doc["core_nm"] = [0, 0, 100, 50]
+    if omit_leaves:
+        del doc["footprints"]["pair"]["variants"][0]["leaves"]
+    if flexible_pad:
+        doc["footprints"]["pad"].update(
+            flexible=True, leaves=[{"id": "p", "rect_nm": [0, 0, 80, 20]}]
+        )
+    case = manifest(tmp_path / "case.json", doc)
+    witness = tmp_path / "wide.csv"
+    result = search(case, "--work-limit", 16, "--csv", witness)
+    assert result["variants"] == {"pad": "default", "pair": "wide"}
+    verdict = verify(case, witness)
+    assert verdict.returncode == 0
+    assert json.loads(verdict.stdout) == result["verification"]
+
+
+def test_explicitly_empty_sealed_inventory_drops_its_default_leaves(tmp_path):
+    doc = fixtures.document()
+    doc["core_nm"] = [0, 0, 100, 50]
+    doc["footprints"]["pad"].update(
+        flexible=True, leaves=[{"id": "p", "rect_nm": [0, 0, 80, 20]}]
+    )
+    doc["footprints"]["pair"]["variants"][0]["leaves"] = []
+    case = manifest(tmp_path / "empty.json", doc)
+    assert search(case, "--work-limit", 16)["placement"] is None
+    witness = tmp_path / "empty.csv"
+    witness.write_text(
+        "id,x_nm,y_nm,width_nm,height_nm\npad,0,0,80,20\npair,0,30,50,20\n"
+    )
+    proc = verify(case, witness)
+    assert proc.returncode == 1
+    assert json.loads(proc.stdout)["violations"] == [
+        dict(kind="missing_leaf", ids=["pair"], leaf=leaf) for leaf in ("m1", "m2")
+    ]
+
+
+@pytest.mark.parametrize("name", ["undeclared", "default"])
+def test_named_seed_cannot_fall_back_to_a_different_variant(tmp_path, name):
+    witness = tmp_path / "wide.csv"
+    search(CASE, "--work-limit", 16, "--csv", witness)
+    rows = fixtures.read_rows(witness)
+    for row in rows:
+        row["variant"] = name if row["id"] == "pair" else ""
+    fixtures.write_rows(witness, rows, fixtures.NAMED)
+    assert verify(CASE, witness).returncode == 1
+    result = search(CASE, "--initial", witness, "--work-limit", 0)
+    assert result["placement"] is None
 
 
 def test_supplied_seed_seeds_the_assignment_whose_rectangles_it_carries(tmp_path):
@@ -110,6 +166,27 @@ def test_matched_group_without_supplied_variants_is_never_reshaped(tmp_path):
         ]
 
 
+def test_quarter_turn_of_named_variant_with_square_default(tmp_path):
+    doc = fixtures.document()
+    doc["footprints"]["pair"]["width_nm"] = 50
+    case = manifest(tmp_path / "case.json", doc)
+    witness = tmp_path / "placement.csv"
+    witness.write_text(
+        "id,x_nm,y_nm,width_nm,height_nm,variant\n"
+        "pad,0,0,80,20,default\npair,0,30,20,50,wide\n"
+    )
+    proc = verify(case, witness)
+    assert proc.returncode == 1
+    assert json.loads(proc.stdout)["violations"] == [
+        dict(
+            kind="orientation_changed",
+            ids=["pair"],
+            declared_nm=[50, 20],
+            placed_nm=[20, 50],
+        )
+    ]
+
+
 def test_variant_outcomes_classify_as_the_flat_search_does(tmp_path):
     unreachable = fixtures.document()
     unreachable["target"] = {"open_fraction_max": [1, 10]}
@@ -145,13 +222,59 @@ def test_variant_outcomes_classify_as_the_flat_search_does(tmp_path):
             "b": {"kind": "leaf", "width_nm": 10, "height_nm": 10},
         },
     }
-    rescued = search(manifest(tmp_path / "fits.json", fits), "--work-limit", 16)
+    fits_path = manifest(tmp_path / "fits.json", fits)
+    blocked = manifest(
+        tmp_path / "blocked.json", dict(fits, regions_nm={"guard": fits["core_nm"]})
+    )
+    unplaced = search(blocked, "--work-limit", 0)
+    assert (unplaced["outcome"], unplaced["proof"]) == ("budget_exhausted", None)
+    rescued = search(fits_path, "--work-limit", 16)
     assert rescued["outcome"] == "verified_geometry"
     assert rescued["variants"] == {"a": "small", "b": "default"}
     assert rescued["verification"]["enclosing_area_nm2"] == 150
     del fits["footprints"]["a"]["variants"]
     still = search(manifest(tmp_path / "nofit.json", fits), "--work-limit", 16)
     assert still["outcome"] == "proven_infeasible"
+
+
+@pytest.mark.parametrize("budget", [0, 64])
+def test_area_proof_covers_every_leaf_conserving_assignment(tmp_path, budget):
+    def shape(*ids):
+        return {
+            "width_nm": 10 * len(ids),
+            "height_nm": 10,
+            "leaves": [
+                {"id": leaf, "rect_nm": [10 * i, 0, 10 * (i + 1), 10]}
+                for i, leaf in enumerate(ids)
+            ],
+        }
+
+    doc = {
+        "schema_version": 1,
+        "case_id": "exchange",
+        "core_nm": [0, 0, 20, 10],
+        "clearance_nm": 0,
+        "regions_nm": {},
+        "target": {"open_fraction_max": [1, 5]},
+        "footprints": {
+            "west": dict(
+                shape("a", "b"),
+                kind="group",
+                flexible=True,
+                variants=[dict(shape("a"), name="give_b")],
+            ),
+            "east": dict(
+                shape("c"),
+                kind="group",
+                flexible=True,
+                variants=[dict(shape("c", "b"), name="take_b")],
+            ),
+        },
+    }
+    result = search(manifest(tmp_path / "case.json", doc), "--work-limit", budget)
+    assert result["placement"] is None
+    assert result["outcome"] == "proven_infeasible"
+    assert "area" in result["proof"]
 
 
 def test_a_target_hit_outranks_a_denser_miss(tmp_path):

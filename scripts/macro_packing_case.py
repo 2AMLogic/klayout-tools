@@ -12,6 +12,11 @@ sibling ``macro_packing_variants.py``.
 A footprint may offer further realizable rectangles, its :class:`Variant`
 set (#9395). A footprint without variants is one fixed rectangle, so an
 electrically matched group stays atomic unless its author supplies them.
+A group declared ``flexible`` is placed and judged by the leaves of the
+rectangle it takes (#9985), so a neighbour may interlock with it; every
+other footprint stays one rectangle whatever its leaves declare. A
+placement row names the rectangle it places by its size, or by the optional
+``variant`` column when two share one.
 
 Standard library only, like the verifier: ``python3
 scripts/verify_macro_packing.py`` runs from a clean checkout with a bare
@@ -24,13 +29,16 @@ from __future__ import annotations
 import csv
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from macro_packing_variants import (  # noqa: F401  (re-exported for the other scripts)
     DEFAULT_VARIANT,
+    FLIPS_X,
+    FLIPS_Y,
+    ORIENTATIONS,
     InputError,
     Leaf,
     Port,
@@ -47,10 +55,13 @@ from macro_packing_variants import (  # noqa: F401  (re-exported for the other s
     _rectangle,
     _unique,
     _variants,
+    oriented,
 )
 
 SCHEMA_VERSION = 1
 CSV_COLUMNS = ("id", "x_nm", "y_nm", "width_nm", "height_nm")
+#: An optional trailing column naming the rectangle each row places (#9985).
+VARIANT_COLUMN = "variant"
 _INTEGER = re.compile(r"-?\d+")
 
 
@@ -66,6 +77,9 @@ class Footprint:
     layout: dict[str, Any] | None = None
     ports: tuple[Port, ...] = ()
     leaves: tuple[Leaf, ...] = ()
+    #: A group with a flexible boundary (#9985): it is placed and judged by
+    #: its leaves, so a neighbour may settle into the space they leave open.
+    flexible: bool = False
 
     def at(self, x: int, y: int) -> Rect:
         """The footprint's rectangle when its lower-left corner is ``(x, y)``."""
@@ -94,6 +108,52 @@ class Footprint:
         """The ``(width, height)`` a placement row may carry for this footprint."""
         return frozenset((v.width, v.height) for v in self.shapes)
 
+    def shape(self, row: Placement) -> Variant:
+        """The declared rectangle a row places, or the default when it names none.
+
+        A row names it by its ``variant``, or else by its ``(width, height)``
+        (#9395), which cannot tell apart two rectangles of one size (#9985).
+        """
+        if row.variant:
+            return next((v for v in self.shapes if v.name == row.variant), self.default)
+        placed = (row.width, row.height)
+        return next(
+            (v for v in self.shapes if (v.width, v.height) == placed), self.default
+        )
+
+    def leaf_ids(self, shape: Variant) -> frozenset[str]:
+        """Physical leaf IDs, inherited when the shape omits its leaf geometry."""
+        leaves = self.leaves if shape.leaves is None else shape.leaves
+        return frozenset(leaf.id for leaf in leaves)
+
+    def leaves_at(self, row: Placement) -> list[tuple[str, Rect]]:
+        """The oriented leaves of the rectangle a row places, in top coordinates."""
+        shape = self.shape(row)
+        turn = shape.orientations[0]
+        return [
+            (
+                leaf.id,
+                oriented(leaf.rect, shape.width, shape.height, turn).moved(
+                    row.x, row.y
+                ),
+            )
+            for leaf in shape.leaves or ()
+        ]
+
+    def occupied(self, row: Placement) -> list[tuple[str | None, Rect]]:
+        """What a placed row covers, in top coordinates.
+
+        Each entry is ``(leaf id or None, rectangle)``. A flexible group covers
+        the oriented leaves of the rectangle it takes; every other footprint
+        is one rectangle, whatever its leaves.
+        """
+        shape = self.shape(row)
+        if not self.flexible or not shape.leaves:
+            return [
+                (None, Rect(row.x, row.y, row.x + shape.width, row.y + shape.height))
+            ]
+        return self.leaves_at(row)
+
 
 @dataclass(frozen=True)
 class Placement:
@@ -102,6 +162,9 @@ class Placement:
     y: int
     width: int
     height: int
+    #: The name of the rectangle placed, when the row names it; empty when
+    #: the row's size alone selects it.
+    variant: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,7 +228,7 @@ def _footprints(doc: dict) -> dict[str, Footprint]:
             _fail(
                 "invalid_orientations", f"{where}.orientations needs a non-empty list"
             )
-        out[footprint_id] = Footprint(
+        fp = Footprint(
             footprint_id,
             kind,
             width,
@@ -174,9 +237,39 @@ def _footprints(doc: dict) -> dict[str, Footprint]:
             variants=_variants(entry, where),
             layout=_layout(entry.get("layout"), where),
             ports=_ports(entry.get("ports"), where, width, height),
-            leaves=_leaves(entry.get("leaves"), where, width, height),
+            leaves=_leaves(entry.get("leaves"), where, width, height) or (),
+        )
+        out[footprint_id] = (
+            replace(fp, flexible=True) if _flexible(entry, fp, where) else fp
         )
     return out
+
+
+def _flexible(entry: dict, fp: Footprint, where: str) -> bool:
+    """``flexible``: the group is placed and judged by the leaves of its rectangle.
+
+    Each rectangle it may take then needs leaves, read under an orientation
+    that keeps a rectangle's spans.
+    """
+    flexible = entry.get("flexible", False)
+    if not isinstance(flexible, bool):
+        _fail("invalid_flexible", f"{where}.flexible must be true or false")
+    if not flexible:
+        return False
+    bare = [v.name for v in fp.shapes if not v.leaves]
+    if bare:
+        _fail(
+            "invalid_flexible",
+            f"{where}: rectangle '{bare[0]}' of a flexible group declares no leaves",
+        )
+    turned = [v.name for v in fp.shapes if not set(v.orientations) <= set(ORIENTATIONS)]
+    if turned:
+        _fail(
+            "invalid_orientations",
+            f"{where}: rectangle '{turned[0]}' declares an orientation other "
+            f"than {', '.join(ORIENTATIONS)}",
+        )
+    return True
 
 
 def _fixed(doc: dict, footprints: dict[str, Footprint]) -> dict[str, tuple[int, int]]:
@@ -310,20 +403,31 @@ def _row(fields: dict[str | None], where: str) -> Placement:
     x, y, width, height = (
         _csv_integer(text[c], f"{where} {c}") for c in CSV_COLUMNS[1:]
     )
-    return Placement(_name(text["id"], f"{where} id"), x, y, width, height)
+    return Placement(
+        _name(text["id"], f"{where} id"),
+        x,
+        y,
+        width,
+        height,
+        fields.get(VARIANT_COLUMN) or "",
+    )
 
 
 def load_placement(path: Path) -> list[Placement]:
-    """Parse a placement CSV: one translation per row, IDs kept as strings."""
+    """Parse a placement CSV: one translation per row, IDs kept as strings.
+
+    The header is ``CSV_COLUMNS``, optionally followed by ``variant``.
+    """
     try:
         with path.open(newline="", encoding="utf-8") as handle:
             reader = csv.DictReader(handle, strict=True)
             header = reader.fieldnames or []
-            if header != list(CSV_COLUMNS):
+            named = [*CSV_COLUMNS, VARIANT_COLUMN]
+            if header not in (list(CSV_COLUMNS), named):
                 _fail(
                     "invalid_csv",
-                    f"{path}: header must be {','.join(CSV_COLUMNS)}, "
-                    f"got {','.join(header)}",
+                    f"{path}: header must be {','.join(CSV_COLUMNS)} or "
+                    f"{','.join(named)}, got {','.join(header)}",
                 )
             return [_row(row, f"{path} row {n}") for n, row in enumerate(reader, 2)]
     except OSError as exc:
