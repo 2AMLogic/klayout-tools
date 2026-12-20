@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+from decimal import Decimal
 from itertools import combinations
 
 import klayout.db as kdb
@@ -224,3 +225,68 @@ def test_saved_request_replays_interlocked_alternatives(tmp_path, pdk_root, caps
         for a, b, c, d in entry[3]
     )
     fixtures.check_pins(doc, result, report, stream)
+
+
+def _pin_precision_case(axis, origin, mirrored_default):
+    def xy(along, across):
+        return (along, across) if axis == "x" else (across, along)
+
+    def rectangle(mirrored):
+        width, height = xy(4, 2)
+        ports = []
+        for name, offset in (("P", 3 if mirrored else 4), ("Q", 2)):
+            x, y = xy(offset, 2)
+            ports.append(
+                {
+                    "name": name,
+                    "x_nm": x,
+                    "y_nm": y,
+                    "layer": {"layer": 67, "datatype": 20},
+                    "access_sides": ["top" if axis == "x" else "right"],
+                }
+            )
+        return {
+            "width_nm": width,
+            "height_nm": height,
+            "ports": ports,
+            "orientations": [f"mirror_{axis}" if mirrored else "none"],
+        }
+
+    return {
+        "schema_version": 1,
+        "case_id": "pin-precision",
+        "core_nm": [*xy(origin, 0), *xy(origin + 6, 4)],
+        "regions_nm": {},
+        "clearance_nm": 0,
+        "target": {"open_fraction_max": [1, 2]},
+        "routing": {"access_nm": 1},
+        "footprints": {
+            "block": {
+                "kind": "analog",
+                **rectangle(mirrored_default),
+                "variants": [{"name": "alternate", **rectangle(not mirrored_default)}],
+            }
+        },
+        "pins": [{"net": port, "block": "block", "port": port} for port in ("P", "Q")],
+    }
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("mirrored_default", [False, True])
+@pytest.mark.parametrize("origin", [0, 10**16])
+def test_search_keeps_exact_transformed_pins(tmp_path, axis, mirrored_default, origin):
+    doc = _pin_precision_case(axis, origin, mirrored_default)
+    path = fixtures.manifest(tmp_path / "case.json", doc)
+    raw = fixtures.run(SEARCH, path, "--work-limit", 0)
+    result = json.loads(raw.stdout, parse_float=Decimal)
+    assert result["outcome"] == "verified_geometry"
+    exact = "alternate" if mirrored_default else "default"
+    expected = [exact] if origin else ["default", "alternate"]
+    assert [c["variants"]["block"] for c in result["candidates"]] == expected
+    winner = result["candidates"][0]
+    assert (result["variants"], result["pins"]) == (winner["variants"], winner["pins"])
+    for candidate in result["candidates"]:
+        mirrored = candidate["variants"]["block"] != exact
+        assert {
+            pin["net"]: pin[f"{axis}_um"] * 1000 - origin for pin in candidate["pins"]
+        } == {"P": 1 if mirrored else 4, "Q": 2}

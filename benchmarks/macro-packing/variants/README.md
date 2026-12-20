@@ -79,7 +79,7 @@ describe it and each entry of its `variants[]` list; a variant also needs
 |---|---|
 | `orientations` | Allowed `klt gen-compose` transforms, first choice placed. |
 | `layout` | The `blocks[].cell` reference `{gds_path, cell_name}` that realizes the rectangle. |
-| `ports` | `{name, x_nm, y_nm, layer, direction_deg?, width_um?}` in nm from the rectangle's lower left, on or inside it. |
+| `ports` | `{name, x_nm, y_nm, layer, direction_deg?, width_um?, access_sides?}` in nm from the rectangle's lower left, on or inside it. `access_sides` names the sides a router may reach the pin from ([routing space](../space/README.md)). |
 | `leaves` | `{id, rect_nm}` rectangles the variant's leaves occupy, inside it. |
 
 A `pins[]` port must be declared by every variant of its block, so a saved

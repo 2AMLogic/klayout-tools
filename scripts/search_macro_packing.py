@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Search a hard-macro case and emit an independently verified explicit placement."""
+"""Search a hard-macro case and emit an independently verified explicit placement.
+
+The best few distinct legal placements met on the way are reported as
+``candidates`` for routed verification (#10004): geometry verdicts only, the
+reported placement first.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ from pathlib import Path
 import macro_packing_hierarchy as hierarchy
 import macro_packing_refine as refine
 import verify_macro_packing as verifier
+from macro_packing_candidates import MAX_CANDIDATES, Candidate, offer
 from macro_packing_hierarchy import SearchResult, case_orientations
 from verify_macro_packing import DEFAULT_VARIANT, Case, Placement, Rect
 
@@ -71,20 +77,16 @@ def _frame(case: Case, rng: random.Random, trial: int) -> Rect:
         return case.core
     # Without a hard outline, use a finite trial bin. Include absolute anchors
     # and keepouts, with room to try either side of them across restarts.
-    xs = [
-        0,
-        *(p[0] for p in case.fixed.values()),
-        *(r.x0 for r in case.regions.values()),
-    ]
-    ys = [
-        0,
-        *(p[1] for p in case.fixed.values()),
-        *(r.y0 for r in case.regions.values()),
-    ]
-    width = sum(fp.width + case.clearance for fp in case.footprints.values())
-    height = sum(fp.height + case.clearance for fp in case.footprints.values())
-    xmax = max([*xs, *(r.x1 for r in case.regions.values())])
-    ymax = max([*ys, *(r.y1 for r in case.regions.values())])
+    # Include routing clearances and room for access on both sides.
+    reserved = [*case.regions.values(), *case.routing.corridors.values()]
+    xs = [0, *(p[0] for p in case.fixed.values()), *(r.x0 for r in reserved)]
+    ys = [0, *(p[1] for p in case.fixed.values()), *(r.y0 for r in reserved)]
+    spacing = max([case.clearance, *(c.clearance for c in case.routing.channels)])
+    spacing += 2 * (case.routing.access or 0)
+    width = sum(fp.width + spacing for fp in case.footprints.values())
+    height = sum(fp.height + spacing for fp in case.footprints.values())
+    xmax = max([*xs, *(r.x1 for r in reserved)])
+    ymax = max([*ys, *(r.y1 for r in reserved)])
     x = min(xs) - (rng.randrange(width + 1) if trial % 4 == 2 else 0)
     y = min(ys) - (rng.randrange(height + 1) if trial % 4 == 3 else 0)
     return Rect(x, y, xmax + width, ymax + height)
@@ -140,9 +142,11 @@ def _restart(
     return refine.maxrects(case, frame, anchors, order, trial % 3)
 
 
-def _validate_search(case: Case, work_limit: int, engine: str) -> None:
+def _validate_search(case: Case, work_limit: int, engine: str, candidates: int) -> None:
     if work_limit < 0:
         raise ValueError("work limit must be nonnegative")
+    if not 0 <= candidates <= MAX_CANDIDATES:
+        raise ValueError(f"at most {MAX_CANDIDATES} candidates can be kept")
     if engine not in ("maxrects", "pair_exchange"):
         raise ValueError(f"unknown search engine {engine!r}")
     for fp in case.footprints.values():
@@ -165,13 +169,16 @@ def search(
     tie_break: Callable[[list[Placement]], int] | None = None,
     engine: str = "maxrects",
     extra_exchange_groups: frozenset[str] = frozenset(),
+    candidates: int = MAX_CANDIDATES,
 ) -> SearchResult:
     """Keep the best verified placement. Trial zero denotes the input seed.
 
     Every variant assignment of the case is searched in turn (#9395); a case
-    without variants is one assignment, searched as in Phase 1.
+    without variants is one assignment, searched as in Phase 1. The declared
+    routing space is kept throughout (#10004), and the best ``candidates``
+    distinct legal placements are kept for routed verification.
     """
-    _validate_search(case, work_limit, engine)
+    _validate_search(case, work_limit, engine, candidates)
     return hierarchy.search(
         case,
         seed=seed,
@@ -181,17 +188,19 @@ def search(
         engine=engine,
         flat=_search_fixed,
         extra_exchange_groups=extra_exchange_groups,
+        candidates=candidates,
     )
 
 
 def _search_fixed(
-    case: Case,
+    plan: hierarchy.VariantPlan,
     *,
     seed: int,
     work_limit: int,
     initial: list[Placement] | None = None,
     tie_break: Callable[[list[Placement]], int] | None = None,
     engine: str = "maxrects",
+    candidates: int = MAX_CANDIDATES,
 ) -> SearchResult:
     """The Phase 1 search over one fixed rectangle per footprint.
 
@@ -199,32 +208,47 @@ def _search_fixed(
     interlock. The core-area proof is ``hierarchy.search``'s to take before
     this runs.
     """
+    case = plan.case
     rng = random.Random(seed)
     initial = compact_column(case) if initial is None else initial
-    result = SearchResult([], None, "budget_exhausted")
+    # A legal trial can guide later moves even if compose cannot replay it.
+    incumbent: list[Placement] = []
     best_key = None
+    pool: list[tuple[tuple, Candidate]] = []
+    # Keep the winner internally even when the caller requests no candidates.
+    pool_limit = max(1, candidates)
     for trial in range(work_limit + 1):
         if trial == 0:
             rows = initial
         elif engine == "pair_exchange":
-            rows = _exchange(case, result.rows or initial, rng)
+            rows = _exchange(case, incumbent or initial, rng)
         else:
-            rows = _restart(case, initial, result.rows, rng, trial - 1)
+            rows = _restart(case, initial, incumbent, rng, trial - 1)
         if rows is None:
             continue
         verdict = verifier.verify(case, rows)
         if not verdict["geometry_legal"]:
             continue
         key = (verdict["enclosing_area_nm2"], tie_break(rows) if tie_break else 0)
+        ordered = sorted(rows, key=lambda row: row.id)
+        rank = (not verdict["target_met"], *key)
+        offer(pool, rank, Candidate(ordered, verdict, trial, plan), pool_limit)
         if best_key is None or key < best_key:
             best_key = key
-            result.rows = sorted(rows, key=lambda row: row.id)
-            result.verification = verdict
-            result.best_trial = trial
-            result.outcome = (
-                "verified_geometry" if verdict["target_met"] else "budget_exhausted"
-            )
-    return result
+            incumbent = ordered
+    if not pool:
+        return SearchResult([], None, "budget_exhausted")
+    rank, winner = pool[0]
+    return SearchResult(
+        winner.rows,
+        winner.verification,
+        "verified_geometry"
+        if winner.verification["target_met"]
+        else "budget_exhausted",
+        best_trial=winner.attempts,
+        best_rank=rank,
+        candidates=pool[:candidates],
+    )
 
 
 def _exchange(
@@ -304,6 +328,20 @@ def hpwl_nm(
     return total
 
 
+def _candidate(entry: tuple) -> dict:
+    """One kept placement as a routed verification takes it: the rectangles it
+    selected, its explicit coordinates and transformed pins, and the geometry
+    verdict alone."""
+    _, kept = entry
+    return {
+        "attempts_to_best": kept.attempts,
+        "variants": kept.plan.selection,
+        **hierarchy.explicit(kept.plan.case, kept.rows),
+        "verification": kept.verification,
+        "pins": kept.plan.pin_locations(kept.rows),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", type=Path)
@@ -328,6 +366,13 @@ def main() -> None:
         type=Path,
         help="write a klt gen-compose request replaying the selected variants",
     )
+    parser.add_argument(
+        "--candidates",
+        type=int,
+        default=MAX_CANDIDATES,
+        help="distinct legal placements to report for routed verification, at "
+        f"most {MAX_CANDIDATES} (default: {MAX_CANDIDATES})",
+    )
     args = parser.parse_args()
     try:
         case = verifier.load_case(args.case)
@@ -349,6 +394,7 @@ def main() -> None:
             work_limit=args.work_limit,
             tie_break=scorer,
             engine=args.engine,
+            candidates=args.candidates,
         )
         plan = result.plan
         replay = hierarchy.explicit(plan.case if plan else case, result.rows)
@@ -383,9 +429,9 @@ def main() -> None:
                     "best_trial": result.best_trial,
                     "variants": plan.selection if plan else None,
                     **replay,
-                    "pins": (
-                        hierarchy.pin_locations(case, plan, result.rows) if plan else []
-                    ),
+                    "pins": (plan.pin_locations(result.rows) if plan else []),
+                    "candidate_limit": args.candidates,
+                    "candidates": [_candidate(entry) for entry in result.candidates],
                 },
                 indent=2,
             )

@@ -30,7 +30,9 @@ select one of its declared shapes, and anything else is rejected. A group
 declared ``flexible`` contributes the leaves of the shape it takes instead
 of one rectangle (#9985): its open area runs from leaf to outer box, a
 neighbour may interlock with it, and the selected shapes must together hold
-every leaf exactly as often as the default rectangles do.
+every leaf exactly as often as the default rectangles do. A case may
+declare the routing space a router needs (#10004), reported as ``channel``,
+``reserved_corridor`` and ``pin_access`` violations.
 
 Result: one flat JSON object on stdout, indented, with a trailing newline
 (the success shape ``docs/json-contract.md`` prescribes; this script owns
@@ -92,6 +94,7 @@ from macro_packing_case import (  # noqa: F401  (re-exported for the other scrip
     Variant,
     load_case,
     load_placement,
+    window_open,
 )
 
 COMMAND = "verify_macro_packing"
@@ -200,6 +203,11 @@ def _check_leaves(case: Case, placed: dict[str, Placement]) -> list[dict[str, An
     )
 
 
+def _leaves(leaf_a: str | None, leaf_b: str | None) -> dict[str, Any]:
+    """The extra field naming two rectangles when either is a leaf."""
+    return {"leaves": [leaf_a, leaf_b]} if leaf_a or leaf_b else {}
+
+
 def _check_pairs(rects: list[Occupied], clearance: int) -> list[dict[str, Any]]:
     """Every unordered pair closer than ``clearance`` on both axes.
 
@@ -216,7 +224,7 @@ def _check_pairs(rects: list[Occupied], clearance: int) -> list[dict[str, Any]]:
                     [id_a, id_b],
                     measured,
                     clearance,
-                    **({"leaves": [leaf_a, leaf_b]} if leaf_a or leaf_b else {}),
+                    **_leaves(leaf_a, leaf_b),
                 )
             )
     return out
@@ -238,23 +246,83 @@ def _check_core(core: Rect, rects: list[Occupied]) -> list[dict[str, Any]]:
     return out
 
 
-def _check_regions(case: Case, rects: list[Occupied]) -> list[dict[str, Any]]:
-    """Rectangles closer than the clearance to a reserved region."""
+def _check_keepouts(
+    case: Case,
+    rects: list[Occupied],
+    named: dict[str, Rect],
+    kind: str,
+    need: int,
+    field: str,
+) -> list[dict[str, Any]]:
+    """Rectangles closer than ``need`` to a named rectangle they keep off: a
+    reserved region at the clearance, a corridor at zero, which forbids only
+    covering it (#10004)."""
+    return [
+        _gap_failure(
+            kind, [footprint_id], measured, need, **{field: name}, **_leaf(leaf)
+        )
+        for name, kept in sorted(named.items())
+        for footprint_id, leaf, rect in rects
+        if (measured := gap(rect, kept)) < need
+    ]
+
+
+def _check_channels(case: Case, rects: list[Occupied]) -> list[dict[str, Any]]:
+    """A declared channel's two footprints closer than the channel's clearance."""
     out = []
-    for name, region in sorted(case.regions.items()):
-        for footprint_id, leaf, rect in rects:
-            measured = gap(rect, region)
-            if measured < case.clearance:
-                out.append(
-                    _gap_failure(
-                        "reserved_region",
-                        [footprint_id],
-                        measured,
-                        case.clearance,
-                        region=name,
-                        **_leaf(leaf),
-                    )
+    for channel in case.routing.channels:
+        first, second = sorted(channel.between)
+        one = [entry for entry in rects if entry[0] == first]
+        other = [entry for entry in rects if entry[0] == second]
+        out += [
+            _gap_failure(
+                "channel",
+                [first, second],
+                measured,
+                channel.clearance,
+                channel=channel.name,
+                **_leaves(leaf_a, leaf_b),
+            )
+            for _, leaf_a, a in one
+            for _, leaf_b, b in other
+            if (measured := gap(a, b)) < channel.clearance
+        ]
+    return out
+
+
+def _check_access(
+    case: Case, placed: dict[str, Placement], rects: list[Occupied]
+) -> list[dict[str, Any]]:
+    """Pins none of whose permitted sides is open, each under its placed side."""
+    out = []
+    for footprint_id, row in sorted(placed.items()):
+        pins = case.footprints[footprint_id].pin_access(row, case.routing.access)
+        out += [
+            _violation("pin_access", [footprint_id], port=port, sides=list(sides))
+            for port, sides, windows in pins
+            if not any(
+                window_open(
+                    window, footprint_id, rects, case.core, case.regions.values()
                 )
+                for window in windows
+            )
+        ]
+    return out
+
+
+def _check_routing(
+    case: Case, placed: dict[str, Placement], rects: list[Occupied]
+) -> list[dict[str, Any]]:
+    """Every declared routing rule in the README's order; none when nothing
+    is declared."""
+    if not case.routing:
+        return []
+    corridors = _check_keepouts(
+        case, rects, case.routing.corridors, "reserved_corridor", 0, "corridor"
+    )
+    out = _check_channels(case, rects) + corridors
+    if case.routing.access is not None:
+        out += _check_access(case, placed, rects)
     return out
 
 
@@ -324,7 +392,9 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
     kinds, each group ordered by footprint ID. The declaration decides every
     rectangle: a row only supplies the translation and, for a footprint with
     variants, which declared rectangle it places. A flexible group is then
-    read as that rectangle's leaves.
+    read as that rectangle's leaves, and the declared routing space is
+    checked against the placed rectangles and the pins as their rectangles
+    orient them.
     """
     violations = _check_ids(case, rows)
     placed = {}
@@ -348,7 +418,10 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
     violations += _check_pairs(rects, case.clearance)
     if case.core is not None:
         violations += _check_core(case.core, rects)
-    violations += _check_regions(case, rects)
+    violations += _check_keepouts(
+        case, rects, case.regions, "reserved_region", case.clearance, "region"
+    )
+    violations += _check_routing(case, placed, rects)
     violations += [
         _violation("fixed_position", [name])
         for name, xy in sorted(case.fixed.items())
