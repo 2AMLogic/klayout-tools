@@ -2256,7 +2256,10 @@ digest absent.
 Comments, blank lines and `\` continuations are handled; anything else --
 other commands, or a checked command using an option/form the reader does not
 understand (`-add_delay`, `-waveform`, braces, `$variables`) -- goes to
-`unchecked`. `unchecked_supported_count` is the number of those lines whose
+`unchecked`. Each command reads only its own flag pair: `-setup` or `-hold` on
+an I/O-delay command, and `-min` or `-max` on `set_clock_uncertainty`, are
+unsupported options and put the line in `unchecked`.
+`unchecked_supported_count` is the number of those lines whose
 command is in the checked subset -- an unsupported option or a malformed
 argument counts one, a command outside the subset counts none. It is present
 even when zero.

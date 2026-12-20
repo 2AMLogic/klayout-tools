@@ -431,3 +431,65 @@ def test_parsed_drift_stays_visible_beside_unchecked_lines(tmp_path):
         ("create_clock", 2.5)
     ]
     assert out["unchecked_supported_count"] == 1
+
+
+# (flag of the other command, the same line with the command's own flag): the
+# delays read only -min/-max and set_clock_uncertainty only -setup/-hold, so a
+# flag from the other pair must leave the line unchecked, not be dropped.
+_OTHER_COMMANDS_FLAG = [
+    (
+        "set_input_delay -setup -min 0.15 -clock clk[0] [get_ports data[3]]",
+        "set_input_delay -min 0.15 -clock clk[0] [get_ports data[3]]",
+    ),
+    (
+        "set_input_delay -hold -max 0.15 -clock clk[0] [get_ports data[3]]",
+        "set_input_delay -max 0.15 -clock clk[0] [get_ports data[3]]",
+    ),
+    (
+        "set_output_delay -setup -min 0.6 -clock clk[0] [get_ports q[0]]",
+        "set_output_delay -min 0.6 -clock clk[0] [get_ports q[0]]",
+    ),
+    (
+        "set_output_delay -hold -max 0.6 -clock clk[0] [get_ports q[0]]",
+        "set_output_delay -max 0.6 -clock clk[0] [get_ports q[0]]",
+    ),
+    (
+        "set_clock_uncertainty -min 0.1 [get_clocks clk[0]]",
+        "set_clock_uncertainty -setup 0.1 [get_clocks clk[0]]",
+    ),
+    (
+        "set_clock_uncertainty -max 0.1 [get_clocks clk[0]]",
+        "set_clock_uncertainty -hold 0.1 [get_clocks clk[0]]",
+    ),
+    (  # scalar names took the same path before bus bits were readable
+        "set_input_delay -setup 0.15 -clock clk[0] [get_ports d]",
+        "set_input_delay 0.15 -clock clk[0] [get_ports d]",
+    ),
+    (
+        "set_output_delay -hold 0.6 -clock clk[0] [all_outputs]",
+        "set_output_delay 0.6 -clock clk[0] [all_outputs]",
+    ),
+    (
+        "set_clock_uncertainty -max 0.1 clk[0]",
+        "set_clock_uncertainty -hold 0.1 clk[0]",
+    ),
+]
+
+
+@pytest.mark.parametrize(("wrong", "valid"), _OTHER_COMMANDS_FLAG)
+def test_flag_of_the_other_command_pair_stays_unchecked(tmp_path, wrong, valid):
+    head = "create_clock -period 2 [get_ports clk[0]]\n"
+    request = dict(clocks=[{"port": "clk[0]", "period_ns": 2.0}], clock_port="clk[0]")
+    bad = _block(tmp_path, head + wrong + "\n", **request)
+    assert bad["unchecked"] == [
+        {
+            "command": wrong.split()[0],
+            "line": 2,
+            "reason": "unsupported option or argument form",
+        }
+    ]
+    assert bad["unchecked_supported_count"] == 1
+    # The valid control reads the same line, so the reason is the flag alone.
+    good = _block(tmp_path, head + valid + "\n", **request)
+    assert good["unchecked"] == []
+    assert good["unchecked_supported_count"] == 0

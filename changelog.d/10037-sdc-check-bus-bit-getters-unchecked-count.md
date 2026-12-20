@@ -12,7 +12,11 @@
   literal names; scalar getters, `[all_inputs]`/`[all_outputs]` and line
   continuations are unchanged. Braced names, several names in one getter,
   `[expr ...]`, unbalanced brackets and every other unsupported form remain
-  unchecked. The block gains `sdc_drift.unchecked_supported_count`, an
+  unchecked. Each command also reads only its own flag pair: `-setup`/`-hold`
+  on `set_input_delay`/`set_output_delay` and `-min`/`-max` on
+  `set_clock_uncertainty` were accepted and then ignored, so such a line could
+  read as a complete match; it is now an unsupported option and stays
+  unchecked (this also applies to scalar names). The block gains `sdc_drift.unchecked_supported_count`, an
   integer (present even when zero) counting the unchecked lines whose command
   is in the checked subset; a command outside the subset does not count.
   `status` keeps its two values and the issue #7017 filtering, so a complete

@@ -106,7 +106,15 @@ _VALUED = {
     "set_output_delay": {"-clock"},
     "set_clock_uncertainty": set(),
 }
-_BOOLEAN = {"-min", "-max", "-setup", "-hold"}
+# Each command reads only its own flag pair (the delays -min/-max, the clock
+# uncertainty -setup/-hold). A flag of the other pair is outside the subset: it
+# is rejected here, not accepted and then ignored by the command's parser.
+_BOOLEAN = {
+    "create_clock": frozenset[str](),
+    "set_input_delay": frozenset({"-min", "-max"}),
+    "set_output_delay": frozenset({"-min", "-max"}),
+    "set_clock_uncertainty": frozenset({"-setup", "-hold"}),
+}
 
 
 def _scan_args(
@@ -117,6 +125,7 @@ def _scan_args(
     flags: dict[str, str | bool] = {}
     positional: list[str] = []
     valued = _VALUED[cmd]
+    boolean = _BOOLEAN[cmd]
     i = 0
     while i < len(args):
         arg = args[i]
@@ -125,7 +134,7 @@ def _scan_args(
                 return None
             flags[arg] = args[i + 1]
             i += 2
-        elif arg in _BOOLEAN and cmd != "create_clock":
+        elif arg in boolean:
             flags[arg] = True
             i += 1
         elif arg.startswith("-") and _num(arg) is None:
