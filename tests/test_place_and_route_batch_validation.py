@@ -23,6 +23,7 @@ import pytest
 from klayout_tools import place_and_route, place_and_route_request, sim_batch
 from klayout_tools import place_and_route_batch as par_batch
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from test_place_and_route import _make_pdk_install, _stub_openroad_success
 from test_place_and_route_batch import _FakeRunner, fake
 from test_place_and_route_corners import CORNERS
 
@@ -163,6 +164,83 @@ def test_route_layer_settings_survive_each_batch_upload(fake):
     for job_id in fake.launched:
         unit = json.loads(fake.upload(job_id, "request.json").read_text())
         assert {key: unit[key] for key in fields} == fields
+
+
+GF180_STACK_DEPTHS = {"gf180mcuA": 3, "gf180mcuB": 4, "gf180mcuC": 5, "gf180mcuD": 5}
+
+
+@pytest.mark.parametrize("variant", GF180_STACK_DEPTHS)
+@pytest.mark.parametrize(
+    "library", ["gf180mcu_fd_sc_mcu9t5v0", "gf180mcu_fd_sc_mcu7t5v0"]
+)
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("route_clock_layers", "Metal3-Metal5"),
+        ("route_layer_adjustments", {"Metal5": 0.2}),
+    ],
+)
+def test_gf180_layer_settings_use_selected_stack(
+    fake, tmp_path, monkeypatch, variant, library, field, value
+):
+    for name, depth in GF180_STACK_DEPTHS.items():
+        install = _make_pdk_install(tmp_path / "install", name, cell_library=library)
+        tech = next(install.rglob("*.tlef"))
+        tech.write_text(
+            "".join(
+                f"LAYER Metal{i}\n TYPE ROUTING ;\nEND Metal{i}\n"
+                for i in range(1, depth + 1)
+            )
+        )
+    path = _rewrite(
+        fake,
+        {"cell_library": library, "corner": CORNERS[0]},
+        library={"route_layers": {"low": "Metal2", "high": "Metal3"}},
+        **{field: value},
+    )
+    if variant in ("gf180mcuA", "gf180mcuB"):
+        for backend in ("local", "batch"):
+            with pytest.raises(
+                PlaceAndRouteError,
+                match=rf"request\.{field}: unknown routing layer 'Metal5'",
+            ):
+                run_place_and_route(path, backend=backend, pdk_variant=variant)
+        assert not fake.calls
+    else:
+        _stub_openroad_success(monkeypatch, stages=("floorplan",))
+        local = run_place_and_route(path, backend="local", pdk_variant=variant)
+        assert local["applied"][field] == value
+        batch = run_place_and_route(path, backend="batch", pdk_variant=variant)
+        assert batch["status"] == "ok"
+        assert len(fake.launched) == 1
+
+
+@pytest.mark.parametrize(
+    "variant,clock,valid",
+    [
+        ("gf180mcuA", "Metal3-Metal4", False),
+        ("gf180mcuB", "Metal3-Metal4", True),
+        ("gf180mcuB", "Metal3-Metal5", False),
+        ("gf180mcuD", "Metal3-Metal5", True),
+        (None, "Metal3-Metal5", True),
+    ],
+)
+def test_batch_without_gf180_lef_checks_pinned_variant(fake, variant, clock, valid):
+    path = _rewrite(
+        fake,
+        {"cell_library": "gf180mcu_fd_sc_mcu9t5v0", "corner": CORNERS[0]},
+        route_clock_layers=clock,
+    )
+    if valid:
+        result = run_place_and_route(path, backend="batch", pdk_variant=variant)
+        assert result["status"] == "ok"
+    else:
+        with pytest.raises(
+            PlaceAndRouteError,
+            match=r"request\.route_clock_layers: unknown routing layer",
+        ):
+            run_place_and_route(path, backend="batch", pdk_variant=variant)
+        assert not fake.calls
 
 
 @pytest.mark.parametrize("installed", [True, False])

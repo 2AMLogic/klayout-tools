@@ -155,6 +155,11 @@ _ROUTING_LAYER_STACK: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# The GF180 library entries above describe the 5LM signal-routing platform.
+# For batch preflight without a local tech LEF, only a pinned variant tells
+# us which of those metals the worker will have.
+_GF180_METAL_COUNT = {"gf180mcuA": 3, "gf180mcuB": 4, "gf180mcuC": 5, "gf180mcuD": 5}
+
 
 def _signal_layer_range(
     cell_library: str, library: dict[str, Any] | None
@@ -224,7 +229,7 @@ def _selected_layers(
     return stack[start : end + 1]
 
 
-def _custom_routing_stack(
+def _installed_routing_stack(
     cell_library: str, corner: str, variant: str | None, root: str | None
 ) -> tuple[str, ...]:
     # Use the same install selection as liberty resolution, including its
@@ -303,26 +308,29 @@ class RouteLayerSettings:
     ) -> None:
         if not (self.clock or self.adjustments):
             return
-        stack = _ROUTING_LAYER_STACK.get(cell_library)
-        if stack is None:
-            field = "route_clock_layers" if self.clock else "route_layer_adjustments"
-            try:
-                stack = _custom_routing_stack(
-                    cell_library, interconnect_corner, variant, root
-                )
-            except (OSError, PdkNotFoundError) as exc:
-                # The batch submitter may have no local PDK. Its worker runs
-                # the same check against the installed stack before routing.
-                if defer_missing_tech:
-                    return
+        reference = _ROUTING_LAYER_STACK.get(cell_library)
+        if reference is not None and not cell_library.startswith("gf180mcu_"):
+            self._check_stack(reference)
+            return
+
+        field = "route_clock_layers" if self.clock else "route_layer_adjustments"
+        try:
+            stack = _installed_routing_stack(
+                cell_library, interconnect_corner, variant, root
+            )
+        except (OSError, PdkNotFoundError) as exc:
+            if not defer_missing_tech:
                 raise PlaceAndRouteError(
                     f"request.{field}: cannot read tech LEF for '{cell_library}': {exc}"
                 ) from exc
-            if not stack:
-                raise PlaceAndRouteError(
-                    f"request.{field}: no routing layers in tech LEF "
-                    f"for '{cell_library}'"
-                )
+            depth = _GF180_METAL_COUNT.get(variant or "")
+            if reference is None or depth is None:
+                return
+            stack = reference[:depth]
+        if not stack:
+            raise PlaceAndRouteError(
+                f"request.{field}: no routing layers in tech LEF for '{cell_library}'"
+            )
         self._check_stack(stack)
 
     def script_lines(self, signal_range: str) -> list[str]:

@@ -3231,13 +3231,20 @@ The fraction applies to the routing capacity the global router assumes.
 Layer names are case-sensitive. Use ASCII letters, digits, underscores or dots,
 with a letter, digit or underscore first. A dash separates the lower and upper
 endpoints, in bottom-to-top stack order. Overlapping adjustment ranges are a
-request error, including ranges that share an endpoint. Validation uses the
-built-in routing stack for known cell libraries. For custom libraries the
-execution host checks the resolved technology LEF’s `TYPE ROUTING` layers in
-declaration order before starting OpenROAD. A missing or unreadable routing
-stack is a request error when either setting needs it. Batch submission checks
-syntax, numeric bounds and available stacks before upload. When a custom PDK
-is available only on the worker, that worker performs the stack check.
+request error, including ranges that share an endpoint.
+
+GF180 and custom libraries use the selected technology LEF’s `TYPE ROUTING`
+layers in declaration order. For example,
+`Metal5` is valid on `gf180mcuC` and `gf180mcuD`. The stacks on `gf180mcuA`
+and `gf180mcuB` end at `Metal3` and `Metal4`, respectively. Other known cell
+libraries use their built-in routing stacks.
+
+Batch submission checks syntax, numeric bounds and available stacks before
+upload. If the submitter lacks a GF180 technology LEF, it can still check
+the standard cell library’s stack when `--pdk` selects an A–D variant.
+When only the worker can determine the stack, it performs the layer check
+before starting OpenROAD. A missing or unreadable routing stack on the
+execution host is a request error when either setting needs it.
 
 ### IO pin layers must be inside the signal-routing range (#2473)
 
