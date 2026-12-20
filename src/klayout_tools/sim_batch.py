@@ -3457,10 +3457,12 @@ class _BatchFleetRun:
             )
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
+                from .sim_batch_capacity_retry import refused_shard_result
+
                 self.capacity_refused.add(index)
-                raise BatchError(
-                    f"{exc}{self._budget_note(exc)} [{exc.code}]", code=exc.code
-                ) from exc
+                return refused_shard_result(
+                    shard_points, self.measurements_spec, exc, self._budget_note(exc)
+                )
             self.capacity_refused.discard(index)
             if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
                 return (

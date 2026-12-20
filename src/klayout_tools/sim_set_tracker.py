@@ -164,11 +164,11 @@ class _ShardTracker:
             return _Stall(job_id, False, failure)
 
     def capacity_retry(
-        self, limit: int, signal: RetrySignal
+        self, limit: int, signal: RetrySignal, budget_s: float | None = None
     ) -> tuple[list[str], int | None]:
         """Plan a replacement after the run returns, without spending the pass.
-        A timeout needs the scan's original job to still be pending. A capacity
-        refusal can precede the scan or even job registration."""
+        A timeout can arrive before the scheduler scans an expired budget.
+        A capacity refusal can precede the scan or even job registration."""
         with self._lock:
             if self._closed or not limit:
                 return [], None
@@ -176,21 +176,22 @@ class _ShardTracker:
                 j for j, job in self._jobs.items() if job["last_state"] == "pending"
             ]
             refused = signal != "poll_timeout"
-            eligible = signal == "launch_refusal" or self._can_retry(refused)
+            eligible = signal == "launch_refusal" or self._can_retry(refused, budget_s)
             if self._retries_spent >= limit or not eligible:
-                if refused:
-                    self._hold_pending(pending)
+                self._hold_pending(pending)
                 return [], None
             return pending, self._retries_spent + 1
 
-    def _can_retry(self, refused: bool) -> bool:
-        """A timeout also needs its original stalled job to remain pending."""
+    def _can_retry(self, refused: bool, budget_s: float | None = None) -> bool:
+        """A timeout needs a pending job whose launch budget has elapsed."""
         if any(
             job["last_state"] not in ("pending", "cancelled", "done")
             for job in self._jobs.values()
         ):
             return False
         if refused:
+            return True
+        if budget_s is not None and self._stalled_job(self._clock(), budget_s):
             return True
         if self._stall_request is None:
             return False

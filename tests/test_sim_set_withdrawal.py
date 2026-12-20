@@ -9,8 +9,17 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_set
-from test_sim_batch import _batch_request, _install_fake_batch_transport, _write_body
+from klayout_tools import sim_set, sim_set_runtime
+from test_sim_batch import (
+    _CAPACITY_REFUSAL,
+    _batch_request,
+    _FakeRunner,
+    _install_fake_batch_transport,
+    _sim_report,
+    _status,
+    _write_body,
+)
+from test_sim_batch_launch_credentials import _sharded_request
 from test_sim_commands import _approvals, _unit_outputs
 from test_sim_commands import _request as command_request
 from test_sim_commands import fake as command_fleet  # noqa: F401 (pytest fixture)
@@ -174,3 +183,106 @@ def test_split_decks_record_each_staged_shard_and_its_terminal_state(
     assert _shards(entry) == dict.fromkeys(fleet.specs, "done")
     manifest = json.loads((outdir / sim_set.MANIFEST_FILENAME).read_text())
     assert manifest["requests"][0]["job_ids"] == entry["job_ids"]
+
+
+class _RefusingCornerFleet(_FakeRunner):
+    def __init__(self, *, exhaust):
+        super().__init__()
+        self.refused = []
+        self.exhaust = exhaust
+        self.default = fake_completed(_status("done"))
+        self.outputs = {"report.json": _sim_report()}
+
+    def __call__(self, argv, timeout_s):
+        if "launch" in argv and "--apply" in argv:
+            job = argv[argv.index("--job") + 1]
+            if job in self.refused or len(self.refused) < 2 or self.exhaust:
+                if job not in self.refused:
+                    self.refused.append(job)
+                self.calls.append(list(argv))
+                return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+        if argv[-2].endswith("/status.json"):
+            job = argv[-2].split("/")[-2]
+            if job in self.refused:
+                self.calls.append(list(argv))
+                return fake_completed(returncode=1, stderr="NoSuchKey")
+        return super().__call__(argv, timeout_s)
+
+
+@pytest.mark.parametrize("inner_retries", [0, 1])
+@pytest.mark.parametrize("outcome", ["recovered", "cancel_refused", "exhausted"])
+def test_corner_capacity_refusals_survive_shard_merge_and_hold_admission(
+    tmp_path, monkeypatch, inner_retries, outcome
+):
+    fleet = _RefusingCornerFleet(exhaust=outcome == "exhausted")
+    if outcome == "cancel_refused":
+        fleet.queue("cancel", fake_completed(returncode=1, stderr="nothing to cancel"))
+    _install_fake_batch_transport(monkeypatch, runner=fleet)
+    # Force worker-first delivery of the refused shard report. Admission still runs.
+    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", lambda *_: None)
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    inner_sleeps = []
+    monkeypatch.setattr(sb, "_abortable_sleep", lambda abort: inner_sleeps.append)
+    _write_body(tmp_path)
+    paths = [
+        str(
+            write_request(
+                tmp_path,
+                _sharded_request(tmp_path, max_concurrent_jobs=1),
+                "first.json",
+            )
+        ),
+        str(write_request(tmp_path, _batch_request(tmp_path), "next.json")),
+    ]
+    _fleet_job_store(tmp_path)
+    out = tmp_path / "out"
+    report = sim_set.run_sim_set(
+        paths,
+        outdir=str(out),
+        capacity_wait_s=0.02,
+        capacity_retries=1,
+        member_capacity_retries=inner_retries,
+        max_in_flight=1,
+        sleep=lambda _: None,
+    )
+    first, second = report["requests"]
+    launches = fleet.argvs_matching("launch", "--apply")
+    cancelled = fleet.argvs_matching("cancel")
+    original = fleet.refused[:2]
+    assert len(original) == 2
+    attempts = 2 if outcome == "exhausted" else 1
+    assert (
+        inner_sleeps.count(sim_set.CAPACITY_RETRY_BACKOFF_S) == attempts * inner_retries
+    )
+    assert all(
+        sum(argv[3] == job for argv in launches) >= 1 + inner_retries
+        for job in original
+    )
+    manifest = json.loads((out / sim_set.MANIFEST_FILENAME).read_text())
+    assert manifest["requests"][0]["job_ids"] == first["job_ids"]
+    if outcome == "recovered":
+        assert [argv[2] for argv in cancelled] == original
+        assert first["capacity_retries"] == 1 and len(first["job_ids"]) == 2
+        assert all(_shards(first)[job] == "cancelled" for job in original)
+        fresh = next(argv for argv in launches if argv[3] not in original)
+        assert fleet.calls.index(cancelled[-1]) < fleet.calls.index(fresh)
+        assert second["job_ids"] == [launches[-1][3]]
+    else:
+        assert second["error"]["code"] == "not_launched" and not second["job_ids"]
+        if outcome == "exhausted":
+            outstanding = fleet.refused[2:]
+            assert first["capacity_retries"] == 1
+            member_report = json.loads(Path(first["report"]).read_text())
+            assert {
+                d["cause_code"]
+                for c in member_report["corners"]
+                for d in c["diagnostics"]
+            } == {"batch_no_capacity"}
+        else:
+            outstanding = fleet.refused
+            assert "capacity_retries" not in first
+            assert len(cancelled) == 1
+        assert first["job_ids"] == outstanding
+        assert set(outstanding) == {
+            job for job, state in _shards(first).items() if state == "pending"
+        }

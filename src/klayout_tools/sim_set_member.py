@@ -86,13 +86,15 @@ def collected_fields(
     shards: list[dict[str, Any]],
     report_path: str,
     portable_base: str | None,
+    outstanding: list[str],
 ) -> dict[str, Any]:
     """The fields of an entry whose member's ``run`` returned ``report``:
-    its status and exit code, the job ids it names, the path of the report
+    its status and exit code, the job ids it names and any outstanding jobs,
+    the path of the report
     written for it (relative to ``portable_base`` under ``--portable-paths``),
     and -- only when true -- ``interrupted``, for a member the client
     stopped."""
-    ids = job_ids(report, shards)
+    ids = list(dict.fromkeys([*job_ids(report, shards), *outstanding]))
     fields: dict[str, Any] = {
         "status": report["status"],
         "exit_code": entry_exit_code(report["status"]),
@@ -172,13 +174,14 @@ def resume_due(report: dict[str, Any], used: int, limit: int) -> bool:
 
 def _diagnostic_codes(report: dict[str, Any]) -> set[str | None]:
     return {
-        diagnostic.get("code")
+        diagnostic.get(field)
         for key in ("corners", "units")
         if isinstance(report.get(key), list)
         for row in report[key]
         if isinstance(row, dict) and isinstance(row.get("diagnostics"), list)
         for diagnostic in row["diagnostics"]
         if isinstance(diagnostic, dict)
+        for field in ("code", "cause_code")
     }
 
 
@@ -261,7 +264,7 @@ def run_with_capacity_retries(
             if exc.code not in CAPACITY_CODES:
                 raise
             pending, number = _withdraw_for_retry(
-                path, tracker, limit, "launch_refusal", cancel
+                path, tracker, limit, "launch_refusal", cancel, budget_s
             )
             if number is None:
                 raise
@@ -277,7 +280,9 @@ def run_with_capacity_retries(
             signal: RetrySignal = (
                 "reported_refusal" if code in CAPACITY_CODES else "poll_timeout"
             )
-            pending, number = _withdraw_for_retry(path, tracker, limit, signal, cancel)
+            pending, number = _withdraw_for_retry(
+                path, tracker, limit, signal, cancel, budget_s
+            )
             if number is None or not pending:
                 return report
 
@@ -293,8 +298,9 @@ def _withdraw_for_retry(
     limit: int,
     signal: RetrySignal,
     cancel: Callable[[str, str], Any],
+    budget_s: float | None,
 ) -> tuple[list[str], int | None]:
-    pending, number = tracker.capacity_retry(limit, signal)
+    pending, number = tracker.capacity_retry(limit, signal, budget_s)
     if number is None or not pending:
         return pending, number
     # A direct refusal identifies the one launch that failed. A report or a
@@ -306,7 +312,7 @@ def _withdraw_for_retry(
         if not all(probe(job_id) == "pending" for job_id in reversed(pending)):
             tracker.hold_pending(pending)
             return pending, None
-        if tracker.capacity_retry(limit, signal) != (pending, number):
+        if tracker.capacity_retry(limit, signal, budget_s) != (pending, number):
             return pending, None
 
     for index, job_id in enumerate(pending):

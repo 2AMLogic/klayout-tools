@@ -238,7 +238,13 @@ def _run_one(
         json.dump(payload, handle, indent=2)
         handle.write("\n")
     entry.update(
-        collected_fields(report, tracker.summary(report), report_path, portable_base)
+        collected_fields(
+            report,
+            tracker.summary(report),
+            report_path,
+            portable_base,
+            tracker.outstanding_jobs,
+        )
     )
     if manifest:
         manifest.update(
