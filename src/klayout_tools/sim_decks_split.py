@@ -355,13 +355,14 @@ def attach_split(
     unfinished instead of being waited for. A job the fleet cancelled is one
     failed shard among the others (issue #9906)."""
     slices, entries = _load_shard_map(request, manifest_path)
+    collection_request = sim_batch_shards.without_submission_only(request)
     reports: list[dict[str, Any]] = []
     shards: list[dict[str, Any]] = []
     unfinished: list[dict[str, Any]] = []
     for index, ids in enumerate(slices):
         entry = entries[index]
         job_id = str(entry["job_id"])
-        sub = _slice_request(request, ids)
+        sub = _slice_request(collection_request, ids)
         _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         units = worker[sim_decks.DECKS_FIELD]
         try:

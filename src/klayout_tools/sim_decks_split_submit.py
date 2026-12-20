@@ -112,6 +112,7 @@ def submit(
             slices,
             request_dir=request_dir,
             outdir=outdir,
+            artifacts_dir=artifacts_dir,
             report_out=report_out,
         )
     files, worker_request = sim_decks.stage_deck_job(request, request_dir=request_dir)
@@ -126,6 +127,7 @@ def submit_split(
     *,
     request_dir: str,
     outdir: str,
+    artifacts_dir: str | None = None,
     report_out: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for the ``slices`` of ``request``: the sharded
@@ -143,7 +145,7 @@ def submit_split(
     with hold_output_dir(outdir):
         if os.path.lexists(map_path):
             raise _occupied(map_path)
-        _check_collection_dirs(prepared, outdir, map_path, report_out)
+        _check_collection_dirs(prepared, outdir, map_path, report_out, artifacts_dir)
         manifest, jobs = _record(request, prepared, outdir, map_path)
         _launch(manifest, prepared, jobs, map_path)
     return _receipt(request, prepared, jobs, map_path)
@@ -161,20 +163,29 @@ def _refuse_report_out(report_out: str | None, map_path: str) -> None:
 
 
 def _check_collection_dirs(
-    prepared: list[_Slice], outdir: str, map_path: str, report_out: str | None
+    prepared: list[_Slice],
+    outdir: str,
+    map_path: str,
+    report_out: str | None,
+    artifacts_dir: str | None,
 ) -> None:
-    """Attach installs each deck's tree at ``outdir/<deck id>``."""
+    """Reserve the files written at submit, on each worker, and at attach."""
     outputs = {os.path.realpath(map_path): f"the shard map '{map_path}'"}
+    if artifacts_dir:
+        report = os.path.join(artifacts_dir, sim_batch.BATCH_REPORT_FILENAME)
+        outputs[os.path.realpath(report)] = f"the attach report '{report}'"
     if report_out:
         outputs[os.path.realpath(report_out)] = f"--report-out '{report_out}'"
     for shard in prepared:
         for deck_id in shard.ids:
             directory = os.path.join(outdir, deck_id)
             output = outputs.get(os.path.realpath(directory))
+            if deck_id == sim_batch.BATCH_REPORT_FILENAME:
+                output = f"the worker report '{deck_id}'"
             if output is not None:
                 raise SimError(
-                    f"--attach needs '{directory}' as a directory for deck "
-                    f"'{deck_id}'. Submitting would use that path for {output}",
+                    f"Deck '{deck_id}' needs the directory '{directory}', "
+                    f"which conflicts with {output}",
                     code=DECK_DIRECTORY_COLLISION_CODE,
                 )
 

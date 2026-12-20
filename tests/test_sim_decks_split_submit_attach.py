@@ -163,11 +163,21 @@ def test_collect_partial_lists_the_shard_a_refused_launch_left_unlaunched(
     ]
 
 
+@pytest.mark.parametrize(
+    ("batch", "overrides"),
+    [
+        ({}, ["--wait-for-capacity", "60"]),
+        ({"capacity_wait_s": -1}, ["--wait-for-capacity", "60"]),
+        ({"max_concurrent_jobs": 0}, ["--max-concurrent-jobs", "3"]),
+    ],
+)
 def test_text_output_names_the_map_and_gives_a_working_attach_command(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, batch, overrides
 ):
     _fleet, _calls = _install(monkeypatch)
-    path = str(write_request(tmp_path, _request(tmp_path), name="decks request.json"))
+    path = str(
+        write_request(tmp_path, _request(tmp_path, **batch), name="decks request.json")
+    )
     out = tmp_path / "deck results"
 
     code = main(
@@ -179,8 +189,7 @@ def test_text_output_names_the_map_and_gives_a_working_attach_command(
             "--submit-only",
             "--max-units-per-job",
             "2",
-            "--wait-for-capacity",
-            "60",
+            *overrides,
             "-o",
             str(out),
         ]

@@ -32,7 +32,8 @@
   launched map is issue #9979); and `batch_shard_manifest_unwritable` when
   the map cannot be written, in which case nothing is uploaded or launched.
   It also returns `batch_deck_directory_collision` before upload when the
-  map or receipt would occupy a directory that `--attach` needs for a deck.
+  map, receipt, or implicit `report.json` would occupy a deck directory.
+  Each worker writes `report.json`, so that deck ID is reserved for split submits.
   The split submit holds the output-directory lock through its final map
   write; a competing run receives `outdir_locked`.
   A slice the profile refuses for capacity waits out its budget with the

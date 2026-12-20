@@ -1874,8 +1874,9 @@ Nothing is polled or downloaded, and `--job-status <job_id>` reads each slice's
 state. A fresh client — a new process, holding nothing of the submitting one —
 then runs the original request with `--attach <manifest_path>` and gets the
 merged deck report in request order; repeat the overrides that were given at
-submit (`--max-units-per-job` above all, as for corners), while
-`--wait-for-capacity` and `--max-concurrent-jobs` are left out. The
+submit (`--max-units-per-job` above all, as for corners). Omit
+`--wait-for-capacity` and `--max-concurrent-jobs`. Attach also ignores their
+values in the request file, including values overridden at submit. The
 request-identity check and `--collect-partial` behave exactly as for a blocking
 run's map: a slice the map still holds as `submitted` is reported `unlaunched`.
 The `--format text` receipt prints each slice, the map and that `--attach`
@@ -1890,11 +1891,13 @@ holds a `batch-shards.json` (`batch_shard_manifest_exists`: use a new `-o`;
 resuming a partially launched map is
 [#9979](https://github.com/2AMLogic/klayout-tools/issues/9979), and the
 existing map is left untouched). Collection needs a directory named for each
-deck ID. If the shard map or submitted receipt would occupy one of those
-directories, submission fails before upload with `batch_deck_directory_collision`.
-Choose a different deck ID for a map collision or a different `--report-out`
-path for a receipt collision. The split submit owns its output directory
-through the last map write; a concurrent run on that directory fails with
+deck ID. If the shard map, the submitted receipt, or the implicit attach report
+would occupy one of those directories, submission fails before upload with
+`batch_deck_directory_collision`. Each worker also writes `report.json`, so
+that deck ID is reserved even when submission uses the default output directory.
+Rename the deck or, for a receipt collision, choose a different `--report-out`
+path. The split submit owns its output directory through the last map write.
+A concurrent run on that directory fails with
 `outdir_locked`. A map that cannot be written fails the submit
 (`batch_shard_manifest_unwritable`) with nothing uploaded or launched. A slice
 the profile refuses for capacity waits out its `capacity_wait_s` with the

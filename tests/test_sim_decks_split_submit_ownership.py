@@ -28,6 +28,9 @@ pytestmark = pytest.mark.usefixtures("_no_host_fleet_config")
     [
         (_MAP, None, True),
         (_MAP, None, False),
+        ("report.json", None, True),
+        ("report.json", None, False),
+        ("report.json", "receipt.json", True),
         ("d2", "out/d2", True),
         ("d2", "alias/d2", True),
     ],
@@ -55,9 +58,31 @@ def test_submit_files_cannot_occupy_a_deck_directory(
     error = json.loads(captured.err)["error"]
     assert error["code"] == "batch_deck_directory_collision"
     assert str(out / deck_id) in error["message"]
-    assert (report_out or _MAP) in error["message"]
+    if report_out and deck_id != "report.json":
+        assert report_out in error["message"]
     assert calls == [] and not fleet.specs
     assert not out.exists()
+
+
+def test_implicit_attach_report_cannot_point_to_a_deck_directory(
+    tmp_path, monkeypatch, capsys
+):
+    fleet, calls = _install(monkeypatch)
+    path = str(write_request(tmp_path, _request(tmp_path)))
+    out = tmp_path / "out"
+    out.mkdir()
+    report = out / "report.json"
+    report.symlink_to("d2")
+
+    code = main(_submit_args(path, "2", "-o", str(out)))
+
+    captured = capsys.readouterr()
+    assert code == 1 and captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["code"] == "batch_deck_directory_collision"
+    assert str(report) in error["message"] and str(out / "d2") in error["message"]
+    assert list(out.iterdir()) == [report] and report.is_symlink()
+    assert calls == [] and not fleet.specs
 
 
 def test_receipt_can_use_the_deck_name_outside_the_collection_directory(
