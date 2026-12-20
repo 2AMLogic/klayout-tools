@@ -232,7 +232,7 @@ _TORN = [
     "u_x/_10632_/DE             1.50000    2.47396   -0.97396 (VIOLATED) (VIOLATED)",
     "u_x/_11504_/DE             1.50000    2.473300    2.47333   -0.97333 (VIOLATED)",
     "u_x/_5209_/DE                     1.50000    1.96378   -0.46378 "
-    "(VIOLATED)78 (VIOLATED)",
+    "(VIOLATED78 (VIOLATED)",
 ]
 _CLEAN_ROW = "u_x/_clean/Y 1.5 1.9 -0.4 (VIOLATED)"
 

@@ -531,8 +531,9 @@ consume the same declaration.
   is not necessarily the design's worst violator, which may sit in a row that
   did not parse. `coverage`, `violation_count`, `net_count`, `worst_excess`
   and `worst_pin` stay exactly as for any unreadable class, and the members
-  are absent from every other state. The two minimum-limit classes carry the
-  three members above only. Additive; no `schema_version` bump.
+  are absent from every other state. For unreadable rows, the two minimum-limit
+  classes report only `readable_violation_count`, `unparsed_row_count`, and
+  `unparsed_sample` as diagnostics. These additions preserve `schema_version`.
 
 **Verilog netlists (issue #9740).** A `verilog` request runs the same four
 checks in the same session as its slack numbers, so a driver that exceeds
