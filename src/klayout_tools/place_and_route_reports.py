@@ -8,6 +8,12 @@ import re
 import tempfile
 from typing import Any
 
+from .place_and_route_base import (
+    _ANTENNA_CANDIDATES_BEGIN,
+    _ANTENNA_CANDIDATES_END,
+    _ANTENNA_REPAIR_PASS_LINE,
+)
+
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
 # ``Layer: met1`` spelling. Retain all four identity fields: two violations
 # at the same coordinates can still differ in type, source, or layer.
@@ -27,6 +33,8 @@ def detailed_route_lines(
     append yesterday's violations to today's report. Nonfinal metrics use
     OpenROAD's metrics-stage formatter so their counters cannot collide with
     the final pass's unqualified keys (including the entire iteration series).
+    The pre-repair antenna check names candidates for the upcoming repair and
+    attributes its net and pin counts to the detailed route it just measured.
     API: OpenROAD src/utl/include/utl/Logger.h, log_metric / metrics_stages_.
     """
     suffix = "" if pass_index == final_pass else f"_pass_{pass_index}"
@@ -40,7 +48,18 @@ def detailed_route_lines(
         f"-or_seed {seed}"
     )
     if pass_index != final_pass:
-        lines.append("utl::pop_metrics_stage")
+        repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
+            index=pass_index + 1, count=final_pass
+        )
+        lines.extend(
+            [
+                f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
+                f'puts "{repair_pass}"',
+                "check_antennas -verbose",
+                f'puts "{_ANTENNA_CANDIDATES_END}"',
+                "utl::pop_metrics_stage",
+            ]
+        )
     return lines
 
 

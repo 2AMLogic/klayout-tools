@@ -1,21 +1,7 @@
-"""Shared OpenROAD-subprocess helpers used by the ``klt`` verb modules that
-drive OpenROAD as a subprocess: ``place_and_route.py``'s own place/route/CTS/
-in-flow-STA stages, and ``post_route_sta.py``'s standalone post-route timing
-verb (issue #1099).
+"""Shared OpenROAD execution and timing-report helpers.
 
-``run_openroad``, ``count_violations``, ``openroad_version`` and their
-public peers (issue #8051) were previously defined identically (modulo
-docstring length, and -- for ``run_openroad`` -- which ``*Error`` class it
-raised) in both modules; they now live here as the single source of truth,
-following the same precedent as ``_paths.py`` hosting ``load_request``'s
-shared file-read/JSON-parse boilerplate (issue #642).
-
-``run_openroad`` is the one genuine behavioral difference between the two
-former copies: ``place_and_route.py`` needs to raise ``PlaceAndRouteError``
-on a launch failure, ``post_route_sta.py`` needs ``PostRouteStaError``. That
-is preserved here via a caller-supplied ``error_cls`` parameter, the same
-parameter ``_openroad_io.py``'s ``write_script`` and ``read_metrics`` take
-(issue #8051); that module exists because this one is at its ceiling.
+Callers supply their verb's error class for launch and timeout diagnostics.
+See ``_openroad_io.py`` for script and metrics file handling.
 """
 
 from __future__ import annotations
@@ -24,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -315,6 +302,7 @@ def run_openroad(
     engine_logs: list[dict[str, Any]] | None = None,
     container_id_wait_s: float = _CONTAINER_ID_WAIT_S,
     threads: int | None = None,
+    timeout_s: float | None = None,
     repo_root: RepoRoot = ANCHOR_CWD,
 ) -> OpenRoadResult:
     """See “Retained OpenROAD logs” in docs/cli/place-and-route.md for log streaming.
@@ -353,6 +341,7 @@ def run_openroad(
         _kill_openroad_run(proc, container_id, invocation_id)
 
     with _termination_signals() as arm_signals:
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
         try:
             proc = Popen(
                 argv,
@@ -372,14 +361,19 @@ def run_openroad(
         try:
             arm_signals()
             logs.write_launch_snapshot()
-            with _track_container_id(logs, proc, container_id_wait_s):
-                stdout, stderr = _communicate(proc)
+            # A bounded stage tracks late container IDs in the background immediately.
+            initial_wait = container_id_wait_s if deadline is None else 0.0
+            with _track_container_id(logs, proc, initial_wait):
+                stdout, stderr = _communicate(proc, deadline)
         except subprocess.TimeoutExpired as exc:
+            expired = deadline is not None and time.monotonic() >= deadline
             stop(proc)
             _, record = retain("timed_out", None, exc.stdout, exc.stderr)
-            raise error_cls(
-                _log_error_context(f"openroad timed out: {exc}", record)
-            ) from exc
+            message = f"openroad timed out: {exc}"
+            if expired:
+                script = record["script_name"]
+                message = f"openroad {script} timed out after {timeout_s} seconds"
+            raise error_cls(_log_error_context(message, record)) from exc
         except BaseException as exc:
             stop(proc)
             _, record = retain(

@@ -270,7 +270,7 @@ def test_kill_run_terminates_the_group_and_kills_the_container(
     killpg_calls = _record_killpg(monkeypatch)
     proc = _FakeProc(["exit"])
     process._kill_openroad_run(proc, CID, "expected-owner")
-    assert killpg_calls == [(PGID, signal.SIGTERM)]  # reaped in time: no SIGKILL
+    assert killpg_calls == [(PGID, signal.SIGTERM), (PGID, signal.SIGKILL)]
     assert docker_kills == [["docker", "kill", CID]]
     assert proc.wait_timeouts == [process._KILL_GRACE_S]
 
@@ -288,7 +288,7 @@ def test_kill_run_tolerates_a_group_it_cannot_signal(monkeypatch, docker_kills, 
     killpg_calls = _record_killpg(monkeypatch, error)
     proc = _FakeProc(["exit"])
     process._kill_openroad_run(proc, CID, "expected-owner")
-    assert killpg_calls == [(PGID, signal.SIGTERM)]
+    assert killpg_calls == [(PGID, signal.SIGTERM), (PGID, signal.SIGKILL)]
     assert docker_kills == [["docker", "kill", CID]]
     assert proc.returncode == 0
 

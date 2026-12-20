@@ -192,10 +192,15 @@ def route_failure_congestion(
     output_dir: str,
     hdl_toplevel: str,
     macros: list[dict[str, Any]],
+    antenna_repair: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The congestion evidence a failed route stage left behind, as a
     ``PlaceAndRouteError.details`` payload (issue #6952); ``None`` for any
     other stage, whose error envelope stays byte-identical.
+
+    ``antenna_repair`` (issue #10015), the context of a failure inside the
+    route script's antenna-repair loop, is returned alongside as the
+    envelope's ``antenna_repair`` key; ``None`` adds nothing.
 
     ``completed`` is the stage's ``OpenRoadResult``, duck-typed: this helper
     reads only ``completed.stdout``, so any object exposing ``stdout`` serves
@@ -233,7 +238,12 @@ def route_failure_congestion(
         for key, reason in block["null_reasons"].items()
         if key.startswith("global_route.")
     }
-    return _congestion_details(global_route, reasons, report_path if produced else None)
+    details = _congestion_details(
+        global_route, reasons, report_path if produced else None
+    )
+    if antenna_repair is not None:
+        details["antenna_repair"] = antenna_repair
+    return details
 
 
 def _congestion_details(
