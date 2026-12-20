@@ -76,6 +76,7 @@ _RUN_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,128}")
 URI_SCHEME = "artifact"
 _URI_RE = re.compile(r"^artifact:([^/\s]\S*)$")
 _S3_CODE_RE = re.compile(r"<Code>([A-Za-z0-9_.-]{1,64})</Code>")
+_S3_REQUEST_ID_RE = re.compile(r"<RequestId>([A-Za-z0-9._-]{1,128})</RequestId>")
 
 
 class ArtifactError(Exception):
@@ -154,9 +155,6 @@ class BrokerClient:
         self._timeout = timeout
         self._run_headers = _run_headers()
 
-    def _post(self, op: str) -> str:
-        return self._parts.path.rstrip("/") + "/v1/" + op
-
     def call(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         """One broker call; returns the parsed success body or raises.
 
@@ -204,7 +202,7 @@ class BrokerClient:
         try:
             conn.request(
                 "POST",
-                self._post(op),
+                self._parts.path.rstrip("/") + "/v1/" + op,
                 body=json.dumps(body).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
@@ -290,10 +288,8 @@ def _refusal(op: str, status: int, raw: bytes) -> ArtifactError:
     except ValueError:
         payload = None
     if isinstance(payload, dict):
-        if isinstance(payload.get("error"), str):
-            error = payload["error"]
-        if isinstance(payload.get("message"), str):
-            message = payload["message"]
+        error = payload["error"] if isinstance(payload.get("error"), str) else error
+        message = payload["message"] if isinstance(payload.get("message"), str) else ""
     else:
         message = raw[:200].decode("utf-8", "replace").strip()
     return ArtifactError(
@@ -351,12 +347,9 @@ def _transfer(
     size: int | None,
     sink: Callable[[bytes], object] | None,
 ) -> None:
-    """Send one presigned request in-process with exactly the broker's
-    headers (plus ``Content-Length`` for an upload, if the broker did not
-    list it). Streams the response into ``sink``. Never names the URL.
-
-    A PUT that fails at the transport level is retried on a fresh connection,
-    ``body`` rewound first; nothing else is, neither a non-200 answer nor a GET."""
+    """Send a presigned request with the broker's headers and add Content-Length
+    for uploads as needed. Stream into ``sink`` and keep the URL out of errors.
+    Retry PUT transport failures on a fresh connection after rewinding ``body``."""
     if presigned.url is None:
         raise ArtifactError(
             f"the artifact broker returned no URL for {method}", "broker_bad_response"
@@ -371,15 +364,16 @@ def _transfer(
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
     schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
-    for attempt, cap in enumerate(schedule):
+    for attempt, cap in enumerate(schedule, start=1):
         conn = _connection(parts, TRANSFER_TIMEOUT_S)
         try:
             conn.request(method, _request_target(parts), body=body, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
-                raise _transfer_failure(
-                    method, response.status, response.read(_MAX_ERROR_BODY)
-                )
+                raw = b""  # A failed diagnostic read cannot undo the HTTP rejection.
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    raw = response.read(_MAX_ERROR_BODY)
+                raise _TransferRejected(method, response.status, raw, attempt)
             while chunk := response.read(_CHUNK):
                 if sink is not None:
                     sink(chunk)
@@ -389,7 +383,7 @@ def _transfer(
                 raise ArtifactError(
                     f"presigned {method} transfer failed: {type(exc).__name__}",
                     "transfer_failed",
-                    {"attempts": attempt + 1},
+                    {"attempts": attempt},
                 ) from None
         finally:
             conn.close()
@@ -398,17 +392,23 @@ def _transfer(
         _sleep(_jitter(cap))
 
 
-def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
-    """Only the store's short error code is surfaced: an S3 error body can
-    echo the canonical request, which names the signing credential."""
-    match = _S3_CODE_RE.search(raw.decode("utf-8", "replace"))
-    code = match.group(1) if match else None
-    suffix = f" ({code})" if code else ""
-    return ArtifactError(
-        f"presigned {method} was rejected: HTTP {status}{suffix}",
-        "transfer_failed",
-        {"http_status": status, "store_code": code},
-    )
+class _TransferRejected(ArtifactError):
+    """A store rejection with the wire attempt kept out of public details."""
+
+    def __init__(self, method: str, status: int, raw: bytes, wire_attempt: int) -> None:
+        self.wire_attempt = wire_attempt
+        # Extract bounded tokens only. S3 may echo the signed request in the body.
+        body = raw.decode("utf-8", "replace")
+        matches = [p.search(body) for p in (_S3_CODE_RE, _S3_REQUEST_ID_RE)]
+        code, request_id = [m.group(1) if m else None for m in matches]
+        suffix = f" ({code})" if code else ""
+        if request_id:
+            suffix += f", request {request_id}"
+        super().__init__(
+            f"presigned {method} was rejected: HTTP {status}{suffix}",
+            "transfer_failed",
+            {"http_status": status, "store_code": code, "store_request_id": request_id},
+        )
 
 
 # --- Keys, URIs, repo names, configuration ---
@@ -734,8 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     payload = {"schema_version": 1, "manifest": args.manifest, **report}
     if args.format == "json":
-        json.dump(payload, sys.stdout, indent=2)
-        print()
+        print(json.dumps(payload, indent=2))
     else:
         _print_verify_text(payload)
     return 0 if report["status"] == "ok" else EXIT_VERIFY_FAILED

@@ -259,12 +259,15 @@ def test_dense_run_reports_higher_overflow_than_sparse(tmp_path, monkeypatch):
 
 
 # Two records of a `global_route -congestion_report_file` report in the
-# verbatim format of the checked-in capture: a zero-capacity tile and a
+# verbatim format of the checked-in capture: a capacity-1 tile and a
 # capacity-4 one, no macros in this run so both attribute to `elsewhere`.
+# Neither sits at capacity 0: a successful route refuses zero-capacity
+# segments (issue #10002), which test_place_and_route_blocked_gcell.py
+# covers on the failure path.
 _ROUTE_CONGESTION_REPORT = (
     "violation type: Horizontal congestion\n"
     "    srcs: net:_a_ net:_b_\n"
-    "    comment: capacity:0 usage:3 congestion:3\n"
+    "    comment: capacity:1 usage:4 congestion:3\n"
     "    bbox = (10.0000, 10.0000) - (20.0000, 20.0000) on Layer -\n"
     "violation type: Vertical congestion\n"
     "    srcs: net:_a_ net:_c_\n"
@@ -307,8 +310,8 @@ def test_route_response_carries_overflow_by_region_alongside_regions(
             "elsewhere": {
                 "overflow_sum": 3,
                 "violation_tile_count": 1,
-                "zero_capacity_tile_count": 1,
-                "zero_capacity_overflow_sum": 3,
+                "zero_capacity_tile_count": 0,
+                "zero_capacity_overflow_sum": 0,
             },
         },
         "vertical": {
@@ -334,6 +337,16 @@ def test_route_response_carries_overflow_by_region_alongside_regions(
     }
     assert "global_route.overflow_regions" not in congestion["null_reasons"]
     assert "global_route.overflow_by_region" not in congestion["null_reasons"]
+    # Issue #10002: ordinary overflow only, so the digest has no blocked
+    # segment; each region names the nets the engine put on it.
+    assert gr["blocked_gcell_segments"] == {
+        "edge_count": 0,
+        "overflow_sum": 0,
+        "net_count": 0,
+        "nets": [],
+    }
+    assert "global_route.blocked_gcell_segments" not in congestion["null_reasons"]
+    assert gr["overflow_regions"][1]["nets"] == ["_a_", "_b_"]
 
 
 @pytest.mark.parametrize("report", [None, ""], ids=["missing", "empty"])
@@ -347,8 +360,10 @@ def test_route_without_congestion_report_nulls_both_overflow_fields(
     gr = congestion["global_route"]
     assert gr["overflow_regions"] is None
     assert gr["overflow_by_region"] is None
+    assert gr["blocked_gcell_segments"] is None
     assert "global_route.overflow_regions" in congestion["null_reasons"]
     assert "global_route.overflow_by_region" in congestion["null_reasons"]
+    assert "global_route.blocked_gcell_segments" in congestion["null_reasons"]
 
 
 def test_route_script_runs_verbose_global_route_and_completeness_check(

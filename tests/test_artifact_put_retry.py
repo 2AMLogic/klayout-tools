@@ -1,18 +1,22 @@
 """``klt artifact put``: a presigned PUT that fails at the transport level is
-retried on a fresh connection (issue #9047).
+retried on a fresh connection (issue #9047), and only a 403 earns more.
 
 A stalled upload used to wait out the whole transfer timeout and then fail
 with ``transfer_failed`` and exit ``1``, on an object that was not wrong: the
 same bytes went in on the next run. ``_transfer`` now tries a PUT up to
 ``TRANSFER_ATTEMPTS`` times, rewinding the file before each retry and sleeping
-a jittered backoff first. Nothing else is retried: a non-200 answer from the
-store is raised at once, and a GET is still attempted once.
+a jittered backoff first.
+
+Nothing else is retried at the transport level: a non-200 answer from the
+store is raised at once, and a GET is still attempted once. The one exception,
+a 403 on an upload's first attempt, is presigned again once by
+``artifact_put.upload`` and has its own file, ``test_artifact_put_presign``.
 
 The failures are real: the fake store's handler reads the whole request and
-then stalls past the client's (shortened) transfer timeout, or closes the
-connection without an answer. The broker fixtures come from
-``test_artifact_store``, which sits at its file-size ceiling and so cannot
-take these cases itself.
+then stalls past the client's (shortened) transfer timeout, closes the
+connection without an answer, or answers it with an S3-style error. The
+broker fixtures come from ``test_artifact_store``, which sits at its
+file-size ceiling and so cannot take these cases itself.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from __future__ import annotations
 import io
 import json
 import time
+from typing import Any
 
 import pytest
 
@@ -46,6 +51,7 @@ FAILURES = [
     (0.0, "dropped", "RemoteDisconnected"),
     (_STALL_S, "stalled", "TimeoutError"),
 ]
+_DENIED = b"<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"
 
 
 def _fail_uploads(
@@ -75,16 +81,39 @@ def _fail_uploads(
     return sent
 
 
-def _reject_uploads(monkeypatch: pytest.MonkeyPatch, status: int) -> list[int]:
-    """Make the store answer every upload with ``status``; the statuses sent."""
+def _reject_uploads(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    times: int | None = None,
+    body: bytes = _DENIED,
+    *,
+    stall_body_on: int | None = None,
+) -> list[int]:
+    """Make the next ``times`` uploads (every one when ``None``) reach the
+    store's socket whole and be answered with ``status`` and ``body``, an
+    S3-style error. On ``stall_body_on``, send only the headers before the
+    client timeout. Uploads after the rejections are stored as usual. Returns the
+    status every upload was answered with, recorded before the answer is sent
+    (the client does not wait for this handler to return)."""
     seen: list[int] = []
+    real = Handler.do_PUT
+    if stall_body_on is not None:
+        monkeypatch.setattr(av, "TRANSFER_TIMEOUT_S", _CLIENT_TIMEOUT_S)
 
     def do_PUT(self: Handler) -> None:
-        self._body()
-        seen.append(status)
-        self._send(
-            status, b"<Error><Code>AccessDenied</Code></Error>", "application/xml"
-        )
+        if times is None or len(seen) < times:
+            self._body()
+            seen.append(status)
+            if len(seen) == stall_body_on:
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                time.sleep(_STALL_S)
+                return
+            self._send(status, body, "application/xml")
+            return
+        seen.append(200)
+        real(self)
 
     monkeypatch.setattr(Handler, "do_PUT", do_PUT)
     return seen
@@ -101,6 +130,25 @@ def _drop_downloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(Handler, "do_GET", do_GET)
     return seen
+
+
+def _refuse_downloads(monkeypatch: pytest.MonkeyPatch, status: int) -> list[str]:
+    """Make the store answer every download with ``status`` and an S3-style
+    error, the broker having presigned it as usual; the object paths asked
+    for (never the signed query)."""
+    seen: list[str] = []
+
+    def do_GET(self: Handler) -> None:
+        seen.append(self.path.partition("?")[0])
+        self._send(status, _DENIED, "application/xml")
+
+    monkeypatch.setattr(Handler, "do_GET", do_GET)
+    return seen
+
+
+def _presigns(broker, op: str = "put") -> list[dict[str, Any]]:
+    """The bodies of the broker's ``op`` presign calls, in order."""
+    return [body for method, called, body in broker.requests if called == op]
 
 
 @pytest.mark.parametrize(("stall_s", "how", "_"), FAILURES, ids=["dropped", "stalled"])
@@ -158,12 +206,16 @@ def test_three_transport_failures_end_in_transfer_failed_after_three_attempts(
     assert broker.objects == {} and not manifest.exists()  # nothing stored or written
 
 
-@pytest.mark.parametrize("status", [403, 500])
-def test_a_put_the_store_rejects_is_not_retried(
-    broker, report, tmp_path, capsys, monkeypatch, sleeps, status
+@pytest.mark.parametrize(
+    ("status", "store_code"), [(400, "BadDigest"), (500, "InternalError")]
+)
+def test_a_rejection_other_than_403_is_not_retried(
+    broker, report, tmp_path, capsys, monkeypatch, sleeps, status, store_code
 ):
-    """A non-200 answer will not improve: one attempt, the error as before."""
-    seen = _reject_uploads(monkeypatch, status)
+    """Any other non-200 answer will not improve with a fresh URL: one
+    attempt, one presign, the error as before but for the object it names."""
+    body = f"<Error><Code>{store_code}</Code></Error>".encode()
+    seen = _reject_uploads(monkeypatch, status, body=body)
     manifest = tmp_path / "m.json"
 
     code, payload = _put(report, manifest, capsys)
@@ -171,9 +223,12 @@ def test_a_put_the_store_rejects_is_not_retried(
     assert code == 1
     error = payload["error"]
     assert error["code"] == "transfer_failed"
-    assert error["http_status"] == status and error["store_code"] == "AccessDenied"
-    assert "attempts" not in error  # the store answered: nothing was retried
-    assert seen == [status] and sleeps == []
+    assert (error["http_status"], error["store_code"]) == (status, store_code)
+    assert error["name"] == "report.json" and error["key"] == _key(
+        REPO, error["sha256"]
+    )
+    assert "attempts" not in error
+    assert seen == [status] and len(_presigns(broker)) == 1 and sleeps == []
     assert broker.objects == {} and not manifest.exists()
 
 
@@ -200,6 +255,38 @@ def test_a_get_is_attempted_once(broker, report, tmp_path, capsys, monkeypatch, 
     error = json.loads(err)["error"]
     assert error["code"] == "transfer_failed" and error["attempts"] == 1
     assert len(asked) == 1 and sleeps == []
+    assert not (tmp_path / "o").exists()
+
+
+def test_a_get_the_store_refuses_is_raised_at_once(
+    broker, report, tmp_path, capsys, monkeypatch, sleeps
+):
+    """A refused GET is not presigned again either: one GET, one presign, the
+    error as before and naming no object, since ``get`` stores nothing."""
+    manifest = tmp_path / "m.json"
+    assert _put(report, manifest, capsys)[0] == 0
+    asked = _refuse_downloads(monkeypatch, 403)
+
+    code, _, err = _run(
+        [
+            "artifact",
+            "get",
+            str(manifest),
+            "-o",
+            str(tmp_path / "o"),
+            "--format",
+            "json",
+        ],
+        capsys,
+    )
+
+    assert code == 1
+    error = json.loads(err)["error"]
+    assert error["code"] == "transfer_failed" and error["http_status"] == 403
+    assert error["message"] == "presigned GET was rejected: HTTP 403 (AccessDenied)"
+    assert error["store_request_id"] is None
+    assert "name" not in error and "attempts" not in error
+    assert len(asked) == 1 and len(_presigns(broker, "get")) == 1 and sleeps == []
     assert not (tmp_path / "o").exists()
 
 
@@ -235,7 +322,7 @@ def test_transfer_rewinds_the_body_and_opens_a_new_connection_per_attempt(
     )
 
     with pytest.raises(store.ArtifactError) as excinfo:
-        store._transfer(answer, "PUT", io.BytesIO(b"payload"), 7, None)
+        av._transfer(answer, "PUT", io.BytesIO(b"payload"), 7, None)
 
     assert excinfo.value.code == "transfer_failed"
     assert excinfo.value.details == {"attempts": 3}
