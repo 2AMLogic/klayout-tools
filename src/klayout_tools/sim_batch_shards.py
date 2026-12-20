@@ -44,7 +44,7 @@ def request_sha256(request: dict[str, Any]) -> str:
     """Digest of the request document (canonical JSON), so a caller can tie a
     later status read back to the request it submitted. Submission-only
     ``batch`` fields (:data:`_SUBMISSION_ONLY_BATCH_FIELDS`) are excluded."""
-    return _canonical_sha256(_without_submission_only(request, drop_empty=False))
+    return _canonical_sha256(without_submission_only(request))
 
 
 def receipt_request_sha256(request: dict[str, Any]) -> str:
@@ -52,12 +52,13 @@ def receipt_request_sha256(request: dict[str, Any]) -> str:
     emptied, so a request that never had one (``--wait-for-capacity`` folds
     ``batch.capacity_wait_s`` in) hashes the same as the original file
     (issue #5194). Used by single-job corner receipts."""
-    return _canonical_sha256(_without_submission_only(request, drop_empty=True))
+    return _canonical_sha256(without_submission_only(request, drop_empty=True))
 
 
-def _without_submission_only(
-    request: dict[str, Any], *, drop_empty: bool
+def without_submission_only(
+    request: dict[str, Any], *, drop_empty: bool = False
 ) -> dict[str, Any]:
+    """The request fields used to identify and collect an already submitted job."""
     batch = request.get("batch")
     if drop_empty and batch == {}:
         return {k: v for k, v in request.items() if k != "batch"}
@@ -82,7 +83,7 @@ def request_section_digests(
     if split_options is None:
         split_options = bool(request.get("options"))
     sections: dict[str, str] = {}
-    for key, value in _without_submission_only(request, drop_empty=False).items():
+    for key, value in without_submission_only(request).items():
         if isinstance(value, dict) and (
             key == "batch" or (key == "options" and split_options)
         ):

@@ -379,11 +379,14 @@ def test_attach_refuses_foreign_and_corrupt_map(tmp_path, monkeypatch):
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
 
 
-def test_submit_only_with_split_refused_by_name(tmp_path, monkeypatch):
-    _install_and_fleet(monkeypatch)
-    with pytest.raises(sim.SimError) as err:
-        _run(tmp_path, _request(tmp_path), max_units_per_job=2, submit_only=True)
-    assert err.value.code == "batch_decks_split_unsupported"
+def test_submit_only_with_split_submits_one_job_per_slice(tmp_path, monkeypatch):
+    """Refusing it by name ended with issue #9978; the submit and the attach
+    that collects it are ``test_sim_decks_split_submit*.py``."""
+    fleet = _install_and_fleet(monkeypatch)
+    receipt = _run(tmp_path, _request(tmp_path), max_units_per_job=2, submit_only=True)
+    assert (
+        receipt["sharded"] is True and len(receipt["shards"]) == len(fleet.specs) == 3
+    )
 
 
 def test_collect_partial_without_attach_still_refused(tmp_path):
