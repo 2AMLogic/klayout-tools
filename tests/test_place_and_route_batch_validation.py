@@ -42,6 +42,14 @@ SHAPES = {
 #: together they prove the whole validator runs, not just its head.
 DEFECTS = {
     "engine": ({"engine": "siemens-tool"}, "unsupported engine 'siemens-tool'"),
+    "route_clock_layers": (
+        {"route_clock_layers": "met5-met1"},
+        "request.route_clock_layers",
+    ),
+    "route_layer_adjustments": (
+        {"route_layer_adjustments": {"met1-met3": 0.2, "met2": 0.1}},
+        "overlapping adjustments",
+    ),
     "target_stage": ({"target_stage": "nope"}, "request.target_stage"),
     "floorplan": ({"floorplan": "square"}, "request.floorplan must be a JSON object"),
     "constraints": (
@@ -141,3 +149,41 @@ def test_valid_request_submits_without_resolving_the_pdk_on_the_submitter(
         assert len(fake.launched) == 1
         assert report["status"] == "ok"
         assert report["environment"]["backend"] == "batch"
+
+
+def test_route_layer_settings_survive_each_batch_upload(fake):
+    fields = {
+        "route_layer_adjustments": {"met1-met5": 0.2},
+        "route_clock_layers": "met3-met5",
+    }
+    path = _rewrite(fake, **fields)
+    run_place_and_route(path, backend="batch")
+
+    assert len(fake.launched) == len(CORNERS)
+    for job_id in fake.launched:
+        unit = json.loads(fake.upload(job_id, "request.json").read_text())
+        assert {key: unit[key] for key in fields} == fields
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_batch_checks_custom_stack_when_available(fake, installed):
+    path = Path(_rewrite(fake, route_clock_layers="M10-M2"))
+    request = json.loads(path.read_text())
+    request["pdk"] = {"cell_library": "acme_fd_sc_hd", "corner": CORNERS[0]}
+    path.write_text(json.dumps(request))
+    if installed:
+        tech = (
+            path.parent
+            / "install/sky130A/libs.ref/acme_fd_sc_hd/techlef"
+            / "acme_fd_sc_hd__nom.tlef"
+        )
+        tech.parent.mkdir(parents=True)
+        tech.write_text(
+            "LAYER M2\n TYPE ROUTING ;\nEND M2\nLAYER M10\n TYPE ROUTING ;\nEND M10\n"
+        )
+        assert "reversed layer range" in str(_refusal(str(path), "batch"))
+        assert not fake.calls
+    else:
+        # Without the custom LEF, only the worker can determine stack order.
+        par_batch._preflight(request, str(path.parent), None)
+        assert "tech LEF" in str(_refusal(str(path), "local"))

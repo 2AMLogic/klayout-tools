@@ -1,16 +1,17 @@
-"""Signal-routing-layer reference table and range helpers for ``klt
-place-and-route`` request validation (issues #2473, #4802).
-
-Split out of ``place_and_route_request.py`` to keep that module under its
-file-size ceiling; both names are re-exported from it (and from
-:mod:`klayout_tools.place_and_route`) so existing imports resolve unchanged.
-"""
+"""Signal ranges, clock layers and capacity adjustments for place-and-route."""
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from typing import Any
 
+from ._jsonnum import is_finite_number
+from .lef_header import read_lef_header
+from .pdk import PdkNotFoundError, find_pdk, lef_files
+from .pdk_cells import default_variant_shipping
 from .place_and_route_asap7 import RVT_LIBRARIES
+from .place_and_route_base import PlaceAndRouteError
 
 #: Per-cell-library ``set_routing_layers -signal`` range for the ``"route"``
 #: stage. Same not-derivable-from-the-install, verified-not-guessed posture
@@ -197,3 +198,147 @@ def _signal_routing_layers(
     if low_index > high_index:
         return None
     return stack[low_index : high_index + 1]
+
+
+# A dash separates endpoints in OpenROAD's grammar. Only literal Tcl words
+# are accepted, including for a custom stack that the batch worker resolves.
+_LAYER = r"[A-Za-z0-9_][A-Za-z0-9_.]*"
+_RANGE = re.compile(rf"{_LAYER}-{_LAYER}")
+_LAYER_OR_RANGE = re.compile(rf"{_LAYER}(?:-{_LAYER})?")
+
+
+def _selected_layers(
+    selector: str, stack: tuple[str, ...], field: str
+) -> tuple[str, ...]:
+    low, _, high = selector.partition("-")
+    high = high or low
+    for layer in (low, high):
+        if layer not in stack:
+            raise PlaceAndRouteError(
+                f"request.{field}: unknown routing layer '{layer}' "
+                f"(bottom to top: {', '.join(stack)})"
+            )
+    start, end = stack.index(low), stack.index(high)
+    if start > end:
+        raise PlaceAndRouteError(f"request.{field}: reversed layer range '{selector}'")
+    return stack[start : end + 1]
+
+
+def _custom_routing_stack(
+    cell_library: str, corner: str, variant: str | None, root: str | None
+) -> tuple[str, ...]:
+    # Use the same install selection as liberty resolution, including its
+    # fallback to the variant that actually ships this cell library.
+    info = default_variant_shipping(
+        cell_library, find_pdk(variant=variant, root=root), variant, root
+    )
+    lefs = lef_files(
+        cell_library, variant=info["variant"], root=info["root"], corner=corner
+    )
+    tech_lef = lefs["tech_lef"]
+    if tech_lef is None:
+        raise PdkNotFoundError(f"no {corner} tech LEF for '{cell_library}'")
+    layers = read_lef_header(tech_lef, sort_layers=False)["layers"]
+    return tuple(layer["name"] for layer in layers if layer["type"] == "ROUTING")
+
+
+@dataclass(frozen=True)
+class RouteLayerSettings:
+    """Opt-in OpenROAD clock range and fractional capacity reductions."""
+
+    clock: str | None = None
+    adjustments: tuple[tuple[str, float], ...] = ()
+
+    @classmethod
+    def from_request(cls, request: dict[str, Any]) -> RouteLayerSettings:
+        clock = request.get("route_clock_layers")
+        if "route_clock_layers" in request and (
+            not isinstance(clock, str) or not _RANGE.fullmatch(clock)
+        ):
+            raise PlaceAndRouteError(
+                "request.route_clock_layers must be a low-high layer range"
+            )
+        raw = request.get("route_layer_adjustments", {})
+        if not isinstance(raw, dict):
+            raise PlaceAndRouteError(
+                "request.route_layer_adjustments must be a JSON object"
+            )
+        adjustments = []
+        for selector, value in raw.items():
+            if not isinstance(selector, str) or not _LAYER_OR_RANGE.fullmatch(selector):
+                raise PlaceAndRouteError(
+                    "request.route_layer_adjustments: expected a layer or low-high "
+                    f"range, got {selector!r}"
+                )
+            if not is_finite_number(value) or not 0 <= value <= 1:
+                raise PlaceAndRouteError(
+                    f"request.route_layer_adjustments[{selector!r}] must be a "
+                    "finite number in [0, 1]"
+                )
+            adjustments.append((selector, float(value)))
+        return cls(clock, tuple(sorted(adjustments)))
+
+    def _check_stack(self, stack: tuple[str, ...]) -> None:
+        if self.clock:
+            _selected_layers(self.clock, stack, "route_clock_layers")
+        covered: set[str] = set()
+        for selector, _ in self.adjustments:
+            layers = _selected_layers(selector, stack, "route_layer_adjustments")
+            overlap = covered.intersection(layers)
+            if overlap:
+                raise PlaceAndRouteError(
+                    "request.route_layer_adjustments: overlapping adjustments on "
+                    + ", ".join(sorted(overlap))
+                )
+            covered.update(layers)
+
+    def validate_stack(
+        self,
+        cell_library: str,
+        interconnect_corner: str,
+        *,
+        variant: str | None,
+        root: str | None,
+        defer_missing_tech: bool,
+    ) -> None:
+        if not (self.clock or self.adjustments):
+            return
+        stack = _ROUTING_LAYER_STACK.get(cell_library)
+        if stack is None:
+            field = "route_clock_layers" if self.clock else "route_layer_adjustments"
+            try:
+                stack = _custom_routing_stack(
+                    cell_library, interconnect_corner, variant, root
+                )
+            except (OSError, PdkNotFoundError) as exc:
+                # The batch submitter may have no local PDK. Its worker runs
+                # the same check against the installed stack before routing.
+                if defer_missing_tech:
+                    return
+                raise PlaceAndRouteError(
+                    f"request.{field}: cannot read tech LEF for '{cell_library}': {exc}"
+                ) from exc
+            if not stack:
+                raise PlaceAndRouteError(
+                    f"request.{field}: no routing layers in tech LEF "
+                    f"for '{cell_library}'"
+                )
+        self._check_stack(stack)
+
+    def script_lines(self, signal_range: str) -> list[str]:
+        line = f"set_routing_layers -signal {signal_range}"
+        if self.clock:
+            line += f" -clock {self.clock}"
+        return [line] + [
+            f"set_global_routing_layer_adjustment {selector} {value}"
+            for selector, value in self.adjustments
+        ]
+
+    def applied_fields(self, signal_range: str | None) -> dict[str, Any]:
+        """Report the resolved signal range and any additional route controls."""
+        fields: dict[str, Any] = {"signal_layers": signal_range}
+        if self.clock:
+            fields["route_clock_layers"] = self.clock
+        if self.adjustments:
+            fields["route_layer_adjustments"] = dict(self.adjustments)
+        return fields
