@@ -126,19 +126,28 @@ def test_resume_keeps_confirmed_shards_while_inventory_is_empty(
     assert all(row["allocation_confirmed"] for row in shard_map["shards"])
 
 
-def test_submit_only_records_confirmed_allocation_in_single_job_receipt(
-    tmp_path, monkeypatch
-):
+def test_resume_reuses_the_allocated_single_job_from_submit_only(tmp_path, monkeypatch):
     clock = _FakeClock()
     fleet = _ResumedBootFleet(True, clock)
     path = _setup(tmp_path, monkeypatch, fleet)
+    _clocked_polls(monkeypatch, clock)
     out = tmp_path / "out"
-    payload = sim.run_sim(path, artifacts_dir=str(out), submit_only=True)
-    receipt = json.loads((out / sim_batch.BATCH_RECEIPT_FILENAME).read_text())
-    assert (
-        receipt["job_id"] == payload["job_id"]
-        and receipt["allocation_confirmed"] is True
+    directory = out / "request"
+    payload = sim.run_sim(path, artifacts_dir=str(directory), submit_only=True)
+    receipt = json.loads((directory / sim_batch.BATCH_RECEIPT_FILENAME).read_text())
+    fleet.done_at = clock.monotonic() + 0.2
+    resumed = sim_set.run_sim_set(
+        [path], outdir=str(out), resume=True, capacity_wait_s=0.05, capacity_retries=1
     )
+    job_id = payload["job_id"]
+    assert [argv[3] for argv in fleet.argvs_matching("launch", "--apply")] == [job_id]
+    assert fleet.argvs_matching("cancel") == []
+    (entry,) = resumed["requests"]
+    assert entry["job_ids"] == [job_id] and entry["error"] is None
+    assert "capacity_retries" not in entry
+    assert receipt["allocation_confirmed"] is True and receipt["job_id"] == job_id
+    assert receipt["unit_count"] == payload["unit_count"] == 1
+    assert receipt["units_sha256"] == sim_batch._ids_digest(["default/novdd/27C"])
 
 
 @pytest.mark.parametrize("sharded", [True, False], ids=["shard-map", "receipt"])

@@ -87,6 +87,7 @@ class _ShardTracker:
             ),
             on_replaced_job=self.on_replaced_job,
             on_allocation_record=self.bind_allocation_record,
+            on_inventory=self.on_inventory,
             on_attached=record_job if capacity_retries else None,
         )
 
@@ -123,8 +124,31 @@ class _ShardTracker:
         with self._lock:
             self._allocation_records[job_id] = persist
 
+    def on_inventory(self, listed: set[str]) -> bool:
+        """Remember instances for this member without reviving completed jobs."""
+        writers = []
+        with self._lock:
+            active = False
+            for job_id in (listed & self._jobs.keys()) - self._historical_jobs:
+                job = self._jobs[job_id]
+                if job["last_state"] in BATCH_TERMINAL_STATES:
+                    continue
+                active = True
+                if job["last_state"] == "pending":
+                    job.update(last_state=INSTANCE_LISTED_STATE, since=self._clock())
+                if not job.get("allocation_confirmed"):
+                    job["allocation_confirmed"] = True
+                    if persist := self._allocation_records.get(job_id):
+                        writers.append(persist)
+        for persist in writers:
+            persist()
+        return active
+
     def on_state(self, job_id: str, state: str) -> None:
-        persist = None
+        if state == INSTANCE_LISTED_STATE:
+            self.on_job(job_id)
+            self.on_inventory({job_id})
+            return
         with self._lock:
             job = self._jobs.setdefault(
                 job_id,
@@ -141,15 +165,6 @@ class _ShardTracker:
             job["last_state"] = state
             if state == "interrupted":
                 job["interrupted_observations"] += 1
-            if state == INSTANCE_LISTED_STATE:
-                # A fleet probe saw an instance for this job. Keep that apart
-                # from the last state: the harness's next ``pending`` (or an
-                # inventory read that no longer lists the instance) must not
-                # make a booting job look queued.
-                job["allocation_confirmed"] = True
-                persist = self._allocation_records.get(job_id)
-        if persist is not None:
-            persist()
 
     def on_replaced_job(self, job_id: str) -> None:
         """The resume policy will replace a failed or interrupted job."""

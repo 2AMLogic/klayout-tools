@@ -38,6 +38,7 @@ from . import (
     sim_batch,
     sim_batch_observer,
     sim_batch_plan,
+    sim_batch_receipt,
     sim_batch_shards,
     sim_batch_transport,
     sim_decks,
@@ -234,6 +235,9 @@ def run_split(
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
         index, ids, config, spec, worker = item
         job_id = manifest.planned_job_id(index) or sim_batch.new_job_id()
+        sim_batch_receipt.bind_allocation_record(
+            job_id, manifest.path, (manifest, index)
+        )
         if (message := refusal.message) is not None:
             manifest.record(
                 index,

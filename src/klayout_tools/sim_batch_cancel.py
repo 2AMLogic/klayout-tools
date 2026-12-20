@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 from . import remote_transport, sim_batch
@@ -259,13 +260,17 @@ def _staged_state(
 
 
 def withdrawal_state(
-    config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    on_inventory: Callable[[set[str]], bool] | None = None,
 ) -> str | None:
     """Confirm a queued job has no live instance before authorizing withdrawal.
 
     A descriptor without status also exists during boot. The fleet inventory
-    covers that window, including pending instances. An unreadable inventory
-    leaves the withdrawal decision unknown.
+    covers that window, including pending instances. Record every member job
+    it lists before deciding. A live sibling or an inconclusive inventory
+    prevents the member from withdrawing jobs for a retry.
     """
     from .sim_batch_fleet_status import read_fleet_inventory
 
@@ -276,9 +281,11 @@ def withdrawal_state(
         inventory = read_fleet_inventory(config, runner=run)
     except Exception:  # A failed inventory read cannot establish absence.
         return None
-    if any(job["job_id"] == job_id for job in inventory["jobs"]):
+    listed = {job["job_id"] for job in inventory["jobs"]}
+    member_listed = on_inventory(listed - {None}) if on_inventory else False
+    if job_id in listed:
         return INSTANCE_LISTED_STATE
-    if any(job["job_id"] is None for job in inventory["jobs"]):
+    if member_listed or None in listed:
         return None
     return _staged_state(config, job_id, run)
 

@@ -59,6 +59,8 @@ class JobObserver:
     on_attached: Callable[[str], None] | None = None
     #: Bind the job's durable record for inventory probes, including after polling.
     on_allocation_record: Callable[[str, Callable[[], None]], None] | None = None
+    #: Record the fleet snapshot and report whether it lists an active member job.
+    on_inventory: Callable[[set[str]], bool] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(

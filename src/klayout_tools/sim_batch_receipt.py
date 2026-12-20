@@ -150,12 +150,18 @@ def corner_receipt_identity(
     request: dict[str, Any],
     netlist_sha256: str | None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
+    *,
+    corner_points: list[Any] | None = None,
 ) -> dict[str, Any]:
     identity: dict[str, Any] = {"request_sha256": receipt_request_sha256(request)}
     if netlist_sha256 is not None:
         identity["netlist_sha256"] = netlist_sha256
     if netlist_closure is not None:
         identity["netlist_closure"] = list(netlist_closure)
+    if corner_points is not None:
+        identity["unit_count"] = len(corner_points)
+        if (digest := units_digest(corner_points)) is not None:
+            identity["units_sha256"] = digest
     return identity
 
 
@@ -375,7 +381,6 @@ def new_receipt(
     included file changed since. ``allocation_confirmed`` (issue #9993) is
     set only when the launch summary confirmed an instance, so a resumed
     batch-set member does not withdraw a job that is merely still booting."""
-    digest = units_digest(corner_points)
     return {
         "job_id": job_id,
         "jobs_prefix": getattr(config, "jobs_prefix", None),
@@ -383,9 +388,9 @@ def new_receipt(
         "profile": getattr(config, "profile", None),
         "launched_at": datetime.now(timezone.utc).isoformat(),
         **({"allocation_confirmed": True} if allocation_confirmed else {}),
-        **corner_receipt_identity(request, netlist_sha256, netlist_closure),
-        "unit_count": len(corner_points),
-        **({"units_sha256": digest} if digest is not None else {}),
+        **corner_receipt_identity(
+            request, netlist_sha256, netlist_closure, corner_points=corner_points
+        ),
         "state": None,
     }
 

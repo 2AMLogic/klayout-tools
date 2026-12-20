@@ -232,7 +232,9 @@ def _withdrawal_probe(path: str, tracker: _ShardTracker) -> Callable[[str], str 
         return lambda _job_id: None
 
     def probe(job_id: str) -> str | None:
-        state = withdrawal_state(config, job_id, sim_batch._run_subprocess)
+        state = withdrawal_state(
+            config, job_id, sim_batch._run_subprocess, tracker.on_inventory
+        )
         if state is not None and state != "pending":
             tracker.on_state(job_id, state)
         return state

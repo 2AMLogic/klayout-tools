@@ -109,7 +109,7 @@ def _pending_poll_interval(
     if observer.stall_retry_requested(job_id):
         from .sim_batch_cancel import withdrawal_state
 
-        state = withdrawal_state(config, job_id, run)
+        state = withdrawal_state(config, job_id, run, observer.on_inventory)
         if state is not None and state != "pending" and observer.on_state is not None:
             observer.on_state(job_id, state)
         if state == "pending":

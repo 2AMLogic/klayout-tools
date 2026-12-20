@@ -9,10 +9,16 @@ import pytest
 from helpers.batch_memory_fakes import deck_fleet_read
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_observer, sim_set, sim_set_runtime
+from klayout_tools import (
+    sim_batch_observer,
+    sim_batch_unstarted,
+    sim_set,
+    sim_set_runtime,
+)
 from klayout_tools.cli import main
-from test_sim_batch import _status
-from test_sim_batch_fleet_status import inventory
+from klayout_tools.sim_batch_cancel import withdrawal_state
+from test_sim_batch import _config, _FakeClock, _status
+from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_decks import write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet, _request
 from test_sim_set_stall_retry import BUDGET_S, _fast_scan, _shards
@@ -130,6 +136,7 @@ class _RefusingSplitFleet(_MultiFleet):
         self.events = []
         self.refused = []
         self.cancelled = []
+        self.inventory_reads = 0
 
     def submit(self, config, job_id, spec, **kwargs):
         self.events.append(("submit", job_id))
@@ -143,6 +150,15 @@ class _RefusingSplitFleet(_MultiFleet):
 
     def transport(self, argv, timeout):
         if argv[1:3] == ["status", "--json"]:
+            self.inventory_reads += 1
+            if self.second_job == "listed_sibling" and self.inventory_reads == 1:
+                # B is being probed, but only A has an instance at this instant.
+                assert self.events[-1] == ("confirm", self.refused[1])
+                rows = inventory(
+                    instance("i-first", self.refused[0], AT),
+                    instance("i-other", "unrelated", AT),
+                )
+                return fake_completed(json.dumps(rows))
             return fake_completed(json.dumps(inventory()))
         if argv[1] == "cancel":
             job_id = argv[2]
@@ -171,6 +187,7 @@ class _RefusingSplitFleet(_MultiFleet):
     "refusal, second_job",
     [
         ("batch_no_capacity", "pending"),
+        ("batch_no_capacity", "listed_sibling"),
         ("batch_concurrency_cap", "cancel_refused"),
         ("batch_no_capacity", "starts_during_cancel"),
     ],
@@ -206,7 +223,21 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
 
     refused, cancelled, events = fleet.refused, fleet.cancelled, fleet.events
     first, second = envelope["requests"]
-    assert len(refused) == 2
+    assert len(refused) == 2, first["error"]
+    if second_job == "listed_sibling":
+        assert fleet.inventory_reads >= 1 and not cancelled and not sleeps
+        assert [job for op, job in events if op == "submit"] == refused
+        assert set(first["job_ids"]) == set(refused)
+        assert _shards(first) == {refused[0]: "launched", refused[1]: "pending"}
+        shard_map = tmp_path / "out/split" / sb.BATCH_SHARDS_FILENAME
+        allocated = [
+            row["job_id"]
+            for row in json.loads(shard_map.read_text())["shards"]
+            if row.get("allocation_confirmed")
+        ]
+        assert allocated == refused[:1]
+        assert "capacity_retries" not in first
+        return
     first_cancel = events.index(("cancel", refused[0]))
     assert {job for op, job in events[:first_cancel] if op == "confirm"} == set(refused)
     submissions = [job for op, job in events if op == "submit"]
@@ -235,6 +266,29 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
             ("submit", first["job_ids"][0])
         )
         assert all(_shards(first)[job] == "cancelled" for job in refused)
+
+
+def test_pending_poll_remembers_a_sibling_after_it_disappears_from_inventory(tmp_path):
+    clock = _FakeClock()
+    tracker = sim_set._ShardTracker(clock.monotonic)
+    for job_id in ("a", "b"):
+        tracker.on_job(job_id)
+    clock.sleep(1.0)
+    snapshots = iter([inventory(instance("i-a", "a", AT)), inventory()])
+
+    def transport(argv, timeout):
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(next(snapshots)))
+        return fake_completed(_status("pending"))
+
+    observer = tracker.observer("request", tracker.on_job, 1, BUDGET_S)
+    config = _config(tmp_path)
+    with sim_batch_observer.observe_batch_jobs(observer):
+        sim_batch_unstarted._pending_poll_interval(config, "b", "pending", transport)
+    tracker.on_state("a", "pending")
+    assert withdrawal_state(config, "a", transport, tracker.on_inventory) == "pending"
+    assert tracker.capacity_retry(1, "poll_timeout", BUDGET_S) == ([], None)
+    assert tracker.outstanding_jobs == ["a", "b"]
 
 
 def _pause_split_worker(monkeypatch, blocked_at, release):

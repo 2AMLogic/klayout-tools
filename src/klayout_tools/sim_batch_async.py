@@ -207,6 +207,7 @@ def submit_only(
             request,
             batch_netlist.sha256,
             batch_netlist.closure_key(),
+            corner_points=corner_points,
         ),
         unit_count=len(corner_points),
         job_ceiling=job_ceiling,
