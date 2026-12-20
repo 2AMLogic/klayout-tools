@@ -280,7 +280,6 @@ def nest(
     if len(cells) == 1 and not case.routing:
         return _snug(name, fp, cells[0], spaces, gap, rule)
     joins = _joins(case, name, held)
-    padded = [_padded(cell, gap) for cell in cells]
     home = Placement(name, 0, 0, fp.width, fp.height)
     windows = (
         [w for _, _, ws in fp.pin_access(home, case.routing.access) for w in ws]
@@ -293,8 +292,13 @@ def nest(
             taken = _widened(rect, clearance, gap)
             widened.append(taken)
             offered = _reserve(offered, taken)
+    pattern = [_padded(cell, gap) for cell in cells]
+    obstacles = [*used, *widened]
 
-    def lawful(at: tuple[int, int]) -> bool:
+    def stands(at: tuple[int, int]) -> bool:
+        """The frame and the held rectangles clear, then the declared space."""
+        if not _clear([*pattern, *windows], at, obstacles, bin):
+            return False
         x, y = at
         return _lawful(
             case,
@@ -304,17 +308,10 @@ def nest(
             held,
         )
 
-    sites: Iterable[tuple[int, int]] = _sites(offered, [*padded, *windows], rule)
+    sites: Iterable[tuple[int, int]] = _sites(offered, [*pattern, *windows], rule)
     if windows:
-        sites = chain(sites, _anchored(offered, padded, windows, rule))
-    site = next(
-        (
-            at
-            for at in sites
-            if _clear([*padded, *windows], at, [*used, *widened], bin) and lawful(at)
-        ),
-        None,
-    )
+        sites = chain(sites, _anchored(offered, pattern, windows, rule))
+    site = next((at for at in sites if stands(at)), None)
     return None if site is None else Placement(name, *site, fp.width, fp.height)
 
 
@@ -358,14 +355,16 @@ def maxrects(
     rows = anchors.copy()
     for row in anchors:
         spaces = hold(spaces, used, case.footprints[row.id], row, gap, depth)
-        held.add(case, row)
+        if case.routing:
+            held.add(case, row)
     for name in order:
         row = nest(case, name, spaces, used, bin, rule, held)
         if row is None:
             return None
         rows.append(row)
         spaces = hold(spaces, used, case.footprints[name], row, gap, depth)
-        held.add(case, row)
+        if case.routing:
+            held.add(case, row)
     return rows
 
 
@@ -389,6 +388,14 @@ def _stops(cells: list[Rect], obstacles: list[tuple[int, Rect]]) -> Iterable[int
         for need, b in obstacles
         if b.x1 + need <= r.x0 and max(r.y0 - b.y1, b.y0 - r.y1) < need
     )
+
+
+def _need_of(case: Case, name: str):
+    """The clearance ``name`` owes another footprint: the case's, or the
+    wider channel between them when one is declared."""
+    if not case.routing.channels:
+        return lambda other: case.clearance
+    return lambda other: max(case.clearance, case.routing.clearance(name, other) or 0)
 
 
 def _windows_of(case: Case, rows: list[Placement], axes) -> dict[str, list[Rect]]:
@@ -443,19 +450,20 @@ def slide(case: Case, rows: list[Placement], vertical: bool) -> list[Placement]:
         mine = windows.get(name, [])
         # A protruding leaf can also be blocked by a group still to slide.
         others = [(other, r) for other in boxes if other != name for r in boxes[other]]
-        joined = [
-            (max(gap, case.routing.clearance(name, other) or 0), r)
-            for other, r in others
-        ]
-        bare = [(0, r) for _, r in others] + [(0, r) for r in regions]
-        theirs = [(0, w) for other, ws in windows.items() if other != name for w in ws]
-        stops = [
-            *_stops(cells, [(gap, r) for r in regions]),
-            *_stops(cells, joined),
-            *_stops(cells, [(0, r) for r in corridors]),
-            *_stops(mine, bare),
-            *_stops(cells, theirs),
-        ]
+        need = _need_of(case, name)
+        stops = _stops(cells, [(gap, r) for r in regions])
+        stops = chain(stops, _stops(cells, [(need(other), r) for other, r in others]))
+        if case.routing:
+            bare = [(0, r) for _, r in others] + [(0, r) for r in regions]
+            theirs = [
+                (0, w) for other, ws in windows.items() if other != name for w in ws
+            ]
+            stops = chain(
+                stops,
+                _stops(cells, [(0, r) for r in corridors]),
+                _stops(mine, bare),
+                _stops(cells, theirs),
+            )
         boundary = origin - min(r.x0 for r in [*cells, *mine])
         shifts[name] = max([boundary, *stops])
         boxes[name] = [r.moved(shifts[name], 0) for r in cells]

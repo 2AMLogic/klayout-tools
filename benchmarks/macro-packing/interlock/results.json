@@ -8,7 +8,7 @@
     "flexible_hierarchy"
   ],
   "runner_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
-  "search_sha256": "57a9e1e0c4c71cb8d491260603425b32ab1f9b84a587411cf383f71175763ac8",
+  "search_sha256": "15b268798b00c4afe9d342a227676fa7ff37ef392fa5eb7e17f33cf5ff0e9daf",
   "column_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
   "verifier_sha256": "16cffd1d4644beb681b1c7182fc12d40251dbcefbf20e5c1417e54dbe58a7419",
   "summary": {
@@ -17,21 +17,21 @@
       "target_hits": 3,
       "exhausted": 0,
       "infeasible": 0,
-      "elapsed_ns": 95588077
+      "elapsed_ns": 122615560
     },
     "fixed_hierarchy": {
       "cases": 3,
       "target_hits": 1,
       "exhausted": 0,
       "infeasible": 1,
-      "elapsed_ns": 35685850
+      "elapsed_ns": 35826566
     },
     "flexible_hierarchy": {
       "cases": 3,
       "target_hits": 3,
       "exhausted": 0,
       "infeasible": 0,
-      "elapsed_ns": 111190528
+      "elapsed_ns": 173017042
     }
   },
   "rows": [
@@ -42,7 +42,7 @@
       "mode": "flat",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 34651381,
+      "elapsed_ns": 38678567,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 75,
@@ -76,7 +76,7 @@
       "mode": "fixed_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 19733600,
+      "elapsed_ns": 20237556,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 2,
@@ -108,7 +108,7 @@
       "mode": "flexible_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 44683900,
+      "elapsed_ns": 71440566,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 195,
@@ -140,7 +140,7 @@
       "mode": "flat",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 29687824,
+      "elapsed_ns": 49060384,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 205,
@@ -174,7 +174,7 @@
       "mode": "fixed_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 77027,
+      "elapsed_ns": 130623,
       "outcome": "proven_infeasible",
       "proof": "footprint area exceeds core area",
       "attempts_to_best": null,
@@ -190,7 +190,7 @@
       "mode": "flexible_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 35654787,
+      "elapsed_ns": 47379656,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 24,
@@ -222,7 +222,7 @@
       "mode": "flat",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 31248872,
+      "elapsed_ns": 34876609,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 1,
@@ -256,7 +256,7 @@
       "mode": "fixed_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 15875223,
+      "elapsed_ns": 15458387,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 129,
@@ -288,7 +288,7 @@
       "mode": "flexible_hierarchy",
       "seed": 9278,
       "work_limit": 256,
-      "elapsed_ns": 30851841,
+      "elapsed_ns": 54196820,
       "outcome": "verified_geometry",
       "proof": null,
       "attempts_to_best": 129,

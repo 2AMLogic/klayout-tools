@@ -175,7 +175,9 @@ def infeasibility_proof(case: Case) -> str | None:
 
     A flexible group counts its leaves, not the box around them, so two groups
     whose boxes overrun a core may still interlock inside it. A reserved
-    corridor counts too: no footprint may cover it (#10004).
+    corridor counts too: no footprint may cover it (#10004). The driver takes
+    it for the case and again for each assignment it flattens, where every
+    footprint is one rectangle.
     """
     if case.core is None:
         return None
@@ -264,9 +266,11 @@ def search(
     Each assignment gets an equal share of ``work_limit`` and its own seed
     derived from ``seed``. A supplied ``initial`` seeds the assignment whose
     rectangles it carries. An area proof can rule out the whole case at once
-    or each admissible assignment in turn. The best ``candidates`` distinct
-    legal placements met on the way are kept as :class:`Candidate`, the
-    reported one first.
+    or each admissible assignment in turn; ``flat`` takes none itself. The
+    planner hands back the case itself when no footprint has variants, and
+    that assignment reuses the proof already taken. The best ``candidates``
+    distinct legal placements met on the way are kept as :class:`Candidate`,
+    the reported one first.
     """
     proof = infeasibility_proof(case)
     if proof is not None:
@@ -280,6 +284,9 @@ def search(
     reported: tuple[tuple, Candidate] | None = None
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
+        if plan.case is not case and infeasibility_proof(plan.case) is not None:
+            proven += 1
+            continue
         result = flat(
             plan.case,
             seed=seed + index,
@@ -289,9 +296,6 @@ def search(
             engine=engine,
             candidates=candidates,
         )
-        if result.proof is not None:
-            proven += 1
-            continue
         for rank, candidate in result.candidates:
             offered = replace(candidate, attempts=spent + candidate.attempts, plan=plan)
             offer(kept, rank, offered, candidates)

@@ -202,12 +202,9 @@ def _search_fixed(
     """The Phase 1 search over one fixed rectangle per footprint.
 
     A flexible group is refined as its leaves (#9985), which is what lets it
-    interlock; the area proof then counts the leaves, not the box around them.
+    interlock. The core-area proof is ``hierarchy.search``'s to take before
+    this runs.
     """
-    proof = hierarchy.infeasibility_proof(case)
-    if proof is not None:
-        return SearchResult([], None, "proven_infeasible", proof=proof)
-
     rng = random.Random(seed)
     initial = compact_column(case) if initial is None else initial
     result = SearchResult([], None, "budget_exhausted")
