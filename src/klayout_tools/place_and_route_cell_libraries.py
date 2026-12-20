@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 #: Per-cell-library clock-buffer choice for `clock_tree_synthesis`'s
 #: ``-root_buf``/``-buf_list`` flags -- not derivable from the resolved PDK
 #: install itself (issue #629), so each supported ``cell_library`` needs its
@@ -404,3 +406,24 @@ _FILLER_CELLS: dict[str, tuple[str, ...]] = {
     ),
     "sg13g2_stdcell": ("sg13g2_fill_1", "sg13g2_fill_2"),
 }
+
+
+def _audit_tapcell_masters(
+    cell_library: str, library: dict[str, Any] | None
+) -> tuple[str | None, str | None]:
+    """Tap/endcap masters the power audit looks for: ``request.library.
+    tapcell`` (issue #4127), else the built-in table; ``(None, None)`` for a
+    library with neither (the audit then skips those checks)."""
+    if library is not None and "tapcell" in library:
+        tap, endcap, _distance_um = library["tapcell"]
+        return tap, endcap
+    tap, endcap, _distance_um = _TAPCELL_CELLS.get(cell_library, (None, None, 0))
+    return tap, endcap
+
+
+def _audit_filler_masters(
+    cell_library: str, library: dict[str, Any] | None
+) -> tuple[str, ...]:
+    if library is not None and "filler" in library:
+        return library["filler"]
+    return _FILLER_CELLS.get(cell_library, ())

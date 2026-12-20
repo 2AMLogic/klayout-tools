@@ -422,22 +422,21 @@ def test_read_lef_header_missing_file_raises_oserror(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_parse_lef_macro_pin_ports_single_rect():
+@pytest.mark.parametrize("mask", ["", "MASK 3 "])
+def test_parse_lef_macro_pin_ports_single_rect(mask):
     text = (
         "MACRO LEF_BUF\n"
         "  PIN A\n"
         "    PORT\n"
         "      LAYER li1 ;\n"
-        "        RECT 0.1 0.2 0.3 0.4 ;\n"
+        f"        RECT {mask}0.1 0.2 0.3 0.4 ;\n"
         "    END\n"
         "  END A\n"
         "END LEF_BUF\n"
     )
     macros = parse_lef_macro_pin_ports(text)
     assert macros == {
-        "LEF_BUF": {
-            "A": [{"layer": "li1", "bbox_um": [0.1, 0.2, 0.3, 0.4]}],
-        }
+        "LEF_BUF": {"A": [{"layer": "li1", "bbox_um": [0.1, 0.2, 0.3, 0.4]}]}
     }
 
 
@@ -466,13 +465,14 @@ def test_parse_lef_macro_pin_ports_multiple_port_blocks_per_pin():
     ]
 
 
-def test_parse_lef_macro_pin_ports_polygon_reduced_to_bounding_box():
+@pytest.mark.parametrize("mask", ["", "MASK 3 "])
+def test_parse_lef_macro_pin_ports_polygon_reduced_to_bounding_box(mask):
     text = (
         "MACRO m\n"
         "  PIN A\n"
         "    PORT\n"
         "      LAYER li1 ;\n"
-        "        POLYGON 0.0 0.0  0.5 0.2  0.3 0.9  0.0 0.5 ;\n"
+        f"        POLYGON {mask}0.0 0.0  0.5 0.2  0.3 0.9  0.0 0.5 ;\n"
         "    END\n"
         "  END A\n"
         "END m\n"
