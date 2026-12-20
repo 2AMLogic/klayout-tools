@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "runner_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
-  "verifier_sha256": "04e921452f2fb0c919e1c0c73a81cdec43bb7de22817e0096d8a933b52add6af",
+  "verifier_sha256": "16cffd1d4644beb681b1c7182fc12d40251dbcefbf20e5c1417e54dbe58a7419",
   "constraints": {
     "coordinate_frame": "absolute lower-left corners in nm",
     "order": "ascending string ID",
@@ -22,8 +22,8 @@
       "placement_csv": "small-placement.csv",
       "placement_sha256": "897a24336474e7060034b91a5002c5db62e915ff6573ac1a5805dda97903e1a8",
       "status": "legal",
-      "elapsed_ns": 239893,
-      "first_legal_ns": 239893,
+      "elapsed_ns": 242615,
+      "first_legal_ns": 242615,
       "first_target_ns": null,
       "score": {
         "bbox_nm": [
@@ -50,8 +50,8 @@
       "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
       "timing_kind": "placement_and_verification",
       "status": "legal",
-      "elapsed_ns": 296572,
-      "first_legal_ns": 296572,
+      "elapsed_ns": 289456,
+      "first_legal_ns": 289456,
       "first_target_ns": null,
       "score": {
         "bbox_nm": [
@@ -80,9 +80,9 @@
       "placement_csv": "gf180-placement.csv",
       "placement_sha256": "1652c05976a9fd97f6f0564cb45af21b97608bfa101b81d246dc4b6b7811a942",
       "status": "legal",
-      "elapsed_ns": 1070465,
-      "first_legal_ns": 1070465,
-      "first_target_ns": 1070465,
+      "elapsed_ns": 1061001,
+      "first_legal_ns": 1061001,
+      "first_target_ns": 1061001,
       "score": {
         "bbox_nm": [
           490000,
@@ -108,7 +108,7 @@
       "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
       "timing_kind": "placement_and_verification",
       "status": "rejected",
-      "elapsed_ns": 3467623,
+      "elapsed_ns": 2388027,
       "first_legal_ns": null,
       "first_target_ns": null,
       "score": null,

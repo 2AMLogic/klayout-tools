@@ -246,10 +246,12 @@ def test_benchmark_smoke_checks_the_published_inputs(monkeypatch):
 
 
 SIBLINGS = (
+    "macro_packing_candidates",
     "macro_packing_case",
-    "macro_packing_variants",
     "macro_packing_hierarchy",
     "macro_packing_refine",
+    "macro_packing_routing",
+    "macro_packing_variants",
 )
 MACRO_PACKING = ("verify_macro_packing", "search_macro_packing", *SIBLINGS)
 DIGEST_ENTRIES = {
@@ -274,6 +276,7 @@ def test_benchmark_digests_cover_the_sibling_import_graph(monkeypatch):
         "verify_macro_packing": {
             "verify_macro_packing",
             "macro_packing_case",
+            "macro_packing_routing",
             "macro_packing_variants",
         },
         "search_macro_packing": set(MACRO_PACKING),

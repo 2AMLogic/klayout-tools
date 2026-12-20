@@ -18,6 +18,13 @@ other footprint stays one rectangle whatever its leaves declare. A
 placement row names the rectangle it places by its size, or by the optional
 ``variant`` column when two share one.
 
+A case may declare the routing space a router needs (#10004): channels
+between two footprints, reserved corridors and the depth of a pin's access
+window, the last read per pin from the sides its port permits. The model
+is the sibling ``macro_packing_routing.py``; :meth:`Footprint.pin_access`
+places a pin's windows, and :attr:`Case.routing` carries the declaration
+into every flat case a variant selection reduces a case to.
+
 Standard library only, like the verifier: ``python3
 scripts/verify_macro_packing.py`` runs from a clean checkout with a bare
 interpreter. Every failure to read or validate an input raises
@@ -34,6 +41,12 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from macro_packing_routing import (  # noqa: F401  (re-exported for the other scripts)
+    Routing,
+    load_routing,
+    window_open,
+    windows,
+)
 from macro_packing_variants import (  # noqa: F401  (re-exported for the other scripts)
     DEFAULT_VARIANT,
     FLIPS_X,
@@ -154,6 +167,29 @@ class Footprint:
             ]
         return self.leaves_at(row)
 
+    def pin_access(
+        self, row: Placement, depth: int
+    ) -> list[tuple[str, tuple[str, ...], tuple[Rect, ...]]]:
+        """``(port, sides, windows)`` for each pin the placed rectangle
+        declares access sides for, in top coordinates.
+
+        Each window lies outside the rectangle on a side the port permits,
+        read under the rectangle's first orientation as its leaves are.
+        """
+        shape = self.shape(row)
+        out = []
+        for port in shape.ports:
+            if port.access_sides:
+                placed = windows(port, shape, depth)
+                out.append(
+                    (
+                        port.name,
+                        tuple(side for side, _ in placed),
+                        tuple(rect.moved(row.x, row.y) for _, rect in placed),
+                    )
+                )
+        return out
+
 
 @dataclass(frozen=True)
 class Placement:
@@ -183,6 +219,8 @@ class Case:
     pins: tuple[tuple[str, str, str], ...] = ()
     #: The ``klt gen-compose`` ``pdk`` object a replay request carries.
     pdk: dict[str, Any] | None = None
+    #: The routing space the case declares (#10004); empty when it declares none.
+    routing: Routing = field(default_factory=Routing)
 
     @property
     def has_variants(self) -> bool:
@@ -369,13 +407,14 @@ def load_case(path: Path) -> Case:
         if aspect and "core_nm" not in doc
         else _rectangle(_need(doc, "core_nm", "case"), "core_nm")
     )
+    regions = {
+        _name(n, "regions_nm key"): _rectangle(r, f"regions_nm['{n}']")
+        for n, r in regions.items()
+    }
     return Case(
         case_id=_name(doc.get("case_id"), "case_id"),
         core=core,
-        regions={
-            _name(n, "regions_nm key"): _rectangle(r, f"regions_nm['{n}']")
-            for n, r in regions.items()
-        },
+        regions=regions,
         clearance=clearance,
         target=_target(doc),
         footprints=footprints,
@@ -384,6 +423,7 @@ def load_case(path: Path) -> Case:
         inclusive=doc["target"].get("comparison") == "inclusive",
         pins=_pins(doc, footprints),
         pdk=_pdk(doc.get("pdk")),
+        routing=load_routing(doc, footprints, core, regions),
     )
 
 

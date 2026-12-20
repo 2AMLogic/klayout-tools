@@ -22,6 +22,12 @@ The selection is replayed on the existing explicit placement path:
 turns it into a ``klt gen-compose`` request with the selected layout per
 child. :func:`pin_locations` reports where each of the case's top-level pins
 lands, as a claim the written stream is checked against independently.
+
+A flat case keeps the routing space the case declares (#10004), with the
+selected rectangle's pins, so every assignment is searched and judged under
+the same channels, corridors and access sides. The search also keeps the
+best few distinct legal placements it meets, :class:`Candidate`, for routed
+verification: their verdicts are the geometry oracle's alone.
 """
 
 from __future__ import annotations
@@ -30,11 +36,12 @@ import itertools
 import math
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from macro_packing_candidates import MAX_CANDIDATES, Candidate, offer
 from macro_packing_case import Case, Footprint
 from macro_packing_variants import FLIPS_X, FLIPS_Y, Port, Variant
 from verify_macro_packing import Placement, union_area
@@ -57,6 +64,9 @@ class SearchResult:
     proof: str | None = None
     plan: VariantPlan | None = None
     attempts_to_best: int | None = None
+    #: ``(rank, candidate)`` best first, within one assignment before
+    #: :func:`search` merges them.
+    candidates: list[tuple[tuple, Candidate]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -69,7 +79,11 @@ class VariantPlan:
 
 
 def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
-    """``case`` with every footprint reduced to its selected variant's rectangle."""
+    """``case`` with every footprint reduced to its selected variant's rectangle.
+
+    The rectangle keeps its pins, and the case its routing space, so an
+    assignment is placed and judged under the declared access sides.
+    """
 
     def bare(item: tuple[str, Footprint]) -> tuple[str, Footprint]:
         footprint_id, fp = item
@@ -80,6 +94,7 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
             variant.width,
             variant.height,
             variant.orientations,
+            ports=variant.ports,
             leaves=variant.leaves or (),
             flexible=fp.flexible,
         )
@@ -96,6 +111,7 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
         inclusive=case.inclusive,
         pins=case.pins,
         pdk=case.pdk,
+        routing=case.routing,
     )
 
 
@@ -158,14 +174,20 @@ def infeasibility_proof(case: Case) -> str | None:
     """Phase 1's area proof, at the smallest declared variant of every footprint.
 
     A flexible group counts its leaves, not the box around them, so two groups
-    whose boxes overrun a core may still interlock inside it.
+    whose boxes overrun a core may still interlock inside it. A reserved
+    corridor counts too: no footprint may cover it (#10004).
     """
     if case.core is None:
         return None
     smallest = sum(
         min(covered_area(fp, v) for v in fp.shapes) for fp in case.footprints.values()
     )
-    return "footprint area exceeds core area" if smallest > case.core.area else None
+    corridors = union_area(list(case.routing.corridors.values()))
+    if smallest + corridors <= case.core.area:
+        return None
+    if corridors:
+        return "footprint and corridor area exceeds core area"
+    return "footprint area exceeds core area"
 
 
 def _assignment_seeds(
@@ -205,6 +227,26 @@ def _witness_rows(
     return rows
 
 
+def _candidates(
+    case: Case,
+    kept: list[tuple[tuple, Candidate]],
+    reported: tuple[tuple, Candidate] | None,
+    limit: int,
+) -> list[tuple[tuple, Candidate]]:
+    """The kept placements in report order: the reported one first, then the
+    best others, each row naming the rectangle its assignment selected."""
+    if reported is None:
+        return []
+    assert reported[1].plan is not None
+    ordered = [reported, *(entry for entry in kept if entry is not reported)]
+    out = []
+    for rank, candidate in ordered[:limit]:
+        assert candidate.plan is not None
+        named = _witness_rows(case, candidate.plan, candidate.rows)
+        out.append((rank, replace(candidate, rows=named)))
+    return out
+
+
 def search(
     case: Case,
     *,
@@ -215,13 +257,16 @@ def search(
     engine: str,
     flat: Callable[..., SearchResult],
     extra_exchange_groups: frozenset[str] = frozenset(),
+    candidates: int = MAX_CANDIDATES,
 ) -> SearchResult:
     """Search every variant assignment under one work limit; keep the best result.
 
     Each assignment gets an equal share of ``work_limit`` and its own seed
     derived from ``seed``. A supplied ``initial`` seeds the assignment whose
     rectangles it carries. An area proof can rule out the whole case at once
-    or each admissible assignment in turn.
+    or each admissible assignment in turn. The best ``candidates`` distinct
+    legal placements met on the way are kept as :class:`Candidate`, the
+    reported one first.
     """
     proof = infeasibility_proof(case)
     if proof is not None:
@@ -231,6 +276,8 @@ def search(
     seeds = _assignment_seeds(case, assignments, initial)
     spent = 0
     proven = 0
+    kept: list[tuple[tuple, Candidate]] = []
+    reported: tuple[tuple, Candidate] | None = None
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
         result = flat(
@@ -240,14 +287,27 @@ def search(
             initial=seeds.get(index),
             tie_break=tie_break,
             engine=engine,
+            candidates=candidates,
         )
         if result.proof is not None:
             proven += 1
             continue
+        for rank, candidate in result.candidates:
+            offered = replace(candidate, attempts=spent + candidate.attempts, plan=plan)
+            offer(kept, rank, offered, candidates)
         if result.rows and (best is None or _rank(result) < _rank(best[0])):
             assert result.best_trial is not None
             result.attempts_to_best = spent + result.best_trial
             best = (result, plan)
+            reported = next(
+                (
+                    entry
+                    for entry in kept
+                    if entry[1].attempts == result.attempts_to_best
+                    and entry[1].rows == result.rows
+                ),
+                None,
+            )
         spent += budget[index]
     if proven == len(assignments):
         return SearchResult(
@@ -261,6 +321,7 @@ def search(
     result, plan = best
     result.plan = plan
     result.rows = _witness_rows(case, plan, result.rows)
+    result.candidates = _candidates(case, kept, reported, candidates)
     return result
 
 

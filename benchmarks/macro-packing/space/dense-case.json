@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "case_id": "routing-space",
+  "units": "nm",
+  "core_nm": [0, 0, 40, 30],
+  "regions_nm": {},
+  "clearance_nm": 1,
+  "target": {"open_fraction_max": [1, 2], "comparison": "strict"},
+  "fixed_nm": {"pad": [0, 0]},
+  "routing": {
+    "access_nm": 3,
+    "corridors_nm": {"stripe": [0, 4, 4, 30]},
+    "channels": [{"name": "bus", "between": ["pa", "pb"], "clearance_nm": 6}]
+  },
+  "footprints": {
+    "pad": {"kind": "pad", "width_nm": 4, "height_nm": 4},
+    "dig": {"kind": "digital", "width_nm": 10, "height_nm": 10},
+    "ana": {
+      "kind": "analog",
+      "width_nm": 10,
+      "height_nm": 10,
+      "ports": [
+        {
+          "name": "out",
+          "x_nm": 5,
+          "y_nm": 0,
+          "layer": {"layer": 67, "datatype": 20},
+          "direction_deg": 270,
+          "access_sides": ["bottom"]
+        }
+      ],
+      "variants": [
+        {
+          "name": "up",
+          "width_nm": 10,
+          "height_nm": 10,
+          "orientations": ["mirror_y"],
+          "ports": [
+            {
+              "name": "out",
+              "x_nm": 5,
+              "y_nm": 0,
+              "layer": {"layer": 67, "datatype": 20},
+              "direction_deg": 270,
+              "access_sides": ["bottom"]
+            }
+          ]
+        }
+      ]
+    },
+    "pa": {"kind": "cap", "width_nm": 6, "height_nm": 6},
+    "pb": {"kind": "cap", "width_nm": 6, "height_nm": 6}
+  }
+}
