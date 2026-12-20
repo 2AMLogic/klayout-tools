@@ -8,8 +8,10 @@ chip. The target for both is strictly less than 3% open area.
 The 45-macro CryoChar comparison adds seeded flat search, explicit-coordinate
 replay and pin-based wirelength. [Search inputs and results](cryochar/README.md)
 [Physical variants](variants/README.md) carry a child's alternative rectangles
-through the hierarchy, and [flexible group boundaries](interlock/README.md)
-let adjacent groups interlock or trade blocks (#9985).
+through the hierarchy, [flexible group boundaries](interlock/README.md)
+let adjacent groups interlock or trade blocks (#9985), and
+[routing space](space/README.md) reserves channels, corridors and pin access
+(#10004).
 
 The [held-out routed benchmark](routed/README.md) records placement,
 physical routing and required checks on its frozen corpus.
@@ -128,6 +130,7 @@ integer conversion limit, the verifier exits `2` with the error code
 | `target.open_fraction_max` | Exact `[numerator, denominator]`; never a float, so the verdict stays in integer arithmetic. |
 | `target.comparison` | `"strict"` (default) requires an open fraction below the cap. `"inclusive"` also accepts equality. |
 | `footprints` | `id -> {kind, width_nm, height_nm}`, the declared physical leaf rectangles. IDs preserve leading zeroes. Search also accepts an ordered `orientations` list per footprint, and [variants](variants/README.md): further rectangles, each with the layout that realizes it. A group may declare `flexible: true`. |
+| `routing` | Optional [routing space](space/README.md) (#10004): `channels[]` (`{name, between, clearance_nm}`) two footprints keep between them, `corridors_nm` (named `[x0, y0, x1, y1]`, as `regions_nm`) no footprint may cover, and `access_nm`, the depth of the access window of every port that declares `access_sides`. |
 
 A declared footprint is one axis-aligned rectangle. A complete hard macro --
 a MIM macro included -- is one footprint whatever its internal hierarchy:
@@ -152,7 +155,10 @@ retains its group's default leaf IDs, including when it omits leaf geometry.
 Two further optional fields serve the replay of a selection: `pins[]` names the parent's
 top-level pins as `klt gen-compose` `pins[]` does (`{net, block, port}`,
 every port declared by every variant of its block), and `pdk` is the
-`{variant, root}` object the replay request carries.
+`{variant, root}` object the replay request carries. A port's optional
+`access_sides` names the sides of its rectangle, in the rectangle's own
+frame, a router may reach it from; the verifier reads the window under the
+rectangle's first orientation, as it reads a leaf.
 
 ## Placement CSV
 
@@ -217,12 +223,20 @@ strings:
 | `clearance` | `measured_nm`, `required_nm`, `leaves` | The ID pair is closer than `clearance_nm`. `leaves` names the two rectangles when either is a flexible group's leaf. |
 | `core_containment` | `measured_nm`, `required_nm`, `leaf` | Outside the core; `measured_nm` is the smallest margin to a core edge, negative when it escapes, `required_nm` is `0`. |
 | `reserved_region` | `region`, `measured_nm`, `required_nm`, `leaf` | Closer than `clearance_nm` to that reserved region. |
+| `channel` | `channel`, `measured_nm`, `required_nm`, `leaves` | The two footprints of a declared channel are closer than the channel's `clearance_nm`. |
+| `reserved_corridor` | `corridor`, `measured_nm`, `required_nm`, `leaf` | Covers that reserved corridor; touching it is clear, so `required_nm` is `0`. |
+| `pin_access` | `port`, `sides` | No permitted side of that pin has an open access window; `sides` are the sides as placed. |
 | `fixed_position` | | A footprint moved from its required lower-left corner. |
 | `aspect_ratio` | | The tight enclosure falls outside the width-to-height range. |
 
 Inventory violations name the affected leaf. Geometry violations identify the
 leaves involved when a flexible group's rectangle is at fault. A group's own
 leaves are its author's arrangement and are never compared with one another.
+
+An invalid routing declaration gives no verdict: the verifier exits `2` with
+`invalid_routing`, and a port naming no side or a repeated one with
+`invalid_ports`. [Routing space](space/README.md) gives the units and the
+transform of every window.
 
 For two rectangles the measured gap is
 `max(a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1)`: positive when

@@ -105,6 +105,25 @@ def test_missing_global_route_table_is_none_not_zero():
     assert reports.parse_global_route_congestion("no table here\n") is None
 
 
+def test_detour_usage_reads_the_last_cugr_table_with_optional_overflow_columns():
+    stdout = """\
+[INFO GRT-0130] CUGR congestion report:
+met1 H 100.00 1.00 0.00 1.00 1.00
+Total 200.00 1.00 0.00 1.00 0.50
+[INFO GRT-0130] CUGR congestion report:
+met1 H 100.00 2.00 0.50 2.50 2.50 0.00 0.00 0.00
+met2 V 100.00 1.00 0.50 1.50 1.50 0.00 0.00 0.00
+Total 200.00 3.00 1.00 4.00 2.00 0.00 0.00 0.00
+[INFO GRT-0014] Routed nets: 2
+KLT_VERIFIED_GCELL_DETOUR
+"""
+    parsed = reports.parse_global_route_congestion(stdout)
+    assert parsed["total_overflow"] == 0
+    assert parsed["usage_pct"] == 2.0
+    assert parsed["max_layer_usage_pct"] == 2.5
+    assert parsed["routed_net_count"] == 2
+
+
 def test_placement_routability_uses_last_iteration_and_final_congestion():
     assert reports.parse_placement_routability(_GPL_PLACE) == {
         "total_routing_overflow": 12.5,

@@ -239,7 +239,8 @@ def test_variant_outcomes_classify_as_the_flat_search_does(tmp_path):
 
 
 @pytest.mark.parametrize("budget", [0, 64])
-def test_area_proof_covers_every_leaf_conserving_assignment(tmp_path, budget):
+@pytest.mark.parametrize("corridor", [False, True])
+def test_area_proof_covers_every_leaf_conserving_assignment(tmp_path, budget, corridor):
     def shape(*ids):
         return {
             "width_nm": 10 * len(ids),
@@ -272,10 +273,19 @@ def test_area_proof_covers_every_leaf_conserving_assignment(tmp_path, budget):
             ),
         },
     }
+    area = "footprint area"
+    if corridor:
+        doc["core_nm"] = [0, 0, 30, 10]
+        control = search(manifest(tmp_path / "fits.json", doc), "--work-limit", budget)
+        assert control["outcome"] == "verified_geometry"
+        doc["routing"] = {"corridors_nm": {"rail": [0, 0, 1, 10]}}
+        area = "footprint and corridor area"
     result = search(manifest(tmp_path / "case.json", doc), "--work-limit", budget)
     assert result["placement"] is None
     assert result["outcome"] == "proven_infeasible"
-    assert "area" in result["proof"]
+    assert (
+        result["proof"] == f"{area} exceeds core area for every admissible assignment"
+    )
 
 
 def test_core_area_proof_measures_each_case_once(tmp_path, monkeypatch):

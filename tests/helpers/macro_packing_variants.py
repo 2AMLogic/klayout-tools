@@ -4,7 +4,8 @@
 search) and ``tests/test_macro_packing_hierarchy.py`` (the replay through
 compose, and flexible groups) split from one file that outgrew the per-file
 size limit; the fixture paths, the script runners, the manifest helpers and
-the checks that read a composed stream back moved here.
+the checks that read a composed stream back moved here. The routing-space
+tests (#10004) share the same paths and runners.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ DATA = ROOT / "benchmarks" / "macro-packing" / "variants"
 CASE = DATA / "case.json"
 #: The Phase 3 fixtures (#9985): flexible groups that interlock or exchange.
 INTERLOCK = ROOT / "benchmarks" / "macro-packing" / "interlock"
+#: The Phase 4 fixtures (#10004): declared routing space a dense arrangement blocks.
+SPACE = ROOT / "benchmarks" / "macro-packing" / "space"
 SEARCH = SCRIPTS / "search_macro_packing.py"
 VERIFY = SCRIPTS / "verify_macro_packing.py"
 #: The ports' li1 layer and the li1.pin layer ``klt gen-compose`` labels them on.
@@ -77,6 +80,21 @@ def sealed(doc: dict) -> dict:
     """The case with every group sealed into one rectangle: straight cuts only."""
     for block in doc["footprints"].values():
         block.pop("flexible", None)
+    return doc
+
+
+def space() -> dict:
+    """The routing-space fixture as declared, channels, corridor and pin access."""
+    return json.loads((SPACE / "dense-case.json").read_text(encoding="utf-8"))
+
+
+def unrouted(doc: dict) -> dict:
+    """The same case with no routing space declared: the absent-constraint control."""
+    del doc["routing"]
+    for block in doc["footprints"]:
+        for shape in shapes(doc, block):
+            for port in shape.get("ports", []):
+                port.pop("access_sides", None)
     return doc
 
 

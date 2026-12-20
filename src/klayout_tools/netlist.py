@@ -60,6 +60,15 @@ scope-narrowing comment, 2026-10-01) are both now addressed, via #2680:
    (:func:`_pdk_consistency`) rather than silently ignored. The ``xschemrc``
    is still passed through verbatim and never generated.
 
+One more xschem behaviour is absorbed in the command line itself
+(:data:`klayout_tools.netlist_xschem.STOCK_LIBRARY_TCL`, issue #10029): a
+symbol reference carries its directory part, so the stock ``devices/``
+library resolves only through its *parent* on ``XSCHEM_LIBRARY_PATH``, which
+xschem's compile-time default does not name. The forced ``--tcl`` command
+appends the running xschem's own ``$XSCHEM_SHAREDIR/xschem_library`` after
+every rc file, so the stock pins resolve on a moved install or under a PDK
+rc that resets the path, without displacing anything an rc file set.
+
 The module is the orchestrator; the pieces live in sibling modules, each
 re-exported here so the ``klayout_tools.netlist`` import surface is unchanged
 (issue #8678): the xschem subprocess (:mod:`klayout_tools.netlist_xschem`),

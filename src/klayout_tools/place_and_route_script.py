@@ -43,6 +43,7 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
+from .place_and_route_detour import finish_detour_lines, reroute_detour_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
@@ -957,12 +958,10 @@ def _stage_script_lines(
         # the flow level instead, mirroring ORFS's own opt-in
         # `MAX_REPAIR_ANTENNAS_ITER_DRT` loop shape (unset, and therefore
         # inactive/single-pass, in ORFS's own default flow).
-        # `check_antennas` then reports the post-repair violation count
-        # unconditionally, exactly as ORFS's own flow does.
-        # Issue #10015: each nonfinal route records the next repair's
-        # candidates within that route's metrics stage.
+        # Record each pass's candidates in the preceding route's metrics (#10015).
+        # Recheck detour guides before reporting final antenna violations (#10002).
         for pass_index in range(1, max_antenna_repair_iterations + 1):
-            lines += [f"repair_antennas {diode_cell}"]
+            lines += [f"repair_antennas {diode_cell}", *reroute_detour_lines()]
             lines += detailed_route_lines(
                 output_dir,
                 hdl_toplevel,
@@ -970,6 +969,7 @@ def _stage_script_lines(
                 pass_index,
                 max_antenna_repair_iterations,
             )
+        lines += finish_detour_lines(max_antenna_repair_iterations)
         lines += _antenna_check_lines()
         # Issue #2994: unrouted-net count, over the routing the antenna
         # check above just reported on.
