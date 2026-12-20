@@ -55,6 +55,15 @@ class Rect:
         """The rectangle translated by ``(dx, dy)``."""
         return Rect(self.x0 + dx, self.y0 + dy, self.x1 + dx, self.y1 + dy)
 
+    def contains(self, other: Rect) -> bool:
+        """Whether ``other`` lies inside, an edge shared with this one included."""
+        return (
+            self.x0 <= other.x0
+            and self.y0 <= other.y0
+            and self.x1 >= other.x1
+            and self.y1 >= other.y1
+        )
+
 
 @dataclass(frozen=True)
 class Port:
