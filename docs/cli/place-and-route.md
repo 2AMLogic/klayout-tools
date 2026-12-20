@@ -3137,6 +3137,8 @@ live re-measurement above.
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
 | `route_critical_nets_percentage` | integer \| omitted | 0–100, default `0` (no flag emitted). Percentage of worst-slack nets `global_route` treats as timing-critical during congestion-removal iterations (`-critical_nets_percentage`, issue #939). `0` reproduces this command's prior behaviour exactly — the A/B disable path. Not evaluated with a real OpenROAD A/B run as of this field's introduction; see "Timing-driven/repair-iteration routing flags" for the audit methodology and its limitations. |
 | `placement_density` | number \| omitted | `0 < x <= 1`, default `0.6`. Target density for `global_placement -density` (issue #4716). Omitted reproduces the prior fixed `0.6` exactly. Lower values spread cells and can relieve localized congestion; not evaluated against any specific failing design. |
+| `route_layer_adjustments` | object \| omitted | Map a layer or inclusive layer range to a fractional reduction in global routing capacity. For example, `{"met1-met5": 0.2}` reserves 20% of the capacity on each layer from `met1` through `met5`. See [Global routing layers](#global-routing-layers). |
+| `route_clock_layers` | string \| omitted | Inclusive clock-net routing range in `"low-high"` form, for example `"met3-met5"`. The signal range still comes from `library.route_layers` or the platform default. |
 | `route_congestion_iterations` | integer \| omitted | `>= 1`; omitted emits no flag. Passed as `global_route -congestion_iterations <n>` (issue #4716). Accepted but unused when `target_stage` stops before `route`. |
 | `route_allow_congestion` | boolean \| omitted | Default `false` (no flag). `true` emits `global_route -allow_congestion` so the route stage continues past residual global-routing overflow (issue #4716); the final congestion report is still scraped into the response. |
 | `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
@@ -3193,11 +3195,56 @@ and the request file (exit 1, nothing written), instead of being dropped in
 silence — a misspelt `post_route_spef` can no longer pass for a deliberate
 default. Recognised keys: `schema`, `engine`, `netlist`, `hdl_toplevel`, `pdk`,
 `floorplan`, `io`, `macros`, `power`, `constraints`, `seed`, `target_stage`,
-`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `max_antenna_repair_iterations`, `library`,
+`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `route_layer_adjustments`, `route_clock_layers`, `max_antenna_repair_iterations`, `library`,
 `post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `portable_paths`, `output_dbu_um`, `backend`, `batch`, `outputs`,
 `instance_groups`; the `_comment` annotation is also accepted (its contents are never read). The same
 check applies to `--check` and `pdk.rebuild_corners`. Nested objects (`pdk`,
 `floorplan`, …) are not yet checked for unknown keys.
+
+### Global routing layers
+
+To apply the sky130hd platform’s 20% capacity reduction and route clock nets on
+`met3` through `met5`, include these top-level fields in the request.
+
+```json
+{
+  "route_layer_adjustments": {"met1-met5": 0.2},
+  "route_clock_layers": "met3-met5"
+}
+```
+
+The route stage issues these commands before its first `global_route` call.
+
+```tcl
+set_routing_layers -signal met1-met5 -clock met3-met5
+set_global_routing_layer_adjustment met1-met5 0.2
+```
+
+Both settings are optional. Omitting the clock range leaves clock routing to
+OpenROAD’s default. Omitting the adjustment map or supplying `{}` emits no
+adjustments. To set different reductions on different layers, use disjoint
+entries such as `{"met1": 0.25, "met3-met5": 0.1}`. Each value must be a finite
+JSON number from `0` (no reduction) through `1` (100% reduction), inclusive.
+The fraction applies to the routing capacity the global router assumes.
+[OpenROAD global routing documentation](https://openroad.readthedocs.io/en/latest/src/grt/README.html#set-global-routing-layer-adjustment)
+
+Layer names are case-sensitive. Use ASCII letters, digits, underscores or dots,
+with a letter, digit or underscore first. A dash separates the lower and upper
+endpoints, in bottom-to-top stack order. Overlapping adjustment ranges are a
+request error, including ranges that share an endpoint.
+
+GF180 and custom libraries use the selected technology LEF’s `TYPE ROUTING`
+layers in declaration order. For example,
+`Metal5` is valid on `gf180mcuC` and `gf180mcuD`. The stacks on `gf180mcuA`
+and `gf180mcuB` end at `Metal3` and `Metal4`, respectively. Other known cell
+libraries use their built-in routing stacks.
+
+Batch submission checks syntax, numeric bounds and available stacks before
+upload. If the submitter lacks a GF180 technology LEF, it can still check
+the standard cell library’s stack when `--pdk` selects an A–D variant.
+When only the worker can determine the stack, it performs the layer check
+before starting OpenROAD. A missing or unreadable routing stack on the
+execution host is a request error when either setting needs it.
 
 ### IO pin layers must be inside the signal-routing range (#2473)
 
@@ -3535,7 +3582,7 @@ uncapped.
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
 | `interconnect_corner` | string | Additive field (issue #1100). The tech-LEF parasitic-extraction corner actually resolved (`"min"`/`"nom"`/`"max"`) — echo of `request.pdk.interconnect_corner`, or `"nom"` when omitted. Distinct from the liberty (device) corner, which `provenance.deck.name` encodes; the two can differ in the same response (e.g. `interconnect_corner: "max"` alongside a `deck.name` ending in `__ss_125C_3v00`). |
-| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). |
+| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. |
 | `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, or an unconstrained run). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |
