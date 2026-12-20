@@ -290,7 +290,7 @@ def _parse_macro(name: str, body: str) -> dict[str, Any]:
     }
 
 
-def parse_lef_header(text: str) -> dict[str, Any]:
+def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     """Parse the declarative header attributes out of raw LEF ``text``.
 
     Returns::
@@ -324,7 +324,8 @@ def parse_lef_header(text: str) -> dict[str, Any]:
     ``SITE``/``LAYER`` blocks (the common case -- a merged cell LEF or a
     macro abstract does not redeclare the tech stack) returns
     ``"sites": []``/``"layers": []``. Every list is sorted by ``name`` for
-    deterministic output.
+    deterministic output. Pass ``sort_layers=False`` to keep layers in physical
+    declaration order.
 
     A field that a block does not declare is ``None`` (or ``[]`` for
     ``symmetry``/``pins``) -- never guessed, matching this repo's existing
@@ -352,7 +353,8 @@ def parse_lef_header(text: str) -> dict[str, Any]:
             macros.append(_parse_macro(name, body))
 
     sites.sort(key=lambda site: site["name"])
-    layers.sort(key=lambda layer: layer["name"])
+    if sort_layers:
+        layers.sort(key=lambda layer: layer["name"])
     macros.sort(key=lambda macro: macro["name"])
 
     return {
@@ -461,7 +463,7 @@ def read_lef_macro_pin_ports(path: str) -> dict[str, dict[str, list[dict[str, An
         return parse_lef_macro_pin_ports(handle.read())
 
 
-def read_lef_header(path: str) -> dict[str, Any]:
+def read_lef_header(path: str, *, sort_layers: bool = True) -> dict[str, Any]:
     """:func:`parse_lef_header` for the LEF file at ``path``.
 
     Raises :class:`OSError` (unchanged) if the file cannot be read -- callers
@@ -471,7 +473,7 @@ def read_lef_header(path: str) -> dict[str, Any]:
     type).
     """
     with open(path, encoding="utf-8", errors="replace") as handle:
-        return parse_lef_header(handle.read())
+        return parse_lef_header(handle.read(), sort_layers=sort_layers)
 
 
 __all__ = [

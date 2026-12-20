@@ -158,7 +158,9 @@ def infeasibility_proof(case: Case) -> str | None:
     """Phase 1's area proof, at the smallest declared variant of every footprint.
 
     A flexible group counts its leaves, not the box around them, so two groups
-    whose boxes overrun a core may still interlock inside it.
+    whose boxes overrun a core may still interlock inside it. The driver takes
+    it for the case and again for each assignment it flattens, where every
+    footprint is one rectangle.
     """
     if case.core is None:
         return None
@@ -221,7 +223,9 @@ def search(
     Each assignment gets an equal share of ``work_limit`` and its own seed
     derived from ``seed``. A supplied ``initial`` seeds the assignment whose
     rectangles it carries. An area proof can rule out the whole case at once
-    or each admissible assignment in turn.
+    or each admissible assignment in turn; ``flat`` takes none itself. The
+    planner hands back the case itself when no footprint has variants, and
+    that assignment reuses the proof already taken.
     """
     proof = infeasibility_proof(case)
     if proof is not None:
@@ -233,6 +237,9 @@ def search(
     proven = 0
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
+        if plan.case is not case and infeasibility_proof(plan.case) is not None:
+            proven += 1
+            continue
         result = flat(
             plan.case,
             seed=seed + index,
@@ -241,9 +248,6 @@ def search(
             tie_break=tie_break,
             engine=engine,
         )
-        if result.proof is not None:
-            proven += 1
-            continue
         if result.rows and (best is None or _rank(result) < _rank(best[0])):
             assert result.best_trial is not None
             result.attempts_to_best = spent + result.best_trial

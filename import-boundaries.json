@@ -15,9 +15,10 @@
     },
     "artifact": {
       "kind": "verb",
-      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it; `artifact_restore` is the whole-manifest `get --all` loop built on `artifact_objects.fetch_to` (issue #9017).",
+      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it; `artifact_put` is the upload step of put (one object sent to a presigned URL, presigned again once on a 403, issue #10001), used by `artifact_objects.put_file`; `artifact_restore` is the whole-manifest `get --all` loop built on `artifact_objects.fetch_to` (issue #9017).",
       "modules": [
         "klayout_tools.artifact_objects",
+        "klayout_tools.artifact_put",
         "klayout_tools.artifact_restore",
         "klayout_tools.artifact_verify",
         "klayout_tools.artifact_verify_local",
@@ -927,6 +928,7 @@
         "klayout_tools.decks.sg13g2_runset_notes",
         "klayout_tools.decks.sg13g2_svaricap",
         "klayout_tools.decks.sg13g2_unmodeled",
+        "klayout_tools.decks.sg13g2_unmodeled_families",
         "klayout_tools.decks.sky130",
         "klayout_tools.decks.sky130_cuts",
         "klayout_tools.decks.sky130_lvt",

@@ -5,6 +5,9 @@ size ratchet): resolves the ``-congestion_report_file`` path, builds the macro
 boxes congestion regions are attributed to, and parses the report. Issue
 #6952 adds the failure-path assembly: the congestion evidence a route stage
 that exits nonzero leaves behind, exposed as ``PlaceAndRouteError.details``.
+Issue #10002 adds the fully-blocked-GCell diagnostic: the segments the global
+router assigned to GCells with no capacity on any signal routing layer, named
+per net and refused whichever way the engine exited.
 """
 
 from __future__ import annotations
@@ -32,6 +35,16 @@ _OVERFLOW_GROUP_COUNTERS = (
     "zero_capacity_tile_count",
     "zero_capacity_overflow_sum",
 )
+
+#: Issue #10002: the stable identifier of the route-stage diagnostic for net
+#: segments the global router assigned to GCells whose capacity is zero on
+#: every signal routing layer. It is the route error's ``code`` and precedes
+#: the named nets in its message.
+BLOCKED_GCELL_CODE = "route_blocked_gcell_overflow"
+#: Nets listed in a ``blocked_gcell_segments`` block, worst first.
+BLOCKED_GCELL_NETS_TOP_N = 20
+#: Nets the message names before pointing at the block for the rest.
+_BLOCKED_GCELL_NAMED = 5
 
 
 def congestion_report_path(output_dir: str, hdl_toplevel: str) -> str:
@@ -87,14 +100,63 @@ def overflow_by_region(records: list[dict[str, Any]]) -> dict[str, Any]:
     return groups
 
 
+def blocked_gcell_segments(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize directional edges with zero aggregate signal capacity.
+
+    The pinned engine reports the aggregate as ``on Layer -`` (``layer=None``).
+    A violation on a named layer cannot establish capacity on the other
+    layers. Count each aggregate record once. For each named net, sum the
+    overflow of the edges it uses, including overflow shared with other nets.
+    """
+    nets: dict[str, dict[str, Any]] = {}
+    edge_count = 0
+    overflow_sum = 0
+    for record in records:
+        if record["capacity"] != 0 or record["layer"] is not None:
+            continue
+        edge_count += 1
+        overflow_sum += record["overflow"]
+        for net in set(record["nets"]):
+            entry = nets.setdefault(
+                net,
+                {
+                    "net": net,
+                    "edge_count": 0,
+                    "edge_overflow_sum": 0,
+                    "macros": {"inside_footprint": set(), "keepout_band": set()},
+                },
+            )
+            entry["edge_count"] += 1
+            entry["edge_overflow_sum"] += record["overflow"]
+            if record["macro"]:
+                entry["macros"][record["where"]].add(record["macro"])
+    ranked = sorted(
+        nets.values(), key=lambda entry: (-entry["edge_overflow_sum"], entry["net"])
+    )
+    return {
+        "edge_count": edge_count,
+        "overflow_sum": overflow_sum,
+        "net_count": len(ranked),
+        "nets": [
+            {
+                **entry,
+                "macros": {
+                    where: sorted(names) for where, names in entry["macros"].items()
+                },
+            }
+            for entry in ranked[:BLOCKED_GCELL_NETS_TOP_N]
+        ],
+    }
+
+
 def grt_overflow(
     output_dir: str, hdl_toplevel: str, macros: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
     """The route stage's congestion-report digest (issue #6949), from one
-    read of the report: ``overflow_regions`` (the capped worst-N list) and
+    read of the report: ``overflow_regions`` (the capped worst-N list),
     ``overflow_by_region`` (aggregates over *every* record, computed before
-    truncation). ``None`` when the report is absent, unreadable or holds no
-    parsable violation."""
+    truncation) and ``blocked_gcell_segments`` (issue #10002). ``None`` when
+    the report is absent, unreadable or holds no parsable violation."""
     records = parse_congestion_report_records(
         congestion_report_path(output_dir, hdl_toplevel), _macro_boxes(macros)
     )
@@ -103,6 +165,7 @@ def grt_overflow(
     return {
         "overflow_regions": rank_overflow_regions(records),
         "overflow_by_region": overflow_by_region(records),
+        "blocked_gcell_segments": blocked_gcell_segments(records),
     }
 
 
@@ -175,17 +238,122 @@ def route_failure_congestion(
         for key, reason in block["null_reasons"].items()
         if key.startswith("global_route.")
     }
-    if produced:
-        global_route["congestion_report_path"] = report_path
-    else:
-        global_route["congestion_report_path"] = None
-        reasons["global_route.congestion_report_path"] = _NO_REPORT_REASON
-    details: dict[str, Any] = {
-        "congestion": {"global_route": global_route, "null_reasons": reasons}
-    }
+    details = _congestion_details(
+        global_route, reasons, report_path if produced else None
+    )
     if antenna_repair is not None:
         details["antenna_repair"] = antenna_repair
     return details
+
+
+def _congestion_details(
+    global_route: dict[str, Any], reasons: dict[str, str], report_path: str | None
+) -> dict[str, Any]:
+    """A ``PlaceAndRouteError.details`` payload: ``congestion.global_route``
+    with the raw report location, and the reasons for its null fields."""
+    global_route = dict(global_route)
+    global_route["congestion_report_path"] = report_path
+    reasons = dict(reasons)
+    if report_path is None:
+        reasons["global_route.congestion_report_path"] = _NO_REPORT_REASON
+    return {"congestion": {"global_route": global_route, "null_reasons": reasons}}
+
+
+def blocked_gcell_hint(block: dict[str, Any]) -> str:
+    """Name the worst nets and distinguish available detail from omitted nets."""
+    shown = []
+    for entry in block["nets"][:_BLOCKED_GCELL_NAMED]:
+        details = [
+            f"{entry['edge_count']} edge(s)",
+            f"edge overflow {entry['edge_overflow_sum']}",
+        ]
+        macros = entry["macros"]
+        if macros["inside_footprint"]:
+            details.append(f"inside {', '.join(macros['inside_footprint'])}")
+        if macros["keepout_band"]:
+            details.append(f"in keep-out band of {', '.join(macros['keepout_band'])}")
+        shown.append(f"{entry['net']} ({', '.join(details)})")
+    extra = len(block["nets"]) - len(shown)
+    omitted = block["net_count"] - len(block["nets"])
+    if extra:
+        shown.append(f"{extra} more in congestion.global_route.blocked_gcell_segments")
+    if omitted:
+        shown.append(f"{omitted} omitted from the detail list")
+    named = "; ".join(shown) or "the engine named no nets"
+    return (
+        f"{BLOCKED_GCELL_CODE}: {block['edge_count']} blocked edge(s), "
+        f"{block['net_count']} named net(s). These edges have zero capacity on "
+        f"every signal routing layer: {named}. "
+        "`route_allow_congestion` cannot waive it."
+    )
+
+
+def _with_blocked_edges(block: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the diagnostic only when there is a blocked edge."""
+    return block if block and block["edge_count"] else None
+
+
+def blocked_gcell_failure(
+    message: str, details: dict[str, Any] | None
+) -> tuple[str, str | None]:
+    """``(message, code)`` for a route stage that exited nonzero (issue
+    #10002). Its evidence holds segments through fully blocked GCells when the
+    report says so: the message then ends in the clause naming the nets and
+    the code is :data:`BLOCKED_GCELL_CODE`, whatever engine error it was
+    raised under -- ``GRT-0116`` reads as generic congestion otherwise. A
+    report with only ordinary overflow, or none at all, changes nothing."""
+    congestion = (details or {}).get("congestion") or {}
+    block = _with_blocked_edges(
+        (congestion.get("global_route") or {}).get("blocked_gcell_segments")
+    )
+    if block is None:
+        return message, None
+    return f"{message} -- {blocked_gcell_hint(block)}", BLOCKED_GCELL_CODE
+
+
+def route_stage_failure(
+    message: str, details: dict[str, Any] | None
+) -> PlaceAndRouteError:
+    """The error for a route stage that exited nonzero: the engine's message
+    with the congestion evidence, plus -- when that evidence holds segments
+    through fully blocked GCells -- the clause naming them and
+    :data:`BLOCKED_GCELL_CODE` (issue #10002)."""
+    message, code = blocked_gcell_failure(message, details)
+    return PlaceAndRouteError(message, code=code, details=details)
+
+
+def refuse_blocked(
+    congestion: dict[str, Any], output_dir: str, hdl_toplevel: str
+) -> None:
+    """Fail a route stage that exited ``0`` while its report holds segments
+    through fully blocked GCells (issue #10002).
+
+    Only ``route_allow_congestion`` reaches here: the engine continues past
+    residual overflow, and the detailed router cannot legalize a segment in
+    a GCell with no capacity on any layer -- it routes over the macro
+    obstruction or leaves the net open. So the stage fails here, before the
+    corner sweep spends a session on a route that cannot ship, with the
+    named diagnostic and the same congestion evidence shape a failed stage
+    returns. A clean report, or one with only ordinary overflow, passes.
+    """
+    global_route = congestion["global_route"]
+    block = _with_blocked_edges(global_route.get("blocked_gcell_segments"))
+    if block is None:
+        return
+    reasons = {
+        key: reason
+        for key, reason in congestion["null_reasons"].items()
+        if key.startswith("global_route.")
+    }
+    raise PlaceAndRouteError(
+        "openroad 'route' stage failed: the engine exited 0 but global routing "
+        f"used {block['edge_count']} fully blocked GCell edge(s) -- "
+        f"{blocked_gcell_hint(block)}",
+        code=BLOCKED_GCELL_CODE,
+        details=_congestion_details(
+            global_route, reasons, congestion_report_path(output_dir, hdl_toplevel)
+        ),
+    )
 
 
 def record_corner_failure(entry: dict[str, Any], exc: PlaceAndRouteError) -> None:

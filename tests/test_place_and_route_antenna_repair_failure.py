@@ -13,7 +13,7 @@ member). Every other failing line keeps its previous diagnostics.
 
 The stdout shapes are verbatim (trimmed) captures of OpenROAD
 26Q3-1510-g6cb3f2b704 on the reported case: ``tests/fixtures/place_and_route/
-blocked_gcell_macro_square.lef`` at (69, 69) on a 500 x 500 um explicit die,
+antenna_repair_macro_square.lef`` at (69, 69) on a 500 x 500 um explicit die,
 one net ``n1`` violating the sky130 met1/met2 side-area ratio around the
 macro. The path-lifetime half of the fix is covered by
 ``test_place_and_route_congestion_report_path.py``.

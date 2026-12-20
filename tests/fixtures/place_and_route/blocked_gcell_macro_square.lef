@@ -1,20 +1,26 @@
+# Issue #10002 fixture: a hard macro whose interior is fully blocked.
+# `L` and `R` are met1 pins on opposite edges at mid-height, each over a
+# 3.5 um met1 notch; met1 is blocked everywhere else and met2-met5 over
+# the whole footprint, so every GCell between the two edge tiles has zero
+# capacity on met1-met5 (the `set_routing_layers -signal met1-met5` range).
+# Generated geometry, not a real library cell: no GDS view, no liberty.
 VERSION 5.7 ;
-BUSBITCHARS "[]" ;
-DIVIDERCHAR "/" ;
 UNITS
   DATABASE MICRONS 1000 ;
 END UNITS
+MANUFACTURINGGRID 0.005 ;
 MACRO blocked_gcell_macro
   CLASS BLOCK ;
-  FOREIGN blocked_gcell_macro 0.0 0.0 ;
-  SIZE 345.0 BY 345.0 ;
-  SYMMETRY X Y ;
+  FOREIGN blocked_gcell_macro 0 0 ;
+  SIZE 345 BY 345 ;
+  SYMMETRY X Y R90 ;
+  SITE unithd ;
   PIN L
     DIRECTION INOUT ;
     USE SIGNAL ;
     PORT
       LAYER met1 ;
-        RECT 0.0 172.35 0.15 172.65 ;
+        RECT 0.0 172.0 1.0 173.0 ;
     END
   END L
   PIN R
@@ -22,14 +28,14 @@ MACRO blocked_gcell_macro
     USE SIGNAL ;
     PORT
       LAYER met1 ;
-        RECT 344.85 172.35 345.0 172.65 ;
+        RECT 344.0 172.0 345.0 173.0 ;
     END
   END R
   OBS
     LAYER met1 ;
-      RECT 0.0 0.0 345.0 172.35 ;
-      RECT 0.0 172.65 345.0 345.0 ;
-      RECT 5.0 172.35 340.0 172.65 ;
+      RECT 0 0 345 171.0 ;
+      RECT 0 174.0 345 345 ;
+      RECT 3.5 171.0 341.5 174.0 ;
     LAYER met2 ;
       RECT 0.0 0.0 345.0 345.0 ;
     LAYER met3 ;

@@ -8,7 +8,7 @@ argument's ``const char*`` without copying it
 incremental re-route ``repair_antennas`` performs
 (``GlobalRouter::saveCongestion``); a literal command word is released once
 ``global_route`` returns. Measured live on the reported case
-(``tests/fixtures/place_and_route/blocked_gcell_macro_square.lef``, sky130A),
+(``tests/fixtures/place_and_route/antenna_repair_macro_square.lef``, sky130A),
 where the re-route after repair ends with one overflowed GCell:
 
 * Two samples of 12 runs of the request per build (the first taken before
@@ -63,7 +63,7 @@ _SET_LINE = f"set {_CONGESTION_REPORT_VAR} "
 #: behind each edge pin. Parsed live against OpenROAD 26Q3-1510-g6cb3f2b704.
 _FIXTURE_LEF = (
     Path(__file__)
-    .joinpath("..", "fixtures", "place_and_route", "blocked_gcell_macro_square.lef")
+    .joinpath("..", "fixtures", "place_and_route", "antenna_repair_macro_square.lef")
     .resolve()
 )
 _OBS_LAYER_RE = re.compile(r"LAYER (\w+) ;\s*((?:\s*RECT [-\d. ]+ ;\n)+)")

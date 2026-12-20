@@ -302,14 +302,15 @@ def _preflight(
 ) -> tuple[
     str | None, str, dict[str, Any], list[tuple[str, str]], float, sim_batch.BatchConfig
 ]:
-    """The checks done before any upload. The local backend's whole request
-    contract runs first (#7583), so a request defect is one error before any
-    fleet spend and outranks a packaging or fleet-config problem."""
+    """Validate the local request contract before packaging or fleet checks (#7583)."""
     checks = _validate_request_level(
-        request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
+        request,
+        request_dir,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+        defer_missing_tech=True,
     )
     input_hash = _provenance.content_hash(checks.netlist_path)
-    cell_library = checks.cell_library
     staged, files = package_inputs(
         request, request_dir, checks.macros, MAX_BATCH_TREE_BYTES
     )
@@ -320,10 +321,9 @@ def _preflight(
             {"models": {"pdk": pdk_variant}} if pdk_variant else {}, config
         )
     except sim.SimError as exc:
-        raise PlaceAndRouteError(
-            f"{exc} {_NO_FALLBACK}", code=getattr(exc, "code", None)
-        ) from exc
-    return input_hash, cell_library, staged, files, timeout_s, config
+        message = f"{exc} {_NO_FALLBACK}"
+        raise PlaceAndRouteError(message, code=getattr(exc, "code", None)) from exc
+    return input_hash, checks.cell_library, staged, files, timeout_s, config
 
 
 def _collect_corner(

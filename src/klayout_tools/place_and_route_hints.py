@@ -53,14 +53,11 @@ def _global_route_congestion_flags(
 def global_route_lines(
     output_dir: str,
     hdl_toplevel: str,
-    routing_range: str,
     critical_nets_percentage: int | None,
     congestion_iterations: int | None,
     allow_congestion: bool,
 ) -> list[str]:
-    """The ``"route"`` script's global-routing prelude, in order:
-    ``set <var> <report path>``, ``set_routing_layers -signal <range>`` and
-    the ``global_route`` call itself.
+    """Set the report path variable and emit the ``global_route`` call.
 
     ``-critical_nets_percentage`` (issue #939, native-routing survey section
     4.1; see ``place_and_route_script``'s module docstring, "Timing-driven
@@ -92,7 +89,6 @@ def global_route_lines(
     )
     return [
         f"set {_CONGESTION_REPORT_VAR} {report}",
-        f"set_routing_layers -signal {routing_range}",
         call,
     ]
 

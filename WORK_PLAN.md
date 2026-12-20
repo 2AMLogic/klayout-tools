@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-19T22:46:29Z (snapshot; compare against live labels)_
+_Generated: 2026-12-20T02:44:55Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -22,6 +22,7 @@ _None._
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
+- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them
 
 ## Ready
 
@@ -41,24 +42,30 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
-- **#9779**: Friction: the #9749 ideal-passive preflight is gated to sg13g2.lvs, so sg13cmos5l.lvs still aborts undiagnosed on value-only R/C cards
-- **#9985**: [Epic #8890] Phase 3: refine floorplans across flexible group boundaries
-- **#9992**: test: three klt yield count assertions use list membership and can never fail
+- **#9978**: sim decks (split): support --submit-only and fresh-client --attach for a split deck list
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs
+- **#9998**: sg13g2 curated deck: Passiv, seal-ring, metal-slit, antenna, ThickGateOxide, HV gate-length and density rules are neither modelled nor disclosed
+- **#10000**: Macro packing: use one core-area proof for the case and its assignments
+- **#10001**: klt artifact put: one rejected presigned PUT (HTTP 403 AccessDenied) fails the whole batch, names no object and is not retried
+- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them
+- **#10009**: place-and-route: expose global-routing capacity adjustments and clock layer range
+- **#10010**: place-and-route: diagnose excluded standard-cell pin access before detailed routing
+- **#10011**: place-and-route: optional wall-clock bound for local OpenROAD stages
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
-- **#9991**: feat: refine macro floorplans across flexible group boundaries
-- **#9996**: fix: extend ideal-passive preflight and bindings to sg13cmos5l.lvs
+- **#9999**: feat(sim): submit a split deck list for --attach without blocking
+- **#10003**: fix(drc): disclose the unmodeled sg13g2 DRM rule families by id
+- **#10006**: fix: re-presign a refused artifact put upload once, naming the object
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#9995**: test: match klt yield count warnings by fragment, not list membership — closes #9992
+- **#10007**: perf: take the macro-packing core-area proof once in the driver — closes #10000
 
 ## Proposed
 
@@ -82,18 +89,24 @@ Issues carrying `loom:curated`.
 - **#9367**: ci: narrow PR Python test matrix to 3.10 + 3.12 (2-way sharded), keep full 3.10–3.14 on merge_group + schedule *(curated)* *(held)*
 - **#9369**: ci: shard + narrow PR Python test matrix (PR 2 of #9367) *(curated)* *(held)*
 - **#9372**: extract: parasitics_compute, not device recognition, is the ~28 min of the post_route_spef extraction on a macro + filler top *(curated)* *(held)*
-- **#9779**: Friction: the #9749 ideal-passive preflight is gated to sg13g2.lvs, so sg13cmos5l.lvs still aborts undiagnosed on value-only R/C cards *(curated)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)* *(held)*
 - **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
 - **#9978**: sim decks (split): support --submit-only and fresh-client --attach for a split deck list *(curated)*
-- **#9992**: test: three klt yield count assertions use list membership and can never fail *(curated)*
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs *(curated)*
+- **#9998**: sg13g2 curated deck: Passiv, seal-ring, metal-slit, antenna, ThickGateOxide, HV gate-length and density rules are neither modelled nor disclosed *(curated)*
+- **#10001**: klt artifact put: one rejected presigned PUT (HTTP 403 AccessDenied) fails the whole batch, names no object and is not retried *(curated)*
+- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(curated)*
+- **#10009**: place-and-route: expose global-routing capacity adjustments and clock layer range *(curated)*
+- **#10010**: place-and-route: diagnose excluded standard-cell pin access before detailed routing *(curated)*
+- **#10011**: place-and-route: optional wall-clock bound for local OpenROAD stages *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
+- **#10004**: [Epic #8890] Phase 4: model routing space and pin access in packing search *(architect)*
+- **#10005**: [Epic #8890] Phase 4: validate candidate floorplans through real routing *(architect)* *(held)*
 
 ## Epics
 
@@ -106,13 +119,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
-| Held, no other bucket | 26 |
-| PRs awaiting review | 3 |
+| In Progress (`loom:building`) | 10 |
+| Held, no other bucket | 27 |
+| PRs awaiting review | 4 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 26 |
-| Architect / Hermit proposals | 1 |
+| Curated | 30 |
+| Architect / Hermit proposals | 3 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
