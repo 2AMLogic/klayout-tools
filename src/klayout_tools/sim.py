@@ -1459,6 +1459,7 @@ def run_sim(
     pdk_root: str | None = None,
     collect_partial: bool = False,
     timeout_s: float | None = None,
+    report_out: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1534,20 +1535,18 @@ def run_sim(
       "Requiring a PDK revision match".
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
-    - ``submit_only`` (``--submit-only``) / ``attach_job_id``
-      (``--attach``) apply only to ``batch``. Submit-only returns
-      ``status: "submitted"`` without polling or collecting. For one job,
-      pass the receipt's ``job_id`` to ``attach_job_id`` to collect it.
-      Sharded corners return per-shard job IDs and a ``manifest_path`` in
-      place of a top-level ``job_id``. Pass that path to ``attach_job_id``
-      to collect the combined report.
-      A deck list that would split raises :class:`SimError` with code
-      ``batch_decks_split_unsupported`` on submit-only. For a single deck
-      job, ``job_ceiling`` assesses the serial worst case of the decks'
-      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound
-      the blocking report carries as ``environment.remote.job_ceiling``.
-      See the guide's "Asynchronous submit, status and cancel" and
+    - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
+      only to ``batch``. Submit-only returns ``status: "submitted"`` without
+      polling or collecting. Pass the receipt's ``job_id`` to ``attach_job_id``,
+      or its ``manifest_path`` for sharded corners or split decks (#9978);
+      the latter returns per-shard job IDs and attaches a combined report.
+      For a single deck job, ``job_ceiling`` assesses the serial worst case
+      of the decks' ``timeout_s`` or stated ``batch.job_timeout_s``, the same
+      bound as ``environment.remote.job_ceiling`` in a blocking report.
+      See "Asynchronous submit, status and cancel" and the guide's
       "Deck-list jobs and the fleet's whole-job ceiling".
+    - ``report_out``: caller's receipt destination for a split deck submit,
+      checked against the shard map before launch. The caller writes it.
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
       ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
       refusals -- how long to keep re-launching, and how many passes to
@@ -1581,7 +1580,7 @@ def run_sim(
     ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
     an off-host backend. They also lock ``plot_dir`` when set. Dry runs
     take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except during dry-run or submit-only. A competing run that uses
+    theirs except for dry runs and unsplit submits. A competing run that uses
     :func:`klayout_tools.output_lock.hold_output_dir` raises
     :class:`~klayout_tools.output_lock.OutputDirLockedError`. A nested run
     inherits its ancestor's lock. The internal ``_ownership`` exit stack
@@ -1591,11 +1590,11 @@ def run_sim(
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
-    # Issue #2892: the engine runs with ``cwd=<corner dir>``, so a relative
-    # ``artifacts_dir`` baked into the command line would resolve against the
-    # corner dir and ngspice would never find its deck. Absolutise once here.
-    if artifacts_dir is not None:
-        artifacts_dir = os.path.abspath(artifacts_dir)
+    # Deck dispatch resolves its output root separately so it also has the
+    # original -o spelling the CLI uses for the implicit attach report.
+    absolute_artifacts_dir = (
+        os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
+    )
     refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
@@ -1604,7 +1603,7 @@ def run_sim(
             backend=backend,
             max_workers=max_workers,
             hosts=hosts,
-            artifacts_dir=artifacts_dir,
+            artifacts_dir=absolute_artifacts_dir,
             resume=resume,
             budget_s=budget_s,
             plot_dir=plot_dir,
@@ -1641,12 +1640,13 @@ def run_sim(
             submit_only=submit_only,
             attach_job_id=attach_job_id,
             capacity_wait_s=capacity_wait_s,
+            report_out=report_out,
             _ownership=_ownership,
         )
     return _run_sim_corners(
         request_path,
         request=request,
-        artifacts_dir=artifacts_dir,
+        artifacts_dir=absolute_artifacts_dir,
         backend=backend,
         max_workers=max_workers,
         hosts=hosts,
@@ -1753,6 +1753,7 @@ def _dispatch_deck_request(
     max_units_per_job: int | None = None,
     max_concurrent_jobs: int | None = None,
     collect_partial: bool = False,
+    report_out: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
@@ -1780,9 +1781,9 @@ def _dispatch_deck_request(
         ),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
-    # Issue #3958: a deck list is one batch job with one job id, so
-    # --submit-only / --attach apply -- under the corner path's own
-    # refusals, all before the first S3 write.
+    # Issue #3958: a deck list is one batch job with one job id, or one job
+    # per slice behind a shard map when split (#9978), so --submit-only /
+    # --attach apply, under the corner path's own refusals, before any S3 write.
     if submit_only:
         _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
         if not resume and plot_dir is None:
@@ -1827,10 +1828,8 @@ def _dispatch_deck_request(
             "ngspice",
             _resolve_ngspice_binary(request.get("options") or {}, request_dir),
         )
-    # Issue #3168: a deck run always writes (and a remote/batch pull replaces)
-    # unit trees under its outdir, so it owns that root unconditionally --
-    # after the flag checks above, which must fail without locking anything.
-    # A submit-only run collects nothing, so it owns no unit trees.
+    # Own the unit trees after flag validation (#3168). Split submits
+    # take ownership separately, around the map writes.
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
     if _ownership is not None and not submit_only and not dry_run:
         _own_persistent_roots(_ownership, outdir, None, persistent=True)
@@ -1846,6 +1845,7 @@ def _dispatch_deck_request(
         dry_run=dry_run,
         collect_partial=collect_partial,
         capacity_wait_flag=capacity_wait_s,
+        report_out=report_out,
     )
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only
