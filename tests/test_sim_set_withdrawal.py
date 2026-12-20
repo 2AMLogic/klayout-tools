@@ -113,7 +113,7 @@ def test_the_real_run_sim_stall_is_cancelled_through_the_fleet_and_resubmitted(
     (stuck, _) = [shard["job_id"] for shard in entry["shards"]]
     assert _shards(entry) == {stuck: "cancelled", fresh: "done"}
     (withdrawal,) = runner.argvs_matching("cancel")
-    assert withdrawal[1:4] == ["cancel", stuck, "--apply"]
+    assert withdrawal[1:4] == ["cancel-queued", stuck, "--apply"]
     assert len(runner.argvs_matching("launch", "--apply")) == 2
     assert (
         f"klt sim: {path}: batch job {stuck} did not launch within 0.2s (still "

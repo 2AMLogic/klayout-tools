@@ -9,7 +9,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch, sim_batch_resume, sim_set, sim_set_member
 from klayout_tools.sim_batch_observer import FleetAllocations, current_job_observer
-from test_sim_batch import _CAPACITY_REFUSAL, _FakeClock
+from test_sim_batch import _CAPACITY_REFUSAL, _config, _FakeClock
 from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_set_withdrawal_races import _clocked_polls, _ResumedBootFleet, _setup
 
@@ -167,7 +167,9 @@ def test_inventory_evidence_cannot_be_transferred_to_a_replacement(tmp_path, sha
     with sim_batch_observer.observe_batch_jobs(
         tracker.observer("request", tracker.on_job, 1, 1)
     ):
-        sim_batch_receipt.bind_allocation_record("old", str(path), shard)
+        sim_batch_receipt.bind_allocation_record(
+            _config(tmp_path), "old", str(path), shard
+        )
         if sharded:
             manifest.record(0, "new", "units")
             manifest.mark(0, "launched")
@@ -180,7 +182,9 @@ def test_inventory_evidence_cannot_be_transferred_to_a_replacement(tmp_path, sha
                 str(path), {"job_id": "old"}, poll_timed_out=True
             )
         assert path.read_bytes() == replacement
-        sim_batch_receipt.bind_allocation_record("new", str(path), shard)
+        sim_batch_receipt.bind_allocation_record(
+            _config(tmp_path), "new", str(path), shard
+        )
         tracker.on_state("new", sim_batch_observer.INSTANCE_LISTED_STATE)
 
     if sharded:
@@ -190,8 +194,9 @@ def test_inventory_evidence_cannot_be_transferred_to_a_replacement(tmp_path, sha
         assert sim_batch_receipt.receipt_confirms_allocation(str(path), "new")
 
 
+@pytest.mark.parametrize("second_refused", [False, True], ids=["launched", "submitted"])
 def test_resumed_shard_remembers_inventory_seen_before_its_attach(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, second_refused
 ):
     clock = _FakeClock()
     fleet = _ResumedBootFleet(False, clock)
@@ -205,10 +210,21 @@ def test_resumed_shard_remembers_inventory_seen_before_its_attach(
     path.write_text(json.dumps(request))
     out = tmp_path / "out"
     directory = out / "request"
-    sim.run_sim(str(path), artifacts_dir=str(directory), submit_only=True)
+    if second_refused:
+        fleet.queue("launch --job", fake_completed())
+        fleet.queue(
+            "launch --job", fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+        )
+        with pytest.raises(sim.SimError, match="capacity"):
+            sim.run_sim(str(path), artifacts_dir=str(directory), submit_only=True)
+    else:
+        sim.run_sim(str(path), artifacts_dir=str(directory), submit_only=True)
     shard_map = directory / sim_batch.BATCH_SHARDS_FILENAME
-    first, later = [
-        row["job_id"] for row in json.loads(shard_map.read_text())["shards"]
+    rows = json.loads(shard_map.read_text())["shards"]
+    first, later = [row["job_id"] for row in rows]
+    assert [row["state"] for row in rows] == [
+        "launched",
+        "submitted" if second_refused else "launched",
     ]
     launches = fleet.argvs_matching("launch", "--apply")
     probes = []
@@ -218,6 +234,8 @@ def test_resumed_shard_remembers_inventory_seen_before_its_attach(
         nonlocal polling
         if argv[-2].endswith("/status.json"):
             polling = argv[-2].split("/")[-2]
+            if polling == later and second_refused:
+                return fake_completed(returncode=1, stderr="NoSuchKey")
             if polling in (first, later) and polling not in fleet.cancelled:
                 return fake_completed('{"state":"pending"}')
         if argv[1:3] == ["status", "--json"]:
@@ -282,19 +300,17 @@ class _ConcurrentFleet(_ResumedBootFleet):
                 assert self.first_withdrawn.wait(5)
             if job in queued[:1] + sibling[:1] and job not in self.cancelled:
                 return fake_completed('{"state":"pending"}')
-        if argv[1] == "cancel" and argv[2] == queued[0]:
+        if argv[1] == "cancel-queued" and argv[2] == queued[0]:
             self.first_withdrawn.set()
         return super().__call__(argv, timeout)
 
 
-@pytest.mark.parametrize(
-    "same_fleet", [True, False], ids=["same-fleet", "different-region"]
-)
+@pytest.mark.parametrize("destination", ["same-fleet", "symlink", "different-region"])
 @pytest.mark.parametrize(
     "poll_interval", [0.01, 0.3], ids=["poll-probe", "pre-cancel-probe"]
 )
 def test_inventory_seen_by_a_concurrent_member(
-    tmp_path, monkeypatch, same_fleet, poll_interval
+    tmp_path, monkeypatch, destination, poll_interval
 ):
     clock = _FakeClock()
     fleet = _ConcurrentFleet(clock)
@@ -303,7 +319,11 @@ def test_inventory_seen_by_a_concurrent_member(
     request = json.loads(first.read_text())
     request["batch"]["poll_interval_s"] = poll_interval
     first.write_text(json.dumps(request))
-    if not same_fleet:
+    if destination == "symlink":
+        alias = tmp_path / "provision-alias.sh"
+        alias.symlink_to(request["batch"]["provision_script_path"])
+        request["batch"]["provision_script_path"] = str(alias)
+    if destination == "different-region":
         request["batch"]["region"] = "us-west-2"
     second.write_text(json.dumps(request))
     _clocked_polls(monkeypatch, clock)
@@ -322,7 +342,7 @@ def test_inventory_seen_by_a_concurrent_member(
     assert fleet.listed_during_poll == (poll_interval < 0.3)
     assert original in fleet.cancelled and queued["job_ids"] == [replacement]
     assert queued["capacity_retries"] == 1
-    if same_fleet:
+    if destination != "different-region":
         assert fleet.jobs["second"] == [fleet.listed]
         assert fleet.cancelled == {original}
         assert (

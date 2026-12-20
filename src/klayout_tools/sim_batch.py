@@ -2634,7 +2634,7 @@ def _run_batch_job(
     receipt_path = os.path.join(
         artifacts_dir, BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name
     )
-    sim_batch_receipt.bind_allocation_record(job_id, receipt_path, shard_record)
+    sim_batch_receipt.bind_allocation_record(config, job_id, receipt_path, shard_record)
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         if not job_exists(config, job_id, runner=runner):
@@ -2659,8 +2659,7 @@ def _run_batch_job(
         }
         observed: CapacityWaitObserved | None = None
         if launch_if_unlaunched:
-            # A paid relaunch must still verify the caller's requested ceiling,
-            # even when the existing job was uploaded by an uncapped legacy client.
+            # Enforce the requested ceiling even when the prior upload was uncapped.
             launched = _launch_attached_if_unlaunched(
                 config if config.max_launch_attempts is not None else submitted,
                 job_id,
@@ -2668,6 +2667,7 @@ def _run_batch_job(
                 now=now,
                 notify=notify,
                 admit_dispatch=admit_dispatch,
+                record=(receipt_path, shard_record),
                 launch_kwargs=launch_kwargs,
             )
             attach_timestamps["client_launched_at"], observed = launched

@@ -18,7 +18,12 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from .sim_batch_contract import BATCH_TERMINAL_STATES
-from .sim_batch_observer import INSTANCE_LISTED_STATE, FleetAllocations, JobObserver
+from .sim_batch_observer import (
+    INSTANCE_LISTED_STATE,
+    AllocationRecord,
+    FleetAllocations,
+    JobObserver,
+)
 from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
@@ -38,18 +43,7 @@ def _unallocated_pending(job: dict[str, Any]) -> bool:
 
 
 class _ShardTracker:
-    """Issue #5014: what this client observed of each batch job (shard) of one
-    member -- last state and how many times it saw ``interrupted``. Observed
-    only; relaunches by the fleet's ``reconcile`` are never inferred.
-
-    Issue #5324: also when each job was first seen / last changed state, so the
-    set can tell a job that was accepted but never launched (still ``pending``).
-
-    Issue #9993: also the member's ``--capacity-retries`` bookkeeping its
-    worker thread and the set's scheduler thread share -- how many re-submits
-    are spent, a stall retry asked of the worker and not yet taken, and
-    whether the set has closed the member -- each read and written under the
-    one lock."""
+    """Per-member shard state and retry bookkeeping shared by worker and scheduler."""
 
     def __init__(
         self,
@@ -62,7 +56,7 @@ class _ShardTracker:
         self._lock = threading.Lock()
         self._clock = clock
         self._jobs: dict[str, dict[str, Any]] = {}
-        self._allocation_records: dict[str, Callable[[], None]] = {}
+        self._allocation_records: dict[str, AllocationRecord] = {}
         self._publishing: set[str] = set()
         self._historical_jobs: set[str] = set()
         self._retries_spent = 0
@@ -98,6 +92,7 @@ class _ShardTracker:
             on_replaced_job=self.on_replaced_job,
             on_allocation_record=self.bind_allocation_record,
             on_inventory=self.on_inventory,
+            was_listed=self.was_listed,
             on_attached=record_job if capacity_retries else None,
         )
 
@@ -130,14 +125,36 @@ class _ShardTracker:
             if allocated:
                 self._jobs[job_id]["allocation_confirmed"] = True
 
-    def bind_allocation_record(self, job_id: str, persist: Callable[[], None]) -> None:
+    def bind_allocation_record(
+        self, config: BatchConfig, job_id: str, record: AllocationRecord
+    ) -> None:
         with self._lock:
-            self._allocation_records[job_id] = persist
+            self._fleet = config
+            self._allocation_records[job_id] = record
+
+    def finish_allocation_records(self) -> None:
+        """Hand off unfinished records after the worker releases its output lock."""
+        with self._lock:
+            fleet = self._fleet
+            records = [
+                (job, self._allocation_records[job])
+                for job, state in self._active_jobs()
+                if job in self._allocation_records
+                and state["last_state"] not in BATCH_TERMINAL_STATES
+            ]
+        if fleet is not None:
+            for job, record in records:
+                self._inventory.when_listed(fleet, job, record.confirm_after_run)
 
     def on_inventory(self, config: BatchConfig, listed: set[str]) -> bool:
         with self._lock:
             self._fleet = config
         return self._confirm_listed(self._inventory.observe(config, listed), listed)
+
+    def was_listed(self, config: BatchConfig, job_id: str) -> bool:
+        seen = self._inventory.observe(config, set())
+        self._confirm_listed(seen, set())
+        return job_id in seen
 
     def refresh_allocations(self) -> bool:
         """Replay sibling observations on the owning worker before withdrawal."""
@@ -161,8 +178,8 @@ class _ShardTracker:
                     job.update(last_state=INSTANCE_LISTED_STATE, since=self._clock())
                 if not job.get("allocation_confirmed"):
                     job["allocation_confirmed"] = True
-                    if persist := self._allocation_records.get(job_id):
-                        writers.append(persist)
+                    if record := self._allocation_records.get(job_id):
+                        writers.append(record.confirm)
         for persist in writers:
             persist()
         return active

@@ -383,7 +383,7 @@ def test_cli_text_output_names_the_retries(tmp_path, monkeypatch, capsys, queued
     assert cancel.calls == [(paths[0], "job-stuck")]
 
 
-def test_the_default_cancel_is_the_fleet_cancel_verb_with_the_members_request(
+def test_default_withdrawal_requires_the_queued_only_verb_and_acknowledgement(
     tmp_path, monkeypatch
 ):
     runner = _FakeRunner()
@@ -397,7 +397,7 @@ def test_the_default_cancel_is_the_fleet_cancel_verb_with_the_members_request(
     assert runner.argvs_matching("cancel") == [
         [
             str(tmp_path / "batch-fleet-provision.sh"),
-            "cancel",
+            "cancel-queued",
             "klt-sim-queued",
             "--apply",
             "--profile",
@@ -408,9 +408,9 @@ def test_the_default_cancel_is_the_fleet_cancel_verb_with_the_members_request(
     ]
 
     runner.queue(
-        "cancel", fake_completed(stderr="WARNING: could not terminate i-123abc")
+        "cancel-queued", fake_completed('{"job_id":"other","state":"cancelled"}')
     )
-    with pytest.raises(sim.SimError, match="could not terminate i-123abc"):
+    with pytest.raises(sim.SimError, match="did not confirm queued-only withdrawal"):
         sim_set_member.cancel_stalled_job(str(path), "klt-sim-queued")
 
 

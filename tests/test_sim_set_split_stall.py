@@ -160,7 +160,7 @@ class _RefusingSplitFleet(_MultiFleet):
                 )
                 return fake_completed(json.dumps(rows))
             return fake_completed(json.dumps(inventory()))
-        if argv[1] == "cancel":
+        if argv[1] == "cancel-queued":
             job_id = argv[2]
             self.events.append(("cancel", job_id))
             if self.second_job == "cancel_refused" and self.cancelled:
@@ -168,7 +168,7 @@ class _RefusingSplitFleet(_MultiFleet):
             self.cancelled.append(job_id)
             if self.second_job == "starts_during_cancel":
                 self.statuses[self.refused[1]] = {"state": "running"}
-            return fake_completed()
+            return fake_completed(json.dumps({"job_id": job_id, "state": "cancelled"}))
         if argv[-2].endswith("/status.json"):
             job_id = argv[-2].split("/")[-2]
             if job_id in self.refused:

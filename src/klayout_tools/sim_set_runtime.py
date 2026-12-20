@@ -265,6 +265,7 @@ class _MemberScheduler:
         while index is not None:
             try:
                 entry = self.run_member(index, self.trackers[index])
+                self.trackers[index].finish_allocation_records()
             except BaseException as exc:  # never lose the member's slot
                 entry = _unfinished_entry(
                     index, self.paths[index], self.trackers[index], self.manifest,

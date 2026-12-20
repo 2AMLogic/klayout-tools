@@ -18,7 +18,7 @@ refused for capacity: one whose ``run`` raised ``batch_no_capacity`` /
 ``batch_concurrency_cap``, and one whose job stayed ``pending`` past the
 ``--wait-for-capacity`` budget -- the same refusal, seen by the set's scan
 before the launch gave up. Either way the member's own worker cancels the
-job left queued (the fleet's cancel verb reaches a queued job), then submits
+job left queued (the fleet must confirm a queued-only withdrawal), then submits
 the request again, up to N more times with doubling backoff.
 """
 
@@ -203,19 +203,11 @@ def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
 
 
 def cancel_stalled_job(path: str, job_id: str) -> None:
-    """Withdraw ``job_id`` for the member at ``path`` the way ``klt sim
-    <request> --cancel <job id>`` does (issue #9993): the fleet's cancel verb
-    reaches a job that is still queued (2am#8954) and marks it
-    ``cancelled``, so no later launch can create an instance. The member's
-    own request supplies the bucket / region / profile resolution, so a job
-    is cancelled against the store it was submitted to. Raises
-    :class:`SimError` when the fleet refuses."""
-    from .sim import load_request  # deferred: the orchestrator stays off this import
-    from .sim_batch_cancel import cancel_job
+    """Withdraw a queued job through the member's provisioner, before a retry."""
+    from .sim import load_request
+    from .sim_batch_cancel import withdraw_queued_job
 
-    result = cancel_job(load_request(path), job_id)
-    if instances := result.get("unterminated_instances"):
-        raise SimError(f"fleet could not terminate {', '.join(instances)}")
+    withdraw_queued_job(load_request(path), job_id)
 
 
 def _withdrawal_probe(path: str, tracker: _ShardTracker) -> Callable[[str], str | None]:

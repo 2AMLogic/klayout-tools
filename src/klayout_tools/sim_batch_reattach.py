@@ -148,19 +148,21 @@ def _launch_attached_if_unlaunched(
     runner: remote_transport.CommandRunner | None,
     now: Callable[[], str],
     notify: Callable[[str], None],
+    record: tuple[str, tuple[_ShardManifest, int] | None],
     admit_dispatch: Callable[[], None] | None = None,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
-    #3896), but only while the fleet has published no ``status.json`` -- one
-    that exists means a launch already happened, and a second would
-    double-bill. Returns the launch timestamp and what the launch waited
-    through for capacity (issue #9729), or ``(None, None)`` when no launch
-    was needed."""
+    #3896). A harness status or positive evidence of an allocation already
+    identifies a launched job. Returns the launch timestamp and capacity wait
+    (issue #9729), or ``(None, None)`` when no launch was needed."""
     from .sim_batch import _read_status, _run_subprocess, launch_job
 
     run = runner if runner is not None else _run_subprocess
-    if _read_status(config, job_id, run) is not None:
+    status = _read_status(config, job_id, run)
+    if status is not None or sim_batch_receipt.attached_allocation_confirmed(
+        config, job_id, *record
+    ):
         notify("launched")
         return None, None
     if admit_dispatch is not None:

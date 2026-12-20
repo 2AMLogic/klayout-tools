@@ -350,8 +350,8 @@ def run_sim_set(
     whose job stays ``pending`` past ``capacity_wait_s`` is the same refusal
     seen by the set (issue #9993): with a pass to spend it is not ended
     ``not_launched`` but handed back to its own worker, which cancels the
-    job left queued through ``cancel(path, job_id)`` (default: ``klt sim
-    --cancel``'s path) and submits again. Each re-submit is announced on
+    job left queued through ``cancel(path, job_id)`` (the provisioner's
+    queued-only withdrawal) and submits again. Each re-submit is announced on
     stderr and counted in the entry's additive ``capacity_retries``.
     ``member_capacity_retries`` (issue #9725) is the caller's *explicit*
     ``--capacity-retries`` for each sharded member's own capacity-retry

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Callable
 from typing import Any
 
@@ -143,13 +144,12 @@ def cancel_job(
     return payload
 
 
-def cancel_job_with_destination(
+def _run_cancel(
     request: dict[str, Any],
     job_id: str,
-    *,
-    runner: remote_transport.CommandRunner | None = None,
-) -> tuple[dict[str, Any], str, str | None]:
-    """Return the cancel envelope and the provisioner's profile and region."""
+    verb: str,
+    runner: remote_transport.CommandRunner | None,
+) -> tuple[sim_batch.BatchConfig, subprocess.CompletedProcess[str]]:
     if not _JOB_ID_RE.match(job_id):
         raise SimError(
             f"invalid batch job id {job_id!r} "
@@ -175,7 +175,7 @@ def cancel_job_with_destination(
         )
     argv = [
         config.provision_script,
-        "cancel",
+        verb,
         job_id,
         "--apply",
         "--profile",
@@ -188,7 +188,7 @@ def cancel_job_with_destination(
             run,
             argv,
             _CANCEL_TIMEOUT_S,
-            "batch-fleet-provision.sh cancel",
+            f"batch-fleet-provision.sh {verb}",
             classify=_classify_cancel_failure,
             redact=config.bucket,
         )
@@ -196,6 +196,17 @@ def cancel_job_with_destination(
         if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
             raise _nothing_to_cancel(config, job_id, run, exc) from exc
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    return config, result
+
+
+def cancel_job_with_destination(
+    request: dict[str, Any],
+    job_id: str,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> tuple[dict[str, Any], str, str | None]:
+    """Return the cancel envelope and the provisioner's profile and region."""
+    config, result = _run_cancel(request, job_id, "cancel", runner)
     payload: dict[str, Any] = {
         "schema_version": CANCEL_SCHEMA_VERSION,
         "job_id": job_id,
@@ -228,6 +239,23 @@ def cancel_job_with_destination(
         if header:
             region = header[1]
     return payload, config.profile, region
+
+
+def withdraw_queued_job(request: dict[str, Any], job_id: str) -> None:
+    """Require an acknowledgement from the fleet's atomic cancel-queued verb."""
+    _, result = _run_cancel(request, job_id, "cancel-queued", None)
+    if failed := _FAILED_TERMINATION.findall(result.stderr or ""):
+        raise SimError(f"fleet could not terminate {', '.join(failed)}")
+    try:
+        receipt = json.loads(result.stdout or "")
+    except ValueError:
+        receipt = None
+    if not (
+        isinstance(receipt, dict)
+        and receipt.get("job_id") == job_id
+        and receipt.get("state") == CANCELLED_STATE
+    ):
+        raise SimError(f"fleet did not confirm queued-only withdrawal of {job_id}")
 
 
 def _status_object_missing(stderr: str, uri: str) -> bool:

@@ -21,7 +21,7 @@ from .sim_errors import SimError
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
 
 if TYPE_CHECKING:
-    from .sim_batch import _ShardManifest
+    from .sim_batch import BatchConfig, _ShardManifest
 
 COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
 
@@ -224,6 +224,23 @@ def shard_confirms_allocation(
         )
 
 
+def attached_allocation_confirmed(
+    config: BatchConfig,
+    job_id: str,
+    path: str,
+    shard: tuple[_ShardManifest, int] | None,
+) -> bool:
+    """Replay sightings received during the attachment's final status read."""
+    from .sim_batch_observer import current_job_observer
+
+    observer = current_job_observer()
+    if observer and observer.was_listed and observer.was_listed(config, job_id):
+        return True
+    return shard_confirms_allocation(shard, job_id) or receipt_confirms_allocation(
+        path, job_id
+    )
+
+
 def _confirm_receipt(path: str, job_id: str) -> None:
     from . import sim_batch
 
@@ -233,10 +250,14 @@ def _confirm_receipt(path: str, job_id: str) -> None:
 
 
 def bind_allocation_record(
-    job_id: str, path: str, shard: tuple[_ShardManifest, int] | None
+    config: BatchConfig,
+    job_id: str,
+    path: str,
+    shard: tuple[_ShardManifest, int] | None,
 ) -> None:
     """Keep a writer for this job while a batch set may still probe its inventory."""
-    from .sim_batch_observer import current_job_observer
+    from .sim_batch_observer import AllocationRecord, current_job_observer
+    from .sim_batch_shard_map import confirm_finished_allocation
 
     observer = current_job_observer()
     if observer is None or observer.on_allocation_record is None:
@@ -246,7 +267,11 @@ def bind_allocation_record(
     else:
         manifest, index = shard
         persist = partial(manifest.mark, index, "allocated", job_id=job_id)
-    observer.on_allocation_record(job_id, persist)
+    record_path = shard[0].path if shard is not None else path
+    after_run = partial(
+        confirm_finished_allocation, record_path, job_id, sharded=shard is not None
+    )
+    observer.on_allocation_record(config, job_id, AllocationRecord(persist, after_run))
 
 
 def update_poll_receipt(

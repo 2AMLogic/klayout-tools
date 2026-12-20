@@ -8,10 +8,9 @@
   raised `batch_no_capacity` / `batch_concurrency_cap`, and on a saturated
   fleet the set's scan saw the stall first. It is the same refusal, and is
   now treated the same way: with a pass to spend the member is handed back to
-  its own worker, which cancels the job left queued through `klt sim
-  --cancel`'s path (the fleet's cancel verb reaches a queued job since
-  2am#8954) and submits the request again, up to `N` more times with doubling
-  backoff, announcing each pass on stderr (`klt sim: <request>: batch job
+  its own worker, which requires queued-only withdrawal from the provisioner
+  (`cancel-queued`) before submitting the request again, up to `N` more times
+  with doubling backoff, announcing each pass on stderr (`klt sim: <request>: batch job
   <id> did not launch within <N>s (still pending); cancelled <id> and
   re-submitting the member (retry 1 of 3) in 5s`). The entry carries
   `capacity_retries` when any pass was spent, whether the member then
@@ -25,7 +24,7 @@
   `--submit-only`. A final confirmed pending job
   reports `not_launched` when retry passes are exhausted, regardless of
   scheduler timing.
-  A failed cancellation keeps the outstanding
+  A refused or unsupported queued-only withdrawal keeps the outstanding
   job IDs for recovery. An interruption during backoff leaves the retry
   unspent. A capacity code raised by the run cancels the job the
   refused launch left queued the same way. When the set closes a member,

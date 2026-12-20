@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 import re
 import sys
 import threading
@@ -30,21 +31,60 @@ if TYPE_CHECKING:
 INSTANCE_LISTED_STATE = "launched"
 
 
+FleetKey = tuple[str, str, str, str | None]
+
+
+def _fleet_key(config: BatchConfig) -> FleetKey:
+    from .sim_batch_contract import FLEET_CONFIG_FILENAME
+
+    # The script loads batch-fleet.env beside the path used to invoke it.
+    script = config.provision_script
+    env = os.path.join(os.path.dirname(script), FLEET_CONFIG_FILENAME)
+    return (
+        os.path.realpath(script),
+        os.path.realpath(env),
+        config.profile,
+        config.region,
+    )
+
+
+@dataclass(frozen=True)
+class AllocationRecord:
+    confirm: Callable[[], None]
+    confirm_after_run: Callable[[], None]
+
+
 class FleetAllocations:
     """Positive instance sightings shared for the lifetime of one batch set."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._seen: dict[tuple[str, str, str | None], frozenset[str]] = {}
+        self._seen: dict[FleetKey, frozenset[str]] = {}
+        self._waiting: dict[FleetKey, dict[str, list[Callable[[], None]]]] = {}
 
     def observe(self, config: BatchConfig, listed: set[str]) -> frozenset[str]:
-        # These are the destination arguments to the fleet inventory command.
-        fleet = (config.provision_script, config.profile, config.region)
+        fleet = _fleet_key(config)
         with self._lock:
             seen = self._seen.get(fleet, frozenset())
-            if not listed.issubset(seen):
-                seen = self._seen[fleet] = seen.union(listed)
-            return seen
+            if listed.issubset(seen):
+                return seen
+            self._seen[fleet] = seen = seen.union(listed)
+            waiting = self._waiting.get(fleet, {})
+            for job in listed:
+                for write in waiting.pop(job, ()):
+                    write()
+        return seen
+
+    def when_listed(
+        self, config: BatchConfig, job: str, write: Callable[[], None]
+    ) -> None:
+        """Deliver a sighting to a finished owner, whichever arrived first."""
+        fleet = _fleet_key(config)
+        with self._lock:
+            if job not in self._seen.get(fleet, ()):
+                self._waiting.setdefault(fleet, {}).setdefault(job, []).append(write)
+                return
+            write()
 
 
 @dataclass(frozen=True)
@@ -79,9 +119,13 @@ class JobObserver:
     #: A verified existing job is about to be attached, before polling status.
     on_attached: Callable[[str], None] | None = None
     #: Bind the job's durable record for inventory probes, including after polling.
-    on_allocation_record: Callable[[str, Callable[[], None]], None] | None = None
+    on_allocation_record: (
+        Callable[[BatchConfig, str, AllocationRecord], None] | None
+    ) = None
     #: Remember sightings and report whether any active member job has been listed.
     on_inventory: Callable[[BatchConfig, set[str]], bool] | None = None
+    #: Whether the shared inventory has seen this specific job before attachment.
+    was_listed: Callable[[BatchConfig, str], bool] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(

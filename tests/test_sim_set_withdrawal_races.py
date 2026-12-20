@@ -215,7 +215,7 @@ class _ResumedBootFleet(_NoStatusFleet):
         self.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
 
     def __call__(self, argv, timeout_s):
-        if argv[1] == "cancel":
+        if argv[1] == "cancel-queued":
             self.cancelled.add(argv[2])
         if argv[-2].endswith("/status.json"):
             if argv[-2].split("/")[-2] in self.cancelled:

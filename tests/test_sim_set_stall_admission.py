@@ -87,7 +87,7 @@ def test_stall_stops_poll_before_grace_expires(
     assert entry["error"] is None and entry["capacity_retries"] == 1
     first, second = runner.argvs_matching("launch", "--apply")
     (cancel,) = runner.argvs_matching("cancel")
-    assert cancel[1:4] == ["cancel", first[3], "--apply"]
+    assert cancel[1:4] == ["cancel-queued", first[3], "--apply"]
     assert _shards(entry) == {first[3]: "cancelled", second[3]: "done"}
     assert (
         runner.calls.index(first)
@@ -130,7 +130,7 @@ def test_refused_withdrawal_keeps_pending_job_slot(tmp_path, monkeypatch, budget
     (launch,) = runner.argvs_matching("launch", "--apply")
     (cancel,) = runner.argvs_matching("cancel")
     stuck = launch[3]
-    assert cancel[1:4] == ["cancel", stuck, "--apply"]
+    assert cancel[1:4] == ["cancel-queued", stuck, "--apply"]
     assert first["job_ids"] == [stuck] and _shards(first) == {stuck: "pending"}
     assert "capacity_retries" not in first
     assert second["job_ids"] == [] and second["error"]["code"] == "not_launched"

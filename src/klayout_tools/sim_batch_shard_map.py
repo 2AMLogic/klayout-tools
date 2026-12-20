@@ -120,6 +120,40 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     return updated
 
 
+def confirm_finished_allocation(path: str, job_id: str, *, sharded: bool) -> None:
+    """Merge a late sighting into the current record under output ownership.
+
+    Another run may have replaced the receipt or repurposed a shard index
+    since the original worker released the directory.
+    """
+    from . import _warn, sim_batch_receipt
+    from .output_lock import OutputLockError, hold_output_dir
+
+    try:
+        with hold_output_dir(os.path.dirname(path)):
+            document = sim_batch_receipt._read_receipt_file(path)
+            if document is None:
+                return
+            rows = document.get("shards", []) if sharded else [document]
+            if not isinstance(rows, list):
+                return
+            for row in rows:
+                if (
+                    not isinstance(row, dict)
+                    or row.get("job_id") != job_id
+                    or row.get("allocation_confirmed") is True
+                ):
+                    continue
+                if sharded:
+                    row.update(advance_entry(row, "allocated") or {})
+                else:
+                    row["allocation_confirmed"] = True
+                sim_batch._write_batch_receipt(path, document)
+                return
+    except OutputLockError as exc:
+        _warn.warn(f"klt sim: could not record allocation of {job_id}: {exc}")
+
+
 def dispatch_entries(
     prior: dict[str, dict[str, Any]], shards: Sequence[Sequence[Any]]
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:

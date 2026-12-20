@@ -321,7 +321,7 @@ def test_capacity_retry_after_resuming_queued_corner(
     def transport(argv, timeout):
         if "launch" in argv and "--apply" in argv:
             jobs.append(argv[3])
-        if argv[1] == "cancel":
+        if argv[1] == "cancel-queued":
             cancelled.add(argv[2])
         if argv[1:3] == ["status", "--json"]:
             return fake_completed(json.dumps(inventory()))

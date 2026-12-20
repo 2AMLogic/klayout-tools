@@ -2480,9 +2480,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   status write; an acknowledged launch stays under observation during boot.
   The client saves positive allocation evidence by job ID in the submit receipt
   or the shard's `batch-shards.json` entry. An instance seen while checking
-  another request on the same fleet counts, even if the owning shard attaches
-  later and subsequent inventory reads omit it. This includes launches made by
-  `--submit-only` and by a shard retry. On `--resume` the worker keeps a
+  another request on the same fleet counts, even if the owning member already
+  returned or the shard attaches later and subsequent inventories omit it.
+  This includes launches made by `--submit-only` and by a shard retry.
+  On `--resume` the worker keeps a
   confirmed job even if its harness still reports `pending` or the fleet
   inventory temporarily omits its instance.
   After each shard cancellation, the worker rechecks the next shard before
@@ -2490,8 +2491,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   recovery and stops the retry.
   If the state or fleet inventory is unreadable, the worker preserves the
   job and keeps its ID in the member entry. Before each re-submit the
-  member's worker cancels each outstanding queued job through
-  `klt sim --cancel <job id>` and announces the pass on stderr
+  worker requires a provisioner with an atomic `cancel-queued <job id> --apply`
+  operation. It must refuse if a launch or allocation won the race, prevent a
+  later launch of a withdrawn job, and return JSON with the matching `job_id`
+  and `state: "cancelled"` on success. A provisioner that only offers manual
+  `cancel` cannot perform this retry. The member retains the outstanding IDs.
+  After confirmed withdrawal, the worker announces the pass on stderr
   (`klt sim: <request>: batch job <id> did not launch within <N>s (still
   pending); cancelled <id> and re-submitting the member (retry 1 of 3) in
   5s`) and the entry carries an additive integer `capacity_retries` -- how
@@ -2603,7 +2608,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   only waits on it -- so the message names the recovery that runs: `klt sim
   --cancel <job id>` (the fleet's cancel verb marks a queued job `cancelled`,
   and no later launch of it creates an instance), then a fresh submit. With
-  `--capacity-retries N` (above) the set does both itself, up to `N` times:
+  `--capacity-retries N` and a provisioner supporting queued-only withdrawal
+  (above), the set does both itself up to `N` times:
   the stalled member is handed back to its own worker, which cancels the job
   and submits the request again while holding its `--max-in-flight` slot
   ("Capacity refusals"). A confirmed pending job that exhausts its passes
