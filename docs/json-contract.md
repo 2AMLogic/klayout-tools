@@ -131,6 +131,28 @@ request is unchanged — byte-identical deck, byte-identical response — and th
 `corners[].measurements[]` entry. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Measurements that are not `.meas` cards (`measurements[].expr`)".
 
+`klt sta`'s timing exceptions are a second case (issue #10036), additive on
+both the request and the response side with no `schema_version` bump. Each
+`constraints.multicycle_paths[]` entry used to require `from` and `to` and
+now takes, per side, exactly one of `from` / `from_port` (resp. `to` /
+`to_port`) plus an optional `from_edge` / `to_edge` (`"rise"` | `"fall"`);
+`constraints.false_path_edges` is a new optional list of `{port, edge}` cuts;
+and the top-level `_comment` annotation `klt synthesize` and `klt
+place-and-route` accept is accepted too. Every previously valid request
+generates byte-identical Tcl. Responses may differ in `sdc_drift` when
+`sdc_check` is supplied. The reader now compares explicit
+`[get_ports S]` multicycle selectors and reports unsupported bracket forms
+as unchecked. An older `klt`
+rejects a new `multicycle_paths[]` key and a top-level `_comment` with the
+usual unknown-field error, but `constraints` has no unknown-key check, so it
+silently ignores `false_path_edges`; the response's `false_path_edges` echo
+is how a caller confirms the cut was applied. On the response side that
+corner-invariant echo appears only when the field was given, and a
+`multicycle_paths[]` record carries `from_port` / `to_port` / `from_edge` /
+`to_edge` in place of the #6921 keys only for an entry that used them. `klt synthesize` and `klt place-and-route` accept the
+same entry keys through the shared validator. See
+[`docs/cli/sta.md`](cli/sta.md)'s "Multicycle paths" and "Timing exceptions".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error

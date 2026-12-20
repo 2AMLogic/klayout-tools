@@ -872,9 +872,12 @@ When `constraints.multicycle_paths` contains entries, synthesis runs standalone
 `klt sta` in Verilog mode on `netlist_path` (`<top>_synth.v`), using the same
 cell library, corner and declared hard macros. Both `sta` and `constrained_timing`
 measure this mapped netlist even when timing restructuring writes a separate
-`<top>_synth_restructured.v`. Selectors name **mapped** instances or pins.
+`<top>_synth_restructured.v`. Selectors name **mapped** instances or pins,
+or, since issue #10036, top-level ports (`from_port` / `to_port`), each with an
+optional edge qualifier (`from_edge` / `to_edge`, `"rise"` | `"fall"`).
 Check the emitted Verilog for their names after Yosys mapping. Entry syntax and
-selector rules are shared with [standalone STA](sta.md#multicycle-paths-constraintsmulticycle_paths-issue-6921).
+selector rules are shared with [standalone STA](sta.md#multicycle-paths-constraintsmulticycle_paths-issue-6921);
+`constraints.false_path_edges` is not carried into this analysis.
 
 ```json
 {

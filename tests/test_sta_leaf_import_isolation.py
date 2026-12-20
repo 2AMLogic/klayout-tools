@@ -23,6 +23,10 @@ CASES = {
         "validate_clock_uncertainty",
         [{"clock_uncertainty_ns": -1}],
     ),
+    "_sta_false_paths": (
+        "_validate_false_path_edges",
+        [{"false_path_edges": [{"port": "clk", "edge": "invalid"}]}],
+    ),
     "_sta_generated_clocks": ("validate", [{"generated_clocks": [{}]}, []]),
     "_sta_io_delay_clock": (
         "validate_port_delay_maps",

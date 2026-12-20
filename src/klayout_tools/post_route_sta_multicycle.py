@@ -26,6 +26,7 @@ from ._sta_multicycle import (
     MCP_END,
     MCPERR_BEGIN,
     MCPERR_END,
+    selector_fields,
     without_script_lines,
 )
 from ._sta_request_diag import extract_block as _extract_block
@@ -36,21 +37,32 @@ from .post_route_sta_errors import PostRouteStaError
 # --------------------------------------------------------------------------- #
 
 
+def _endpoint_text(entry: dict[str, Any], side: str) -> str:
+    """One endpoint's selection as requested: ``from 'ff_fb'`` or, for a
+    port selector, ``from_port 'clk_in'``, with ``from_edge 'fall'`` after it
+    when the edge is qualified (#10036)."""
+    return " ".join(
+        f"{key} {value!r}" for key, value in selector_fields(entry, side).items()
+    )
+
+
 def _selector_text(entry: dict[str, Any]) -> str:
-    selection = f"from {entry['from']!r}"
+    selection = _endpoint_text(entry, "from")
     if entry["through"] is not None:
         selection += f" through {entry['through']!r}"
-    return selection + f" to {entry['to']!r}"
+    return f"{selection} {_endpoint_text(entry, 'to')}"
 
 
 def _format_resolution_error(index: str, message: str) -> str:
     field = f"constraints.multicycle_paths[{index}]"
     parts = message.split(None, 2)
-    if parts[0] in ("from", "to", "through") and len(parts) >= 2:
+    if parts[0] in ("from", "to", "through", "from_port", "to_port") and len(parts) > 1:
         key, problem = parts[0], parts[1]
         detail = parts[2] if len(parts) > 2 else ""
         if problem == "matched_nothing":
-            noun = "pin" if key == "through" else "register or pin"
+            noun = {"through": "pin", "from_port": "port", "to_port": "port"}.get(
+                key, "register or pin"
+            )
             return f"{field}.{key} matches no {noun} in the linked design"
         if problem == "unclocked_register":
             return (
@@ -239,9 +251,9 @@ def multicycle_response(
             reasons.append(f"without: {without_rows['reason']}")
         record: dict[str, Any] = {
             "index": index,
-            "from": entry["from"],
+            **selector_fields(entry, "from"),
             "through": entry["through"],
-            "to": entry["to"],
+            **selector_fields(entry, "to"),
             "setup": entry["setup"],
             "hold": entry["hold"],
             "matched_endpoints": _distinct_endpoints(with_rows),

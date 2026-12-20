@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._sta_false_paths import _false_path_edge_lines, _false_path_lines
 from ._sta_io_delay_clock import IoDelayMap
 from ._sta_io_delay_clock import entry_clock as _entry_clock
-from ._sta_multicycle import _false_path_lines
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_instance_paths import _instance_check_lines
@@ -79,18 +79,22 @@ def _request_io_delay_lines(
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
     boundary: dict[str, Any] | None = None,
+    false_path_edges: list[dict[str, str]] | None = None,
 ) -> list[str]:
     """All I/O-timing Tcl for one session. With no per-port map, no
-    ``input_transitions``, no ``report_ports`` and no ``false_path_from`` this
-    is exactly :func:`_io_delay_lines` (the scalar-only contract,
-    byte-for-byte the same Tcl as before issue #2740); otherwise
-    :func:`_port_check_lines` (once, covering the delay maps, the issue #3227
-    ``input_transitions`` map, the issue #3042 ``report_ports`` names and the
-    issue #2968 ``false_path_from`` names) followed by the delay Tcl --
+    ``input_transitions``, no ``report_ports``, no ``false_path_from`` and no
+    ``false_path_edges`` this is exactly :func:`_io_delay_lines` (the
+    scalar-only contract, byte-for-byte the same Tcl as before issue #2740);
+    otherwise :func:`_port_check_lines` (once, covering the delay maps, the
+    issue #3227 ``input_transitions`` map, the issue #3042 ``report_ports``
+    names, the issue #2968 ``false_path_from`` names and the issue #10036
+    ``false_path_edges`` ports) followed by the delay Tcl --
     :func:`_port_io_delay_lines` when a delay map is present, else
     :func:`_io_delay_lines` -- then :func:`_input_transition_lines` (nothing
     when no transition field was given) and, last, the
-    :func:`_false_path_lines` exceptions."""
+    :func:`_false_path_lines` and :func:`_false_path_edge_lines` exceptions
+    (``false_path_edges`` is the last parameter: existing call sites stay
+    positional)."""
     if input_delays or output_delays:
         delay_lines = _port_io_delay_lines(
             clock_port, input_delay_ns, output_delay_ns, input_delays, output_delays
@@ -105,6 +109,7 @@ def _request_io_delay_lines(
         or false_path_from
         or report_instances
         or boundary
+        or false_path_edges
     ):
         delay_lines = (
             _port_check_lines(
@@ -115,6 +120,7 @@ def _request_io_delay_lines(
                 false_path_from,
                 report_instances,
                 boundary,
+                false_path_edges,
             )
             + delay_lines
         )
@@ -123,6 +129,7 @@ def _request_io_delay_lines(
         + _input_transition_lines(clock_port, input_transition_ns, input_transitions)
         + _boundary_lines(clock_port, boundary, input_transitions)
         + _false_path_lines(false_path_from)
+        + _false_path_edge_lines(false_path_edges)
     )
 
 
@@ -134,6 +141,7 @@ def _port_check_lines(
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
     boundary: dict[str, Any] | None = None,
+    false_path_edges: list[dict[str, str]] | None = None,
 ) -> list[str]:
     """Verify every per-port map key against the loaded design before any
     delay is applied (issue #2740): each must match **exactly one** port
@@ -146,8 +154,10 @@ def _port_check_lines(
     ``input_transitions`` map (issue #3227) is checked in the same block
     under its own ``input_transition`` side tag, ``report_ports``
     (issue #3042) on a ``report`` side that accepts a port of any
-    direction, and ``false_path_from`` (issue #2968) on a ``false_path``
-    side that accepts an input or inout port."""
+    direction, ``false_path_from`` (issue #2968) on a ``false_path`` side
+    that accepts an input or inout port, and the distinct ports of
+    ``false_path_edges`` (issue #10036) likewise on ``false_path_edge`` --
+    the clock port included, since one cut edge leaves the other timed."""
     entries: list[str] = []
     for side, mapping, allowed in (
         ("input", input_delays, _INPUT_PORT_DIRECTIONS),
@@ -159,6 +169,11 @@ def _port_check_lines(
         (
             "false_path",
             dict.fromkeys(false_path_from or ()),
+            _INPUT_PORT_DIRECTIONS,
+        ),
+        (
+            "false_path_edge",
+            dict.fromkeys(row["port"] for row in false_path_edges or ()),
             _INPUT_PORT_DIRECTIONS,
         ),
     ):
@@ -422,17 +437,20 @@ def _parse_port_check_errors(stdout: str) -> list[tuple[str, str, str]]:
 _CHECK_NOT_FOUND_NOUNS: dict[str, str] = {"report_instance": "instance"}
 
 #: The request field each named check side maps to in error messages --
-#: the ``report``/``report_instance`` sides name their own constraint key,
-#: not a ``*_delays`` map (issue #3042, #5754).
+#: the ``report``/``report_instance``/``false_path*`` sides name their own
+#: constraint key, not a ``*_delays`` map (issue #3042, #5754, #10036).
 _CHECK_FIELD_NAMES: dict[str, str] = {
     "report": "report_ports",
     "report_instance": "report_instances",
+    "false_path": "false_path_from",
+    "false_path_edge": "false_path_edges",
 }
 
 _PORT_CHECK_PREFIXES: dict[str | None, str] = {
     "report": "constraints.report_ports rejected",
     "report_instance": "constraints.report_instances rejected",
     "false_path": "constraints.false_path_from rejected",
+    "false_path_edge": "constraints.false_path_edges rejected",
     "input_transition": "constraints.input_transitions rejected",
     "driving_cell": "constraints.driving_cells rejected",
     "output_load": "constraints.output_loads rejected",
@@ -453,8 +471,6 @@ def _port_check_error_message(rows: list[tuple[str, str, str]]) -> str:
             side = "output"
         elif side in _CHECK_FIELD_NAMES:
             field = f"constraints.{_CHECK_FIELD_NAMES[side]}[{port!r}]"
-        elif side == "false_path":
-            field = f"constraints.false_path_from[{port!r}]"
         else:
             field = f"constraints.{side}_delays[{port!r}]"
         if problem == "not_found":
@@ -471,7 +487,7 @@ def _port_check_error_message(rows: list[tuple[str, str, str]]) -> str:
             direction = problem[len("direction_") :]
             details.append(
                 f"{field}: port direction is '{direction}', not an "
-                f"{'input' if side == 'false_path' else side} "
+                f"{'input' if side.startswith('false_path') else side} "
                 "-- move it to the other map or drop it"
             )
         else:

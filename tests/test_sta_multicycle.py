@@ -12,6 +12,7 @@ ratchet."""
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -36,6 +37,17 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _ENTRY = {"from": "ff_fb", "to": "ff_fb", "setup": 4, "hold": 3}
 _ENTRY_THROUGH = {**_ENTRY, "through": "u_mux/X"}
+
+
+@pytest.mark.parametrize("mode", ["measure", "validate", "apply"])
+def test_legacy_multicycle_script_matches_pre_qualifier_output(mode):
+    """Pin the complete two-entry scripts from merge base dcc143eb."""
+    entries = validate_multicycle_paths({"multicycle_paths": [_ENTRY, _ENTRY_THROUGH]})
+    expected = (
+        Path(__file__).parent / "fixtures" / "sta_multicycle_legacy" / f"{mode}.tcl"
+    )
+    actual = "\n".join(multicycle_lines(entries, mode=mode)) + "\n"
+    assert actual.encode("utf-8") == expected.read_bytes()
 
 
 # -- validation ------------------------------------------------------------- #
