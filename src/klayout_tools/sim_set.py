@@ -170,8 +170,8 @@ def _run_one(
     record = _record_job(manifest, index)
 
     def _on_job(job_id: str) -> None:
-        tracker.on_job(job_id)
         record(job_id)
+        tracker.on_job(job_id)
 
     def run_attempt(capacity_retry: bool) -> dict[str, Any]:
         nonlocal attempt
