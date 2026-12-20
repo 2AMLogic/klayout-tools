@@ -1882,15 +1882,16 @@ run's map: a slice the map still holds as `submitted` is reported `unlaunched`.
 The `--format text` receipt prints each slice, the map and that `--attach`
 command, as it does for corners.
 
-Before the first upload, the submit refuses — each with its own `error.code` —
-an effective concurrency cap below the slice count
-(`submit_only_concurrency_cap`), a `--report-out` that resolves to
-`manifest_path` (`batch_shard_manifest_report_out`: the submitted receipt would
-replace the only map `--attach` can read), and an output directory that already
-holds a `batch-shards.json` (`batch_shard_manifest_exists`: use a new `-o`;
-resuming a partially launched map is
-[#9979](https://github.com/2AMLogic/klayout-tools/issues/9979), and the
-existing map is left untouched). Collection needs a directory named for each
+Before the first upload, the submit refuses an effective concurrency cap below
+the slice count (`submit_only_concurrency_cap`). It also refuses a
+`--report-out` receipt or an implicit attach report (`<outdir>/report.json`
+with `-o`) that resolves to `manifest_path` (`batch_shard_manifest_report_out`).
+Either report would overwrite the map that a later `--attach` needs. If the
+output directory already holds a `batch-shards.json`, submission preserves it
+and returns `batch_shard_manifest_exists`. Use a new `-o` directory. Resuming a
+partially launched map is tracked in
+[#9979](https://github.com/2AMLogic/klayout-tools/issues/9979).
+Collection needs a directory named for each
 deck ID. If the shard map, the submitted receipt, or the implicit attach report
 would occupy one of those directories, submission fails before upload with
 `batch_deck_directory_collision`. Each worker also writes `report.json`, so

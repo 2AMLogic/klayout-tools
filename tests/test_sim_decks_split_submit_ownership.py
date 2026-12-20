@@ -85,6 +85,50 @@ def test_implicit_attach_report_cannot_point_to_a_deck_directory(
     assert calls == [] and not fleet.specs
 
 
+@pytest.mark.parametrize(
+    ("explicit_receipt", "symlink_parent"),
+    [(False, False), (True, False), (False, True)],
+)
+def test_implicit_attach_report_cannot_point_to_the_shard_map(
+    tmp_path, monkeypatch, capsys, explicit_receipt, symlink_parent
+):
+    fleet, calls = _install(monkeypatch)
+    path = str(write_request(tmp_path, _request(tmp_path)))
+    out = tmp_path / "out"
+    out.mkdir()
+    report = out / "report.json"
+    map_path = out / _MAP
+    out_arg = out
+    if symlink_parent:
+        target = tmp_path / "nested" / "target"
+        target.mkdir(parents=True)
+        link = tmp_path / "link"
+        link.symlink_to(target)
+        out_arg = link / ".." / "out"
+        report = target.parent / "out" / report.name
+        report.parent.mkdir()
+    map_target = map_path if symlink_parent else map_path.relative_to(out)
+    report.symlink_to(map_target)
+    args = _submit_args(path, "2", "-o", str(out_arg))
+    receipt = tmp_path / "receipt.json"
+    if explicit_receipt:
+        args.extend(["--report-out", str(receipt)])
+
+    code = main(args)
+
+    captured = capsys.readouterr()
+    assert code == 1 and captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["code"] == split_submit.REPORT_OUT_COLLISION_CODE
+    assert str(out_arg / report.name) in error["message"]
+    assert str(map_path) in error["message"]
+    assert list(report.parent.iterdir()) == [report]
+    assert report.readlink() == map_target
+    assert not map_path.exists()
+    assert not receipt.exists()
+    assert calls == [] and not fleet.specs
+
+
 def test_receipt_can_use_the_deck_name_outside_the_collection_directory(
     tmp_path, monkeypatch, capsys
 ):

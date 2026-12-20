@@ -1590,10 +1590,11 @@ def run_sim(
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
-    # Absolutise before changing the engine cwd (#2892). The same path
-    # also determines a split deck submit's map and receipt collision check.
-    if artifacts_dir is not None:
-        artifacts_dir = os.path.abspath(artifacts_dir)
+    # Deck dispatch resolves its output root separately so it also has the
+    # original -o spelling the CLI uses for the implicit attach report.
+    absolute_artifacts_dir = (
+        os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
+    )
     refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
@@ -1602,7 +1603,7 @@ def run_sim(
             backend=backend,
             max_workers=max_workers,
             hosts=hosts,
-            artifacts_dir=artifacts_dir,
+            artifacts_dir=absolute_artifacts_dir,
             resume=resume,
             budget_s=budget_s,
             plot_dir=plot_dir,
@@ -1645,7 +1646,7 @@ def run_sim(
     return _run_sim_corners(
         request_path,
         request=request,
-        artifacts_dir=artifacts_dir,
+        artifacts_dir=absolute_artifacts_dir,
         backend=backend,
         max_workers=max_workers,
         hosts=hosts,

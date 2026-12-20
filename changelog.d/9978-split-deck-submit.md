@@ -25,9 +25,9 @@
   count (a submit-only client launches every job before it exits, so it
   could never start a queued slice; an unset cap, or one at least as high,
   submits every slice at once);
-  `batch_shard_manifest_report_out` when `--report-out` resolves to the map
-  (the submitted receipt would have replaced the only map `--attach` can
-  read); `batch_shard_manifest_exists` when the output directory already
+  `batch_shard_manifest_report_out` when the `--report-out` receipt or the
+  implicit attach report would overwrite the shard map;
+  `batch_shard_manifest_exists` when the output directory already
   holds a `batch-shards.json`, which is left untouched (resuming a partially
   launched map is issue #9979); and `batch_shard_manifest_unwritable` when
   the map cannot be written, in which case nothing is uploaded or launched.

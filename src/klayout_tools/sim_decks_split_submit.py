@@ -22,9 +22,10 @@ that already holds a map (resuming a partially launched map is issue
 so a map that cannot be written fails the submit with nothing uploaded or
 launched. A shard whose submit or launch then fails ends the submit with an
 error naming the shard and the map, which is kept as it stands.
-The shard map and the caller's ``--report-out`` destination must be distinct
-and leave each deck's collection directory available for attach. The split
-submit owns the output directory from the occupied-map check through launch.
+The shard map, the caller's receipt, and the implicit attach report must
+leave each deck's collection directory available for attach. Neither report
+may replace the shard map. The split submit owns the output directory from
+the occupied-map check through launch.
 
 :mod:`sim_decks` imports this module lazily, inside its ``--submit-only``
 branch; this module imports :mod:`sim_decks` at load time.
@@ -56,7 +57,7 @@ from .sim_errors import SimError
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
 CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
-#: ``error.code`` of a ``--report-out`` that is the shard map being written.
+#: ``error.code`` when the receipt or implicit attach report would replace the map.
 REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
 #: A submit output would occupy a directory needed to collect a deck.
 DECK_DIRECTORY_COLLISION_CODE = "batch_deck_directory_collision"
@@ -103,8 +104,8 @@ def submit(
     """``--submit-only`` for the deck list ``request``: the one job's
     receipt, or :func:`submit_split`'s when the split cap cuts the list.
     ``outdir`` is the resolved deck output directory a split writes its map
-    under; ``artifacts_dir`` is ``-o`` as given, where the one job's
-    ``batch-receipt.json`` is written."""
+    under; ``artifacts_dir`` is ``-o`` as given, which the CLI reuses for the
+    implicit attach report."""
     slices = sim_decks_split.plan_slices(request, units)
     if len(slices) > 1:
         return submit_split(
@@ -117,7 +118,10 @@ def submit(
         )
     files, worker_request = sim_decks.stage_deck_job(request, request_dir=request_dir)
     return sim_decks_batch._submit_decks_batch_only(
-        request, files, worker_request, artifacts_dir=artifacts_dir
+        request,
+        files,
+        worker_request,
+        artifacts_dir=outdir if artifacts_dir is not None else None,
     )
 
 
@@ -170,10 +174,19 @@ def _check_collection_dirs(
     artifacts_dir: str | None,
 ) -> None:
     """Reserve the files written at submit, on each worker, and at attach."""
-    outputs = {os.path.realpath(map_path): f"the shard map '{map_path}'"}
+    resolved_map = os.path.realpath(map_path)
+    outputs = {resolved_map: f"the shard map '{map_path}'"}
     if artifacts_dir:
         report = os.path.join(artifacts_dir, sim_batch.BATCH_REPORT_FILENAME)
-        outputs[os.path.realpath(report)] = f"the attach report '{report}'"
+        resolved_report = os.path.realpath(report)
+        if resolved_report == resolved_map:
+            raise SimError(
+                f"The implicit attach report '{report}' resolves to the shard map "
+                f"'{map_path}' and would replace it during collection. "
+                "Move the report path or choose a different -o directory",
+                code=REPORT_OUT_COLLISION_CODE,
+            )
+        outputs[resolved_report] = f"the attach report '{report}'"
     if report_out:
         outputs[os.path.realpath(report_out)] = f"--report-out '{report_out}'"
     for shard in prepared:
