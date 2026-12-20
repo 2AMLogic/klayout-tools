@@ -242,12 +242,19 @@ def test_build_congestion_null_reason_and_value():
     assert c["global_route"]["overflow_by_region"] is None
     assert "global_route.overflow_regions" in c["null_reasons"]
     assert "global_route.overflow_by_region" in c["null_reasons"]
+    assert c["global_route"]["blocked_gcell_segments"] is None
+    assert "global_route.blocked_gcell_segments" in c["null_reasons"]
     digest = {
         "overflow_regions": [{"overflow": 1}],
         "overflow_by_region": {"horizontal": {}},
+        "blocked_gcell_segments": {"segment_count": 0, "nets": []},
     }
     c = reports.build_congestion(**base, overflow=digest)
     assert c["global_route"]["overflow_regions"] == digest["overflow_regions"]
     assert c["global_route"]["overflow_by_region"] == digest["overflow_by_region"]
+    assert (
+        c["global_route"]["blocked_gcell_segments"] == digest["blocked_gcell_segments"]
+    )
     assert "global_route.overflow_regions" not in c["null_reasons"]
     assert "global_route.overflow_by_region" not in c["null_reasons"]
+    assert "global_route.blocked_gcell_segments" not in c["null_reasons"]

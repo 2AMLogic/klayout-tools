@@ -1955,10 +1955,12 @@ the engine's raw values:
   usage per layer, not per GCell. `overflow_regions` (issue #5313) is the
   worst-20 overflowed GCells from `global_route -congestion_report_file`,
   worst first: `direction` (`horizontal`/`vertical`), `layer`, `bbox_um`
-  (`[x1, y1, x2, y2]`), `capacity`, `usage`, `overflow`, and `macro`/`where`
+  (`[x1, y1, x2, y2]`), `capacity`, `usage`, `overflow`, `macro`/`where`
   naming the macro whose footprint holds the GCell centre
   (`inside_footprint`) or whose footprint plus `halo`/`keepout` margin does
-  (`keepout_band`), else `null`. `layer` is `null` because OpenROAD
+  (`keepout_band`), else `null`, and `nets` (issue #10002): every net the
+  engine's `srcs:` line puts on that GCell edge, `net:` prefix dropped.
+  `layer` is `null` because OpenROAD
   26Q3-1510-g6cb3f2b704 prints `-` in that field. The whole list is `null`
   (reason in `null_reasons`) when no report was written or it held no
   violation. `overflow_by_region` (issue #6949) aggregates the *same* full
@@ -1979,7 +1981,14 @@ the engine's raw values:
   `zero_capacity_overflow_sum / overflow_sum`, the tile share is
   `zero_capacity_tile_count / violation_tile_count`. The whole object is
   `null` (same reason in `null_reasons`) when no report was written or it
-  held no violation.
+  held no violation. `blocked_gcell_segments` (issue #10002) isolates the
+  records at `capacity: 0` -- GCell edges with no capacity on any signal
+  routing layer, where no layer can host the wire: `segment_count` (such
+  records), `overflow_sum`, `net_count` and `nets`, the worst 20 nets with
+  `net`, `segment_count`, `overflow_sum` and the `macros` whose footprint
+  holds them. A report with only ordinary overflow reads as all-zero
+  counters and an empty `nets`; the object is `null` (same reason) when no
+  report was written. See "Fully blocked GCells" below.
 - **`detailed_route`** — the violation series of the *first* `detailed_route`
   pass (the primary route, before antenna-repair reroutes): the count after the
   first iteration, `iteration_count`, the full `drc_violations_per_iteration`
@@ -2051,6 +2060,88 @@ produce it, and the other's data is still returned. A report file left by a
 *prior* attempt in a reused output directory is cleared before the route
 stage launches OpenROAD, so only a report this invocation wrote counts as
 evidence.
+
+When that report holds records at `capacity: 0`, the same error also carries
+`code: "route_blocked_gcell_overflow"` and ends (before the appended
+invocation record) in the clause named under "Fully blocked GCells" below;
+`congestion.global_route.blocked_gcell_segments` is in the envelope either
+way. A report with only ordinary overflow, or none, leaves the message and
+the absent `code` as they were.
+
+#### Fully blocked GCells (`route_blocked_gcell_overflow`, issue #10002)
+
+A GCell edge whose capacity is zero on every signal routing layer has no
+layer that can host a wire. Macro interiors are the usual case: a `CLASS
+BLOCK` whose `OBS` spans the layers `set_routing_layers -signal` names, plus
+the top routing layer wherever the one below it is obstructed, which the
+global router blocks as well. OpenROAD 26Q3-1510-g6cb3f2b704 charges such an
+edge a finite cost rather than treating it as impassable -- its
+two-dimensional maze prices every edge by usage alone, so a blocked edge
+costs what a full one does, and only the later layer assignment refuses it.
+The router therefore sends a net straight through a macro whenever that is
+cheaper than the detour: when the perimeter is congested enough to cost the
+same, or when the detour lies outside the maze's search region. The result
+is `GRT-0116` with overflow that reads like congestion but cannot be
+relieved by widening a channel. The `sky130-npu` keep-out record
+(2026-12-19, `20261219-klt092-keepout-5`) holds 3,272 such records of
+3,345, on 55 nets -- led by the banks' `rw_addr`, `rw_wdata` and `dout`
+buses, whose macro pins sit on the macro edges while their routes run deep
+into the interiors.
+
+`klt place-and-route` does not reroute those nets: nothing in the engine's
+Tcl interface raises the cost of a zero-capacity edge, so the keep-out klt
+can apply is to refuse the route and say exactly which nets have no legal
+path. The route stage reads the report the engine already wrote and, for
+every `capacity: 0` record, takes `srcs:` as the segments to name.
+
+- **Evidence, not inference.** The record's capacity is the engine's own
+  sum over the layers available to signal nets after every obstruction and
+  adjustment, so a zero there settles that directional edge on all eligible
+  layers at once. A zero-capacity record on one layer or in one direction is
+  never read as a blocked GCell: only the summed zero counts, ordinary
+  overflow on usable resources keeps its `overflow_regions` /
+  `overflow_by_region` reporting untouched, and legal pin escapes and
+  over-macro layers stay usable because they keep a positive capacity.
+- **A failing engine exit** (`GRT-0116`, or any later error): the error
+  gains `code: "route_blocked_gcell_overflow"` and a `--
+  route_blocked_gcell_overflow: N segment(s) of M net(s) cross GCells whose
+  capacity is zero on every signal routing layer ...: <net> (<segments>
+  segment(s), overflow <n>, inside <macro>)` clause naming the five worst
+  nets, so the cause no longer reads as generic congestion.
+- **A successful engine exit** (`route_allow_congestion: true`): the stage
+  fails with the same code, clause and `congestion` evidence instead of
+  returning a route. The detailed router cannot legalize such a segment --
+  on the fixture below it leaves wires shorting the macro obstruction, two
+  DRC violations -- so `route_allow_congestion` cannot waive it. The refusal
+  reads the global router's report alone: a guide through a fully blocked
+  GCell is never a legal instruction to hand on.
+- **Clean route:** `congestion.global_route.blocked_gcell_segments` is
+  `null` with its reason when no report was written, and all-zero counters
+  when the report holds only ordinary overflow.
+
+Regression, on the real engine: `tests/fixtures/place_and_route/
+blocked_gcell_macro_*.lef` are hard macros with `met2`-`met5` obstructed
+over the whole footprint and `met1` everywhere but two 3.5 um notches behind
+edge pins `L` and `R`, joined by one net. A 345 um square macro leaves the
+detour over its top edge within the engine's search: global routing takes
+it, both pins are reached with zero route DRC violations and no
+zero-capacity record. A 69 x 552 um macro puts the detour outside that
+search: the engine routes `n1` through the interior, ten zero-capacity
+segments, and klt refuses the route with the diagnostic. Both runs are
+`tests/test_place_and_route_blocked_gcell_live.py`'s `live_openroad`
+tests (`post-route-sta-live` lane); the stubbed-engine cases beside them are
+`tests/test_place_and_route_blocked_gcell.py`.
+
+The named diagnostic needs no engine version beyond the pinned one. Making
+the global router route around instead of failing is an OpenROAD change --
+its two-dimensional maze must treat a zero-capacity GCell edge as
+impassable unless the net has a pin inside -- and until then a design whose
+nets have no reachable path around a macro fails here rather than in the
+detailed router. [sky130-riscv-soc #37](https://github.com/2AMLogic/sky130-riscv-soc/issues/37)
+and [sky130-npu #43](https://github.com/2AMLogic/sky130-npu/issues/43) each
+pin the first `klt` release carrying this entry and retry once: the retry
+either routes, or ends with `route_blocked_gcell_overflow` naming the nets
+to give a pin escape, a placement or a routing layer.
 
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
 
@@ -3138,7 +3229,7 @@ live re-measurement above.
 | `route_critical_nets_percentage` | integer \| omitted | 0–100, default `0` (no flag emitted). Percentage of worst-slack nets `global_route` treats as timing-critical during congestion-removal iterations (`-critical_nets_percentage`, issue #939). `0` reproduces this command's prior behaviour exactly — the A/B disable path. Not evaluated with a real OpenROAD A/B run as of this field's introduction; see "Timing-driven/repair-iteration routing flags" for the audit methodology and its limitations. |
 | `placement_density` | number \| omitted | `0 < x <= 1`, default `0.6`. Target density for `global_placement -density` (issue #4716). Omitted reproduces the prior fixed `0.6` exactly. Lower values spread cells and can relieve localized congestion; not evaluated against any specific failing design. |
 | `route_congestion_iterations` | integer \| omitted | `>= 1`; omitted emits no flag. Passed as `global_route -congestion_iterations <n>` (issue #4716). Accepted but unused when `target_stage` stops before `route`. |
-| `route_allow_congestion` | boolean \| omitted | Default `false` (no flag). `true` emits `global_route -allow_congestion` so the route stage continues past residual global-routing overflow (issue #4716); the final congestion report is still scraped into the response. |
+| `route_allow_congestion` | boolean \| omitted | Default `false` (no flag). `true` emits `global_route -allow_congestion` so the route stage continues past residual global-routing overflow (issue #4716); the final congestion report is still scraped into the response. It cannot carry a segment through a fully blocked GCell: such a route fails the stage with `route_blocked_gcell_overflow` whatever the engine's exit status (issue #10002, see "Fully blocked GCells"). |
 | `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
@@ -3550,7 +3641,7 @@ uncapped.
 | `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, and `null` when `pdk.sweep_corners` explicitly sweeps zero corners. Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |
 | `library_limit_report_path` | string \| null | Per-pin slew and capacitance rows from the combined library-only route sweep. Also available on the route stage and for each swept corner. The path is null before route, with no library violations, or if report retention failed. |
 | `max_transition_violation_count_vs_library` / `max_capacitance_violation_count_vs_library` | integer \| null | Additive fields (issue #2357). The **library-only** counterpart of the pair above — the same check, run a second time in the same invocation *before* any caller-stated `constraints.max_transition_ns`/`.max_capacitance_pf` override is applied, so it reflects only what the loaded liberty decks themselves declare. Same `null`-before-`"route"`/present-but-zero-when-clean gating as the pair above. Lets a caller tell a guard-band overrun (this pair `0`, the effective pair above nonzero) apart from a genuine library violation (both pairs nonzero) directly from the report — see "Library-only counterpart" below. Identical to the pair above whenever the caller sets neither constraint field. |
-| `congestion` | object \| null | Additive field (issue #2994). Route-stage routability figures, restated at top level; `null` before the `"route"` stage. Sections: `global_route` (`total_overflow`, `max_horizontal_overflow`, `max_vertical_overflow`, `usage_pct`, `max_layer_usage_pct`, `overflow_per_layer`, `routed_net_count`, `max_gcell_usage_pct`, `overflow_regions`, `overflow_by_region`), `detailed_route` (`first_iteration_drc_violation_count`, `iteration_count`, `drc_violations_per_iteration`, `converged`), `completeness` (`signal_net_count`, `unrouted_net_count`, `partially_routed_net_count`, `pin_connectivity`) and `placement` (`total_routing_overflow`, `overflowed_tile_count`, `final_weighted_congestion`). A figure the engine could not produce is `null` and named, with the reason, in `null_reasons` (keyed `section.field`) — never omitted or `0`. See "Congestion and routability" below. |
+| `congestion` | object \| null | Additive field (issue #2994). Route-stage routability figures, restated at top level; `null` before the `"route"` stage. Sections: `global_route` (`total_overflow`, `max_horizontal_overflow`, `max_vertical_overflow`, `usage_pct`, `max_layer_usage_pct`, `overflow_per_layer`, `routed_net_count`, `max_gcell_usage_pct`, `overflow_regions`, `overflow_by_region`, `blocked_gcell_segments` (issue #10002)), `detailed_route` (`first_iteration_drc_violation_count`, `iteration_count`, `drc_violations_per_iteration`, `converged`), `completeness` (`signal_net_count`, `unrouted_net_count`, `partially_routed_net_count`, `pin_connectivity`) and `placement` (`total_routing_overflow`, `overflowed_tile_count`, `final_weighted_congestion`). A figure the engine could not produce is `null` and named, with the reason, in `null_reasons` (keyed `section.field`) — never omitted or `0`. See "Congestion and routability" below. |
 | `corners` | array\<object\> \| null | Additive field (issue #1092). `library_limit_report_path` identifies the per-corner violating pins. Per-corner breakdown of the sweep behind `worst_setup_slack_ns`/`worst_hold_slack_ns` — one entry per corner actually swept (every shipped corner, or the `request.pdk.sweep_corners`-named subset when given), each `{"name": ..., "setup_slack_ns": ..., "hold_slack_ns": ..., "total_negative_setup_slack_ns": ..., "total_negative_hold_slack_ns": ..., "timing_status": ..., "max_transition_violation_count": ..., "max_capacitance_violation_count": ..., "max_transition_violation_count_vs_library": ..., "max_capacitance_violation_count_vs_library": ...}` (the two effective `max_*_violation_count` fields added by issue #1709 and their two library-only `..._vs_library` counterparts added by issue #2357; the two `total_negative_*_slack_ns` fields added by issue #1866; `timing_status` added by issue #1865 — computed from that corner's own two slack values, so a corner OpenSTA could not time is never mistaken for a clean one). Names which corner decided each aggregate: the entry with the lowest `setup_slack_ns` is the one `worst_setup_slack_ns` came from, and likewise the lowest `hold_slack_ns` for `worst_hold_slack_ns`, and the per-corner violation counts name which deck's limits a pin actually breaks. The two `total_negative_*_slack_ns` fields report that corner's own total negative slack (TNS) — how much of the design fails at that corner, distinct from the worst-single-path `setup_slack_ns`/`hold_slack_ns` — see "Per-corner total negative slack" below. `null` before the `"route"` stage (mirroring the two aggregates above); `[]` when `sweep_corners` explicitly names zero corners. See "Multi-corner setup/hold sweep" below. |
 | `estimated_power_mw` | number \| null | `null` before placement. |
 | `power_basis` | object | Additive field (issue #4914). What `estimated_power_mw` was computed under, same shape as `klt sta`'s (see [`sta.md`](sta.md)): `activity_source` (`"global"` when `constraints.power_activity` was given, else `"engine_default"`), `activity` and `duty` (`null` when not given), `parasitics` (`"estimate_only"`). |
@@ -5578,6 +5669,11 @@ openroad 'route' stage failed: [ERROR DRT-0305] Net zero_ of signal type GROUND 
 
 A route-stage `GRT-0116` failure (issue #5122) likewise appends a `-- global-route congestion: total overflow N (max H … / max V …); worst layer <layer> with overflow M` clause scraped from the `GRT-0096` table; if no table was captured the clause points at `route_allow_congestion: true` instead.
 
+When the route's `global_route -congestion_report_file` holds GCells with no
+capacity on any signal routing layer, the message also carries the
+`route_blocked_gcell_overflow` clause naming the nets on them (issue #10002),
+and the JSON error envelope's `code` is `route_blocked_gcell_overflow`. See
+"Congestion on a failed route" and "Fully blocked GCells" above.
 Netlists produced by `klt synthesize` no longer hit this: it maps constants
 onto the resolved library's own tie cells via Yosys's `setundef -zero` +
 `hilomap` passes — see [`docs/cli/synthesize.md`](synthesize.md)'s "Constant

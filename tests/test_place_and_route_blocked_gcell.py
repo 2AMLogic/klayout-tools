@@ -1,0 +1,397 @@
+"""Fully blocked GCells: ``route_blocked_gcell_overflow`` (issue #10002).
+
+The global router charges a GCell edge with zero capacity on every signal
+routing layer a finite cost, not an impassable one, so it routes through a
+fully blocked macro interior whenever that is cheaper than the detour. Its
+``-congestion_report_file`` names the result: every record at
+``capacity:0`` is one GCell edge no layer can host, and its ``srcs:`` line
+names the nets on it. ``klt place-and-route`` now splits those segments from
+ordinary congestion, names the nets behind them under a stable code, and
+refuses the route whether the engine exited nonzero (``GRT-0116``) or was
+allowed to continue (``route_allow_congestion``).
+
+These tests stub OpenROAD and write synthetic reports; the real engine on
+the committed macro fixture is ``test_place_and_route_blocked_gcell_live.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from helpers.subprocess_fakes import fake_completed, patch_openroad_run
+from klayout_tools import place_and_route
+from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_reports import parse_congestion_report_records
+from klayout_tools.place_and_route_route_overflow import (
+    BLOCKED_GCELL_CODE,
+    blocked_gcell_failure,
+    blocked_gcell_segments,
+)
+from test_place_and_route import (
+    _setup_success_env,
+    _stub_merge_def_to_gds,
+    _stub_openroad_success,
+    _write,
+)
+
+pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "place_and_route"
+
+#: Where the route script bakes the `-congestion_report_file` path.
+_REPORT_PATH_RE = re.compile(r"global_route -verbose -congestion_report_file (\S+)")
+
+#: The one ordinary-overflow record ``_BLOCKED_REPORT`` ends with.
+_ORDINARY_RECORD = (
+    "violation type: Horizontal congestion\n"
+    "    srcs: net:n3\n"
+    "    comment: capacity:3 usage:5 congestion:2\n"
+    "    bbox = (62.1000, 6.9000) - (69.0000, 13.8000) on Layer -\n"
+)
+
+#: Three records in OpenROAD 26Q3-1510-g6cb3f2b704's report format: two on
+#: GCell edges with no capacity on any signal routing layer, both inside the
+#: 20x20 macro this module places at (0, 30), and one ordinary overflow.
+_BLOCKED_REPORT = (
+    "violation type: Horizontal congestion\n"
+    "    srcs: net:n1\n"
+    "    comment: capacity:0 usage:1 congestion:1\n"
+    "    bbox = (6.9000, 34.5000) - (13.8000, 41.4000) on Layer -\n"
+    "violation type: Vertical congestion\n"
+    "    srcs: net:n1 net:n2\n"
+    "    comment: capacity:0 usage:2 congestion:2\n"
+    "    bbox = (6.9000, 34.5000) - (13.8000, 41.4000) on Layer -\n"
+) + _ORDINARY_RECORD
+
+_GRT_OVERFLOW = """\
+[INFO GRT-0096] Final congestion report:
+Layer     Resource    Demand    Usage (%)    Max H / Max V / Total Congestion
+-------------------------------------------------------------------------------
+met1              2811         15          0.53%            3 /  0 /  5
+met2              2730          0          0.00%             0 /  0 /  0
+-------------------------------------------------------------------------------
+Total             5541         15          0.27%             3 /  0 /  5
+
+[INFO GRT-0014] Routed nets: 492
+"""
+
+_GRT_0116 = (
+    _GRT_OVERFLOW + "[ERROR GRT-0116] Global routing finished with congestion.\n"
+)
+
+_EXPECTED_BLOCK = {
+    "segment_count": 2,
+    "overflow_sum": 3,
+    "net_count": 2,
+    "nets": [
+        {"net": "n1", "segment_count": 2, "overflow_sum": 3, "macros": ["u_blk"]},
+        {"net": "n2", "segment_count": 1, "overflow_sum": 2, "macros": ["u_blk"]},
+    ],
+}
+
+
+def _write_macro_lef(path) -> str:
+    """A 20x20 hard macro whose footprint, placed at (0, 30), holds the
+    zero-capacity GCells of ``_BLOCKED_REPORT``."""
+    return _write(
+        path,
+        "VERSION 5.7 ;\n"
+        "MACRO blk_20x20\n"
+        "  CLASS BLOCK ;\n"
+        "  SIZE 20.0 BY 20.0 ;\n"
+        "  PIN A\n"
+        "    DIRECTION INOUT ;\n"
+        "    USE SIGNAL ;\n"
+        "    PORT\n"
+        "      LAYER met1 ;\n"
+        "        RECT 0.0 0.0 0.2 0.2 ;\n"
+        "    END\n"
+        "  END A\n"
+        "END blk_20x20\n"
+        "END LIBRARY\n",
+    )
+
+
+def _stub_route(monkeypatch, *, returncode, stdout, report_text=None):
+    """Floorplan/place/cts succeed through the shared success stub; the route
+    stage exits ``returncode`` with ``stdout``, first writing ``report_text``
+    where its own script names the report -- what a real run leaves behind."""
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+    succeeding = place_and_route.subprocess.run
+
+    def run(cmd, **kwargs):
+        completed = succeeding(cmd, **kwargs)
+        if cmd[:2] != ["openroad", "-version"] and str(cmd[-1]).endswith("_route.tcl"):
+            if report_text is not None:
+                match = _REPORT_PATH_RE.search(
+                    Path(cmd[-1]).read_text(encoding="utf-8")
+                )
+                assert match is not None, "no congestion_report_file in script"
+                Path(match.group(1)).write_text(report_text, encoding="utf-8")
+            # The engine's own output first: the parsers read the first table.
+            return fake_completed(
+                returncode=returncode, stdout=stdout + completed.stdout
+            )
+        return completed
+
+    patch_openroad_run(monkeypatch, run)
+
+
+def _macro_request(tmp_path, monkeypatch, **overrides):
+    _write_macro_lef(tmp_path / "blk_20x20.lef")
+    return _setup_success_env(
+        tmp_path,
+        monkeypatch,
+        macros=[
+            {"instance": "u_blk", "lef": "blk_20x20.lef", "x_um": 0.0, "y_um": 30.0}
+        ],
+        **overrides,
+    )
+
+
+# -- offline: the report and the diagnostic block --------------------------- #
+
+
+def test_report_records_name_the_nets_on_each_gcell_edge(tmp_path):
+    report = _write(tmp_path / "rpt", _BLOCKED_REPORT)
+
+    records = parse_congestion_report_records(report, [])
+
+    assert [r["nets"] for r in records] == [["n1"], ["n1", "n2"], ["n3"]]
+    assert [(r["capacity"], r["overflow"]) for r in records] == [(0, 1), (0, 2), (3, 2)]
+
+
+def test_records_without_a_srcs_line_carry_no_nets(tmp_path):
+    report = _write(
+        tmp_path / "rpt", _ORDINARY_RECORD.replace("    srcs: net:n3\n", "")
+    )
+
+    assert parse_congestion_report_records(report, [])[0]["nets"] == []
+
+
+def test_blocked_segments_count_only_zero_capacity_records(tmp_path):
+    report = _write(tmp_path / "rpt", _BLOCKED_REPORT)
+    boxes = [
+        {
+            "instance": "u_blk",
+            "footprint": (0.0, 30.0, 20.0, 50.0),
+            "margin": {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0},
+        }
+    ]
+
+    records = parse_congestion_report_records(report, boxes)
+
+    assert [(r["where"], r["macro"]) for r in records][:2] == [
+        ("inside_footprint", "u_blk")
+    ] * 2
+    assert blocked_gcell_segments(records) == _EXPECTED_BLOCK
+
+
+def test_blocked_segments_without_a_report_or_without_segments(tmp_path):
+    assert blocked_gcell_segments([]) == {
+        "segment_count": 0,
+        "overflow_sum": 0,
+        "net_count": 0,
+        "nets": [],
+    }
+    report = _write(tmp_path / "rpt", _ORDINARY_RECORD)
+
+    assert blocked_gcell_segments(parse_congestion_report_records(report, [])) == {
+        "segment_count": 0,
+        "overflow_sum": 0,
+        "net_count": 0,
+        "nets": [],
+    }
+
+
+def test_blocked_segments_rank_nets_by_overflow_and_cap_the_list():
+    records = [
+        {
+            "capacity": 0,
+            "overflow": index,
+            "macro": None,
+            "nets": [f"n{index:02d}"],
+        }
+        for index in range(1, 26)
+    ]
+
+    block = blocked_gcell_segments(records)
+
+    assert (block["segment_count"], block["net_count"]) == (25, 25)
+    assert [entry["net"] for entry in block["nets"]] == [
+        f"n{index:02d}" for index in range(25, 5, -1)
+    ]
+
+
+def test_hint_names_the_worst_nets_and_their_macro():
+    message, code = blocked_gcell_failure(
+        "openroad 'route' stage failed",
+        {"congestion": {"global_route": {"blocked_gcell_segments": _EXPECTED_BLOCK}}},
+    )
+
+    assert code == BLOCKED_GCELL_CODE
+    assert message.startswith("openroad 'route' stage failed -- " + BLOCKED_GCELL_CODE)
+    assert "2 segment(s) of 2 net(s)" in message
+    assert "n1 (2 segment(s), overflow 3, inside u_blk)" in message
+    assert "n2 (1 segment(s), overflow 2, inside u_blk)" in message
+    assert "`route_allow_congestion` cannot waive it" in message
+    assert "more in" not in message
+
+
+def test_hint_counts_the_nets_beyond_the_capped_list():
+    block = {**_EXPECTED_BLOCK, "net_count": 30}
+
+    message, code = blocked_gcell_failure(
+        "x", {"congestion": {"global_route": {"blocked_gcell_segments": block}}}
+    )
+
+    assert code == BLOCKED_GCELL_CODE
+    assert "28 more in congestion.global_route.blocked_gcell_segments" in message
+
+
+def test_no_blocked_segment_leaves_the_failure_untouched():
+    empty = {"segment_count": 0, "overflow_sum": 0, "net_count": 0, "nets": []}
+    for details in (
+        None,
+        {"congestion": {"global_route": {"blocked_gcell_segments": None}}},
+        {"congestion": {"global_route": {"blocked_gcell_segments": empty}}},
+    ):
+        assert blocked_gcell_failure("openroad 'route' stage failed", details) == (
+            "openroad 'route' stage failed",
+            None,
+        )
+
+
+# -- offline: the route stage, stubbed OpenROAD ----------------------------- #
+
+
+def test_engine_failure_through_a_blocked_macro_is_named_not_plain_overflow(
+    tmp_path, monkeypatch
+):
+    _stub_route(
+        monkeypatch,
+        returncode=1,
+        stdout=_GRT_0116,
+        report_text=_BLOCKED_REPORT,
+    )
+    request_path = _macro_request(tmp_path, monkeypatch)
+
+    with pytest.raises(PlaceAndRouteError) as info:
+        run_place_and_route(request_path)
+
+    error = info.value
+    assert error.code == BLOCKED_GCELL_CODE
+    assert error.args[0].startswith("openroad 'route' stage failed: [ERROR GRT-0116]")
+    assert "total overflow 5" in error.args[0]
+    # The invocation record the engine wrapper appends comes after the clause.
+    clause = error.args[0].index(BLOCKED_GCELL_CODE)
+    assert clause > error.args[0].index("total overflow 5")
+    assert error.args[0][clause:].startswith(
+        BLOCKED_GCELL_CODE + ": 2 segment(s) of 2 net(s) cross GCells"
+    )
+    assert "n1 (2 segment(s), overflow 3, inside u_blk)" in error.args[0]
+    gr = error.details["congestion"]["global_route"]
+    assert gr["blocked_gcell_segments"] == _EXPECTED_BLOCK
+    assert gr["total_overflow"] == 5
+    assert gr["congestion_report_path"].endswith("gcd_route_congestion.rpt")
+    assert gr["overflow_regions"][0]["nets"] == ["n1", "n2"]
+
+
+def test_ordinary_overflow_failure_keeps_its_message_and_has_no_code(
+    tmp_path, monkeypatch
+):
+    _stub_route(
+        monkeypatch, returncode=1, stdout=_GRT_0116, report_text=_ORDINARY_RECORD
+    )
+    request_path = _macro_request(tmp_path, monkeypatch)
+
+    with pytest.raises(PlaceAndRouteError) as info:
+        run_place_and_route(request_path)
+
+    error = info.value
+    assert error.code is None
+    assert BLOCKED_GCELL_CODE not in error.args[0]
+    assert "total overflow 5" in error.args[0]
+    gr = error.details["congestion"]["global_route"]
+    assert gr["blocked_gcell_segments"] == {
+        "segment_count": 0,
+        "overflow_sum": 0,
+        "net_count": 0,
+        "nets": [],
+    }
+    assert gr["overflow_by_region"]["horizontal"]["elsewhere"]["overflow_sum"] == 2
+
+
+def test_route_allow_congestion_cannot_carry_a_route_through_a_blocked_macro(
+    tmp_path, monkeypatch
+):
+    """The engine exits 0 with ``route_allow_congestion``; the stage still
+    fails, with the same code and evidence as the ``GRT-0116`` path."""
+    _stub_route(
+        monkeypatch, returncode=0, stdout=_GRT_OVERFLOW, report_text=_BLOCKED_REPORT
+    )
+    request_path = _macro_request(tmp_path, monkeypatch, route_allow_congestion=True)
+
+    with pytest.raises(PlaceAndRouteError) as info:
+        run_place_and_route(request_path)
+
+    error = info.value
+    assert error.code == BLOCKED_GCELL_CODE
+    assert error.args[0].startswith(
+        "openroad 'route' stage failed: the engine exited 0 but global routing "
+        "left 2 segment(s) in fully blocked GCells -- " + BLOCKED_GCELL_CODE
+    )
+    gr = error.details["congestion"]["global_route"]
+    assert gr["blocked_gcell_segments"] == _EXPECTED_BLOCK
+    assert Path(gr["congestion_report_path"]).is_file()
+
+
+def test_route_allow_congestion_still_reports_ordinary_overflow(tmp_path, monkeypatch):
+    _stub_route(
+        monkeypatch, returncode=0, stdout=_GRT_OVERFLOW, report_text=_ORDINARY_RECORD
+    )
+    request_path = _macro_request(tmp_path, monkeypatch, route_allow_congestion=True)
+
+    report = run_place_and_route(request_path)
+
+    assert report["status"] == "ok"
+    gr = report["congestion"]["global_route"]
+    assert gr["total_overflow"] == 5
+    assert gr["blocked_gcell_segments"] == {
+        "segment_count": 0,
+        "overflow_sum": 0,
+        "net_count": 0,
+        "nets": [],
+    }
+    assert gr["overflow_regions"][0]["nets"] == ["n3"]
+
+
+def test_cli_error_envelope_carries_the_code_and_the_named_nets(
+    tmp_path, monkeypatch, capsys
+):
+    from klayout_tools.cli import main
+
+    _stub_route(
+        monkeypatch,
+        returncode=1,
+        stdout=_GRT_0116,
+        report_text=_BLOCKED_REPORT,
+    )
+    request_path = _macro_request(tmp_path, monkeypatch)
+
+    exit_code = main(["place-and-route", request_path, "--format", "json"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["code"] == BLOCKED_GCELL_CODE
+    assert "n1 (2 segment(s), overflow 3, inside u_blk)" in error["message"]
+    assert (
+        error["congestion"]["global_route"]["blocked_gcell_segments"] == _EXPECTED_BLOCK
+    )
