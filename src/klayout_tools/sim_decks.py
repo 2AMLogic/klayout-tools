@@ -1612,11 +1612,10 @@ def _synthesized_deck_report(
 
 
 def resolve_deck_outdir(artifacts_dir: str | None, request_dir: str) -> str:
-    """The directory a deck run writes its unit trees under: the explicit
-    ``artifacts_dir``, else ``<request_dir>/.klt/sim``. Shared by
-    :func:`run_deck_request` and ``sim.run_sim``'s output-directory
-    ownership (#3168) so the locked root can never drift from the written one."""
-    return artifacts_dir or os.path.join(request_dir, ".klt", "sim")
+    """Resolve the output root shared by deck writes and directory locking."""
+    if artifacts_dir is not None:
+        return os.path.abspath(artifacts_dir)
+    return os.path.join(request_dir, ".klt", "sim")
 
 
 def _deck_dry_run_report(
@@ -1738,21 +1737,24 @@ def _run_decks_offhost(
     attach_job_id: str | None,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    report_out: str | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
-    from . import sim_decks_batch
     from .sim import apply_engine_host
 
     if backend == "remote":
         files, worker_request = stage_deck_job(request, request_dir=request_dir)
         report = _run_decks_remote(request, files, worker_request, outdir=outdir)
     elif submit_only:
-        from . import sim_decks_split
+        from . import sim_decks_split_submit
 
-        files, worker_request = stage_deck_job(request, request_dir=request_dir)
-        sim_decks_split.refuse_submit_only(request, units)
-        return sim_decks_batch._submit_decks_batch_only(
-            request, files, worker_request, artifacts_dir=artifacts_dir
+        return sim_decks_split_submit.submit(
+            request,
+            units,
+            request_dir,
+            outdir=outdir,
+            artifacts_dir=artifacts_dir,
+            report_out=report_out,
         )
     elif attach_job_id is not None:
         from . import sim_decks_split
@@ -1797,16 +1799,14 @@ def run_deck_request(
     dry_run: bool = False,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    report_out: str | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
-    The dispatcher rejects the corner-only hosts, budget, plot, probe and
-    diagnostic flags before calling this function. A CLI worker override
-    travels to off-host executors in the staged request options.
+    The dispatcher rejects corner-only flags. Off-host executors receive
+    the CLI worker override in the staged request options.
 
-    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it
-    (issue #9944): the dispatcher has already folded it into
-    ``batch.capacity_wait_s`` (#3564), and it is passed on so a ``batch``
-    report's ``environment.remote.capacity_wait.source`` says ``flag``.
+    The dispatcher folds ``--wait-for-capacity`` into ``batch.capacity_wait_s``
+    (#3564); ``capacity_wait_flag`` preserves its flag provenance (#9944).
 
     Every unit writes its streams and declared outputs under ``artifacts_dir``,
     which defaults to ``.klt/sim/`` next to the request file. A run on
@@ -1818,11 +1818,9 @@ def run_deck_request(
     the unit's current key and still verifies on disk, and reports it with
     ``resumed: true``; the rest run as usual.
 
-    ``submit_only`` / ``attach_job_id`` (issue #3958; ``batch`` only -- the
-    caller refuses every other combination) split the one deck job at the
-    launch/poll seam: submit-only returns the ``status: "submitted"``
-    payload of :func:`sim_batch_async.launch_prepared_job`; attach collects
-    an already-submitted job's report.
+    Batch ``submit_only`` returns a receipt for later ``attach_job_id``
+    collection (#3958, #9978). ``report_out`` is the caller's receipt path,
+    checked against the actual map by :mod:`sim_decks_split_submit`.
     """
     from . import sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host
@@ -1889,6 +1887,7 @@ def run_deck_request(
             attach_job_id=attach_job_id,
             collect_partial=collect_partial,
             capacity_wait_flag=capacity_wait_flag,
+            report_out=report_out,
         )
 
         return add_deck_init_hints(report, ngspice_init_lines)
