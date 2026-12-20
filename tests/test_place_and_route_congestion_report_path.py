@@ -48,7 +48,7 @@ from test_place_and_route import (
     _stub_merge_def_to_gds,
     _stub_openroad_success,
 )
-from test_place_and_route_antenna_repair_failure import _candidates_block
+from test_place_and_route_antenna_repair_failure import _candidates_block, _run_cli_json
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -150,13 +150,13 @@ def test_global_route_flags_follow_the_variable_unchanged(tmp_path, monkeypatch)
         route_allow_congestion=True,
     )
 
-    route = next(
-        line for line in script.splitlines() if line.startswith("global_route")
-    )
-    assert route == (
-        f"{_VARIABLE_CALL} -critical_nets_percentage 20 -congestion_iterations 64"
-        " -allow_congestion"
-    )
+    lines = script.splitlines()
+    route = next(line for line in lines if line.startswith("global_route"))
+    flags = " -critical_nets_percentage 20 -congestion_iterations 64 -allow_congestion"
+    assert route == _VARIABLE_CALL + flags
+    assert f"  set klt_detour_flags [list{flags}]" in lines
+    assert "  klt_detour $klt_detour_dir {*}$klt_detour_flags" in lines
+    assert "  klt_route_detour $klt_detour_dir {*}$klt_detour_flags" in lines
 
 
 def test_congestion_report_path_is_tcl_quoted_as_one_word(tmp_path, monkeypatch):
@@ -246,3 +246,38 @@ def test_post_repair_count_ignores_the_candidates_block(tmp_path, monkeypatch):
     assert report["status"] == "ok"
     assert report["antenna_violation_count"] == 3
     assert report["stages"][-1]["antenna_violation_count"] == 3
+
+
+def test_antenna_failure_on_detour_names_its_own_script_line(
+    tmp_path, monkeypatch, capsys
+):
+    _stub_openroad_success(monkeypatch)
+    succeeding = place_and_route.subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if cmd[-1].endswith("_route.tcl"):
+            return fake_completed(returncode=1, stdout="KLT_RETRY_BLOCKED_GCELL\n")
+        if cmd[-1].endswith("_detour.tcl"):
+            script = Path(cmd[-1])
+            lines = script.read_text(encoding="utf-8").splitlines()
+            directory = _decode_tcl_path(lines[0].removeprefix("set klt_detour_dir "))
+            (Path(directory) / "congestion.rpt").touch()
+            line = lines.index(f"repair_antennas {_DIODE}") + 1
+            return fake_completed(
+                returncode=1,
+                stdout="KLT_CHECKED_GCELL_DETOUR\n"
+                + _candidates_block(1, 1, "n1")
+                + f"Error: {script.name}, {line} GRT-0232\n",
+            )
+        return succeeding(cmd, **kwargs)
+
+    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    error, request = _run_cli_json(tmp_path, monkeypatch, capsys)
+    primary = Path(_stage_script(request, "route"))
+    retry = primary.with_name(primary.stem + "_detour.tcl")
+    repair = error["antenna_repair"]
+    assert repair["candidate_nets"] == ["n1"]
+    assert repair["failed_step"] == "repair_antennas"
+    assert (
+        retry.read_text().splitlines()[repair["script_line"] - 1] == repair["command"]
+    )

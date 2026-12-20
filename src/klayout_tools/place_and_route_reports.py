@@ -13,6 +13,7 @@ from .place_and_route_base import (
     _ANTENNA_CANDIDATES_END,
     _ANTENNA_REPAIR_PASS_LINE,
 )
+from .place_and_route_detour import detour_congestion
 
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
 # ``Layer: met1`` spelling. Retain all four identity fields: two violations
@@ -139,9 +140,7 @@ def write_route_metrics(
         ) from exc
 
 
-# --------------------------------------------------------------------------- #
 # Routability / congestion block (issue #2994)
-# --------------------------------------------------------------------------- #
 
 #: Marker pair isolating :func:`routing_completeness_lines`' one summary line
 #: from the rest of the route stage's stdout, same convention as the module
@@ -327,8 +326,10 @@ def parse_congestion_report(
 
 
 def parse_global_route_congestion(stdout: str) -> dict[str, Any] | None:
-    """Parse the first ``GRT-0096`` congestion table (and ``GRT-0014`` routed
-    net count) from ``global_route -verbose`` output; ``None`` if absent."""
+    """Parse verified CUGR congestion or the first FastRoute GRT-0096 table."""
+    if "\nKLT_VERIFIED_GCELL_DETOUR\n" in stdout:
+        routed = _GRT_ROUTED_NETS_RE.search(stdout)
+        return detour_congestion(stdout, int(routed.group(1)) if routed else None)
     marker = stdout.find("Final congestion report:")
     if marker < 0:
         return None
