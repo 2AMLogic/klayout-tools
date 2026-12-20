@@ -134,6 +134,7 @@ from .place_and_route_gds_merge import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
 )
 from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
+from .place_and_route_hints import antenna_repair_failure
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -1163,6 +1164,7 @@ def _run_single_corner(
         with completed.diagnostics(PlaceAndRouteError):
             _check_detailed_placement(stage, completed)
             if completed.returncode != 0:
+                repair = antenna_repair_failure(stage, lines, script_path, completed)
                 raise PlaceAndRouteError(
                     _engine_error_message(
                         stage,
@@ -1171,14 +1173,11 @@ def _run_single_corner(
                         macros=macros,
                         pin_constraints=(io_spec or {}).get("pin_constraints"),
                         top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
+                        antenna_repair=repair,
                     )
                     + fence_failure_context(stage, groups),
                     details=_route_overflow.route_failure_congestion(
-                        stage,
-                        completed,
-                        output_dir,
-                        hdl_toplevel,
-                        macros,
+                        stage, completed, output_dir, hdl_toplevel, macros, repair
                     ),
                 )
 

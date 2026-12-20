@@ -45,6 +45,8 @@ from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
+from .place_and_route_hints import antenna_candidate_lines as _antenna_candidate_lines
+from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE
 from .place_and_route_macro_halo import merge_macro_margins
@@ -753,19 +755,6 @@ def _global_placement_call(
     return f"global_placement -density {used} {flags}"
 
 
-def _global_route_congestion_flags(
-    iterations: int | None, allow_congestion: bool
-) -> str:
-    """Opt-in ``global_route`` congestion flags, each omitted by default
-    (issue #4716). Returns a string with a leading space per flag, or ``""``."""
-    flags = ""
-    if iterations is not None:
-        flags += f" -congestion_iterations {iterations}"
-    if allow_congestion:
-        flags += " -allow_congestion"
-    return flags
-
-
 def _stage_script_lines(
     *,
     stage: str,
@@ -926,24 +915,6 @@ def _stage_script_lines(
         max_antenna_repair_iterations = _repair_iterations(
             diode_cell, max_antenna_repair_iterations
         )
-        # `-critical_nets_percentage` (issue #939, native-routing survey
-        # section 4.1; see this module's docstring, "Timing-driven global
-        # routing + bounded antenna-repair iteration") weights that
-        # percentage of worst-slack nets as timing-critical during
-        # congestion-removal. `0` (unset) is `global_route`'s own default.
-        # `-verbose` (#2994) prints the per-layer congestion table and
-        # `-congestion_report_file` (#5313) the per-GCell violation list the
-        # response's `congestion` block scrapes; routing results unchanged.
-        global_route_call = "global_route -verbose -congestion_report_file " + (
-            os.path.join(output_dir, f"{hdl_toplevel}_route_congestion.rpt")
-        )
-        if route_critical_nets_percentage:
-            global_route_call += (
-                f" -critical_nets_percentage {route_critical_nets_percentage}"
-            )
-        global_route_call += _global_route_congestion_flags(
-            route_congestion_iterations, route_allow_congestion
-        )
         # Row-rail fallback (issue #1442): only when `request.power` was
         # *not* given -- a `request.power`-bearing run already got a real
         # PDN (including, when the caller's own `straps[]` name a met1
@@ -959,10 +930,14 @@ def _stage_script_lines(
         row_rail_active = power is None and cell_library in _ROW_RAIL_STRAP
         if row_rail_active:
             lines += _row_rail_lines(cell_library)
-        lines += [
-            f"set_routing_layers -signal {routing_range}",
-            global_route_call,
-        ]
+        lines += _global_route_lines(
+            output_dir,
+            hdl_toplevel,
+            routing_range,
+            route_critical_nets_percentage,
+            route_congestion_iterations,
+            route_allow_congestion,
+        )
         lines += detailed_route_lines(
             output_dir, hdl_toplevel, seed, 0, max_antenna_repair_iterations
         )
@@ -984,7 +959,10 @@ def _stage_script_lines(
         # inactive/single-pass, in ORFS's own default flow).
         # `check_antennas` then reports the post-repair violation count
         # unconditionally, exactly as ORFS's own flow does.
+        # Issue #10015: each pass opens with the marked `check_antennas
+        # -verbose` block (:func:`_antenna_candidate_lines`).
         for pass_index in range(1, max_antenna_repair_iterations + 1):
+            lines += _antenna_candidate_lines(pass_index, max_antenna_repair_iterations)
             lines += [f"repair_antennas {diode_cell}"]
             lines += detailed_route_lines(
                 output_dir,

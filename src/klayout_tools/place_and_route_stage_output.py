@@ -32,7 +32,11 @@ from .place_and_route_base import (
     DETAILED_PLACEMENT_STAGES,
     PlaceAndRouteError,
 )
-from .place_and_route_hints import grt_hint, null_unconstrained_fmax
+from .place_and_route_hints import (
+    antenna_repair_hint,
+    grt_hint,
+    null_unconstrained_fmax,
+)
 from .place_and_route_multicycle import MulticycleConstraintError
 from .place_and_route_pins import slot_shortage_hint
 from .place_and_route_reports import parse_placement_routability
@@ -85,6 +89,7 @@ def _engine_error_message(
     pin_constraints: list[dict[str, Any]] | None = None,
     top_ports: list[str] | None = None,
     macros: list[dict[str, Any]] | None = None,
+    antenna_repair: dict[str, Any] | None = None,
 ) -> str:
     """Build an actionable error message from a failed per-stage OpenROAD
     run: this verb's ``DRT-0305`` pre-check and hint list wrapped around the
@@ -97,6 +102,11 @@ def _engine_error_message(
     ``DRT-0305`` (a constant-tie net reaching TritonRoute) is additionally
     *diagnosed* rather than passed through -- see
     :func:`_constant_tie_diagnosis`.
+
+    ``antenna_repair`` (issue #10015) is the context
+    :func:`~klayout_tools.place_and_route_hints.antenna_repair_failure`
+    derived for a route stage that failed inside its repair loop; it adds the
+    last ``--`` clause, and ``None`` (every other failure) adds nothing.
 
     ``pdk_info`` -- when the caller has one (``run_place_and_route`` always
     does, once liberty/LEF resolution has happened) -- feeds
@@ -127,6 +137,7 @@ def _engine_error_message(
             macro_spec.missing_lef_master_hint(streams, macros=macros),
             slot_shortage_hint(streams, pin_constraints, top_ports),
             grt_hint(stage, streams, completed.stdout or ""),
+            antenna_repair_hint(antenna_repair),
         ),
     )
 
