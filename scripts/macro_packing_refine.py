@@ -36,16 +36,8 @@ from macro_packing_refine_access import (
 from macro_packing_refine_access import (
     stops as _stops,
 )
+from macro_packing_routing import overlaps
 from verify_macro_packing import Placement, Rect, gap
-
-
-def _contains(outer: Rect, inner: Rect) -> bool:
-    return (
-        outer.x0 <= inner.x0
-        and outer.y0 <= inner.y0
-        and outer.x1 >= inner.x1
-        and outer.y1 >= inner.y1
-    )
 
 
 def _split(free: Rect, used: Rect) -> Iterable[Rect]:
@@ -67,7 +59,7 @@ def _reserve(spaces: list[Rect], used: Rect) -> list[Rect]:
     return [
         r
         for r in pieces
-        if not any(r is not other and _contains(other, r) for other in pieces)
+        if not any(r is not other and other.contains(r) for other in pieces)
     ]
 
 
@@ -100,11 +92,6 @@ def _cells(fp: Footprint) -> list[Rect]:
     return [
         rect for _, rect in fp.occupied(Placement(fp.id, 0, 0, fp.width, fp.height))
     ]
-
-
-def _overlaps(a: Rect, b: Rect) -> bool:
-    """Whether two padded rectangles share area; touching edges are clear."""
-    return a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1
 
 
 @dataclass
@@ -173,7 +160,7 @@ def _lawful(
         for b in held.cells[other]
     ):
         return False
-    if any(_overlaps(a, r) for a in cells for r in case.routing.corridors.values()):
+    if any(overlaps(a, r) for a in cells for r in case.routing.corridors.values()):
         return False
     mine = open_groups(windows, name, held.cells, case.core, case.regions.values())
     return all(mine) and preserve(reachable, cells)
@@ -215,11 +202,7 @@ def _clear(
     off every padded rectangle already held."""
     x, y = at
     return all(
-        bin.x0 <= r.x0
-        and bin.y0 <= r.y0
-        and r.x1 <= bin.x1
-        and r.y1 <= bin.y1
-        and not any(_overlaps(r, b) for b in used)
+        bin.contains(r) and not any(overlaps(r, b) for b in used)
         for r in (c.moved(x, y) for c in padded)
     )
 
