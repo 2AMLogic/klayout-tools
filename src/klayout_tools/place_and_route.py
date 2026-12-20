@@ -1166,7 +1166,7 @@ def _run_single_corner(
         with completed.diagnostics(PlaceAndRouteError):
             _check_detailed_placement(stage, completed)
             if completed.returncode != 0:
-                raise PlaceAndRouteError(
+                raise _route_overflow.route_stage_failure(
                     _engine_error_message(
                         stage,
                         completed,
@@ -1176,12 +1176,8 @@ def _run_single_corner(
                         top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
                     )
                     + fence_failure_context(stage, groups),
-                    details=_route_overflow.route_failure_congestion(
-                        stage,
-                        completed,
-                        output_dir,
-                        hdl_toplevel,
-                        macros,
+                    _route_overflow.route_failure_congestion(
+                        stage, completed, output_dir, hdl_toplevel, macros
                     ),
                 )
 
@@ -1238,6 +1234,9 @@ def _run_single_corner(
                 detailed=detailed_route_convergence(metrics),
                 overflow=_route_overflow.grt_overflow(output_dir, hdl_toplevel, macros),
             )
+            # Issue #10002: a segment through a fully blocked GCell cannot be
+            # legalized, whatever `route_allow_congestion` let the engine do.
+            _route_overflow.refuse_blocked(congestion, output_dir, hdl_toplevel)
 
             # Issue #949: sweep every corner `cell_library` ships for setup/hold slack,
             # as a second OpenROAD invocation over the checkpoint this stage's script
