@@ -185,7 +185,11 @@ def _parse_uncertainty(
 def _parse_delay(
     cmd: str, flags: dict[str, str | bool], positional: list[str]
 ) -> dict[str, Any] | None:
-    if len(positional) != 2 or not isinstance(flags.get("-clock"), str):
+    if (
+        len(positional) != 2
+        or not isinstance(flags.get("-clock"), str)
+        or ("-min" in flags and "-max" in flags)
+    ):
         return None
     value = _num(positional[0])
     target = positional[1]
