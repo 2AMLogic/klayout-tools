@@ -14,6 +14,7 @@ from collections import Counter
 
 import pytest
 
+from helpers.drc_verdicts import assert_transcribed_rules_pass
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate, list_generators
@@ -270,7 +271,9 @@ def test_strapped_row_spacing_keeps_gates_separate(
     )
     gds = tmp_path / "dp_strap.gds"
     drc = run_drc(str(gds), "sky130")
-    assert drc["status"] == "clean", drc["rule_counts"]
+    # `hvi` devices are `clean_partial` (their rule family is unmodeled,
+    # #10032); what matters here is that no transcribed rule fires.
+    assert_transcribed_rules_pass(drc)
 
     extracted = run_extract(str(gds), "sky130")
     assert extracted["device_count"] == 4

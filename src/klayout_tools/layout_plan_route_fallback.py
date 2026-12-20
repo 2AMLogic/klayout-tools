@@ -8,6 +8,7 @@ from typing import Any
 
 from ._paths import resolve_relative
 from .drc import DrcError, run_drc
+from .drc_unmodeled_families import only_unmodeled_families_skipped
 from .gen import pdk_family
 from .gen_compose_layer_suggest import ComposeTrial, verified_layer_route
 from .lvs import LvsError, run_lvs
@@ -40,6 +41,10 @@ def retry_partial_route(
             drc = run_drc(report["gds_path"], deck)
         except (DrcError, LvsError):
             return False
-        return drc["status"] == "clean" and drc["violation_count"] == 0
+        # Issue #10032: a thick-oxide or MiM device makes every curated run
+        # of its layout `clean_partial` (the deck's unmodeled families), so
+        # accept that verdict when nothing else was skipped -- the gap is the
+        # deck's, not the candidate route's.
+        return only_unmodeled_families_skipped(drc)
 
     return verified_layer_route(request, baseline, request_dir, compose_trial, accepts)

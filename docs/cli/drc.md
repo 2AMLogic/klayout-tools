@@ -5653,6 +5653,14 @@ measure it with (see the check kind's own section above). Tested after the
 vacuity question, so a rule whose layer is also absent stays `inapplicable`:
 with no geometry at all, the absent layer is the more informative reason.
 
+A third kind of skipped record is not a deck rule at all (issue #10032): a
+*family* of foundry rules the deck does not transcribe, recorded when the
+stream draws the geometry that family governs. Its `reason` is
+`unmodeled_rule_family`, its `id` names the family
+(`drc.unmodeled_family:["hvi"]`), `count` is the number of untranscribed
+rules, and `missing` says what is unchecked and how to check it — see
+"Geometry-scoped unmodeled rule families" below.
+
 Every check kind this engine dispatches measures drawn geometry and reports
 nothing when the geometry it measures is empty: `width`/`space`/`notch`/
 `isolated` find no edge pair, `area`'s `Region.with_area(..., inverse=True)`
@@ -5672,8 +5680,10 @@ verdict, which is exactly the false pass this epic exists to close — so it
 is reported as a skipped request, and the run is `clean_partial`.
 
 No shipped deck authors an `antenna` rule today (see "`area`/`density`/
-`antenna`" above), so in practice every `--engine curated` skip against
-`sky130`/`gf180mcu`/`sg13g2`/`sg13cmos5l` is inapplicable and their runs are
+`antenna`" above), so in practice the only `skipped` records against those
+decks are a `--rules` subset's `not_selected` entries and — for sky130,
+since issue #10032 — an unmodeled rule family the stream's geometry makes
+applicable. Every other skip is inapplicable and leaves the run
 `clean`/`violations` exactly as before. That is the point: the adapter does
 not manufacture a partial verdict for work no invocation ever asked for.
 
@@ -5754,7 +5764,10 @@ unscoped checked geometry. sky130's curated deck registers `hvi` (75/20) as
 of issue #1369 — unlike gf180mcu's partially-modelled `Dualgate`, only one rule
 in that deck reads `hvi` (`nwell.enclosed.hvi.1`, issue #3031), so an `hvi`
 shape overlapping any other checked geometry warns (e.g. `diff.width.1` checks `difftap.1`'s 0.15 µm where the DRM's
-medium-voltage column, `difftap.14`, requires 0.29 µm).
+medium-voltage column, `difftap.14`, requires 0.29 µm). Since issue #10032 an
+`hvi` shape over checked `diff`/`tap` also moves the verdict to
+`clean_partial` — see "Geometry-scoped unmodeled rule families" below. The
+warning itself stays advisory and is emitted on `violations` runs too.
 
 **What this field does and does not guarantee**: it flags that the checked
 thresholds may be the wrong column for geometry the *remaining, unscoped*
@@ -5788,9 +5801,11 @@ runset (issue #3031). For sky130 these are:
   checked for width or spacing.
 
 A layout can therefore pass `klt drc --deck sky130` and still fail the runset
-on exactly these. The field is purely additive and deck-static (identical
-across inputs); re-check those rules with the PDK's own `sky130A_mr.drc`
-before signoff.
+on exactly these. Thick-oxide (`hvi`) and MiM (`capm`/`cap2m`) geometry is the
+exception since issue #10032: it reports `clean_partial` — see
+"Geometry-scoped unmodeled rule families" below. The field is purely additive
+and deck-static (identical across inputs); re-check those rules with the
+PDK's own `sky130A_mr.drc` before signoff.
 
 **Latch-up and ESD are not covered, and have no id to list.** The open
 `sky130A_mr.drc` runset defines no latch-up (tap distance, guard ring) and no
@@ -5933,6 +5948,86 @@ gf180mcu) and for `--engine klayout`, so their reports gain no sky130
 wording. `status`, `violations`, `rule_counts` and the exit code are unchanged.
 The note's `rules` must stay a subset of the deck's `UNMODELED_RULES`, so when a
 rule is implemented the note has to be revisited.
+
+#### Geometry-scoped unmodeled rule families (sky130 `hvi`, `capm`, `cap2m`)
+
+`unmodeled_rules` and `unmodeled_notes` are deck-static: the same ids and the
+same sentences appear whether or not the stream draws anything they govern,
+and neither changes `status`. That let a sky130 layout whose only devices were
+5 V thick-oxide FETs inside `hvi` (75/20), or met3/met4 MiM capacitors
+(`capm` 89/44 over `met3`, `capm2` 97/44 over `met4`), report `clean`: the deck
+checks that geometry against the 1.8 V column and its five plain-layer MiM
+rules per level, and nothing in the verdict said the rules that govern it
+were absent (issue #10032).
+
+Since issue #10032 the curated sky130 deck declares those three families with
+the geometry that makes each applicable (`decks/unmodeled_families.py`). A
+family applies to a run when both hold:
+
+- its marker layer interacts, in a checked top cell, with a context layer —
+  `hvi` over `diff` (65/20) or `tap` (65/44), the official `difftap` union;
+  `capm` over `met3` (70/20); `cap2m` over `met4` (71/20);
+- a rule in `rules_checked` measured that context layer.
+
+Each applicable family is one `coverage.skipped` record, so a run with
+checked work and zero findings is `clean_partial` (exit 0), never `clean`, and
+`klt signoff` grades it `partial_coverage`:
+
+```json
+{
+  "id": "drc.unmodeled_family:[\"capm\"]",
+  "reason": "unmodeled_rule_family",
+  "count": 8,
+  "missing": ["A capm (89/44) plate lies over met3: only capm.1, capm.2a, capm.3, capm.4 and capm.5 are transcribed, and the remaining capm rules are not checked by this deck. Check them with the PDK's own deck: klt drc --engine klayout --pdk sky130A --deck-var feol=true. Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.5, capm.6, capm.7, capm.8."]
+}
+```
+
+`id` is the stable identity of the family, `count` the number of untranscribed
+rules, and `missing` what is unchecked and how to check it. In the text form
+each record prints under `skipped requested rules` with its `missing` line
+beneath it.
+
+What does **not** move the verdict:
+
+- **The deck-wide inventory alone.** A 2 × 2 µm diffusion square with no
+  marker is still `clean`, with all 347 ids in `unmodeled_rules`.
+- **A marker that meets none of its context geometry.** `hvi` over no checked
+  diffusion or tap, or a `capm` plate over no `met3`, is `clean`.
+- **Geometry outside the checked hierarchy.** Under `--top <cell>`, a marker
+  drawn only in a sibling top cell is out of scope, because that run checks
+  the named cell alone. Without `--top` every top cell is checked, so the same
+  marker is in scope.
+- **A `--rules` subset that never measured the context layer.** The family is
+  not recorded; the omitted rules already are, as `not_selected`.
+
+Findings keep their precedence. An undersize MiM plate reports `violations`
+(exit 3) on `capm.width.1`, and the family record is still in
+`coverage.skipped`. `klt layout-plan execute`'s route fallback and well-tie
+repair accept a finding-free layout whose only skipped work is these families
+(the gap belongs to the deck, not to the candidate route); every other
+non-`clean` report is rejected there as before.
+
+A family's rules are read from the deck's live `UNMODELED_RULES` — `hvi`: the
+`hvi.`, `hvdifftap.`, `hvpoly.` and `hv.` prefixes plus `hvnwel.9` and
+`hvnwell.8` (30 rules); `capm` and `cap2m`: their own prefixes (8 and 5) — so a
+rule that is transcribed leaves its family by itself. The other thick-oxide
+markers (`hvtp`, `hvtr`, `hvntm`, `uhvi`, `vhvi`) keep their deck-static
+disclosure only.
+
+**Checking the missing rules.** Run the PDK's own deck with the native engine.
+`--engine klayout --pdk sky130A` on its own resolves the default
+`sky130A.lydrc`, which ships with `FEOL = false`, so pass `--deck-var
+feol=true` to select the maintained `sky130A_mr.drc` with its front-end rules
+on (issue #9294, see "FEOL checks on sky130A" above):
+
+```bash
+klt drc design.gds --engine klayout --pdk sky130A --deck-var feol=true --format json
+```
+
+A native run reports `coverage_unknown` (exit 4) unless you vouch for the rule
+categories it must run, so pair it with `--expect-rule-categories-file` and a
+manifest derived from `--list-rule-categories` under the same `--deck-var` set
+(see "Rule listing and selection" above).
 
 #### `coverage.deck_scope`
 

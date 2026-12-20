@@ -2591,8 +2591,11 @@ own generator.
 device's body net), not `status` alone -- the compare still reports `match`
 for a body nobody tied. `klt layout-plan execute` offers the tie as a
 candidate of its route fallback and accepts it only when LVS matches with
-verified bodies and the curated DRC deck is clean; its response then carries
-the same `well_taps` block.
+verified bodies and the curated DRC deck is clean -- or `clean_partial` with
+nothing skipped but the deck's own unmodeled rule families, as a thick-oxide
+or MiM device's layout always is (issue #10032, see
+[drc.md](drc.md) → "Geometry-scoped unmodeled rule families"); its response
+then carries the same `well_taps` block.
 
 ## Layer suggestion mode (`routing.suggest_layers`, #1962)
 

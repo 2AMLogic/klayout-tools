@@ -109,6 +109,7 @@ from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
+from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
 from .drc_violation_cap import cap_report_violations, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
@@ -1895,29 +1896,6 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
         )
 
 
-def _marker_interacts_in_cell(
-    layout: Any,
-    cell: Any,
-    marker_index: int,
-    unscoped_layers: set[tuple[int, int]],
-) -> bool:
-    """Whether the marker layer's geometry in ``cell`` interacts with any of
-    ``unscoped_layers``."""
-    import klayout.db as kdb
-
-    marker_region = kdb.Region(cell.begin_shapes_rec(marker_index))
-    if marker_region.is_empty():
-        return False
-    for checked_layer in sorted(unscoped_layers):
-        checked_index = layout.find_layer(*checked_layer)
-        if checked_index is None:
-            continue
-        checked_region = kdb.Region(cell.begin_shapes_rec(checked_index))
-        if not marker_region.interacting(checked_region).is_empty():
-            return True
-    return False
-
-
 def _voltage_domain_warnings(
     setup: _DrcSetup, skipped_rule_ids: set[str]
 ) -> list[dict[str, str]]:
@@ -2009,6 +1987,19 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         {"id": rule_id, "reason": SKIP_REASON_NOT_SELECTED}
         for rule_id in sorted(omitted_ids)
     ]
+    # Rule families the deck never transcribed, governing geometry a checked
+    # rule measured in the checked hierarchy (issue #10032): requested work
+    # that did not run, so a zero-finding run is `clean_partial`, not `clean`.
+    checked_ids = set(rules_checked)
+    skipped_records += unmodeled_family_skips(
+        setup,
+        {
+            layer
+            for rule in deck
+            if rule.id in checked_ids
+            for layer in _voltage_warning_layers(rule)
+        },
+    )
     coverage = {
         "deck_layers": [_layer_str(t) for t in sorted(deck_layer_tuples)],
         "layers_checked": [_layer_str(t) for t in sorted(layers_checked)],
@@ -2033,7 +2024,6 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
             ),
         ),
     }
-    checked_ids = set(rules_checked)
     approximated_rules = [
         {"rule": rule.id, **note}
         for rule in sorted(deck, key=lambda rule: rule.id)
@@ -2315,6 +2305,14 @@ def run_drc(
     running it could not have reported a violation anyway, and a skipped
     *request* only when it could have. ``coverage.rules_skipped`` above keeps
     listing both, unchanged.
+
+    Since issue #10032 a skipped request can also be a *family* of foundry
+    rules the deck does not transcribe, recorded once (``reason``
+    ``"unmodeled_rule_family"``, with ``count`` and a ``missing``
+    explanation) when the stream draws the geometry it governs in the checked
+    hierarchy: sky130's ``hvi`` over checked diffusion or tap, ``capm`` over
+    ``met3``, ``cap2m`` over ``met4``. See
+    :mod:`~klayout_tools.drc_unmodeled_families`.
 
     ``coverage.voltage_domain_warnings`` (issue #552) is a second, narrower
     trust gap ``layers_in_stream_without_rules`` alone does not surface:

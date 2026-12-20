@@ -34,7 +34,11 @@ def _print_coverage_gaps(coverage: dict) -> None:
         skipped_count = sum(map(coverage_work_count, skipped_requested))
         print(f"skipped requested rules: {skipped_count}")
         for record in skipped_requested:
-            print(f"  {record['id']}: {record['reason']}")
+            line = f"  {record['id']}: {record['reason']}"
+            # A record may name what is still needed (issue #10032's
+            # unmodeled families): print it, so the line stays actionable.
+            line += "".join(f"\n    missing: {m}" for m in record.get("missing") or [])
+            print(line)
 
     for warning in coverage.get("implant_warnings", []):
         print(f"warning: {warning['cell']}: {warning['description']}")

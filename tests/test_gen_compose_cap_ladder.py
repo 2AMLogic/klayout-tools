@@ -22,6 +22,7 @@ it.
 import klayout.db as kdb
 import pytest
 
+from helpers.drc_verdicts import assert_transcribed_rules_pass
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import extract
 from klayout_tools.drc import run_drc
@@ -237,11 +238,12 @@ def test_compose_lands_cap_array_terminal_on_li1_via_ladder(
     assert expected["vias"] <= set(drawn), drawn
     assert expected["metals"] <= set(drawn), drawn
 
-    # 3. The composed stream is DRC-clean -- the met3/met4 minimum-*area*
-    #    rules the issue calls out as the binding ones for these pads
-    #    (`m3.6`/`m4.6`) included.
+    # 3. The composed stream passes every transcribed rule -- the
+    #    met3/met4 minimum-*area* rules the issue calls out as the binding
+    #    ones for these pads (`m3.6`/`m4.6`) included. (`clean_partial`, not
+    #    `clean`: the MiM plates' own rule family is unmodeled, #10032.)
     drc_report = run_drc(str(output), "sky130")
-    assert drc_report["status"] == "clean", drc_report["violations"]
+    assert_transcribed_rules_pass(drc_report)
     assert drc_report["violation_count"] == 0
 
     # 4. ...and it is electrically connected, not merely clean: the issue's
