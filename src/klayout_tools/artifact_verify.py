@@ -347,12 +347,9 @@ def _transfer(
     size: int | None,
     sink: Callable[[bytes], object] | None,
 ) -> None:
-    """Send one presigned request in-process with exactly the broker's
-    headers (plus ``Content-Length`` for an upload, if the broker did not
-    list it). Streams the response into ``sink``. Never names the URL.
-
-    A PUT that fails at the transport level is retried on a fresh connection,
-    ``body`` rewound first; nothing else is, neither a non-200 answer nor a GET."""
+    """Send a presigned request with the broker's headers and add Content-Length
+    for uploads as needed. Stream into ``sink`` and keep the URL out of errors.
+    Retry PUT transport failures on a fresh connection after rewinding ``body``."""
     if presigned.url is None:
         raise ArtifactError(
             f"the artifact broker returned no URL for {method}", "broker_bad_response"
@@ -367,14 +364,14 @@ def _transfer(
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
     schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
-    for attempt, cap in enumerate(schedule):
+    for attempt, cap in enumerate(schedule, start=1):
         conn = _connection(parts, TRANSFER_TIMEOUT_S)
         try:
             conn.request(method, _request_target(parts), body=body, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
-                raise _transfer_failure(
-                    method, response.status, response.read(_MAX_ERROR_BODY)
+                raise _TransferRejected(
+                    method, response.status, response.read(_MAX_ERROR_BODY), attempt
                 )
             while chunk := response.read(_CHUNK):
                 if sink is not None:
@@ -385,7 +382,7 @@ def _transfer(
                 raise ArtifactError(
                     f"presigned {method} transfer failed: {type(exc).__name__}",
                     "transfer_failed",
-                    {"attempts": attempt + 1},
+                    {"attempts": attempt},
                 ) from None
         finally:
             conn.close()
@@ -394,21 +391,23 @@ def _transfer(
         _sleep(_jitter(cap))
 
 
-def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
-    """Only the store's short error code and request id are surfaced, each
-    only as a bounded run of plain characters: an S3 error body can echo the
-    canonical request, which names the signing credential."""
-    body = raw.decode("utf-8", "replace")
-    matches = [p.search(body) for p in (_S3_CODE_RE, _S3_REQUEST_ID_RE)]
-    code, request_id = [m.group(1) if m else None for m in matches]
-    suffix = f" ({code})" if code else ""
-    if request_id:
-        suffix += f", request {request_id}"
-    return ArtifactError(
-        f"presigned {method} was rejected: HTTP {status}{suffix}",
-        "transfer_failed",
-        {"http_status": status, "store_code": code, "store_request_id": request_id},
-    )
+class _TransferRejected(ArtifactError):
+    """A store rejection with the wire attempt kept out of public details."""
+
+    def __init__(self, method: str, status: int, raw: bytes, wire_attempt: int) -> None:
+        self.wire_attempt = wire_attempt
+        # Extract bounded tokens only. S3 may echo the signed request in the body.
+        body = raw.decode("utf-8", "replace")
+        matches = [p.search(body) for p in (_S3_CODE_RE, _S3_REQUEST_ID_RE)]
+        code, request_id = [m.group(1) if m else None for m in matches]
+        suffix = f" ({code})" if code else ""
+        if request_id:
+            suffix += f", request {request_id}"
+        super().__init__(
+            f"presigned {method} was rejected: HTTP {status}{suffix}",
+            "transfer_failed",
+            {"http_status": status, "store_code": code, "store_request_id": request_id},
+        )
 
 
 # --- Keys, URIs, repo names, configuration ---

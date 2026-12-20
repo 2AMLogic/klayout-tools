@@ -307,8 +307,8 @@ def put_file(
     """Store ``path`` and return ``{"entry", "key", "uploaded"}``.
 
     An object the store already holds is not re-sent (``uploaded: false``)
-    and is still a success: the digest names the bytes. A URL the store
-    refuses with a 403 is presigned again once (:mod:`.artifact_put`)."""
+    and is still a success. A 403 on the first wire PUT triggers one fresh
+    presign (:mod:`.artifact_put`)."""
     if kind not in CLIENT_KINDS:
         raise ArtifactError(
             f"klt artifact stores kind evidence only, not {kind!r}", "bad_kind"
@@ -322,17 +322,16 @@ def put_file(
     answer = client.presign("put", kind, repo, sha256, size)
     _check_key(answer.key, sha256)
     uri = uri_for_key(answer.key)
-    if not answer.exists:
-        upload(
-            client,
-            answer,
-            path,
-            kind=kind,
-            repo=repo,
-            sha256=sha256,
-            size=size,
-            name=name,
-        )
+    uploaded = upload(
+        client,
+        answer,
+        path,
+        kind=kind,
+        repo=repo,
+        sha256=sha256,
+        size=size,
+        name=name,
+    )
     if media_type is None:
         media_type = mimetypes.guess_type(path)[0]
     entry = build_entry(
@@ -344,7 +343,7 @@ def put_file(
         name=name,
         media_type=media_type,
     )
-    return {"entry": entry, "key": answer.key, "uploaded": not answer.exists}
+    return {"entry": entry, "key": answer.key, "uploaded": uploaded}
 
 
 def fetch_to(

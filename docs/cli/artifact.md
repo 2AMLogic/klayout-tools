@@ -149,26 +149,19 @@ answer stores the same bytes.
 
 ### A refused URL is presigned again once
 
-The store can also refuse a presigned URL outright, with a `403`, when nothing
-is wrong with the object: what it refused is the URL's signature, not bytes it
-has seen. One such refusal has been observed on an object whose unchanged
-bytes went in minutes later (issue #10001), so one is not read as final. A
-`403` on an upload's first attempt — the one `put` makes, after whatever was
-retried in transit on that URL — earns one fresh presigned URL for the same
-object and one more PUT, sent from the file's first byte, with no backoff.
-The retry is safe because an object is named by its sha256. The fresh answer
-is checked like the first: its key must name the digest and be the same key,
-and a checksum header the broker binds must be the file's. An object it
-reports as already stored — an earlier attempt landed and its answer was
-lost — is the success it always is, and nothing is re-sent.
+If the store returns `403` on the first wire PUT for an object, `klt` asks the
+broker for a fresh presigned URL once, with no backoff. The fresh answer must
+name the original key, and any bound checksum header must match the file's
+digest. The next PUT rewinds and reads from the same open file. If the fresh
+answer reports the object already stored, `klt` skips the PUT and reports
+`uploaded: false` in JSON or `present` in text.
 
-Nothing else is retried. A `403` the second time, any other non-200 answer
-from the store, such as a 500, and a transfer failure after its three attempts
-are raised at once, and a `GET` is still attempted once, because a sink that
-has already received bytes cannot be fed them twice. When the transport
-attempts run out the error is `transfer_failed` with exit `1`; in
-`--format json` it carries `attempts: 3`. A store rejection carries
-`http_status`, `store_code` and `store_request_id` instead and no `attempts`.
+A `403` on a transport retry or on the fresh URL ends the upload immediately,
+as does any other non-200 answer, such as a 500. A `GET` is still attempted
+once, because a sink that has already received bytes cannot be fed them
+twice. When the transport attempts run out, `klt` exits `1` with
+`transfer_failed`. In `--format json` it carries `attempts: 3`. A store
+rejection carries `http_status`, `store_code` and `store_request_id` instead.
 
 ### A rejected upload names its object
 

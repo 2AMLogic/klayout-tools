@@ -100,13 +100,10 @@ def test_a_403_again_after_the_fresh_presign_fails_naming_the_object(
     assert broker.objects == {} and not manifest.exists()
 
 
-def test_a_transport_failure_then_a_403_is_presigned_again(
+def test_a_transport_failure_then_a_403_is_final(
     broker, report, tmp_path, capsys, monkeypatch, sleeps
 ):
-    """The fresh presign is for the upload's first attempt as ``put_file``
-    makes it. ``_transfer`` retries a connection dropped in transit itself;
-    when the next try on that same URL is refused, the upload still gets its
-    one fresh presign -- on the transport retry's own backoff, and no other."""
+    """A 403 on the transport retry ends the upload with a named rejection."""
     monkeypatch.setattr(av, "TRANSFER_TIMEOUT_S", _CLIENT_TIMEOUT_S)
     seen = _reject_uploads(monkeypatch, 403, times=1)
     refused = Handler.do_PUT
@@ -125,12 +122,50 @@ def test_a_transport_failure_then_a_403_is_presigned_again(
 
     code, payload = _put(report, manifest, capsys)
 
-    assert code == 0, payload
-    assert seen == [403, 200] and len(_presigns(broker)) == 2
+    assert code == 1, payload
+    error = payload["error"]
+    sha256 = _sha(report.read_bytes())
+    key = _key(REPO, sha256)
+    assert error["code"] == "transfer_failed"
+    assert error["message"].startswith(f"report.json (key {key}, sha256 {sha256}): ")
+    assert (error["name"], error["key"], error["sha256"]) == (
+        "report.json",
+        key,
+        sha256,
+    )
+    assert (error["http_status"], error["store_code"]) == (403, "AccessDenied")
+    assert "attempts" not in error
+    assert seen == [403] and len(_presigns(broker)) == 1
     assert len(sleeps) == 1 and 0 <= sleeps[0] <= av.TRANSFER_BACKOFF_S[0]
-    assert broker.objects == {
-        _key(REPO, _sha(report.read_bytes())): report.read_bytes()
-    }
+    assert broker.objects == {} and not manifest.exists()
+
+
+def test_a_fresh_put_replays_the_original_file_after_path_replacement(
+    broker, report, tmp_path, capsys, monkeypatch
+):
+    original = report.read_bytes()
+    replacement = tmp_path / "replacement.json"
+    replacement.write_bytes(b" " * len(original))
+    first_put: list[bytes] = []
+    store_put = Handler.do_PUT
+
+    def do_PUT(self: Handler) -> None:
+        if first_put:
+            store_put(self)
+            return
+        first_put.append(self._body())
+        replacement.replace(report)
+        self._send(403, _DENIED, "application/xml")
+
+    monkeypatch.setattr(Handler, "do_PUT", do_PUT)
+    manifest = tmp_path / "m.json"
+
+    code, payload = _put(report, manifest, capsys)
+
+    assert code == 0, payload
+    assert first_put == [original] and len(broker.put_headers) == 1
+    assert len(_presigns(broker)) == 2
+    assert broker.objects == {_key(REPO, _sha(original)): original}
     assert manifest.exists()
 
 
@@ -169,36 +204,49 @@ def test_a_fresh_presign_that_answers_another_key_fails_before_a_second_put(
     assert broker.objects == {} and not manifest.exists()
 
 
-def test_a_fresh_presign_that_finds_the_object_stored_is_success(
-    broker, report, tmp_path, capsys, monkeypatch, sleeps
+@pytest.mark.parametrize("output_format", ["json", "text"])
+def test_a_fresh_presign_that_finds_the_object_stored_reports_it_present(
+    broker, report, tmp_path, capsys, monkeypatch, output_format
 ):
-    """An upload can land while its 200 never arrives, and its URL can then
-    expire before the transport retry. Refused, it is presigned again, and
-    the broker's ``exists`` is the success it always was: nothing is re-sent."""
-    seen = _reject_uploads(monkeypatch, 403)
-    refused = Handler.do_PUT
-    landed = [False]
+    """Another writer stores the object between the 403 and the fresh presign."""
+    data = report.read_bytes()
+    sha256 = _sha(data)
+    key = _key(REPO, sha256)
+    sent: list[bytes] = []
 
     def do_PUT(self: Handler) -> None:
-        if landed[0]:
-            refused(self)
-            return
-        landed[0] = True
-        self.fake.objects[self._object_key() or ""] = self._body()  # the bytes landed
-        self.close_connection = True  # but the 200 never reached the client
+        sent.append(self._body())
+        self.fake.objects[key] = data
+        self._send(403, _DENIED, "application/xml")
 
     monkeypatch.setattr(Handler, "do_PUT", do_PUT)
     manifest = tmp_path / "m.json"
-    sha256 = _sha(report.read_bytes())
 
-    code, payload = _put(report, manifest, capsys)
+    code, out, err = _run(
+        [
+            "artifact",
+            "put",
+            str(report),
+            "--manifest",
+            str(manifest),
+            "--repo",
+            REPO,
+            "--commit",
+            "c0ffee",
+            "--format",
+            output_format,
+        ],
+        capsys,
+    )
 
-    assert code == 0, payload
-    assert seen == [403] and len(_presigns(broker)) == 2
-    assert payload["objects"] == [
-        {"sha256": sha256, "key": _key(REPO, sha256), "uploaded": True}
-    ]
-    assert broker.objects == {_key(REPO, sha256): report.read_bytes()}
+    assert code == 0, err
+    assert sent == [data] and len(_presigns(broker)) == 2
+    if output_format == "json":
+        assert json.loads(out)["objects"] == [
+            {"sha256": sha256, "key": key, "uploaded": False}
+        ]
+    else:
+        assert out.startswith(f"present {sha256} ")
     assert manifest.exists()
 
 
