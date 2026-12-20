@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -75,14 +76,42 @@ def _termination_signals() -> Iterator[Callable[[], None]]:
 _WAIT_INTERVAL_S = 1.0
 
 
-def _group_exists(pgid: int) -> bool:
+def _linux_group_has_live_members(pgid: int) -> bool:
+    """Inspect the group when killpg(0) also sees unreaped zombies."""
+    try:
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    if os.getpgid(int(entry.name)) != pgid:
+                        continue
+                    with open(f"{entry.path}/stat", "rb") as stat:
+                        # comm can contain spaces or parentheses. Fields after
+                        # its closing parenthesis start at state (field 3).
+                        fields = stat.read().rsplit(b")", 1)[1].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue  # The process was reaped during the scan.
+                if int(fields[2]) != pgid:
+                    continue
+                # A zombie thread-group leader can still have live threads
+                # (num_threads, field 20).
+                if fields[0] not in (b"Z", b"X") or int(fields[17]) > 1:
+                    return True
+    except (OSError, IndexError, ValueError):
+        # If procfs cannot be inspected, keep the conservative killpg result.
+        return True
+    return False
+
+
+def _group_has_live_members(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        pass  # The group exists even if we lack permission to signal it.
-    return True
+        return True  # The group exists even if we lack permission to signal it.
+    return sys.platform != "linux" or _linux_group_has_live_members(pgid)
 
 
 def _communicate(
@@ -112,13 +141,13 @@ def _communicate(
                 raise
             if deadline is not None and time.monotonic() >= deadline:
                 raise
-    if deadline is not None:
-        while True:
+    # A successful communicate may wake at the deadline even when the
+    # process exited earlier. Check for remaining work before timing out.
+    if deadline is not None and os.name == "posix":
+        while _group_has_live_members(proc.pid):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(proc.args, wait_s, stdout, stderr)
-            if os.name != "posix" or not _group_exists(proc.pid):
-                break
             time.sleep(min(remaining, 0.05))
     return stdout, stderr
 

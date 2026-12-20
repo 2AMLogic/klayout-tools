@@ -11,6 +11,7 @@ log directory.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import signal
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -380,3 +382,66 @@ def test_deadline_shortens_the_last_wait_and_preserves_partial_output(monkeypatc
         process._communicate(Busy(), deadline=12.25)
     assert waits == [1.0, 1.0, 0.25]
     assert exc.value.stdout == b"working"
+
+
+def test_completed_wait_can_return_at_the_deadline(monkeypatch):
+    now = 10.0
+
+    class Completed:
+        pid = 424242
+        args = ["openroad"]
+
+        def communicate(self, timeout):
+            nonlocal now
+            assert timeout == 0.25
+            # The engine has exited, but the driver's wait wakes at its deadline.
+            now = 10.25
+            return b"out", b"err"
+
+    monkeypatch.setattr(process.time, "monotonic", lambda: now)
+    monkeypatch.setattr(process, "_group_has_live_members", lambda pgid: False)
+    assert process._communicate(Completed(), deadline=10.25) == (b"out", b"err")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux child subreaping")
+def test_short_lived_child_awaiting_reap_does_not_timeout(tmp_path, monkeypatch):
+    """Keep an exited wrapper's child as a zombie until the stage returns."""
+    stub = tmp_path / "openroad"
+    stub.write_text(
+        "#!/bin/sh\n"
+        "(sleep 0.1; echo 'child finished') &\n"
+        'echo "$!" > "$KLT_TEST_CHILD_PID"\n'
+        "exit 0\n"
+    )
+    stub.chmod(0o755)
+    pidfile = tmp_path / "child.pid"
+    monkeypatch.setenv("KLT_TEST_CHILD_PID", str(pidfile))
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    script = tmp_path / "run.tcl"
+    script.write_text("# invoked script\n")
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    get_child_subreaper, set_child_subreaper = 37, 36
+    assert libc.prctl(get_child_subreaper, ctypes.byref(previous), 0, 0, 0) == 0
+    assert libc.prctl(set_child_subreaper, 1, 0, 0, 0) == 0
+    try:
+        result = engine.run_openroad(
+            str(script),
+            str(tmp_path / "metrics.json"),
+            error_cls=RuntimeError,
+            timeout_s=2.0,
+        )
+        pid = int(pidfile.read_text())
+        assert os.waitpid(pid, os.WNOHANG) == (pid, 0)
+    finally:
+        try:
+            if pidfile.exists():
+                with suppress(ChildProcessError):
+                    os.waitpid(int(pidfile.read_text()), 0)
+        finally:
+            assert libc.prctl(set_child_subreaper, previous.value, 0, 0, 0) == 0
+
+    assert result.returncode == 0
+    assert result.stdout == "child finished\n"
+    assert result.engine_log["outcome"] == "exited"
