@@ -170,10 +170,13 @@ def test_the_map_is_the_one_the_blocking_split_run_writes(tmp_path, monkeypatch)
     )
 
     submitted, blocking = _map(tmp_path / "out"), _map(tmp_path / "blocking")
+    assert len(submitted.pop("bucket_sha256")) == 64
     assert {k: v for k, v in submitted.items() if k != "shards"} == {
         k: v for k, v in blocking.items() if k != "shards"
     }
     assert submitted["deck_slices"] == [["d0", "d1"], ["d2", "d3"], ["d4"]]
+    for entry in submitted["shards"]:
+        assert len(entry.pop("inputs_sha256")) == 64
     assert [set(e) for e in submitted["shards"]] == [set(e) for e in blocking["shards"]]
     assert [e["units_sha256"] for e in submitted["shards"]] == [
         e["units_sha256"] for e in blocking["shards"]
@@ -215,7 +218,7 @@ def test_an_unwritable_map_fails_the_submit_with_nothing_uploaded(
 
 
 def test_a_map_that_stops_being_writable_fails_the_submit(tmp_path, monkeypatch):
-    """The three ``pending`` records are written; the first lifecycle mark
+    """The complete pending plan is written atomically; the first lifecycle mark
     after them cannot be. The submit fails naming the map instead of
     warning and handing back a receipt that points at a stale one."""
     _fleet, _calls = _install(monkeypatch)
@@ -224,7 +227,7 @@ def test_a_map_that_stops_being_writable_fails_the_submit(tmp_path, monkeypatch)
 
     def fail_after_the_records(path, document):
         writes.append(document)
-        if len(writes) > 3:
+        if len(writes) > 1:
             raise OSError(28, "No space left on device")
         publish(path, document)
 
@@ -403,8 +406,7 @@ def _occupy(map_path: Path, kind: str) -> None:
 def test_an_output_directory_that_already_holds_a_map_is_refused(
     tmp_path, monkeypatch, kind
 ):
-    """Whatever sits at the map's path stays as it was: resuming a partially
-    launched map is not this submit's to do."""
+    """A directory, link or unrecognized file at the map path stays untouched."""
     fleet, calls = _install(monkeypatch)
     map_path = tmp_path / "out" / _MAP
     map_path.parent.mkdir()
@@ -415,9 +417,12 @@ def test_an_output_directory_that_already_holds_a_map_is_refused(
     with pytest.raises(sim.SimError) as err:
         _submit(tmp_path, _request(tmp_path))
 
-    assert err.value.code == split_submit.SHARD_MAP_EXISTS_CODE
-    message = str(err.value)
-    assert str(map_path) in message and "-o" in message and "#9979" in message
+    assert err.value.code == (
+        sb.BATCH_SHARD_MANIFEST_CODE
+        if kind == "file"
+        else split_submit.SHARD_MAP_EXISTS_CODE
+    )
+    assert str(map_path) in str(err.value)
     assert calls == [] and not fleet.specs
     assert _shape(map_path) == before
     assert sorted(p.name for p in map_path.parent.iterdir()) == listing

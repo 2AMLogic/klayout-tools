@@ -176,15 +176,24 @@ def written_map(
     }
 
 
-def map_document(manifest: sim_batch._ShardManifest) -> dict[str, Any]:
+def map_document(
+    manifest: sim_batch._ShardManifest, entries: dict[str, dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """The shard map a manifest writes: its schema version and resume
     fingerprint, the recorded job location and request identity, and the
-    shards (:func:`written_map`) -- one assembly for every writer of a map."""
+    shards (:func:`written_map`). A writer can supply the entries it intends to
+    commit while the manifest still holds the last published state."""
+    if entries is None:
+        entries = manifest._entries
     return {
         "schema_version": 1,
         "fingerprint": manifest._fingerprint,
         **manifest._location,
-        **written_map(manifest._merged_entries(), manifest.hosts, manifest._retained),
+        **written_map(
+            in_place_entries(manifest.prior, entries, manifest.hosts),
+            manifest.hosts,
+            manifest._retained,
+        ),
     }
 
 

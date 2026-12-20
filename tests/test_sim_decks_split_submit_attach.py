@@ -133,6 +133,7 @@ def test_collect_partial_lists_the_shard_a_refused_launch_left_unlaunched(
     with pytest.raises(sim.SimError):
         _submit(tmp_path, request)
     job = _entries(tmp_path / "out")[1]["job_id"]
+    fleet.statuses[job] = {}  # The capacity-refused job has no worker status.
     monkeypatch.setattr(
         sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
     )

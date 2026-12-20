@@ -114,6 +114,15 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_cell_libraries import _ROW_RAIL_STRAP as _ROW_RAIL_STRAP
 from .place_and_route_cell_libraries import _TAPCELL_CELLS as _TAPCELL_CELLS
 
+# The power audit's effective tapcell/filler masters (issue #4127) moved to
+# the cell-library tables they resolve (#10010, size ceiling); re-exported.
+from .place_and_route_cell_libraries import (
+    _audit_filler_masters as _audit_filler_masters,
+)
+from .place_and_route_cell_libraries import (
+    _audit_tapcell_masters as _audit_tapcell_masters,
+)
+
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_fences import checked_fence_reports, fence_failure_context
@@ -144,6 +153,11 @@ from .place_and_route_layers import _signal_routing_layers as _signal_routing_la
 
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
+
+# Issue #10010: the standard-cell pin-access pre-flight (LEF evidence against
+# the signal range), announced before the first stage runs and echoed in
+# `warnings`, kept out of this file to hold its size ceiling.
+from .place_and_route_pin_access import preflight_pin_access
 from .place_and_route_pin_connectivity import (
     apply_pin_connectivity,
     audit_pin_connectivity,
@@ -914,27 +928,6 @@ def _validate_stage_prerequisites(
         )
 
 
-def _audit_tapcell_masters(
-    cell_library: str, library: dict[str, Any] | None
-) -> tuple[str | None, str | None]:
-    """Tap/endcap masters the power audit looks for: ``request.library.
-    tapcell`` (issue #4127), else the built-in table; ``(None, None)`` for a
-    library with neither (the audit then skips those checks)."""
-    if library is not None and "tapcell" in library:
-        tap, endcap, _distance_um = library["tapcell"]
-        return tap, endcap
-    tap, endcap, _distance_um = _TAPCELL_CELLS.get(cell_library, (None, None, 0))
-    return tap, endcap
-
-
-def _audit_filler_masters(
-    cell_library: str, library: dict[str, Any] | None
-) -> tuple[str, ...]:
-    if library is not None and "filler" in library:
-        return library["filler"]
-    return _FILLER_CELLS.get(cell_library, ())
-
-
 def _run_single_corner(
     request_path: str,
     request: dict[str, Any],
@@ -1055,6 +1048,11 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
+    # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
+    pin_access = preflight_pin_access(
+        cell_library, library, cell_lef, target_stage, corner_override
+    )
+
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []
     engine_logs: list[dict[str, Any]] = []
@@ -1171,6 +1169,7 @@ def _run_single_corner(
                         completed,
                         pdk_info=pdk_info,
                         macros=macros,
+                        pin_access=pin_access,
                         pin_constraints=(io_spec or {}).get("pin_constraints"),
                         top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
                         antenna_repair=repair,
@@ -1580,6 +1579,7 @@ def _run_single_corner(
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
+    warnings.extend(pin_access)
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(

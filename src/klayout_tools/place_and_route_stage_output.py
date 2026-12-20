@@ -14,7 +14,7 @@ at module level rather than deferring them to dodge an import cycle.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from operator import mul, truediv
 from typing import Any
 
@@ -36,6 +36,7 @@ from .place_and_route_hints import (
     antenna_repair_hint,
     grt_hint,
     null_unconstrained_fmax,
+    pin_access_hint,
 )
 from .place_and_route_multicycle import MulticycleConstraintError
 from .place_and_route_pins import slot_shortage_hint
@@ -90,6 +91,7 @@ def _engine_error_message(
     top_ports: list[str] | None = None,
     macros: list[dict[str, Any]] | None = None,
     antenna_repair: dict[str, Any] | None = None,
+    pin_access: Sequence[str] = (),
 ) -> str:
     """Build an actionable error message from a failed per-stage OpenROAD
     run: this verb's ``DRT-0305`` pre-check and hint list wrapped around the
@@ -117,6 +119,10 @@ def _engine_error_message(
     and can itself still read. ``pdk_info`` is ``None`` in the existing
     ``DRT-0305``/bracket/trailer unit tests, which keep their pre-#1868
     messages unchanged.
+
+    ``pin_access`` is the run's pre-flight pin-access ``warnings`` slice
+    (issue #10010); it adds a ``--`` clause only to a ``route`` failure
+    that itself reported ``DRT-0218``.
     """
     repair_hint = antenna_repair_hint(antenna_repair)
     diagnosis = _constant_tie_diagnosis(completed)
@@ -140,6 +146,7 @@ def _engine_error_message(
             slot_shortage_hint(streams, pin_constraints, top_ports),
             grt_hint(stage, streams, completed.stdout or ""),
             repair_hint,
+            pin_access_hint(stage, streams, pin_access),
         ),
     )
 

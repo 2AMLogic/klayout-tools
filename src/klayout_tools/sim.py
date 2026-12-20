@@ -1781,9 +1781,7 @@ def _dispatch_deck_request(
         ),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
-    # Issue #3958: a deck list is one batch job with one job id, or one job
-    # per slice behind a shard map when split (#9978), so --submit-only /
-    # --attach apply, under the corner path's own refusals, before any S3 write.
+    # Validate detached deck submissions before dispatching a job or shard map.
     if submit_only:
         _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
         if not resume and plot_dir is None:
@@ -1828,11 +1826,13 @@ def _dispatch_deck_request(
             "ngspice",
             _resolve_ngspice_binary(request.get("options") or {}, request_dir),
         )
-    # Own the unit trees after flag validation (#3168). Split submits
-    # take ownership separately, around the map writes.
+    # Attach may update a map outside the collected trees. Own outermost first.
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
     if _ownership is not None and not submit_only and not dry_run:
-        _own_persistent_roots(_ownership, outdir, None, persistent=True)
+        map_dir = None
+        if attach_job_id and attach_job_id.endswith(".json"):
+            map_dir = os.path.dirname(os.path.realpath(attach_job_id))
+        _own_persistent_roots(_ownership, outdir, map_dir, persistent=True)
     report = run_deck_request(
         request,
         request_dir=request_dir,

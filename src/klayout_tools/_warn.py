@@ -25,8 +25,25 @@ so MCP/library consumers keep seeing warnings as they happen.
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 _deferred: list[str] | None = None
+_recorded: ContextVar[set[str] | None] = ContextVar(
+    "klt_recorded_warnings", default=None
+)
+
+
+@contextmanager
+def record() -> Iterator[set[str]]:
+    """Collect warning lines announced by a run so its report can omit repeats."""
+    lines: set[str] = set()
+    token = _recorded.set(lines)
+    try:
+        yield lines
+    finally:
+        _recorded.reset(token)
 
 
 def warn(message: str) -> None:
@@ -34,6 +51,8 @@ def warn(message: str) -> None:
     ``--format json`` invocation has the deferral armed (module docstring).
     ``message`` is the complete line, ``klt: warning:`` prefix included;
     armed or not, its wording is untouched."""
+    if (recorded := _recorded.get()) is not None:
+        recorded.add(message)
     if _deferred is not None:
         _deferred.append(message)
     else:

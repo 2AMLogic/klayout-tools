@@ -1,0 +1,105 @@
+"""Persistence and validation of the deck-list form of the batch shard map."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from . import sim_batch, sim_batch_shard_map, sim_batch_shards, sim_decks
+from .sim_errors import SimError
+
+SHARD_MAP_UNWRITABLE_CODE = "batch_shard_manifest_unwritable"
+
+#: Shard-map key holding the deck ids of every shard, in shard order.
+SLICES_KEY = "deck_slices"
+
+
+def units_digest(ids: list[str]) -> str:
+    """Digest of a shard's ordered deck ids (the map's ``units_sha256``)."""
+    return sim_batch._ids_digest(ids)
+
+
+class DeckShardManifest(sim_batch._ShardManifest):
+    """A deck submission relies on a durable map before it can launch a job."""
+
+    def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
+        document = sim_batch_shard_map.map_document(self, entries)
+        try:
+            sim_batch_shard_map._publish_batch_json(self.path, document)
+        except OSError as exc:
+            raise SimError(
+                f"Could not write the shard map '{self.path}': {exc}",
+                code=SHARD_MAP_UNWRITABLE_CODE,
+            ) from exc
+
+    @classmethod
+    def from_document(cls, path: str, document: dict[str, Any]) -> DeckShardManifest:
+        """Keep the original identity, location, slice boundaries and job records."""
+        fields = {"schema_version", "fingerprint", "hosts", "shards"}
+        return cls(
+            os.path.realpath(path),
+            document["fingerprint"],
+            document["hosts"],
+            prior={str(e["index"]): e for e in document["shards"]},
+            location={k: v for k, v in document.items() if k not in fields},
+        )
+
+
+def load(
+    request: dict[str, Any], manifest_path: str, *, action: str = "--attach"
+) -> dict[str, Any]:
+    """Read and validate a deck-list shard map against ``request``; return its
+    document, including its original location."""
+    sim_batch_shards.check_shard_map_filename(manifest_path)
+    try:
+        with open(manifest_path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        slices = document[SLICES_KEY]
+        entries = {e["index"]: e for e in document["shards"]}
+        if any(type(i) is not int for i in entries):
+            raise ValueError("invalid shard index")
+        if (
+            not slices
+            or len(entries) != len(document["shards"])
+            or len(entries) != len(slices)
+            or len(entries) != document["hosts"]
+            or document["schema_version"] != 1
+            or type(document["hosts"]) is not int
+            or not isinstance(document["fingerprint"], str)
+        ):
+            raise ValueError("incomplete or invalid shard map")
+        for index, ids in enumerate(slices):
+            if (
+                not isinstance(ids, list)
+                or not ids
+                or not all(isinstance(i, str) for i in ids)
+            ):
+                raise ValueError(f"invalid deck list for shard {index}")
+            if not isinstance(entries[index]["job_id"], str):
+                raise ValueError(f"invalid job ID for shard {index}")
+            if entries[index]["units_sha256"] != units_digest(ids):
+                raise ValueError(f"shard {index} digest does not match its decks")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SimError(
+            f"{action}: shard map {manifest_path} is not a deck-list shard map "
+            f"or is unreadable ({exc})",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        ) from exc
+    mismatch = sim_batch_shards.shard_map_mismatch(document, request)
+    if mismatch is not None:
+        raise SimError(
+            f"{action}: shard map {manifest_path} was submitted from a "
+            f"different request ({mismatch}); pass the request the shards "
+            "were submitted from",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    known = {d.get("id") for d in request[sim_decks.DECKS_FIELD]}
+    missing = sorted({i for ids in slices for i in ids} - known)
+    if missing:
+        raise SimError(
+            f"{action}: shard map {manifest_path} names decks {missing} that "
+            "this request does not declare",
+            code="attach_request_mismatch",
+        )
+    return document

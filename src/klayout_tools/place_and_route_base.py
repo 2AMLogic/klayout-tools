@@ -11,6 +11,12 @@ STAGE_ORDER = ("floorplan", "place", "cts", "route")
 DETAILED_PLACEMENT_STAGES = ("place", "cts")
 
 
+def format_warning_line(warning: str, corner: str | None = None) -> str:
+    """Format a stderr warning consistently during preflight and report rendering."""
+    prefix = f"[{corner}] " if corner is not None else ""
+    return f"klt place-and-route: warning: {prefix}{warning}"
+
+
 #: Per-cell-library ``klt extract --deck`` name (issue #948, Epic #700
 #: Phase 3) -- used only by the optional ``request.post_route_spef`` path
 #: (see :func:`_post_route_spef_metrics`) to resolve which curated
