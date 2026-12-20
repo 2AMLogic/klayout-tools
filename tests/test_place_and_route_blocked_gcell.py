@@ -17,7 +17,6 @@ the committed macro fixture is ``test_place_and_route_blocked_gcell_live.py``.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -38,12 +37,10 @@ from test_place_and_route import (
     _stub_openroad_success,
     _write,
 )
+from test_place_and_route_grt_0116_hint import _congestion_report_path
 from test_place_and_route_resume import _record_stage_runs
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
-
-#: Where the route script bakes the `-congestion_report_file` path.
-_REPORT_PATH_RE = re.compile(r"global_route -verbose -congestion_report_file (\S+)")
 
 #: The one ordinary-overflow record ``_BLOCKED_REPORT`` ends with.
 _ORDINARY_RECORD = (
@@ -140,11 +137,11 @@ def _stub_route(monkeypatch, *, returncode, stdout, report_text=None):
         completed = succeeding(cmd, **kwargs)
         if cmd[:2] != ["openroad", "-version"] and str(cmd[-1]).endswith("_route.tcl"):
             if report_text is not None:
-                match = _REPORT_PATH_RE.search(
+                report_path = _congestion_report_path(
                     Path(cmd[-1]).read_text(encoding="utf-8")
                 )
-                assert match is not None, "no congestion_report_file in script"
-                Path(match.group(1)).write_text(report_text, encoding="utf-8")
+                assert report_path is not None, "no congestion_report_file in script"
+                Path(report_path).write_text(report_text, encoding="utf-8")
             # The engine's own output first: the parsers read the first table.
             return fake_completed(
                 returncode=returncode, stdout=stdout + completed.stdout

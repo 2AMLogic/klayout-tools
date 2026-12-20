@@ -1511,6 +1511,115 @@ in the `klt__repeated_metrics` object as arrays, in emission order. Those arrays
 and the per-iteration metrics describe engine history; `route__drc_errors`
 is the distinct final-site count, never an accumulated engine counter.
 
+### Antenna repair: candidate nets and a failing pass (issue #10015)
+
+Each repair pass opens with `check_antennas -verbose` inside its own
+`===KLT_ANTENNA_CANDIDATES_BEGIN===` / `===KLT_ANTENNA_CANDIDATES_END===`
+stdout block, tagged `KLT_ANTENNA_REPAIR_PASS pass=<i> of <n>`. It is the
+only evidence that names nets: `repair_antennas` prints counts alone
+(`[INFO GRT-0012] Found 1 antenna violations.`, `[WARNING GRT-0243] Unable to
+repair antennas on net with diodes.`). It costs one antenna check per pass;
+with `max_antenna_repair_iterations: 0` there is no block, as before. The
+post-repair `antenna_violation_count` comes from its own marked `check_antennas`
+block. In the saved metrics, the pre-repair net and pin counts use
+`route_pass:<i-1>__antenna__violating__nets` and
+`route_pass:<i-1>__antenna__violating__pins`, where `i-1` is the index of the
+route that the check measured. The post-repair counts use the unqualified
+`antenna__violating__nets` and `antenna__violating__pins` keys.
+
+`repair_antennas` re-runs global routing incrementally, and when that fails
+the engine's error names neither the step nor a net. On the reported case
+one request ends in `[ERROR GRT-0232] Routing congestion too high. Check the
+congestion heatmap in the GUI.` on one run and `[ERROR ODB-0269] Unable to
+open <bytes> to write markers` on the next. When the engine's own
+`Error: <script>, <line> <code>` trailer lands on a `repair_antennas` call,
+or on the `detailed_route` reroute that closes a pass, the route-stage
+failure keeps its original diagnostic, exit status and `congestion`
+evidence, and additionally carries:
+
+- a `--` clause in `error.message`:
+
+  ```
+  openroad 'route' stage failed: [ERROR GRT-0232] Routing congestion too high. Check the congestion heatmap in the GUI. -- antenna repair pass 1 of 1 failed in `repair_antennas sky130_fd_sc_hd__diode_2`, which re-runs global routing incrementally, the antenna-violating nets entering the pass were (candidates; the engine reports the set, not which one failed): n1; `max_antenna_repair_iterations: 0` skips repair, leaving antenna violations in place
+  ```
+
+- an `error.antenna_repair` object next to `error.congestion`:
+
+  ```json
+  "antenna_repair": {
+    "failed_step": "repair_antennas",
+    "pass_index": 1,
+    "pass_count": 1,
+    "diode_cell": "sky130_fd_sc_hd__diode_2",
+    "script_line": 23,
+    "command": "repair_antennas sky130_fd_sc_hd__diode_2",
+    "candidate_nets": ["n1"],
+    "candidate_violation_count": 1
+  }
+  ```
+
+| `error.antenna_repair` field | Type | Meaning |
+| --- | --- | --- |
+| `failed_step` | string | `"repair_antennas"`, or `"detailed_route"` for the reroute that closes the pass. |
+| `pass_index` / `pass_count` | integer | Which `max_antenna_repair_iterations` pass failed, 1-based, out of how many were requested. |
+| `diode_cell` | string | The `repair_antennas` diode of that pass. |
+| `script_line` | integer | The 1-based line of the failing command in the stage's generated `pnr_<top>_route.tcl`. |
+| `command` | string | That script line, verbatim. |
+| `candidate_nets` | array\<string\> \| null | Nets with antenna violations at the start of the pass, in report order and deduplicated. A single entry identifies the sole antenna-violating net at that point. The reroute can diagnose a different net. `null` when the captured log contains no candidates block for that pass. |
+| `candidate_violation_count` | integer \| null | The engine's own `Found N net violations.` for that block; `null` under the same condition. |
+
+The message names at most 20 candidates inline (`(+N more)` after); the
+object lists them all. A failure anywhere else in the route script — the
+initial `global_route` or `detailed_route`, the post-repair check — adds
+neither the clause nor the object: its message and envelope are unchanged.
+
+**Congestion-report path.** `-congestion_report_file` now reaches
+`global_route` as a Tcl variable (`set klt_grt_congestion_report <path>`
+near the top of the route script, then
+`global_route -verbose -congestion_report_file $klt_grt_congestion_report`),
+with the same destination and flags. The pinned engine stores that
+argument's `const char*` without copying it (`GlobalRouter::
+setCongestionReportFile`) and reads it back whenever a re-route saves
+congestion (`GlobalRouter::saveCongestion`). A literal command word is
+released once `global_route` returns, so that later read saw freed bytes:
+the `ODB-0269` form above, and a report that was never written. A repair
+failure that reaches that save now leaves its `*_route_congestion.rpt`, so
+`error.congestion.global_route.overflow_regions` and `overflow_by_region`
+are populated for it instead of `null`. `GRT-0232` itself is the engine's
+own incremental-routing verdict and is unchanged.
+
+**Live verification** (`main` at `ee6551ac4`, OpenROAD
+`26Q3-1510-g6cb3f2b704`, sky130A `sky130_fd_sc_hd` / `tt_025C_1v80`).
+Request: [tests/fixtures/place_and_route/antenna_repair_macro_square.lef](../../tests/fixtures/place_and_route/antenna_repair_macro_square.lef)
+— a 345 x 345 um `blocked_gcell_macro`, met2-met5 obstructed throughout,
+met1 notched behind two edge pins — as `u_blk` at `(69, 69)`, die `[0, 0,
+500, 500]`, core `[10, 10, 490, 490]` (`floorplan.method: "explicit"`, site
+`unithd`), netlist `module top(output wire out); wire n1; blocked_gcell_macro
+u_blk(.L(n1), .R(n1)); sky130_fd_sc_hd__inv_1 u_t(.A(n1), .Y(out));
+endmodule`, default `max_antenna_repair_iterations`. `n1` violates the sky130
+met1/met2 side-area ratio around the macro (981.89 against 400); after the
+diode is inserted its re-route ends with one overflowed, zero-capacity GCell
+at the macro's top edge.
+
+| Default-repair outcome, 24 runs per build | before | after |
+| --- | --- | --- |
+| `[ERROR GRT-0232]` in `repair_antennas` | 23 | 24 |
+| `[ERROR ODB-0269]` naming garbage bytes | 1 | 0 |
+| `*_route_congestion.rpt` present on the failure | 0 | 24 |
+| `error.antenna_repair` naming the pass and `n1` | — | 24 |
+
+Two samples of 12 runs per build: the first on an earlier notch-less
+variant of the same macro, the second on the committed fixture. Running the
+generated script directly under the engine isolates the cause: literal path
+versus variable, each with and without the candidates block (3 runs each),
+the report is written exactly when the path arrives through the variable.
+
+With `max_antenna_repair_iterations: 0` the same request routes clean on
+both builds (`status: ok`, `route_drc_violation_count: 0`,
+`antenna_violation_count: 1`, left unrepaired). A 1 um macro `halo` on the
+same request lets the repair succeed instead: the candidates block names
+`n1`, `repair_antennas` inserts one diode, and the post-repair count is `0`.
+
 ## I/O timing constraints (`input_delay_ns`, `output_delay_ns`) and `timing_status` (issue #1865)
 
 For multiple real roots, declare their ports and periods in request order.
@@ -2063,6 +2172,14 @@ produce it, and the other's data is still returned. A report file left by a
 *prior* attempt in a reused output directory is cleared before the route
 stage launches OpenROAD, so only a report this invocation wrote counts as
 evidence.
+
+A failure inside an antenna-repair pass additionally carries
+`error.antenna_repair` (issue #10015) — see [Antenna repair: candidate nets
+and a failing
+pass](#antenna-repair-candidate-nets-and-a-failing-pass-issue-10015). There
+the `GRT-0096` figures are the initial route's (the first table in the log),
+while `overflow_regions` / `overflow_by_region` come from the report the
+failed re-route saved just before exiting.
 
 When that report holds aggregate records (`on Layer -`) at `capacity: 0`, the same error also carries
 `code: "route_blocked_gcell_overflow"` and ends (before the appended
@@ -5702,11 +5819,18 @@ openroad 'route' stage failed: [ERROR DRT-0305] Net zero_ of signal type GROUND 
 
 A route-stage `GRT-0116` failure (issue #5122) likewise appends a `-- global-route congestion: total overflow N (max H … / max V …); worst layer <layer> with overflow M` clause scraped from the `GRT-0096` table; if no table was captured the clause points at `route_allow_congestion: true` instead.
 
+A failure inside an antenna-repair pass (issue #10015) appends `-- antenna
+repair pass <i> of <n> failed in `repair_antennas <diode>`, … (candidates;
+the engine reports the set, not which one failed): <nets>` and an
+`error.antenna_repair` object — see [Antenna repair: candidate nets and a
+failing pass](#antenna-repair-candidate-nets-and-a-failing-pass-issue-10015).
+
 When the route's `global_route -congestion_report_file` holds GCells with no
 capacity on any signal routing layer, the message also carries the
 `route_blocked_gcell_overflow` clause naming the nets on them (issue #10002),
 and the JSON error envelope's `code` is `route_blocked_gcell_overflow`. See
 "Congestion on a failed route" and "Fully blocked GCells" above.
+
 Netlists produced by `klt synthesize` no longer hit this: it maps constants
 onto the resolved library's own tie cells via Yosys's `setundef -zero` +
 `hilomap` passes — see [`docs/cli/synthesize.md`](synthesize.md)'s "Constant
