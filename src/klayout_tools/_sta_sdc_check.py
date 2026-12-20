@@ -7,9 +7,10 @@ small **pure-Python** reader -- no Tcl is executed, nothing reaches OpenSTA, the
 SDC is never a constraint source -- and compares the supported commands
 (``create_clock``, ``set_input_delay``, ``set_output_delay``,
 ``set_clock_uncertainty`` and ``set_multicycle_path``) with the request. Other commands
-and unsupported forms appear by name in ``unchecked``; the response counts the
-supported ones among them as ``unchecked_supported_count``, because ``status``
-is ``match`` whenever no *parsed* command disagrees (issue #10037).
+and unsupported forms appear by name in ``unchecked``. The response counts
+unchecked lines from supported commands in ``unchecked_supported_count``.
+An unchecked command suppresses inferred absences for that command alone.
+After this filtering, an empty mismatch list gives ``status`` of ``match``.
 
 Drift is data, not a gate: the response block is informational and the exit
 code is unaffected. Split out of ``post_route_sta.py`` (per-file size ratchet,
@@ -30,7 +31,11 @@ from ._sta_sdc_multicycle import compare_multicycle, parse_multicycle
 from .post_route_sta_errors import PostRouteStaError
 
 _TOLERANCE = 1e-9
-_TOKEN = re.compile(r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]|\S+")
+# A bracket inside a literal name must index preceding text, e.g. mem[1][0].
+_LITERAL_NAME = re.compile(r'(?!\[)(?:[^\s\[\]{}$;"\\]|\[-?[0-9]+\])+')
+_TOKEN = re.compile(
+    rf"\[\s*(?:get_ports|get_clocks)\s+{_LITERAL_NAME.pattern}\s*\](?=\s|$)|\S+"
+)
 _SUPPORTED = (
     "create_clock",
     "set_input_delay",
@@ -92,7 +97,7 @@ def _names(token: str, getter: str) -> str | None:
     if token.startswith("["):
         words = token[1:-1].split()
         return words[1] if len(words) == 2 and words[0] == getter else None
-    return None if any(c in token for c in '{}$;"') else token
+    return token if _LITERAL_NAME.fullmatch(token) else None
 
 
 _VALUED = {
@@ -116,7 +121,7 @@ def _scan_args(
     while i < len(args):
         arg = args[i]
         if arg in valued:
-            if i + 1 >= len(args):
+            if i + 1 >= len(args) or not _LITERAL_NAME.fullmatch(args[i + 1]):
                 return None
             flags[arg] = args[i + 1]
             i += 2

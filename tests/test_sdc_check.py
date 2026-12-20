@@ -297,15 +297,18 @@ def test_getter_names_keep_literal_bus_brackets():
         "set_output_delay -clock clk -max 0.60 [get_ports q[0]]\n"
         "set_clock_uncertainty -setup 0.1 [get_clocks clk[0]]\n"
         "create_clock -period 2.0 [get_ports clk[0]]\n"
-        "set_input_delay -clock clk \\\n  -max 0.3 [get_ports mem[1][0]]\n"
+        "set_input_delay -clock clk[0] \\\n  -max 0.3 [get_ports mem[1][0]]\n"
+        "create_clock -name div[1] -period 4.0 [get_ports clk[0]]\n"
     )
     assert unchecked == []
+    assert commands[4]["clock"] == "clk[0]"
     assert [(c["cmd"], c["subject"], c["line"]) for c in commands] == [
         ("set_input_delay", "data[3]", 1),
         ("set_output_delay", "q[0]", 2),
         ("set_clock_uncertainty", "clk[0]", 3),
         ("create_clock", "clk[0]", 4),
         ("set_input_delay", "mem[1][0]", 5),
+        ("create_clock", "div[1]", 7),
     ]
 
 
@@ -319,12 +322,22 @@ def test_getter_names_keep_literal_bus_brackets():
         "set_input_delay 0.15 -clock clk [expr 1 + 2]",
         "set_clock_uncertainty 0.1 [get_clocks {clk[0]}]",
         "create_clock -period 2.0 [get_ports clk]]",
+        "create_clock -name clk -period 2 [get_ports [all_inputs]]",
+        "set_input_delay 0.15 -clock clk [get_ports data[all_inputs]]",
+        "set_output_delay 0.6 -clock clk [get_ports [all_outputs]]",
+        "set_clock_uncertainty 0.1 [get_clocks [all_clocks]]",
+        "set_input_delay 0.15 -clock [get_clocks clk] [get_ports data[3]]",
+        "create_clock -name clk[all_clocks] -period 2 [get_ports clk]",
+        "create_clock [get_ports clk[0]]-period 2",
+        "set_input_delay 0.15 [get_ports data[3]]-clock clk",
+        "set_output_delay 0.6 [get_ports q[0]]-clock clk",
+        "set_clock_uncertainty 0.1 [get_clocks clk[0]]-setup",
     ],
 )
-def test_getter_forms_the_reader_cannot_bound_stay_unchecked(line):
-    commands, unchecked = parse_sdc(line)
-    assert commands == []
-    assert unchecked == [
+def test_getter_forms_the_reader_cannot_bound_stay_unchecked(tmp_path, line):
+    out = _block(tmp_path, line)
+    assert out["unchecked_supported_count"] == 1
+    assert out["unchecked"] == [
         {
             "command": line.split()[0],
             "line": 1,
