@@ -9840,6 +9840,11 @@ error, exit 1).
   For an `op` step, use `-v.x1.vsense#branch*1e6`: ngspice 42 rejects
   indexing a one-point vector, while ngspice 47 accepts `[0]` there too.
 
+  A colon can appear in an instance or source name, as in
+  `v.xadc:1.vsense:tap#branch`. For a name containing a minus sign, quote the
+  whole vector and put the index outside the quotes. For instance `Xadc-1`,
+  the JSON field is `"expr": "-\"v.xadc-1.vsense#branch\"[0]*1e6"`.
+
   A branch current is read in the step whose solve produced it. A derived
   (top-level) `expr` runs in a fresh plot, so it must reach the value through
   a `<step>.<name>` result instead.

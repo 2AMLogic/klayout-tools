@@ -81,6 +81,8 @@ def test_branch_vector_outranks_a_step_sharing_its_leading_segments():
     "expr, match",
     [
         ("v.x1.vsense#brnch[0]", r"only three-part step reference"),
+        ("v.x1.vsense#branch:tap[0]", r"only three-part step reference"),
+        ('"v.xadc-1.vsense#brnch"[0]', r"'v' is not an earlier step"),
         ("hi.vsense#brnch[0]", r"'hi' is not an earlier step"),
     ],
 )
@@ -175,3 +177,46 @@ def test_real_ngspice_reads_a_hierarchical_branch_current(tmp_path, kind, args, 
     assert values["main.branch_ua"] == pytest.approx(1000.0)
     assert values["main.tap_v"] == pytest.approx(1.0)
     assert [s["status"] for s in corner["steps"]] == ["ok"]
+
+
+@_SKIP_NO_NGSPICE
+@pytest.mark.parametrize(
+    "instance, source, vector",
+    [
+        ("X1", "Vsense:tap", "v.x1.vsense:tap#branch"),
+        ("Xadc:1", "Vsense", "v.xadc:1.vsense#branch"),
+        ("Xadc-1", "Vsense", '"v.xadc-1.vsense#branch"'),
+        ("Xadc!1", "Vsense", "v.xadc!1.vsense#branch"),
+    ],
+)
+def test_punctuated_branch_vector_next_to_a_step_reference(
+    tmp_path, instance, source, vector
+):
+    _write_body(tmp_path, _SENSE_BODY.replace("X1", instance).replace("Vsense", source))
+    request = {
+        "netlist": "body.spice",
+        "analysis_steps": [
+            {
+                "name": "baseline",
+                "analysis": {"kind": "op"},
+                "measurements": [{"name": "zero", "expr": "0", "unit": "uA"}],
+            },
+            {
+                "name": "main",
+                "analysis": {"kind": "dc", "args": "VIN 1 2 1"},
+                "measurements": [
+                    {
+                        "name": "branch_ua",
+                        "expr": f"baseline.zero-{vector}[0]*1e6",
+                        "unit": "uA",
+                        "limits": {"min": 999, "max": 1001},
+                    }
+                ],
+            },
+        ],
+    }
+    corner = sim.run_sim(str(_write_request(tmp_path, request)))["corners"][0]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    branch = next(m for m in corner["measurements"] if m["name"] == "main.branch_ua")
+    assert branch["value"] == pytest.approx(1000.0)
+    assert branch["derived_from"] == ["baseline.zero"]
