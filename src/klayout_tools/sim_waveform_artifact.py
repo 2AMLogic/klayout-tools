@@ -3,10 +3,10 @@
 Moved out of :mod:`klayout_tools.sim` (issue #8317) so that module stays
 inside its size ratchet; ``sim._persist_waveform_artifact`` is the same
 function as :func:`persist_artifact`. Also owns the two corner diagnostics of
-``options.waveform_vectors``: a selected vector ngspice could not find
-(:func:`missing_vector_diagnostics`), and the hint of the
-``waveform_too_large`` warning, which depends on what the request may still
-change (:func:`too_large_hint`).
+``options.waveform_vectors``: a selected write ngspice refused, whether or
+not its log names the vector (:func:`missing_vector_diagnostics`, issue
+#10026), and the hint of the ``waveform_too_large`` warning, which depends
+on what the request may still change (:func:`too_large_hint`).
 """
 
 from __future__ import annotations
@@ -31,14 +31,23 @@ VECTORS_MISSING_CODE = "waveform_vectors_missing"
 #: vector of the current plot (verified against ngspice 47).
 _UNAVAILABLE_RE = re.compile(r"vector (\S+) is not available", re.IGNORECASE)
 
+#: ngspice's verdict on a ``write`` whose every operand failed
+#: ``checkvalid``, whatever spelling it echoed for them (verified against
+#: ngspice 47).
+_NO_WRITABLE_RE = re.compile(r"no writable vector found", re.IGNORECASE)
+
 
 def _log_names(vector: str) -> set[str]:
     """The spellings ngspice's log may use for ``vector``: ``v(x)`` is
-    reported as ``x`` and ``i(x)`` as ``x#branch`` (verified on ngspice 47)."""
+    reported as ``x``, ``i(x)`` as ``x#branch``, and the artifact's
+    ``i(@dev[param])`` as its write operand ``@dev[param]`` (issue #10026);
+    verified on ngspice 47."""
     match = re.fullmatch(r"([vi])\((.+)\)", vector)
     if match is None:
         return {vector}
     kind, name = match.groups()
+    if name.startswith("@"):
+        return {vector, name}
     return {vector, name if kind == "v" else f"{name}#branch"}
 
 
@@ -118,6 +127,12 @@ def persist_artifact(
     return waveform_path
 
 
+_SAVED_SET_HINT = (
+    "Check the spelling, and that the vector is saved: under "
+    'save_mode "netlist" or options.save_vectors only the saved set exists'
+)
+
+
 def missing_vector_diagnostics(
     vectors: tuple[str, ...], raw_path: str | None, log_text: str
 ) -> list[dict[str, str]]:
@@ -127,28 +142,43 @@ def missing_vector_diagnostics(
     ngspice refuses the whole ``write`` on one unknown operand, so the corner
     has no waveform at all; its measurements (resident vectors, evaluated in
     the engine or from their own rawfiles) are unaffected, hence a warning.
-    Empty when nothing was selected, the rawfile exists, or the log names no
-    selected vector as unavailable (a run that never reached the ``write``
-    already carries its own diagnostic).
+    The warning names each selected vector the log reports as unavailable;
+    when the write failed under a spelling the log does not echo back
+    (issue #10026), it names the whole selection instead. Empty when nothing
+    was selected, the rawfile exists, or the log carries neither an
+    unavailable vector nor the write's own verdict (a run that never reached
+    the ``write`` already carries its own diagnostic).
     """
     if not vectors or raw_path is None or os.path.isfile(raw_path):
         return []
     named = {m.lower() for m in _UNAVAILABLE_RE.findall(log_text)}
     missing = [vector for vector in vectors if _log_names(vector) & named]
-    if not missing:
+    if missing:
+        return [
+            {
+                "severity": "warning",
+                "code": VECTORS_MISSING_CODE,
+                "message": (
+                    "options.waveform_vectors names "
+                    + ", ".join(missing)
+                    + ", which ngspice could not find in the analysis plot, "
+                    "so no waveform was written (measurements are "
+                    "unaffected). " + _SAVED_SET_HINT
+                ),
+            }
+        ]
+    if not _NO_WRITABLE_RE.search(log_text):
         return []
     return [
         {
             "severity": "warning",
             "code": VECTORS_MISSING_CODE,
             "message": (
-                "options.waveform_vectors names "
-                + ", ".join(missing)
-                + ", which ngspice could not find in the analysis plot, so no "
-                "waveform was written (measurements are unaffected). Check "
-                "the spelling, and that the vector is saved: under "
-                'save_mode "netlist" or options.save_vectors only the saved '
-                "set exists"
+                "options.waveform_vectors selected "
+                + ", ".join(vectors)
+                + ", but ngspice wrote no waveform: its write reported "
+                "'no writable vector found' without naming the selection it "
+                "rejected (measurements are unaffected). " + _SAVED_SET_HINT
             ),
         }
     ]

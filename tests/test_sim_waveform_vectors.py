@@ -139,6 +139,70 @@ def test_absent_option_deck_is_unchanged(tmp_path):
     assert f"write {tmp_path / 'w.raw'}" in plain
 
 
+#: How `waveform.raw.json` names a device current saved by `.save @dev[id]`:
+#: the spelling a caller copies from an unfiltered waveform (issue #10026).
+_DEVICE_CURRENT = "i(@m.xdut.m1[id])"
+
+_RAW_DEVICE = """Title: t
+Date: x
+Plotname: Transient Analysis
+Flags: real
+No. Variables: 3
+No. Points: 2
+Variables:
+\t0\ttime\ttime
+\t1\tv(out)\tvoltage
+\t2\ti(@m.xdut.m1[id])\tcurrent
+Values:
+  0\t0.0e+00
+\t1.0e+00
+\t-4.9e-05
+
+  1\t1.0e-06
+\t2.0e+00
+\t-4.9e-05
+"""
+
+
+def test_write_unwraps_the_artifact_spelling_of_a_device_current(tmp_path):
+    """ngspice's `write` takes the bare `@dev[param]`; passing the artifact's
+    `i(@dev[param])` is refused as "no such function as i" (issue #10026)."""
+    raw = str(tmp_path / "w.raw")
+    lines = _write_deck(
+        tmp_path,
+        _POINT,
+        measurements_spec=[_CARD],
+        raw_path=raw,
+        waveform_vectors=("v(out)", _DEVICE_CURRENT),
+    )
+    assert f"write {raw} v(out) @m.xdut.m1[id]" in lines
+
+
+def test_write_keeps_the_native_device_operand_intact(tmp_path):
+    raw = str(tmp_path / "w.raw")
+    lines = _write_deck(
+        tmp_path,
+        _POINT,
+        measurements_spec=[_CARD],
+        raw_path=raw,
+        waveform_vectors=("@m.xdut.xbias.m[id]",),
+    )
+    assert f"write {raw} @m.xdut.xbias.m[id]" in lines
+
+
+def test_write_dedups_the_two_spellings_of_one_operand(tmp_path):
+    raw = str(tmp_path / "w.raw")
+    lines = _write_deck(
+        tmp_path,
+        _POINT,
+        measurements_spec=[_CARD],
+        raw_path=raw,
+        waveform_vectors=(_DEVICE_CURRENT, "@m.xdut.m1[id]"),
+    )
+    (write,) = [line for line in lines if line.startswith("write ")]
+    assert write == f"write {raw} @m.xdut.m1[id]"
+
+
 def test_measurement_rawfiles_keep_their_own_vectors(tmp_path):
     """Measurement forms that read a rawfile write their own, unaffected."""
     measurements = [{"name": "e", "energy": {"source": "vdd", "voltage": "v(vdd)"}}]
@@ -191,9 +255,97 @@ def test_missing_vector_quiet_cases(tmp_path):
     find = sim_waveform_artifact.missing_vector_diagnostics
     assert find((), str(raw), _LOG) == []
     assert find(("v(nope)",), None, _LOG) == []
-    assert find(("v(other)",), str(raw), _LOG) == []
     raw.write_text("x")
     assert find(("v(nope)",), str(raw), _LOG) == []
+
+
+#: ngspice's log for a `write` operand it rejects under a spelling it does not
+#: echo back as a vector (the wrapped device current, issue #10026).
+_GENERIC_LOG = (
+    "Error: no such function as i,\n"
+    "    or i(@m.xdut.m1[id]) is not available.\n"
+    "Error during 'write': no writable vector found.\n"
+)
+
+
+def test_missing_device_current_maps_its_write_operand(tmp_path):
+    """The log names the operand the deck wrote (`@dev[param]`), not the
+    artifact spelling the caller listed (issue #10026)."""
+    raw = str(tmp_path / "waveform.raw")
+    log = (
+        "Error: no such parameter nope.\n"
+        "Warning from checkvalid: vector @m.xdut.m1[nope] is not available"
+        " or has zero length.\n" + _LOG.splitlines()[1] + "\n"
+    )
+    (diag,) = sim_waveform_artifact.missing_vector_diagnostics(
+        ("v(out)", "i(@m.xdut.m1[nope])"), raw, log
+    )
+    assert diag["code"] == "waveform_vectors_missing"
+    assert "i(@m.xdut.m1[nope])" in diag["message"]
+    assert "v(out)" not in diag["message"]
+
+
+@pytest.mark.parametrize("log", [_GENERIC_LOG, _LOG], ids=["generic", "other"])
+def test_generic_write_failure_names_the_whole_selection(tmp_path, log):
+    """No log spelling matches a requested name -- the wrapped device
+    current's, or a vector nothing selected -- but the write's own verdict
+    says the selected export failed: the warning still fires (issue #10026)."""
+    raw = str(tmp_path / "waveform.raw")
+    (diag,) = sim_waveform_artifact.missing_vector_diagnostics(
+        ("v(out)", _DEVICE_CURRENT), raw, log
+    )
+    assert diag["code"] == "waveform_vectors_missing"
+    assert diag["severity"] == "warning"
+    assert "v(out), i(@m.xdut.m1[id])" in diag["message"]
+    assert "no writable vector found" in diag["message"]
+
+
+def test_generic_write_failure_quiet_cases(tmp_path):
+    """A run that never reached the write keeps its own diagnostics alone."""
+    raw = tmp_path / "waveform.raw"
+    find = sim_waveform_artifact.missing_vector_diagnostics
+    aborted = "Error: timestep too small\nsimulation interrupted\n"
+    assert find(("v(out)",), str(raw), aborted) == []
+    assert find(("v(out)",), None, _GENERIC_LOG) == []
+    assert find((), str(raw), _GENERIC_LOG) == []
+    raw.write_text("x")
+    assert find(("v(out)",), str(raw), _GENERIC_LOG) == []
+
+
+def test_unmatched_write_failure_through_run_sim(tmp_path, monkeypatch):
+    corner = _run_fake(
+        tmp_path,
+        monkeypatch,
+        {"waveform_vectors": ["v(out)", "i(@m.nope[id])"]},
+        raw=None,
+        log="vout = 1.0e+00\n" + _GENERIC_LOG,
+    )
+    assert corner["artifacts"]["raw"] is None
+    assert corner["artifacts"]["waveform"] is None
+    (diag,) = corner["diagnostics"]
+    assert diag["code"] == "waveform_vectors_missing"
+    assert "v(out), i(@m.nope[id])" in diag["message"]
+    assert corner["status"] == "pass"
+    assert corner["measurements"][0]["value"] == 1.0
+
+
+def test_selected_device_current_echoes_caller_spelling_and_converts(
+    tmp_path, monkeypatch
+):
+    corner = _run_fake(
+        tmp_path,
+        monkeypatch,
+        {"waveform_vectors": ["V(out)", "I(@M.XDUT.M1[ID])"]},
+        raw=_RAW_DEVICE,
+    )
+    assert corner["diagnostics"] == []
+    assert corner["waveform_vectors"] == ["v(out)", _DEVICE_CURRENT]
+    waveform = json.loads(Path(corner["artifacts"]["waveform"]).read_text())
+    assert [v["name"] for v in waveform["variables"]] == [
+        "time",
+        "v(out)",
+        _DEVICE_CURRENT,
+    ]
 
 
 def test_clear_stale_removes_previous_rawfile(tmp_path):
