@@ -261,7 +261,5 @@ def test_overlapping_submit_cannot_replace_map(tmp_path, monkeypatch, paused_at)
     assert [shard["job_id"] for shard in _entries(out)] == [
         shard["job_id"] for shard in receipt["shards"]
     ]
-    with pytest.raises(sim.SimError) as err:
-        submit(alias_out)
-    assert err.value.code == split_submit.SHARD_MAP_EXISTS_CODE
-    assert calls.count("launch") == 3
+    assert submit(alias_out)["shards"] == receipt["shards"]
+    assert calls.count("submit") == calls.count("launch") == 3
