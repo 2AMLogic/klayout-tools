@@ -27,6 +27,7 @@ from typing import Any, NamedTuple
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_layers import RouteLayerSettings
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pins import check_io_pin_constraints
 from .place_and_route_preplaced_pins import check_preplaced_pin_constraints
@@ -94,6 +95,7 @@ class _RequestLevelChecks(NamedTuple):
     placement_density: float
     route_congestion_iterations: int | None
     route_allow_congestion: bool
+    route_layers: RouteLayerSettings
     max_antenna_repair_iterations: int
     post_route_spef: bool
     portable_paths: bool
@@ -111,6 +113,7 @@ def _validate_request_level(
     corner_override: str | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
+    defer_missing_tech: bool = False,
 ) -> _RequestLevelChecks:
     """Every corner-independent request validation, in one place (issue
     #7538).
@@ -237,6 +240,14 @@ def _validate_request_level(
         request.get("route_critical_nets_percentage")
     )
     placement_density = _validate_placement_density(request.get("placement_density"))
+    route_layers = RouteLayerSettings.from_request(request)
+    route_layers.validate_stack(
+        cell_library,
+        interconnect_corner,
+        variant=pdk_variant,
+        root=pdk_root,
+        defer_missing_tech=defer_missing_tech,
+    )
     route_congestion_iterations = _validate_route_congestion_iterations(
         request.get("route_congestion_iterations")
     )
@@ -290,6 +301,7 @@ def _validate_request_level(
         placement_density=placement_density,
         route_congestion_iterations=route_congestion_iterations,
         route_allow_congestion=route_allow_congestion,
+        route_layers=route_layers,
         max_antenna_repair_iterations=max_antenna_repair_iterations,
         post_route_spef=post_route_spef,
         portable_paths=portable_paths,
