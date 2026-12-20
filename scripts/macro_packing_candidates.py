@@ -44,18 +44,17 @@ class Candidate:
     rows: list[Placement]
     verification: dict
     attempts: int
-    plan: VariantPlan | None = None
+    plan: VariantPlan
 
     def same_placement(self, other: Candidate) -> bool:
-        selection = self.plan.selection if self.plan else None
-        other_selection = other.plan.selection if other.plan else None
-        return self.rows == other.rows and selection == other_selection
+        return self.rows == other.rows and self.plan.selection == other.plan.selection
 
     def replayable(self) -> bool:
         try:
             for row in self.rows:
                 coordinate_um(row.x)
                 coordinate_um(row.y)
+            self.plan.pin_locations(self.rows)
         except (ValueError, OverflowError):
             return False
         return True

@@ -82,6 +82,9 @@ class VariantPlan:
     case: Case
     variants: dict[str, Variant]
 
+    def pin_locations(self, rows: list[Placement]) -> list[dict[str, Any]]:
+        return pin_locations(self.case, self, rows)
+
 
 def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
     """``case`` with every footprint reduced to its selected variant's rectangle.
@@ -244,14 +247,12 @@ def _candidates(
     best others, each row naming the rectangle its assignment selected."""
     if reported is None:
         return []
-    assert reported[1].plan is not None
     ordered = [
         reported,
         *(entry for entry in kept if not entry[1].same_placement(reported[1])),
     ]
     out = []
     for rank, candidate in ordered[:limit]:
-        assert candidate.plan is not None
         named = _witness_rows(case, candidate.plan, candidate.rows)
         out.append((rank, replace(candidate, rows=named)))
     return out
@@ -297,7 +298,7 @@ def search(
             proven += 1
             continue
         result = flat(
-            plan.case,
+            plan,
             seed=seed + index,
             work_limit=budget[index],
             initial=seeds.get(index),
@@ -306,7 +307,7 @@ def search(
             candidates=candidates,
         )
         for rank, candidate in result.candidates:
-            offered = replace(candidate, attempts=spent + candidate.attempts, plan=plan)
+            offered = replace(candidate, attempts=spent + candidate.attempts)
             offer(kept, rank, offered, candidates)
         if result.rows and (best is None or _rank(result) < _rank(best[0])):
             assert result.best_trial is not None
@@ -382,6 +383,8 @@ def pin_locations(
     case: Case, plan: VariantPlan, rows: list[Placement]
 ) -> list[dict[str, Any]]:
     """Where each of the case's top-level pins lands, in the composed frame."""
+    if not case.pins:
+        return []
     placed = {row.id: row for row in rows}
     out = []
     for net, block_id, port_name in case.pins:
@@ -396,8 +399,8 @@ def pin_locations(
                 "block": block_id,
                 "port": port_name,
                 "layer": {"layer": port.layer[0], "datatype": port.layer[1]},
-                "x_um": (placed[block_id].x + x) / NM_PER_UM,
-                "y_um": (placed[block_id].y + y) / NM_PER_UM,
+                "x_um": coordinate_um(placed[block_id].x + x),
+                "y_um": coordinate_um(placed[block_id].y + y),
                 "direction_deg": facing["direction_deg"],
             }
         )

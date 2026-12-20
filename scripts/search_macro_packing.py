@@ -193,7 +193,7 @@ def search(
 
 
 def _search_fixed(
-    case: Case,
+    plan: hierarchy.VariantPlan,
     *,
     seed: int,
     work_limit: int,
@@ -208,6 +208,7 @@ def _search_fixed(
     interlock. The core-area proof is ``hierarchy.search``'s to take before
     this runs.
     """
+    case = plan.case
     rng = random.Random(seed)
     initial = compact_column(case) if initial is None else initial
     # A legal trial can guide later moves even if compose cannot replay it.
@@ -231,7 +232,7 @@ def _search_fixed(
         key = (verdict["enclosing_area_nm2"], tie_break(rows) if tie_break else 0)
         ordered = sorted(rows, key=lambda row: row.id)
         rank = (not verdict["target_met"], *key)
-        offer(pool, rank, Candidate(ordered, verdict, trial), pool_limit)
+        offer(pool, rank, Candidate(ordered, verdict, trial, plan), pool_limit)
         if best_key is None or key < best_key:
             best_key = key
             incumbent = ordered
@@ -327,18 +328,17 @@ def hpwl_nm(
     return total
 
 
-def _candidate(case: Case, entry: tuple) -> dict:
+def _candidate(entry: tuple) -> dict:
     """One kept placement as a routed verification takes it: the rectangles it
     selected, its explicit coordinates and transformed pins, and the geometry
     verdict alone."""
     _, kept = entry
-    assert kept.plan is not None
     return {
         "attempts_to_best": kept.attempts,
         "variants": kept.plan.selection,
         **hierarchy.explicit(kept.plan.case, kept.rows),
         "verification": kept.verification,
-        "pins": hierarchy.pin_locations(case, kept.plan, kept.rows),
+        "pins": kept.plan.pin_locations(kept.rows),
     }
 
 
@@ -429,13 +429,9 @@ def main() -> None:
                     "best_trial": result.best_trial,
                     "variants": plan.selection if plan else None,
                     **replay,
-                    "pins": (
-                        hierarchy.pin_locations(case, plan, result.rows) if plan else []
-                    ),
+                    "pins": (plan.pin_locations(result.rows) if plan else []),
                     "candidate_limit": args.candidates,
-                    "candidates": [
-                        _candidate(case, entry) for entry in result.candidates
-                    ],
+                    "candidates": [_candidate(entry) for entry in result.candidates],
                 },
                 indent=2,
             )

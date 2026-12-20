@@ -136,5 +136,7 @@ first, then the next best distinct legal ones, a target hit before a denser
 miss. Two candidates at the same coordinates are distinct when their
 variant selections differ. Each carries `attempts_to_best`, the `variants` it selected, its
 `orientations` and explicit `placement`, the geometry `verification` and the
-transformed `pins`. Nothing is routed: `outcome` stays `verified_geometry`,
+transformed `pins`. The search keeps a placement only when its bounding-box
+origins and transformed top-level pin coordinates round-trip from the reported
+micrometres to the exact integer nanometres. Nothing is routed: `outcome` stays `verified_geometry`,
 and a routed verdict is the second increment's to add.
