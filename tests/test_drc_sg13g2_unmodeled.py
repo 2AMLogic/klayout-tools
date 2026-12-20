@@ -1,14 +1,20 @@
 """sg13g2 `coverage.unmodeled_rules` regression pins (issues #3854, #9209,
-#9224).
+#9224, #9998).
 
 The curated deck discloses the foundry rule ids it does not transcribe, so a
 `clean` verdict states its own limits: the pad and latch-up rules (#3854), the
 BEOL rules (#9209) -- via-array spacing, via endcap enclosure, upper-metal
 via enclosure, minimum metal area and wide-line spacing, none of which
-`DrcRule` can express -- and the Metal1 Cont endcap `M1.c1` (#9224, pinned in
-detail by `test_drc_sg13g2_cont_endcap.py`). The coverage regression moved
-here from `test_drc.py` when the BEOL ids joined the list, that file being at
-its file-size ratchet ceiling.
+`DrcRule` can express -- the Metal1 Cont endcap `M1.c1` (#9224, pinned in
+detail by `test_drc_sg13g2_cont_endcap.py`), and the DRM rule families issue
+#9998 named -- Passiv, seal ring, metal slits, antenna, ThickGateOxide, the
+3.3 V gate lengths, net-aware well spacing, top-metal density and the
+Activ/GatPoly/TopMetal fillers (streams that break one of them live in
+`test_drc_sg13g2_unmodeled_families.py`). Every issue #9998 id is spelled
+independently in `helpers/sg13g2_unmodeled_ids.py` from the pinned
+IHP-Open-PDK v0.3.0 runsets. The coverage regression moved here from
+`test_drc.py` when the BEOL ids joined the list, that file being at its
+file-size ratchet ceiling.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ import json
 import klayout.db as kdb
 import pytest
 
+from helpers.sg13g2_unmodeled_ids import SG13G2_DRM_FAMILY_UNMODELED_IDS
 from klayout_tools.cli import main
 from klayout_tools.decks import get_unmodeled_rules
 from klayout_tools.decks.history import deck_info, deck_rules
@@ -82,6 +89,14 @@ SG13G2_BEOL_UNMODELED_IDS = frozenset(
     )
 )
 
+#: The complete disclosure: every id `klt drc --deck sg13g2` must name.
+SG13G2_UNMODELED_IDS = (
+    SG13G2_PAD_LATCHUP_UNMODELED_IDS
+    | SG13G2_BEOL_UNMODELED_IDS
+    | SG13G2_CONT_ENDCAP_UNMODELED_IDS
+    | SG13G2_DRM_FAMILY_UNMODELED_IDS
+)
+
 #: Metal1 8/0 and Metal2 10/0 plates with a 5 x 5 Via1 (19/0) array on a
 #: 0.45 um pitch in both directions. Both gaps are 0.26 um, and `V1.b1`
 #: requires at least 0.29 um in one direction.
@@ -124,10 +139,11 @@ def _layout(rects: list[tuple[int, int, float, float, float, float]]) -> kdb.Lay
 
 def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path):
     """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*`/`LU.*`
-    (issue #3854), BEOL (issue #9209) and `M1.c1` (issue #9224) runset rules:
-    the exact set, sorted, duplicate-free, deck-static on a stream with no BEOL
-    shape, the same list `klt deck info` and `klt deck rules` publish, and
-    never an enforced rule; other decks unaffected."""
+    (issue #3854), BEOL (issue #9209) and `M1.c1` (issue #9224) runset rules
+    and every DRM family issue #9998 named: the exact set, sorted,
+    duplicate-free, deck-static on a stream with no BEOL shape, the same list
+    `klt deck info` and `klt deck rules` publish, and never an enforced rule;
+    other decks unaffected."""
     path = tmp_path / "sg13g2_unmodeled.gds"
     _layout([(31, 0, 0.0, 0.0, 2.0, 2.0)]).write(str(path))
 
@@ -136,13 +152,40 @@ def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path)
 
     assert report["status"] == "clean"
     assert len(SG13G2_BEOL_UNMODELED_IDS) == 31
+    assert len(SG13G2_DRM_FAMILY_UNMODELED_IDS) == 184
     assert unmodeled == sorted(set(unmodeled))
-    assert set(unmodeled) == (
-        SG13G2_PAD_LATCHUP_UNMODELED_IDS
-        | SG13G2_BEOL_UNMODELED_IDS
-        | SG13G2_CONT_ENDCAP_UNMODELED_IDS
-    )
-    assert {"Pad.a1", "Pad.d", "Pad.jR", "LU.a", "LU.d1", "M1.c1"} <= set(unmodeled)
+    assert set(unmodeled) == SG13G2_UNMODELED_IDS
+    assert len(unmodeled) == 230
+    assert {
+        "Pad.a1",
+        "Pad.d",
+        "Pad.jR",
+        "LU.a",
+        "LU.d1",
+        "M1.c1",
+        "Pas.c",
+        "NW.b1",
+        "Seal.a_TopMetal2",
+        "Seal.b_psd",
+        "Seal.d.Cont",
+        "Seal.n",
+        "Slt.a.M1",
+        "Slt.e1_TM2",
+        "Slt.i_M5",
+        "Ant.a",
+        "Ant.f_TopVia1",
+        "Ant.i",
+        "TGO.f",
+        "Gat.a3",
+        "Gat.a4",
+        "TM1.c",
+        "TM2.bR",
+        "TM2.d",
+        "AFil.g3",
+        "GFil.g",
+        "TM1Fil.a1",
+        "TM2Fil.d",
+    } <= set(unmodeled)
     assert unmodeled == get_unmodeled_rules("sg13g2")
     assert unmodeled == deck_info("sg13g2")["decks"][0]["unmodeled_rules"]
     rules = deck_rules("sg13g2")

@@ -5,8 +5,11 @@ Split out of :mod:`.sg13g2` verbatim to keep that module under its file-size
 ceiling (issue #5916's cut-containment work needed the headroom);
 ``sg13g2`` re-exports all three names, and every comment below that says
 "this deck", "``DECK`` above" or "``EXTRACTION_DECK`` below" refers to
-:mod:`.sg13g2`, whose definitions these registries annotate.
+:mod:`.sg13g2`, whose definitions these registries annotate. The DRM rule
+families issue #9998 disclosed live in :mod:`.sg13g2_unmodeled_families`.
 """
+
+from .sg13g2_unmodeled_families import DRM_FAMILY_UNMODELED_RULES
 
 # Voltage-domain marker layer this deck draws but does not *fully* model the
 # DRC/extraction scoping of (issue #552's `decks.get_unmodeled_voltage_markers`,
@@ -179,11 +182,15 @@ _CONT_ENDCAP_UNMODELED_RULES: tuple[str, ...] = ("M1.c1",)
 #: Everything this deck knowingly does not transcribe, listed sorted in
 #: ``coverage.unmodeled_rules`` so a clean verdict is not read as covering it
 #: (see ``decks.get_unmodeled_rules``): pad and latch-up #3854, BEOL #9209,
-#: Cont endcap #9224.
+#: Cont endcap #9224, and the DRM rule families of #9998 -- Passiv, seal
+#: ring, metal slits, antenna, ThickGateOxide, 3.3 V gate lengths, net-aware
+#: well spacing, top-metal density and the Activ/GatPoly/TopMetal fillers
+#: (:mod:`.sg13g2_unmodeled_families`).
 UNMODELED_RULES: tuple[str, ...] = tuple(
     sorted(
         _PAD_LATCHUP_UNMODELED_RULES
         + _BEOL_UNMODELED_RULES
         + _CONT_ENDCAP_UNMODELED_RULES
+        + DRM_FAMILY_UNMODELED_RULES
     )
 )
