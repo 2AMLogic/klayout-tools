@@ -100,20 +100,21 @@ def cts_stage_lines(
     # braces around bus-bit names such as clk[1], which OpenDB cannot find.
     explicit_roots = len(clocks.ports) > 1 or bool(clocks.generated)
     net_filter = ' -clk_nets [join $klt_cts_nets " "]' if explicit_roots else ""
+    generated_names = " ".join(row["name"] for row in clocks.generated)
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
         "set klt_cts_nets {}",
         "foreach clk [all_clocks] {",
         "    if {[llength [all_registers -clock $clk]] > 0} {",
-        "        set term [[ord::get_db_block] findBTerm [get_name $clk]]",
-        # A generated clock has no port of its own: its declared pin is the root.
-        '        if {$term eq "NULL"} {',
+        "        set name [get_name $clk]",
+        f"        if {{$name in {{{generated_names}}}}} {{",
         "            foreach pin [get_property $clk sources] {",
         "                lappend klt_cts_nets "
         "[get_full_name [get_nets -of_objects $pin]]",
         "            }",
         "        } else {",
+        "            set term [[ord::get_db_block] findBTerm $name]",
         "            lappend klt_cts_nets [[$term getNet] getName]",
         "        }",
         "    }",

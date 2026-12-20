@@ -100,15 +100,15 @@ def test_route_stage_has_no_clock_dependent_difference():
     unconstrained = _stage_lines("route")
     assert "clock_tree_synthesis" not in "\n".join(unconstrained)
     assert "detailed_route" in "\n".join(unconstrained)
-    # The constrained route stage differs only by its clock lines and the
-    # timing-coverage metric (issue #10034), which an unconstrained run has no
-    # clock to measure.
+    # The routing operations are independent of declarations and coverage metrics.
     constrained = _stage_lines("route", clock_period_ns=10.0)
     clock_lines = [
         *_clock_lines(None, 10.0),
         *ClockConstraints(period_ns=10.0).coverage_lines(),
     ]
-    assert [ln for ln in constrained if ln not in clock_lines] == unconstrained
+    assert [ln for ln in constrained if ln not in clock_lines] == [
+        ln for ln in unconstrained if ln not in ClockConstraints().coverage_lines()
+    ]
 
 
 @pytest.mark.parametrize("stage", ["place", "cts", "route"])

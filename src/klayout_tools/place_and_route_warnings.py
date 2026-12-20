@@ -61,25 +61,18 @@ def unclocked_registers_warning(stage: dict[str, Any]) -> list[str]:
     flip-flop's Q -- that ``constraints.generated_clocks`` does not declare.
     Nothing in the flow times them, so every timing field reads clean
     without covering that domain; the entry says so, with the count, and
-    points at the request field that closes it. ``[]`` when none are
-    reported, which is also the case for an unconstrained run (its own
-    entry already says nothing was timed)."""
+    points at the clock constraints that can cover the missing domain."""
     count = stage.get("unclocked_registers")
     if not count:
         return []
     registers = "register" if count == 1 else "registers"
     return [
         f"{count} {registers} reached the '{stage['name']}' stage with no clock "
-        "reaching its clock pin in the in-flow constraints -- typically a divided "
-        "clock driven by a register (a toggle flip-flop's Q) that "
-        "request.constraints.generated_clocks does not declare. repair_timing "
-        "leaves their paths alone, clock_tree_synthesis gives them no clock "
-        "tree, and the post-route corner sweep (corners[], "
-        "worst_setup_slack_ns, worst_hold_slack_ns) and spef_sta exclude "
-        "them: timing_coverage.corner_sweep_excludes_unclocked_registers is "
-        "true, so setup_violation_count 0 does not cover this domain. Declare "
-        "the clock with constraints.generated_clocks (docs/cli/place-and-route."
-        "md, 'Generated clocks')."
+        "reaching them in the in-flow constraints. The post-route corner sweep "
+        "and spef_sta exclude these registers "
+        "(timing_coverage.corner_sweep_excludes_unclocked_registers is true). "
+        "Declare the root clock and use constraints.generated_clocks for a "
+        "register-driven clock."
     ]
 
 

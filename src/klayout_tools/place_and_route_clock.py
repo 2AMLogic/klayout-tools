@@ -74,23 +74,19 @@ class ClockConstraints:
                 "}",
                 f"create_clock -name {name} -period {period} $klt_root",
             ]
-        if self.groups:
-            lines.append(
-                "set_clock_groups -asynchronous "
-                + " ".join(
-                    "-group [get_clocks [list "
-                    + " ".join(map(_tcl_literal, group))
-                    + "]]"
-                    for group in self.groups
-                )
-            )
-        # Every generated clock's source is a root clock, so it comes last.
         lines += _generated.constraint_lines(
             list(self.generated),
             _GENERATED_CLOCK_CHECK_BEGIN,
             _GENERATED_CLOCK_CHECK_END,
             _GENERATED_CLOCK_CHECK_EXIT_CODE,
         )
+        groups = []
+        for group in self.groups:
+            derived = [row["name"] for row in self.generated if row["source"] in group]
+            names = " ".join(map(_tcl_literal, (*group, *derived)))
+            groups.append(f"-group [get_clocks [list {names}]]")
+        if groups:
+            lines.append("set_clock_groups -asynchronous " + " ".join(groups))
         return lines
 
     def delay_lines(
@@ -124,12 +120,15 @@ class ClockConstraints:
         ``clock__*__<hex name>`` keys the root inventory uses, then
         ``timing__unclocked__registers`` -- the registers no declared clock
         reaches, i.e. the ones ``repair_timing`` and the corner sweep never
-        see. ``[]`` for an unconstrained run, which has no clock to measure
-        coverage against. Callers emit this after the slack reports: OpenSTA
+        see. Without clocks every linked register is unclocked.
+        Callers emit this after the slack reports: OpenSTA
         computes a generated clock's period on the first timing update, and
         reads it as ``0`` before then."""
         if self.period_ns is None:
-            return []
+            return [
+                "utl::metric_integer timing__unclocked__registers "
+                "[llength [all_registers]]"
+            ]
         lines = []
         for row in self.generated:
             key = row["name"].encode("utf-8").hex()
@@ -171,10 +170,7 @@ class ClockConstraints:
     def coverage(self, metrics: dict[str, Any]) -> dict[str, Any]:
         """:meth:`coverage_lines` read back from a stage's ``-metrics`` dump:
         the ``generated_clocks`` inventory and the ``unclocked_registers``
-        count. An unconstrained run reports ``[]``/``None``; so does a missing
-        count metric, which is never read as a fabricated ``0``."""
-        if self.period_ns is None:
-            return {"generated_clocks": [], "unclocked_registers": None}
+        count. A missing count stays unknown for any clock configuration."""
         rows = []
         for row in self.generated:
             key = row["name"].encode("utf-8").hex()
@@ -209,7 +205,9 @@ class ClockConstraints:
             "generated_clocks": stage.get("generated_clocks", []),
             "timing_coverage": {
                 "unclocked_registers": unclocked,
-                "corner_sweep_excludes_unclocked_registers": bool(unclocked),
+                "corner_sweep_excludes_unclocked_registers": (
+                    None if unclocked is None else unclocked > 0
+                ),
             },
         }
 

@@ -1819,7 +1819,9 @@ since `read_db` carries no SDC state. Three things follow:
   tree instead of signal-net buffering.
 - **Timing repair and the sweep.** The derived domain's registers are clocked
   in every session, so `repair_timing` (`place`, and the CTS hold pass) and
-  the corner sweep time them. `generated_clocks` reports the engine's
+  the corner sweep time them. Each generated clock belongs to its source
+  port's asynchronous clock group when that port appears in `clock_groups`.
+  Paths within the group remain timed. `generated_clocks` reports the engine's
   measured period and register count as the evidence.
 - **Request errors.** Validation is `klt sta`'s: same keys, same rules,
   messages prefixed `request.constraints.generated_clocks[<i>]`. A `source`
@@ -1850,12 +1852,14 @@ no declared clock reaches, and the response reports the last stage's count:
 }
 ```
 
-A positive count adds a `warnings[]` entry with the number and the likely
-cause, because the post-route corner sweep (`corners[]`,
+A positive count adds a `warnings[]` entry with the number,
+because the post-route corner sweep (`corners[]`,
 `worst_setup_slack_ns`, `worst_hold_slack_ns`) and `spef_sta` then time no
 path through those registers: `setup_violation_count: 0` does not cover that
-domain. The count is `null` on an unconstrained run, whose own `warnings`
-entry already states that nothing was timed. Sign that domain off with
+domain. With no clocks declared, the count includes every register OpenSTA
+finds in the linked design. A measured zero sets the exclusion flag to
+`false`. If the engine omits the count, both fields are `null`.
+Sign that domain off with
 `klt sta` on the routed DEF, or declare the clock as above.
 
 ### Detect the sentinel mechanically: `timing_status`
@@ -3947,7 +3951,7 @@ uncapped.
 | `status` | string | `"failed"` when OpenROAD reports a wholly unrouted multi-terminal signal net or the final GDS shows a split routed net. Both outcomes retain the full report. Other completed runs report `"ok"`. |
 | `clock_roots` | array of objects | OpenSTA's real root clocks at the last completed stage, in request order. Each entry gives the linked `port`, measured `period_ns`, and number of sequential cells clocked by it (`clocked_registers`). Each `stages[]` entry carries its own inventory. Virtual and unconstrained runs report an empty array. |
 | `generated_clocks` | array of objects | Additive field (issue #10034). The request's `constraints.generated_clocks` at the last completed stage, each with its `index`, generated `name`, `source`, `pin`, `divide_by` or `edges`, measured `period_ns` and number of sequential cells clocked by it (`clocked_registers`) — the same evidence `klt sta` reports for a generated clock. Each `stages[]` entry carries its own inventory; `[]` when none were declared. |
-| `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. `unclocked_registers` is `null` on an unconstrained run. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
+| `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
 | `stage_reached` | string | The last stage this run actually completed. Always equal to or beyond the request's own `target_stage` in a successful response. |
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |

@@ -8,6 +8,10 @@ counted and warned about instead of reading as a clean sweep.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
@@ -21,7 +25,6 @@ from klayout_tools.place_and_route_clock import (
     generated_clock_link_error,
 )
 from klayout_tools.place_and_route_request import _validate_constraints
-from klayout_tools.place_and_route_unconstrained import cts_stage_lines
 from klayout_tools.place_and_route_warnings import unclocked_registers_warning
 from test_place_and_route import (
     _REAL_SKY130_PNR_VARIANT,
@@ -105,7 +108,9 @@ def _run(tmp_path, monkeypatch, constraints, *, unclocked=0):
 def _coverage(unclocked: int | None) -> dict:
     return {
         "unclocked_registers": unclocked,
-        "corner_sweep_excludes_unclocked_registers": bool(unclocked),
+        "corner_sweep_excludes_unclocked_registers": (
+            None if unclocked is None else unclocked != 0
+        ),
     }
 
 
@@ -174,6 +179,30 @@ def test_entries_are_validated_in_klt_sta_s_own_shape():
         assert _clocks(omitted) == ClockConstraints("clk", 10.0)
 
 
+def test_async_groups_are_emitted_after_all_their_generated_clocks():
+    clocks = _clocks(
+        {
+            "clocks": [
+                {"port": "clk", "period_ns": 10},
+                {"port": "aux", "period_ns": 12},
+            ],
+            "clock_groups": [["clk"], ["aux"]],
+            "generated_clocks": [
+                DIVIDER,
+                {**DIVIDER, "source": "aux", "pin": "aux_ff/Q"},
+            ],
+        }
+    )
+    lines = clocks.declaration_lines()
+    groups = lines.index(
+        "set_clock_groups -asynchronous -group [get_clocks [list clk klt_gen_clk_0]] "
+        "-group [get_clocks [list aux klt_gen_clk_1]]"
+    )
+    assert (
+        sum(line.startswith("create_generated_clock ") for line in lines[:groups]) == 2
+    )
+
+
 # --------------------------------------------------------------------------- #
 # SDC emission and response inventory
 # --------------------------------------------------------------------------- #
@@ -213,25 +242,6 @@ def test_omitted_or_empty_emits_nothing(tmp_path, monkeypatch, entries):
     report = _run(tmp_path, monkeypatch, constraints)
     assert report["generated_clocks"] == []
     assert all("klt_gen" not in text for text in _scripts(tmp_path).values())
-
-
-def _cts(clocks: ClockConstraints) -> str:
-    return "\n".join(cts_stage_lines(False, "buf", clocks, [], "out", "top"))
-
-
-def test_cts_takes_the_generated_clock_pin_as_a_root():
-    divided = _cts(
-        ClockConstraints("clk", 10.0, generated=({"name": "klt_gen_clk_0"},))
-    )
-    assert 'if {$term eq "NULL"} {' in divided
-    assert "lappend klt_cts_nets [get_full_name [get_nets -of_objects $pin]]" in divided
-    assert '-clk_nets [join $klt_cts_nets " "]' in divided
-    assert divided.index("foreach clk [all_clocks] {") < divided.index(
-        "clock_tree_synthesis"
-    )
-    # A lone root clock is still left for TritonCTS to find; the branch above
-    # is emitted but never taken, since a root clock's port is a BTerm.
-    assert "-clk_nets" not in _cts(ClockConstraints("clk", 10.0))
 
 
 # --------------------------------------------------------------------------- #
@@ -306,14 +316,20 @@ def test_response_states_whether_the_sweep_covers_every_register(
     assert all(stage["unclocked_registers"] == unclocked for stage in report["stages"])
 
 
-def test_unconstrained_run_measures_no_coverage(tmp_path, monkeypatch):
-    report = _run(tmp_path, monkeypatch, {})
-    assert report["timing_coverage"] == _coverage(None)
-    assert all(
-        "timing__unclocked__registers" not in text
-        for text in _scripts(tmp_path).values()
+def test_unconstrained_run_counts_every_linked_register(tmp_path, monkeypatch):
+    report = _run(tmp_path, monkeypatch, {}, unclocked=3)
+    assert report["timing_coverage"] == _coverage(3)
+    scripts = _scripts(tmp_path)
+    for stage in report["stages"]:
+        assert stage["unclocked_registers"] == 3
+        assert (
+            "timing__unclocked__registers [llength [all_registers]]"
+            in scripts[f"pnr_gcd_{stage['name']}"]
+        )
+    assert any(
+        w.startswith("3 registers reached the 'route' stage")
+        for w in report["warnings"]
     )
-    assert not any(FLAG in warning for warning in report["warnings"])
 
 
 # --------------------------------------------------------------------------- #
@@ -321,7 +337,7 @@ def test_unconstrained_run_measures_no_coverage(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-NETLIST = """module divider(input clk, input [3:0] data,
+NETLIST = """module divider(input clk, input klt_gen_clk_0, input [2:0] data,
                    output base_q, output [3:0] slow_q);
   wire div_q;
   wire toggle;
@@ -331,10 +347,63 @@ NETLIST = """module divider(input clk, input [3:0] data,
   sky130_fd_sc_hd__dfxtp_1 sink_ff0 (.CLK(div_q), .D(base_q), .Q(slow_q[0]));
   sky130_fd_sc_hd__dfxtp_1 sink_ff1 (.CLK(div_q), .D(data[1]), .Q(slow_q[1]));
   sky130_fd_sc_hd__dfxtp_1 sink_ff2 (.CLK(div_q), .D(data[2]), .Q(slow_q[2]));
-  sky130_fd_sc_hd__dfxtp_1 sink_ff3 (.CLK(div_q), .D(data[3]), .Q(slow_q[3]));
+  sky130_fd_sc_hd__dfxtp_1 sink_ff3 (.CLK(div_q), .D(klt_gen_clk_0), .Q(slow_q[3]));
 endmodule
 """
 LIVE_ROOT = {"port": "clk", "period_ns": 10, "clocked_registers": 2}
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_generated_clock_inherits_its_sources_async_group(tmp_path, grouped):
+    engine = shutil.which("openroad") if HAVE_OPENROAD else shutil.which("sta")
+    if not engine or not _REAL_SKY130_PNR_VARIANT:
+        pytest.skip("requires OpenSTA or OpenROAD and the sky130 PDK")
+    root, variant = _REAL_SKY130_PNR_VARIANT
+    library = Path(root, variant, "libs.ref/sky130_fd_sc_hd")
+    # Give one divider-domain flop a path from clk and another a path from aux.
+    netlist = NETLIST.replace("input clk,", "input clk, aux,")
+    netlist = netlist.replace(".D(data[1])", ".D(aux_q)").replace(
+        "wire toggle;",
+        "wire toggle, aux_q;\n"
+        "  sky130_fd_sc_hd__dfxtp_1 aux_ff (.CLK(aux), .D(data[1]), .Q(aux_q));",
+    )
+    (tmp_path / "divider.v").write_text(netlist)
+    clocks = _clocks(
+        {
+            "clocks": [
+                {"port": "clk", "period_ns": 10},
+                {"port": "aux", "period_ns": 12},
+            ],
+            **({"clock_groups": [["clk"], ["aux"]]} if grouped else {}),
+            "generated_clocks": [DIVIDER],
+        }
+    )
+    lines = [
+        "if {[llength [info commands read_lef]]} {",
+        f"    read_lef {{{library}/techlef/sky130_fd_sc_hd__nom.tlef}}",
+        f"    read_lef {{{library}/lef/sky130_fd_sc_hd.lef}}",
+        "}",
+        f"read_liberty {{{library}/lib/sky130_fd_sc_hd__tt_025C_1v80.lib}}",
+        "read_verilog divider.v",
+        "link_design divider",
+        *clocks.declaration_lines(),
+        "foreach {launch capture} {clk sink_ff0 aux sink_ff1} {",
+        "    set paths [find_timing_paths -from [get_clocks $launch] "
+        "-to [get_pins $capture/D]]",
+        '    puts "paths from $launch: [llength $paths]"',
+        "}",
+    ]
+    script = tmp_path / "paths.tcl"
+    script.write_text("\n".join(lines))
+    result = subprocess.run(
+        [engine, "-exit", script],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert "paths from clk: 1" in result.stdout
+    assert f"paths from aux: {0 if grouped else 1}" in result.stdout
 
 
 def _request(tmp_path, constraints: dict) -> str:
