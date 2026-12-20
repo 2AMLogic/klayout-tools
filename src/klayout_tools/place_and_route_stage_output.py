@@ -106,7 +106,7 @@ def _engine_error_message(
     ``antenna_repair`` (issue #10015) is the context
     :func:`~klayout_tools.place_and_route_hints.antenna_repair_failure`
     derived for a route stage that failed inside its repair loop; it adds the
-    last ``--`` clause, and ``None`` (every other failure) adds nothing.
+    antenna repair ``--`` clause.
 
     ``pdk_info`` -- when the caller has one (``run_place_and_route`` always
     does, once liberty/LEF resolution has happened) -- feeds
@@ -118,10 +118,12 @@ def _engine_error_message(
     ``DRT-0305``/bracket/trailer unit tests, which keep their pre-#1868
     messages unchanged.
     """
+    repair_hint = antenna_repair_hint(antenna_repair)
     diagnosis = _constant_tie_diagnosis(completed)
     if diagnosis is not None:
         error_line, hint = diagnosis
-        return f"openroad '{stage}' stage failed: {error_line} -- {hint}"
+        message = f"openroad '{stage}' stage failed: {error_line} -- {hint}"
+        return f"{message} -- {repair_hint}" if repair_hint else message
 
     # Each recognized-hint helper appends a further `--` clause. Issue
     # #2635: `ORD-2013` is what a hard macro with no `request.macros` entry
@@ -137,7 +139,7 @@ def _engine_error_message(
             macro_spec.missing_lef_master_hint(streams, macros=macros),
             slot_shortage_hint(streams, pin_constraints, top_ports),
             grt_hint(stage, streams, completed.stdout or ""),
-            antenna_repair_hint(antenna_repair),
+            repair_hint,
         ),
     )
 

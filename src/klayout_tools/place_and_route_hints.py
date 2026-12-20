@@ -13,7 +13,6 @@ from ._tcl import tcl_literal
 from .place_and_route_base import (
     _ANTENNA_CANDIDATES_BEGIN,
     _ANTENNA_CANDIDATES_END,
-    _ANTENNA_REPAIR_PASS_LINE,
     _CONGESTION_REPORT_VAR,
 )
 from .place_and_route_reports import parse_global_route_congestion
@@ -90,24 +89,6 @@ def global_route_lines(
     return [
         f"set {_CONGESTION_REPORT_VAR} {report}",
         call,
-    ]
-
-
-def antenna_candidate_lines(pass_index: int, pass_count: int) -> list[str]:
-    """``"route"`` stage only, run right *before* each `repair_antennas` pass
-    (issue #10015): `check_antennas -verbose` prints one ``Net: <name>``
-    report per antenna-violating net, so a pass that then fails leaves the
-    nets it set out to repair in the captured log -- `repair_antennas`
-    itself reports counts only. Same `puts` marker isolation as the
-    post-repair ``check_antennas`` block, with a distinct marker pair so that
-    count scrape still reads its own block."""
-
-    pass_line = _ANTENNA_REPAIR_PASS_LINE.format(index=pass_index, count=pass_count)
-    return [
-        f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
-        f'puts "{pass_line}"',
-        "check_antennas -verbose",
-        f'puts "{_ANTENNA_CANDIDATES_END}"',
     ]
 
 

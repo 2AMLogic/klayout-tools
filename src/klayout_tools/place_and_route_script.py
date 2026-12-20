@@ -45,7 +45,6 @@ from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
-from .place_and_route_hints import antenna_candidate_lines as _antenna_candidate_lines
 from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
@@ -960,10 +959,9 @@ def _stage_script_lines(
         # inactive/single-pass, in ORFS's own default flow).
         # `check_antennas` then reports the post-repair violation count
         # unconditionally, exactly as ORFS's own flow does.
-        # Issue #10015: each pass opens with the marked `check_antennas
-        # -verbose` block (:func:`_antenna_candidate_lines`).
+        # Issue #10015: each nonfinal route records the next repair's
+        # candidates within that route's metrics stage.
         for pass_index in range(1, max_antenna_repair_iterations + 1):
-            lines += _antenna_candidate_lines(pass_index, max_antenna_repair_iterations)
             lines += [f"repair_antennas {diode_cell}"]
             lines += detailed_route_lines(
                 output_dir,

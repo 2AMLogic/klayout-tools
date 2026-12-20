@@ -1,22 +1,9 @@
 """Antenna-repair failure context in the route error envelope (issue #10015).
 
-A route stage whose ``repair_antennas`` pass fails used to surface an opaque
-engine error naming neither the step nor a net: ``[ERROR GRT-0232] Routing
-congestion too high.`` or ``[ERROR ODB-0269] Unable to open <bytes> to write
-markers``. Each repair pass now opens with a marked ``check_antennas
--verbose`` block -- the only engine evidence that names nets, since
-``repair_antennas`` prints counts alone -- and when the engine's own
-``Error: <script>, <line> <code>`` trailer lands on a line of the repair
-loop, the message and envelope name the step, the pass and the nets that
-entered it, labelled candidates (the engine reports the set, not the failing
-member). Every other failing line keeps its previous diagnostics.
-
-The stdout shapes are verbatim (trimmed) captures of OpenROAD
-26Q3-1510-g6cb3f2b704 on the reported case: ``tests/fixtures/place_and_route/
-antenna_repair_macro_square.lef`` at (69, 69) on a 500 x 500 um explicit die,
-one net ``n1`` violating the sky130 met1/met2 side-area ratio around the
-macro. The path-lifetime half of the fix is covered by
-``test_place_and_route_congestion_report_path.py``.
+The Tcl error trailer locates the failing command. The marked antenna check
+identifies the nets that entered the repair pass. The GRT-0232 and ODB-0269
+logs come from OpenROAD 26Q3-1510-g6cb3f2b704 on
+``antenna_repair_macro_square.lef`` at (69, 69) on a 500 x 500 um die.
 """
 
 from __future__ import annotations
@@ -257,33 +244,44 @@ def test_later_pass_failure_reads_its_own_candidates(tmp_path, monkeypatch, caps
 
 
 @pytest.mark.parametrize(
-    ("prefix", "diagnostic"),
+    ("command", "occurrence", "code", "diagnostic"),
     [
-        ("global_route ", "[ERROR GRT-0116] Global routing finished with congestion."),
-        ("detailed_route ", "[ERROR DRT-0305] Net zero_ of signal type GROUND"),
+        ("global_route", 1, "GRT-0116", "Global routing finished with congestion."),
+        ("detailed_route", 1, "DRT-0305", "Net zero_ of signal type GROUND"),
+        ("detailed_route", 2, "DRT-0305", "Net zero_ of signal type GROUND"),
     ],
+    ids=["global", "initial", "reroute"],
 )
-def test_failures_outside_the_repair_loop_keep_their_diagnostics(
-    tmp_path, monkeypatch, capsys, prefix, diagnostic
+def test_route_diagnostics_include_the_repair_pass_only_on_reroute(
+    tmp_path, monkeypatch, capsys, command, occurrence, code, diagnostic
 ):
+    error_line = f"[ERROR {code}] {diagnostic}"
+
     def stdout(script: str) -> str:
-        # A candidates block is in the log, but the failure is elsewhere.
         return (
             _candidates_block(1, 1, "n1")
-            + diagnostic
-            + "\n"
-            + _trailer(script, prefix, "X-0000")
-            + "\n"
+            + f"{error_line}\n"
+            + _trailer(script, f"{command} ", code, occurrence)
         )
 
     _stub_route_failure(monkeypatch, stdout)
     error, _ = _run_cli_json(tmp_path, monkeypatch, capsys)
 
-    # Whatever clause the diagnostic itself earns (DRT-0305's constant-tie
-    # hint, the trailing invocation record) is all this message gains.
-    assert error["message"].startswith(f"openroad 'route' stage failed: {diagnostic}")
-    assert "antenna repair" not in error["message"]
-    assert "antenna_repair" not in error
+    message = error["message"]
+    assert message.startswith(f"openroad 'route' stage failed: {error_line}")
+    if code == "DRT-0305":
+        assert "net 'zero_' is a constant tie" in message
+    if occurrence == 2:
+        assert (
+            "antenna repair pass 1 of 1 failed in the `detailed_route` reroute"
+            in message
+        )
+        assert "n1" in message
+        assert error["antenna_repair"]["failed_step"] == "detailed_route"
+        assert error["antenna_repair"]["candidate_nets"] == ["n1"]
+    else:
+        assert "antenna repair" not in message
+        assert "antenna_repair" not in error
 
 
 def test_repair_failure_without_a_candidates_block_leaves_nets_null(

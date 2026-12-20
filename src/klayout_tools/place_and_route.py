@@ -1112,8 +1112,7 @@ def _run_single_corner(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
         )
 
-        # Issue #4411: reuse a committed stage under `--resume`; always drop
-        # a stale record before (re)running so a crash mid-stage leaves none.
+        # Invalidate stale resume records before rerunning (#4411).
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
@@ -1142,8 +1141,7 @@ def _run_single_corner(
             stages[-1].setdefault("threads", 1)
             stages[-1].setdefault("clock_roots", [])
             engine_logs.extend(record["engine_logs"])
-            # Issue #7411: a resumed stage never runs here, so its own
-            # Liberty read survives only in its retained logs.
+            # Recover the resumed stage's Liberty warnings from its logs (#7411).
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
                 liberty_warning_lines, record["engine_logs"], output_dir
             )
@@ -1192,8 +1190,7 @@ def _run_single_corner(
                 object_pairs_hook=route_metrics_object if stage == "route" else dict,
             )
             clock_roots = clocks.inventory(metrics)
-        # Issue #7411: this stage's own Liberty read (every stage script
-        # runs one) -- deduped against the stages already run.
+        # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
         )

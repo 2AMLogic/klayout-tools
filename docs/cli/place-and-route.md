@@ -1520,8 +1520,12 @@ only evidence that names nets: `repair_antennas` prints counts alone
 (`[INFO GRT-0012] Found 1 antenna violations.`, `[WARNING GRT-0243] Unable to
 repair antennas on net with diodes.`). It costs one antenna check per pass;
 with `max_antenna_repair_iterations: 0` there is no block, as before. The
-post-repair `antenna_violation_count` still comes from its own marked
-`check_antennas`, never from a candidates block.
+post-repair `antenna_violation_count` comes from its own marked `check_antennas`
+block. In the saved metrics, the pre-repair net and pin counts use
+`route_pass:<i-1>__antenna__violating__nets` and
+`route_pass:<i-1>__antenna__violating__pins`, where `i-1` is the index of the
+route that the check measured. The post-repair counts use the unqualified
+`antenna__violating__nets` and `antenna__violating__pins` keys.
 
 `repair_antennas` re-runs global routing incrementally, and when that fails
 the engine's error names neither the step nor a net. On the reported case
@@ -1533,7 +1537,7 @@ or on the `detailed_route` reroute that closes a pass, the route-stage
 failure keeps its original diagnostic, exit status and `congestion`
 evidence, and additionally carries:
 
-- a last `--` clause in `error.message`:
+- a `--` clause in `error.message`:
 
   ```
   openroad 'route' stage failed: [ERROR GRT-0232] Routing congestion too high. Check the congestion heatmap in the GUI. -- antenna repair pass 1 of 1 failed in `repair_antennas sky130_fd_sc_hd__diode_2`, which re-runs global routing incrementally, the antenna-violating nets entering the pass were (candidates; the engine reports the set, not which one failed): n1; `max_antenna_repair_iterations: 0` skips repair, leaving antenna violations in place
@@ -1561,7 +1565,7 @@ evidence, and additionally carries:
 | `diode_cell` | string | The `repair_antennas` diode of that pass. |
 | `script_line` | integer | The 1-based line of the failing command in the stage's generated `pnr_<top>_route.tcl`. |
 | `command` | string | That script line, verbatim. |
-| `candidate_nets` | array\<string\> \| null | The nets the pass set out to repair — antenna-violating when it began, in report order, deduplicated. **Candidates, not a verdict:** the engine reports the set, so with several nets listed any of them may be the one; with one listed, it is. `null` when that pass left no candidates block in the captured log. |
+| `candidate_nets` | array\<string\> \| null | Nets with antenna violations at the start of the pass, in report order and deduplicated. A single entry identifies the sole antenna-violating net at that point. The reroute can diagnose a different net. `null` when the captured log contains no candidates block for that pass. |
 | `candidate_violation_count` | integer \| null | The engine's own `Found N net violations.` for that block; `null` under the same condition. |
 
 The message names at most 20 candidates inline (`(+N more)` after); the
