@@ -170,8 +170,8 @@ def _run_one(
     record = _record_job(manifest, index)
 
     def _on_job(job_id: str) -> None:
-        record(job_id)
         tracker.on_job(job_id)
+        record(job_id)
 
     def run_attempt(capacity_retry: bool) -> dict[str, Any]:
         nonlocal attempt
@@ -188,6 +188,7 @@ def _run_one(
             tracker.on_awaiting_retry,
             launch_budget_s=launch_budget_s,
             admit_dispatch=tracker.admit_dispatch,
+            publication=tracker.publication,
             stall_retry_requested=(
                 tracker.stall_retry_requested
                 if launch_budget_s is not None and spent < capacity_retries
@@ -222,7 +223,7 @@ def _run_one(
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
-        entry.update(raised_fields(exc))
+        entry.update(raised_fields(exc, tracker.outstanding_jobs))
         entry["shards"] = tracker.summary(None)
         if manifest:
             manifest.update(index, status="error")

@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers.batch_memory_fakes import deck_fleet_read
+from helpers.batch_memory_fakes import install_fake_batch
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
@@ -1146,17 +1146,6 @@ class _FakeFleet:
             os.path.join(local_dir, sb.BATCH_REPORT_FILENAME), "w", encoding="utf-8"
         ) as handle:
             json.dump(report, handle)
-
-
-def install_fake_batch(monkeypatch, fleet: _FakeFleet) -> _FakeFleet:
-    monkeypatch.setattr(
-        sb, "_run_subprocess", lambda argv, _: deck_fleet_read(argv, fleet.specs)
-    )
-    monkeypatch.setattr(sb, "submit_job", fleet.submit)
-    monkeypatch.setattr(sb, "launch_job", fleet.launch)
-    monkeypatch.setattr(sb, "poll_status", fleet.poll)
-    monkeypatch.setattr(sb, "collect_outputs", fleet.collect)
-    return fleet
 
 
 def batch_deck_request(tmp_path: Path, **overrides) -> dict:

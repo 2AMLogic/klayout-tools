@@ -122,3 +122,20 @@ def deck_fleet_read(argv, specs):
     if "describe-instance-types" in argv:
         return fake_completed(ALL_MEMORY_ROWS)
     return read_job_contract(argv, specs)
+
+
+def install_fake_batch(monkeypatch, fleet):
+    from klayout_tools import sim_batch as sb
+
+    def submit(config, job_id, spec, **kwargs):
+        with sb.sim_batch_observer.publication(job_id):
+            fleet.submit(config, job_id, spec, **kwargs)
+
+    monkeypatch.setattr(
+        sb, "_run_subprocess", lambda argv, _: deck_fleet_read(argv, fleet.specs)
+    )
+    monkeypatch.setattr(sb, "submit_job", submit)
+    monkeypatch.setattr(sb, "launch_job", fleet.launch)
+    monkeypatch.setattr(sb, "poll_status", fleet.poll)
+    monkeypatch.setattr(sb, "collect_outputs", fleet.collect)
+    return fleet

@@ -252,7 +252,6 @@ def run_split(
         try:
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.submit_job(config, job_id, spec)
-                sim_batch_observer.notify_staged(job_id)
                 manifest.mark(index, "submitted")
                 observed = watch.launch(
                     config, job_id, index, on_phase=partial(manifest.mark, index)

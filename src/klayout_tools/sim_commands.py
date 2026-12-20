@@ -47,7 +47,6 @@ from typing import Any
 
 from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_batch
 from ._jsonnum import is_number
-from .sim_batch_observer import notify_staged
 from .sim_errors import SimError, request_options
 
 #: Top-level request field and report ``mode`` of a command-list request.
@@ -745,7 +744,6 @@ def _run_batch(
         environment = sim_batch._batch_job_environment(config, job_id)
         try:
             sim_batch.submit_job(config, job_id, spec)
-            notify_staged(job_id)
             sim_batch.launch_job(config, job_id)
             status = sim_batch.poll_status(config, job_id)
         except sim_batch.BatchPollTimeout as exc:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -10,9 +11,60 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_set
 from test_sim_batch import _batch_request, _install_fake_batch_transport, _write_body
+from test_sim_commands import _approvals, _unit_outputs
+from test_sim_commands import _request as command_request
+from test_sim_commands import fake as command_fleet  # noqa: F401 (pytest fixture)
 from test_sim_decks import batch_deck_request, write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet
 from test_sim_set_stall_retry import _fleet_job_store, _NoStatusFleet, _shards
+
+
+def test_command_capacity_refusal_retries_with_only_a_request_wait_budget(
+    tmp_path,
+    monkeypatch,
+    command_fleet,  # noqa: F811
+):
+    path = Path(command_request(tmp_path))
+    request = json.loads(path.read_text())
+    request["batch"] = {"capacity_wait_s": 0.01}
+    path.write_text(json.dumps(request))
+    command_fleet.outputs = _unit_outputs()
+    events = []
+    refused = None
+
+    def transport(argv, timeout):
+        nonlocal refused
+        if argv[1] == "launch":
+            job = argv[3]
+            if refused is None:
+                refused = job
+            events.append(("launch", job))
+            if job == refused:
+                return fake_completed(returncode=75, stderr="capacity refused")
+        if argv[-2].endswith(f"/{refused}/status.json"):
+            events.append(("confirm", refused))
+            return fake_completed('{"state":"pending"}')
+        return command_fleet(argv, timeout)
+
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    result = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(tmp_path / "out"),
+        command_approvals=_approvals(tmp_path),
+        capacity_retries=1,
+        sleep=lambda _: None,
+        cancel=lambda _, job: events.append(("cancel", job)),
+    )
+
+    (entry,) = result["requests"]
+    assert entry["status"] == "pass" and entry["capacity_retries"] == 1
+    assert entry["job_id"] != refused
+    assert events[-3:] == [
+        ("confirm", refused),
+        ("cancel", refused),
+        ("launch", entry["job_id"]),
+    ]
+    assert _shards(entry) == {refused: "cancelled", entry["job_id"]: "done"}
 
 
 @pytest.mark.parametrize(

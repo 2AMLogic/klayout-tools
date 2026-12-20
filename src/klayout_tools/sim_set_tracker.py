@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
-from typing import Any, NamedTuple
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, Literal, NamedTuple
 
 from .sim_errors import SimError
+
+RetrySignal = Literal["launch_refusal", "reported_refusal", "poll_timeout"]
 
 
 class _Stall(NamedTuple):
@@ -42,21 +45,23 @@ class _ShardTracker:
         self._lock = threading.Lock()
         self._clock = clock
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._publishing: set[str] = set()
         self._retries_spent = 0
         self._stall_request: tuple[str, float] | None = None
-        self._withdrawal_failed = False
+        self._outstanding: list[str] = []
         self._closed = False
 
     def on_job(self, job_id: str) -> None:
         with self._lock:
-            self._jobs.setdefault(
-                job_id,
-                {
-                    "last_state": "pending",
-                    "interrupted_observations": 0,
-                    "since": self._clock(),
-                },
-            )
+            self._register_pending(job_id)
+
+    def _register_pending(self, job_id: str) -> None:
+        if job_id not in self._jobs:
+            self._jobs[job_id] = {
+                "last_state": "pending",
+                "interrupted_observations": 0,
+                "since": self._clock(),
+            }
 
     def on_state(self, job_id: str, state: str) -> None:
         with self._lock:
@@ -157,26 +162,36 @@ class _ShardTracker:
             self._closed = True
             return _Stall(job_id, False, failure)
 
-    def capacity_retry(self, limit: int, refused: bool) -> tuple[list[str], int | None]:
+    def capacity_retry(
+        self, limit: int, signal: RetrySignal
+    ) -> tuple[list[str], int | None]:
         """Plan a replacement after the run returns, without spending the pass.
         A timeout needs the scan's original job to still be pending. A capacity
         refusal can precede the scan or even job registration."""
         with self._lock:
-            if self._closed or self._retries_spent >= limit:
-                return [], None
-            if not refused and not self._retryable_stall():
+            if self._closed or not limit:
                 return [], None
             pending = [
                 j for j, job in self._jobs.items() if job["last_state"] == "pending"
             ]
+            refused = signal != "poll_timeout"
+            eligible = signal == "launch_refusal" or self._can_retry(refused)
+            if self._retries_spent >= limit or not eligible:
+                if refused:
+                    self._hold_pending(pending)
+                return [], None
             return pending, self._retries_spent + 1
 
-    def _retryable_stall(self) -> bool:
-        """The original job is still pending and no shard is running (lock held)."""
-        if self._stall_request is None or any(
+    def _can_retry(self, refused: bool) -> bool:
+        """A timeout also needs its original stalled job to remain pending."""
+        if any(
             job["last_state"] not in ("pending", "cancelled", "done")
             for job in self._jobs.values()
         ):
+            return False
+        if refused:
+            return True
+        if self._stall_request is None:
             return False
         job_id, requested_at = self._stall_request
         job = self._jobs[job_id]
@@ -189,28 +204,47 @@ class _ShardTracker:
     def stall_retry_requested(self, job_id: str) -> bool:
         """A still-pending poll can yield to the worker handling the stall."""
         with self._lock:
-            if self._closed or not self._retryable_stall():
+            if self._closed or not self._can_retry(refused=False):
                 return False
             job = self._jobs.get(job_id)
             return job is not None and job["last_state"] == "pending"
 
-    def record_failed_withdrawal(self, job_ids: list[str]) -> None:
-        """The worker is leaving these jobs pending, with no retry in progress."""
+    def hold_pending(self, job_ids: list[str]) -> None:
+        """Keep the slot occupied while these jobs can still launch."""
         with self._lock:
-            self._withdrawal_failed = True
-            for job_id in job_ids:
-                self._jobs[job_id].pop("awaiting_retry", None)
+            self._hold_pending(job_ids)
+
+    def _hold_pending(self, job_ids: list[str]) -> None:
+        self._outstanding = list(job_ids)
+        for job_id in job_ids:
+            self._jobs[job_id].pop("awaiting_retry", None)
 
     @property
-    def withdrawal_failed(self) -> bool:
+    def outstanding_jobs(self) -> list[str]:
         with self._lock:
-            return self._withdrawal_failed
+            return list(self._outstanding)
 
     def admit_dispatch(self) -> None:
         """A queued shard may submit or launch only while its member is open."""
         with self._lock:
-            if self._closed:
-                raise SimError("batch-set member closed before shard dispatch")
+            self._check_dispatch()
+
+    def _check_dispatch(self) -> None:
+        if self._closed:
+            raise SimError("batch-set member closed before shard dispatch")
+
+    @contextmanager
+    def publication(self, job_id: str) -> Iterator[None]:
+        """Admit the descriptor write after the input copy. Closure can snapshot
+        the ID even if the remote write or its acknowledgement is still pending."""
+        with self._lock:
+            self._check_dispatch()
+            self._publishing.add(job_id)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._publishing.remove(job_id)
 
     def start_attempt(self, *, capacity_retry: bool) -> int:
         """Admit the attempt and return the number of capacity retries started."""
@@ -228,6 +262,8 @@ class _ShardTracker:
         re-submit the member, whatever its ``run`` ends with."""
         with self._lock:
             self._closed = True
+            for job_id in sorted(self._publishing):
+                self._register_pending(job_id)
 
     @property
     def retries_spent(self) -> int:

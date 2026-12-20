@@ -15,14 +15,34 @@ from test_sim_decks_batch_split import _install, _MultiFleet, _request
 from test_sim_set_stall_retry import BUDGET_S, _fast_scan, _shards
 
 
+def _refusal_timing(monkeypatch, scheduler_first, confirming):
+    held = _fast_scan(monkeypatch)
+    if scheduler_first:
+        return lambda: held.wait(5)
+    # Deliver the first stall scan only after the worker acts on the unit report.
+    scan = sim_set_runtime._ShardTracker.scan_stall
+
+    def scan_after_report(tracker, *args):
+        if confirming.is_set():
+            return scan(tracker, *args)
+        return None
+
+    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", scan_after_report)
+    return lambda: not held.is_set()
+
+
+@pytest.mark.parametrize(
+    "scheduler_first", [False, True], ids=["worker-first", "scan-first"]
+)
 @pytest.mark.parametrize(
     "refusal, fail_second_cancel",
     [("batch_no_capacity", False), ("batch_concurrency_cap", True)],
 )
 def test_split_capacity_report_withdraws_pending_shards_before_admission(
-    tmp_path, monkeypatch, refusal, fail_second_cancel
+    tmp_path, monkeypatch, refusal, fail_second_cancel, scheduler_first
 ):
-    held = _fast_scan(monkeypatch)
+    confirming = threading.Event()
+    refusal_due = _refusal_timing(monkeypatch, scheduler_first, confirming)
     events = []
     refused = []
     cancelled = []
@@ -35,7 +55,7 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
 
         def launch(self, config, job_id, **kwargs):
             if len(refused) < 2:
-                assert held.wait(5)
+                assert refusal_due()
                 refused.append(job_id)
                 raise sb.BatchError("fleet at capacity", code=refusal)
 
@@ -54,6 +74,7 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
         if argv[-2].endswith("/status.json"):
             job_id = argv[-2].split("/")[-2]
             if job_id in refused:
+                confirming.set()
                 events.append(("confirm", job_id))
                 return fake_completed('{"state": "pending"}')
             return fake_completed(json.dumps(fleet.status))
@@ -170,3 +191,75 @@ def test_queued_split_shard_never_submits_after_set_returns(
     assert launches == (uploads if blocked_at == "launch" else [])
     manifest = json.loads((out / sim_set.MANIFEST_FILENAME).read_text())
     assert manifest["requests"][0]["job_ids"] == uploads
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+@pytest.mark.parametrize("in_flight", ["inputs", "job.json"])
+def test_closure_during_upload_accounts_for_every_published_job(
+    tmp_path, monkeypatch, capsys, retries, in_flight
+):
+    release = threading.Event()
+    both_uploading = threading.Barrier(2, timeout=5)
+    blocked = threading.Event()
+    finished = threading.Event()
+    published = []
+    launches = []
+    run_one = sim_set._run_one
+
+    def member(*args, **kwargs):
+        try:
+            return run_one(*args, **kwargs)
+        finally:
+            finished.set()
+
+    def transport(argv, timeout):
+        if argv[1] == "launch":
+            launches.append(argv[3])
+            assert release.wait(5)
+            return fake_completed(returncode=75, stderr="capacity refused")
+        if "--only-show-errors" in argv:
+            dest = argv[argv.index("cp") + 2]
+            job, name = dest.split("/")[-2:]
+            if name == in_flight and both_uploading.wait() == 1:
+                blocked.set()
+                assert release.wait(5)
+            if name == "job.json":
+                published.append(job)
+            return fake_completed()
+        return deck_fleet_read(argv, {})
+
+    monkeypatch.setattr(sim_set, "_run_one", member)
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.005)
+    monkeypatch.setattr(sim_set_runtime, "STALL_RETRY_GRACE_S", BUDGET_S)
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    write_stub_engine(tmp_path)
+    path = write_request(tmp_path, _request(tmp_path, count=2, max_units_per_job=1))
+    out = tmp_path / "out"
+    try:
+        code = main(
+            [
+                "sim",
+                "--batch-set",
+                str(path),
+                "-o",
+                str(out),
+                "--format",
+                "json",
+                "--wait-for-capacity",
+                str(BUDGET_S),
+                "--capacity-retries",
+                str(retries),
+            ]
+        )
+        (entry,) = json.loads(capsys.readouterr().out)["requests"]
+        assert code == 4 and entry["error"]["code"] == "not_launched"
+        assert blocked.is_set() and len(published) == len(launches) == 1
+        frozen = (out / sim_set.MANIFEST_FILENAME).read_bytes()
+    finally:
+        release.set()
+        assert finished.wait(5)
+    assert len(launches) == 1
+    assert len(published) == (1 if in_flight == "inputs" else 2)
+    assert set(entry["job_ids"]) == set(published)
+    assert json.loads(frozen)["requests"][0]["job_ids"] == entry["job_ids"]
+    assert (out / sim_set.MANIFEST_FILENAME).read_bytes() == frozen

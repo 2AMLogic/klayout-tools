@@ -32,7 +32,6 @@ from . import (
     sim_staging,
 )
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
-from .sim_batch_observer import notify_staged
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
 
@@ -112,7 +111,6 @@ def _run_decks_batch(
     job_id = sim_batch.new_job_id()
     try:
         sim_batch.submit_job(config, job_id, spec)
-        notify_staged(job_id)
         observed = sim_batch.launch_job(config, job_id)
         diagnostic = config.feature_diagnostic
         report = sim_decks_collect.collect(

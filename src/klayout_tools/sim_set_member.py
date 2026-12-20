@@ -39,7 +39,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
 from .sim_errors import SimError
-from .sim_set_tracker import _ShardTracker
+from .sim_set_tracker import RetrySignal, _ShardTracker
 
 #: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
 CAPACITY_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
@@ -137,7 +137,7 @@ def _with_member_capacity_retries(
     return run_kwargs if count is None else {**run_kwargs, "capacity_retries": count}
 
 
-def raised_fields(exc: BaseException) -> dict[str, Any]:
+def raised_fields(exc: BaseException, outstanding: list[str]) -> dict[str, Any]:
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
         code, message = getattr(exc, "code", None), str(exc)
@@ -147,9 +147,11 @@ def raised_fields(exc: BaseException) -> dict[str, Any]:
         "exit_code": 4 if code == COLLECTED_NETLIST_MISMATCH else 1,
         "error": {"message": message, "code": code},
     }
-    if isinstance(exc, WithdrawalError):
-        ids = exc.job_ids
-        fields.update(job_ids=ids, job_id=ids[0] if len(ids) == 1 else None)
+    if outstanding:
+        fields.update(
+            job_ids=outstanding,
+            job_id=outstanding[0] if len(outstanding) == 1 else None,
+        )
     return fields
 
 
@@ -223,24 +225,17 @@ def _confirm_stalled_jobs(path: str, job_ids: list[str]) -> bool:
     )
 
 
-class WithdrawalError(SimError):
-    """A failed withdrawal leaves the unconfirmed job IDs available for recovery."""
-
-    def __init__(self, job_ids: list[str], cause: Exception) -> None:
-        self.job_ids = job_ids
-        super().__init__(
-            f"could not withdraw batch job {job_ids[0]} ({cause}); "
-            f"check it with klt sim --job-status {job_ids[0]} before submitting again",
-            code=getattr(cause, "code", None) or "batch_cancel_failed",
-        )
-
-
 def _reported_stall_code(report: dict[str, Any]) -> str | None:
-    """Split decks return launch refusals on units, as pollers do for timeouts."""
+    """Unit reports can carry the launch refusal directly or a poll timeout."""
     codes = _diagnostic_codes(report)
-    if BATCH_POLL_TIMEOUT_CODE in codes:
-        return BATCH_POLL_TIMEOUT_CODE
-    return next((code for code in CAPACITY_CODES if code in codes), None)
+    for code in (
+        BATCH_NO_CAPACITY_CODE,
+        BATCH_CONCURRENCY_CAP_CODE,
+        BATCH_POLL_TIMEOUT_CODE,
+    ):
+        if code in codes:
+            return code
+    return None
 
 
 def run_with_capacity_retries(
@@ -260,7 +255,7 @@ def run_with_capacity_retries(
         except SimError as exc:
             if exc.code not in CAPACITY_CODES:
                 raise
-            pending, number = tracker.capacity_retry(limit, refused=True)
+            pending, number = tracker.capacity_retry(limit, "launch_refusal")
             if number is None:
                 raise
             code = exc.code
@@ -272,14 +267,18 @@ def run_with_capacity_retries(
             ):
                 return report
             code = report_code
-            pending, number = tracker.capacity_retry(limit, refused=False)
-            if number is None:
+            signal: RetrySignal = (
+                "reported_refusal" if code in CAPACITY_CODES else "poll_timeout"
+            )
+            pending, number = tracker.capacity_retry(limit, signal)
+            if number is None or not pending:
                 return report
             if not _confirm_stalled_jobs(path, pending):
-                tracker.record_failed_withdrawal(pending)
+                tracker.hold_pending(pending)
                 return report
-            if not tracker.stall_retry_requested(pending[0]):
-                return report  # The scheduler closed the member during the fleet read.
+            # Closure or a changed shard state can invalidate the plan during I/O.
+            if tracker.capacity_retry(limit, signal) != (pending, number):
+                return report
 
         _withdraw_pending(path, pending, cancel, tracker)
         backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (number - 1)
@@ -298,9 +297,12 @@ def _withdraw_pending(
         try:
             cancel(path, job_id)
         except Exception as cause:
-            outstanding = pending[index:]
-            tracker.record_failed_withdrawal(outstanding)
-            raise WithdrawalError(outstanding, cause) from cause
+            tracker.hold_pending(pending[index:])
+            raise SimError(
+                f"could not withdraw batch job {job_id} ({cause}); "
+                f"check it with klt sim --job-status {job_id} before submitting again",
+                code=getattr(cause, "code", None) or "batch_cancel_failed",
+            ) from cause
         tracker.on_state(job_id, CANCELLED_STATE)
 
 

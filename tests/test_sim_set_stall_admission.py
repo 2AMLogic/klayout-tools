@@ -11,6 +11,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_set, sim_set_runtime
+from klayout_tools.sim_batch_observer import current_job_observer
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
     _batch_request,
@@ -133,3 +134,28 @@ def test_refused_withdrawal_keeps_pending_job_slot(tmp_path, monkeypatch, budget
     assert "capacity_retries" not in first
     assert second["job_ids"] == [] and second["error"]["code"] == "not_launched"
     assert stuck in second["error"]["message"]
+
+
+def test_an_exhausted_capacity_refusal_holds_the_slot(tmp_path):
+    attempts = []
+    cancelled = []
+
+    def run(path, **kwargs):
+        attempts.append(path)
+        current_job_observer().on_job(f"job-{len(attempts)}")
+        raise sim_set.SimError("full", code="batch_no_capacity")
+
+    paths = _write_set(tmp_path, 2)
+    result = sim_set.run_sim_set(
+        paths,
+        outdir=str(tmp_path / "out"),
+        max_in_flight=1,
+        capacity_retries=1,
+        run=run,
+        sleep=lambda _: None,
+        cancel=lambda _, job: cancelled.append(job),
+    )
+    first, second = result["requests"]
+    assert attempts == [paths[0], paths[0]] and cancelled == ["job-1"]
+    assert first["capacity_retries"] == 1 and first["job_ids"] == ["job-2"]
+    assert second["error"]["code"] == "not_launched" and second["job_ids"] == []

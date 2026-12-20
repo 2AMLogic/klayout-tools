@@ -368,7 +368,7 @@ def test_scan_holds_a_stalled_member_for_its_retries_then_gives_up(
     assert entry["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
     assert "klt sim --cancel job-stuck" in entry["error"]["message"]
     assert "capacity_retries" not in entry
-    assert tracker.capacity_retry(1, True) == ([], None)
+    assert tracker.capacity_retry(1, "launch_refusal") == ([], None)
 
 
 def test_a_job_that_launches_after_the_request_ends_the_hold(tmp_path, monkeypatch):
@@ -395,7 +395,7 @@ def test_a_job_that_launches_after_the_request_ends_the_hold(tmp_path, monkeypat
         clock.now += 10.5
         sched._scan_stalled()
         assert sched.results == [None]
-    assert tracker.capacity_retry(1, True) == (["job-next"], 1)
+    assert tracker.capacity_retry(1, "launch_refusal") == (["job-next"], 1)
 
 
 def test_a_launch_after_the_hold_invalidates_the_timeout_retry():
@@ -406,9 +406,9 @@ def test_a_launch_after_the_hold_invalidates_the_timeout_retry():
     assert tracker.scan_stall(10.0, 900.0, 1).held
     tracker.on_state("slow", "running")
     tracker.on_job("new-pending")
-    assert tracker.capacity_retry(1, False) == ([], None)
+    assert tracker.capacity_retry(1, "poll_timeout") == ([], None)
     tracker.on_state("slow", "done")
-    assert tracker.capacity_retry(1, False) == ([], None)
+    assert tracker.capacity_retry(1, "poll_timeout") == ([], None)
 
 
 def test_one_scan_crossing_the_launch_deadline_keeps_the_retry(tmp_path):
@@ -423,7 +423,7 @@ def test_one_scan_crossing_the_launch_deadline_keeps_the_retry(tmp_path):
         assert sched.results == [None]
         sched._scan_stalled()
         assert sched.results == [None]
-    assert sched.trackers[0].capacity_retry(1, False) == (["stuck"], 1)
+    assert sched.trackers[0].capacity_retry(1, "poll_timeout") == (["stuck"], 1)
 
 
 def test_closing_during_capacity_backoff_prevents_the_next_run(tmp_path, monkeypatch):
@@ -476,3 +476,11 @@ def test_closing_during_capacity_backoff_prevents_the_next_run(tmp_path, monkeyp
     assert entry["job_ids"] == ["stuck"]
     manifest = json.loads((tmp_path / "set-manifest.json").read_text())
     assert manifest["requests"][0]["attempts"] == 1
+
+
+def test_reported_refusal_preserves_a_live_sibling_and_the_queued_job():
+    tracker = _ShardTracker()
+    tracker.on_job("queued")
+    tracker.on_state("live", "running")
+    assert tracker.capacity_retry(1, "reported_refusal") == ([], None)
+    assert tracker.outstanding_jobs == ["queued"]

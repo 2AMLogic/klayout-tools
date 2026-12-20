@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
@@ -39,6 +39,7 @@ class JobObserver:
     stall_retry_requested: Callable[[str], bool] | None = None
     #: Raises if the set closed this member while a shard was waiting to dispatch.
     admit_dispatch: Callable[[], None] | None = None
+    publication: Callable[[str], contextlib.AbstractContextManager[None]] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -76,6 +77,16 @@ def report_progress(
     print(f"klt sim: batch job {job_id}{label}: {state}", file=sys.stderr, flush=True)
 
 
+@contextlib.contextmanager
+def publication(job_id: str) -> Iterator[None]:
+    """Reserve a recovery ID while job.json is in flight, through registration."""
+    observer = current_job_observer()
+    reservation = observer.publication if observer is not None else None
+    with reservation(job_id) if reservation is not None else contextlib.nullcontext():
+        yield
+        notify_staged(job_id)
+
+
 def notify_staged(job_id: str) -> None:
     """Register the job as soon as its upload succeeds, before attempting launch."""
     observer = current_job_observer()
@@ -84,8 +95,7 @@ def notify_staged(job_id: str) -> None:
 
 
 def report_submitted(job_id: str) -> None:
-    """A job id now exists: tell this thread's observer, then report it."""
-    notify_staged(job_id)
+    """Announce the staged job on stderr."""
     report_progress(job_id, "submitted", current_job_observer())
 
 

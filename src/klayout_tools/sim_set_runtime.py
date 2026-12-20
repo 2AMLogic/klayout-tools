@@ -257,7 +257,7 @@ class _MemberScheduler:
                     return  # superseded: a replacement worker took this slot
                 self.results[index] = entry
                 self.cond.notify_all()
-                if self.trackers[index].withdrawal_failed:
+                if self.trackers[index].outstanding_jobs:
                     self._hold_replacement(index)
                     return
                 # Issue #6278: record this result and take the next member

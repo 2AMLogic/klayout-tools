@@ -1167,8 +1167,7 @@ def submit_job(
     runner: remote_transport.CommandRunner | None = None,
     progress: bool = True,
 ) -> None:
-    """Check set admission, upload inputs recursively, then publish job.json.
-    Shards use scoped AWS metadata defaults. Suppress progress for JSON stderr."""
+    """Upload inputs recursively, then publish and register the job descriptor."""
     sim_batch_observer.admit_dispatch()
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
@@ -1204,14 +1203,15 @@ def submit_job(
                 spec = replace(spec, image_profile=config.image_profile)
             json.dump(spec.to_job_json(), handle)
         spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json")
-        _run_checked(
-            run,
-            _aws_argv(config, *spec_copy, "--only-show-errors"),
-            _BATCH_AWS_TIMEOUT_S,
-            "aws s3 cp (job.json)",
-            classify=_classify_upload_failure,
-            redact=config.bucket,
-        )
+        with sim_batch_observer.publication(job_id):
+            _run_checked(
+                run,
+                _aws_argv(config, *spec_copy, "--only-show-errors"),
+                _BATCH_AWS_TIMEOUT_S,
+                "aws s3 cp (job.json)",
+                classify=_classify_upload_failure,
+                redact=config.bucket,
+            )
 
 
 def _ignore_phase(state: str) -> None:
