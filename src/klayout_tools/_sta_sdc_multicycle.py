@@ -24,10 +24,12 @@ def _selector(token: re.Match[str] | None, field: str) -> _Selector | None:
     if token is None:
         return None
     getter, getter_value, bare = token.groups()
-    if bare and re.fullmatch(r"\[[A-Za-z_]\w*\]", bare):
-        return None  # A standalone Tcl command such as [all_registers].
     value = getter_value or bare
     if not SELECTOR_CHARS.issuperset(value):
+        return None
+    # Preserve numeric bus bits such as bank/a[0]/Q. Other bracket forms
+    # may be Tcl command substitutions, even inside a getter argument.
+    if not re.fullmatch(r"[^\[\]]+(?:\[[0-9]+\][^\[\]]*)*", value):
         return None
     if getter == "get_ports":
         if field == "through":

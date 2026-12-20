@@ -93,6 +93,10 @@ def test_repeated_selection_and_optional_through(tmp_path):
         "-setup 2 -from a -through [get_ports y] -to x",
         "-setup 2 -from [get_ports a] -from b -to x",
         "-setup 2 -from [all_registers] -to x",
+        "-setup 2 -from [get_cells [sample_clock]] -to x",
+        "-setup 2 -from a -to [get_pins bank/[sample_clock]/D]",
+        "-setup 2 -from a -through [get_pins [sample_clock]] -to x",
+        "-setup 2 -from bank/[sample_clock] -to x",
         "-setup 2 -from a -from b -to x",
         "-setup -hold 2 -from a -to b",
         "-setup 0 -from a -to b",
@@ -295,6 +299,42 @@ def test_sdc_drift_distinguishes_explicit_ports_from_legacy_bare_selectors(tmp_p
         for line in _PLAIN_PAIR
     ]
     out = _drift(tmp_path, ports, entry)
+    assert out["status"] == "match" and not out["mismatches"] and not out["unchecked"]
+
+
+@pytest.mark.parametrize("side", ["from", "to"])
+@pytest.mark.parametrize(
+    "expression", ["[sample_clock]", "bus[sample_clock]", "[[sample_clock]]"]
+)
+def test_sdc_drift_computed_port_pair_is_unchecked(tmp_path, side, expression):
+    entry = {"from": "clk_in", "to": "ff", "setup": 2, "hold": 1}
+    pair = [
+        f"set_multicycle_path {n} -{bound} -from [get_cells clk_in] -to [get_cells ff]"
+        for n, bound in [(2, "setup"), (1, "hold")]
+    ]
+    name = entry.pop(side)
+    entry[f"{side}_port"] = name
+    lines = ["proc sample_clock {} {return " + name + "}"] + [
+        line.replace(f"-{side} [get_cells {name}]", f"-{side} [get_ports {expression}]")
+        for line in pair
+    ]
+    out = _drift(tmp_path, lines, entry)
+    assert out["status"] == "match" and out["mismatches"] == []
+    assert [(u["command"], u["line"]) for u in out["unchecked"]] == [
+        ("proc", 1),
+        ("set_multicycle_path", 2),
+        ("set_multicycle_path", 3),
+    ]
+
+
+def test_sdc_drift_matches_port_bus_bits(tmp_path):
+    entry = {"from_port": "clk_in[0]", "to_port": "out[1][2]", "setup": 2, "hold": 1}
+    lines = [
+        f"set_multicycle_path {n} -{bound} -from [get_ports clk_in[0]]"
+        " -to [get_ports out[1][2]]"
+        for n, bound in [(2, "setup"), (1, "hold")]
+    ]
+    out = _drift(tmp_path, lines, entry)
     assert out["status"] == "match" and not out["mismatches"] and not out["unchecked"]
 
 

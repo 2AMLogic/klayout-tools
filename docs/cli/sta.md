@@ -2318,6 +2318,9 @@ multiplier exactly. Specify one of `-setup` or `-hold`, both `-from` and
 `-to`, and optionally `-through`. Each selector can be a bare name,
 `[get_cells S]` or `[get_pins S]` using the same selector alphabet as the
 request. Explicit `[get_ports S]` is also supported for `-from` and `-to`.
+The reader accepts numeric bus indices such as `data[0]`. Other bracket
+forms, including command substitutions inside a getter argument, are
+reported as `unchecked`.
 Matching preserves the port versus cell/pin selector kind and name.
 Each missing, extra or changed
 side gets a mismatch with its selection, bound and both multiplier values.

@@ -138,8 +138,11 @@ now takes, per side, exactly one of `from` / `from_port` (resp. `to` /
 `to_port`) plus an optional `from_edge` / `to_edge` (`"rise"` | `"fall"`);
 `constraints.false_path_edges` is a new optional list of `{port, edge}` cuts;
 and the top-level `_comment` annotation `klt synthesize` and `klt
-place-and-route` accept is accepted too. Every request valid before is
-unchanged — byte-identical generated Tcl and response. An older `klt`
+place-and-route` accept is accepted too. Every previously valid request
+generates byte-identical Tcl. Responses may differ in `sdc_drift` when
+`sdc_check` is supplied. The reader now compares explicit
+`[get_ports S]` multicycle selectors and reports unsupported bracket forms
+as unchecked. An older `klt`
 rejects a new `multicycle_paths[]` key and a top-level `_comment` with the
 usual unknown-field error, but `constraints` has no unknown-key check, so it
 silently ignores `false_path_edges`; the response's `false_path_edges` echo
