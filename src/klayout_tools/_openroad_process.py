@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -61,8 +63,7 @@ def _termination_signals() -> Iterator[Callable[[], None]]:
 
 
 #: Seconds the driver waits for the engine before re-entering that wait
-#: (issue #9715). Not a stage deadline: every expiry is retried, so a stage
-#: may run for as long as it needs.
+#: (issue #9715). A caller's stage deadline can shorten this interval.
 #:
 #: CPython runs a Python-level signal handler only from the eval loop. The C
 #: handler just trips a flag, so a termination signal that arrives while the
@@ -75,8 +76,46 @@ def _termination_signals() -> Iterator[Callable[[], None]]:
 _WAIT_INTERVAL_S = 1.0
 
 
+def _linux_group_has_live_members(pgid: int) -> bool:
+    """Inspect the group when killpg(0) also sees unreaped zombies."""
+    try:
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    if os.getpgid(int(entry.name)) != pgid:
+                        continue
+                    with open(f"{entry.path}/stat", "rb") as stat:
+                        # comm can contain spaces or parentheses. Fields after
+                        # its closing parenthesis start at state (field 3).
+                        fields = stat.read().rsplit(b")", 1)[1].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue  # The process was reaped during the scan.
+                if int(fields[2]) != pgid:
+                    continue
+                # A zombie thread-group leader can still have live threads
+                # (num_threads, field 20).
+                if fields[0] not in (b"Z", b"X") or int(fields[17]) > 1:
+                    return True
+    except (OSError, IndexError, ValueError):
+        # If procfs cannot be inspected, keep the conservative killpg result.
+        return True
+    return False
+
+
+def _group_has_live_members(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # The group exists even if we lack permission to signal it.
+    return sys.platform != "linux" or _linux_group_has_live_members(pgid)
+
+
 def _communicate(
-    proc: subprocess.Popen,
+    proc: subprocess.Popen, deadline: float | None = None
 ) -> tuple[str | bytes | None, str | bytes | None]:
     """``proc.communicate()`` re-entered at every expiry of the wait interval.
 
@@ -87,17 +126,30 @@ def _communicate(
     the call that finally sees the engine exit returns the complete streams,
     file-backed or pipe-backed alike.
 
-    Only the expiry of the engine's own interval is retried: CPython tags it
-    with the interval or with the time left in it, never more. A
-    ``TimeoutExpired`` carrying a longer ``timeout`` is a runner's own
-    deadline and propagates to the stage's ``timed_out`` path.
+    A runner's own timeout or the stage deadline ends the wait. On POSIX a
+    bounded stage also waits for children still writing after their wrapper exited.
     """
     while True:
+        wait_s = _WAIT_INTERVAL_S
+        if deadline is not None:
+            wait_s = max(0.0, min(wait_s, deadline - time.monotonic()))
         try:
-            return proc.communicate(timeout=_WAIT_INTERVAL_S)
+            stdout, stderr = proc.communicate(timeout=wait_s)
+            break
         except subprocess.TimeoutExpired as exc:
-            if exc.timeout is None or exc.timeout > _WAIT_INTERVAL_S:
+            if exc.timeout is None or exc.timeout > wait_s:
                 raise
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+    # A successful communicate may wake at the deadline even when the
+    # process exited earlier. Check for remaining work before timing out.
+    if deadline is not None and os.name == "posix":
+        while _group_has_live_members(proc.pid):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, wait_s, stdout, stderr)
+            time.sleep(min(remaining, 0.05))
+    return stdout, stderr
 
 
 #: Seconds :func:`_kill_openroad_run` waits after the process-group SIGTERM
@@ -168,14 +220,15 @@ def _kill_openroad_run(
         _kill_container(container_id, invocation_id)
     try:
         proc.wait(timeout=_KILL_GRACE_S)
-        return
     except subprocess.TimeoutExpired:
         pass
+    # A reaped wrapper may still have children that ignored the group's SIGTERM.
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
-    try:
-        proc.wait(timeout=_KILL_GRACE_S)
-    except subprocess.TimeoutExpired:
-        pass
+    if proc.returncode is None:
+        try:
+            proc.wait(timeout=_KILL_GRACE_S)
+        except subprocess.TimeoutExpired:
+            pass

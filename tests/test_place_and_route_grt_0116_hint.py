@@ -32,6 +32,7 @@ from klayout_tools import place_and_route
 from klayout_tools.cli import main
 from klayout_tools.place_and_route_route_overflow import route_failure_congestion
 from test_place_and_route import (
+    _decode_tcl_path,
     _setup_success_env,
     _stub_openroad_success,
     _write,
@@ -58,11 +59,28 @@ _CONGESTION_REPORT_FIXTURE = (
     .resolve()
 )
 
-#: Where the route stage's generated script bakes the
-#: `-congestion_report_file` path (`place_and_route_script.py`).
-_CONGESTION_REPORT_PATH_RE = re.compile(
-    r"global_route -verbose -congestion_report_file (\S+)"
+#: The route stage's generated script hands `global_route` a Tcl *variable*
+#: for the `-congestion_report_file` path (`place_and_route_hints.py`'s
+#: `global_route_lines`, issue #10015), set to the literal path on its own
+#: earlier line so the
+#: object the engine aliases stays alive through every `repair_antennas`
+#: pass: ``set <var> <literal>`` then ``global_route -verbose
+#: -congestion_report_file $<var>``.
+_CONGESTION_REPORT_VAR_RE = re.compile(
+    r"^global_route -verbose -congestion_report_file \$(\S+)", re.MULTILINE
 )
+
+
+def _congestion_report_path(script_text: str) -> str | None:
+    """The path the generated script's ``global_route`` will report to, read
+    through its variable; ``None`` when the script names no report."""
+    var = _CONGESTION_REPORT_VAR_RE.search(script_text)
+    if var is None:
+        return None
+    set_line = re.search(rf"^set {re.escape(var[1])} (\S+)$", script_text, re.MULTILINE)
+    assert set_line is not None, f"script reads ${var[1]} without setting it"
+    return _decode_tcl_path(set_line[1])
+
 
 #: The fixture's worst overflow region (overflow 7), centred at (10.35,
 #: 38.0); the macro the CLI regression places at (0, 30) with SIZE 20x20
@@ -109,11 +127,13 @@ def _stub_openroad_route_failure(
                 fail_corner is None or fail_corner in Path(script_path).parts
             ):
                 if report_text is not None:
-                    match = _CONGESTION_REPORT_PATH_RE.search(
+                    report_path = _congestion_report_path(
                         Path(script_path).read_text(encoding="utf-8")
                     )
-                    assert match is not None, "no congestion_report_file in script"
-                    Path(match.group(1)).write_text(report_text, encoding="utf-8")
+                    assert report_path is not None, (
+                        "no congestion_report_file in script"
+                    )
+                    Path(report_path).write_text(report_text, encoding="utf-8")
                 return fake_completed(returncode=1, stdout=route_stdout)
         return succeeding(cmd, **kwargs)
 

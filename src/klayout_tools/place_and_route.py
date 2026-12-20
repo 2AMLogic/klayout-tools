@@ -134,6 +134,7 @@ from .place_and_route_gds_merge import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
 )
 from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
+from .place_and_route_hints import antenna_repair_failure
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -179,13 +180,7 @@ from .place_and_route_reports import (
     count_route_drc_violations as _count_route_drc_violations,
 )
 
-# The request-validation subsystem (issue #3699 split) lives in
-# `place_and_route_request.py`: the pure validators/resolvers that take a request
-# dict and return validated values or raise `PlaceAndRouteError`, plus that
-# exception and the validation-only tables. Still-referenced helpers are
-# re-exported (redundant `X as X` aliases, same convention as the blocks above
-# and below) so `klayout_tools.place_and_route.<name>` keeps resolving for the
-# CLI, `eval`, the batch backend and the test suite.
+# Preserve the request validator imports used by the CLI, eval and batch backend.
 from .place_and_route_request import (
     _PDN_PRESETS as _PDN_PRESETS,
 )
@@ -198,6 +193,7 @@ from .place_and_route_request import (
 from .place_and_route_request import (
     _macro_instance_port_connections as _macro_instance_port_connections,
 )
+from .place_and_route_request import _positive_number
 from .place_and_route_request import (
     _reject_unsupported_netlist_constructs as _reject_unsupported_netlist_constructs,
 )
@@ -456,6 +452,7 @@ _ALLOWED_REQUEST_KEYS = (
     "constraints",
     "seed",
     "threads",
+    "stage_timeout_s",
     "target_stage",
     "route_critical_nets_percentage",
     "placement_density",
@@ -494,6 +491,8 @@ def load_request(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
+    if "stage_timeout_s" in request:
+        _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
     _validate_outputs(request, request_path)
     return request
 
@@ -1111,8 +1110,7 @@ def _run_single_corner(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
         )
 
-        # Issue #4411: reuse a committed stage under `--resume`; always drop
-        # a stale record before (re)running so a crash mid-stage leaves none.
+        # Invalidate stale resume records before rerunning (#4411).
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
@@ -1141,8 +1139,7 @@ def _run_single_corner(
             stages[-1].setdefault("threads", 1)
             stages[-1].setdefault("clock_roots", [])
             engine_logs.extend(record["engine_logs"])
-            # Issue #7411: a resumed stage never runs here, so its own
-            # Liberty read survives only in its retained logs.
+            # Recover the resumed stage's Liberty warnings from its logs (#7411).
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
                 liberty_warning_lines, record["engine_logs"], output_dir
             )
@@ -1159,6 +1156,7 @@ def _run_single_corner(
             metrics_path,
             error_cls=PlaceAndRouteError,
             threads=threads,
+            timeout_s=request.get("stage_timeout_s"),
             engine_logs=engine_logs,
             repo_root=out_root,
         )
@@ -1166,6 +1164,7 @@ def _run_single_corner(
         with completed.diagnostics(PlaceAndRouteError):
             _check_detailed_placement(stage, completed)
             if completed.returncode != 0:
+                repair = antenna_repair_failure(stage, lines, script_path, completed)
                 raise _route_overflow.route_stage_failure(
                     _engine_error_message(
                         stage,
@@ -1174,10 +1173,11 @@ def _run_single_corner(
                         macros=macros,
                         pin_constraints=(io_spec or {}).get("pin_constraints"),
                         top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
+                        antenna_repair=repair,
                     )
                     + fence_failure_context(stage, groups),
                     _route_overflow.route_failure_congestion(
-                        stage, completed, output_dir, hdl_toplevel, macros
+                        stage, completed, output_dir, hdl_toplevel, macros, repair
                     ),
                 )
 
@@ -1189,8 +1189,7 @@ def _run_single_corner(
                 object_pairs_hook=route_metrics_object if stage == "route" else dict,
             )
             clock_roots = clocks.inventory(metrics)
-        # Issue #7411: this stage's own Liberty read (every stage script
-        # runs one) -- deduped against the stages already run.
+        # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
         )
