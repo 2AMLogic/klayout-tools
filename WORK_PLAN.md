@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-20T08:15:26Z (snapshot; compare against live labels)_
+_Generated: 2026-12-20T14:30:31Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -22,7 +22,7 @@ _None._
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
-- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them
+- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(held)*
 
 ## Ready
 
@@ -42,31 +42,26 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
-- **#9979**: sim decks (split): resume --submit-only from a partially launched shard map, reusing the corner contract
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs
-- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them
-- **#10004**: [Epic #8890] Phase 4: model routing space and pin access in packing search
-- **#10010**: place-and-route: diagnose excluded standard-cell pin access before detailed routing
-- **#10026**: klt sim: options.waveform_vectors cannot name a .save @dev[param] device current, and the failed write is silent (waveform: null, status pass, no diagnostic)
-- **#10029**: klt netlist: stock devices/ symbols are unresolved with a resolved PDK and no project rcfile
+- **#10032**: Sky130 curated DRC can report clean with applicable thick-oxide or MiM checks unmodeled
+- **#10034**: place-and-route: no way to declare a generated clock, so a divider-derived clock domain gets no CTS and no timing repair
+- **#10035**: sta: a generated clock on a divider register's output has no source latency (STA-1062) and the request cannot supply one
+- **#10036**: sta: no edge-specific multicycle or false path, and exception selectors cannot name top-level ports, so a clock-as-data sampler cannot be constrained
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
-- **#10018**: feat: model routing space and pin access in the macro-packing search
-- **#10019**: feat: warn when the signal range closes standard-cell pin access
-- **#10025**: fix: verify global routing detours around blocked macro interiors
-- **#10027**: feat: resume partially launched split deck submissions
-- **#10028**: fix: sim waveform_vectors accepts device currents; failed writes warn
-- **#10030**: fix(netlist): add xschem's stock devices library to the search path
+- **#9994**: fix: re-submit stalled batch-set members under --capacity-retries
+- **#10043**: feat: qualify sta timing exceptions by port and edge
+- **#10045**: feat: set sta generated-clock source latency and surface STA-1062
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#10040**: fix(drc): report sky130 thick-oxide and MiM runs as clean_partial — closes #10032
 
 ## Proposed
 
@@ -92,19 +87,17 @@ Issues carrying `loom:curated`.
 - **#9372**: extract: parasitics_compute, not device recognition, is the ~28 min of the post_route_spef extraction on a macro + filler top *(curated)* *(held)*
 - **#9785**: Speed up GF180 Metal1 enclosure checks on dense routed layouts *(curated)* *(held)*
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
-- **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)* *(held)*
+- **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)*
 - **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
-- **#9979**: sim decks (split): resume --submit-only from a partially launched shard map, reusing the corner contract *(curated)*
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs *(curated)*
-- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(curated)*
-- **#10010**: place-and-route: diagnose excluded standard-cell pin access before detailed routing *(curated)*
-- **#10026**: klt sim: options.waveform_vectors cannot name a .save @dev[param] device current, and the failed write is silent (waveform: null, status pass, no diagnostic) *(curated)*
-- **#10029**: klt netlist: stock devices/ symbols are unresolved with a resolved PDK and no project rcfile *(curated)*
+- **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(curated)* *(held)*
+- **#10032**: Sky130 curated DRC can report clean with applicable thick-oxide or MiM checks unmodeled *(curated)*
+- **#10035**: sta: a generated clock on a divider register's output has no source latency (STA-1062) and the request cannot supply one *(curated)*
+- **#10036**: sta: no edge-specific multicycle or false path, and exception selectors cannot name top-level ports, so a clock-as-data sampler cannot be constrained *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
-- **#10005**: [Epic #8890] Phase 4: validate candidate floorplans through real routing *(architect)* *(held)*
 
 ## Epics
 
@@ -119,11 +112,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 8 |
-| Held, no other bucket | 26 |
-| PRs awaiting review | 7 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 28 |
-| Architect / Hermit proposals | 2 |
+| In Progress (`loom:building`) | 6 |
+| Held, no other bucket | 25 |
+| PRs awaiting review | 4 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 27 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
