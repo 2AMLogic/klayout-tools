@@ -443,13 +443,15 @@ def resumable_job(
     mismatch -> ``None`` (submit afresh; never attach stale results). A
     recorded ``netlist_closure`` (issue #8400) that differs from the supplied
     key is such a mismatch; a receipt without the field is an older one."""
-    if not resume:
+    from .sim_batch_observer import capacity_retry_report, is_retired_job
+
+    if not resume or capacity_retry_report() is not None:
         return None
     receipt = _read_receipt(artifacts_dir)
     if receipt is None:
         return None
     job_id = receipt.get("job_id")
-    if not isinstance(job_id, str) or not job_id:
+    if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):
         return None
     if receipt.get("netlist_sha256", netlist_sha256) != netlist_sha256:
         return None

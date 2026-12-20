@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import sim_batch_pdk
+from . import sim_batch_observer, sim_batch_pdk
 from .sim_errors import SimError
 
 
@@ -24,7 +24,7 @@ def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
     combined with a required PDK revision match (issue #9399) -- a completion
     record does not say which PDK revision its worker used, so a skipped unit
     could not be graded."""
-    if not resume:
+    if not resume or sim_batch_observer.capacity_retry_report() is not None:
         return
     if backend == "remote":
         raise SimError(
@@ -93,7 +93,44 @@ def _apply_resume(
         "resumed_units": len(resumed),
         "resumed_ids": [units[index]["id"] for index in sorted(resumed)],
     }
+    if (previous := sim_batch_observer.capacity_retry_report()) is not None:
+        _merge_retry_shards(report, previous, resumed)
     return report
+
+
+def retry_slices(
+    previous: dict[str, Any], pending: list[dict[str, Any]]
+) -> list[list[dict[str, Any]]]:
+    """Retain the original partition for withdrawn deck shards."""
+    by_id = {unit["id"]: unit for unit in pending}
+    slices = [
+        [by_id[unit] for unit in row["unit_ids"]]
+        for row in previous["environment"]["remote"]["shards"]
+        if set(row["unit_ids"]) <= by_id.keys()
+    ]
+    if {unit["id"] for chunk in slices for unit in chunk} != by_id.keys():
+        raise SimError(
+            "capacity retry could not identify the original unfinished deck shards"
+        )
+    return slices
+
+
+def _merge_retry_shards(
+    report: dict[str, Any],
+    previous: dict[str, Any],
+    resumed: dict[int, dict[str, Any]],
+) -> None:
+    """Keep the collected shards' job identities and worker provenance."""
+    retained = {unit["id"] for unit in resumed.values()}
+    remote = report["environment"]["remote"]
+    shards = [
+        row
+        for row in previous["environment"]["remote"]["shards"]
+        if set(row["unit_ids"]) <= retained
+    ] + remote["shards"]
+    remote.update(
+        shards=sorted(shards, key=lambda row: row["index"]), shard_count=len(shards)
+    )
 
 
 def _recount(report: dict[str, Any]) -> None:
@@ -133,6 +170,16 @@ def _resolve_resumed(
     index -> completion record for every unit that can be skipped."""
     from .sim import _probe_engine_version
 
+    if (previous := sim_batch_observer.capacity_retry_report()) is not None:
+        retained = {
+            unit["id"]: unit
+            for unit in sim_batch_observer.retained_retry_units(previous, "units")
+        }
+        return {
+            index: {**retained[unit["id"]], "resumed": True}
+            for index, unit in enumerate(units)
+            if unit["id"] in retained
+        }
     if backend == "remote":
         raise SimError(
             "options.resume is not yet supported for backend 'remote' -- "

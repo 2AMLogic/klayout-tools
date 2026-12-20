@@ -72,6 +72,10 @@ def plan_slices(
     """Balanced contiguous slices of ``units`` under the request's
     ``max_units_per_job``; a single slice (no split) when it is unset or the
     list already fits."""
+    if (previous := sim_batch_observer.capacity_retry_report()) is not None:
+        from .sim_decks_resume import retry_slices
+
+        return retry_slices(previous, units)
     config = _plan_config(request, units)
     cap = config.max_units_per_job
     if cap is None or len(units) <= cap:
@@ -218,6 +222,15 @@ def run_split(
             SLICES_KEY: [ids for _i, ids, *_rest in prepared],
         },
     )
+    if sim_batch_observer.capacity_retry_report() is not None:
+        # Preserve the completed rows and replace only the refused slices.
+        document = _load_shard_map(request, manifest.path)
+        manifest = DeckShardManifest.from_document(manifest.path, document)
+        indexes = {tuple(ids): i for i, ids in enumerate(document[SLICES_KEY])}
+        prepared = [
+            (indexes[tuple(ids)], ids, config, spec, worker)
+            for _index, ids, config, spec, worker in prepared
+        ]
     for index, ids, *_rest in prepared:
         manifest.record(index, sim_batch.new_job_id(), units_digest(ids))
     print(

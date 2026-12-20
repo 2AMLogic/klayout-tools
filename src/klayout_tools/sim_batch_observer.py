@@ -126,6 +126,9 @@ class JobObserver:
     on_inventory: Callable[[BatchConfig, set[str]], bool] | None = None
     #: Whether the shared inventory has seen this specific job before attachment.
     was_listed: Callable[[BatchConfig, str], bool] | None = None
+    #: Results from this member's previous attempt, available without re-reading S3.
+    retry_report: dict[str, Any] | None = None
+    retired_job: Callable[[str], bool] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -154,6 +157,61 @@ def admit_dispatch() -> None:
         observer.admit_dispatch()
 
 
+_ATTACHED_LAUNCH_CHECK: contextvars.ContextVar[Callable[[], None] | None] = (
+    contextvars.ContextVar("klt_attached_launch_check", default=None)
+)
+
+
+@contextlib.contextmanager
+def guard_attached_launch(check: Callable[[], None]) -> Iterator[None]:
+    """Keep a job-specific admission check through the subprocess slot wait."""
+    token = _ATTACHED_LAUNCH_CHECK.set(check)
+    try:
+        yield
+    finally:
+        _ATTACHED_LAUNCH_CHECK.reset(token)
+
+
+def admit_launch() -> None:
+    admit_dispatch()
+    if check := _ATTACHED_LAUNCH_CHECK.get():
+        check()
+
+
+def is_retired_job(job_id: str) -> bool:
+    observer = current_job_observer()
+    return bool(observer and observer.retired_job and observer.retired_job(job_id))
+
+
+def capacity_retry_report() -> dict[str, Any] | None:
+    observer = current_job_observer()
+    return observer.retry_report if observer is not None else None
+
+
+def retained_retry_units(report: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """Reuse the previous report's units except those reporting a capacity stall."""
+    from .sim_batch_contract import (
+        BATCH_CONCURRENCY_CAP_CODE,
+        BATCH_NO_CAPACITY_CODE,
+        BATCH_POLL_TIMEOUT_CODE,
+    )
+
+    retry_codes = {
+        BATCH_CONCURRENCY_CAP_CODE,
+        BATCH_NO_CAPACITY_CODE,
+        BATCH_POLL_TIMEOUT_CODE,
+    }
+    return [
+        unit
+        for unit in report.get(key, ())
+        if not any(
+            diagnostic.get(field) in retry_codes
+            for diagnostic in unit.get("diagnostics", ())
+            for field in ("code", "cause_code")
+        )
+    ]
+
+
 def ignore_phase(state: str) -> None:
     """The launch phase callback when there is no shard map."""
 
@@ -164,7 +222,7 @@ def launch_phase(on_phase: Callable[[str], None]) -> Iterator[None]:
     admit_dispatch()
     on_phase("launching")
     try:
-        admit_dispatch()
+        admit_launch()
         yield
     except ShardDispatchClosed:
         on_phase("launch_skipped")

@@ -165,11 +165,14 @@ def _launch_attached_if_unlaunched(
     def identified() -> bool:
         return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
 
-    def gated(state: str) -> None:
-        # ``launch_job`` reports "launching" before every paid command, also
-        # after a refusal's backoff, when a sibling may have listed the instance.
-        if state == "launching" and identified():
+    def check_allocation() -> None:
+        if identified():
             raise _AllocationIdentified
+
+    def gated(state: str) -> None:
+        # Recheck before recording every launch phase, including after backoff.
+        if state == "launching":
+            check_allocation()
         notify(state)
 
     run = runner if runner is not None else _run_subprocess
@@ -180,9 +183,10 @@ def _launch_attached_if_unlaunched(
     if admit_dispatch is not None:
         admit_dispatch()
     try:
-        observed = launch_job(
-            config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
-        )
+        with sim_batch_observer.guard_attached_launch(check_allocation):
+            observed = launch_job(
+                config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
+            )
     except _AllocationIdentified:
         notify("launched")  # keep polling the original job; never launch it again
         return None, None

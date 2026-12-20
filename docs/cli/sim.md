@@ -2484,14 +2484,17 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   returned or the shard attaches later and subsequent inventories omit it.
   This includes launches made by `--submit-only` and by a shard retry. A
   re-attached shard checks that evidence again before every paid launch
-  attempt, including after a capacity refusal's backoff, and keeps polling
-  the original job once an instance has been identified.
+  attempt, including after a capacity refusal's backoff and after waiting for
+  a subprocess slot, and keeps polling the original job once an instance has
+  been identified.
   On `--resume` the worker keeps a
   confirmed job even if its harness still reports `pending` or the fleet
   inventory temporarily omits its instance.
   After each shard cancellation, the worker rechecks the next shard before
   cancelling it. If that shard has started, the member keeps its job ID for
-  recovery and stops the retry.
+  recovery and stops the retry. When a sharded corner or deck request has
+  collected results from a completed sibling, the next pass reuses those
+  results and submits only the unfinished units.
   If the state or fleet inventory is unreadable, the worker preserves the
   job and keeps its ID in the member entry. Before each re-submit the
   worker requires a provisioner with an atomic `cancel-queued <job id> --apply`
@@ -2505,7 +2508,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   verified. Against a provisioner whose parser answers `unknown argument:
   cancel-queued` (error code `batch_cancel_unsupported`) a member whose run
   raised a capacity refusal is still re-submitted, as before this verb, and
-  the refused job stays queued for `klt sim --cancel <job id>`. A returned
+  the refused job stays queued for `klt sim --cancel <job id>`. Cleanup of
+  that earlier job does not consume or veto a later retry. A returned
   report that carried a refusal or a poll timeout ends the pass instead. Either
   way a notice on stderr names the jobs left queued, and the member retains
   the outstanding IDs.

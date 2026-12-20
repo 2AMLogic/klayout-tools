@@ -1699,10 +1699,10 @@ def _run_decks_batch_pending(
             entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
         ],
     }
-    from . import sim_decks_batch, sim_decks_split
+    from . import sim_batch_observer, sim_decks_batch, sim_decks_split
 
     slices = sim_decks_split.plan_slices(pending_request, pending)
-    if len(slices) > 1:
+    if len(slices) > 1 or sim_batch_observer.capacity_retry_report() is not None:
         return sim_decks_split.run_split(
             request,
             pending_request,

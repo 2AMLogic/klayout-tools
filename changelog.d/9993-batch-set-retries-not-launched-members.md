@@ -33,8 +33,12 @@
   job IDs, with a notice on stderr either way. The recovery message says
   `--capacity-retries` withdraws the job itself only against a provisioner
   that supports it. A re-attached job's allocation evidence is checked before
-  every paid launch attempt, including after a refusal's backoff. An
-  interruption during backoff leaves the retry unspent. A capacity code raised by the run cancels the job the
+  every paid launch attempt, including after a refusal's backoff and after
+  waiting for a subprocess slot. Re-submission of split decks or corners
+  preserves collected sibling results and dispatches only unfinished units.
+  Manual cleanup of a previous capacity-refused job on an older provisioner
+  leaves later retry passes available. An interruption during backoff leaves
+  the retry unspent. A capacity code raised by the run cancels the job the
   refused launch left queued the same way. When the set closes a member,
   queued shards stop before publishing a job or launching it, including with
   retries disabled. If a descriptor upload is already in flight, its job ID

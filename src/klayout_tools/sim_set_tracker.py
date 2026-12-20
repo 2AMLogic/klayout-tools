@@ -59,6 +59,7 @@ class _ShardTracker:
         self._allocation_records: dict[str, AllocationRecord] = {}
         self._publishing: set[str] = set()
         self._historical_jobs: set[str] = set()
+        self._retired_jobs: set[str] = set()
         self._retries_spent = 0
         self._stall_request: tuple[str, float] | None = None
         self._outstanding: list[str] = []
@@ -94,6 +95,7 @@ class _ShardTracker:
             on_inventory=self.on_inventory,
             was_listed=self.was_listed,
             on_attached=record_job if capacity_retries else None,
+            retired_job=self.retired_job,
         )
 
     def on_job(self, job_id: str) -> None:
@@ -220,11 +222,7 @@ class _ShardTracker:
                 job["error"] = {"message": error["message"], "code": error.get("code")}
 
     def on_awaiting_retry(self, job_id: str, awaiting: bool) -> None:
-        """Issue #9725: the fleet refused this job's launch for capacity and a
-        capacity-retry pass can still re-launch it (``awaiting``), or it has
-        launched. Such a job is waiting on that pass, not stalled, so
-        :meth:`stalled_job` skips it; its pending window restarts once it
-        launches."""
+        """Pause the stall clock during an in-request capacity retry (#9725)."""
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None or job.get("awaiting_retry", False) == awaiting:
@@ -282,9 +280,7 @@ class _ShardTracker:
             return self._stalled_job(self._clock(), budget_s, include_acknowledged=True)
 
     def pending_job(self) -> str | None:
-        """A job id last seen ``pending``, in first-sight order (issue
-        #5849). Last *seen*: once the member's worker stops observing (its
-        ``run`` returned), the frozen state is what the gate acts on."""
+        """First job last seen pending, even after its worker returns (#5849)."""
         with self._lock:
             for job_id, job in self._jobs.items():
                 if job["last_state"] == "pending":
@@ -311,14 +307,12 @@ class _ShardTracker:
     def capacity_retry(
         self, limit: int, signal: RetrySignal, budget_s: float | None = None
     ) -> tuple[list[str], int | None]:
-        """Plan a replacement after the run returns, without spending the pass.
-        A timeout can arrive before the scheduler scans an expired budget.
-        A capacity refusal can precede the scan or even job registration."""
+        """Plan a replacement without spending the pass, even before a scan."""
         with self._lock:
             if self._closed or not limit:
                 return [], None
             pending = [
-                j for j, job in self._jobs.items() if job["last_state"] == "pending"
+                j for j, job in self._active_jobs() if job["last_state"] == "pending"
             ]
             refused = signal != "poll_timeout"
             if self._retries_spent >= limit or not self._can_retry(refused, budget_s):
@@ -421,12 +415,21 @@ class _ShardTracker:
             with self._lock:
                 self._publishing.remove(job_id)
 
-    def _active_jobs(self) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Jobs relevant to dispatch, excluding jobs replaced during resume.
+    def retire_for_retry(self, job_ids: list[str], *, queued: bool = False) -> None:
+        """Exclude replaced attempts from resume, keeping their last observed state."""
+        with self._lock:
+            self._retired_jobs.update(job_ids)
+            if queued:
+                self._historical_jobs.update(job_ids)
+                for job_id in job_ids:
+                    self._jobs[job_id]["awaiting_retry"] = True
 
-        A subsequent state change makes a historical job active again.
-        The caller holds the tracker lock.
-        """
+    def retired_job(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._retired_jobs
+
+    def _active_jobs(self) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Jobs relevant to dispatch (lock held). A new state can revive history."""
         return (
             (job_id, job)
             for job_id, job in self._jobs.items()
@@ -453,9 +456,7 @@ class _ShardTracker:
             return self._retries_spent
 
     def close(self) -> None:
-        """Issue #9993 (the set, finishing a member whose worker is still
-        running): the worker's late outcome is discarded, so it must never
-        re-submit the member, whatever its ``run`` ends with."""
+        """Forbid late dispatch after the scheduler finishes this member."""
         with self._lock:
             self._closed = True
             for job_id in sorted(self._publishing):

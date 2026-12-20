@@ -21,7 +21,13 @@ from . import sim_batch
 
 def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
     """Ignore the stale tail older clients left beyond the stored host count."""
-    return [entry for entry in document["shards"] if 0 <= int(entry["index"]) < hosts]
+    from .sim_batch_observer import is_retired_job
+
+    return [
+        entry
+        for entry in document["shards"]
+        if 0 <= int(entry["index"]) < hosts and not is_retired_job(entry["job_id"])
+    ]
 
 
 #: The fields recording which request a shard map's shards were submitted

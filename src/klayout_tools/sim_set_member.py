@@ -19,7 +19,7 @@ refused for capacity: one whose ``run`` raised ``batch_no_capacity`` /
 ``--wait-for-capacity`` budget -- the same refusal, seen by the set's scan
 before the launch gave up. Either way the member's own worker cancels the
 job left queued (the fleet must confirm a queued-only withdrawal), then submits
-the request again, up to N more times with doubling backoff.
+the unfinished units again, up to N more times with doubling backoff.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from .sim_batch_contract import (
     BATCH_POLL_TIMEOUT_CODE,
     CANCELLED_STATE,
 )
+from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
@@ -249,8 +250,17 @@ def _reported_stall_code(report: dict[str, Any]) -> str | None:
     return None
 
 
+def _partial_report(report: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep a partial result for the next attempt only when it has reusable units."""
+    return (
+        report
+        if any(retained_retry_units(report, key) for key in ("corners", "units"))
+        else None
+    )
+
+
 def run_with_capacity_retries(
-    attempt: Callable[[bool], dict[str, Any]],
+    attempt: Callable[[bool, dict[str, Any] | None], dict[str, Any]],
     tracker: _ShardTracker,
     limit: int,
     path: str,
@@ -260,9 +270,10 @@ def run_with_capacity_retries(
 ) -> dict[str, Any]:
     """Retry a launch refusal or a report that confirms the scheduler's stall."""
     capacity_retry = False
+    previous_report = None
     while True:
         try:
-            report = attempt(capacity_retry)
+            report = attempt(capacity_retry, previous_report)
         except SimError as exc:
             if exc.code not in CAPACITY_CODES:
                 raise
@@ -290,6 +301,7 @@ def run_with_capacity_retries(
                 if signal == "poll_timeout":
                     _raise_exhausted_stall(path, tracker, limit, budget_s)
                 return report
+            previous_report = _partial_report(report)
 
         backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (number - 1)
         _announce_capacity_retry(path, pending, code, budget_s, number, limit, backoff)
@@ -351,6 +363,7 @@ def _withdraw_for_retry(
                 code=getattr(cause, "code", None) or "batch_cancel_failed",
             ) from cause
         tracker.on_state(job_id, CANCELLED_STATE)
+        tracker.retire_for_retry([job_id])
     return pending, number
 
 
@@ -391,8 +404,7 @@ def _without_withdrawal(
     if not refused:
         tracker.hold_pending(left)
         return left, None
-    for job_id in left:
-        tracker.on_awaiting_retry(job_id, True)
+    tracker.retire_for_retry(left, queued=True)
     return pending[:index], number
 
 

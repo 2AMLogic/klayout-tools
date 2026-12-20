@@ -1127,7 +1127,7 @@ def _run_subprocess(
     env = sim_batch_transport.subprocess_env()
     with _SPAWN_SEMAPHORE:
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
-            sim_batch_observer.admit_dispatch()
+            sim_batch_observer.admit_launch()
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout_s, env=env
         )
@@ -3026,7 +3026,7 @@ def _run_batch(
     job_ceiling, effective_hosts = plan_batch_job(
         config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
     )
-    if effective_hosts > 1:
+    if effective_hosts > 1 or sim_batch_observer.capacity_retry_report() is not None:
         try:
             corners, engine_version, environment = _run_batch_fleet(
                 corner_points=corner_points,

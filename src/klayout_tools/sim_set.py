@@ -36,6 +36,7 @@ import os
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -181,7 +182,9 @@ def _run_one(
         record(job_id)
         tracker.on_job(job_id)
 
-    def run_attempt(capacity_retry: bool) -> dict[str, Any]:
+    def run_attempt(
+        capacity_retry: bool, previous_report: dict[str, Any] | None
+    ) -> dict[str, Any]:
         nonlocal attempt
         if spent := tracker.start_attempt(
             capacity_retry=capacity_retry,
@@ -192,12 +195,19 @@ def _run_one(
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
         observer = tracker.observer(path, _on_job, capacity_retries, launch_budget_s)
+        observer = replace(
+            observer, retry_report=previous_report if run is run_sim else None
+        )
         with observe_batch_jobs(observer):
             return member_run(
                 path,
                 artifacts_dir=directory,
                 backend="batch",
-                **attempt_kwargs(attach or {}, run_kwargs, resuming),
+                **attempt_kwargs(
+                    attach or {},
+                    run_kwargs,
+                    resuming or observer.retry_report is not None,
+                ),
             )
 
     try:
