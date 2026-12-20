@@ -35,6 +35,7 @@ from typing import Any, cast
 from . import (
     _batch_common,
     sim_batch,
+    sim_batch_observer,
     sim_batch_plan,
     sim_batch_shards,
     sim_batch_transport,
@@ -47,7 +48,6 @@ from . import (
 )
 from .sim_batch_cancel import terminal_or_cancelled
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
-from .sim_batch_observer import current_job_observer, notify_staged, observe_batch_jobs
 from .sim_decks_split_failure import (
     RunnerVersionRefusal,
     failure_report,
@@ -233,7 +233,7 @@ def run_split(
     refusal = RunnerVersionRefusal()
     watch = sim_batch._CapacityWatch(len(prepared))
 
-    @observe_batch_jobs(current_job_observer())
+    @sim_batch_observer.observe_batch_jobs(sim_batch_observer.current_job_observer())
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
         index, ids, config, spec, worker = item
         job_id = manifest.planned_job_id(index) or sim_batch.new_job_id()
@@ -252,7 +252,7 @@ def run_split(
         try:
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.submit_job(config, job_id, spec)
-                notify_staged(job_id)
+                sim_batch_observer.notify_staged(job_id)
                 manifest.mark(index, "submitted")
                 observed = watch.launch(
                     config, job_id, index, on_phase=partial(manifest.mark, index)
@@ -415,10 +415,13 @@ def _attach_shard(
                 )
             except Exception:  # An unreadable status is "unknown".
                 status = None
-            # Treat a confirmed cancellation as final before reading job.json
-            # or checking whether this client ever launched the shard.
-            status = terminal_or_cancelled(job_id, status or {})
-            state = str(status.get("state") or "unknown")
+            # Keep terminal IDs in the set's observations, including a
+            # cancellation that ends collection before polling or reading job.json.
+            state = str((status or {}).get("state") or "unknown")
+            on_state = sim_batch_observer.observed_state_hook(job_id)
+            if on_state is not None and state in sim_batch.BATCH_TERMINAL_STATES:
+                on_state(state)
+            terminal_or_cancelled(job_id, status or {})
             if entry.get("state") == "submitted":
                 state = "unlaunched"
             if state not in sim_batch.BATCH_TERMINAL_STATES:
