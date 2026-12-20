@@ -1,13 +1,10 @@
-"""sg13g2 curated-deck disclosure registry: the DRM rule families the deck
-does not model (issue #9998).
+"""sg13g2 disclosures for the DRM rule families selected in issue #9998.
 
-:mod:`.sg13g2_unmodeled` lists the pad/latch-up, BEOL and Cont-endcap ids the
-curated deck does not transcribe. This sibling completes that deck-static list
-with the remaining families of IHP-Open-PDK v0.3.0's layout rules (``SG13G2
-Layout Rules`` rev. 0.4, 2024-12-19, ``ihp-sg13g2/libs.doc/doc/
-SG13G2_os_layout_rules.pdf``) that the deck neither modelled nor named, so a
-``clean`` verdict says what it did not evaluate. Nothing here is enforced:
-every id is a statement about the deck, listed whatever the stream draws.
+This module extends the deck-wide disclosures in :mod:`.sg13g2_unmodeled`
+with rule IDs from IHP-Open-PDK v0.3.0
+(``SG13G2 Layout Rules`` rev. 0.4, 2024-12-19,
+``ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf``). The curated deck
+lists these IDs for every layout.
 
 Every id below is an ``.output(...)`` category string (for ``density.drc``, the
 rule-name argument of ``output_*_density_violation``) of one of the four
@@ -36,13 +33,11 @@ checked" by the DRM. Remove an id here when its rule is added.
 from __future__ import annotations
 
 #: 5.1 NWell, ``feol/5_1_nwell.drc``: 1.80 um between NWell regions of
-#: *different nets* (``drc_rules['NW_b1']``). ``DECK``'s ``nwell.space.1`` is
-#: the same-net ``NW.b`` minimum; ``NW.b1`` compares net labels
-#: (``nwell_nets.space(..., props_ne)``), which this engine has no net-aware
-#: spacing check for. It also stays in ``UNCHECKED_RULES``, so a stream that
-#: draws NWell keeps its per-layout warning under
-#: ``coverage.unchecked_rules``; this entry makes the omission deck-static
-#: like every other id here. Connectivity rule, skipped by the precheck set.
+#: *different nets* (``drc_rules['NW_b1']``). The foundry runset compares
+#: extracted net identities (``nwell_nets.space(..., props_ne)``) outside
+#: the precheck set. The curated sg13g2 deck checks the geometric 0.62 um
+#: minimum with ``nwell.space.1`` and omits the different-net check.
+#: ``UNCHECKED_RULES`` also reports ``NW.b1`` whenever a stream draws NWell.
 _NET_AWARE_WELL_UNMODELED_RULES: tuple[str, ...] = ("NW.b1",)
 
 #: 5.6 Activ:filler.

@@ -5838,8 +5838,8 @@ flagging the straight-edge contact the runset allows. The deck's
 flush with two adjacent Metal1 edges reads `clean` and the report names the
 endcap check it was not measured against.
 
-sg13g2 also discloses the remaining rule families of layout rules rev. 0.4 that
-the deck neither models nor named anywhere else (issue #9998): Passiv
+The sg13g2 disclosures also cover the rule families selected in issue #9998
+from the IHP layout rules (rev. 0.4). These include the Passiv rules
 `Pas.a`–`Pas.c` (5.27); the seal-ring rules (6.10 — `Seal.a_*`, `Seal.b_*` and
 `Seal.f.*`, one per EdgeSeal layer: Activ, pSD, Metal1–Metal5, TopMetal1,
 TopMetal2; `Seal.c`–`Seal.c3`, `Seal.d.*`, `Seal.e`, `Seal.k`–`Seal.n`); metal
@@ -5857,22 +5857,23 @@ each family and which of the PDK's own switches gates it: the precheck subset,
 recommended-only, `$fillerRules`, the unverified "extra" runset
 (`sg13g2_maximal.drc`), or the antenna deck, which the PDK's `run_drc.py`
 runs only with `--antenna`. The 184 ids bring `coverage.unmodeled_rules` to
-230 on every sg13g2 report.
+230 on every sg13g2 report. Other foundry rules, including Metal1 density
+(`M1.j`) and Metal1 filler width (`M1Fil.a1`), remain outside this list.
 
-`NW.b1` is the one id on both disclosure surfaces. It needs the wells' net
-labels, which this engine has no net-aware spacing check for, so it keeps its
-place in the deck's `unchecked_rules`: a stream that draws NWell lists it under
-`coverage.unchecked_rules` with its 1.80 um threshold (the same-net `NW.b`
-that `nwell.space.1` checks is 0.62 um), and a stream that draws no NWell lists
-nothing there — while `unmodeled_rules` names it either way.
+`NW.b1` requires 1.80 um between NWells on different nets. The foundry
+runset uses connectivity to distinguish the wells, even when they have no
+text labels. The curated sg13g2 deck checks only geometric well spacing
+(`nwell.space.1`, 0.62 um). It always lists `NW.b1` in `unmodeled_rules`
+and also lists it in `coverage.unchecked_rules` when the layout draws NWell.
+The sg13cmos5l deck uses the engine's `net_space` check for its own `NW.b1`.
 
-A 3 x 3 um Passiv opening in a 5 x 5 um TopMetal2 plate (`Pas.c` needs 2.10 um
-of enclosure), a 40 x 40 um Metal1 plate with no slit (`Slt.c.M1`), or a
-0.15 um GatPoly gate over Activ inside ThickGateOx (`Gat.a3`, 0.45 um) each
-reads `clean` with zero violations and names the rule it was not measured
-against. The disclosure adds no check: `klt deck hash --deck sg13g2` reports
-the same `content_hash` as before, `enforced_rules` stays 68, and `status`, the
-exit code and the report schema are unchanged.
+Inside a closed EdgeSeal ring (39/0), a 3 x 3 um Passiv opening centered in
+a 5 x 5 um TopMetal2 plate has only 1.00 um of enclosure. The foundry check
+requires 2.10 um there (`Pas.c`). The curated deck reports that layout, a
+40 x 40 um Metal1 plate with no slit (`Slt.c.M1`), and a 0.15 um GatPoly gate
+over Activ inside ThickGateOx (`Gat.a3`, 0.45 um) as `clean` with zero
+violations. Each report lists the omitted rules. The deck still enforces 68
+rules and retains its `content_hash`, verdicts, exit codes and report schema.
 
 `--engine klayout` fills the field too, but only when the `--deck-file` is
 byte-identical (sha256) to the packaged `asap7.drc`: it then lists every id

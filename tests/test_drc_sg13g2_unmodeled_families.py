@@ -1,14 +1,9 @@
 """sg13g2 DRM-family coverage regression pins (issue #9998).
 
-The curated deck neither modelled nor named the rest of IHP-Open-PDK v0.3.0's
-layout rules: Passiv, the seal ring, metal slits, antenna, ThickGateOxide, the
-3.3 V gate lengths, net-aware well spacing, top-metal density and the
-Activ/GatPoly/TopMetal fillers. `decks/sg13g2_unmodeled_families.py` now lists
-every id of those families in `UNMODELED_RULES`, so a `clean` verdict says what
-it did not evaluate. The exact-set regression itself stays in
-`test_drc_sg13g2_unmodeled.py`; these are the pins that need a stream which
-breaks one of the rules, that check each family against its own spelling, or
-that `NW.b1` alone must keep on both disclosure surfaces.
+Each layout in `_DRM_FAMILY_FIXTURES` violates a named IHP-Open-PDK v0.3.0
+rule from issue #9998. The curated deck reports these layouts as clean and
+lists the omitted rules. The tests also check that each family contributes
+distinct IDs and that layouts with NWell keep the conditional `NW.b1` warning.
 """
 
 from __future__ import annotations
@@ -38,16 +33,18 @@ from test_drc_sg13g2_unmodeled import SG13G2_UNMODELED_IDS, _layout
 
 #: Each stream breaks one foundry rule of a DRM family issue #9998 named, in
 #: the terms the runset states it, and none of them is measured by the deck:
-#: - `Pas.c`: TopMetal2 must enclose Passiv openings by 2.10 um (here 1.0).
+#: - `Pas.c`: inside a closed EdgeSeal ring, TopMetal2 must enclose the
+#:   Passiv opening by 2.10 um (here 1.0).
 #: - `Seal.a_Metal1`: EdgeSeal-Metal1 (39/0 AND 8/0) must be 3.50 um wide
 #:   (here 1.0).
 #: - `Slt.c.M1`: Metal1 wider than 30 um needs a slit (here a 40 x 40 plate).
-#: - `Ant.a`: GatPoly over field oxide not connected to a gate (a 2 x 2 um
-#:   GatPoly square on no Activ).
+#: - `Ant.a`: a 10 x 10 um field-poly plate connects to a 0.2 x 1 um gate,
+#:   exceeding the maximum field-poly to gate area ratio of 200.
 #: - `TGO.f`: ThickGateOx width 0.86 um (here 0.5).
 #: - `Gat.a3`: 3.3 V NFET channel length 0.45 um (0.15 um GatPoly over Activ
 #:   inside ThickGateOx; the deck's `Gat.a` floor is 0.13 um).
-#: - `TM1.c`: global TopMetal1 density 25 % (a 2 x 2 um square is far below).
+#: - `TM1.c`: a 2 x 2 um square in a 10 x 10 um chip boundary gives 4 %
+#:   TopMetal1 density, below the 25 % minimum.
 #: - `AFil.a`: Activ:filler width 5.00 um at most (here 6.0).
 #: - `NW.b1`: 1.80 um between NWells of different nets (here 1.0).
 #: The ThickGateOx and Activ:filler streams carry a ruled Activ square away
@@ -56,7 +53,15 @@ from test_drc_sg13g2_unmodeled import SG13G2_UNMODELED_IDS, _layout
 _DRM_FAMILY_FIXTURES = [
     pytest.param(
         "passiv-enclosure",
-        [(134, 0, 0.0, 0.0, 5.0, 5.0), (9, 0, 1.0, 1.0, 4.0, 4.0)],
+        [
+            (134, 0, 0.0, 0.0, 5.0, 5.0),
+            (9, 0, 1.0, 1.0, 4.0, 4.0),
+            # The runset clips Passiv to the holes in EdgeSeal (39/0).
+            (39, 0, -2.0, -2.0, 7.0, -1.0),
+            (39, 0, -2.0, 6.0, 7.0, 7.0),
+            (39, 0, -2.0, -1.0, -1.0, 6.0),
+            (39, 0, 6.0, -1.0, 7.0, 6.0),
+        ],
         ("Pas.c",),
         id="passiv-enclosure",
     ),
@@ -74,7 +79,11 @@ _DRM_FAMILY_FIXTURES = [
     ),
     pytest.param(
         "antenna-ratio",
-        [(5, 0, 0.0, 0.0, 2.0, 2.0)],
+        [
+            (1, 0, 0.0, 0.0, 1.0, 1.0),
+            (5, 0, 0.4, -0.5, 0.6, 2.0),
+            (5, 0, 0.0, 1.5, 10.0, 11.5),
+        ],
         ("Ant.a",),
         id="antenna-ratio",
     ),
@@ -96,13 +105,13 @@ _DRM_FAMILY_FIXTURES = [
     ),
     pytest.param(
         "topmetal1-density",
-        [(126, 0, 0.0, 0.0, 2.0, 2.0)],
+        [(126, 0, 0.0, 0.0, 2.0, 2.0), (189, 0, -4.0, -4.0, 6.0, 6.0)],
         ("TM1.c",),
         id="topmetal1-density",
     ),
     pytest.param(
         "activ-filler-width",
-        [(1, 22, 0.0, 0.0, 6.0, 1.0), (1, 0, 0.0, 3.0, 1.0, 4.0)],
+        [(1, 22, 0.0, 0.0, 6.0, 6.0), (1, 0, 0.0, 8.0, 1.0, 9.0)],
         ("AFil.a",),
         id="activ-filler-width",
     ),
