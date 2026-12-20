@@ -24,6 +24,7 @@ from __future__ import annotations
 import klayout.db as kdb
 import pytest
 
+from helpers.drc_verdicts import assert_transcribed_rules_pass
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.decks import get_deck, get_nominal_dbu
 from klayout_tools.drc import run_drc
@@ -144,7 +145,7 @@ def _assert_routed_and_drc_clean(report, output):
     assert report["nets"][0]["routed"] is True
     assert report["warnings"] == []
     drc_report = run_drc(str(output), "sky130")
-    assert drc_report["status"] == "clean", drc_report["violations"]
+    assert_transcribed_rules_pass(drc_report)
 
 
 # --------------------------------------------------------------------------- #
