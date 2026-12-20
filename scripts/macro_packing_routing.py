@@ -107,15 +107,6 @@ def windows(port: Port, variant: Variant, access: int) -> list[tuple[str, Rect]]
 # --- the declaration -------------------------------------------------------------
 
 
-def _inside(outer: Rect, inner: Rect) -> bool:
-    return (
-        outer.x0 <= inner.x0
-        and outer.y0 <= inner.y0
-        and outer.x1 >= inner.x1
-        and outer.y1 >= inner.y1
-    )
-
-
 def overlaps(a: Rect, b: Rect) -> bool:
     """Whether two rectangles share area; touching edges are clear."""
     return a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1
@@ -131,18 +122,8 @@ def window_open(
     """Whether a pin's access window is free: inside ``core`` when the case
     has one, and covered by no rectangle of another footprint and no
     reserved region. A corridor is routing space and does not cover it."""
-    margins = (
-        (0,)
-        if core is None
-        else (
-            window.x0 - core.x0,
-            window.y0 - core.y0,
-            core.x1 - window.x1,
-            core.y1 - window.y1,
-        )
-    )
     covering = [rect for other, _, rect in rects if other != owner]
-    return min(margins) >= 0 and not any(
+    return (core is None or core.contains(window)) and not any(
         overlaps(window, rect) for rect in [*covering, *regions]
     )
 
@@ -200,7 +181,7 @@ def _corridors(
     for name, raw in value.items():
         where = f"routing.corridors_nm['{name}']"
         rect = _rectangle(raw, where, "invalid_routing")
-        if core is not None and not _inside(core, rect):
+        if core is not None and not core.contains(rect):
             _fail("invalid_routing", f"{where} lies outside the core")
         out[_name(name, "routing.corridors_nm key")] = rect
     for name, rect in out.items():
