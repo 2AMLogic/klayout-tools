@@ -142,6 +142,34 @@ _ANTENNA_VIOLATIONS_BEGIN = "===KLT_ANTENNA_VIOLATIONS_BEGIN==="
 _ANTENNA_VIOLATIONS_END = "===KLT_ANTENNA_VIOLATIONS_END==="
 
 
+#: Issue #10015: `check_antennas -verbose`'s own stdout, run *before* each
+#: `repair_antennas` pass so the antenna-violating nets entering a pass that
+#: then fails are in the captured log -- OpenROAD's `repair_antennas` itself
+#: never names a net (``[INFO GRT-0012] Found N antenna violations.`` and
+#: ``[WARNING GRT-0243] Unable to repair antennas on net with diodes.``
+#: carry counts only). The first line inside the block is
+#: ``KLT_ANTENNA_REPAIR_PASS pass=<i> of <n>``. A *distinct* pair from the
+#: post-repair markers above, whose first-occurrence scrape
+#: (:func:`_count_antenna_violations`) must keep reading the post-repair
+#: summary. See :func:`~klayout_tools.place_and_route_hints.antenna_repair_failure`.
+_ANTENNA_CANDIDATES_BEGIN = "===KLT_ANTENNA_CANDIDATES_BEGIN==="
+
+
+_ANTENNA_CANDIDATES_END = "===KLT_ANTENNA_CANDIDATES_END==="
+
+
+#: The per-pass tag written inside the candidates block (issue #10015).
+_ANTENNA_REPAIR_PASS_LINE = "KLT_ANTENNA_REPAIR_PASS pass={index} of {count}"
+
+
+#: Name of the Tcl variable the ``"route"`` script sets to the
+#: ``global_route -congestion_report_file`` path and keeps alive for the
+#: whole script (issue #10015 -- see
+#: :func:`~klayout_tools.place_and_route_hints.global_route_lines` for the
+#: engine-side pointer lifetime that makes this necessary).
+_CONGESTION_REPORT_VAR = "klt_grt_congestion_report"
+
+
 #: Same marker convention as the setup/hold/antenna pairs above, isolating
 #: the ``request.post_route_spef`` net-name-correlation check's own report
 #: (issue #948, extended to two lines by #951) -- see

@@ -32,7 +32,12 @@ from .place_and_route_base import (
     DETAILED_PLACEMENT_STAGES,
     PlaceAndRouteError,
 )
-from .place_and_route_hints import grt_hint, null_unconstrained_fmax, pin_access_hint
+from .place_and_route_hints import (
+    antenna_repair_hint,
+    grt_hint,
+    null_unconstrained_fmax,
+    pin_access_hint,
+)
 from .place_and_route_multicycle import MulticycleConstraintError
 from .place_and_route_pins import slot_shortage_hint
 from .place_and_route_reports import parse_placement_routability
@@ -85,6 +90,7 @@ def _engine_error_message(
     pin_constraints: list[dict[str, Any]] | None = None,
     top_ports: list[str] | None = None,
     macros: list[dict[str, Any]] | None = None,
+    antenna_repair: dict[str, Any] | None = None,
     pin_access: Sequence[str] = (),
 ) -> str:
     """Build an actionable error message from a failed per-stage OpenROAD
@@ -98,6 +104,11 @@ def _engine_error_message(
     ``DRT-0305`` (a constant-tie net reaching TritonRoute) is additionally
     *diagnosed* rather than passed through -- see
     :func:`_constant_tie_diagnosis`.
+
+    ``antenna_repair`` (issue #10015) is the context
+    :func:`~klayout_tools.place_and_route_hints.antenna_repair_failure`
+    derived for a route stage that failed inside its repair loop; it adds the
+    antenna repair ``--`` clause.
 
     ``pdk_info`` -- when the caller has one (``run_place_and_route`` always
     does, once liberty/LEF resolution has happened) -- feeds
@@ -113,10 +124,12 @@ def _engine_error_message(
     (issue #10010); it adds a ``--`` clause only to a ``route`` failure
     that itself reported ``DRT-0218``.
     """
+    repair_hint = antenna_repair_hint(antenna_repair)
     diagnosis = _constant_tie_diagnosis(completed)
     if diagnosis is not None:
         error_line, hint = diagnosis
-        return f"openroad '{stage}' stage failed: {error_line} -- {hint}"
+        message = f"openroad '{stage}' stage failed: {error_line} -- {hint}"
+        return f"{message} -- {repair_hint}" if repair_hint else message
 
     # Each recognized-hint helper appends a further `--` clause. Issue
     # #2635: `ORD-2013` is what a hard macro with no `request.macros` entry
@@ -132,6 +145,7 @@ def _engine_error_message(
             macro_spec.missing_lef_master_hint(streams, macros=macros),
             slot_shortage_hint(streams, pin_constraints, top_ports),
             grt_hint(stage, streams, completed.stdout or ""),
+            repair_hint,
             pin_access_hint(stage, streams, pin_access),
         ),
     )

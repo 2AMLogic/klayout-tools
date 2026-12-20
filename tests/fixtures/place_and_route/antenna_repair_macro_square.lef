@@ -1,0 +1,43 @@
+VERSION 5.7 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+UNITS
+  DATABASE MICRONS 1000 ;
+END UNITS
+MACRO blocked_gcell_macro
+  CLASS BLOCK ;
+  FOREIGN blocked_gcell_macro 0.0 0.0 ;
+  SIZE 345.0 BY 345.0 ;
+  SYMMETRY X Y ;
+  PIN L
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met1 ;
+        RECT 0.0 172.35 0.15 172.65 ;
+    END
+  END L
+  PIN R
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met1 ;
+        RECT 344.85 172.35 345.0 172.65 ;
+    END
+  END R
+  OBS
+    LAYER met1 ;
+      RECT 0.0 0.0 345.0 172.35 ;
+      RECT 0.0 172.65 345.0 345.0 ;
+      RECT 5.0 172.35 340.0 172.65 ;
+    LAYER met2 ;
+      RECT 0.0 0.0 345.0 345.0 ;
+    LAYER met3 ;
+      RECT 0.0 0.0 345.0 345.0 ;
+    LAYER met4 ;
+      RECT 0.0 0.0 345.0 345.0 ;
+    LAYER met5 ;
+      RECT 0.0 0.0 345.0 345.0 ;
+  END
+END blocked_gcell_macro
+END LIBRARY
