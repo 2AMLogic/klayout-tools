@@ -9,6 +9,7 @@ teardown did instead of a bare ``TimeoutExpired`` (issue #9711).
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import signal
@@ -16,7 +17,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping
-from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -26,6 +26,9 @@ from klayout_tools._openroad_process import _KILL_GRACE_S
 _SRC = Path(__file__).resolve().parent.parent / "src"
 _RUNNING = "container.running"
 _ACTIVITY = "docker.activity"
+#: The procfs the liveness reads go through; a test repoints it at a
+#: scratch tree to stand in for kernel task states it cannot stage on demand.
+_PROCFS = Path("/proc")
 
 _DRIVER = (
     "from klayout_tools._openroad_engine import run_openroad; "
@@ -93,12 +96,23 @@ def wait_until_parked(pid: int, timeout_s: float = _PARK_TIMEOUT_S) -> None:
     )
 
 
+def _task_stat(pid: int) -> tuple[str, list[str]]:
+    """``/proc/<pid>/stat`` as the task's comm and the fields after it."""
+    comm, _, rest = (_PROCFS / f"{pid}/stat").read_text().rpartition(")")
+    fields = rest.split()
+    if not fields:
+        raise IndexError(f"no fields after the comm of pid {pid}")
+    return comm.rpartition("(")[2], fields
+
+
 def alive(pid: int | None) -> bool:
-    """Whether ``pid`` names a live process (a zombie does not count)."""
+    """Whether ``pid`` names a live process. A zombie does not count, and
+    neither does ``X``: what procfs reports once the reaper has claimed a
+    zombie and not yet let go of it (issue #10017). Neither can run again."""
     if pid is None:
         return False
     try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()[0]
+        state = _task_stat(pid)[1][0]
     except (OSError, IndexError):
         try:
             os.kill(pid, 0)
@@ -107,7 +121,24 @@ def alive(pid: int | None) -> bool:
         except PermissionError:
             pass
         return True
-    return state != "Z"
+    return state not in ("Z", "X")
+
+
+def describe(pid: int | None) -> str:
+    """What the kernel says about ``pid`` now, for the report of a survivor:
+    its state, parent, process group and session, or why it cannot be read."""
+    if pid is None:
+        return "no pid"
+    try:
+        comm, fields = _task_stat(pid)
+    except OSError as exc:
+        return f"pid {pid}: {errno.errorcode.get(exc.errno, exc.errno)}"
+    except IndexError:
+        return f"pid {pid}: unparsable stat"
+    return (
+        f"pid {pid} ({comm}): state {fields[0]}, ppid {fields[1]}, "
+        f"pgrp {fields[2]}, session {fields[3]}"
+    )
 
 
 class DriverRun:
@@ -122,6 +153,8 @@ class DriverRun:
         #: Stub calls logged before the signal; ``calls()[calls_at_signal:]``
         #: are the teardown's.
         self.calls_at_signal = 0
+        #: What each step of :meth:`reap` did, for the report of a survivor.
+        self.teardown: list[str] = []
 
     @classmethod
     def start(
@@ -240,13 +273,24 @@ class DriverRun:
         marker is still there -- the marker says what the stub last did, not
         whether anything under the wrapper survives. The group id is the
         wrapper's pid, which the kernel does not hand out again while any
-        member lives, so an empty group is a harmless ``ProcessLookupError``.
+        member lives, so an empty group is a harmless ``ESRCH``. Either way
+        the outcome lands in :attr:`teardown`.
         """
         if self.driver.poll() is None:
-            with suppress(ProcessLookupError):
-                os.killpg(self.driver.pid, signal.SIGKILL)
+            self.teardown.append(self._kill_group(self.driver.pid, "driver group"))
+        else:
+            self.teardown.append(
+                f"driver {self.driver.pid} had exited with {self.driver.returncode}"
+            )
         if self.wrapper_pid is not None:
-            with suppress(ProcessLookupError, PermissionError):
-                os.killpg(self.wrapper_pid, signal.SIGKILL)
+            self.teardown.append(self._kill_group(self.wrapper_pid, "wrapper group"))
         self.driver.kill()
         self.driver.wait(timeout=5)
+
+    @staticmethod
+    def _kill_group(pgid: int, what: str) -> str:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError as exc:
+            return f"{what} {pgid}: {errno.errorcode.get(exc.errno, exc.errno)}"
+        return f"{what} {pgid}: SIGKILL sent"
