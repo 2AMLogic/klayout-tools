@@ -55,7 +55,7 @@ from typing import Any
 
 from . import _warn
 from .lef_header import parse_lef_header, parse_lef_macro_pin_ports
-from .place_and_route_base import STAGE_ORDER
+from .place_and_route_base import STAGE_ORDER, format_warning_line
 from .place_and_route_layers import (
     _ROUTING_LAYER_STACK,
     _signal_routing_layers,
@@ -197,17 +197,18 @@ def preflight_pin_access(
     library: dict[str, Any] | None,
     cell_lef: str | None,
     target_stage: str,
+    corner: str | None = None,
 ) -> list[str]:
     """The orchestrator's one call (issue #10010): the pin-access
     ``warnings`` slice for the run, announced to stderr before any stage
     runs and returned for the response's ``warnings`` array and the
     ``DRT-0218`` route-failure hint."""
     warnings = pin_access_warnings(cell_library, library, cell_lef, target_stage)
-    announce_pin_access(warnings)
+    announce_pin_access(warnings, corner)
     return warnings
 
 
-def announce_pin_access(warnings: list[str]) -> None:
+def announce_pin_access(warnings: list[str], corner: str | None = None) -> None:
     """Write each pre-flight pin-access ``warnings`` entry to stderr now,
     before any OpenROAD stage runs (issue #10010).
 
@@ -220,4 +221,4 @@ def announce_pin_access(warnings: list[str]) -> None:
     hints.pin_access_hint`) when the engine reported ``DRT-0218``.
     """
     for warning in warnings:
-        _warn.warn(f"klt place-and-route: warning: {warning}")
+        _warn.warn(format_warning_line(warning, corner))

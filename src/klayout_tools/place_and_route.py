@@ -1049,10 +1049,10 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
-    # Issue #10010: a pin-access risk is announced to stderr before the first
-    # OpenROAD stage (a DRT-0218 route abort assembles no response) and is
-    # also carried in `warnings` below and in that abort's error message.
-    pin_access = preflight_pin_access(cell_library, library, cell_lef, target_stage)
+    # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
+    pin_access = preflight_pin_access(
+        cell_library, library, cell_lef, target_stage, corner_override
+    )
 
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []

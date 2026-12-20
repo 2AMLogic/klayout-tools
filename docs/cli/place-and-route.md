@@ -3381,8 +3381,8 @@ contributed to that failure. Both smaller probes below routed successfully.
 Before the first OpenROAD stage runs, `klt place-and-route` reads the
 resolved cell LEF when `target_stage` is `route`. It checks signal pins
 (`USE` other than `POWER`, `GROUND` or `NC`) across all their `PORT` blocks.
-It uses `RECT` and `POLYGON` shapes, including masked shapes. If any shape
-is unclassified or on an unknown layer, it skips that pin.
+It uses `RECT` and `POLYGON` shapes, including masked shapes. It skips a pin
+if it cannot read every `PORT` block or classify every shape on a known layer.
 
 | Pin shapes under range `met2`-`met5` (`sky130_fd_sc_hd`) | Verdict |
 |---|---|

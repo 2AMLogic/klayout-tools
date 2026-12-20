@@ -23,6 +23,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import place_and_route
 from klayout_tools.cli import main
+from klayout_tools.lef_header import read_lef_macro_pin_ports
 from klayout_tools.place_and_route import PlaceAndRouteError
 from klayout_tools.place_and_route_hints import pin_access_hint
 from klayout_tools.place_and_route_pin_access import (
@@ -32,6 +33,7 @@ from klayout_tools.place_and_route_pin_access import (
 )
 from klayout_tools.place_and_route_request import _validate_io, _validate_library
 from test_place_and_route import (
+    _make_pdk_install,
     _setup_success_env,
     _stub_merge_def_to_gds,
     _stub_openroad_success,
@@ -206,6 +208,29 @@ def test_other_geometry_prevents_a_partial_pin_warning(tmp_path, geometry, port_
     risk = pin_access_risk(_SKY130, lib, _lef(tmp_path, _buf(pin + _pin("Y", ["li1"]))))
     assert risk is not None
     assert risk.example == (f"{_SKY130}__buf_1", "Y")
+
+
+@pytest.mark.parametrize(
+    "opening",
+    ["\n    PORT\n      ", " PORT\n      ", " PORT "],
+    ids=["next-line", "inline", "inline-layer"],
+)
+def test_in_range_first_port_prevents_warning_regardless_of_whitespace(
+    tmp_path, opening
+):
+    pin = (
+        f"  PIN A\n    USE SIGNAL ;{opening}LAYER met2 ; RECT 0 0 1 1 ;\n"
+        "    END\n    PORT\n"
+        "      LAYER li1 ; RECT 0 0 1 1 ;\n"
+        "    END\n  END A\n"
+    )
+    lef = _lef(tmp_path, _buf(pin), ("LOW_ONLY", _pin("Y", ["li1"])))
+    boxes = read_lef_macro_pin_ports(lef)[f"{_SKY130}__buf_1"]["A"]
+    assert [box["layer"] for box in boxes] == ["met2", "li1"]
+    risk = pin_access_risk(_SKY130, _validate_library(_MET2_MET5), lef)
+    assert risk is not None
+    assert risk.cell_count == 1
+    assert risk.example == ("LOW_ONLY", "Y")
 
 
 def test_unverified_library_and_unreadable_lef_skip(tmp_path):
@@ -434,18 +459,42 @@ def test_cli_json_route_abort_keeps_stderr_a_single_envelope(
     assert _HEADLINE in error["message"]
 
 
-def test_cli_json_success_carries_the_warning_in_the_report(
-    tmp_path, monkeypatch, capsys
-):
+@pytest.mark.parametrize("fmt", ["json", "text"])
+def test_cli_success_prints_the_pin_warning_once(tmp_path, monkeypatch, capsys, fmt):
     request_path = _setup(
         tmp_path, monkeypatch, lef_pins=_LI1_PINS + _RAILS, library=_MET2_MET5
     )
     _stub_success(monkeypatch)
 
-    exit_code = main(["place-and-route", request_path, "--format", "json"])
+    exit_code = main(["place-and-route", request_path, "--format", fmt])
 
     captured = capsys.readouterr()
     assert exit_code == 0
-    report = json.loads(captured.out)
-    assert any(w.startswith(_HEADLINE) for w in report["warnings"])
-    assert f"klt place-and-route: warning: {_HEADLINE}" in captured.err
+    assert captured.err.count(f"klt place-and-route: warning: {_HEADLINE}") == 1
+    if fmt == "json":
+        report = json.loads(captured.out)
+        assert sum(w.startswith(_HEADLINE) for w in report["warnings"]) == 1
+
+
+def test_cli_prints_each_corners_pin_warning_once(tmp_path, monkeypatch, capsys):
+    corners = ["tt_025C_1v80", "ss_100C_1v60"]
+    _make_pdk_install(tmp_path / "install", "sky130A", corner=corners[1])
+    path = _setup(
+        tmp_path,
+        monkeypatch,
+        lef_pins=_LI1_PINS,
+        library=_MET2_MET5,
+        pdk={"cell_library": _SKY130, "rebuild_corners": corners},
+    )
+    _stub_success(monkeypatch)
+
+    assert (
+        main(["place-and-route", path, "--backend", "local", "--format", "json"]) == 0
+    )
+    captured = capsys.readouterr()
+    assert captured.err.count(_HEADLINE) == len(corners)
+    for run in json.loads(captured.out)["corner_runs"]:
+        (warning,) = [w for w in run["warnings"] if w.startswith(_HEADLINE)]
+        assert (
+            f"klt place-and-route: warning: [{run['corner']}] {warning}" in captured.err
+        )

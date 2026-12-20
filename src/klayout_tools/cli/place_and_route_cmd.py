@@ -31,7 +31,9 @@ gate-level netlist and liberty and compare against the recorded
 
 import argparse
 import sys
+from collections.abc import Collection
 
+from .. import _warn
 from ..output_lock import OutputLockError
 from ..place_and_route import (
     PlaceAndRouteError,
@@ -39,6 +41,7 @@ from ..place_and_route import (
     rerun_place_and_route_report,
     run_place_and_route,
 )
+from ..place_and_route_base import format_warning_line
 from ..place_and_route_merge_only import run_merge_from_def
 from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
@@ -163,24 +166,27 @@ def run(args: argparse.Namespace) -> int:
         )
 
     try:
-        report = run_place_and_route(
-            args.request,
-            threads=getattr(args, "threads", None),
-            pdk_variant=args.pdk,
-            pdk_root=args.pdk_root,
-            backend=args.backend,
-            resume=args.resume,
-            capacity_wait_s=getattr(args, "wait_for_capacity", None),
-        )
+        with _warn.record() as announced:
+            report = run_place_and_route(
+                args.request,
+                threads=getattr(args, "threads", None),
+                pdk_variant=args.pdk,
+                pdk_root=args.pdk_root,
+                backend=args.backend,
+                resume=args.resume,
+                capacity_wait_s=getattr(args, "wait_for_capacity", None),
+            )
     except PlaceAndRouteError as exc:
         return _emit_flow_error(exc, args.format)
     except OutputLockError as exc:
         return emit_error("place-and-route", str(exc), args.format, code=exc.code)
 
-    return _emit_fresh_run_report(report, args.format)
+    return _emit_fresh_run_report(report, args.format, announced)
 
 
-def _emit_fresh_run_report(report: dict, fmt: str) -> int:
+def _emit_fresh_run_report(
+    report: dict, fmt: str, announced: Collection[str] = ()
+) -> int:
     """Emit a fresh run's report and derive its exit code: the response's own
     `warnings` list goes to stderr in *both* formats (issue #2086 -- a run
     that placed no tapcells, no PDN and no fillers completes, exits 0, and
@@ -205,16 +211,12 @@ def _emit_fresh_run_report(report: dict, fmt: str) -> int:
             code="report_missing_status",
         )
     emit_success(report, fmt, _print_text)
-    if "corner_runs" in report:
-        for run in report["corner_runs"]:
-            for warning in run.get("warnings", ()):
-                print(
-                    f"klt place-and-route: warning: [{run['corner']}] {warning}",
-                    file=sys.stderr,
-                )
-        return 0 if report["status"] == "ok" else 1
-    for warning in report.get("warnings", ()):
-        print(f"klt place-and-route: warning: {warning}", file=sys.stderr)
+    for run in report.get("corner_runs", [report]):
+        corner = run["corner"] if "corner_runs" in report else None
+        for warning in run.get("warnings", ()):
+            line = format_warning_line(warning, corner)
+            if line not in announced:
+                print(line, file=sys.stderr)
 
     return 0 if report["status"] == "ok" else 1
 

@@ -131,7 +131,9 @@ _USE_RE = re.compile(r"\bUSE\s+(\S+)\s*;")
 #: exactly that boolean, not the geometry itself (which it never touches --
 #: ``klayout.db`` already owns geometry parsing, per this module's "wrap the
 #: proven engine" scope cut).
-_PORT_PRESENT_RE = re.compile(r"^[ \t]*PORT\b", re.MULTILINE)
+# A PORT can share a line with the preceding pin attribute's semicolon.
+_PORT_OPEN = r"(?:^|(?<=;))[ \t]*PORT\b"
+_PORT_PRESENT_RE = re.compile(_PORT_OPEN, re.MULTILINE)
 
 #: A ``PORT ... END`` block nested inside a ``PIN`` body. ``PORT`` closes with
 #: a *bare* ``END`` (no name) and never nests another ``PORT``, so a
@@ -139,7 +141,7 @@ _PORT_PRESENT_RE = re.compile(r"^[ \t]*PORT\b", re.MULTILINE)
 #: applied to a ``PIN`` body already carved out by :data:`_PIN_RE`, so the
 #: pin's own ``END <name>`` line is never in range.
 _PORT_BLOCK_RE = re.compile(
-    r"^[ \t]*PORT[ \t]*$\n(.*?)^[ \t]*END[ \t]*$", re.MULTILINE | re.DOTALL
+    _PORT_OPEN + r"\s(.*?)^[ \t]*END[ \t]*$", re.MULTILINE | re.DOTALL
 )
 
 #: One ``KEYWORD <args> ;`` statement inside a ``PORT`` body. LEF geometry
@@ -402,8 +404,12 @@ def _shape_bbox(key: str, args: list[str]) -> list[float] | None:
 
 def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
     port_bodies = _PORT_BLOCK_RE.findall(pin_body)
-    if require_complete and len(port_bodies) != len(_PORT_PRESENT_RE.findall(pin_body)):
-        return []
+    if require_complete:
+        # Count possible openings independently of the supported block layout.
+        # For example, consecutive ports may share a line as `END PORT`.
+        tokens = pin_body.upper().replace(";", " ").split()
+        if len(port_bodies) != tokens.count("PORT"):
+            return []
     boxes = []
     for port_body in port_bodies:
         for box in _port_boxes(port_body):
