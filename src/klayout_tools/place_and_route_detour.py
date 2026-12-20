@@ -17,30 +17,17 @@ from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
 
 
-def global_route_lines(
-    report_path: str,
-    critical_nets: int | None,
-    iterations: int | None,
-    allow_congestion: bool,
-) -> list[str]:
-    flags = ""
-    if critical_nets:
-        flags += f" -critical_nets_percentage {critical_nets}"
-    if iterations is not None:
-        flags += f" -congestion_iterations {iterations}"
-    if allow_congestion:
-        flags += " -allow_congestion"
+def detour_lines(primary_call: str, flags: str) -> list[str]:
     # Inline the helpers: the OpenROAD container sees the generated script,
     # and the stage hash covers the exact validation code used on resume.
-    report = tcl_literal(report_path)
     helpers = Path(__file__).with_suffix(".tcl").read_text(encoding="utf-8")
     return [
-        helpers,
+        *helpers.splitlines(),
         "if {[info exists klt_detour_dir]} {",
         f"  klt_detour $klt_detour_dir{flags}",
         "} else {",
         "klt_primary_route {",
-        f"global_route -verbose -congestion_report_file {report}{flags}",
+        primary_call + flags,
         "}",
         "}",
     ]
@@ -58,15 +45,19 @@ def run_stage(
     script_path: str,
     metrics_path: str,
     *,
+    script_lines: list[str],
     report_path: str | None,
     threads: int,
+    timeout_s: float | None,
     engine_logs: list[dict[str, Any]],
     repo_root: RepoRoot,
-) -> OpenRoadResult:
+) -> tuple[OpenRoadResult, str, list[str]]:
+    """Return the engine result and its script for line-number diagnostics."""
     invoke = partial(
         run_openroad,
         error_cls=PlaceAndRouteError,
         threads=threads,
+        timeout_s=timeout_s,
         engine_logs=engine_logs,
         repo_root=repo_root,
     )
@@ -76,18 +67,19 @@ def run_stage(
         or report_path is None
         or "KLT_RETRY_BLOCKED_GCELL" not in primary.stdout.splitlines()
     ):
-        return primary
+        return primary, script_path, script_lines
     script = Path(script_path)
     with TemporaryDirectory(dir=script.parent, prefix="gcell-detour-") as directory:
         retry = script.with_name(script.stem + "_detour.tcl")
+        retry_lines = [
+            f"set klt_detour_dir {tcl_literal(directory)}",
+            "file mkdir $klt_detour_dir",
+            "file delete [file join $klt_detour_dir congestion.rpt]",
+            *script_lines,
+        ]
         write_script(
             str(retry),
-            [
-                f"set klt_detour_dir {tcl_literal(directory)}",
-                "file mkdir $klt_detour_dir",
-                "file delete [file join $klt_detour_dir congestion.rpt]",
-                script.read_text(encoding="utf-8"),
-            ],
+            retry_lines,
             label="global-route detour",
             error_cls=PlaceAndRouteError,
         )
@@ -102,13 +94,13 @@ def run_stage(
             or "KLT_CHECKED_GCELL_DETOUR" not in status
             or "KLT_REJECTED_GCELL_DETOUR" in status
         ):
-            return primary
+            return primary, script_path, script_lines
         os.replace(Path(directory) / "congestion.rpt", report_path)
         if os.path.exists(metrics):
             copyfile(metrics, metrics_path)
         else:
             Path(metrics_path).unlink(missing_ok=True)
-        return candidate
+        return candidate, str(retry), retry_lines
 
 
 def detour_congestion(stdout: str, routed_net_count: int | None) -> dict[str, Any]:

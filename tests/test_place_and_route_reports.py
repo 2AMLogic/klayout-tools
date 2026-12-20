@@ -100,6 +100,20 @@ def _append_route_outputs(lines, metrics_path, final_records):
                 ]
             )
             pass_index += 1
+        elif line in ("check_antennas", "check_antennas -verbose"):
+            remaining_nets = len(calls) - pass_index
+            metric_pairs.extend(
+                [
+                    (
+                        stage_format.replace("{}", "antenna__violating__nets"),
+                        remaining_nets,
+                    ),
+                    (
+                        stage_format.replace("{}", "antenna__violating__pins"),
+                        2 * remaining_nets,
+                    ),
+                ]
+            )
     # Keep other stage metrics intact, append the engine's duplicate pairs.
     metrics = json.loads(Path(metrics_path).read_text())
     metrics.pop("route__drc_errors", None)
@@ -157,6 +171,10 @@ def test_final_route_artifacts_and_metrics_are_authoritative(
 
     metrics = json.loads(metrics_path.read_text(), object_pairs_hook=reject_duplicates)
     assert metrics["route__drc_errors"] == final_count
+    assert metrics["antenna__violating__nets"] == 0
+    assert metrics["antenna__violating__pins"] == 0
+    assert "antenna__violating__nets" not in metrics["klt__repeated_metrics"]
+    assert "antenna__violating__pins" not in metrics["klt__repeated_metrics"]
     assert metrics["klt__repeated_metrics"]["route__drc_errors"] == [
         final_count,
         2 * final_count,
@@ -166,6 +184,13 @@ def test_final_route_artifacts_and_metrics_are_authoritative(
         2 * final_count,
     ]
     for pass_index in range(repairs):
+        assert (
+            metrics[f"route_pass:{pass_index}__antenna__violating__nets"]
+            == repairs - pass_index
+        )
+        assert metrics[f"route_pass:{pass_index}__antenna__violating__pins"] == 2 * (
+            repairs - pass_index
+        )
         assert metrics[f"route_pass:{pass_index}__route__drc_errors"] == 2
         assert (
             metrics[f"route_pass:{pass_index}__route__wirelength"] == 100 + pass_index

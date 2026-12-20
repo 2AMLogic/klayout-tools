@@ -8,6 +8,11 @@ import re
 import tempfile
 from typing import Any
 
+from .place_and_route_base import (
+    _ANTENNA_CANDIDATES_BEGIN,
+    _ANTENNA_CANDIDATES_END,
+    _ANTENNA_REPAIR_PASS_LINE,
+)
 from .place_and_route_detour import detour_congestion
 
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
@@ -29,6 +34,8 @@ def detailed_route_lines(
     append yesterday's violations to today's report. Nonfinal metrics use
     OpenROAD's metrics-stage formatter so their counters cannot collide with
     the final pass's unqualified keys (including the entire iteration series).
+    The pre-repair antenna check names candidates for the upcoming repair and
+    attributes its net and pin counts to the detailed route it just measured.
     API: OpenROAD src/utl/include/utl/Logger.h, log_metric / metrics_stages_.
     """
     suffix = "" if pass_index == final_pass else f"_pass_{pass_index}"
@@ -42,7 +49,18 @@ def detailed_route_lines(
         f"-or_seed {seed}"
     )
     if pass_index != final_pass:
-        lines.append("utl::pop_metrics_stage")
+        repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
+            index=pass_index + 1, count=final_pass
+        )
+        lines.extend(
+            [
+                f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
+                f'puts "{repair_pass}"',
+                "check_antennas -verbose",
+                f'puts "{_ANTENNA_CANDIDATES_END}"',
+                "utl::pop_metrics_stage",
+            ]
+        )
     return lines
 
 
@@ -122,9 +140,7 @@ def write_route_metrics(
         ) from exc
 
 
-# --------------------------------------------------------------------------- #
 # Routability / congestion block (issue #2994)
-# --------------------------------------------------------------------------- #
 
 #: Marker pair isolating :func:`routing_completeness_lines`' one summary line
 #: from the rest of the route stage's stdout, same convention as the module
@@ -310,8 +326,7 @@ def parse_congestion_report(
 
 
 def parse_global_route_congestion(stdout: str) -> dict[str, Any] | None:
-    """Parse the first ``GRT-0096`` congestion table (and ``GRT-0014`` routed
-    net count) from ``global_route -verbose`` output; ``None`` if absent."""
+    """Parse verified CUGR congestion or the first FastRoute GRT-0096 table."""
     if "\nKLT_VERIFIED_GCELL_DETOUR\n" in stdout:
         routed = _GRT_ROUTED_NETS_RE.search(stdout)
         return detour_congestion(stdout, int(routed.group(1)) if routed else None)
