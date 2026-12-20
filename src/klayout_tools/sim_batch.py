@@ -1126,6 +1126,8 @@ def _run_subprocess(
 ) -> subprocess.CompletedProcess[str]:
     env = sim_batch_transport.subprocess_env()
     with _SPAWN_SEMAPHORE:
+        if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
+            sim_batch_observer.admit_dispatch()
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout_s, env=env
         )
@@ -1214,10 +1216,6 @@ def submit_job(
             )
 
 
-def _ignore_phase(state: str) -> None:
-    """The ``on_phase`` default: no shard map to tell."""
-
-
 def launch_job(
     config: BatchConfig,
     job_id: str,
@@ -1227,7 +1225,7 @@ def launch_job(
     monotonic: Callable[[], float] | None = None,
     jitter: Callable[[], float] | None = None,
     on_refusal: Callable[[BatchError, int], None] | None = None,
-    on_phase: Callable[[str], None] = _ignore_phase,
+    on_phase: Callable[[str], None] = sim_batch_observer.ignore_phase,
     history: CapacityWaitLedger | None = None,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
@@ -1262,16 +1260,15 @@ def launch_job(
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
-                sim_batch_observer.admit_dispatch()
-                on_phase("launching")
-                _run_checked(
-                    run,
-                    argv,
-                    _BATCH_LAUNCH_TIMEOUT_S,
-                    "batch-fleet-provision.sh launch",
-                    classify=_classify_launch_failure,
-                    redact=config.bucket,
-                )
+                with sim_batch_observer.launch_phase(on_phase):
+                    _run_checked(
+                        run,
+                        argv,
+                        _BATCH_LAUNCH_TIMEOUT_S,
+                        "batch-fleet-provision.sh launch",
+                        classify=_classify_launch_failure,
+                        redact=config.bucket,
+                    )
             return tally.observed()
         except BatchError as exc:
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
@@ -2460,7 +2457,7 @@ class _ShardManifest:
                 entry = self._entries[key] = dict(prior)
             order = list(self._STATE_FIELDS)
             current = entry.get("state")
-            if state == "launch_refused":
+            if state in ("launch_refused", "launch_skipped"):
                 if current == "launching":
                     entry["state"] = "submitted"
                     self._flush_locked()
@@ -2656,7 +2653,7 @@ def _run_batch_job(
     clock seam). A phase that was not reached is ``None``, never fabricated.
     A job this client launched also reports its ``capacity_wait`` (#9729).
     """
-    notify = on_phase if on_phase is not None else _ignore_phase
+    notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
     receipt_path = os.path.join(
         artifacts_dir, BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name
     )

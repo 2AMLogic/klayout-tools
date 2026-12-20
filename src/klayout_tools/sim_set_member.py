@@ -208,21 +208,26 @@ def cancel_stalled_job(path: str, job_id: str) -> None:
         raise SimError(f"fleet could not terminate {', '.join(instances)}")
 
 
-def _confirm_stalled_jobs(path: str, job_ids: list[str]) -> bool:
-    """Recheck every candidate after polling, before withdrawing any shard."""
+def _withdrawal_probe(path: str, tracker: _ShardTracker) -> Callable[[str], str | None]:
+    """Resolve the member's fleet once for all pre-cancellation status reads."""
     from . import sim_batch
     from .sim import load_request
-    from .sim_batch_cancel import job_is_pending
+    from .sim_batch_cancel import withdrawal_state
 
     try:
         config = sim_batch.resolve_batch_config(
             load_request(path), corner_count=0, timeout_s=0.0, check_runner=False
         )
     except (OSError, ValueError, SimError, sim_batch.BatchError):
-        return False
-    return all(
-        job_is_pending(config, job_id, sim_batch._run_subprocess) for job_id in job_ids
-    )
+        return lambda _job_id: None
+
+    def probe(job_id: str) -> str | None:
+        state = withdrawal_state(config, job_id, sim_batch._run_subprocess)
+        if state is not None and state != "pending":
+            tracker.on_state(job_id, state)
+        return state
+
+    return probe
 
 
 def _reported_stall_code(report: dict[str, Any]) -> str | None:
@@ -255,7 +260,9 @@ def run_with_capacity_retries(
         except SimError as exc:
             if exc.code not in CAPACITY_CODES:
                 raise
-            pending, number = tracker.capacity_retry(limit, "launch_refusal")
+            pending, number = _withdraw_for_retry(
+                path, tracker, limit, "launch_refusal", cancel
+            )
             if number is None:
                 raise
             code = exc.code
@@ -270,31 +277,45 @@ def run_with_capacity_retries(
             signal: RetrySignal = (
                 "reported_refusal" if code in CAPACITY_CODES else "poll_timeout"
             )
-            pending, number = tracker.capacity_retry(limit, signal)
+            pending, number = _withdraw_for_retry(path, tracker, limit, signal, cancel)
             if number is None or not pending:
                 return report
-            if not _confirm_stalled_jobs(path, pending):
-                tracker.hold_pending(pending)
-                return report
-            # Closure or a changed shard state can invalidate the plan during I/O.
-            if tracker.capacity_retry(limit, signal) != (pending, number):
-                return report
 
-        _withdraw_pending(path, pending, cancel, tracker)
         backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (number - 1)
         _announce_capacity_retry(path, pending, code, budget_s, number, limit, backoff)
         sleep(backoff)
         capacity_retry = True
 
 
-def _withdraw_pending(
+def _withdraw_for_retry(
     path: str,
-    pending: list[str],
-    cancel: Callable[[str, str], Any],
     tracker: _ShardTracker,
-) -> None:
+    limit: int,
+    signal: RetrySignal,
+    cancel: Callable[[str, str], Any],
+) -> tuple[list[str], int | None]:
+    pending, number = tracker.capacity_retry(limit, signal)
+    if number is None or not pending:
+        return pending, number
+    # A direct refusal identifies the one launch that failed. A report or a
+    # multi-job refusal needs fleet evidence for every candidate before any cancel.
+    probe = None
+    if signal != "launch_refusal" or len(pending) > 1:
+        probe = _withdrawal_probe(path, tracker)
+        # Read the first cancellation candidate last so its result is fresh.
+        if not all(probe(job_id) == "pending" for job_id in reversed(pending)):
+            tracker.hold_pending(pending)
+            return pending, None
+        if tracker.capacity_retry(limit, signal) != (pending, number):
+            return pending, None
+
     for index, job_id in enumerate(pending):
         try:
+            if index and probe is not None:
+                state = probe(job_id)
+                if state != "pending":
+                    raise SimError(f"fleet state is {state or 'unknown'}")
+            tracker.admit_dispatch()
             cancel(path, job_id)
         except Exception as cause:
             tracker.hold_pending(pending[index:])
@@ -304,6 +325,7 @@ def _withdraw_pending(
                 code=getattr(cause, "code", None) or "batch_cancel_failed",
             ) from cause
         tracker.on_state(job_id, CANCELLED_STATE)
+    return pending, number
 
 
 def _announce_capacity_retry(

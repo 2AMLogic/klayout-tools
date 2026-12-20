@@ -282,10 +282,9 @@ class _MemberScheduler:
         threading.Thread(target=self._worker, args=(index,), daemon=True).start()
 
     def _held_job(self) -> str | None:
-        """A job of an abandoned member last seen ``pending`` -- fleet
-        capacity the set still holds beyond its live members (issue #5849)."""
+        """A pending job or an unwithdrawn live shard still occupying a slot."""
         for index in sorted(self.abandoned):
-            job_id = self.trackers[index].pending_job()
+            job_id = self.trackers[index].held_job()
             if job_id is not None:
                 return job_id
         return None
@@ -318,21 +317,25 @@ class _MemberScheduler:
             return
         for index, abandoned_at in sorted(self.abandoned_at.items()):
             tracker = self.trackers[index]
-            job_id = (
-                tracker.pending_job()
-                if budget is None
-                else tracker.stalled_job(budget, since_floor=abandoned_at)
-            )
+            job_id = tracker.held_job(budget, since_floor=abandoned_at)
             if job_id is None:
                 continue  # every held job is still inside its grace window
             if any(self.results[i] is None for i in self.started):
                 return  # a live worker is still draining self.pending (#6278)
             grace = f" past its {budget:g}s grace window" if budget is not None else ""
+            state = "still pending"
+            advice = _pending_job_advice(job_id)
+            if job_id in tracker.outstanding_jobs:
+                state = "still outstanding"
+                advice = (
+                    f"check it with klt sim --job-status {job_id}. If it is still "
+                    f"pending, cancel it with klt sim --cancel {job_id}, then "
+                    "submit the request again"
+                )
             message = (
-                f"batch job {job_id} of abandoned member {index} is still "
-                f"pending{grace}; "
+                f"batch job {job_id} of abandoned member {index} is {state}{grace}; "
                 "not submitting the remaining members while it holds fleet "
-                f"capacity -- {_pending_job_advice(job_id)}"
+                f"capacity -- {advice}"
             )
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)

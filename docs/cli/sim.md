@@ -2397,6 +2397,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   request-level wait budget. In both cases the worker confirms that each
   outstanding job is still queued. It checks for an explicit
   pending state, or a missing `status.json` with an existing `job.json`.
+  After each shard cancellation, the worker rechecks the next shard before
+  cancelling it. If that shard has started, the member keeps its job ID for
+  recovery and stops the retry.
   If the state is unreadable, the worker leaves the job running and keeps
   its ID in the member entry. Before each re-submit the
   member's worker cancels each outstanding queued job through

@@ -16,7 +16,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal, NamedTuple
 
-from .sim_errors import SimError
+from .sim_batch_contract import BATCH_TERMINAL_STATES
+from .sim_errors import ShardDispatchClosed, SimError
 
 RetrySignal = Literal["launch_refusal", "reported_refusal", "poll_timeout"]
 
@@ -224,6 +225,22 @@ class _ShardTracker:
         with self._lock:
             return list(self._outstanding)
 
+    def held_job(
+        self, budget_s: float | None = None, since_floor: float = 0.0
+    ) -> str | None:
+        """A job still holding an abandoned member's slot, optionally past grace."""
+        with self._lock:
+            for job_id in self._outstanding:
+                job = self._jobs[job_id]
+                if job["last_state"] not in BATCH_TERMINAL_STATES and (
+                    budget_s is None
+                    or self._clock() - max(since_floor, job["since"]) > budget_s
+                ):
+                    return job_id
+        if budget_s is None:
+            return self.pending_job()
+        return self.stalled_job(budget_s, since_floor=since_floor)
+
     def admit_dispatch(self) -> None:
         """A queued shard may submit or launch only while its member is open."""
         with self._lock:
@@ -231,7 +248,7 @@ class _ShardTracker:
 
     def _check_dispatch(self) -> None:
         if self._closed:
-            raise SimError("batch-set member closed before shard dispatch")
+            raise ShardDispatchClosed("batch-set member closed before shard dispatch")
 
     @contextmanager
     def publication(self, job_id: str) -> Iterator[None]:

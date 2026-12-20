@@ -236,22 +236,31 @@ def _status_object_missing(stderr: str, uri: str) -> bool:
     return (error[1] if error else detail) in _MISSING_HEAD_CODES
 
 
-def job_is_pending(
+def withdrawal_state(
     config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
-) -> bool:
-    """Confirm a pending state, or a missing status object for a staged job."""
+) -> str | None:
+    """Read the state before withdrawal. Only a confirmed staged job implies pending."""
     uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
     argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
     try:
         result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
         if result.returncode == 0:
             status = json.loads(result.stdout)
-            return isinstance(status, dict) and status.get("state") == PENDING_STATE
-        return _status_object_missing(
-            result.stderr or "", uri
-        ) and sim_batch.job_exists(config, job_id, runner=run)
+            state = status.get("state") if isinstance(status, dict) else None
+            return state if isinstance(state, str) and state else None
+        if _status_object_missing(result.stderr or "", uri) and sim_batch.job_exists(
+            config, job_id, runner=run
+        ):
+            return PENDING_STATE
     except Exception:  # Transport or decoding failures leave the state unknown.
-        return False
+        return None
+    return None
+
+
+def job_is_pending(
+    config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
+) -> bool:
+    return withdrawal_state(config, job_id, run) == PENDING_STATE
 
 
 def _nothing_to_cancel(

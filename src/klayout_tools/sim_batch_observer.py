@@ -15,6 +15,8 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
+from .sim_errors import ShardDispatchClosed
+
 
 @dataclass(frozen=True)
 class JobObserver:
@@ -66,6 +68,23 @@ def admit_dispatch() -> None:
     observer = current_job_observer()
     if observer is not None and observer.admit_dispatch is not None:
         observer.admit_dispatch()
+
+
+def ignore_phase(state: str) -> None:
+    """The launch phase callback when there is no shard map."""
+
+
+@contextlib.contextmanager
+def launch_phase(on_phase: Callable[[str], None]) -> Iterator[None]:
+    """Recheck admission after persisting the phase and undo a skipped launch."""
+    admit_dispatch()
+    on_phase("launching")
+    try:
+        admit_dispatch()
+        yield
+    except ShardDispatchClosed:
+        on_phase("launch_skipped")
+        raise
 
 
 def report_progress(

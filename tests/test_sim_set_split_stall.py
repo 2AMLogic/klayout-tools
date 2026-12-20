@@ -2,6 +2,7 @@
 
 import json
 import threading
+from contextlib import contextmanager
 
 import pytest
 
@@ -31,56 +32,69 @@ def _refusal_timing(monkeypatch, scheduler_first, confirming):
     return lambda: not held.is_set()
 
 
+class _RefusingSplitFleet(_MultiFleet):
+    def __init__(self, refusal, second_job, refusal_due, confirming):
+        super().__init__()
+        self.refusal = refusal
+        self.second_job = second_job
+        self.refusal_due = refusal_due
+        self.confirming = confirming
+        self.events = []
+        self.refused = []
+        self.cancelled = []
+
+    def submit(self, config, job_id, spec, **kwargs):
+        self.events.append(("submit", job_id))
+        super().submit(config, job_id, spec, **kwargs)
+
+    def launch(self, config, job_id, **kwargs):
+        if len(self.refused) < 2:
+            assert self.refusal_due()
+            self.refused.append(job_id)
+            raise sb.BatchError("fleet at capacity", code=self.refusal)
+
+    def transport(self, argv, timeout):
+        if argv[1] == "cancel":
+            job_id = argv[2]
+            self.events.append(("cancel", job_id))
+            if self.second_job == "cancel_refused" and self.cancelled:
+                return fake_completed(returncode=1, stderr="withdrawal refused")
+            self.cancelled.append(job_id)
+            if self.second_job == "starts_during_cancel":
+                self.statuses[self.refused[1]] = {"state": "running"}
+            return fake_completed()
+        if argv[-2].endswith("/status.json"):
+            job_id = argv[-2].split("/")[-2]
+            if job_id in self.refused:
+                self.confirming.set()
+                self.events.append(("confirm", job_id))
+                state = self.statuses.get(job_id, {"state": "pending"})
+                return fake_completed(json.dumps(state))
+            return fake_completed(json.dumps(self.status))
+        return deck_fleet_read(argv, self.specs)
+
+
 @pytest.mark.parametrize(
     "scheduler_first", [False, True], ids=["worker-first", "scan-first"]
 )
 @pytest.mark.parametrize(
-    "refusal, fail_second_cancel",
-    [("batch_no_capacity", False), ("batch_concurrency_cap", True)],
+    "refusal, second_job",
+    [
+        ("batch_no_capacity", "pending"),
+        ("batch_concurrency_cap", "cancel_refused"),
+        ("batch_no_capacity", "starts_during_cancel"),
+    ],
 )
 def test_split_capacity_report_withdraws_pending_shards_before_admission(
-    tmp_path, monkeypatch, refusal, fail_second_cancel, scheduler_first
+    tmp_path, monkeypatch, refusal, second_job, scheduler_first
 ):
     confirming = threading.Event()
     refusal_due = _refusal_timing(monkeypatch, scheduler_first, confirming)
-    events = []
-    refused = []
-    cancelled = []
+    fleet = _RefusingSplitFleet(refusal, second_job, refusal_due, confirming)
     poll = sb.poll_status
-
-    class Fleet(_MultiFleet):
-        def submit(self, config, job_id, spec, **kwargs):
-            events.append(("submit", job_id))
-            super().submit(config, job_id, spec, **kwargs)
-
-        def launch(self, config, job_id, **kwargs):
-            if len(refused) < 2:
-                assert refusal_due()
-                refused.append(job_id)
-                raise sb.BatchError("fleet at capacity", code=refusal)
-
-    fleet = Fleet()
     _install(monkeypatch, fleet)
     monkeypatch.setattr(sb, "poll_status", poll)
-
-    def transport(argv, timeout):
-        if argv[1] == "cancel":
-            job_id = argv[2]
-            events.append(("cancel", job_id))
-            if fail_second_cancel and cancelled:
-                return fake_completed(returncode=1, stderr="withdrawal refused")
-            cancelled.append(job_id)
-            return fake_completed()
-        if argv[-2].endswith("/status.json"):
-            job_id = argv[-2].split("/")[-2]
-            if job_id in refused:
-                confirming.set()
-                events.append(("confirm", job_id))
-                return fake_completed('{"state": "pending"}')
-            return fake_completed(json.dumps(fleet.status))
-        return deck_fleet_read(argv, fleet.specs)
-
-    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    monkeypatch.setattr(sb, "_run_subprocess", fleet.transport)
     write_stub_engine(tmp_path)
     split = _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1)
     paths = [
@@ -100,29 +114,63 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
         sleep=sleeps.append,
     )
 
+    refused, cancelled, events = fleet.refused, fleet.cancelled, fleet.events
     first, second = envelope["requests"]
     assert len(refused) == 2
-    assert events[:6] == [
-        (op, job) for op in ("submit", "confirm", "cancel") for job in refused
-    ]
-    if fail_second_cancel:
-        assert cancelled == refused[:1] and len(events) == 6
+    first_cancel = events.index(("cancel", refused[0]))
+    assert {job for op, job in events[:first_cancel] if op == "confirm"} == set(refused)
+    submissions = [job for op, job in events if op == "submit"]
+    if second_job != "pending":
+        assert cancelled == refused[:1] and submissions == refused
+        if second_job == "starts_during_cancel":
+            assert ("confirm", refused[1]) in events[first_cancel + 1 :]
+            assert ("cancel", refused[1]) not in events
         assert first["job_ids"] == refused[1:] and "capacity_retries" not in first
-        assert _shards(first) == {refused[0]: "cancelled", refused[1]: "pending"}
+        last_state = "running" if second_job == "starts_during_cancel" else "pending"
+        assert _shards(first) == {refused[0]: "cancelled", refused[1]: last_state}
         assert second["error"]["code"] == "not_launched" and not second["job_ids"]
+        assert f"--job-status {refused[1]}" in second["error"]["message"]
+        assert "If it is still pending" in second["error"]["message"]
+        manifest = json.loads(
+            (tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text()
+        )
+        assert refused[1] in manifest["requests"][0]["job_ids"]
         assert sleeps == []
     else:
         assert cancelled == refused and sleeps == [sim_set.CAPACITY_RETRY_BACKOFF_S]
         assert first["capacity_retries"] == 1 and len(first["job_ids"]) == 2
         assert second["status"] == first["status"] == "pass"
-        assert events[6:] == [
-            ("submit", job) for job in first["job_ids"] + second["job_ids"]
-        ]
+        assert submissions == refused + first["job_ids"] + second["job_ids"]
+        assert events.index(("cancel", refused[-1])) < events.index(
+            ("submit", first["job_ids"][0])
+        )
         assert all(_shards(first)[job] == "cancelled" for job in refused)
 
 
+def _pause_launch_phase(monkeypatch, blocked_at, release):
+    phase_started = threading.Event()
+    if blocked_at != "phase":
+        return phase_started
+    mark = sb._ShardManifest.mark
+    scan = sim_set_runtime._ShardTracker.scan_stall
+
+    def scan_during_phase(tracker, *args):
+        return scan(tracker, *args) if phase_started.is_set() else None
+
+    def mark_phase(manifest, index, state):
+        mark(manifest, index, state)
+        if state == "launching":
+            phase_started.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", scan_during_phase)
+    monkeypatch.setattr(sb._ShardManifest, "mark", mark_phase)
+    return phase_started
+
+
 @pytest.mark.parametrize(
-    "retries, blocked_at", [(0, "launch"), (1, "launch"), (1, "staged")]
+    "retries, blocked_at",
+    [(0, "launch"), (1, "launch"), (1, "staged"), (0, "phase"), (1, "phase")],
 )
 def test_queued_split_shard_never_submits_after_set_returns(
     tmp_path, monkeypatch, capsys, retries, blocked_at
@@ -133,6 +181,7 @@ def test_queued_split_shard_never_submits_after_set_returns(
     launches = []
     run_one = sim_set._run_one
     notify_staged = sim_batch_observer.notify_staged
+    phase_started = _pause_launch_phase(monkeypatch, blocked_at, release)
 
     def staged(job_id):
         notify_staged(job_id)
@@ -184,9 +233,14 @@ def test_queued_split_shard_never_submits_after_set_returns(
         (entry,) = json.loads(capsys.readouterr().out)["requests"]
         assert code == 4 and entry["error"]["code"] == "not_launched"
         assert len(entry["job_ids"]) == 1 and "capacity_retries" not in entry
+        assert phase_started.is_set() == (blocked_at == "phase")
+        assert launches == (uploads if blocked_at == "launch" else [])
     finally:
         release.set()
         assert finished.wait(5)
+    if blocked_at == "phase":
+        shard_map = next(out.rglob(sb.BATCH_SHARDS_FILENAME))
+        assert json.loads(shard_map.read_text())["shards"][0]["state"] == "submitted"
     assert uploads == entry["job_ids"]
     assert launches == (uploads if blocked_at == "launch" else [])
     manifest = json.loads((out / sim_set.MANIFEST_FILENAME).read_text())
@@ -263,3 +317,27 @@ def test_closure_during_upload_accounts_for_every_published_job(
     assert set(entry["job_ids"]) == set(published)
     assert json.loads(frozen)["requests"][0]["job_ids"] == entry["job_ids"]
     assert (out / sim_set.MANIFEST_FILENAME).read_bytes() == frozen
+
+
+def test_paid_launch_rechecks_admission_after_waiting_for_a_subprocess_slot(
+    monkeypatch,
+):
+    tracker = sim_set_runtime._ShardTracker()
+    observer = sim_batch_observer.JobObserver(
+        "request", admit_dispatch=tracker.admit_dispatch
+    )
+    spawns = []
+
+    @contextmanager
+    def occupied_slot():
+        tracker.close()
+        yield
+
+    monkeypatch.setattr(sb, "_SPAWN_SEMAPHORE", occupied_slot())
+    monkeypatch.setattr(sb.subprocess, "run", lambda argv, **_: spawns.append(argv))
+    with (
+        sim_batch_observer.observe_batch_jobs(observer),
+        pytest.raises(sim_set.SimError, match="closed before shard dispatch"),
+    ):
+        sb._run_subprocess(["provision", "launch", "--job", "staged", "--apply"], 1)
+    assert spawns == []
