@@ -210,7 +210,7 @@ def parse_routing_completeness(stdout: str) -> dict[str, int] | None:
 # rather than guessed.
 _CONG_RECORD_RE = re.compile(
     r"violation type:\s*(?P<dir>\w+) congestion\s*\n"
-    r"(?:\s*srcs:[^\n]*\n)?"
+    r"(?:\s*srcs:(?P<srcs>[^\n]*)\n)?"
     r"\s*comment:\s*capacity:(?P<cap>-?\d+)\s+usage:(?P<use>-?\d+)\s+"
     r"congestion:(?P<cong>-?\d+)\s*\n"
     r"\s*bbox\s*=\s*\((?P<x1>[-\d.]+),\s*(?P<y1>[-\d.]+)\)\s*-\s*"
@@ -249,7 +249,8 @@ def parse_congestion_report_records(
     ``macro_boxes`` is ``[{instance, footprint=(x1,y1,x2,y2), margin}]``; a
     region is attributed to the first macro whose footprint holds its GCell
     centre (``inside_footprint``), else whose footprint + keep-out margin does
-    (``keepout_band``); otherwise ``macro`` is ``null``.
+    (``keepout_band``); otherwise ``macro`` is ``null``. ``nets`` (issue
+    #10002) lists every net the engine's ``srcs:`` line names on the record.
     """
     try:
         with open(report_path, encoding="utf-8", errors="replace") as handle:
@@ -270,11 +271,20 @@ def parse_congestion_report_records(
                 "overflow": int(m["cong"]),
                 "macro": attribution["macro"] if attribution else None,
                 "where": attribution["where"] if attribution else None,
+                # Issue #10002: every net whose route crosses this GCell
+                # edge, as the engine's `srcs:` line names it.
+                "nets": _report_nets(m["srcs"]),
             }
         )
     if not regions:
         return None
     return regions
+
+
+def _report_nets(srcs: str | None) -> list[str]:
+    """Net names of a record's ``srcs:`` list with the ``net:`` prefix
+    dropped; a report that carries no such line yields ``[]``."""
+    return [name[4:] for name in (srcs or "").split() if name.startswith("net:")]
 
 
 def rank_overflow_regions(
@@ -402,9 +412,10 @@ def build_congestion(
     ``null_reasons`` -- a missing value is never silently ``0``. ``overflow``
     is the route stage's congestion-report digest
     (:func:`place_and_route_route_overflow.grt_overflow`): the capped
-    worst-N ``overflow_regions`` list and the full-population
-    ``overflow_by_region`` aggregates, both ``null`` (same reason) when no
-    report was produced."""
+    worst-N ``overflow_regions`` list, the full-population
+    ``overflow_by_region`` aggregates and the ``blocked_gcell_segments``
+    diagnostic (issue #10002), all ``null`` (same reason) when no report was
+    produced."""
     reasons: dict[str, str] = {}
     gr_keys = (
         "total_overflow",
@@ -422,9 +433,13 @@ def build_congestion(
             reasons[f"global_route.{key}"] = _NOT_REPORTED
     gr["overflow_regions"] = overflow["overflow_regions"] if overflow else None
     gr["overflow_by_region"] = overflow["overflow_by_region"] if overflow else None
+    gr["blocked_gcell_segments"] = (
+        overflow["blocked_gcell_segments"] if overflow else None
+    )
     if overflow is None:
         reasons["global_route.overflow_regions"] = _NO_CONGESTION_REPORT
         reasons["global_route.overflow_by_region"] = _NO_CONGESTION_REPORT
+        reasons["global_route.blocked_gcell_segments"] = _NO_CONGESTION_REPORT
     gr["max_gcell_usage_pct"] = None
     reasons["global_route.max_gcell_usage_pct"] = _NO_GCELL_USAGE
 

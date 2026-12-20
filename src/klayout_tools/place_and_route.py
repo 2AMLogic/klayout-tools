@@ -456,8 +456,7 @@ _TOP_LEVEL_METRIC_KEYS = (
 )
 
 
-# Issue #4230: every top-level request key some code path reads -- including
-# `backend`/`batch`, which only `place_and_route_batch` consumes.
+# All top-level keys accepted by the local and batch paths (#4230).
 _ALLOWED_REQUEST_KEYS = (
     "schema",
     "engine",
@@ -476,6 +475,8 @@ _ALLOWED_REQUEST_KEYS = (
     "placement_density",
     "route_congestion_iterations",
     "route_allow_congestion",
+    "route_clock_layers",
+    "route_layer_adjustments",
     "max_antenna_repair_iterations",
     "library",
     "post_route_spef",
@@ -978,6 +979,7 @@ def _run_single_corner(
         placement_density,
         route_congestion_iterations,
         route_allow_congestion,
+        route_layers,
         max_antenna_repair_iterations,
         post_route_spef,
         portable_paths,
@@ -1098,6 +1100,7 @@ def _run_single_corner(
             placement_density=placement_density,
             route_congestion_iterations=route_congestion_iterations,
             route_allow_congestion=route_allow_congestion,
+            route_layers=route_layers,
             max_antenna_repair_iterations=max_antenna_repair_iterations,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
@@ -1161,7 +1164,7 @@ def _run_single_corner(
         with completed.diagnostics(PlaceAndRouteError):
             _check_detailed_placement(stage, completed)
             if completed.returncode != 0:
-                raise PlaceAndRouteError(
+                raise _route_overflow.route_stage_failure(
                     _engine_error_message(
                         stage,
                         completed,
@@ -1172,12 +1175,8 @@ def _run_single_corner(
                         top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
                     )
                     + fence_failure_context(stage, groups),
-                    details=_route_overflow.route_failure_congestion(
-                        stage,
-                        completed,
-                        output_dir,
-                        hdl_toplevel,
-                        macros,
+                    _route_overflow.route_failure_congestion(
+                        stage, completed, output_dir, hdl_toplevel, macros
                     ),
                 )
 
@@ -1234,6 +1233,9 @@ def _run_single_corner(
                 detailed=detailed_route_convergence(metrics),
                 overflow=_route_overflow.grt_overflow(output_dir, hdl_toplevel, macros),
             )
+            # Issue #10002: a segment through a fully blocked GCell cannot be
+            # legalized, whatever `route_allow_congestion` let the engine do.
+            _route_overflow.refuse_blocked(congestion, output_dir, hdl_toplevel)
 
             # Issue #949: sweep every corner `cell_library` ships for setup/hold slack,
             # as a second OpenROAD invocation over the checkpoint this stage's script
@@ -1624,14 +1626,11 @@ def _run_single_corner(
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
         "timing_repair": timing_margins.response_block(target_stage),
-        # Additive field (issue #4716): the resolved global-placement /
-        # global-route knobs actually applied (defaults included).
         "applied": {
             "placement_density": placement_density,
             "route_congestion_iterations": route_congestion_iterations,
             "route_allow_congestion": route_allow_congestion,
-            # Issue #4802: range given to `set_routing_layers -signal`.
-            "signal_layers": _signal_layer_range(cell_library, library),
+            **route_layers.applied_fields(_signal_layer_range(cell_library, library)),
         },
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),

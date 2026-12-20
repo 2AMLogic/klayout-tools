@@ -133,6 +133,32 @@ def test_changed_input_invalidates_stage_and_later(tmp_path, monkeypatch):
     assert ran[:1] == ["floorplan"]
 
 
+@pytest.mark.parametrize(
+    "field,initial,changed",
+    [
+        ("route_clock_layers", "met2-met5", "met3-met5"),
+        ("route_layer_adjustments", {"met1-met5": 0.1}, {"met1-met5": 0.2}),
+    ],
+)
+def test_route_layer_change_invalidates_checkpoint(
+    tmp_path, monkeypatch, field, initial, changed
+):
+    path = _env(tmp_path, monkeypatch, **{field: initial})
+    run_place_and_route(path)
+    ran = _record_stage_runs(monkeypatch)
+    assert run_place_and_route(path, resume=True)["resume"]["resumed_stages"] == STAGES
+    assert not ran
+
+    request_path = tmp_path / "request.json"
+    request = json.loads(request_path.read_text())
+    request[field] = changed
+    request_path.write_text(json.dumps(request))
+    report = run_place_and_route(path, resume=True)
+    assert "route" not in report["resume"]["resumed_stages"]
+    assert "route" in ran
+    assert report["applied"][field] == changed
+
+
 def test_changed_netlist_reruns_everything(tmp_path, monkeypatch):
     request_path = _env(tmp_path, monkeypatch)
     run_place_and_route(request_path)
