@@ -11,8 +11,8 @@ Characterized live on OpenROAD ``26Q3-1510-g6cb3f2b704`` (sky130A
 ``f6eeac7dad08``): an 18-cell and a 1,056-cell probe both routed to zero
 violations under ``met2``-``met5`` with 0 um of wire on ``li1``/``met1``
 (37 ``li1`` and 37 ``met1`` up-vias on the small probe -- identical to its
-``met1``-``met5`` control). Neither probe reproduced the abort. Under the narrowed range,
-``estimate_parasitics -global_routing`` reported ``[WARNING EST-0026]
+``met1``-``met5`` control). Neither probe reproduced the abort. Under the narrowed
+range, ``estimate_parasitics -global_routing`` reported ``[WARNING EST-0026]
 Missing route to pin`` for 3 and 175 cell pins respectively. The 18-cell
 default-range control reported none.
 
