@@ -29,11 +29,21 @@ _MIN_PERIOD_END = "===KLT_STA_MIN_PERIOD_END==="
 _ELECTRICAL_OK = "KLT_ELECTRICAL_OK"
 _ELECTRICAL_UNSUPPORTED = "KLT_ELECTRICAL_UNSUPPORTED"
 _ELECTRICAL_NET_PREFIX = "KLT_ELECTRICAL_NET"
+#: One numeric column of a ``report_check_types`` violator row: an optionally
+#: signed decimal (``1.50000``, ``-0.97396``, ``.5``) or scientific (``1e+39``)
+#: literal, and nothing else -- ``1..47380`` fails here, by pattern, before
+#: ``float()`` is consulted (issues #9589, #10054).
+_ELECTRICAL_NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?"
 #: One violator row of ``report_check_types``: ``<pin> <limit> <value> <slack>
-#: (VIOLATED)``. Anchored from the right so a pin name is taken verbatim.
+#: (VIOLATED)`` -- exactly five whitespace-separated columns. OpenSTA prints a
+#: pin unescaped and without whitespace (a bus bit reads ``u0/Y[3]`` on
+#: OpenROAD ``26Q3-1510-g6cb3f2b704``), so the pin is one token and a row with
+#: surplus or spliced columns is rejected instead of its pin group absorbing
+#: them (issue #10054: ``u_x/_09491_/DE 1.50000 2.47396 -0.97396 -0.97396
+#: (VIOLATED)`` used to read as the pin ``u_x/_09491_/DE 1.50000``).
 _ELECTRICAL_ROW_RE = re.compile(
-    r"^(?P<pin>\S.*?)\s+(?P<limit>-?[\d.]+(?:e[-+]?\d+)?)\s+"
-    r"(?P<value>-?[\d.]+(?:e[-+]?\d+)?)\s+(?P<slack>-?[\d.]+(?:e[-+]?\d+)?)"
+    rf"^(?P<pin>\S+)\s+(?P<limit>{_ELECTRICAL_NUMBER})\s+"
+    rf"(?P<value>{_ELECTRICAL_NUMBER})\s+(?P<slack>{_ELECTRICAL_NUMBER})"
     r"\s+\(VIOLATED\)\s*$",
     re.IGNORECASE,
 )
@@ -65,6 +75,26 @@ def _unparsed_diagnostics(readable: int, unparsed: list[str]) -> dict[str, Any]:
         "unparsed_sample": [
             row[:_UNPARSED_ROW_CHARS] for row in unparsed[:_UNPARSED_SAMPLE_ROWS]
         ],
+    }
+
+
+def _partial_diagnostics(
+    rows: list[tuple[str, float, float]], unparsed: list[str]
+) -> dict[str, Any]:
+    """The partial observations of a maximum-limit class that unreadable rows
+    left ``"unsupported"`` (issue #10054): the #9589 members plus
+    ``observed_marked_row_count`` (one per ``(VIOLATED)`` data line, readable
+    or not; net rows excluded) and the worst of the readable rows alone
+    (``readable_worst_excess`` / ``readable_worst_pin``, ``null`` when none
+    is readable). A damaged line may carry duplicated or spliced fragments,
+    so none of these is the engine's true violator count or its global worst
+    violator."""
+    worst = max(rows, key=lambda row: row[2], default=None)
+    return {
+        **_unparsed_diagnostics(len(rows), unparsed),
+        "observed_marked_row_count": len(rows) + len(unparsed),
+        "readable_worst_excess": round(worst[2], 5) if worst is not None else None,
+        "readable_worst_pin": worst[0] if worst is not None else None,
     }
 
 
@@ -154,7 +184,8 @@ def _electrical_class(
     """One limit class of the ``electrical_checks`` block. Counts, excess and
     pin are ``null`` unless ``coverage == "checked"``. ``unparsed`` (the raw
     rows that could not be read, issue #9589) adds the diagnostics members to
-    an ``"unsupported"`` class; ``rows`` is then the readable remainder."""
+    an ``"unsupported"`` class; ``rows`` is then the readable remainder, whose
+    own worst row is reported as a partial observation (issue #10054)."""
     checked = coverage == "checked"
     worst = max(rows, key=lambda row: row[2], default=None) if checked else None
     result = {
@@ -167,7 +198,7 @@ def _electrical_class(
         "worst_pin": worst[0] if worst is not None else None,
     }
     if unparsed:
-        result.update(_unparsed_diagnostics(len(rows), unparsed))
+        result.update(_partial_diagnostics(rows, unparsed))
     return result
 
 
@@ -242,6 +273,12 @@ def _parse_electrical_slack_check(stdout: str, begin: str, end: str) -> dict[str
 
 
 def _electrical_limit_row(line: str) -> tuple[str, float, float] | None:
+    """``(pin, limit, excess)`` of one maximum-limit row, or ``None`` unless
+    it is exactly ``<pin> <limit> <value> <slack> (VIOLATED)`` with a
+    whitespace-free pin and three finite numbers. The pin is never a run of
+    surplus columns (issue #10054); a number with two decimal points or an
+    overflowing exponent is unreadable rather than an exception (issue
+    #9589)."""
     match = _ELECTRICAL_ROW_RE.fullmatch(line)
     if not match:
         return None
@@ -267,9 +304,11 @@ def _parse_electrical_check(
     ``worst_excess`` is ``value - limit`` of the worst violator (positive).
     An ``"unsupported"`` class caused by unreadable rows (not by the ``catch``
     or a missing sentinel) also carries ``readable_violation_count``,
-    ``unparsed_row_count`` and a bounded ``unparsed_sample`` (issue #9589);
-    the counts stay ``null`` because a partial table must not read as
-    ``checked``."""
+    ``unparsed_row_count`` and a bounded ``unparsed_sample`` (issue #9589),
+    plus ``observed_marked_row_count`` and the readable-only
+    ``readable_worst_excess`` / ``readable_worst_pin`` (issue #10054); the
+    authoritative counts stay ``null`` because a partial table must not read
+    as ``checked``."""
     block = _extract_block(stdout, begin, end)
     if block is None:
         return _electrical_class("not_run", unit, [], set())

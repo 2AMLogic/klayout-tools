@@ -508,6 +508,33 @@ consume the same declaration.
   itself and from line-at-a-time output), which dropped the whole class on
   large designs.
 
+- **Damaged maximum-limit rows (issue #10054).** `max_transition` and
+  `max_capacitance` read a violator row as exactly five whitespace-separated
+  columns — `<pin> <limit> <value> <slack> (VIOLATED)` — with a pin that is
+  one token (OpenSTA prints bus bits unescaped, as `u0/Y[3]`) and three
+  decimal or scientific numbers. Any other row is unreadable: a duplicated
+  column (`u_x/_09491_/DE 1.50000 2.47396 -0.97396 -0.97396 (VIOLATED)`), a
+  spliced pin fragment, a number with two decimal points, a torn or repeated
+  `(VIOLATED)`. Such a row used to be accepted with the surplus columns inside
+  `worst_pin`, so a torn table could read as `"checked"` with a false pin.
+  When one of these two classes is `"unsupported"` because of unreadable rows,
+  it carries the three members above **and** three partial observations, on
+  the maximum-limit classes only:
+
+  | Member | Meaning |
+  | --- | --- |
+  | `observed_marked_row_count` | marked data rows seen: `readable_violation_count + unparsed_row_count`, one per line carrying `(VIOLATED)`; the `KLT_ELECTRICAL_NET` rows are excluded. **Not** a count of violating pins — a damaged line may hold duplicated or spliced fragments, so the true number can be above or below it |
+  | `readable_worst_excess` | `value - limit` of the worst **readable** row, in `unit`; `null` when no row is readable |
+  | `readable_worst_pin` | the pin of that row; `null` when no row is readable |
+
+  They are observations of a damaged table, not a verdict: the readable worst
+  is not necessarily the design's worst violator, which may sit in a row that
+  did not parse. `coverage`, `violation_count`, `net_count`, `worst_excess`
+  and `worst_pin` stay exactly as for any unreadable class, and the members
+  are absent from every other state. For unreadable rows, the two minimum-limit
+  classes report only `readable_violation_count`, `unparsed_row_count`, and
+  `unparsed_sample` as diagnostics. These additions preserve `schema_version`.
+
 **Verilog netlists (issue #9740).** A `verilog` request runs the same four
 checks in the same session as its slack numbers, so a driver that exceeds
 its Liberty `max_capacitance` is reported here instead of only as an
