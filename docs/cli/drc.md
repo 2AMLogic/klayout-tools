@@ -5964,7 +5964,8 @@ Since issue #10032 the curated sky130 deck declares those three families with
 the geometry that makes each applicable (`decks/unmodeled_families.py`). A
 family applies to a run when both hold:
 
-- its marker layer interacts, in a checked top cell, with a context layer —
+- its marker layer has positive-area overlap, in a checked top cell, with a
+  context layer —
   `hvi` over `diff` (65/20) or `tap` (65/44), the official `difftap` union;
   `capm` over `met3` (70/20); `cap2m` over `met4` (71/20);
 - a rule in `rules_checked` measured that context layer.
@@ -5977,8 +5978,8 @@ checked work and zero findings is `clean_partial` (exit 0), never `clean`, and
 {
   "id": "drc.unmodeled_family:[\"capm\"]",
   "reason": "unmodeled_rule_family",
-  "count": 8,
-  "missing": ["A capm (89/44) plate lies over met3: only capm.1, capm.2a, capm.3, capm.4 and capm.5 are transcribed, and the remaining capm rules are not checked by this deck. Check them with the PDK's own decks: klt drc --engine klayout --pdk sky130A --deck-var feol=true runs sky130A_mr.drc, and the ids it does not define sit in sky130A.lydrc's FEOL block, which ships disabled (docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'). Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.5, capm.6, capm.7, capm.8."]
+  "count": 10,
+  "missing": ["A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, capm.4 and capm.5 from sky130A_mr.drc are transcribed. The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from sky130A.lydrc are among the missing checks. Check them with the PDK's own decks: klt drc --engine klayout --pdk sky130A --deck-var feol=true runs sky130A_mr.drc. The other listed checks and deck-qualified variants sit in sky130A.lydrc's FEOL block, which ships disabled (docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'). Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.3 (sky130A.lydrc), capm.4 (sky130A.lydrc), capm.5 (sky130A.lydrc), capm.6, capm.7, capm.8."]
 }
 ```
 
@@ -5990,9 +5991,10 @@ beneath it.
 What does **not** move the verdict:
 
 - **The deck-wide inventory alone.** A 2 × 2 µm diffusion square with no
-  marker is still `clean`, with all 347 ids in `unmodeled_rules`.
-- **A marker that meets none of its context geometry.** `hvi` over no checked
-  diffusion or tap, or a `capm` plate over no `met3`, is `clean`.
+  marker is still `clean`, with all 348 entries in `unmodeled_rules`.
+- **A marker with no positive-area overlap with its context geometry.**
+  Edge or corner contact alone does not add a family record. Ordinary rule
+  findings (such as inadequate MiM enclosure) may still be reported.
 - **Geometry outside the checked hierarchy.** Under `--top <cell>`, a marker
   drawn only in a sibling top cell is out of scope, because that run checks
   the named cell alone. Without `--top` every top cell is checked, so the same
@@ -6009,9 +6011,14 @@ non-`clean` report is rejected there as before.
 
 A family's rules are read from the deck's live `UNMODELED_RULES` — `hvi`: the
 `hvi.`, `hvdifftap.`, `hvpoly.` and `hv.` prefixes plus `hvnwel.9` and
-`hvnwell.8` (30 rules); `capm` and `cap2m`: their own prefixes (8 and 5) — so a
-rule that is transcribed leaves its family by itself. The other thick-oxide
-markers (`hvtp`, `hvtr`, `hvntm`, `uhvi`, `vhvi`) keep their deck-static
+`hvnwell.8` (30 rules); `capm` and `cap2m`: their own prefixes (10 and 4) — so a
+rule that is transcribed leaves its family by itself. In the MiM inventory,
+`cap2m.3` is the untranscribed compound enclosure check, while the plain
+`cap2m.3_a` and via4 separation `cap2m.5` are transcribed.
+For `capm.3`, `capm.4` and `capm.5`, the maintained native deck's met3/via3
+checks are transcribed and the legacy deck's met2/via2 variants are omitted;
+the inventory qualifies those three entries with `(sky130A.lydrc)`. The other
+thick-oxide markers (`hvtp`, `hvtr`, `hvntm`, `uhvi`, `vhvi`) keep their deck-static
 disclosure only.
 
 **Checking the missing rules.** Run the PDK's own decks with the native
@@ -6024,15 +6031,15 @@ front-end rules on (issue #9294, see "FEOL checks on sky130A" above):
 klt drc design.gds --engine klayout --pdk sky130A --deck-var feol=true --format json
 ```
 
-`sky130A_mr.drc` does not define every id in a family's record. Checked
-2026-12-20 against open_pdks `f6eeac7d` (the deck's own pin, KLayout
-0.30.12): with `feol=true` it declares `hvi.1`, `hvi.2a`,
+Some of the checks in a family's record exist only in `sky130A.lydrc`.
+Checked 2026-12-20 against open_pdks `f6eeac7d` (the deck's own pin, KLayout
+0.30.12): with `feol=true`, `sky130A_mr.drc` declares `hvi.1`, `hvi.2a`,
 `capm.1`/`capm.2a`/`capm.3`/`capm.4`/`capm.5`, `capm.2b`, `capm.2b_a`,
 `capm.11` and the whole `cap2m` family; `hvdifftap.*`, `hvpoly.*`,
 `hv.diff.*`, `hv.poly.*`, `hv.nwell.1`, `hvnwel.9`, `hvnwell.8` and
-`capm.6`–`capm.8`/`capm.10` exist only in `sky130A.lydrc`'s disabled `FEOL`
-block, so they need that deck with `FEOL = true` or the foundry signoff
-flow.
+`capm.6`–`capm.8`/`capm.10` and the distinct met2/via2 definitions of
+`capm.3`–`capm.5` exist only in `sky130A.lydrc`'s disabled `FEOL` block, so
+they need that deck with `FEOL = true` or the foundry signoff flow.
 
 A native run reports `coverage_unknown` (exit 4) unless you vouch for the rule
 categories it must run, so pair it with `--expect-rule-categories-file` and a

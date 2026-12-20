@@ -10,7 +10,7 @@ the stream in hand draws anything those rules govern, and it never changes
 few lines away in the same report.
 
 A deck closes that by declaring each such family here together with the
-geometry that makes it applicable: a ``marker`` layer that must interact
+geometry that makes it applicable: a ``marker`` layer that must overlap
 with one of the ``over`` context layers inside a checked top cell. ``klt
 drc`` records each applicable family as one ``coverage.skipped`` record, so
 a zero-finding run rolls up ``clean_partial`` instead of ``clean`` (see
@@ -42,10 +42,11 @@ class UnmodeledFamily:
 
     ``id`` names the marker or rule family in the record's identity.
     ``marker`` and ``over`` are ``(layer, datatype)`` pairs: the family
-    applies when the marker interacts with a drawn ``over`` layer that a
+    applies when the marker overlaps a drawn ``over`` layer that a
     curated rule checked. ``rules`` are the official rule ids, sorted, a
-    subset of the deck's ``UNMODELED_RULES``. ``description`` says what is
-    unchecked and how to check it.
+    subset of the deck's ``UNMODELED_RULES``, qualified with the native
+    deck name when the same id has a different transcribed definition.
+    ``description`` says what is unchecked and how to check it.
     """
 
     id: str
@@ -79,11 +80,13 @@ def _family(
 #: open_pdks `f6eeac7d`, the deck's own pin: `sky130A_mr.drc` defines
 #: `hvi.1`/`hvi.2a`, the `cap2m` family and `capm.2b`/`capm.2b_a`/`capm.5`/
 #: `capm.11`; `hvdifftap.*`, `hvpoly.*`, `hv.*`, `hvnwel.9`/`hvnwell.8` and
-#: `capm.6`-`capm.8`/`capm.10` are only in `sky130A.lydrc`.
+#: `capm.6`-`capm.8`/`capm.10` and the met2/via2 definitions of
+#: `capm.3`-`capm.5` are only in `sky130A.lydrc`.
 _SKY130_NATIVE_DECKS = (
     "Check them with the PDK's own decks: klt drc --engine klayout --pdk "
-    "sky130A --deck-var feol=true runs sky130A_mr.drc, and the ids it does "
-    "not define sit in sky130A.lydrc's FEOL block, which ships disabled "
+    "sky130A --deck-var feol=true runs sky130A_mr.drc. The other listed "
+    "checks and deck-qualified variants sit in sky130A.lydrc's FEOL block, "
+    "which ships disabled "
     "(docs/cli/drc.md, 'Geometry-scoped unmodeled rule families')."
 )
 
@@ -108,17 +111,19 @@ _HVI = _family(
 )
 
 # `capm` (89/44) is the met3 MiM-capacitor top plate. The deck transcribes
-# `capm.1`/`.2a`/`.3`/`.4`/`.5`; the plate-separation and via-spacing checks
-# on compound layer expressions stay unmodeled (issue #776's note).
+# sky130A_mr.drc's `capm.1`/`.2a`/`.3`/`.4`/`.5`; the compound checks
+# stay unmodeled, as do sky130A.lydrc's distinct m2/via2 definitions of
+# capm.3/.4/.5.
 _CAPM = _family(
     family_id="capm",
     marker=(89, 44),
     over=((70, 20),),
     prefixes=("capm.",),
     description=(
-        "A capm (89/44) plate lies over met3: only capm.1, capm.2a, capm.3, "
-        "capm.4 and capm.5 are transcribed, and the remaining capm rules are "
-        f"not checked by this deck. {_SKY130_NATIVE_DECKS}"
+        "A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, "
+        "capm.4 and capm.5 from sky130A_mr.drc are transcribed. "
+        "The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from "
+        f"sky130A.lydrc are among the missing checks. {_SKY130_NATIVE_DECKS}"
     ),
 )
 
@@ -130,9 +135,9 @@ _CAP2M = _family(
     over=((71, 20),),
     prefixes=("cap2m.",),
     description=(
-        "A capm2 (97/44) plate lies over met4: only cap2m.1, cap2m.2a, "
-        "cap2m.3_a, cap2m.4 and cap2m.5 are transcribed, and the remaining "
-        f"cap2m rules are not checked by this deck. {_SKY130_NATIVE_DECKS}"
+        "A capm2 (97/44) plate lies over met4: cap2m.1, cap2m.2a, "
+        "cap2m.3_a, cap2m.4 and cap2m.5 from sky130A_mr.drc are "
+        f"transcribed. {_SKY130_NATIVE_DECKS}"
     ),
 )
 

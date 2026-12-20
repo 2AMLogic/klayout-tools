@@ -1,7 +1,7 @@
 """Geometry-scoped unmodeled rule families in the curated sky130 deck
 (issue #10032).
 
-`coverage.unmodeled_rules` lists 347 official ids on every sky130 report, so
+`coverage.unmodeled_rules` lists 348 official ids on every sky130 report, so
 it cannot say whether the stream in hand draws anything those rules govern,
 and it never changes `status`. A stream whose only devices were thick-oxide
 FETs inside `hvi` (75/20), or MiM capacitors (`capm` over `met3`, `capm2` over
@@ -86,11 +86,11 @@ _APPLICABLE = {
     ),
     "capm": (
         [(MET3, kdb.Box(0, 0, 4000, 4000)), (CAPM, kdb.Box(500, 500, 3500, 3500))],
-        8,
+        10,
     ),
     "cap2m": (
         [(MET4, kdb.Box(0, 0, 4000, 4000)), (CAPM2, kdb.Box(500, 500, 3500, 3500))],
-        5,
+        4,
     ),
 }
 
@@ -159,12 +159,12 @@ def test_families_are_recorded_independently(tmp_path):
     assert [record["id"] for record in _family_skips(report)] == [
         f'{_FAMILY_RECORD_PREFIX}["{family}"]' for family in ("cap2m", "capm", "hvi")
     ]
-    assert [record["count"] for record in _family_skips(report)] == [5, 8, 30]
+    assert [record["count"] for record in _family_skips(report)] == [4, 10, 30]
 
 
 def test_marker_free_diffusion_control_stays_clean(tmp_path):
     """The control from the issue: a diffusion square with no marker is an
-    unconditional `clean`, although the deck-wide inventory lists 347
+    unconditional `clean`, although the deck-wide inventory lists 348
     unmodeled ids."""
     report = _run(
         tmp_path, "diff", {"TOP": [(DIFF, kdb.Box(0, 0, 2000, 2000))]}, top="TOP"

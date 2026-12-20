@@ -3,7 +3,7 @@ curated run checked (issue #10032).
 
 :func:`unmodeled_family_skips` turns each family a deck declares in
 :mod:`klayout_tools.decks.unmodeled_families` into one common-coverage
-``skipped`` record when its marker layer interacts, inside a checked top
+``skipped`` record when its marker layer overlaps, inside a checked top
 cell, with a context layer that a rule in ``rules_checked`` measured. The
 record makes the run :data:`~klayout_tools.coverage.RESULT_PARTIAL` through
 the existing rollup, so a zero-finding sky130 run over thick-oxide or MiM
@@ -17,9 +17,8 @@ Three gates keep the verdict scoped to what the run can vouch for:
 - at least one context layer was *measured* by a checked rule, not merely
   drawn -- a ``--rules`` subset that never looked at the context says
   nothing about the family;
-- the marker geometrically interacts with such a layer in a top cell, the
-  same test :func:`klayout_tools.drc._voltage_domain_warnings` applies
-  (:func:`_marker_interacts_in_cell` is that shared test).
+- the marker overlaps such a layer with positive area in a top cell;
+  boundary-only contact does not establish a device domain.
 
 Findings are untouched and keep their precedence: the records join the
 ``skipped`` list only, and :func:`~klayout_tools.coverage.coverage_rollup`
@@ -51,9 +50,14 @@ def _marker_interacts_in_cell(
     cell: Any,
     marker_index: int,
     unscoped_layers: set[tuple[int, int]],
+    *,
+    require_overlap: bool = False,
 ) -> bool:
-    """Whether the marker layer's geometry in ``cell`` interacts with any of
-    ``unscoped_layers``."""
+    """Whether the marker interacts with any context layer in ``cell``.
+
+    The family gate requires positive-area overlap; the voltage-domain
+    advisory uses interaction including boundary contact.
+    """
     import klayout.db as kdb
 
     marker_region = kdb.Region(cell.begin_shapes_rec(marker_index))
@@ -64,7 +68,12 @@ def _marker_interacts_in_cell(
         if checked_index is None:
             continue
         checked_region = kdb.Region(cell.begin_shapes_rec(checked_index))
-        if not marker_region.interacting(checked_region).is_empty():
+        matched = (
+            marker_region.overlapping(checked_region)
+            if require_overlap
+            else marker_region.interacting(checked_region)
+        )
+        if not matched.is_empty():
             return True
     return False
 
@@ -77,7 +86,7 @@ def unmodeled_family_skips(
     ``checked_layers`` are the ``(layer, datatype)`` pairs the rules in
     ``rules_checked`` measure. A family applies when its marker layer is in
     the stream, at least one of its context layers is among
-    ``checked_layers``, and the marker interacts with one of those layers in
+    ``checked_layers``, and the marker overlaps one of those layers in
     a checked top cell. Records are returned in the deck's declaration order;
     :func:`~klayout_tools.coverage.build_check_coverage` sorts them by id.
     """
@@ -92,7 +101,9 @@ def unmodeled_family_skips(
         if not context_layers or marker_index is None:
             continue
         if any(
-            _marker_interacts_in_cell(layout, cell, marker_index, context_layers)
+            _marker_interacts_in_cell(
+                layout, cell, marker_index, context_layers, require_overlap=True
+            )
             for cell in setup.top_cells
         ):
             records.append(_record(family))
