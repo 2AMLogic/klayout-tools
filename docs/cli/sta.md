@@ -150,7 +150,7 @@ primary clock’s ideal slew during analysis.
 | `pdk.corners` | array of string \| omitted | Additive field (issue #1871). A **list** of corner names to characterize the *same* loaded geometry against, in one request/response round trip, instead of a caller hand-rolling an external loop of N single-corner requests (see "Multi-corner characterization" below). Mutually exclusive with the scalar `pdk.corner` above. Must be a non-empty list of non-empty, mutually-distinct strings — unlike `klt place-and-route`'s `pdk.sweep_corners` (which *narrows* an already-enumerated shipped-corner set, so `[]` meaningfully means "sweep zero of them"), `corners` here *is* the primary corner selection, so an empty list is a request error, not "characterize nothing". |
 | `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. |
 | `constraints.clocks` | array\<{port, period_ns}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port` and a positive `period_ns`; unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. Secondary clock ports are not excluded from the default input delay; per-port I/O delays can name any declared clock via the entry's `clock` key (issue #7399, see `constraints.input_delays`), and every other I/O delay uses the primary clock. See [Generated clocks](#generated-clocks) for derived domains and the clock uncertainty section for primary-clock uncertainty. With `propagated_clock: true`, every declared clock is marked propagated. A single-entry list equals the shorthand. **Per-corner periods (issue #5240):** with `pdk.corners`, `period_ns` may instead be an object `{"<corner>": <positive number>, ...}` (primary or secondary clock) whose keys equal the `pdk.corners` names exactly — a missing or extra key, a map without `pdk.corners` (or with scalar `pdk.corner`), or a non-positive/non-numeric value is a request error. Each corner's session is timed with its own period; scalar periods are unchanged. |
-| `constraints.generated_clocks` | array of objects | A source clock port, linked target pin and either a divider or three edge indices per derived clock. See [Generated clocks](#generated-clocks). |
+| `constraints.generated_clocks` | array of objects | A source clock port, linked target pin and either a divider or three edge indices per derived clock, plus an optional `source_latency_ns` supplying that clock's source insertion delay (issue #10035). See [Generated clocks](#generated-clocks). |
 | `constraints.clock_groups` | array\<array\<string\>\> \| omitted | Additive field (issue #4241). Each inner array names declared clock ports that form one group; emits `set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}]`. At least two groups; every port must be a declared clock (an undeclared name is an error). **Without it OpenSTA times cross-domain paths as synchronous** — this command never guesses a relationship. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful). Omitted (the default) emits no `set_input_delay` line, leaving this command's generated Tcl byte-identical to before this field existed. Validated and emitted **here**, independently of `klt place-and-route` — this command can run standalone against an externally-produced DEF/netlist with no place-and-route request anywhere upstream, so nothing is inherited. See "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation and omitted-default behavior as `input_delay_ns`; the two are independently optional. |
@@ -1322,6 +1322,23 @@ increasing positive integer edge numbers). For example, `"edges": [1, 3, 5]`
 selects source transitions 1, 3 and 5 for the generated rising, falling and
 next rising edges. A generated clock cannot be the source of another declaration.
 
+Each entry may also carry `source_latency_ns` (issue #10035): a finite number
+of nanoseconds that is the `set_clock_latency -source` equivalent for that
+generated clock alone. OpenSTA finds a generated clock's source insertion by
+tracing a propagated master clock through the divider, and says nothing beyond
+a `[WARNING STA-1062]` line when that trace fails. An explicit value is
+consulted first: it replaces the traced insertion where the trace succeeds and
+supplies one where it does not. For a divider register, give the master
+clock's arrival at its CLK pin plus its CLK-to-Q delay. The clock network after
+the target pin is still propagated, separately. Any finite number is accepted,
+including an explicit `0`; a negative value reaches the engine as written, as
+`set_clock_latency -source` carries it. `null`, a boolean, a string or a
+non-finite number is a request error (exit 1) naming
+`constraints.generated_clocks[i].source_latency_ns`, raised before the engine
+runs. Omitting the key emits no `set_clock_latency` and leaves the generated
+Tcl and the response row as before. The primary clock and every entry without
+the field keep their own constraints.
+
 After linking and declaring the source clocks, the session resolves every
 source and target. A missing or ambiguous match fails the request with its
 entry index and name. In array order, OpenSTA creates `klt_gen_clk_0`,
@@ -1331,8 +1348,42 @@ be available. DEF-mode `propagated_clock: true` propagates them as well.
 The flat response, or each entry of `corners[]`, echoes the definitions in
 `generated_clocks` with their `index`, generated `name`, measured `period_ns`
 and number of `clocked_registers` in that session. An unavailable measurement
-is null with a `reason`. Omitting the array or supplying `[]` emits no generated
-clock commands or response field.
+is null with a `reason`. An entry that gave `source_latency_ns` echoes it.
+Every row also carries `warnings`, the OpenSTA diagnostics that name that
+generated clock in that corner, each `{code, message}` with the engine's own
+sentence; `[]` when the engine said nothing. Omitting the array or supplying
+`[]` emits no generated clock commands or response field.
+
+**Missing master paths (`STA-1062`).** With `propagated_clock: true`, OpenSTA
+warns `[WARNING STA-1062] generated clock <name> source pin <pin> missing paths
+from master clock <clock>.` when the master clock's propagation never reaches
+the generated clock's source pin, for example because no master-clocked net
+drives the divider's clock pin in the linked DEF. The generated clock then has
+no source insertion at all: every check into or out of its domain is displaced
+by the missing master tree and divider CLK-to-Q delay, setup one way and hold
+the other. An ideal master does not trigger the warning. It is still emitted
+when `source_latency_ns` is given, because the trace still fails; read it as
+the evidence that the explicit value stands in for a path the engine could not
+find. The diagnostic reaches the matching row's `warnings` from either engine
+output stream, repeated lines within a corner collapse to one, and rows for
+other generated clocks or other corners are untouched.
+
+A `source latency 0.000` line for a generated clock in the retained
+`report_clock_latency` output is not by itself evidence of a missing path: on
+OpenROAD 26Q3-1510 a traced insertion appears in the `report_checks` capture
+path while that line still reads zero. `warnings` is the engine's own
+statement.
+
+On the Sky130 divider fixtures with OpenROAD 26Q3-1510, propagated and
+annotated with a hand-written SPEF, the path from `source_ff/Q` to `sink_ff/D`
+was captured with the field omitted and then set to 1.5. Omitted, the capture
+clock traced `clk` through `div_ff/CLK` (0.01755 ns) and `div_ff/Q` (1.20319
+ns), a 1.22073 ns insertion, then 0.56975 ns of network to `sink_ff/CLK`. At
+1.5 ns the source latency row read 1.5, the path began at `div_ff/Q`, the same
+0.56975 ns followed separately, and the required time moved by 1.5 − 1.22073
+ns. A divider whose clock pin no master net drives emitted STA-1062 with and
+without the field; at 1.5 ns its required time moved by exactly 1.5 ns and the
+warning stayed on the row beside `source_latency_ns`.
 
 On the Sky130 divider fixture with OpenROAD 26Q3-1510, omitting the declaration
 left `sink_ff/CLK` unclocked and `sink_ff/D` and `slow_q` unconstrained.
