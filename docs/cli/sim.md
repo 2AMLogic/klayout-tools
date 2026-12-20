@@ -9814,6 +9814,32 @@ error, exit 1).
   response, a step measurement is reported as `<step>.<name>` (e.g.
   `light.vout`).
 
+  A step-scoped `expr` can also read a **branch current** in ngspice's own
+  vector spelling: `<name>#branch` for a top-level source or inductor, and
+  `<type>.<scope>.<name>#branch` for one inside a subcircuit instance. That
+  second form carries two dots, but the `#branch` suffix marks it a simulator
+  vector rather than a `<step>.<name>` or `<step>.spectrum.<vector>` reference
+  (step and measurement names never contain `#`), so indexing, unary negation
+  and scaling reach the deck intact. With `VIN in 0 1`, `X1 in sense` and a
+  `.subckt sense in` holding `Vsense tap in 0` and `Rload tap 0 1k`, the
+  load's 1 mA flows through `Vsense` against the direction ngspice defines a
+  branch current in, so the vector reads −1 mA. This measurement, in a step
+  named `main`, reports `main.branch_ua` = `1000` and grades like any other
+  step measurement:
+
+  ```json
+  {
+    "name": "branch_ua",
+    "expr": "-v.x1.vsense#branch[0]*1e6",
+    "unit": "uA",
+    "limits": {"min": 999, "max": 1001}
+  }
+  ```
+
+  A branch current is read in the step whose solve produced it. A derived
+  (top-level) `expr` runs in a fresh plot, so it must reach the value through
+  a `<step>.<name>` result instead.
+
   <a id="trig-targ-clause-delays"></a>On a transient `TRIG`/`TARG` card, each
   clause starts its own crossing count. A trailing `td=4n` delays only the
   target count. For example, with

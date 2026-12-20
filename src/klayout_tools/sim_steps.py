@@ -144,13 +144,13 @@ _STEP_SPECTRUM_VECTORS = (*sim_noise.NOISE_SPECTRUM_VECTORS, "frequency")
 _MEAS_CARD_RE = re.compile(r"^\s*\.meas(?:ure)?\s+(\S+)\s+(\S+)(.*)$", re.IGNORECASE)
 
 #: One token of an expression this module cares about: a signal accessor
-#: (``v(x1.out)``, ``i(vdd)``, ``vdb(out)``) whose argument may legitimately
-#: contain dots and is passed through untouched; or a step-qualified
-#: reference ``<step>.<measurement>`` (or ``<step>.spectrum.<vector>``). The
-#: look-behind keeps ``1.5``, ``@m.x1.m0[id]`` and an already-qualified
-#: ``{$p}.x`` from matching.
+#: (``v(x1.out)``, ``i(vdd)``, ``vdb(out)``), or a branch-current vector
+#: (``vsense#branch``, ``v.x1.vsense#branch``: ``#`` is in no step or measurement
+#: name, so it is never one) -- both passed through untouched, dots and all; or a
+#: step-qualified reference ``<step>.<measurement>`` (or ``<step>.spectrum.<vector>``).
+#: The look-behind keeps ``1.5``, ``@m.x1.m0[id]`` and ``{$p}.x`` from matching.
 _TOKEN_RE = re.compile(
-    r"(?P<signal>\b[vi][a-z]{0,2}\s*\([^()]*\))"
+    r"(?P<signal>\b[vi][a-z]{0,2}\s*\([^()]*\)|(?<![\w.$}@])[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*#branch\b)"
     r"|(?<![\w.$}@])(?P<step>[A-Za-z_][A-Za-z0-9_]*)\.(?P<meas>[A-Za-z_][A-Za-z0-9_]*)"
     r"(?:\.(?P<vec>[A-Za-z_][A-Za-z0-9_]*))?\b",
     re.IGNORECASE,
