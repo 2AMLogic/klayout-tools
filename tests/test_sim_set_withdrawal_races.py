@@ -7,13 +7,21 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_set, sim_set_runtime
+from klayout_tools import (
+    sim_batch_cancel,
+    sim_set,
+    sim_set_member,
+    sim_set_runtime,
+)
+from klayout_tools.sim_batch_observer import INSTANCE_LISTED_STATE
+from klayout_tools.sim_batch_receipt import receipt_confirms_allocation
 from test_sim_batch import (
     _CAP_REFUSAL,
     _CAPACITY_REFUSAL,
     _batch_request,
     _FakeClock,
     _install_fake_batch_transport,
+    _sim_report,
     _status,
     _write_body,
     _write_request,
@@ -147,6 +155,127 @@ def test_confirmed_allocation_survives_delayed_inventory(
     assert "capacity_retries" not in entry
 
 
+class _FlickeringInventoryFleet(_BootingFleet):
+    """The inventory lists the job's instance once, then stops listing it; the
+    harness publishes ``pending`` only after that first inventory read."""
+
+    def __init__(self, clock):
+        super().__init__(True, None, clock)
+        self.inventory_reads = 0
+
+    def __call__(self, argv, timeout_s):
+        if argv[1:3] == ["status", "--json"]:
+            self.inventory_reads += 1
+            if self.inventory_reads > 1:
+                self.calls.append(list(argv))
+                return fake_completed(json.dumps(inventory()))
+        elif self.inventory_reads:
+            self.status_read = fake_completed('{"state":"pending"}')
+        return super().__call__(argv, timeout_s)
+
+
+def test_instance_seen_in_inventory_survives_a_later_pending_status(
+    tmp_path, monkeypatch
+):
+    """An inventory read that lists the job's instance is evidence of allocation
+    whatever the harness publishes afterwards and whatever later reads show."""
+    clock = _FakeClock()
+    fleet = _FlickeringInventoryFleet(clock)
+    path = _setup(tmp_path, monkeypatch, fleet)
+    _clocked_polls(monkeypatch, clock)
+    result = sim_set.run_sim_set(
+        [path],
+        outdir=str(tmp_path / "out"),
+        capacity_wait_s=0.05,
+        capacity_retries=1,
+        sleep=lambda _: None,
+    )
+    (entry,) = result["requests"]
+    assert fleet.inventory_reads >= 1
+    assert fleet.argvs_matching("cancel") == []
+    assert len(fleet.argvs_matching("launch", "--apply")) == 1
+    assert entry["status"] == "not_checked" and entry["error"] is None
+    assert entry["job_ids"] == [fleet.job]
+    assert "capacity_retries" not in entry
+
+
+class _ResumedBootFleet(_NoStatusFleet):
+    """The launch confirms an instance, but neither the harness's status nor the
+    inventory shows it before ``done_at`` on the simulated clock."""
+
+    def __init__(self, confirm_launch, clock):
+        super().__init__()
+        self.confirm_launch = confirm_launch
+        self.clock = clock
+        self.done_at = float("inf")
+        self.cancelled = set()
+        # A resume maps each reported corner back to its point.
+        self.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
+
+    def __call__(self, argv, timeout_s):
+        if argv[1] == "cancel":
+            self.cancelled.add(argv[2])
+        if argv[-2].endswith("/status.json"):
+            if argv[-2].split("/")[-2] in self.cancelled:
+                self.calls.append(list(argv))
+                return fake_completed(_status("cancelled"))
+            if self.clock.monotonic() >= self.done_at:
+                self.calls.append(list(argv))
+                return self.default
+        result = super().__call__(argv, timeout_s)
+        if self.confirm_launch and "launch" in argv and "--apply" in argv:
+            return fake_completed(
+                f"  i-0123\nlaunched 1 instance(s) for job {argv[3]}\n"
+            )
+        return result
+
+
+@pytest.mark.parametrize("confirm_launch", [True, False], ids=["allocated", "queued"])
+def test_resume_restores_the_launch_allocation_confirmation(
+    tmp_path, monkeypatch, confirm_launch
+):
+    """The submit receipt keeps the provisioner's allocation confirmation, so a
+    resume that attaches the job does not mistake a booting instance for a
+    queued job. A launch that confirmed nothing still withdraws its stalled job."""
+    clock = _FakeClock()
+    fleet = _ResumedBootFleet(confirm_launch, clock)
+    path = _setup(tmp_path, monkeypatch, fleet, poll_timeout=0.3)
+    _clocked_polls(monkeypatch, clock)
+    out = tmp_path / "out"
+
+    prior = sim_set.run_sim_set([path], outdir=str(out), sleep=lambda _: None)
+    (previous,) = prior["requests"]
+    (first,) = fleet.argvs_matching("launch", "--apply")
+    assert previous["status"] == "error" and previous["job_ids"] == [first[3]]
+    receipt = json.loads((out / "request" / "batch-receipt.json").read_text())
+    assert receipt.get("allocation_confirmed") is (True if confirm_launch else None)
+
+    fleet.done_at = clock.monotonic() + 0.2
+    resumed = sim_set.run_sim_set(
+        [path],
+        outdir=str(out),
+        resume=True,
+        capacity_wait_s=0.05,
+        capacity_retries=1,
+        sleep=lambda _: None,
+    )
+
+    (entry,) = resumed["requests"]
+    launches = fleet.argvs_matching("launch", "--apply")
+    assert entry["status"] == "not_checked" and entry["error"] is None
+    if confirm_launch:
+        assert fleet.argvs_matching("cancel") == []
+        assert len(launches) == 1
+        assert entry["job_ids"] == [first[3]]
+        assert "capacity_retries" not in entry
+        assert _shards(entry) == {first[3]: "done"}
+        return
+    (cancel,) = fleet.argvs_matching("cancel")
+    assert cancel[2] == first[3]
+    assert entry["capacity_retries"] == 1 and len(launches) == 2
+    assert _shards(entry) == {first[3]: "cancelled", launches[1][3]: "done"}
+
+
 @pytest.mark.parametrize(
     "refusal,code",
     [(_CAPACITY_REFUSAL, "batch_no_capacity"), (_CAP_REFUSAL, "batch_concurrency_cap")],
@@ -274,3 +403,41 @@ def test_resumed_failure_does_not_veto_a_replacement_stall():
         "old": "failed",
         "queued": "pending",
     }
+
+
+def test_instance_listed_by_a_probe_outlives_a_later_pending_state():
+    tracker = sim_set_runtime._ShardTracker()
+    tracker.on_job("booting")
+    tracker.on_state("booting", INSTANCE_LISTED_STATE)
+    tracker.on_state("booting", "pending")
+    assert tracker.capacity_retry(1, "launch_refusal") == ([], None)
+    assert tracker.outstanding_jobs == ["booting"]
+    assert {row["job_id"]: row["last_state"] for row in tracker.summary(None)} == {
+        "booting": "pending"
+    }
+
+
+def test_pre_cancel_probe_keeps_the_instance_it_listed(tmp_path, monkeypatch):
+    path = _setup(tmp_path, monkeypatch, _NoStatusFleet())
+    tracker = sim_set_runtime._ShardTracker()
+    tracker.on_job("booting")
+    states = iter([INSTANCE_LISTED_STATE, "pending"])
+    monkeypatch.setattr(sim_batch_cancel, "withdrawal_state", lambda *_: next(states))
+    probe = sim_set_member._withdrawal_probe(path, tracker)
+
+    assert probe("booting") == INSTANCE_LISTED_STATE
+    tracker.on_state("booting", "pending")  # the harness publishes after the read
+    assert probe("booting") == "pending"  # and a later inventory read omits it
+
+    assert tracker.capacity_retry(1, "poll_timeout", 0.0) == ([], None)
+    assert tracker.outstanding_jobs == ["booting"]
+
+
+def test_receipt_confirms_allocation_only_for_its_own_job(tmp_path):
+    path = tmp_path / "batch-receipt.json"
+    assert not receipt_confirms_allocation(str(path), "a")
+    path.write_text(json.dumps({"job_id": "a", "allocation_confirmed": True}))
+    assert receipt_confirms_allocation(str(path), "a")
+    assert not receipt_confirms_allocation(str(path), "b")
+    path.write_text(json.dumps({"job_id": "a"}))
+    assert not receipt_confirms_allocation(str(path), "a")

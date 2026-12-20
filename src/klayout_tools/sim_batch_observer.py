@@ -18,6 +18,13 @@ from typing import Any
 
 from .sim_errors import ShardDispatchClosed
 
+#: What a fleet probe reports through ``on_state`` when the inventory lists an
+#: instance for the job (``sim_batch_cancel.withdrawal_state``). It is never a
+#: ``status.json`` state: it is evidence of allocation that a later harness
+#: ``pending`` must not erase, even if the next inventory read omits the
+#: instance.
+INSTANCE_LISTED_STATE = "launched"
+
 
 @dataclass(frozen=True)
 class JobObserver:
@@ -121,30 +128,41 @@ def notify_staged(job_id: str) -> None:
         observer.on_job(job_id)
 
 
-def notify_attached(job_id: str) -> None:
-    """Track a verified existing job before its first status read for stall retries."""
+def notify_attached(job_id: str, receipt_path: str | None = None) -> None:
+    """Track a verified existing job before its first status read for stall retries.
+
+    The submit receipt at ``receipt_path`` keeps the provisioner's allocation
+    confirmation from the launch, which this invocation never saw: restore it
+    so a booting instance is not mistaken for a queued job."""
     observer = current_job_observer()
     if observer is not None and observer.on_attached is not None:
         observer.on_attached(job_id)
+        if observer.on_launched is not None and receipt_path is not None:
+            from .sim_batch_receipt import receipt_confirms_allocation
+
+            if receipt_confirms_allocation(receipt_path, job_id):
+                observer.on_launched(job_id, True)
 
 
-def report_launched(job_id: str, output: str | None) -> None:
+def report_launched(job_id: str, output: str | None) -> bool:
     """Preserve the provisioner's positive allocation summary through boot.
 
     A zero exit alone defers to the worker's fleet probe. The launch summary
     is emitted only after create-fleet returned at least one instance ID.
+    Returns whether it confirmed an allocation, for the submit receipt.
     """
+    allocated = (
+        re.search(
+            r"(?m)^launched [1-9][0-9]* instance\(s\) for job "
+            rf"{re.escape(job_id)}\s*$",
+            output or "",
+        )
+        is not None
+    )
     observer = current_job_observer()
     if observer is not None and observer.on_launched is not None:
-        allocated = (
-            re.search(
-                r"(?m)^launched [1-9][0-9]* instance\(s\) for job "
-                rf"{re.escape(job_id)}\s*$",
-                output or "",
-            )
-            is not None
-        )
         observer.on_launched(job_id, allocated)
+    return allocated
 
 
 def report_submitted(job_id: str) -> None:

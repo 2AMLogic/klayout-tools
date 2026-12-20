@@ -40,6 +40,7 @@ from .sim_batch_contract import (
     CANCELLED_STATE,
     BatchError,
 )
+from .sim_batch_observer import INSTANCE_LISTED_STATE
 from .sim_errors import SimError
 
 #: Machine-readable ``error.code`` when the fleet script refuses a cancel
@@ -276,7 +277,7 @@ def withdrawal_state(
     except Exception:  # A failed inventory read cannot establish absence.
         return None
     if any(job["job_id"] == job_id for job in inventory["jobs"]):
-        return "launched"
+        return INSTANCE_LISTED_STATE
     if any(job["job_id"] is None for job in inventory["jobs"]):
         return None
     return _staged_state(config, job_id, run)

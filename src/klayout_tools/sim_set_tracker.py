@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from typing import Any, Literal, NamedTuple
 
 from .sim_batch_contract import BATCH_TERMINAL_STATES
+from .sim_batch_observer import INSTANCE_LISTED_STATE
 from .sim_errors import ShardDispatchClosed, SimError
 
 RetrySignal = Literal["launch_refusal", "reported_refusal", "poll_timeout"]
@@ -103,6 +104,12 @@ class _ShardTracker:
             job["last_state"] = state
             if state == "interrupted":
                 job["interrupted_observations"] += 1
+            if state == INSTANCE_LISTED_STATE:
+                # A fleet probe saw an instance for this job. Keep that apart
+                # from the last state: the harness's next ``pending`` (or an
+                # inventory read that no longer lists the instance) must not
+                # make a booting job look queued.
+                job["allocation_confirmed"] = True
 
     def on_replaced_job(self, job_id: str) -> None:
         """The resume policy will replace a failed or interrupted job."""

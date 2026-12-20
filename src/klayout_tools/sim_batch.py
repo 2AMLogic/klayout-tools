@@ -1265,8 +1265,8 @@ def launch_job(
                         classify=_classify_launch_failure,
                         redact=config.bucket,
                     )
-            sim_batch_observer.report_launched(job_id, result.stdout)
-            return tally.observed()
+            allocated = sim_batch_observer.report_launched(job_id, result.stdout)
+            return tally.observed(allocated)
         except BatchError as exc:
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
                 raise
@@ -2649,7 +2649,7 @@ def _run_batch_job(
                 code=BATCH_UNKNOWN_JOB_CODE,
             )
         submitted = _submitted_job_config(config, job_id, runner)
-        sim_batch_observer.notify_attached(job_id)
+        sim_batch_observer.notify_attached(job_id, receipt_path)
         attach_timestamps: dict[str, str | None] = {
             "client_submitted_at": None,
             "client_launched_at": None,
@@ -2741,6 +2741,7 @@ def _run_batch_job(
         corner_points,
         batch_netlist.sha256 if batch_netlist else None,
         batch_netlist.closure_key() if batch_netlist else None,
+        allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
     return _poll_and_collect(

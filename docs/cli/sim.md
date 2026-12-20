@@ -2359,7 +2359,11 @@ Right after `launch` succeeds — before the first poll — the client writes
 `batch-receipt.json` into the artifacts directory (`options.artifacts_dir`,
 default `<request dir>/.klt/sim`; a sharded run writes
 `batch-receipt-<job-id>.json` per shard). It holds `job_id`,
-`jobs_prefix`, `region`, `profile`, `launched_at` (UTC), `request_sha256`,
+`jobs_prefix`, `region`, `profile`, `launched_at` (UTC),
+`allocation_confirmed` (present, as `true`, only when the provisioner's launch
+summary confirmed an instance for the job;
+[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
+`request_sha256`,
 `netlist_sha256` (present only when a netlist digest is recorded),
 `netlist_closure` (present only when the include closure was keyed, see
 [Netlist digest scope](#environmentnetlist_closure_scope-issue-8400) below),
@@ -2474,6 +2478,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   existing `job.json`, and reads the fleet instance inventory to confirm no
   instance is allocated. A successful launch can precede the first harness
   status write; an acknowledged launch stays under observation during boot.
+  That confirmation is not forgotten: the submit receipt records it, so a
+  `--resume` of the same output directory re-attaches the job as allocated, and
+  an inventory read that lists the job's instance keeps it confirmed after the
+  harness publishes `pending` or a later read omits the instance.
   After each shard cancellation, the worker rechecks the next shard before
   cancelling it. If that shard has started, the member keeps its job ID for
   recovery and stops the retry.

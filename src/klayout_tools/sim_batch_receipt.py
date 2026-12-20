@@ -189,6 +189,18 @@ def receipt_records_failure(path: str, job_id: str) -> bool:
     )
 
 
+def receipt_confirms_allocation(path: str, job_id: str) -> bool:
+    """Whether the launch of ``job_id`` recorded the provisioner's allocation
+    confirmation (issue #9993). A receipt for another job, or an older one
+    without the field, confirms nothing."""
+    receipt = _read_receipt_file(path)
+    return (
+        receipt is not None
+        and receipt.get("job_id") == job_id
+        and receipt.get("allocation_confirmed") is True
+    )
+
+
 def _records_closure(
     receipt: dict[str, Any], netlist_closure: Sequence[dict[str, Any]] | None
 ) -> bool:
@@ -295,6 +307,7 @@ def new_receipt(
     corner_points: list[Any],
     netlist_sha256: str | None = None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
+    allocation_confirmed: bool = False,
 ) -> dict[str, Any]:
     """The submit receipt a fresh launch writes. ``getattr``: it is
     best-effort and must never break a run; no bucket (its name carries the
@@ -303,7 +316,9 @@ def new_receipt(
     about to dispatch. The digest distinguishes equal-sized subsets.
     ``netlist_closure`` (issue #8400) is the include-closure key the job was
     submitted with, so a later ``--attach``/``--resume`` can tell whether an
-    included file changed since."""
+    included file changed since. ``allocation_confirmed`` (issue #9993) is
+    set only when the launch summary confirmed an instance, so a resumed
+    batch-set member does not withdraw a job that is merely still booting."""
     digest = units_digest(corner_points)
     return {
         "job_id": job_id,
@@ -311,6 +326,7 @@ def new_receipt(
         "region": getattr(config, "region", None),
         "profile": getattr(config, "profile", None),
         "launched_at": datetime.now(timezone.utc).isoformat(),
+        **({"allocation_confirmed": True} if allocation_confirmed else {}),
         **corner_receipt_identity(request, netlist_sha256, netlist_closure),
         "unit_count": len(corner_points),
         **({"units_sha256": digest} if digest is not None else {}),
