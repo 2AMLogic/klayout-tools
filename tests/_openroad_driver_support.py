@@ -102,7 +102,7 @@ def _task_stat(pid: int) -> tuple[str, list[str]]:
     fields = rest.split()
     if not fields:
         raise IndexError(f"no fields after the comm of pid {pid}")
-    return comm.rpartition("(")[2], fields
+    return comm.partition("(")[2], fields
 
 
 def alive(pid: int | None) -> bool:
