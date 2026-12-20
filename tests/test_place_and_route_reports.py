@@ -68,24 +68,24 @@ def _append_route_outputs(lines, metrics_path, final_records):
     stage_format = "{}"
     pass_index = 0
     for line in lines:
-        words = shlex.split(line)
         if line.startswith("file delete -force "):
-            for path in words[3:]:
+            for path in shlex.split(line)[3:]:
                 Path(path).unlink(missing_ok=True)
         elif line.startswith("utl::push_metrics_stage "):
-            stage_format = words[1]
+            stage_format = shlex.split(line)[1]
         elif line == "utl::pop_metrics_stage":
             stage_format = "{}"
         elif line.startswith("detailed_route "):
+            call = calls[pass_index]
             is_final = pass_index == len(calls) - 1
             records = (
                 final_records
                 if is_final
                 else [_REPORTED_RECORD.replace("_04497_", f"pass{pass_index}")]
             )
-            with Path(words[2]).open("a") as report:
+            with Path(call[2]).open("a") as report:
                 report.write("".join(record * 2 for record in records))
-            with Path(words[4]).open("a") as maze:
+            with Path(call[4]).open("a") as maze:
                 maze.write(f"pass {pass_index}\n")
             # Duplicate iteration keys can exist even within a pass; keep their
             # values inspectable instead of silently discarding the earlier one.
