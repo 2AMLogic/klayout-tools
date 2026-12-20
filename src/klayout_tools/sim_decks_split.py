@@ -329,7 +329,7 @@ def attach_split(
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
             )
             report, state = _attach_shard(
-                config, job_id, entry, worker, outdir, collect_partial, request
+                config, manifest, entry, worker, outdir, collect_partial, request
             )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -356,9 +356,29 @@ def attach_split(
     )
 
 
+def _partial_state(
+    config: sim_batch.BatchConfig, manifest: DeckShardManifest, entry: dict[str, Any]
+) -> str:
+    job_id = str(entry["job_id"])
+    try:
+        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
+    except Exception:  # An unreadable status is "unknown".
+        status = None
+    state = str(terminal_or_cancelled(job_id, status or {}).get("state") or "unknown")
+    if (
+        state in sim_batch.BATCH_WAITING_STATES
+        or state in sim_batch.BATCH_TERMINAL_STATES
+    ):
+        # The worker ran. Even if collection fails, a submit retry must skip it.
+        manifest.mark(entry["index"], "launched")
+    elif entry.get("state") == "submitted":
+        return "unlaunched"
+    return state
+
+
 def _attach_shard(
     config: Any,
-    job_id: str,
+    manifest: DeckShardManifest,
     entry: dict[str, Any],
     worker: dict[str, Any],
     outdir: str,
@@ -371,24 +391,14 @@ def _attach_shard(
     collected shard (issue #9399). A job the fleet cancelled is one failed
     shard -- its decks carry the ``batch_job_cancelled`` diagnostic and the
     other shards are still collected (issue #9906)."""
+    job_id = str(entry["job_id"])
     if entry.get("state") == "failed" and (
         message := entry.get("runner_version_refusal")
     ):
         return held_back_report(worker, message, outdir), "failed"
     try:
         if collect_partial:
-            try:
-                status = sim_batch._read_status(
-                    config, job_id, sim_batch._run_subprocess
-                )
-            except Exception:  # An unreadable status is "unknown".
-                status = None
-            # Treat a confirmed cancellation as final before reading job.json
-            # or checking whether this client ever launched the shard.
-            status = terminal_or_cancelled(job_id, status or {})
-            state = str(status.get("state") or "unknown")
-            if entry.get("state") == "submitted":
-                state = "unlaunched"
+            state = _partial_state(config, manifest, entry)
             if state not in sim_batch.BATCH_TERMINAL_STATES:
                 message = (
                     f"shard still unfinished (--collect-partial): remote job "

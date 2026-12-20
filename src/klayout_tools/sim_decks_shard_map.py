@@ -23,11 +23,10 @@ def units_digest(ids: list[str]) -> str:
 class DeckShardManifest(sim_batch._ShardManifest):
     """A deck submission relies on a durable map before it can launch a job."""
 
-    def _flush_locked(self) -> None:
+    def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
+        document = sim_batch_shard_map.map_document(self, entries)
         try:
-            sim_batch_shard_map._publish_batch_json(
-                self.path, sim_batch_shard_map.map_document(self)
-            )
+            sim_batch_shard_map._publish_batch_json(self.path, document)
         except OSError as exc:
             raise SimError(
                 f"Could not write the shard map '{self.path}': {exc}",

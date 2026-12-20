@@ -1,13 +1,18 @@
 """Retry a split deck submit through the same entry point a fresh client uses."""
 
 import json
+from functools import partial
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_shard_map as shard_map
 from klayout_tools.sim_batch import submit_job as real_submit
+from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _request, _run
 from test_sim_decks_split_capacity import _fleet, _refuse_shard
@@ -23,7 +28,17 @@ from test_sim_decks_split_submit import (
 pytestmark = pytest.mark.usefixtures("_no_host_fleet_config")
 
 
-def test_partial_collection_then_retry_then_attach(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("worker_state", "report_state", "map_state", "attempts"),
+    [
+        (None, "unlaunched", "submitted", 2),
+        ("done", "collected", "collected", 1),
+        ("running", "running", "launched", 1),
+    ],
+)
+def test_partial_collection_then_retry_then_attach(
+    tmp_path, monkeypatch, worker_state, report_state, map_state, attempts
+):
     fleet, _clock = _fleet(monkeypatch)
     fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"])
     request = _request(tmp_path)
@@ -32,21 +47,33 @@ def test_partial_collection_then_retry_then_attach(tmp_path, monkeypatch):
     assert err.value.code == sb.BATCH_NO_CAPACITY_CODE
     path = tmp_path / "out" / _MAP
     jobs = [s["job_id"] for s in json.loads(path.read_bytes())["shards"]]
-    monkeypatch.setattr(sb, "_read_status", lambda c, j, r: fleet.poll(c, j))
+
+    def read_status(config, job, runner):
+        if job == jobs[1]:
+            return {"state": worker_state} if worker_state else None
+        return fleet.poll(config, job)
+
+    monkeypatch.setattr(sb, "_read_status", read_status)
     partial = _attach(
         tmp_path, request, path, max_units_per_job=2, collect_partial=True
     )
     remote = partial["environment"]["remote"]
-    assert [(s["job_id"], s["state"]) for s in remote["unfinished_shards"]] == [
-        (jobs[1], "unlaunched")
+    assert [s["state"] for s in remote["shards"]] == [
+        "collected",
+        report_state,
+        "collected",
     ]
+    assert [(s["job_id"], s["state"]) for s in remote.get("unfinished_shards", [])] == (
+        [] if worker_state == "done" else [(jobs[1], report_state)]
+    )
+    assert json.loads(path.read_bytes())["shards"][1]["state"] == map_state
     monkeypatch.setattr(sb, "submit_job", Mock(side_effect=AssertionError("re-upload")))
     fleet.launcher.refuse = lambda job, attempt: None
 
     receipt = _submit(tmp_path, request)
     assert receipt["sharded"]
     assert [s["job_id"] for s in receipt["shards"]] == jobs
-    assert [fleet.launcher.attempts[j] for j in jobs] == [1, 2, 1]
+    assert [fleet.launcher.attempts[j] for j in jobs] == [1, attempts, 1]
     report = _attach(tmp_path, request, path, max_units_per_job=2)
     assert report["status"] == "pass"
     assert [u["id"] for u in report["units"]] == _IDS
@@ -87,6 +114,28 @@ def test_retry_uses_recorded_jobs_and_checks_pending_upload(
     assert [s["state"] for s in json.loads(path.read_bytes())["shards"]] == [
         "launched"
     ] * 3
+
+
+def test_partial_attach_remembers_a_finished_job_if_collection_fails(
+    tmp_path, monkeypatch
+):
+    request, path, doc, fleet, _ = _interrupted(
+        tmp_path, monkeypatch, ["submitted", "launched", "launched"]
+    )
+    monkeypatch.setattr(sb, "_read_status", lambda c, j, r: fleet.poll(c, j))
+    with monkeypatch.context() as attempt:
+        attempt.setattr(
+            sb, "collect_outputs", Mock(side_effect=sb.BatchError("offline"))
+        )
+        with pytest.raises(sim.SimError, match="offline"):
+            _attach(tmp_path, request, path, max_units_per_job=2, collect_partial=True)
+    assert json.loads(path.read_bytes())["shards"][0]["state"] == "launched"
+    launch = Mock(side_effect=AssertionError("already finished"))
+    monkeypatch.setattr(sb, "launch_job", launch)
+    receipt = _submit(tmp_path, request)
+    assert receipt["shards"][0]["job_id"] == doc["shards"][0]["job_id"]
+    launch.assert_not_called()
+    assert _attach(tmp_path, request, path, max_units_per_job=2)["status"] == "pass"
 
 
 def test_incomplete_submit_identifies_every_unconfirmed_launch(tmp_path, monkeypatch):
@@ -253,30 +302,106 @@ def test_plain_attach_records_a_collected_job_before_retry(tmp_path, monkeypatch
     assert calls == []
 
 
-def test_file_changed_during_retry_cannot_reach_the_upload(tmp_path, monkeypatch):
+def test_changed_copy_stops_every_dispatch_on_retry(tmp_path, monkeypatch):
     request, path, _, _, calls = _interrupted(
-        tmp_path, monkeypatch, ["launched", "collected", "pending"]
+        tmp_path, monkeypatch, ["pending", "submitted", "pending"]
     )
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
-    # Restore the real uploader for this call. Its only network access would
-    # be via runner; an edit after preflight must fail before the first copy.
-    runner = Mock(side_effect=AssertionError("upload with changed inputs"))
+    before = path.read_bytes()
+    source = tmp_path / request["decks"][0]["deck"]
+    materialize = sb.BatchJobInput.materialize
 
-    def change_then_submit(config, job, spec):
-        (tmp_path / request["decks"][0]["deck"]).write_text("* late edit\n.end\n")
-        real_submit(config, job, spec, runner=runner)
+    def edit_last_shard(self, root):
+        if self.label == "deck d4":
+            source.write_text("* late edit\n.end\n")
+        materialize(self, root)
+
+    monkeypatch.setattr(sb.BatchJobInput, "materialize", edit_last_shard)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    upload = Mock(
+        wraps=partial(real_submit, runner=Mock(return_value=fake_completed()))
+    )
+    monkeypatch.setattr(sb, "submit_job", upload)
+    with pytest.raises(sim.SimError) as err:
+        _submit(tmp_path, request)
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    upload.assert_not_called()
+    assert calls == [] and path.read_bytes() == before
+
+
+def test_edit_after_staging_uploads_the_verified_copy(tmp_path, monkeypatch):
+    request, path, doc, _, calls = _interrupted(
+        tmp_path, monkeypatch, ["launched", "submitted", "pending"]
+    )
+    source = tmp_path / request["decks"][0]["deck"]
+    original = source.read_bytes()
+    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    uploaded = []
+
+    def change_then_submit(config, job, spec, **kwargs):
+        source.write_text("* late edit\n.end\n")
+
+        def runner(argv, timeout_s):
+            if "--recursive" in argv:
+                root = Path(argv[argv.index("cp") + 1])
+                name = next(i.name for i in spec.inputs if i.label == "deck d4")
+                uploaded.append((job, (root / name).read_bytes()))
+            return fake_completed()
+
+        real_submit(config, job, spec, runner=runner, **kwargs)
 
     monkeypatch.setattr(sb, "submit_job", change_then_submit)
-    with pytest.raises(sim.SimError, match="changed since"):
+    _submit(tmp_path, request)
+    assert uploaded == [(doc["shards"][2]["job_id"], original)]
+    assert calls == ["launch", "launch"]
+    assert [s["state"] for s in json.loads(path.read_bytes())["shards"]] == [
+        "launched"
+    ] * 3
+
+
+def test_failed_launching_write_stays_retryable_after_siblings_launch(
+    tmp_path, monkeypatch
+):
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path)
+    fleet.launcher.refuse = lambda job, attempt: _NO_CAPACITY
+    with pytest.raises(sim.SimError) as initial:
         _submit(tmp_path, request)
-    assert calls == []
-    runner.assert_not_called()
-    assert json.loads(path.read_bytes())["shards"][2]["state"] == "pending"
+    assert initial.value.code == sb.BATCH_NO_CAPACITY_CODE
+    path = tmp_path / "out" / _MAP
+    before = json.loads(path.read_bytes())["shards"]
+    publish = shard_map._publish_batch_json
+    failed_job = None
+
+    def fail_first_launching(path, document):
+        nonlocal failed_job
+        for entry in document["shards"]:
+            if failed_job is None and entry["state"] == "launching":
+                failed_job = entry["job_id"]
+                raise OSError("transient map write failure")
+        publish(path, document)
+
+    monkeypatch.setattr(shard_map, "_publish_batch_json", fail_first_launching)
+    monkeypatch.setattr(sb, "submit_job", Mock(side_effect=AssertionError("re-upload")))
+    fleet.launcher.refuse = lambda job, attempt: None
+    with pytest.raises(sim.SimError) as retry:
+        _submit(tmp_path, request)
+    assert retry.value.code == "batch_shard_manifest_unwritable"
+    assert failed_job is not None
+    for previous, entry in zip(
+        before, json.loads(path.read_bytes())["shards"], strict=True
+    ):
+        job = entry["job_id"]
+        if job == failed_job:
+            assert entry == previous and fleet.launcher.attempts[job] == 1
+        else:
+            assert entry["state"] == "launched" and fleet.launcher.attempts[job] == 2
+
+    receipt = _submit(tmp_path, request)
+    assert [s["job_id"] for s in receipt["shards"]] == [s["job_id"] for s in before]
+    assert set(fleet.launcher.attempts.values()) == {2}
 
 
 def test_retry_requires_writable_map_before_upload_or_launch(tmp_path, monkeypatch):
-    from klayout_tools import sim_batch_shard_map as shard_map
-
     request, path, _, _, calls = _interrupted(
         tmp_path, monkeypatch, ["launched", "submitted", "pending"]
     )

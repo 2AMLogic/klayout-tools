@@ -1877,8 +1877,10 @@ merged deck report in request order; repeat the overrides that were given at
 submit (`--max-units-per-job` above all, as for corners). Omit
 `--wait-for-capacity` and `--max-concurrent-jobs`. Attach also ignores their
 values in the request file, including values overridden at submit. The
-request-identity check and `--collect-partial` behave exactly as for a blocking
-run's map: a slice the map still holds as `submitted` is reported `unlaunched`.
+request-identity check also applies to `--collect-partial`. A submitted slice
+with no worker status is reported as `unlaunched`. Partial attach collects a
+finished job and records it as `collected`. A worker reporting `running` or
+`interrupted` counts as launched, so a later submit skips that job.
 The `--format text` receipt prints each slice, the map and that `--attach`
 command, as it does for corners.
 
@@ -1903,10 +1905,11 @@ The cap preflight uses the full recorded shard count on retry. After it
 passes, the profile's capacity determines which eligible jobs launch.
 A different request or split override in the same output directory raises
 `resume_fingerprint_mismatch` before dispatch. Use a separate `-o` for
-each request. The retry also checks the recorded job location and verifies
-the staged inputs of every shard needing an upload. Older maps can reuse
-uploaded jobs when the request pins the bucket or a recorded job confirms
-the location. An older map without input digests cannot authorize a fresh
+each request. Before dispatching any shard, the retry checks the recorded job
+location and verifies private copies of every missing upload against the map.
+It uploads those copies even if the source files change afterward. Older maps
+can reuse uploaded jobs when the request pins the bucket or a recorded job
+confirms the location. An older map needs input digests to authorize a fresh
 upload. [Issue #9979](https://github.com/2AMLogic/klayout-tools/issues/9979).
 
 Collection needs a directory named for each
@@ -1917,12 +1920,13 @@ that deck ID is reserved even when submission uses the default output directory.
 Rename the deck or, for a receipt collision, choose a different `--report-out`
 path. The split submit owns its output directory through the last map write.
 A concurrent run on that directory fails with
-`outdir_locked`. A map that cannot be written fails the submit
-(`batch_shard_manifest_unwritable`) with nothing uploaded or launched. A slice
-the profile refuses for capacity waits out its `capacity_wait_s` with the
-"waiting for capacity" lines of "Capacity refusal and `batch_no_capacity`"; a
-wait that ends unlaunched fails the submit with the refusal's own code, naming
-the slice and the map, which is kept with that slice `submitted`.
+`outdir_locked`. If the initial map write fails, submission stops before any
+upload or launch (`batch_shard_manifest_unwritable`). If a later write of
+`launching` fails, that shard stays eligible for retry. Other shards can finish
+launching. During a capacity refusal, the client waits up to `capacity_wait_s`
+and prints the progress messages described in "Capacity refusal and
+`batch_no_capacity`". If the wait expires, the submit reports the refusal code,
+names the slice and map, and leaves the slice `submitted`.
 The submit does not compare a request `engine_version` pin: the receipt
 carries no engine version, so `--submit-only` returns it with the pin
 deferred to the collection, which compares the collected report's

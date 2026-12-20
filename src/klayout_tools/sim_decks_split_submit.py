@@ -8,8 +8,9 @@ the same submit to launch the remaining jobs, or attach to collect them.
 from __future__ import annotations
 
 import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
@@ -25,8 +26,8 @@ from . import (
     sim_decks_batch,
     sim_decks_shard_map,
     sim_decks_split,
-    sim_staging,
 )
+from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
 from .sim_errors import SimError
 
@@ -89,8 +90,9 @@ def submit(
         prepared = _prepare(request, slice_ids, request_dir=request_dir)
         _refuse_capped_concurrency(prepared)
         _check_collection_dirs(prepared, outdir, map_path, report_out, artifacts_dir)
-        manifest, uploads = _record(request, prepared, map_path, document)
-        _launch(manifest, prepared, uploads)
+        with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
+            manifest, uploads = _record(request, prepared, map_path, document, staging)
+            _launch(manifest, prepared, uploads)
         return _receipt(request, prepared, manifest)
 
 
@@ -228,16 +230,16 @@ def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:
         )
 
 
-def _pin_inputs(spec: sim_batch.BatchJobSpec) -> tuple[sim_batch.BatchJobSpec, str]:
-    """Bind the names and bytes of an upload to its shard, including request.json."""
-    hashes = {
-        inp.name: sim_staging.staged_input_sha256(inp.content, inp.local_path)
-        for inp in spec.inputs
-    }
-    inputs = tuple(
-        replace(inp, expected_sha256=hashes[inp.name]) for inp in spec.inputs
+def _stage_inputs(item: _Slice, staging: str) -> tuple[str, str]:
+    """Hash the private upload tree, including request.json, before dispatch."""
+    root = sim_batch_transport.stage_job_inputs(
+        item.spec, os.path.join(staging, str(item.index))
     )
-    return replace(spec, inputs=inputs), sim_batch_shards._canonical_sha256(hashes)
+    hashes = {
+        inp.name: sha256_file_required(os.path.join(root, inp.name))
+        for inp in item.spec.inputs
+    }
+    return root, sim_batch_shards._canonical_sha256(hashes)
 
 
 def _location(config: sim_batch.BatchConfig) -> dict[str, Any]:
@@ -274,14 +276,15 @@ def _record(
     prepared: list[_Slice],
     path: str,
     document: dict[str, Any] | None,
-) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, sim_batch.BatchJobSpec]]:
+    staging: str,
+) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
     """Verify every pending upload before allowing any shard to launch."""
     try:
         location = _location(prepared[0].config)
         if any(_location(item.config) != location for item in prepared):
             raise _mismatch(path, "shards resolved to different batch locations")
         if document is None:
-            return _new_plan(request, prepared, path, location)
+            return _new_plan(request, prepared, path, location, staging)
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
         _verify_location(request, document, prepared[0].config, path)
         uploads = {}
@@ -290,7 +293,7 @@ def _record(
             if entry["state"] == "pending" and not sim_batch.job_exists(
                 item.config, entry["job_id"]
             ):
-                uploads[item.index], digest = _pin_inputs(item.spec)
+                uploads[item.index], digest = _stage_inputs(item, staging)
                 if digest != entry.get("inputs_sha256"):
                     raise _mismatch(
                         path, f"cannot verify the staged inputs for shard {item.index}"
@@ -307,12 +310,16 @@ def _record(
 
 
 def _new_plan(
-    request: dict[str, Any], prepared: list[_Slice], path: str, location: dict[str, Any]
-) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, sim_batch.BatchJobSpec]]:
+    request: dict[str, Any],
+    prepared: list[_Slice],
+    path: str,
+    location: dict[str, Any],
+    staging: str,
+) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
     prior = {}
     uploads = {}
     for item in prepared:
-        uploads[item.index], digest = _pin_inputs(item.spec)
+        uploads[item.index], digest = _stage_inputs(item, staging)
         prior[str(item.index)] = sim_batch_shard_map.pending_entry(
             item.index,
             sim_batch.new_job_id(),
@@ -338,7 +345,7 @@ def _new_plan(
 def _launch(
     manifest: sim_batch._ShardManifest,
     prepared: list[_Slice],
-    uploads: dict[int, sim_batch.BatchJobSpec],
+    uploads: dict[int, str],
 ) -> None:
     eligible = [
         item
@@ -383,7 +390,7 @@ def _launch(
 def _launch_shard(
     manifest: sim_batch._ShardManifest,
     watch: sim_batch._CapacityWatch,
-    uploads: dict[int, sim_batch.BatchJobSpec],
+    uploads: dict[int, str],
     item: _Slice,
 ) -> sim_batch.BatchError | SimError | None:
     index = item.index
@@ -391,7 +398,9 @@ def _launch_shard(
     try:
         with sim_batch_transport.scope_sharded_metadata_env():
             if index in uploads:
-                sim_batch.submit_job(item.config, job_id, uploads[index])
+                sim_batch.submit_job(
+                    item.config, job_id, item.spec, staged_inputs_root=uploads[index]
+                )
             manifest.mark(index, "submitted")
             watch.launch(
                 item.config, job_id, index, on_phase=partial(manifest.mark, index)

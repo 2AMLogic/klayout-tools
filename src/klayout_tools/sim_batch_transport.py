@@ -19,7 +19,7 @@ from .sim_batch_contract import (
 )
 
 if TYPE_CHECKING:
-    from .sim_batch import BatchConfig
+    from .sim_batch import BatchConfig, BatchJobSpec
 
 
 LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
@@ -42,6 +42,19 @@ _SHARDED_METADATA_ENV: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _SUBPROCESS_ENV_DEFAULTS: contextvars.ContextVar[Mapping[str, str] | None] = (
     contextvars.ContextVar("klt_sim_batch_subprocess_env_defaults", default=None)
 )
+
+
+def stage_job_inputs(spec: BatchJobSpec, staging: str) -> str:
+    """Copy a job's inputs into its private upload tree and return the root."""
+    root = os.path.join(staging, "inputs")
+    for item in spec.inputs:
+        try:
+            item.materialize(root)
+        except OSError as exc:
+            raise BatchError(
+                f"could not stage the {item.label} input for upload: {exc}"
+            ) from exc
+    return root
 
 
 @contextlib.contextmanager

@@ -28,7 +28,6 @@ from . import (
     sim_transfer_meas,
     sim_twoport,
 )
-from ._digest import sha256_file_required
 from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
 from .sim_crossings_reduce import pulse_width_measurements
 
@@ -48,7 +47,6 @@ class BatchJobInput:
     label: str
     local_path: str | None = None
     content: str | bytes | None = None
-    expected_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if (self.local_path is None) == (self.content is None):
@@ -61,20 +59,23 @@ class BatchJobInput:
         )
 
     def materialize(self, inputs_root: str) -> None:
-        """Copy the input under the private tree that submit_job uploads.
-        Duplicate names resolve last-one-wins. A hardlink would let a later
-        input truncate the caller's original file. Pinned file inputs are
-        checked on the private copy so a later edit cannot change an upload.
+        """Place this input at ``<inputs_root>/<name>``, creating the
+        parents a ``name`` carrying a subdirectory needs -- the local
+        ``inputs/`` tree ``sim_batch.submit_job`` transfers in one
+        recursive copy (issue #5539).
+
+        Two inputs that declare the same ``name`` resolve last-one-wins,
+        exactly as the second of two transfers to one S3 key did. The
+        staged tree is always a *copy*, never a hardlink to the caller's
+        own file: a later input declaring the same ``name`` would then
+        truncate the caller's file through that link.
         """
         dest = os.path.join(inputs_root, self.name)
+        # Never empty: `dest` is always at least one segment under
+        # `inputs_root`, and a `name` may carry subdirectories of its own.
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if self.local_path is not None:
             shutil.copyfile(self.local_path, dest)
-            if (
-                self.expected_sha256
-                and sha256_file_required(dest) != self.expected_sha256
-            ):
-                raise OSError(f"{self.label} changed since the shard map was prepared")
         else:
             assert self.content is not None
             data = (
