@@ -76,6 +76,7 @@ _RUN_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,128}")
 URI_SCHEME = "artifact"
 _URI_RE = re.compile(r"^artifact:([^/\s]\S*)$")
 _S3_CODE_RE = re.compile(r"<Code>([A-Za-z0-9_.-]{1,64})</Code>")
+_S3_REQUEST_ID_RE = re.compile(r"<RequestId>([A-Za-z0-9._-]{1,128})</RequestId>")
 
 
 class ArtifactError(Exception):
@@ -394,15 +395,19 @@ def _transfer(
 
 
 def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
-    """Only the store's short error code is surfaced: an S3 error body can
-    echo the canonical request, which names the signing credential."""
-    match = _S3_CODE_RE.search(raw.decode("utf-8", "replace"))
-    code = match.group(1) if match else None
+    """Only the store's short error code and request id are surfaced, each
+    only as a bounded run of plain characters: an S3 error body can echo the
+    canonical request, which names the signing credential."""
+    body = raw.decode("utf-8", "replace")
+    matches = [p.search(body) for p in (_S3_CODE_RE, _S3_REQUEST_ID_RE)]
+    code, request_id = [m.group(1) if m else None for m in matches]
     suffix = f" ({code})" if code else ""
+    if request_id:
+        suffix += f", request {request_id}"
     return ArtifactError(
         f"presigned {method} was rejected: HTTP {status}{suffix}",
         "transfer_failed",
-        {"http_status": status, "store_code": code},
+        {"http_status": status, "store_code": code, "store_request_id": request_id},
     )
 
 

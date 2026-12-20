@@ -83,9 +83,10 @@ and costs nothing else (2AMLogic/2am `infra/artifact-store/README.md` §
 **Presigned URLs are bearer credentials for five minutes.** `klt` keeps them
 in memory and hands them to Python's `http.client` in-process. A URL is never
 printed, logged, put in an error message, written to a manifest or passed in
-argv. When the store rejects a transfer, `klt` reports only the HTTP status and
-the store's short error code, because an S3 error body can echo the signed
-request.
+argv. When the store rejects a transfer, `klt` reports only the HTTP status,
+the store's short error code and, when the error body carries one, the store's
+request id — each only as a bounded run of plain characters, because an S3
+error body can echo the signed request.
 
 ## Manifest
 
@@ -146,16 +147,49 @@ a random time up to 1 s and before the third up to 4 s (full jitter, as for a
 is idempotent, an object being named by its sha256, so a retry after a lost
 answer stores the same bytes.
 
-Nothing else is retried. A non-200 answer from the store, such as a 403 on an
-expired presigned URL or a 500, is raised at once, and a `GET` is still
-attempted once, because a sink that has already received bytes cannot be fed
-them twice. When the attempts run out the error is the same `transfer_failed`
-with exit `1`; in `--format json` it carries `attempts: 3`. A store rejection
-carries `http_status` and `store_code` instead and no `attempts`.
+### A refused URL is presigned again once
 
-The retry is per upload. With several files, the first one whose upload cannot
-be completed still stops the run with exit `1`: the files before it are stored,
-and the manifest is not written.
+The store can also refuse a presigned URL outright, with a `403`, when nothing
+is wrong with the object: what it refused is the URL's signature, not bytes it
+has seen. One such refusal has been observed on an object whose unchanged
+bytes went in minutes later (issue #10001), so one is not read as final. A
+`403` on an upload's first attempt — the one `put` makes, after whatever was
+retried in transit on that URL — earns one fresh presigned URL for the same
+object and one more PUT, sent from the file's first byte, with no backoff.
+The retry is safe because an object is named by its sha256. The fresh answer
+is checked like the first: its key must name the digest and be the same key,
+and a checksum header the broker binds must be the file's. An object it
+reports as already stored — an earlier attempt landed and its answer was
+lost — is the success it always is, and nothing is re-sent.
+
+Nothing else is retried. A `403` the second time, any other non-200 answer
+from the store, such as a 500, and a transfer failure after its three attempts
+are raised at once, and a `GET` is still attempted once, because a sink that
+has already received bytes cannot be fed them twice. When the transport
+attempts run out the error is `transfer_failed` with exit `1`; in
+`--format json` it carries `attempts: 3`. A store rejection carries
+`http_status`, `store_code` and `store_request_id` instead and no `attempts`.
+
+### A rejected upload names its object
+
+One `put` can send dozens of files, so a rejection from `put` says which
+object it was for. The message is `NAME (key KEY, sha256 SHA): ` followed by
+the store's answer, for example:
+
+```
+klt artifact put: report.json (key evidence/acme__widgets/1e/1e49…, sha256 1e49…): presigned PUT was rejected: HTTP 403 (AccessDenied), request 4442587FB7D0A2F9
+```
+
+`, request <id>` appears only when the store's error body carried a request
+id; the broker's own JSON replies carry none. In `--format json` the `error`
+carries `name`, `key` and `sha256` beside `http_status`, `store_code` and
+`store_request_id`, and `NAME` is the entry's `name`. Only `put` names the
+object: a `GET` the store refuses, from `get` or `verify`, reports the store's
+answer alone, as before.
+
+The retry is per upload. With several files, the first one whose upload is
+rejected for good, or cannot be completed, still stops the run with exit `1`:
+the files before it are stored, and the manifest is not written.
 
 ### Naming many files (`--name-prefix`)
 
@@ -575,12 +609,13 @@ Campaign outputs are cited the same way.
 | Code | Meaning |
 |---|---|
 | `0` | Done: stored, fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
-| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), an entry of a kind the client cannot fetch (`bad_kind`), or an output path that cannot be written (`write_failed`) |
+| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), an entry of a kind the client cannot fetch (`bad_kind`), or an output path that cannot be written (`write_failed`) |
 | `2` | Usage error |
 | `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 
 The library behind the verb is `klayout_tools.artifact_verify` (the verify
 path, vendorable standalone as above), `klayout_tools.artifact_objects`
-(put/get/delete) and `klayout_tools.artifact_restore` (`get --all`, built on
+(put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`) and
+`klayout_tools.artifact_restore` (`get --all`, built on
 `artifact_objects.fetch_to`); `artifact_verify` is re-exported through
 `artifact_objects`.

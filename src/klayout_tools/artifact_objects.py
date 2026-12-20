@@ -9,9 +9,10 @@ verify side -- broker client, presigned-URL handling, manifest validation
 and verification -- lives in :mod:`.artifact_verify`, a stdlib-only module
 that also runs standalone so chip repos can vendor it (issue #5958). This
 module imports the shared broker machinery from there and adds everything
-``put``/``get``/``delete`` need around it. ``klt artifact
-put|get|verify|delete`` (:mod:`.cli.artifact_cmd`) is a thin adapter over
-the two modules.
+``put``/``get``/``delete`` need around it; the upload of one object to a
+presigned URL, with its retry on a refused URL, is :mod:`.artifact_put`.
+``klt artifact put|get|verify|delete`` (:mod:`.cli.artifact_cmd`) is a thin
+adapter over them.
 
 Broker wire contract (the broker is not part of this repo):
 
@@ -52,7 +53,6 @@ Manifest validation and verification live in :mod:`.artifact_verify`.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import mimetypes
@@ -63,6 +63,7 @@ import tempfile
 from typing import IO, Any
 
 from . import build_identity
+from .artifact_put import upload
 from .artifact_verify import (
     _CHUNK,
     _SHA256_RE,
@@ -73,7 +74,6 @@ from .artifact_verify import (
     FetchTarget,
     _check_key,
     _integrity_problem,
-    _transfer,
     check_repo,
     key_digest,
     load_manifest,
@@ -126,22 +126,6 @@ def hash_file(path: str) -> tuple[str, int]:
             f"cannot read {path}: {exc.strerror}", "unreadable_input"
         ) from None
     return hasher.hexdigest(), size
-
-
-def _checksum_header(sha256: str) -> str:
-    return base64.b64encode(bytes.fromhex(sha256)).decode("ascii")
-
-
-def _check_checksum_header(headers: dict[str, str], sha256: str) -> None:
-    """If the broker bound the upload to a checksum, it must be ours."""
-    for name, value in headers.items():
-        if name.lower() == "x-amz-checksum-sha256" and value != _checksum_header(
-            sha256
-        ):
-            raise ArtifactError(
-                "the artifact broker bound the upload to a different checksum",
-                "key_mismatch",
-            )
 
 
 # --------------------------------------------------------------------------
@@ -323,7 +307,8 @@ def put_file(
     """Store ``path`` and return ``{"entry", "key", "uploaded"}``.
 
     An object the store already holds is not re-sent (``uploaded: false``)
-    and is still a success: the digest names the bytes."""
+    and is still a success: the digest names the bytes. A URL the store
+    refuses with a 403 is presigned again once (:mod:`.artifact_put`)."""
     if kind not in CLIENT_KINDS:
         raise ArtifactError(
             f"klt artifact stores kind evidence only, not {kind!r}", "bad_kind"
@@ -333,13 +318,21 @@ def put_file(
         raise ArtifactError(
             f"{path} is {size} bytes; the store takes 1 to {MAX_PUT_SIZE}", "bad_size"
         )
+    name = name if name is not None else default_name(path)
     answer = client.presign("put", kind, repo, sha256, size)
     _check_key(answer.key, sha256)
     uri = uri_for_key(answer.key)
     if not answer.exists:
-        _check_checksum_header(answer.headers, sha256)
-        with open(path, "rb") as handle:
-            _transfer(answer, "PUT", handle, size, None)
+        upload(
+            client,
+            answer,
+            path,
+            kind=kind,
+            repo=repo,
+            sha256=sha256,
+            size=size,
+            name=name,
+        )
     if media_type is None:
         media_type = mimetypes.guess_type(path)[0]
     entry = build_entry(
@@ -348,7 +341,7 @@ def put_file(
         kind=kind,
         producer=producer,
         uri=uri,
-        name=name if name is not None else default_name(path),
+        name=name,
         media_type=media_type,
     )
     return {"entry": entry, "key": answer.key, "uploaded": not answer.exists}
