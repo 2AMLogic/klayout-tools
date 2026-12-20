@@ -2235,6 +2235,14 @@ number. Changing a selector removes one selection and adds another. Forms
 with implicit sides, edge flags, repeated selectors or Tcl lists appear in
 `unchecked`.
 
+A port or clock name can contain decimal bus indices. For example,
+`[get_ports data[3]]`, `[get_ports mem[1][0]]` and `[get_clocks clk[0]]`
+preserve the indices, as does the multicycle selector `[get_pins bank/a[0]]`.
+For `get_ports` and `get_clocks`, the closing bracket must be followed by
+whitespace or the end of the line. An attached option, a nested Tcl command
+such as `[get_ports [all_inputs]]`, a braced name, multiple names or an
+unbalanced bracket puts the line in `unchecked`.
+
 With nonempty `constraints.multicycle_paths`, flat and multi-corner reports
 also carry `provenance.request_sha256`. To reproduce it from the loaded JSON
 object, compute
@@ -2248,11 +2256,21 @@ digest absent.
 Comments, blank lines and `\` continuations are handled; anything else --
 other commands, or a checked command using an option/form the reader does not
 understand (`-add_delay`, `-waveform`, braces, `$variables`) -- goes to
-`unchecked`.
-An unchecked form may supply a requested constraint. For that command,
-`mismatches` lists differences involving parsed SDC values. For other
-commands, a requested constraint missing from the SDC still produces a
-mismatch with `sdc_value: null`.
+`unchecked`. Each command reads only its own flag pair: `-setup` or `-hold` on
+an I/O-delay command, and `-min` or `-max` on `set_clock_uncertainty`, are
+unsupported options and put the line in `unchecked`.
+`unchecked_supported_count` is the number of those lines whose
+command is in the checked subset -- an unsupported option or a malformed
+argument counts one, a command outside the subset counts none. It is present
+even when zero.
+
+An unchecked line may supply a requested constraint, so the reader suppresses
+missing-SDC mismatches for that command alone. For example, an unchecked
+`set_input_delay` line still allows a missing requested clock to appear in
+`mismatches` with `sdc_value: null`. After this filtering, `status` is
+`match` if `mismatches` is empty and `drift` otherwise. A complete match of
+the supported subset requires both `status == "match"` and
+`unchecked_supported_count == 0` (issue #10037).
 
 ```json
 "sdc_drift": {
@@ -2262,9 +2280,12 @@ mismatch with `sdc_value: null`.
      "sdc_value": 0.9, "request_value": 0.8, "line": 4}
   ],
   "unchecked": [
+    {"command": "set_input_delay", "line": 5,
+     "reason": "unsupported option or argument form"},
     {"command": "set_case_analysis", "line": 7,
      "reason": "command not in the checked subset"}
   ],
+  "unchecked_supported_count": 1,
   "status": "drift"
 }
 ```

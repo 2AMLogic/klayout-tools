@@ -7,7 +7,10 @@ small **pure-Python** reader -- no Tcl is executed, nothing reaches OpenSTA, the
 SDC is never a constraint source -- and compares the supported commands
 (``create_clock``, ``set_input_delay``, ``set_output_delay``,
 ``set_clock_uncertainty`` and ``set_multicycle_path``) with the request. Other commands
-and unsupported forms appear by name in ``unchecked``.
+and unsupported forms appear by name in ``unchecked``. The response counts
+unchecked lines from supported commands in ``unchecked_supported_count``.
+An unchecked command suppresses inferred absences for that command alone.
+After this filtering, an empty mismatch list gives ``status`` of ``match``.
 
 Drift is data, not a gate: the response block is informational and the exit
 code is unaffected. Split out of ``post_route_sta.py`` (per-file size ratchet,
@@ -28,7 +31,11 @@ from ._sta_sdc_multicycle import compare_multicycle, parse_multicycle
 from .post_route_sta_errors import PostRouteStaError
 
 _TOLERANCE = 1e-9
-_TOKEN = re.compile(r"\[[^\]]*\]|\S+")
+# A bracket inside a literal name must index preceding text, e.g. mem[1][0].
+_LITERAL_NAME = re.compile(r'(?!\[)(?:[^\s\[\]{}$;"\\]|\[-?[0-9]+\])+')
+_TOKEN = re.compile(
+    rf"\[\s*(?:get_ports|get_clocks)\s+{_LITERAL_NAME.pattern}\s*\](?=\s|$)|\S+"
+)
 _SUPPORTED = (
     "create_clock",
     "set_input_delay",
@@ -90,7 +97,7 @@ def _names(token: str, getter: str) -> str | None:
     if token.startswith("["):
         words = token[1:-1].split()
         return words[1] if len(words) == 2 and words[0] == getter else None
-    return None if any(c in token for c in '{}$;"') else token
+    return token if _LITERAL_NAME.fullmatch(token) else None
 
 
 _VALUED = {
@@ -99,7 +106,15 @@ _VALUED = {
     "set_output_delay": {"-clock"},
     "set_clock_uncertainty": set(),
 }
-_BOOLEAN = {"-min", "-max", "-setup", "-hold"}
+# Each command reads only its own flag pair (the delays -min/-max, the clock
+# uncertainty -setup/-hold). A flag of the other pair is outside the subset: it
+# is rejected here, not accepted and then ignored by the command's parser.
+_BOOLEAN = {
+    "create_clock": frozenset[str](),
+    "set_input_delay": frozenset({"-min", "-max"}),
+    "set_output_delay": frozenset({"-min", "-max"}),
+    "set_clock_uncertainty": frozenset({"-setup", "-hold"}),
+}
 
 
 def _scan_args(
@@ -110,15 +125,16 @@ def _scan_args(
     flags: dict[str, str | bool] = {}
     positional: list[str] = []
     valued = _VALUED[cmd]
+    boolean = _BOOLEAN[cmd]
     i = 0
     while i < len(args):
         arg = args[i]
         if arg in valued:
-            if i + 1 >= len(args):
+            if i + 1 >= len(args) or not _LITERAL_NAME.fullmatch(args[i + 1]):
                 return None
             flags[arg] = args[i + 1]
             i += 2
-        elif arg in _BOOLEAN and cmd != "create_clock":
+        elif arg in boolean:
             flags[arg] = True
             i += 1
         elif arg.startswith("-") and _num(arg) is None:
@@ -391,7 +407,9 @@ def sdc_drift_block(
     multicycle: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The response's ``sdc_drift`` block: file identity + hash, each
-    mismatch, every unchecked command, and ``status`` (``match``/``drift``)."""
+    mismatch, every unchecked command, ``unchecked_supported_count`` (how
+    many of those are a supported command the reader could not read) and
+    ``status`` (``match``/``drift``)."""
     try:
         with open(sdc_path, "rb") as handle:
             raw = handle.read()
@@ -440,6 +458,9 @@ def sdc_drift_block(
         },
         "mismatches": mismatches,
         "unchecked": unchecked,
+        "unchecked_supported_count": sum(
+            entry["command"] in _SUPPORTED for entry in unchecked
+        ),
         "status": "drift" if mismatches else "match",
     }
 
