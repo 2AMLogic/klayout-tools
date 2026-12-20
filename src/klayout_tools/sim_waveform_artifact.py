@@ -2,11 +2,10 @@
 
 Moved out of :mod:`klayout_tools.sim` (issue #8317) so that module stays
 inside its size ratchet; ``sim._persist_waveform_artifact`` is the same
-function as :func:`persist_artifact`. Also owns the two corner diagnostics of
-``options.waveform_vectors``: a selected write ngspice refused, whether or
-not its log names the vector (:func:`missing_vector_diagnostics`, issue
-#10026), and the hint of the ``waveform_too_large`` warning, which depends
-on what the request may still change (:func:`too_large_hint`).
+function as :func:`persist_artifact`. Also owns the warning for recognized
+selected write failures (:func:`missing_vector_diagnostics`, issue #10026)
+and the hint of the ``waveform_too_large`` warning, which depends on what the
+request may still change (:func:`too_large_hint`).
 """
 
 from __future__ import annotations
@@ -23,8 +22,8 @@ from .sim_raw import persist_waveform_with_header
 #: ``options.waveform_max_bytes``, so the JSON conversion was skipped.
 TOO_LARGE_CODE = "waveform_too_large"
 
-#: A selected ``options.waveform_vectors`` name ngspice could not resolve, so
-#: its ``write`` produced no ``waveform.raw`` at all (issue #8317).
+#: A selected write produced no waveform and ngspice logged a recognized
+#: failure (issues #8317 and #10026).
 VECTORS_MISSING_CODE = "waveform_vectors_missing"
 
 #: ngspice's ``checkvalid`` warning for a ``write`` operand that is not a
@@ -139,18 +138,14 @@ _SAVED_SET_HINT = (
 def missing_vector_diagnostics(
     vectors: tuple[str, ...], raw_path: str | None, log_text: str
 ) -> list[dict[str, str]]:
-    """A ``waveform_vectors_missing`` warning when the selected ``write``
-    left no rawfile because ngspice could not find a named vector.
+    """Warn when a selected ``write`` leaves no rawfile and the log identifies
+    a matching unavailable vector or reports ``no writable vector found``.
 
-    ngspice refuses the whole ``write`` on one unknown operand, so the corner
-    has no waveform at all; its measurements (resident vectors, evaluated in
-    the engine or from their own rawfiles) are unaffected, hence a warning.
-    The warning names each selected vector the log reports as unavailable;
-    when the write failed under a spelling the log does not echo back
-    (issue #10026), it names the whole selection instead. Empty when nothing
-    was selected, the rawfile exists, or the log carries neither an
-    unavailable vector nor the write's own verdict (a run that never reached
-    the ``write`` already carries its own diagnostic).
+    The ``waveform_vectors_missing`` warning names the matching selectors
+    when available and the whole selection otherwise (issue #10026).
+    Measurements read the resident vectors or their own rawfiles, so grading
+    is unaffected. When both log signals are absent, return an empty list and
+    leave any simulation diagnostics in place.
     """
     if not vectors or raw_path is None or os.path.isfile(raw_path):
         return []

@@ -6903,16 +6903,15 @@ option.
 
 It requires `options.waveforms: true` (or `--plot`) and `engine: "ngspice"`
 (Xyce writes its rawfile itself); otherwise, and for a malformed list, it is
-an application error before any corner runs. A selected name ngspice cannot
-find in the analysis plot makes it refuse the whole `write`: the corner then
-has no waveform (`artifacts.raw`/`artifacts.waveform` `null`) and a
-`severity: "warning"`, `code: "waveform_vectors_missing"` diagnostic naming
-the vector; measurements and `status` are unaffected. When the log does not
-echo the rejected name in a spelling that matches the list, the same warning
-names the whole selection instead, so a refused selected `write` is never a
-silent `waveform: null` on a `pass` corner (issue #10026). Each corner whose
-deck applied a selection echoes it as `waveform_vectors` (the normalized
-list). Absent, every deck is byte-identical to a run without it.
+an application error before any corner runs. If the selected `write` produces
+no `waveform.raw`, both `artifacts.raw` and `artifacts.waveform` are `null`.
+The corner gets a `waveform_vectors_missing` warning if the ngspice log
+reports an unavailable vector that matches a selector or contains
+`no writable vector found` (issue #10026). The warning lists the matching
+selectors when available and the whole selection otherwise. Measurements and
+`status` are unaffected. Each corner whose deck applied a selection echoes
+it as `waveform_vectors` (the normalized list). Absent, every deck is
+byte-identical to a run without it.
 
 Off-host workers re-read the option from the forwarded request. A worker older
 than this client ignores it and exports every vector; the client notices the
@@ -12842,7 +12841,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
 | `supply_v_near_miss` | Issue [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463). Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: a `corners.supply_v` key names no element among the netlist declarations this host could read while a readable voltage source is a near-miss of it (`clkhi` against `Vclkhi`, whose key is `vclkhi`), and an `.include`/`.lib` reference could not be resolved — so absence could not be proven and the key was not refused as an unknown key (#2894). `key` is the request's own spelling and `candidates` the lower-cased source names, the key-without-its-type-letter match first. Emitted in `--dry-run` too; never changes a status or the exit code. Fix the key (it is the source's full element name) or make the include resolvable so the full check runs. |
-| `waveform_vectors_missing` | **Emitted, never selectable.** Issues #8317, #10026. The selected `options.waveform_vectors` write produced no `waveform.raw`, so the corner has no waveform: ngspice could not find a listed name in the analysis plot (the warning names it), or refused the write under a spelling its log does not echo back (the warning names the whole selection). Always `severity: "warning"`; measurements and `status` are unaffected. See "Exporting a subset" above. |
+| `waveform_vectors_missing` | **Emitted, never selectable.** Issues #8317, #10026. The selected `options.waveform_vectors` write produced no `waveform.raw`, and the ngspice log reports an unavailable vector that matches a selector or contains `no writable vector found`. The warning lists the matching selectors when available and the whole selection otherwise. Always `severity: "warning"`. Measurements and `status` are unaffected. See "Exporting a subset" above. |
 | `waveform_vectors_unsupported_worker` | **Emitted, never selectable.** Issue #8317. An off-host corner report did not echo `options.waveform_vectors`: the worker predates the option and exported every vector. Always `severity: "warning"`; measurements and `status` are unaffected. |
 | `waveform_too_large` | **Emitted, never selectable.** `waveform.raw` exceeded `options.waveform_max_bytes`, so the `waveform.raw.json` conversion was skipped (issue #3211). On a `noise` corner the same code also fires, naming `waveform_spectrum.raw`, when the spectrum rawfile alone is over the cap (issue #7866; `artifacts.waveform_spectrum` is then `null`). Always `severity: "warning"`; measurements and `status` are unaffected. Attached after the corner is graded (and only under `keep_artifacts: true`), so it cannot disqualify a corner: naming it in `options.fail_on_diagnostic` is an application error (exit 1), not an accepted no-op (issue #8552). See "Waveform size guard" above. |
 | `pass_failed` | An `analysis.passes` pass left no AC-analysis rawfile (the solve failed or never ran); the corner grades `error` (issue #3159). See "Multi-pass AC acquisition" above. A `tian` measurement naming that pass reports `[tian_pass_missing]` (issue #3160). |
