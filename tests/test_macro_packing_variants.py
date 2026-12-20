@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import json
+from collections import Counter
 
 import pytest
 
@@ -275,6 +276,73 @@ def test_area_proof_covers_every_leaf_conserving_assignment(tmp_path, budget):
     assert result["placement"] is None
     assert result["outcome"] == "proven_infeasible"
     assert "area" in result["proof"]
+
+
+def test_core_area_proof_measures_each_case_once(tmp_path, monkeypatch):
+    """The driver takes the proof for the case and for each distinct
+    assignment; the fixed search never repeats the sum, and a case without a
+    core sums nothing."""
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    import macro_packing_hierarchy as hierarchy
+    import search_macro_packing as floorplan
+    import verify_macro_packing as verifier
+
+    measured = []
+    covered_area = hierarchy.covered_area
+
+    def counting(fp, variant):
+        measured.append((fp.id, variant.name))
+        return covered_area(fp, variant)
+
+    monkeypatch.setattr(hierarchy, "covered_area", counting)
+
+    def measure(doc, name):
+        measured.clear()
+        result = floorplan.search(
+            verifier.load_case(manifest(tmp_path / name, doc)), seed=9278, work_limit=16
+        )
+        return result, Counter(measured)
+
+    # Without variants the planner hands back the case itself: one sum.
+    fixed = fixtures.document()
+    del fixed["footprints"]["pair"]["variants"]
+    result, calls = measure(fixed, "fixed.json")
+    assert result.outcome == "budget_exhausted"
+    assert calls == {("pad", "default"): 1, ("pair", "default"): 1}
+
+    # Every declared rectangle once for the case, then each assignment's
+    # rectangles once: an assignment is a case of one rectangle per footprint.
+    # The default rectangles overrun the core, so only the second assignment
+    # is searched and costs attempts.
+    fits = {
+        "schema_version": 1,
+        "case_id": "fits",
+        "core_nm": [0, 0, 15, 10],
+        "regions_nm": {},
+        "clearance_nm": 0,
+        "target": {"open_fraction_max": [1, 5]},
+        "footprints": {
+            "a": {
+                "kind": "leaf",
+                "width_nm": 10,
+                "height_nm": 10,
+                "variants": [{"name": "small", "width_nm": 5, "height_nm": 5}],
+            },
+            "b": {"kind": "leaf", "width_nm": 10, "height_nm": 10},
+        },
+    }
+    result, calls = measure(fits, "fits.json")
+    assert (result.outcome, result.attempts_to_best) == ("verified_geometry", 0)
+    assert result.plan.selection == {"a": "small", "b": "default"}
+    assert calls == {("a", "default"): 3, ("a", "small"): 1, ("b", "default"): 3}
+
+    # No core, no bound to compare against.
+    open_case = fixtures.document()
+    del open_case["core_nm"]
+    open_case["aspect_ratio_range"] = ["1/3", "3"]
+    result, calls = measure(open_case, "open.json")
+    assert result.verification["geometry_legal"]
+    assert calls == {}
 
 
 def test_a_target_hit_outranks_a_denser_miss(tmp_path):
