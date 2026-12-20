@@ -41,13 +41,14 @@ from test_artifact_store import report as report
 from test_artifact_store import sleeps as sleeps
 
 
+@pytest.mark.parametrize("stall_body_on", [None, 1], ids=["complete", "stalled-body"])
 def test_a_403_on_an_uploads_first_attempt_is_presigned_again_once_and_succeeds(
-    broker, report, tmp_path, capsys, monkeypatch, sleeps
+    broker, report, tmp_path, capsys, monkeypatch, sleeps, stall_body_on
 ):
     """The store refuses the first URL and takes the second: the broker is
     asked to presign the same object once more, the file is sent whole again,
     and the run succeeds with no backoff before the fresh presign."""
-    seen = _reject_uploads(monkeypatch, 403, times=1)
+    seen = _reject_uploads(monkeypatch, 403, times=1, stall_body_on=stall_body_on)
     manifest = tmp_path / "m.json"
     sha256, size = store.hash_file(str(report))
 
@@ -67,14 +68,19 @@ def test_a_403_on_an_uploads_first_attempt_is_presigned_again_once_and_succeeds(
     assert sleeps == []  # a refused URL is not a stall: nothing to back off from
 
 
+@pytest.mark.parametrize(
+    ("stall_body_on", "store_code"),
+    [(None, "AccessDenied"), (2, None)],
+    ids=["complete", "stalled-body"],
+)
 def test_a_403_again_after_the_fresh_presign_fails_naming_the_object(
-    broker, report, tmp_path, capsys, monkeypatch, sleeps
+    broker, report, tmp_path, capsys, monkeypatch, sleeps, stall_body_on, store_code
 ):
     """Both URLs refused: the put fails after exactly one fresh presign, and
     the error names the entry, the key and the digest while keeping the
     store's status and code. Nothing is stored or written, and no URL is
     printed (``_put`` fails on one)."""
-    seen = _reject_uploads(monkeypatch, 403)
+    seen = _reject_uploads(monkeypatch, 403, times=2, stall_body_on=stall_body_on)
     manifest = tmp_path / "m.json"
 
     code, payload = _put(report, manifest, capsys)
@@ -86,9 +92,10 @@ def test_a_403_again_after_the_fresh_presign_fails_naming_the_object(
     assert error["code"] == "transfer_failed"
     assert error["message"] == (
         f"report.json (key {key}, sha256 {sha256}): "
-        "presigned PUT was rejected: HTTP 403 (AccessDenied)"
+        "presigned PUT was rejected: HTTP 403"
+        + (f" ({store_code})" if store_code else "")
     )
-    assert (error["http_status"], error["store_code"]) == (403, "AccessDenied")
+    assert (error["http_status"], error["store_code"]) == (403, store_code)
     assert error["store_request_id"] is None
     assert (error["name"], error["key"], error["sha256"]) == (
         "report.json",

@@ -370,9 +370,10 @@ def _transfer(
             conn.request(method, _request_target(parts), body=body, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
-                raise _TransferRejected(
-                    method, response.status, response.read(_MAX_ERROR_BODY), attempt
-                )
+                raw = b""  # A failed diagnostic read cannot undo the HTTP rejection.
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    raw = response.read(_MAX_ERROR_BODY)
+                raise _TransferRejected(method, response.status, raw, attempt)
             while chunk := response.read(_CHUNK):
                 if sink is not None:
                     sink(chunk)

@@ -162,6 +162,9 @@ once, because a sink that has already received bytes cannot be fed them
 twice. When the transport attempts run out, `klt` exits `1` with
 `transfer_failed`. In `--format json` it carries `attempts: 3`. A store
 rejection carries `http_status`, `store_code` and `store_request_id` instead.
+If the client receives the status but reading the error body fails, it still
+uses that status to decide whether to retry. The code and request ID are then
+`null`.
 
 ### A rejected upload names its object
 

@@ -86,22 +86,30 @@ def _reject_uploads(
     status: int,
     times: int | None = None,
     body: bytes = _DENIED,
+    *,
+    stall_body_on: int | None = None,
 ) -> list[int]:
     """Make the next ``times`` uploads (every one when ``None``) reach the
     store's socket whole and be answered with ``status`` and ``body``, an
-    S3-style error; an upload after that is stored as usual. Returns the
+    S3-style error. On ``stall_body_on``, send only the headers before the
+    client timeout. Uploads after the rejections are stored as usual. Returns the
     status every upload was answered with, recorded before the answer is sent
     (the client does not wait for this handler to return)."""
     seen: list[int] = []
-    left = [times]
     real = Handler.do_PUT
+    if stall_body_on is not None:
+        monkeypatch.setattr(av, "TRANSFER_TIMEOUT_S", _CLIENT_TIMEOUT_S)
 
     def do_PUT(self: Handler) -> None:
-        if left[0] is None or left[0]:
-            if left[0]:
-                left[0] -= 1
+        if times is None or len(seen) < times:
             self._body()
             seen.append(status)
+            if len(seen) == stall_body_on:
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                time.sleep(_STALL_S)
+                return
             self._send(status, body, "application/xml")
             return
         seen.append(200)
