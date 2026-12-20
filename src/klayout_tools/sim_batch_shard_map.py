@@ -1,5 +1,5 @@
-"""The layout of a batch shard map: which shards it lists, and how ``--attach``
-reads them back (issue #8440).
+"""The layout of a batch shard map: which shards it lists, how it is written,
+and how ``--attach`` reads them back (issue #8440).
 
 A plain run's map lists ``hosts`` contiguous slices of the request. A map a
 ``--resume`` writes also lists the shards it harvested, beside the replacement
@@ -10,6 +10,8 @@ its ``units_sha256``) say what its job ran. Split out of
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Collection, Sequence
 from typing import Any
 
@@ -172,6 +174,37 @@ def written_map(
         "hosts": hosts + len(kept),
         "shards": [*in_place, *kept],
     }
+
+
+def map_document(manifest: sim_batch._ShardManifest) -> dict[str, Any]:
+    """The shard map a manifest writes: its schema version and resume
+    fingerprint, the recorded job location and request identity, and the
+    shards (:func:`written_map`) -- one assembly for every writer of a map."""
+    return {
+        "schema_version": 1,
+        "fingerprint": manifest._fingerprint,
+        **manifest._location,
+        **written_map(manifest._merged_entries(), manifest.hosts, manifest._retained),
+    }
+
+
+def _publish_batch_json(path: str, document: dict[str, Any]) -> None:
+    """Write ``document`` as JSON through a temp file and a rename, so a
+    reader never sees a half-written file. An :class:`OSError` propagates
+    after the temp file is removed."""
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp_path, path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _entry_points(
