@@ -624,7 +624,7 @@ def test_transfer_failure_names_status_and_code_only(broker, report):
         headers={"x-amz-checksum-sha256": "wrong"},
     )
     with open(report, "rb") as handle, pytest.raises(store.ArtifactError) as excinfo:
-        store._transfer(answer, "PUT", handle, size, None)
+        av._transfer(answer, "PUT", handle, size, None)
     assert excinfo.value.code == "transfer_failed"
     assert str(excinfo.value) == "presigned PUT was rejected: HTTP 400 (BadDigest)"
     assert "fake0secret" not in repr(answer)

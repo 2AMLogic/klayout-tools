@@ -1,6 +1,7 @@
 """``klt artifact put|get|verify|delete``: the fleet artifact-store client (issue
 #4063). The logic lives in :mod:`klayout_tools.artifact_objects` (put/get/
-delete), :mod:`klayout_tools.artifact_verify` (the verify closure),
+delete), :mod:`klayout_tools.artifact_put` (the upload step of put),
+:mod:`klayout_tools.artifact_verify` (the verify closure),
 :mod:`klayout_tools.artifact_verify_local` (``verify --local``) and
 :mod:`klayout_tools.artifact_restore` (``get --all``); this module only maps
 arguments and emits through the shared envelope in

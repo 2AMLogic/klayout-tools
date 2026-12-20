@@ -1,0 +1,222 @@
+"""A fresh client collects a split deck list's ``--submit-only`` map with
+``--attach`` (issue #9978), and the submit reports a shard the fleet
+refused. The submit itself is ``test_sim_decks_split_submit.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+
+import pytest
+
+from klayout_tools import sim
+from klayout_tools import sim_batch as sb
+from klayout_tools.cli import main
+from test_sim_batch_capacity_retry import _NO_CAPACITY
+from test_sim_decks import write_request
+from test_sim_decks_batch_split import _request, _staged_ids
+from test_sim_decks_split_capacity import (
+    _EXHAUSTED,
+    _abandoned,
+    _capacity_lines,
+    _fleet,
+    _refuse_shard,
+    _waiter,
+    _waiting,
+)
+from test_sim_decks_split_submit import (
+    _IDS,
+    _MAP,
+    _attach,
+    _entries,
+    _install,
+    _no_host_fleet_config,  # noqa: F401  (pytest fixture, requested by pytestmark)
+    _submit,
+)
+
+pytestmark = pytest.mark.usefixtures("_no_host_fleet_config")
+
+
+def test_a_fresh_client_attaches_the_map_in_request_order(tmp_path, monkeypatch):
+    """Submitted with a capacity wait and a concurrency cap -- the two
+    submission-only overrides -- and attached without either."""
+    fleet, calls = _install(monkeypatch)
+    request = _request(tmp_path)
+    submitted = _submit(tmp_path, request, capacity_wait_s=600, max_concurrent_jobs=3)
+    calls.clear()
+
+    report = _attach(tmp_path, request, submitted["manifest_path"], max_units_per_job=2)
+
+    assert [u["id"] for u in report["units"]] == _IDS
+    assert report["status"] == "pass" and report["mode"] == "decks"
+    assert "launch" not in calls and len(fleet.specs) == 3
+    remote = report["environment"]["remote"]
+    assert remote["split"] is True and remote["shard_count"] == 3
+    assert [s["job_id"] for s in remote["shards"]] == [
+        s["job_id"] for s in submitted["shards"]
+    ]
+    assert [s["state"] for s in remote["shards"]] == ["collected"] * 3
+
+
+def test_attach_without_the_split_override_is_refused(tmp_path, monkeypatch):
+    """``--max-units-per-job`` is part of the request digest, as it is for a
+    blocking run's map."""
+    _install(monkeypatch)
+    request = _request(tmp_path)
+    submitted = _submit(tmp_path, request)
+
+    with pytest.raises(sim.SimError) as err:
+        _attach(tmp_path, request, submitted["manifest_path"])
+
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "differing request field(s): batch.max_units_per_job" in str(err.value)
+
+
+def test_attach_refuses_a_foreign_request(tmp_path, monkeypatch):
+    _install(monkeypatch)
+    submitted = _submit(tmp_path, _request(tmp_path))
+    other = _request(tmp_path)
+    other["decks"][0]["timeout_s"] = 31
+
+    with pytest.raises(sim.SimError) as err:
+        _attach(tmp_path, other, submitted["manifest_path"], max_units_per_job=2)
+
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "differing request field(s): decks" in str(err.value)
+
+
+def test_a_refused_launch_that_outlives_its_budget_fails_the_submit_and_keeps_the_map(
+    tmp_path, monkeypatch, capsys
+):
+    """The middle slice is refused at t = 0, 30, 90, 210, 450 and 600 s; the
+    other two launch at once and settle before it first reports waiting, so
+    the pending count is fixed."""
+    fleet, clock = _fleet(monkeypatch)
+
+    def refuse(job, attempt):
+        if _staged_ids(fleet.specs[job]) == ["d2", "d3"]:
+            for index in (0, 2):
+                fleet.settled[index].wait(timeout=10)
+            return _NO_CAPACITY
+        return None
+
+    fleet.launcher.refuse = refuse
+    map_path = tmp_path / "out" / _MAP
+
+    with pytest.raises(sim.SimError) as err:
+        _submit(tmp_path, _request(tmp_path, capacity_wait_s=600))
+
+    shards = _entries(tmp_path / "out")
+    job = shards[1]["job_id"]
+    assert err.value.code == sb.BATCH_NO_CAPACITY_CODE
+    message = str(err.value)
+    assert "shard 1" in message and job in message and str(map_path) in message
+    assert [e["state"] for e in shards] == ["launched", "submitted", "launched"]
+    assert shards[1]["launched_at"] is None
+    assert fleet.launcher.attempts[job] == 6 and clock.now == 600.0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert _capacity_lines(captured.err) == [
+        _waiting("1 of 3", _waiter(1, job)),
+        _waiting("1 of 3", _waiter(1, job)),
+        _abandoned(1, job, _EXHAUSTED),
+    ]
+
+
+def test_collect_partial_lists_the_shard_a_refused_launch_left_unlaunched(
+    tmp_path, monkeypatch
+):
+    fleet, _clock = _fleet(monkeypatch)
+    fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"])
+    request = _request(tmp_path, capacity_wait_s=600)
+    with pytest.raises(sim.SimError):
+        _submit(tmp_path, request)
+    job = _entries(tmp_path / "out")[1]["job_id"]
+    monkeypatch.setattr(
+        sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
+    )
+
+    report = _attach(
+        tmp_path,
+        request,
+        tmp_path / "out" / _MAP,
+        max_units_per_job=2,
+        collect_partial=True,
+    )
+
+    remote = report["environment"]["remote"]
+    assert [s["state"] for s in remote["shards"]] == [
+        "collected",
+        "unlaunched",
+        "collected",
+    ]
+    assert remote["unfinished_shards"] == [
+        {"index": 1, "job_id": job, "state": "unlaunched", "unit_ids": ["d2", "d3"]}
+    ]
+    assert [u["status"] for u in report["units"]] == [
+        "pass",
+        "pass",
+        "error",
+        "error",
+        "pass",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("batch", "overrides"),
+    [
+        ({}, ["--wait-for-capacity", "60"]),
+        ({"capacity_wait_s": -1}, ["--wait-for-capacity", "60"]),
+        ({"max_concurrent_jobs": 0}, ["--max-concurrent-jobs", "3"]),
+    ],
+)
+def test_text_output_names_the_map_and_gives_a_working_attach_command(
+    tmp_path, monkeypatch, capsys, batch, overrides
+):
+    _fleet, _calls = _install(monkeypatch)
+    path = str(
+        write_request(tmp_path, _request(tmp_path, **batch), name="decks request.json")
+    )
+    out = tmp_path / "deck results"
+
+    code = main(
+        [
+            "sim",
+            path,
+            "--backend",
+            "batch",
+            "--submit-only",
+            "--max-units-per-job",
+            "2",
+            *overrides,
+            "-o",
+            str(out),
+        ]
+    )
+
+    assert code == 0
+    lines = capsys.readouterr().out.splitlines()
+    entries = _entries(out)
+    assert lines[0] == "submitted: 5 units  shards: 3"
+    assert [line.split()[2] for line in lines[1:4]] == [e["job_id"] for e in entries]
+    assert lines[4] == f"manifest: {out / _MAP}"
+    command = shlex.split(lines[5].removeprefix("attach with: "))
+    assert command == [
+        "klt",
+        "sim",
+        path,
+        "--attach",
+        str(out / _MAP),
+        "--backend",
+        "batch",
+        "--max-units-per-job",
+        "2",
+        "-o",
+        str(out),
+    ]
+
+    capsys.readouterr()
+    assert main(command[1:]) == 0
+    report = json.loads((out / "report.json").read_text())
+    assert [u["id"] for u in report["units"]] == _IDS and report["status"] == "pass"

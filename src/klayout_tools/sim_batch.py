@@ -2301,19 +2301,12 @@ def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
     """Atomically (temp + rename) write the submit receipt. A failure to
     write is a stderr warning, never a failed sweep: the receipt is
     provenance, not part of the result."""
-    tmp_path = f"{path}.tmp.{os.getpid()}"
+    from . import sim_batch_shard_map
+
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump(receipt, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-        os.replace(tmp_path, path)
+        sim_batch_shard_map._publish_batch_json(path, receipt)
     except OSError as exc:
         _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2522,15 +2515,7 @@ class _ShardManifest:
     def _flush_locked(self) -> None:
         from . import sim_batch_shard_map
 
-        document = {
-            "schema_version": 1,
-            "fingerprint": self._fingerprint,
-            **self._location,
-            **sim_batch_shard_map.written_map(
-                self._merged_entries(), self.hosts, self._retained
-            ),
-        }
-        _write_batch_receipt(self.path, document)
+        _write_batch_receipt(self.path, sim_batch_shard_map.map_document(self))
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:

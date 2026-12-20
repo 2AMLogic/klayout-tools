@@ -180,6 +180,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             pdk_root=getattr(args, "pdk_root", None),
             collect_partial=getattr(args, "collect_partial", False),
             timeout_s=getattr(args, "timeout_s", None),
+            report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
         return emit_error("sim", str(exc), args.format, code=exc.code)
