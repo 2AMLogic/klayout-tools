@@ -297,13 +297,14 @@ def test_strapped_row_spacing_keeps_gates_separate(
 
 
 def _assert_drc_clean_and_extracts_two_legs(tmp_path, name, splits):
-    """Curated sky130 DRC clean, and an extraction whose devices form
-    exactly two legs -- every device of each leg sharing one source, one
-    drain and one gate net: six pairwise-distinct nets, no shorts, no extra
-    floating nodes."""
     drc_report = run_drc(str(tmp_path / f"{name}.gds"), "sky130")
     assert drc_report["status"] == "clean", drc_report["rule_counts"]
+    _assert_extracts_two_legs(tmp_path, name, splits)
 
+
+def _assert_extracts_two_legs(tmp_path, name, splits):
+    """Each leg shares a source, drain and gate across its devices.
+    The six nets across the pair must all be distinct."""
     extract_report = run_extract(str(tmp_path / f"{name}.gds"), "sky130")
     assert extract_report["device_count"] == 2 * splits
     spice = (tmp_path / f"{name}.spice").read_text()
