@@ -241,15 +241,15 @@ def test_unknown_device_parameter_warns_naming_the_listed_spelling(tmp_path):
     assert "i(@m.xdut.m1[nope])" in diag["message"]
 
 
-def test_unmatched_write_failure_still_warns(tmp_path):
-    """`[id]` reads as a vector index to ngspice, so its log names `m.xdut.m1`
-    -- no requested spelling. The write's own verdict still carries the
-    warning (issue #10026)."""
-    corner = _run_device(tmp_path, "generic", vectors=["m.xdut.m1[id]"])
+def test_missing_indexed_vector_warns_and_keeps_measurements(tmp_path):
+    # ngspice names the base vector m.xdut.m1, and version 42 omits the
+    # separate "no writable vector found" error that version 47 emits.
+    corner = _run_device(tmp_path, "indexed", vectors=["m.xdut.m1[id]"])
     assert corner["status"] == "pass"
     assert corner["artifacts"]["raw"] is None
     assert corner["artifacts"]["waveform"] is None
     (diag,) = corner["diagnostics"]
     assert diag["code"] == "waveform_vectors_missing"
+    assert diag["severity"] == "warning"
     assert "m.xdut.m1[id]" in diag["message"]
     assert _values(corner)["out"] == pytest.approx(1.8)

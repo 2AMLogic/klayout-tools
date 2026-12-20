@@ -240,13 +240,18 @@ _LOG = (
 
 def test_missing_vector_maps_ngspice_log_spellings(tmp_path):
     raw = str(tmp_path / "waveform.raw")
-    log = _LOG + "Warning from checkvalid: vector vx#branch is not available\n"
-    (diag,) = sim_waveform_artifact.missing_vector_diagnostics(
-        ("v(a)", "v(nope)", "i(vx)"), raw, log
+    log = (
+        "Warning from checkvalid: vector nope is not available or has zero length.\n"
+        "Warning from checkvalid: vector vx#branch is not available\n"
+        "Warning from checkvalid: vector m.xdut.m1"
+        " is not available or has zero length.\n"
     )
+    vectors = ("v(a)", "v(nope)", "i(vx)", "@m.xdut.m1[id]", "m.xdut.m1[id]")
+    (diag,) = sim_waveform_artifact.missing_vector_diagnostics(vectors, raw, log)
     assert diag["code"] == "waveform_vectors_missing"
     assert diag["severity"] == "warning"
-    assert "v(nope), i(vx)" in diag["message"]
+    assert "v(nope), i(vx), m.xdut.m1[id]" in diag["message"]
+    assert "@m.xdut.m1[id]" not in diag["message"]
     assert "v(a)" not in diag["message"]
 
 

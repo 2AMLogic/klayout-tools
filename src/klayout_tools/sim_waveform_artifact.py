@@ -28,7 +28,7 @@ TOO_LARGE_CODE = "waveform_too_large"
 VECTORS_MISSING_CODE = "waveform_vectors_missing"
 
 #: ngspice's ``checkvalid`` warning for a ``write`` operand that is not a
-#: vector of the current plot (verified against ngspice 47).
+#: vector of the current plot (verified against ngspice 42 and 47).
 _UNAVAILABLE_RE = re.compile(r"vector (\S+) is not available", re.IGNORECASE)
 
 #: ngspice's verdict on a ``write`` whose every operand failed
@@ -40,11 +40,14 @@ _NO_WRITABLE_RE = re.compile(r"no writable vector found", re.IGNORECASE)
 def _log_names(vector: str) -> set[str]:
     """The spellings ngspice's log may use for ``vector``: ``v(x)`` is
     reported as ``x``, ``i(x)`` as ``x#branch``, and the artifact's
-    ``i(@dev[param])`` as its write operand ``@dev[param]`` (issue #10026);
-    verified on ngspice 47."""
+    ``i(@dev[param])`` as its write operand ``@dev[param]`` (issue #10026).
+    For an indexed vector such as ``m.xdut.m1[id]``, ngspice can report the
+    base name alone. On ngspice 42 this may be the only write diagnostic.
+    """
     match = re.fullmatch(r"([vi])\((.+)\)", vector)
     if match is None:
-        return {vector}
+        indexed = re.fullmatch(r"([^@\[\]()]+)(?:\[[^\[\]]+\])+", vector)
+        return {vector, indexed.group(1)} if indexed else {vector}
     kind, name = match.groups()
     if name.startswith("@"):
         return {vector, name}
