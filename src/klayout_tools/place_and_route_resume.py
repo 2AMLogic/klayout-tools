@@ -27,7 +27,7 @@ COMMIT_SCHEMA = "klt.place_and_route.stage_commit/1"
 
 #: Request keys that do not influence what a stage computes; the per-stage
 #: script text and input-file hashes already pin everything that does.
-_REQUEST_HASH_EXCLUDE = ("target_stage", "threads")
+_REQUEST_HASH_EXCLUDE = ("target_stage", "threads", "stage_timeout_s")
 
 # Route acceptance also depends on Python checks that do not change the Tcl.
 _ROUTE_CHECK_VERSION = b"route_blocked_gcell_overflow\0"

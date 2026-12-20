@@ -698,8 +698,8 @@ floorplan. It re-runs `place` and each subsequent stage up to the requested
 target. Later resumes can reuse those successful checkpoints.
 
 The input hash covers the previous stage's hash (so a change invalidates all
-later stages), the request document except `target_stage` and `threads`, the stage's
-generated Tcl script text, and the content hashes of the netlist, tech/cell
+later stages), the request document except `target_stage`, `threads` and
+`stage_timeout_s`, the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
 LEF, liberty, and any macro LEF/liberty. A stage killed mid-run has no record
 (it is written last, and any stale one is deleted before the stage re-runs),
 so a partial `.odb` is never reused. A reused stage retains the thread count
@@ -3329,6 +3329,7 @@ live re-measurement above.
 | `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and the `cts` stage's `repair_timing -hold`. Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock: on an unconstrained run `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
 | `seed` | integer | Placement/routing seed. **Required** — P&R is genuinely stochastic; a stored result must be reproducible. Echoed unchanged in the response. |
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
+| `stage_timeout_s` | number, optional | Wall-clock limit in seconds for each floorplan, place, CTS and route OpenROAD invocation. Use a positive finite number, such as `600`. Omit it for unlimited stage time. |
 | `route_critical_nets_percentage` | integer \| omitted | 0–100, default `0` (no flag emitted). Percentage of worst-slack nets `global_route` treats as timing-critical during congestion-removal iterations (`-critical_nets_percentage`, issue #939). `0` reproduces this command's prior behaviour exactly — the A/B disable path. Not evaluated with a real OpenROAD A/B run as of this field's introduction; see "Timing-driven/repair-iteration routing flags" for the audit methodology and its limitations. |
 | `placement_density` | number \| omitted | `0 < x <= 1`, default `0.6`. Target density for `global_placement -density` (issue #4716). Omitted reproduces the prior fixed `0.6` exactly. Lower values spread cells and can relieve localized congestion; not evaluated against any specific failing design. |
 | `route_layer_adjustments` | object \| omitted | Map a layer or inclusive layer range to a fractional reduction in global routing capacity. For example, `{"met1-met5": 0.2}` reserves 20% of the capacity on each layer from `met1` through `met5`. See [Global routing layers](#global-routing-layers). |
@@ -5250,7 +5251,7 @@ concurrently. Per job:
   there, so `--check` and `--rerun` work on a batch-produced report.
 - A failed upload, launch, poll or worker run remains a batch failure. The
   submitting host never falls back to running OpenROAD locally.
-- `request.batch.job_timeout_s` (default 14400) bounds one job.
+- `request.batch.job_timeout_s` (default 14400) bounds the whole job. A worker also honors `stage_timeout_s` when it runs the individual stages locally.
 
 #### Capacity wait (`--wait-for-capacity`, `request.batch.capacity_wait_s`, issue #9692)
 
@@ -5571,15 +5572,20 @@ reports retention problems in its `engine_logs` entry.
 The runner retains raw captured bytes after the process returns. Diagnostic
 parsers decode UTF-8 with replacement for invalid bytes; the retained logs
 keep those bytes and original line endings intact. Launch
-failures retain empty streams and a `launch_failed` metadata record. No
-stage timeout is added: the driver waits one second at a time and keeps
-waiting while OpenROAD runs, so a Ctrl-C, SIGTERM or SIGHUP that lands just
-as it starts waiting is acted on at the next interval instead of when the
-stage ends (#9715). If a timeout or interrupt supplies partial captured data,
-those bytes are retained; an interrupt remains an interrupt. Stdlib
-interrupts may supply no captured data, and abrupt process termination or
-power loss cannot guarantee retention. `openroad -version` probes are not
-script invocations and are excluded.
+failures retain empty streams and a `launch_failed` metadata record. The
+driver waits at most one second at a time so it can handle Ctrl-C, SIGTERM
+or SIGHUP during a stage (#9715). When a configured `stage_timeout_s`
+expires, the driver stops the engine process group and cleans up its recorded
+container. Allow time after the deadline for this cleanup. The CLI error
+names the stage script and limit. Its `timed_out` invocation record gives
+the paths to the partial stdout and stderr.
+Use `--resume` to retry that stage from its beginning. You can raise the
+limit and reuse the preceding completed checkpoints. The limit applies to
+the main stage scripts only. Separate STA passes have their own invocations.
+If a timeout or interrupt supplies partial captured data, those bytes are
+retained. An interrupt still propagates and may supply no captured data.
+Abrupt process termination or power loss cannot guarantee retention.
+The log records cover script invocations only and exclude `openroad -version` probes.
 
 Keep the CLI's structured error alongside the full logs:
 

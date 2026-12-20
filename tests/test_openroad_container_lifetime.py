@@ -275,7 +275,7 @@ def test_timeout_kill_hits_group_and_recorded_container(tmp_path, monkeypatch):
             error_cls=RuntimeError,
             container_id_wait_s=0.0,
         )
-    assert killpg_calls == [(424242, signal.SIGTERM)]  # no escalation: fake wait reaps
+    assert killpg_calls == [(424242, signal.SIGTERM), (424242, signal.SIGKILL)]
     assert docker_kills == [["docker", "kill", STUB_CID]]
     record_path = next(tmp_path.glob("openroad-logs/*/invocation.json"))
     record = json.loads(record_path.read_text())
@@ -304,7 +304,7 @@ def test_interrupt_kill_hits_group_and_recorded_container(tmp_path, monkeypatch)
             error_cls=RuntimeError,
             container_id_wait_s=0.0,
         )
-    assert killpg_calls == [(424242, signal.SIGTERM)]
+    assert killpg_calls == [(424242, signal.SIGTERM), (424242, signal.SIGKILL)]
     assert docker_kills == [["docker", "kill", STUB_CID]]
     record = json.loads(
         next(tmp_path.glob("openroad-logs/*/invocation.json")).read_text()
@@ -337,7 +337,7 @@ def test_termination_unwind_kills_and_retains_but_propagates_unchanged(
         )
     assert exc.value is unwind
     assert exc.value.args == (128 + signal.SIGTERM,)
-    assert killpg_calls == [(424242, signal.SIGTERM)]
+    assert killpg_calls == [(424242, signal.SIGTERM), (424242, signal.SIGKILL)]
     assert docker_kills == [["docker", "kill", STUB_CID]]
     record = json.loads(
         next(tmp_path.glob("openroad-logs/*/invocation.json")).read_text()
