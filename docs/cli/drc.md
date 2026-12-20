@@ -5978,7 +5978,7 @@ checked work and zero findings is `clean_partial` (exit 0), never `clean`, and
   "id": "drc.unmodeled_family:[\"capm\"]",
   "reason": "unmodeled_rule_family",
   "count": 8,
-  "missing": ["A capm (89/44) plate lies over met3: only capm.1, capm.2a, capm.3, capm.4 and capm.5 are transcribed, and the remaining capm rules are not checked by this deck. Check them with the PDK's own deck: klt drc --engine klayout --pdk sky130A --deck-var feol=true. Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.5, capm.6, capm.7, capm.8."]
+  "missing": ["A capm (89/44) plate lies over met3: only capm.1, capm.2a, capm.3, capm.4 and capm.5 are transcribed, and the remaining capm rules are not checked by this deck. Check them with the PDK's own decks: klt drc --engine klayout --pdk sky130A --deck-var feol=true runs sky130A_mr.drc, and the ids it does not define sit in sky130A.lydrc's FEOL block, which ships disabled (docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'). Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.5, capm.6, capm.7, capm.8."]
 }
 ```
 
@@ -6014,15 +6014,25 @@ rule that is transcribed leaves its family by itself. The other thick-oxide
 markers (`hvtp`, `hvtr`, `hvntm`, `uhvi`, `vhvi`) keep their deck-static
 disclosure only.
 
-**Checking the missing rules.** Run the PDK's own deck with the native engine.
-`--engine klayout --pdk sky130A` on its own resolves the default
-`sky130A.lydrc`, which ships with `FEOL = false`, so pass `--deck-var
-feol=true` to select the maintained `sky130A_mr.drc` with its front-end rules
-on (issue #9294, see "FEOL checks on sky130A" above):
+**Checking the missing rules.** Run the PDK's own decks with the native
+engine. `--engine klayout --pdk sky130A` on its own resolves the default
+`sky130A.lydrc`, which ships with `FEOL = false` and no switch for it, so
+pass `--deck-var feol=true` to select the maintained `sky130A_mr.drc` with its
+front-end rules on (issue #9294, see "FEOL checks on sky130A" above):
 
 ```bash
 klt drc design.gds --engine klayout --pdk sky130A --deck-var feol=true --format json
 ```
+
+`sky130A_mr.drc` does not define every id in a family's record. Checked
+2026-12-20 against open_pdks `f6eeac7d` (the deck's own pin, KLayout
+0.30.12): with `feol=true` it declares `hvi.1`, `hvi.2a`,
+`capm.1`/`capm.2a`/`capm.3`/`capm.4`/`capm.5`, `capm.2b`, `capm.2b_a`,
+`capm.11` and the whole `cap2m` family; `hvdifftap.*`, `hvpoly.*`,
+`hv.diff.*`, `hv.poly.*`, `hv.nwell.1`, `hvnwel.9`, `hvnwell.8` and
+`capm.6`–`capm.8`/`capm.10` exist only in `sky130A.lydrc`'s disabled `FEOL`
+block, so they need that deck with `FEOL = true` or the foundry signoff
+flow.
 
 A native run reports `coverage_unknown` (exit 4) unless you vouch for the rule
 categories it must run, so pair it with `--expect-rule-categories-file` and a

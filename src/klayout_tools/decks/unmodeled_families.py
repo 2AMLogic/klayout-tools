@@ -73,6 +73,20 @@ def _family(
     return UnmodeledFamily(family_id, marker, over, rules, description)
 
 
+#: Where the PDK's own checks for the families below live. `sky130A_mr.drc`
+#: exposes its front-end rules behind `-rd feol=true`; `sky130A.lydrc`'s
+#: `FEOL` block ships `false` with no switch. Checked 2026-12-20 against
+#: open_pdks `f6eeac7d`, the deck's own pin: `sky130A_mr.drc` defines
+#: `hvi.1`/`hvi.2a`, the `cap2m` family and `capm.2b`/`capm.2b_a`/`capm.5`/
+#: `capm.11`; `hvdifftap.*`, `hvpoly.*`, `hv.*`, `hvnwel.9`/`hvnwell.8` and
+#: `capm.6`-`capm.8`/`capm.10` are only in `sky130A.lydrc`.
+_SKY130_NATIVE_DECKS = (
+    "Check them with the PDK's own decks: klt drc --engine klayout --pdk "
+    "sky130A --deck-var feol=true runs sky130A_mr.drc, and the ids it does "
+    "not define sit in sky130A.lydrc's FEOL block, which ships disabled "
+    "(docs/cli/drc.md, 'Geometry-scoped unmodeled rule families')."
+)
+
 # `hvi` (75/20) selects sky130's 5 V-gate/10.5 V-drain thick-oxide domain.
 # The official `difftap` union is `diff.or(tap)` (65/20, 65/44), which this
 # deck checks as the `diff.width.1`/`tap.width.1` pair against the 1.8 V
@@ -89,8 +103,7 @@ _HVI = _family(
     description=(
         "Diffusion or tap inside hvi (75/20) is checked against the 1.8 V "
         "column only; the thick-oxide hvi, hvdifftap, hvpoly and hv.* rules "
-        "are not transcribed by this deck. Check them with the PDK's own "
-        "deck: klt drc --engine klayout --pdk sky130A --deck-var feol=true."
+        f"are not transcribed by this deck. {_SKY130_NATIVE_DECKS}"
     ),
 )
 
@@ -105,8 +118,7 @@ _CAPM = _family(
     description=(
         "A capm (89/44) plate lies over met3: only capm.1, capm.2a, capm.3, "
         "capm.4 and capm.5 are transcribed, and the remaining capm rules are "
-        "not checked by this deck. Check them with the PDK's own deck: klt "
-        "drc --engine klayout --pdk sky130A --deck-var feol=true."
+        f"not checked by this deck. {_SKY130_NATIVE_DECKS}"
     ),
 )
 
@@ -120,8 +132,7 @@ _CAP2M = _family(
     description=(
         "A capm2 (97/44) plate lies over met4: only cap2m.1, cap2m.2a, "
         "cap2m.3_a, cap2m.4 and cap2m.5 are transcribed, and the remaining "
-        "cap2m rules are not checked by this deck. Check them with the PDK's "
-        "own deck: klt drc --engine klayout --pdk sky130A --deck-var feol=true."
+        f"cap2m rules are not checked by this deck. {_SKY130_NATIVE_DECKS}"
     ),
 )
 
