@@ -2,7 +2,9 @@
 (issue #9711): it outlasts the engine's own bounded cleanup, and a driver
 that does not act on the signal fails with the evidence and is reaped. Its
 emergency teardown also reaches the wrapper however the handshake ended, and
-the stub's call attribution survives a host without procfs."""
+the stub's call attribution survives a host without procfs. A wrapper the
+teardown killed counts as gone the moment the kernel says so, even while its
+reaper is still collecting it (issue #10017)."""
 
 from __future__ import annotations
 
@@ -16,19 +18,50 @@ from pathlib import Path
 
 import pytest
 
-from _openroad_driver_support import DRIVER_EXIT_TIMEOUT_S, DriverRun, alive
+import _openroad_driver_support
+from _openroad_driver_support import (
+    DRIVER_EXIT_TIMEOUT_S,
+    DriverRun,
+    alive,
+    describe,
+)
 from test_install_openroad_docker import STUB_CID, _install, _wrapper_env
 
 _SIGTERM_IGNORED = "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
 _STUB = Path(__file__).parent / "fixtures/openroad_wrapper/docker_stub.sh"
+_FAKE_PID = 4242
+#: Above the kernel's PID ceiling, so no host has a task or group with it.
+_NO_SUCH_PID = 1 << 22
 
 
-def _gone(pid: int, timeout_s: float = 5.0) -> bool:
-    """Whether ``pid`` is no longer a live process, allowing it to be reaped."""
+def _gone(pid: int, timeout_s: float) -> bool:
+    """Whether ``pid`` is no longer a live process, allowing it to be reaped.
+
+    Decided by the first reading that says gone. A process does not come
+    back from ``Z``, so a second look could only catch its reaper collecting
+    it -- the moment procfs reports ``X`` (issue #10017).
+    """
     deadline = time.monotonic() + timeout_s
-    while alive(pid) and time.monotonic() < deadline:
+    while alive(pid):
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(0.01)
-    return not alive(pid)
+    return True
+
+
+def _assert_wrapper_reaped(
+    wrapper_pid: int, teardown: list[str], *, timeout_s: float = 5.0
+) -> None:
+    """The wrapper did not outlive the teardown; a survivor is reported with
+    what the kernel still says about it and what ``reap`` did to its group."""
+    assert _gone(wrapper_pid, timeout_s), (
+        f"the wrapper outlived the test -- {describe(wrapper_pid)}; "
+        f"teardown: {'; '.join(teardown)}"
+    )
+    group = f"wrapper group {wrapper_pid}"
+    assert f"{group}: SIGKILL sent" in teardown or f"{group}: ESRCH" in teardown, (
+        teardown
+    )
 
 
 def test_driver_exit_wait_outlasts_a_slow_bounded_cleanup(tmp_path: Path) -> None:
@@ -93,7 +126,8 @@ def test_driver_exit_wait_reports_evidence_and_reaps_a_stuck_driver(
     finally:
         run.reap()
     assert run.driver.returncode == -signal.SIGKILL
-    assert _gone(wrapper_pid), "the wrapper outlived the test"
+    _assert_wrapper_reaped(wrapper_pid, run.teardown)
+    assert f"driver group {run.driver.pid}: SIGKILL sent" in run.teardown
 
 
 def test_reap_kills_the_wrapper_of_a_failed_handshake(tmp_path: Path) -> None:
@@ -112,7 +146,7 @@ def test_reap_kills_the_wrapper_of_a_failed_handshake(tmp_path: Path) -> None:
         assert alive(wrapper_pid)
     finally:
         run.reap()
-    assert _gone(wrapper_pid), "the wrapper outlived the test"
+    _assert_wrapper_reaped(wrapper_pid, run.teardown)
 
 
 def test_reap_kills_the_wrapper_after_its_marker_is_gone(tmp_path: Path) -> None:
@@ -128,7 +162,73 @@ def test_reap_kills_the_wrapper_after_its_marker_is_gone(tmp_path: Path) -> None
         assert alive(wrapper_pid)
     finally:
         run.reap()
-    assert _gone(wrapper_pid), "the wrapper outlived the test"
+    _assert_wrapper_reaped(wrapper_pid, run.teardown)
+
+
+def _fake_procfs(tmp_path: Path, state: str, *, comm: str = "bash") -> None:
+    """A procfs tree holding one task in the scheduler ``state``."""
+    pid = _FAKE_PID
+    task = tmp_path / str(pid)
+    task.mkdir()
+    (task / "stat").write_text(
+        f"{pid} ({comm}) {state} 1 {pid} {pid} 0 -1 4194560 1 0 0 0 0 0 0 0 0 0 0 0 1\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [("R", True), ("S", True), ("D", True), ("T", True), ("Z", False), ("X", False)],
+)
+def test_alive_reads_a_zombie_being_collected_as_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, state: str, expected: bool
+) -> None:
+    """``X`` is what procfs reports for a zombie between its reaper claiming
+    it and letting go of it (issue #10017): dead like ``Z`` and never to run
+    again, so a liveness check must not report it as a survivor."""
+    _fake_procfs(tmp_path, state)
+    monkeypatch.setattr(_openroad_driver_support, "_PROCFS", tmp_path)
+    assert alive(_FAKE_PID) is expected
+
+
+def test_gone_trusts_the_first_gone_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wrapper its reaper collects between two polls reads ``Z`` and then
+    ``X`` (issue #10017): once read gone it is gone, and a second look calls
+    the collected zombie a survivor."""
+    readings = iter([False, True])
+    polls: list[int | None] = []
+
+    def alive_once(pid: int | None) -> bool:
+        polls.append(pid)
+        return next(readings)
+
+    monkeypatch.setitem(globals(), "alive", alive_once)
+    assert _gone(_FAKE_PID, timeout_s=0)
+    assert polls == [_FAKE_PID]
+
+
+def test_survivor_report_names_the_task_and_the_kills(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed group signal leaves the survivor and signal outcome visible."""
+    _fake_procfs(tmp_path, "S", comm="wrapper(old)")
+    monkeypatch.setattr(_openroad_driver_support, "_PROCFS", tmp_path)
+    outcome = f"wrapper group {_FAKE_PID}: EPERM"
+    with pytest.raises(AssertionError, match="the wrapper outlived the test") as failed:
+        _assert_wrapper_reaped(_FAKE_PID, [outcome], timeout_s=0)
+    report = str(failed.value)
+    assert (
+        f"pid {_FAKE_PID} (wrapper(old)): state S, ppid 1, "
+        f"pgrp {_FAKE_PID}, session {_FAKE_PID}"
+    ) in report
+    assert outcome in report
+    assert describe(_NO_SUCH_PID) == f"pid {_NO_SUCH_PID}: ENOENT"
+    assert describe(None) == "no pid"
+
+
+def test_reap_accepts_an_already_empty_wrapper_group() -> None:
+    outcome = DriverRun._kill_group(_NO_SUCH_PID, "wrapper group")
+    assert outcome == f"wrapper group {_NO_SUCH_PID}: ESRCH"
+    _assert_wrapper_reaped(_NO_SUCH_PID, [outcome], timeout_s=0)
 
 
 @pytest.mark.parametrize(
