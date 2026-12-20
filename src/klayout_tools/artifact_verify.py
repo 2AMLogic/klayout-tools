@@ -154,9 +154,6 @@ class BrokerClient:
         self._timeout = timeout
         self._run_headers = _run_headers()
 
-    def _post(self, op: str) -> str:
-        return self._parts.path.rstrip("/") + "/v1/" + op
-
     def call(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         """One broker call; returns the parsed success body or raises.
 
@@ -204,7 +201,7 @@ class BrokerClient:
         try:
             conn.request(
                 "POST",
-                self._post(op),
+                self._parts.path.rstrip("/") + "/v1/" + op,
                 body=json.dumps(body).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
@@ -290,10 +287,8 @@ def _refusal(op: str, status: int, raw: bytes) -> ArtifactError:
     except ValueError:
         payload = None
     if isinstance(payload, dict):
-        if isinstance(payload.get("error"), str):
-            error = payload["error"]
-        if isinstance(payload.get("message"), str):
-            message = payload["message"]
+        error = payload["error"] if isinstance(payload.get("error"), str) else error
+        message = payload["message"] if isinstance(payload.get("message"), str) else ""
     else:
         message = raw[:200].decode("utf-8", "replace").strip()
     return ArtifactError(
@@ -734,8 +729,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     payload = {"schema_version": 1, "manifest": args.manifest, **report}
     if args.format == "json":
-        json.dump(payload, sys.stdout, indent=2)
-        print()
+        print(json.dumps(payload, indent=2))
     else:
         _print_verify_text(payload)
     return 0 if report["status"] == "ok" else EXIT_VERIFY_FAILED
