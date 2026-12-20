@@ -11,6 +11,7 @@ one bound, so the set never grows with the work limit.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import TYPE_CHECKING
 
 from macro_packing_case import Placement
@@ -21,6 +22,15 @@ if TYPE_CHECKING:
 #: Legal placements kept for routed verification: the reported one and the
 #: next best distinct ones.
 MAX_CANDIDATES = 8
+NM_PER_UM = 1000
+
+
+def coordinate_um(nm: int) -> float:
+    """Convert a placement coordinate to µm only if compose can replay it exactly."""
+    um = nm / NM_PER_UM
+    if Fraction(str(um)) * NM_PER_UM != nm:
+        raise ValueError(f"{nm} nm cannot be replayed exactly as a compose coordinate")
+    return um
 
 
 @dataclass
@@ -41,6 +51,15 @@ class Candidate:
         other_selection = other.plan.selection if other.plan else None
         return self.rows == other.rows and selection == other_selection
 
+    def replayable(self) -> bool:
+        try:
+            for row in self.rows:
+                coordinate_um(row.x)
+                coordinate_um(row.y)
+        except (ValueError, OverflowError):
+            return False
+        return True
+
 
 def offer(
     pool: list[tuple[tuple, Candidate]],
@@ -58,6 +77,6 @@ def offer(
     index = len(pool)
     while index > 0 and rank < pool[index - 1][0]:
         index -= 1
-    if index < limit:
+    if index < limit and candidate.replayable():
         pool.insert(index, (rank, candidate))
         del pool[limit:]

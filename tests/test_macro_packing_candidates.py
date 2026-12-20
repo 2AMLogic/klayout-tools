@@ -86,6 +86,31 @@ def test_search_reports_a_bounded_set_of_distinct_legal_candidates(monkeypatch):
     assert result["verification"]["bbox_nm"] == [0, 0, 22, 21]
 
 
+def test_unreplayable_secondary_candidate_keeps_the_exact_winner(tmp_path):
+    bottom = 10**16
+    block = {"kind": "square", "width_nm": 1, "height_nm": 1}
+    doc = {
+        "schema_version": 1,
+        "case_id": "large-offset",
+        "core_nm": [0, bottom, 10, bottom + 10],
+        "clearance_nm": 0,
+        "regions_nm": {},
+        "target": {"open_fraction_max": [1, 2]},
+        "footprints": {"a": block, "b": block},
+    }
+    case = fixtures.manifest(tmp_path / "case.json", doc)
+    witness = tmp_path / "winner.csv"
+    result = fixtures.search(case, "--work-limit", 8, "--csv", witness)
+    assert result["outcome"] == "verified_geometry"
+    winner, other = result["candidates"]
+    assert winner["placement"] == result["placement"]
+    left = {"x": 0, "y": bottom // 1000}
+    right = {"x": 0.001, "y": bottom // 1000}
+    assert winner["placement"]["target_bbox_um"] == {"a": left, "b": right}
+    assert other["placement"]["target_bbox_um"] == {"a": right, "b": left}
+    assert json.loads(fixtures.verify(case, witness).stdout) == winner["verification"]
+
+
 @pytest.mark.parametrize("limit", [0, 2])
 def test_the_candidate_bound_is_the_operators_to_lower(limit):
     every = fixtures.search(CASE, "--work-limit", 64)["candidates"]

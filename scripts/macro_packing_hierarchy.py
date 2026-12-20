@@ -37,11 +37,16 @@ import math
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from macro_packing_candidates import MAX_CANDIDATES, Candidate, offer
+from macro_packing_candidates import (
+    MAX_CANDIDATES,
+    NM_PER_UM,
+    Candidate,
+    coordinate_um,
+    offer,
+)
 from macro_packing_case import Case, Footprint
 from macro_packing_variants import FLIPS_X, FLIPS_Y, Port, Variant
 from verify_macro_packing import Placement, union_area
@@ -49,7 +54,6 @@ from verify_macro_packing import Placement, union_area
 from klayout_tools.gen_compose import GenComposeError, read_cell_bbox_um
 from klayout_tools.gen_compose_base import orient_port
 
-NM_PER_UM = 1000
 #: Assignments beyond this cost more in seeds and verifications than a search
 #: can use; the author should narrow the variants instead.
 MAX_ASSIGNMENTS = 256
@@ -288,7 +292,8 @@ def search(
     reported: tuple[tuple, Candidate] | None = None
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
-        if plan.case is not case and infeasibility_proof(plan.case) is not None:
+        proof = infeasibility_proof(plan.case) if plan.case is not case else None
+        if proof is not None:
             proven += 1
             continue
         result = flat(
@@ -317,11 +322,12 @@ def search(
             )
         spent += budget[index]
     if proven == len(assignments):
+        # All assignments use the same reserved corridors in their area proof.
         return SearchResult(
             [],
             None,
             "proven_infeasible",
-            proof="footprint area exceeds core area for every admissible assignment",
+            proof=f"{proof} for every admissible assignment",
         )
     if best is None:
         return SearchResult([], None, "budget_exhausted")
@@ -333,13 +339,6 @@ def search(
 
 
 # --- replay --------------------------------------------------------------------
-
-
-def _coordinate_um(nm: int) -> float:
-    um = nm / NM_PER_UM
-    if Fraction(str(um)) * NM_PER_UM != nm:
-        raise ValueError(f"{nm} nm cannot be replayed exactly as a compose coordinate")
-    return um
 
 
 def case_orientations(case: Case) -> dict[str, str]:
@@ -360,7 +359,7 @@ def explicit(case: Case, rows: list[Placement]) -> dict:
             "strategy": "explicit",
             "order": [p.id for p in rows],
             "target_bbox_um": {
-                p.id: {"x": _coordinate_um(p.x), "y": _coordinate_um(p.y)} for p in rows
+                p.id: {"x": coordinate_um(p.x), "y": coordinate_um(p.y)} for p in rows
             },
         }
         if rows
