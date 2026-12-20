@@ -1460,6 +1460,7 @@
         "klayout_tools.sim_decks_pool",
         "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",
+        "klayout_tools.sim_decks_shard_map",
         "klayout_tools.sim_decks_split",
         "klayout_tools.sim_decks_split_failure",
         "klayout_tools.sim_decks_split_submit",

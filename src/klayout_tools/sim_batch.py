@@ -1164,11 +1164,13 @@ def submit_job(
     *,
     runner: remote_transport.CommandRunner | None = None,
     progress: bool = True,
+    staged_inputs_root: str | None = None,
 ) -> None:
     """Upload ``inputs/**`` in one recursive copy (#5539) and ``job.json``
     last so ``launch`` never observes a partial upload. Pass ``progress=False``
     when stderr carries a JSON error envelope. Under sharded sim dispatch,
-    applies the scoped AWS metadata timeout/attempt defaults."""
+    applies the scoped AWS metadata timeout/attempt defaults. A caller that
+    verified a private input tree can upload it directly via staged_inputs_root."""
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
     if progress:
@@ -1179,14 +1181,9 @@ def submit_job(
         sim_batch_transport.apply_sharded_metadata_env(),
         tempfile.TemporaryDirectory(prefix="klt-batch-") as staging,
     ):
-        inputs_root = os.path.join(staging, "inputs")
-        for item in spec.inputs:
-            try:
-                item.materialize(inputs_root)
-            except OSError as exc:
-                raise BatchError(
-                    f"could not stage the {item.label} input for upload: {exc}"
-                ) from exc
+        inputs_root = staged_inputs_root
+        if inputs_root is None:
+            inputs_root = sim_batch_transport.stage_job_inputs(spec, staging)
         if spec.inputs:
             copy = ("s3", "cp", inputs_root, f"{prefix}/inputs", "--recursive")
             _run_checked(
@@ -2445,26 +2442,27 @@ class _ShardManifest:
         attempted launch to submitted so it can safely be retried."""
         key = str(index)
         with self._lock:
-            entry = self._entries.get(key)
+            entry = self._entries.get(key, self.prior.get(key))
             if entry is None:
-                prior = self.prior.get(key)
-                if prior is None:
-                    return
-                entry = self._entries[key] = dict(prior)
-            order = list(self._STATE_FIELDS)
+                return
             current = entry.get("state")
             if state == "launch_refused":
-                if current == "launching":
-                    entry["state"] = "submitted"
-                    self._flush_locked()
-                return
-            if current in order and order.index(current) >= order.index(state):
-                return
-            entry["state"] = state
-            field = self._STATE_FIELDS[state]
-            if entry.get(field) is None:
-                entry[field] = datetime.now(timezone.utc).isoformat()
-            self._flush_locked()
+                if current != "launching":
+                    return
+                updated = {**entry, "state": "submitted"}
+            else:
+                order = list(self._STATE_FIELDS)
+                if current in order and order.index(current) >= order.index(state):
+                    return
+                field = self._STATE_FIELDS[state]
+                updated = {**entry, "state": state}
+                if entry.get(field) is None:
+                    updated[field] = datetime.now(timezone.utc).isoformat()
+            # A sibling may publish immediately after this lock is released.
+            # Commit the transition in memory only after its write succeeds.
+            entries = {**self._entries, key: updated}
+            self._flush_locked(entries)
+            self._entries = entries
 
     def mark_interrupted(self, index: int) -> None:
         """Stamp ``interrupted_at`` -- the poller's first observation of the
@@ -2515,10 +2513,10 @@ class _ShardManifest:
             self.prior, self._entries, self.hosts
         )
 
-    def _flush_locked(self) -> None:
+    def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
         from . import sim_batch_shard_map
 
-        _write_batch_receipt(self.path, sim_batch_shard_map.map_document(self))
+        _write_batch_receipt(self.path, sim_batch_shard_map.map_document(self, entries))
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:
