@@ -1399,7 +1399,7 @@ def _run_corner_session(
     worst_setup_path, worst_hold_path = _worst_paths(
         completed.stdout or "", worst_slack, worst_hold_slack
     )
-    stdout = completed.stdout or ""
+    stdout, stderr = completed.stdout or "", completed.stderr or ""
     worst_setup_path, worst_hold_path = _attach_worst_path_stages(  # issue #5783
         stdout,
         worst_setup_path,
@@ -1509,7 +1509,7 @@ def _run_corner_session(
     )
 
     resolution = {"corner": corner, "liberty_path": liberty_path, "pdk_info": pdk_info}
-    corner_fields.update(_generated.response(clock_extras, stdout))
+    corner_fields.update(_generated.response(clock_extras, stdout, stderr))
     return corner_fields, resolution
 
 
