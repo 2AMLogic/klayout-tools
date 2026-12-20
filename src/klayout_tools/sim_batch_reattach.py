@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import sim_batch_receipt
+from . import sim_batch_observer, sim_batch_receipt
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BatchClientInterrupted,
@@ -224,6 +224,8 @@ def _try_reattach_job(
             any(d.get("code") == code for d in corner.get("diagnostics") or [])
             for corner in corners
         ):
+            if code == "batch_job_interrupted":
+                sim_batch_observer.report_resumed_interruption(job_id)
             print(
                 f"klt sim: notice: batch job {job_id} {what}; submitting "
                 f"{resubmit_what} again",

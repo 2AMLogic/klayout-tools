@@ -243,10 +243,14 @@ def test_confirmed_allocation_blocks_retry_of_a_pending_sibling():
     assert tracker.outstanding_jobs == ["booting", "queued"]
 
 
-def test_resumed_job_seen_running_again_blocks_retry():
+@pytest.mark.parametrize("manual_resume", [False, True], ids=["automatic", "manual"])
+def test_resumed_job_seen_running_again_blocks_retry(manual_resume):
     tracker = sim_set_runtime._ShardTracker()
     tracker.on_state("reclaimed", "interrupted")
-    tracker.start_attempt(capacity_retry=False, resuming_interrupted=True)
+    if manual_resume:
+        tracker.on_resumed_interruption("reclaimed")
+    else:
+        tracker.start_attempt(capacity_retry=False, resuming_interrupted=True)
     tracker.on_job("queued")
     assert tracker.capacity_retry(1, "launch_refusal") == (["queued"], 1)
     tracker.on_state("reclaimed", "running")

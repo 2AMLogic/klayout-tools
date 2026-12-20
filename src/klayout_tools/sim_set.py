@@ -190,7 +190,9 @@ def _run_one(
             tracker.on_state,
             tracker.on_failure,
             tracker.on_awaiting_retry,
-            on_launched=tracker.on_launched if capacity_retries else None,
+            on_launched=partial(
+                tracker.on_launched, defer_unconfirmed=bool(capacity_retries)
+            ),
             launch_budget_s=launch_budget_s,
             admit_dispatch=tracker.admit_dispatch,
             publication=tracker.publication,
@@ -199,6 +201,7 @@ def _run_one(
                 if launch_budget_s is not None and capacity_retries
                 else None
             ),
+            on_resumed_interruption=tracker.on_resumed_interruption,
         )
         with observe_batch_jobs(observer):
             return run(

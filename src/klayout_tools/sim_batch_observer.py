@@ -46,6 +46,8 @@ class JobObserver:
     #: Raises if the set closed this member while a shard was waiting to dispatch.
     admit_dispatch: Callable[[], None] | None = None
     publication: Callable[[str], contextlib.AbstractContextManager[None]] | None = None
+    #: A resumed attach remained interrupted past grace and will submit afresh.
+    on_resumed_interruption: Callable[[str], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -139,6 +141,13 @@ def report_launched(job_id: str, output: str | None) -> None:
 def report_submitted(job_id: str) -> None:
     """Announce the staged job on stderr."""
     report_progress(job_id, "submitted", current_job_observer())
+
+
+def report_resumed_interruption(job_id: str) -> None:
+    """Preserve the interrupted job as history when resume submits afresh."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_resumed_interruption is not None:
+        observer.on_resumed_interruption(job_id)
 
 
 def retry_observer(retries: int) -> JobObserver | None:

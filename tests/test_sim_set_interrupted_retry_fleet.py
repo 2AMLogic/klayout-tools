@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 import jsonschema
+import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
@@ -200,7 +201,10 @@ def test_a_reclaimed_corner_member_is_resumed_through_the_real_run_sim(
     ) in err
 
 
-def test_capacity_retry_after_reclaimed_corner_resume(tmp_path, monkeypatch):
+@pytest.mark.parametrize("manual_resume", [False, True], ids=["automatic", "manual"])
+def test_capacity_retry_after_reclaimed_corner_resume(
+    tmp_path, monkeypatch, manual_resume
+):
     """A resumed job's capacity refusal can be retried with its old history intact."""
     from test_sim_batch import (
         _CAPACITY_REFUSAL,
@@ -239,13 +243,24 @@ def test_capacity_retry_after_reclaimed_corner_resume(tmp_path, monkeypatch):
         return runner(argv, timeout)
 
     monkeypatch.setattr(sb, "_run_subprocess", transport)
-    result = sim_set.run_sim_set(
-        [str(path)],
-        outdir=str(tmp_path / "out"),
-        retry_interrupted=1,
-        capacity_retries=1,
-        sleep=lambda _: None,
-    )
+    options = {
+        "outdir": str(tmp_path / "out"),
+        "capacity_retries": 1,
+        "sleep": lambda _: None,
+    }
+    paths = [str(path)]
+    if manual_resume:
+        interrupted = sim_set.run_sim_set(paths, **options)["requests"][0]
+        assert interrupted["status"] == "error"
+        assert interrupted["job_ids"] == jobs and len(jobs) == 1
+        assert _shards(interrupted) == {jobs[0]: "interrupted"}
+        report = json.loads(Path(interrupted["report"]).read_text())
+        assert {
+            d["code"] for corner in report["corners"] for d in corner["diagnostics"]
+        } == {BATCH_JOB_INTERRUPTED_CODE}
+        result = sim_set.run_sim_set(paths, resume=True, **options)
+    else:
+        result = sim_set.run_sim_set(paths, retry_interrupted=1, **options)
     (entry,) = result["requests"]
     reclaimed, refused, fresh = jobs
     (cancel,) = runner.argvs_matching("cancel")
@@ -255,7 +270,8 @@ def test_capacity_retry_after_reclaimed_corner_resume(tmp_path, monkeypatch):
     )
     assert entry["status"] == "not_checked" and entry["error"] is None
     assert entry["job_ids"] == [fresh]
-    assert entry["capacity_retries"] == entry["interrupted_retries"] == 1
+    assert entry["capacity_retries"] == 1
+    assert entry.get("interrupted_retries", 0) == (0 if manual_resume else 1)
     assert _shards(entry) == {
         reclaimed: "interrupted",
         refused: "cancelled",

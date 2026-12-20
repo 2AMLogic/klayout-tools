@@ -69,8 +69,16 @@ class _ShardTracker:
                 "since": self._clock(),
             }
 
-    def on_launched(self, job_id: str, allocated: bool) -> None:
-        """A successful launch can still be booting without status.json."""
+    def on_launched(
+        self, job_id: str, allocated: bool, *, defer_unconfirmed: bool = True
+    ) -> None:
+        """A successful launch can still be booting without status.json.
+
+        With set retries enabled the worker verifies unconfirmed allocation.
+        Otherwise an unconfirmed launch remains subject to the stall budget.
+        """
+        if not allocated and not defer_unconfirmed:
+            return
         with self._lock:
             self._register_pending(job_id)
             self._resumed_interruptions.discard(job_id)
@@ -95,6 +103,13 @@ class _ShardTracker:
             job["last_state"] = state
             if state == "interrupted":
                 job["interrupted_observations"] += 1
+
+    def on_resumed_interruption(self, job_id: str) -> None:
+        """The reattach exhausted its grace and will submit a replacement."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is not None and job["last_state"] == "interrupted":
+                self._resumed_interruptions.add(job_id)
 
     def on_failure(self, job_id: str, error: dict[str, Any]) -> None:
         with self._lock:

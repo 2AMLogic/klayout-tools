@@ -11,10 +11,97 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_observer, sim_set, sim_set_runtime
 from klayout_tools.cli import main
+from test_sim_batch import _status
 from test_sim_batch_fleet_status import inventory
 from test_sim_decks import write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet, _request
 from test_sim_set_stall_retry import BUDGET_S, _fast_scan, _shards
+
+
+@pytest.mark.parametrize("count", [1, 2], ids=["single", "split"])
+@pytest.mark.parametrize("allocated", [True, False], ids=["allocated", "pending"])
+def test_deck_launch_budget_without_retries(tmp_path, monkeypatch, count, allocated):
+    """The default set must collect allocated jobs even before status arrives."""
+    polling = set()
+    lock = threading.Lock()
+    past_budget = threading.Event()
+    scanned = threading.Event()
+    finished = threading.Event()
+    launches = []
+    fleet = _MultiFleet()
+    launch, poll = sb.launch_job, sb.poll_status
+    _install(monkeypatch, fleet)
+    monkeypatch.setattr(sb, "launch_job", launch)
+    monkeypatch.setattr(sb, "poll_status", poll)
+    original = sim_set_runtime._ShardTracker
+    run_one = sim_set._run_one
+
+    class Tracker(original):
+        def __init__(self):
+            self.now = 0.0
+            super().__init__(lambda: self.now)
+
+        def scan_stall(self, *args):
+            self.now = 2 * BUDGET_S if past_budget.is_set() else 0.0
+            result = super().scan_stall(*args)
+            if self.now:
+                scanned.set()
+            return result
+
+    def member(*args, **kwargs):
+        try:
+            return run_one(*args, **kwargs)
+        finally:
+            finished.set()
+
+    def transport(argv, timeout):
+        if argv[1] == "launch" and "--apply" in argv:
+            job_id = argv[3]
+            launches.append(job_id)
+            summary = f"launched 1 instance(s) for job {job_id}\n" if allocated else ""
+            return fake_completed(summary)
+        if argv[-2].endswith("/status.json"):
+            with lock:
+                polling.add(argv[-2].split("/")[-2])
+                if len(polling) == count:
+                    past_budget.set()
+            assert scanned.wait(5)
+            return fake_completed(
+                _status("done") if allocated else '{"state":"pending"}'
+            )
+        assert argv[1] != "cancel"
+        return deck_fleet_read(argv, fleet.specs)
+
+    monkeypatch.setattr(sim_set_runtime, "_ShardTracker", Tracker)
+    monkeypatch.setattr(sim_set, "_run_one", member)
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    write_stub_engine(tmp_path)
+    request = _request(
+        tmp_path,
+        count=count,
+        max_units_per_job=1,
+        poll_interval_s=0.01,
+        poll_timeout_s=0.5,
+    )
+    path = write_request(tmp_path, request)
+    result = sim_set.run_sim_set(
+        [str(path)], outdir=str(tmp_path / "out"), capacity_wait_s=BUDGET_S
+    )
+    assert finished.wait(5)
+    (entry,) = result["requests"]
+    assert scanned.is_set()
+    assert len(launches) == count
+    assert set(entry["job_ids"]) == set(launches)
+    assert "capacity_retries" not in entry
+    if allocated:
+        assert entry["status"] == "pass" and entry["error"] is None, entry
+        assert entry["report"]
+        assert _shards(entry) == dict.fromkeys(launches, "done")
+    else:
+        assert entry["error"]["code"] == "not_launched"
+        assert entry["report"] is None
+        assert _shards(entry) == dict.fromkeys(launches, "pending")
 
 
 def _refusal_timing(monkeypatch, scheduler_first, confirming):
