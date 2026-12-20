@@ -14,7 +14,9 @@ from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import place_and_route
 from klayout_tools import place_and_route_resume as resume
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_clock import ClockConstraints
 from test_place_and_route import (
+    _STAGE_METRICS,
     _setup_success_env,
     _stub_merge_with_pdk_layer_map,
     _stub_openroad_success,
@@ -92,6 +94,42 @@ def test_legacy_route_record_replays_only_route_once(tmp_path, monkeypatch):
     reused = run_place_and_route(request_path, resume=True)
     assert reused["resume"]["resumed_stages"] == STAGES
     assert ran == []
+
+
+def test_resume_remeasures_base_version_unconstrained_records(tmp_path, monkeypatch):
+    request_path = _env(tmp_path, monkeypatch, constraints={})
+    # Before generated clocks, a clockless stage had neither coverage Tcl
+    # in its input hash nor coverage fields in its saved response.
+    with monkeypatch.context() as old:
+        old.setattr(ClockConstraints, "coverage_lines", lambda self: [])
+        old.setattr(
+            ClockConstraints,
+            "stage_inventory",
+            lambda self, metrics: {"clock_roots": []},
+        )
+        legacy = run_place_and_route(request_path)
+    assert all("unclocked_registers" not in stage for stage in legacy["stages"])
+
+    metrics = {
+        s: {**m, "timing__unclocked__registers": 3} for s, m in _STAGE_METRICS.items()
+    }
+    _stub_openroad_success(monkeypatch, stage_metrics=metrics)
+    ran = _record_stage_runs(monkeypatch)
+    replay = run_place_and_route(request_path, resume=True)
+    assert replay["resume"]["resumed_stages"] == []
+    assert ran == STAGES
+    ran.clear()
+    reused = run_place_and_route(request_path, resume=True)
+    assert reused["resume"]["resumed_stages"] == STAGES
+    assert ran == []
+    for report in (replay, reused):
+        for stage in report["stages"]:
+            assert stage["generated_clocks"] == []
+            assert stage["unclocked_registers"] == 3
+        assert (
+            report["timing_coverage"]["corner_sweep_excludes_unclocked_registers"]
+            is True
+        )
 
 
 @pytest.mark.parametrize("legacy_stage", ["place", "cts"])

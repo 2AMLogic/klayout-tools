@@ -309,7 +309,7 @@ from .place_and_route_sta import def_pin_names as def_pin_names
 # access the engine diagnostics and stage metrics they use.
 from .place_and_route_stage_output import (
     _check_detailed_placement,
-    _check_multicycle_error,
+    _check_request_errors,
     _count_antenna_violations,
     _engine_error_message,
     _extract_stage_metrics,
@@ -317,7 +317,6 @@ from .place_and_route_stage_output import (
 )
 from .place_and_route_stage_root import preflight_output_dir
 from .place_and_route_threads import observed_threads, validate_threads
-from .place_and_route_unconstrained import unconstrained_warnings
 from .place_and_route_verilog import audit_verilog_port_bindings
 from .place_and_route_warnings import (
     _antenna_repair_warnings as _antenna_repair_warnings,
@@ -1158,7 +1157,7 @@ def _run_single_corner(
             engine_logs=engine_logs,
             repo_root=out_root,
         )
-        _check_multicycle_error(completed)
+        _check_request_errors(completed)
         with completed.diagnostics(PlaceAndRouteError):
             _check_detailed_placement(stage, completed)
             if completed.returncode != 0:
@@ -1187,7 +1186,7 @@ def _run_single_corner(
                 error_cls=PlaceAndRouteError,
                 object_pairs_hook=route_metrics_object if stage == "route" else dict,
             )
-            clock_roots = clocks.inventory(metrics)
+            inventory = clocks.stage_inventory(metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1299,7 +1298,7 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
-        stages[-1]["clock_roots"] = clock_roots
+        stages[-1].update(inventory)
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1568,6 +1567,7 @@ def _run_single_corner(
         expect_fillers=target_stage == "route",
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
+    last_stage = stages[-1]
     warnings = _response_warnings(
         power_info["placed"],
         power_requested=power is not None,
@@ -1575,7 +1575,7 @@ def _run_single_corner(
         row_rail_layer=row_rail_info["layer"],
     )
     warnings.extend(_antenna_repair_warnings(target_stage, library))
-    warnings.extend(unconstrained_warnings(target_stage, clocks.port, clocks.period_ns))
+    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, last_stage))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
@@ -1586,7 +1586,6 @@ def _run_single_corner(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )
 
-    last_stage = stages[-1]
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
     engine_version = openroad_version()
@@ -1605,7 +1604,7 @@ def _run_single_corner(
     )
 
     response: dict[str, Any] = {
-        "clock_roots": last_stage["clock_roots"],
+        **clocks.response_inventory(last_stage),
         **exclusions,
         **_multicycle.response_fields(multicycle),
         "schema_version": SCHEMA_VERSION,

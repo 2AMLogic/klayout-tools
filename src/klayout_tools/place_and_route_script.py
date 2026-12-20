@@ -847,8 +847,8 @@ def _stage_script_lines(
         if power is not None:
             lines += _power_delivery_lines(power, cell_library, library, macros)
         lines += placement_fence_lines(instance_groups)
-        lines += clocks.inventory_lines()
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
+        lines += clocks.timing_inventory_lines()
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
         return lines
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
@@ -896,7 +896,7 @@ def _stage_script_lines(
         lines += cts_stage_lines(
             unconstrained,
             buf_cell,
-            clocks.ports,
+            clocks,
             _wire_rc_lines(io_spec, library),
             output_dir,
             hdl_toplevel,
@@ -1024,7 +1024,7 @@ def _stage_script_lines(
         # tree (#783).
         include_clock_skew=stage in ("cts", "route"),
     )
-    lines += clocks.inventory_lines()
+    lines += clocks.timing_inventory_lines()
     lines += _violation_count_lines()
     if stage == "route":
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")

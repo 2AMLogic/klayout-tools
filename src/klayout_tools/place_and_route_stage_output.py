@@ -2,8 +2,9 @@
 
 Split out of ``place_and_route.py`` (issue #8224) as a self-contained leaf:
 the helpers that turn one stage's captured ``OpenRoadResult`` and
-``-metrics`` dump into this verb's own vocabulary -- the multicycle
-request-error check, the actionable engine-failure message with its
+``-metrics`` dump into this verb's own vocabulary -- the request-error
+checks (a rejected multicycle selector, an unresolved generated-clock
+target), the actionable engine-failure message with its
 ``DRT-0305`` constant-tie diagnosis, the antenna-violation count, the
 routability-driven placement figures and the ``stages[]`` entry itself.
 Nothing here depends on the orchestrator, which is why
@@ -32,6 +33,7 @@ from .place_and_route_base import (
     DETAILED_PLACEMENT_STAGES,
     PlaceAndRouteError,
 )
+from .place_and_route_clock import generated_clock_link_error
 from .place_and_route_hints import (
     antenna_repair_hint,
     grt_hint,
@@ -65,6 +67,21 @@ def _check_multicycle_error(completed: OpenRoadResult) -> None:
     if completed.returncode and (message := multicycle_request_error(completed.stdout)):
         with completed.diagnostics(MulticycleConstraintError):
             raise MulticycleConstraintError(message)
+
+
+def _check_request_errors(completed: OpenRoadResult) -> None:
+    """The request errors a session's own script can stop it on before it
+    does any work: a rejected multicycle selector
+    (:func:`_check_multicycle_error`) and a ``constraints.generated_clocks``
+    entry whose source or pin named no -- or several -- linked objects (issue
+    #10034). Each surfaces as the request error it is, naming the entry,
+    ahead of the stage's generic engine-failure message."""
+    _check_multicycle_error(completed)
+    if completed.returncode and (
+        message := generated_clock_link_error(completed.stdout or "")
+    ):
+        with completed.diagnostics(PlaceAndRouteError):
+            raise PlaceAndRouteError(message)
 
 
 def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:
