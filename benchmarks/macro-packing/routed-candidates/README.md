@@ -96,8 +96,10 @@ uv run --frozen python scripts/compare_macro_packing.py --measure \
 
 Without `--all-candidates` the flow stops at the first passing candidate.
 `--search FILE` routes the candidates of a saved `search_macro_packing.py`
-report instead of searching again; `--pdk-root DIR` routes and checks
-against one install. The report names, for the retained placement, its
+report. It rechecks geometry and ranks the saved candidates against the
+current case before routing. `--pdk-root DIR` routes and checks against
+one install. `--out` accepts a path relative to the caller's working
+directory. The report names, for the retained placement, its
 selected rectangles, orientations, explicit coordinates and transformed
 ports, the cells and digests compose placed, the routed stream, and each
 check's native status. Each candidate's directory keeps its request, the

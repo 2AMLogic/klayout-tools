@@ -9,6 +9,7 @@ cases when the PDK is resolvable.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 
@@ -32,25 +33,17 @@ def _record() -> dict:
 
 def _strip(doc: dict) -> dict:
     """The comparison without runtimes, which differ run to run."""
-    rows = [{k: v for k, v in r.items() if k != "elapsed_ns"} for r in doc["rows"]]
 
-    def tallies(group: dict) -> dict:
-        return {
-            n: {k: v for k, v in t.items() if k != "elapsed_ns"}
-            for n, t in group.items()
-        }
+    def strip(value):
+        if isinstance(value, dict):
+            return {
+                key: strip(item) for key, item in value.items() if key != "elapsed_ns"
+            }
+        if isinstance(value, list):
+            return [strip(item) for item in value]
+        return value
 
-    flows = {}
-    for name, flow in doc["flows"].items():
-        candidates = [{**c, "elapsed_ns": 0} for c in flow["flow"]["candidates"]]
-        stage = {**flow["flow"], "elapsed_ns": 0, "candidates": candidates}
-        flows[name] = {**flow, "elapsed_ns": 0, "flow": stage}
-    return {
-        "rows": rows,
-        "families": tallies(doc["families"]),
-        "searches": tallies(doc["searches"]),
-        "flows": flows,
-    }
+    return strip(doc)
 
 
 def test_the_recorded_comparison_replays_from_disk():
@@ -58,63 +51,66 @@ def test_the_recorded_comparison_replays_from_disk():
 
 
 def test_every_family_reports_its_target_and_routed_hits():
-    families = _record()["families"]
-    assert {k: v for k, v in families["exact"].items() if k != "elapsed_ns"} == {
-        "cases": 4,
-        "target_hits": 1,
-        "routed_cases": 2,
-        "routed_hits": 1,
-        "placements_failed": 0,
-        "routes_failed": 6,
-    }
-    gf180, hierarchical, routed = (
-        families["gf180"],
-        families["hierarchical"],
-        families["routed"],
-    )
-    assert (gf180["cases"], gf180["target_hits"], gf180["placements_failed"]) == (
-        15,
-        9,
-        3,
-    )
-    assert (gf180["routed_cases"], gf180["routed_hits"]) == (1, 0)
-    assert (hierarchical["cases"], hierarchical["target_hits"]) == (9, 7)
-    assert hierarchical["placements_failed"] == 1
-    assert (routed["cases"], routed["target_hits"]) == (2, 0)
-    assert (routed["routed_cases"], routed["routes_failed"]) == (2, 6)
+    record = _record()
+    for family, summary in record["families"].items():
+        rows = [r for r in record["rows"] if r["family"] == family]
+        routed = [r for r in rows if r["routed"] is not None]
+        assert summary["runs"] == len(rows)
+        assert summary["designs"] == len({r["design"] for r in rows})
+        assert summary["routed_runs"] == len(routed)
+        assert summary["routed_designs"] == len({r["design"] for r in routed})
+        assert summary["target_hits"] == sum(r["target_met"] is True for r in rows)
+        assert summary["routed_hits"] == sum(
+            r["routed"] == "pass" and r["target_met"] is True for r in routed
+        )
+    assert record["families"]["routed"]["designs"] == 1
+    assert record["families"]["routed"]["routed_runs"] == 4
 
 
 def test_flat_and_hierarchical_search_on_identical_fixtures():
-    """The Phase 3 fixtures, searched three ways under one budget."""
-    rows = _record()["rows"]
-    searches = _record()["searches"]
-    assert (searches["flat"]["target_hits"], searches["flat"]["cases"]) == (3, 3)
-    fixed = searches["fixed_hierarchy"]
-    assert (fixed["target_hits"], fixed["cases"], fixed["placements_failed"]) == (
-        1,
-        3,
-        1,
-    )
-    flexible = searches["flexible_hierarchy"]
-    assert (flexible["target_hits"], flexible["cases"]) == (3, 3)
-    by_mode = {}
-    for mode in ("flat", "fixed_hierarchy", "flexible_hierarchy"):
-        by_mode[mode] = {r["fixture"] for r in rows if r["search"] == mode}
-    assert {frozenset(v) for v in by_mode.values()} == {
-        frozenset({"interlock-case.json", "snug-case.json", "exchange-case.json"})
+    record = _record()
+    assert set(record["paired"]) == {
+        "two-squares",
+        "routed_candidates",
+        "dense_pair",
+        "gf180-cryo-char-4um",
+        "five-transistor-ota",
     }
+    for fixture, pair in record["paired"].items():
+        rows = [
+            r
+            for r in record["rows"]
+            if r["fixture"] == fixture and r["search"].startswith("paired/")
+        ]
+        assert {r["search"] for r in rows} == {"paired/flat", "paired/grouped"}
+        assert len({r["design"] for r in rows}) == 1
+        manifest = DATA / rows[0]["manifest"]
+        assert all(r["manifest"] == rows[0]["manifest"] for r in rows)
+        assert (
+            pair["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+        )
+        assert (pair["seed"], pair["trial_limit"], pair["candidate_limit"]) == (
+            9278,
+            65,
+            8,
+        )
+        for result in pair["modes"].values():
+            assert (
+                result["attempted_routes"]
+                <= result["candidate_count"]
+                <= pair["candidate_limit"]
+            )
+    ota = record["paired"]["five-transistor-ota"]["modes"]
+    assert all(m["checks"] == {"drc": "clean", "lvs": "match"} for m in ota.values())
+    assert all(m["score"]["target_met"] is False for m in ota.values())
 
 
 def test_the_three_percent_target_is_reported_by_family():
     doc = _record()
     assert doc["target"] == {"open_fraction_max": [3, 100], "comparison": "strict"}
-    hits = {n: (t["target_hits"], t["cases"]) for n, t in doc["families"].items()}
-    assert hits == {
-        "exact": (1, 4),
-        "gf180": (9, 15),
-        "hierarchical": (7, 9),
-        "routed": (0, 2),
-    }
+    interlock = [r for r in doc["rows"] if r["family"] == "hierarchical"]
+    assert sum(r["fixture_target_met"] is True for r in interlock) == 7
+    assert sum(r["target_met"] is True for r in interlock) == 0
 
 
 def test_the_gf180_witness_rows_and_the_routed_record():
@@ -128,11 +124,12 @@ def test_the_gf180_witness_rows_and_the_routed_record():
     column = next(r for r in rows if r["search"] == "compact_column")
     assert (column["placements_failed"], column["open_fraction"]) == (1, None)
     routed = next(r for r in rows if r["search"] == "recorded/route.py")
-    assert (routed["routed"], routed["target_met"]) == ("pass", False)
+    assert (routed["routed"], routed["target_met"]) == ("rejected", False)
+    assert routed["signals_verified"]
     assert routed["checks"] == {
         "pin_entry": "pass",
         "connectivity": "pass",
-        "power_grid": "not_routed",
+        "power_grid": "pass",
         "design_rules": "pass",
         "parasitic_limits": "miss",
     }

@@ -46,11 +46,42 @@ def _candidates(case, args) -> tuple[dict, list[tuple[tuple, Candidate]]]:
         }
         return report, list(result.candidates)
     doc = json.loads(args.search.read_text(encoding="utf-8"))
-    keys = ("seed", "work_limit", "outcome", "proof", "best_trial")
-    report = {key: doc.get(key) for key in keys}
-    report["verification"] = doc.get("verification")
-    kept = doc["candidates"][: args.candidates]
-    return report, [((), route.rebuild(case, entry)) for entry in kept]
+    entries = doc["candidates"]
+    if len(entries) > MAX_CANDIDATES:
+        raise ValueError(f"saved search contains more than {MAX_CANDIDATES} candidates")
+    rebuilt = [route.rebuild(case, entry) for entry in entries]
+    # Preserve the saved search's tie order, including any pin-based tie-break.
+    ranked = sorted(
+        (
+            (
+                (
+                    not c.verification["target_met"],
+                    c.verification["enclosing_area_nm2"],
+                ),
+                c,
+            )
+            for c in rebuilt
+        ),
+        key=lambda entry: entry[0],
+    )
+    best = ranked[0][1] if ranked else None
+    if best is None and doc.get("verification") is not None:
+        best = route.rebuild(case, {**doc, "attempts_to_best": doc["best_trial"]})
+    verdict = best.verification if best else None
+    proof = None
+    if doc.get("outcome") == "proven_infeasible" and best is None:
+        proof = search(case, seed=args.seed, work_limit=0, candidates=0).proof
+    outcome = (
+        "verified_geometry" if verdict and verdict["target_met"] else "budget_exhausted"
+    )
+    return {
+        "seed": doc.get("seed"),
+        "work_limit": doc.get("work_limit"),
+        "outcome": "proven_infeasible" if proof else outcome,
+        "proof": proof,
+        "best_trial": best.attempts if best else None,
+        "verification": verdict,
+    }, ranked[: args.candidates]
 
 
 def _selected(attempt: route.Attempt, case) -> dict:
@@ -108,7 +139,7 @@ def run(case, args) -> dict:
     # own when nothing was routed, else nothing.
     retained = found["verification"]
     if selected:
-        retained = selected.candidate.verification
+        retained = selected.detail["geometry"]
     elif flow and flow.attempts:
         retained = None
     return {

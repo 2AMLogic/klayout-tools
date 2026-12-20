@@ -61,6 +61,7 @@
       "pins_reached": 16,
       "pad_landings": 9,
       "landings_span_the_fingers": true,
+      "missing_pads": [],
       "unreached": []
     },
     "connectivity": {
@@ -114,13 +115,16 @@
         }
       },
       "mim_nets": 8,
+      "missing_buses": [],
+      "missing_controls": [],
       "controls": {
         "cut_riser": 1,
         "trunk_short": 30
       }
     },
     "power_grid": {
-      "verdict": "not_routed",
+      "verdict": "pass",
+      "signal_record_verdict": "not_routed",
       "name_joined": [
         "vdd",
         "vss",
@@ -136,7 +140,90 @@
         "decoder": 957.33,
         "oscillator": 497.89
       },
-      "sense_clearance_positive": true
+      "sense_clearance_positive": true,
+      "routed_mesh": {
+        "repo": "2AMLogic/gf180-cryo-char",
+        "commit": "cb47e7e70944bd55ef093f6fe41654a8e1efde6f",
+        "record_path": "flow/shuttle-stream/selection-power/record.json",
+        "record_sha256": "922d415c4b19524170525719810c421b25cbe7c16a865c34f504486f13677f11",
+        "tools": {
+          "klayout": "0.30.14"
+        },
+        "stream": "powered_selection",
+        "gds_sha256": "1a74e0974271cea1f336900408c9f31985cc813af205fbda3c9bdf4c656b55fb",
+        "inputs_sha256": {
+          "selection": "61f3ec4c30359f2237ad2cf4b47d02e08ba185ea43e05b43ea7260dfa3bd5544",
+          "controller": "2b1fd8563c6215c2f8f0a3fafa420c5f30ab4c7809b6f489c7c3b878a24200cc",
+          "mesh": "ced5d223403dbae0e288601c2788237b3b1b513a04cdc791ab451e678a3a36a0",
+          "connections": "e9167eac9da541b52bc91a13c22b5526562f85509ef2a6502fe5e6484512985b",
+          "controller_lef": "d732df72173f26e7f6d3182520342acc3666e7467dc19a959075341c1fd4f2c5"
+        },
+        "clearance_checked_nm": {
+          "Metal2": 2000,
+          "Metal3": 2000,
+          "Metal4": 2000,
+          "Metal5": 2000
+        },
+        "cuts_checked": {
+          "Via2": 12909,
+          "Via3": 7541,
+          "Via4": 691759
+        },
+        "as_built": {
+          "controller_contacts": {
+            "VDD": 2,
+            "VSS": 3
+          },
+          "connected_supply_contacts": 87,
+          "missing": [],
+          "rails_bridged": false,
+          "signal_contacts": 2479,
+          "signal_faults": []
+        },
+        "opened_bank_03_vdd": {
+          "controller_contacts": {
+            "VDD": 2,
+            "VSS": 3
+          },
+          "connected_supply_contacts": 86,
+          "missing": [
+            [
+              "sw_bank_03",
+              "vdd"
+            ]
+          ],
+          "rails_bridged": false,
+          "signal_contacts": 2479,
+          "signal_faults": []
+        },
+        "bridged_mesh": {
+          "controller_contacts": {
+            "VDD": 2,
+            "VSS": 3
+          },
+          "connected_supply_contacts": 87,
+          "missing": [],
+          "rails_bridged": true,
+          "signal_contacts": 2479,
+          "signal_faults": []
+        },
+        "native_via_drc": {
+          "path": "flow/shuttle-stream/selection-power/via-drc.lyrdb",
+          "sha256": "4613d2dd24cd06b3ae0f521b9042cdc411ee14658d2d89feedebed588d8d2499",
+          "rules": [
+            "V2.1",
+            "V2.2a",
+            "V2.2b",
+            "V3.1",
+            "V3.2a",
+            "V3.2b",
+            "V4.1",
+            "V4.2a",
+            "V4.2b"
+          ],
+          "violations": 0
+        }
+      }
     },
     "design_rules": {
       "verdict": "pass",
@@ -185,6 +272,7 @@
         "pres",
         "via_chain"
       ],
+      "missing": [],
       "classes": {
         "fet_substrate": {
           "loading_pa": 10400.5924,
@@ -247,9 +335,10 @@
   "verdicts": {
     "pin_entry": "pass",
     "connectivity": "pass",
-    "power_grid": "not_routed",
+    "power_grid": "pass",
     "design_rules": "pass",
     "parasitic_limits": "miss"
   },
-  "routed": true
+  "signals_verified": true,
+  "verified": false
 }

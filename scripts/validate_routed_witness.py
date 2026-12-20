@@ -40,6 +40,23 @@ CATEGORIES = (
 DENSITY = {"DCF.1b", "M1.4", "M2.4", "M3.4", "M4.4", "M5.4", "MT.3", "PL.8"}
 #: The gap the witness keeps between banks for the supply straps of a later stage.
 SUPPLY_CORRIDOR_NM = 4000
+PAD_BUSES = ("F1", "S1", "F2", "S2", "F3", "S3", "F4", "S4", "GUARD")
+BUS_BANK_COUNTS = dict(zip(PAD_BUSES, (29, 29, 29, 29, 23, 23, 11, 11, 0), strict=True))
+FAULT_CONTROLS = {"cut_riser", "trunk_short"}
+SUPPLY_LAYERS = {"Metal2", "Metal3", "Metal4", "Metal5"}
+LOADING_CLASSES = {
+    "fet_substrate",
+    "fet",
+    "moscap_substrate",
+    "moscap_body",
+    "moscap_substrate_body",
+    "diode",
+    "mim",
+    "pres",
+    "meander",
+    "via_chain",
+    "ro",
+}
 
 
 def _gap(a: list[int], b: list[int]) -> int:
@@ -123,16 +140,28 @@ def pin_entry(record: dict) -> dict:
     spans its pad's fingers."""
     reach, floor = record["mim_reach"], record["floorplan"]
     fingers = floor["fingers_x_nm"]
-    landed = [_landing_spans(p, fingers, floor["pad_y0_nm"]) for p in floor["pads"]]
+    pads = floor.get("pads", [])
+    expected_pads = set(enumerate(PAD_BUSES))
+    observed_pads = {(p.get("analog_pad"), p.get("bus")) for p in pads}
+    landed = (
+        len(pads) == len(expected_pads)
+        and observed_pads == expected_pads
+        and bool(fingers)
+        and all(
+            "landing_nm" in p and _landing_spans(p, fingers, floor["pad_y0_nm"])
+            for p in pads
+        )
+    )
     pins = {net: _kelvin(net, r["pins"]) for net, r in reach.items()}
     expected = {f"{side}_{code}" for side in ("F1", "F2") for code in floor["mim"]}
-    passed = set(reach) == expected and all(pins.values()) and all(landed)
+    passed = set(reach) == expected and all(pins.values()) and landed
     return {
         "verdict": "pass" if passed else "fail",
         "mim_nets": len(reach),
         "pins_reached": sum(len(r["pins"]) for r in reach.values()),
-        "pad_landings": len(landed),
-        "landings_span_the_fingers": all(landed),
+        "pad_landings": sum("landing_nm" in p for p in pads),
+        "landings_span_the_fingers": landed,
+        "missing_pads": sorted(bus for index, bus in expected_pads - observed_pads),
         "unreached": sorted(n for n, ok in pins.items() if not ok),
     }
 
@@ -140,42 +169,103 @@ def pin_entry(record: dict) -> dict:
 def connectivity(record: dict) -> dict:
     """Each bus is one net from its landing to every bank that carries it, the
     probe is clean, and it reports both deliberate faults."""
-    buses = record["connectivity"]["buses"]
-    controls = {name: c["probe_count"] for name, c in record["controls"].items()}
+    connections = record["connectivity"]
+    buses = connections.get("buses", {})
+    controls = {
+        name: c["probe_count"] for name, c in record.get("controls", {}).items()
+    }
+    banks = set(record["floorplan"]["banks"])
+    mim = connections.get("mim", {})
     whole = {
         bus: {
             "banks": len(e["banks"]),
             "pins_on_net": e["pins_on_net"],
-            "one_net": e["pins_on_net"] == 1 + len(e["banks"]),
+            "one_net": (
+                len(e["banks"]) == BUS_BANK_COUNTS.get(bus)
+                and len(set(e["banks"])) == len(e["banks"])
+                and set(e["banks"]) <= banks
+                and e["pins_on_net"] == 1 + len(e["banks"])
+            ),
         }
         for bus, e in buses.items()
     }
-    clean = not record["probe"] and all(b["one_net"] for b in whole.values())
+    clean = (
+        not record["probe"]
+        and set(buses) == set(PAD_BUSES)
+        and all(b["one_net"] for b in whole.values())
+        and set(mim) == set(record["mim_reach"])
+    )
     return {
-        "verdict": "pass" if clean and all(controls.values()) else "fail",
+        "verdict": "pass"
+        if clean
+        and FAULT_CONTROLS <= controls.keys()
+        and all(n > 0 for n in controls.values())
+        else "fail",
         "probe": record["probe"],
         "buses": whole,
-        "mim_nets": len(record["connectivity"]["mim"]),
+        "mim_nets": len(mim),
+        "missing_buses": sorted(set(PAD_BUSES) - buses.keys()),
+        "missing_controls": sorted(FAULT_CONTROLS - controls.keys()),
         "controls": controls,
     }
 
 
-def power_grid(record: dict, facts: dict) -> dict:
-    """The supplies are name-joined at this revision; the corridors they
-    need are kept, and the routed sense metal clears the reserved regions."""
+def _verified_mesh(mesh: dict) -> bool:
+    """Require measured clearance, contact readback and both fault controls."""
+    checked = mesh.get("clearance_checked_nm", {})
+    built = mesh.get("as_built", {})
+    opened = mesh.get("opened_bank_03_vdd", {})
+    bridged = mesh.get("bridged_mesh", {})
+    return (
+        set(checked) == SUPPLY_LAYERS
+        and all(distance >= 2000 for distance in checked.values())
+        and built.get("controller_contacts") == {"VDD": 2, "VSS": 3}
+        and built.get("connected_supply_contacts") == 87
+        and built.get("missing") == []
+        and built.get("rails_bridged") is False
+        and built.get("signal_contacts") == 2479
+        and built.get("signal_faults") == []
+        and opened
+        == {
+            **built,
+            "connected_supply_contacts": 86,
+            "missing": [["sw_bank_03", "vdd"]],
+        }
+        and bridged == {**built, "rails_bridged": True}
+    )
+
+
+def power_grid(record: dict, facts: dict, mesh: dict | None = None) -> dict:
+    """Keep the pinned signal clearances and the later routed mesh evidence."""
     floor = record["floorplan"]
     joined = record["name_joined"]["nets"]
-    clearance = {name: e["min_distance_um"] for name, e in record["clearance"].items()}
+    clearance = {
+        name: e["min_distance_um"] for name, e in record.get("clearance", {}).items()
+    }
+    sense_clear = set(clearance) == {"decoder", "oscillator"} and all(
+        d > 0 for d in clearance.values()
+    )
+    corridors_kept = facts["min_bank_gap_nm"] >= SUPPLY_CORRIDOR_NM
+    pinned = "not_routed" if {"vdd", "vss"} & set(joined) else "unverified"
+    verdict = pinned
+    if mesh is not None:
+        verdict = (
+            "pass"
+            if _verified_mesh(mesh) and sense_clear and corridors_kept
+            else "fail"
+        )
     return {
-        "verdict": "not_routed" if {"vdd", "vss"} <= set(joined) else "pass",
+        "verdict": verdict,
+        "signal_record_verdict": pinned,
         "name_joined": joined,
         "reason": record["name_joined"]["reason"],
         "min_bank_gap_nm": facts["min_bank_gap_nm"],
         "supply_corridor_nm": SUPPLY_CORRIDOR_NM,
-        "supply_corridor_kept": facts["min_bank_gap_nm"] >= SUPPLY_CORRIDOR_NM,
+        "supply_corridor_kept": corridors_kept,
         "row_channel_nm": floor["row_channel_nm"],
         "sense_clearance_um": clearance,
-        "sense_clearance_positive": all(d > 0 for d in clearance.values()),
+        "sense_clearance_positive": sense_clear,
+        "routed_mesh": mesh,
     }
 
 
@@ -206,12 +296,17 @@ def design_rules(record: dict) -> dict:
 
 def parasitic_limits(record: dict) -> dict:
     """Per measurement class: the off-branch loading against its allocation."""
-    classes = record["loading"]["classes"]
-    within = sorted(n for n, c in classes.items() if c["verdict"] == "within")
+    classes = record.get("loading", {}).get("classes", {})
+    within = sorted(
+        n for n, c in classes.items() if 0 <= c["loading_pa"] <= c["allocation_pa"]
+    )
     return {
-        "verdict": "within" if len(within) == len(classes) else "miss",
+        "verdict": "within"
+        if set(within) == LOADING_CLASSES == classes.keys()
+        else "miss",
         "within": within,
         "missed": sorted(n for n in classes if n not in within),
+        "missing": sorted(LOADING_CLASSES - classes.keys()),
         "classes": {
             n: {
                 "loading_pa": c["loading_pa"],
@@ -223,17 +318,18 @@ def parasitic_limits(record: dict) -> dict:
     }
 
 
-def validate(record: dict, case, witness: dict) -> dict:
+def validate(record: dict, case, witness: dict, mesh: dict | None = None) -> dict:
     """Every category with its verdict and evidence, and the inputs it rests on."""
     facts = geometry(record, case)
     checks = {
         "pin_entry": pin_entry(record),
         "connectivity": connectivity(record),
-        "power_grid": power_grid(record, facts),
+        "power_grid": power_grid(record, facts, mesh),
         "design_rules": design_rules(record),
         "parasitic_limits": parasitic_limits(record),
     }
-    passed = ("pin_entry", "connectivity", "design_rules")
+    verdicts = {name: checks[name]["verdict"] for name in CATEGORIES}
+    routed = verdicts["pin_entry"] == verdicts["connectivity"] == "pass"
     sources = {
         **witness,
         **record["sources"],
@@ -244,8 +340,15 @@ def validate(record: dict, case, witness: dict) -> dict:
         "witness": sources,
         "geometry": facts,
         "checks": checks,
-        "verdicts": {name: checks[name]["verdict"] for name in CATEGORIES},
-        "routed": all(checks[name]["verdict"] == "pass" for name in passed),
+        "verdicts": verdicts,
+        "signals_verified": routed,
+        "verified": routed
+        and facts["sizes_match_case"]
+        and facts["core_matches_case"]
+        and not facts["outside_core"]
+        and verdicts["power_grid"] == "pass"
+        and verdicts["design_rules"] == "pass"
+        and verdicts["parasitic_limits"] == "within",
     }
 
 
@@ -255,10 +358,18 @@ def main() -> None:
     parser.add_argument("case", type=Path)
     parser.add_argument("--repo", default="2AMLogic/gf180-cryo-char")
     parser.add_argument("--commit", required=True, help="the record's pinned revision")
+    parser.add_argument(
+        "--power-grid", type=Path, help="the supplemental routed mesh measurement"
+    )
     args = parser.parse_args()
     try:
         record = json.loads(args.record.read_text(encoding="utf-8"))
         case = load_case(args.case)
+        mesh = (
+            json.loads(args.power_grid.read_text(encoding="utf-8"))
+            if args.power_grid
+            else None
+        )
     except (OSError, ValueError, InputError) as exc:
         parser.error(str(exc))
     digest = hashlib.sha256(args.record.read_bytes()).hexdigest()
@@ -268,7 +379,7 @@ def main() -> None:
         "record": args.record.name,
         "record_sha256": digest,
     }
-    print(json.dumps(validate(record, case, witness), indent=2))
+    print(json.dumps(validate(record, case, witness, mesh), indent=2))
 
 
 if __name__ == "__main__":

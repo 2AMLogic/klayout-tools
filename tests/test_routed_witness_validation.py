@@ -19,13 +19,14 @@ from helpers import macro_packing_variants as fixtures
 DATA = fixtures.ROOT / "benchmarks" / "macro-packing"
 WITNESS = DATA / "routed" / "cryochar-witness"
 RECORD, VALIDATION = WITNESS / "routing.json", WITNESS / "validation.json"
+MESH = WITNESS / "power-grid.json"
 CASE = DATA / "gf180-case.json"
 SCRIPT = fixtures.SCRIPTS / "validate_routed_witness.py"
 COMMIT = "13d942fc0f37e44a5fb9cd2ead4b1455cbcbbc2b"
 RECORD_SHA256 = "148579e859aa5b22c66b9ecf53fb60e5af4d9cd0506d464b5a03b063921a4ea0"
 
 
-def _validate(record: dict, case: Path = CASE) -> dict:
+def _validate(record: dict, case: Path = CASE, mesh: dict | None = None) -> dict:
     import sys
 
     sys.path.insert(0, str(fixtures.SCRIPTS))
@@ -33,7 +34,7 @@ def _validate(record: dict, case: Path = CASE) -> dict:
     import verify_macro_packing as oracle
 
     witness = {"commit": COMMIT, "record_sha256": RECORD_SHA256}
-    return validator.validate(record, oracle.load_case(case), witness)
+    return validator.validate(record, oracle.load_case(case), witness, mesh)
 
 
 def _record() -> dict:
@@ -58,7 +59,7 @@ def test_the_record_is_the_pinned_source_of_the_geometry_case():
 
 
 def test_the_validation_replays_byte_for_byte():
-    proc = fixtures.run(SCRIPT, RECORD, CASE, "--commit", COMMIT)
+    proc = fixtures.run(SCRIPT, RECORD, CASE, "--commit", COMMIT, "--power-grid", MESH)
     assert proc.stdout == VALIDATION.read_text()
 
 
@@ -67,11 +68,12 @@ def test_each_category_names_its_verdict_and_its_evidence():
     assert doc["verdicts"] == {
         "pin_entry": "pass",
         "connectivity": "pass",
-        "power_grid": "not_routed",
+        "power_grid": "pass",
         "design_rules": "pass",
         "parasitic_limits": "miss",
     }
-    assert doc["routed"] is True
+    assert doc["signals_verified"] is True
+    assert doc["verified"] is False
     geometry = doc["geometry"]
     assert (geometry["footprints"], geometry["sizes_match_case"]) == (33, True)
     assert geometry["occupied_area_nm2"] == 3_406_814_400_000
@@ -91,6 +93,10 @@ def test_each_category_names_its_verdict_and_its_evidence():
         "trunk_short": 30,
     }
     grid = doc["checks"]["power_grid"]
+    assert grid["signal_record_verdict"] == "not_routed"
+    assert grid["routed_mesh"]["clearance_checked_nm"] == {
+        f"Metal{layer}": 2000 for layer in range(2, 6)
+    }
     assert (grid["name_joined"], grid["supply_corridor_kept"]) == (
         ["vdd", "vss", "men<m>", "men_b<m>"],
         True,
@@ -131,6 +137,34 @@ def test_each_category_names_its_verdict_and_its_evidence():
         (_mutate(["drc", "curated", "status"], "violations"), "design_rules", "fail"),
         (_mutate(["drc", "native", "rule_counts", "M2.2a"], 1), "design_rules", "fail"),
         (_mutate(["drc", "native", "control", "rules"], {}), "design_rules", "fail"),
+        (_mutate(["floorplan", "pads"], []), "pin_entry", "fail"),
+        (
+            _mutate(["floorplan", "pads"], _record()["floorplan"]["pads"][:-1]),
+            "pin_entry",
+            "fail",
+        ),
+        (_mutate(["connectivity", "buses"], {}), "connectivity", "fail"),
+        (
+            _mutate(
+                ["connectivity", "buses"],
+                {
+                    k: v
+                    for k, v in _record()["connectivity"]["buses"].items()
+                    if k != "S4"
+                },
+            ),
+            "connectivity",
+            "fail",
+        ),
+        (_mutate(["controls"], {}), "connectivity", "fail"),
+        (_mutate(["loading", "classes"], {}), "parasitic_limits", "miss"),
+        (
+            _mutate(
+                ["controls"], {"trunk_short": _record()["controls"]["trunk_short"]}
+            ),
+            "connectivity",
+            "fail",
+        ),
     ],
 )
 def test_a_fault_in_the_record_flips_its_category(record, category, verdict):
@@ -149,10 +183,32 @@ def test_a_resized_footprint_is_reported_against_the_case(tmp_path):
     )
 
 
-def test_a_routed_supply_grid_and_met_allocations_would_pass(tmp_path):
+def test_a_routed_supply_grid_and_met_allocations_would_pass():
     record = _record()
-    record["name_joined"]["nets"] = ["men<m>", "men_b<m>"]
     for entry in record["loading"]["classes"].values():
-        entry["verdict"] = "within"
-    verdicts = _validate(record)["verdicts"]
-    assert (verdicts["power_grid"], verdicts["parasitic_limits"]) == ("pass", "within")
+        entry["loading_pa"] = entry["allocation_pa"]
+    assert _validate(record, mesh=json.loads(MESH.read_text()))["verified"]
+
+
+@pytest.mark.parametrize(
+    ("joined", "verdict"),
+    [(["vdd", "men<m>"], "not_routed"), (["men<m>"], "unverified")],
+)
+def test_names_and_corridors_alone_do_not_verify_a_supply_grid(joined, verdict):
+    record = _mutate(["name_joined", "nets"], joined)
+    record["clearance"]["decoder"]["min_distance_um"] = 0
+    grid = _validate(record)["checks"]["power_grid"]
+    assert grid["verdict"] == verdict and not grid["sense_clearance_positive"]
+    assert (
+        _validate(record, mesh=json.loads(MESH.read_text()))["verdicts"]["power_grid"]
+        == "fail"
+    )
+
+
+def test_mesh_must_have_clearance_evidence_and_both_fault_controls():
+    mesh = json.loads(MESH.read_text())
+    del mesh["clearance_checked_nm"]["Metal3"]
+    assert _validate(_record(), mesh=mesh)["verdicts"]["power_grid"] == "fail"
+    mesh = json.loads(MESH.read_text())
+    del mesh["bridged_mesh"]
+    assert _validate(_record(), mesh=mesh)["verdicts"]["power_grid"] == "fail"

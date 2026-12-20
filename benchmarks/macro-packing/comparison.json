@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "target": {
     "open_fraction_max": [
       3,
@@ -10,147 +10,234 @@
   "open_area": "leaf to outer box: the tight box of the placed leaves, uncovered",
   "families": {
     "exact": {
-      "cases": 4,
-      "target_hits": 1,
-      "routed_cases": 2,
-      "routed_hits": 1,
+      "runs": 10,
+      "fixtures": 3,
+      "designs": 3,
+      "target_hits": 5,
+      "routed_runs": 6,
+      "routed_designs": 2,
+      "routed_hits": 3,
       "placements_failed": 0,
-      "routes_failed": 6,
-      "elapsed_ns": 3034588832
+      "routes_failed": 14,
+      "checks_failed": 0,
+      "elapsed_ns": 22810937750
     },
     "gf180": {
-      "cases": 15,
+      "runs": 17,
+      "fixtures": 4,
+      "designs": 1,
       "target_hits": 9,
-      "routed_cases": 1,
+      "routed_runs": 1,
+      "routed_designs": 1,
       "routed_hits": 0,
       "placements_failed": 3,
       "routes_failed": 0,
-      "elapsed_ns": 67121074863
+      "checks_failed": 1,
+      "elapsed_ns": 67383835561
     },
     "hierarchical": {
-      "cases": 9,
-      "target_hits": 7,
-      "routed_cases": 0,
+      "runs": 9,
+      "fixtures": 3,
+      "designs": 3,
+      "target_hits": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 1,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 266551506
     },
     "routed": {
-      "cases": 2,
+      "runs": 4,
+      "fixtures": 1,
+      "designs": 1,
       "target_hits": 0,
-      "routed_cases": 2,
+      "routed_runs": 4,
+      "routed_designs": 1,
       "routed_hits": 0,
       "placements_failed": 0,
-      "routes_failed": 6,
-      "elapsed_ns": 6519131510
+      "routes_failed": 15,
+      "checks_failed": 0,
+      "elapsed_ns": 32020936459
     }
   },
   "searches": {
     "explicit_replay": {
-      "cases": 4,
+      "runs": 4,
+      "fixtures": 4,
+      "designs": 2,
       "target_hits": 3,
-      "routed_cases": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 13875975
     },
     "compact_column": {
-      "cases": 5,
+      "runs": 5,
+      "fixtures": 5,
+      "designs": 3,
       "target_hits": 0,
-      "routed_cases": 1,
+      "routed_runs": 1,
+      "routed_designs": 1,
       "routed_hits": 0,
       "placements_failed": 3,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 1840147467
     },
     "flat": {
-      "cases": 3,
-      "target_hits": 3,
-      "routed_cases": 0,
+      "runs": 3,
+      "fixtures": 3,
+      "designs": 3,
+      "target_hits": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 100967824
     },
     "fixed_hierarchy": {
-      "cases": 3,
-      "target_hits": 1,
-      "routed_cases": 0,
+      "runs": 3,
+      "fixtures": 3,
+      "designs": 3,
+      "target_hits": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 1,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 39997188
     },
     "flexible_hierarchy": {
-      "cases": 3,
-      "target_hits": 3,
-      "routed_cases": 0,
+      "runs": 3,
+      "fixtures": 3,
+      "designs": 3,
+      "target_hits": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 125586494
     },
     "maxrects/column": {
-      "cases": 2,
+      "runs": 2,
+      "fixtures": 2,
+      "designs": 1,
       "target_hits": 0,
-      "routed_cases": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 22740291123
     },
     "maxrects/witness": {
-      "cases": 2,
+      "runs": 2,
+      "fixtures": 2,
+      "designs": 1,
       "target_hits": 2,
-      "routed_cases": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 20488181287
     },
     "maxrects/expanded_witness": {
-      "cases": 2,
+      "runs": 2,
+      "fixtures": 2,
+      "designs": 1,
       "target_hits": 2,
-      "routed_cases": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 20268705086
     },
     "pair_exchange": {
-      "cases": 2,
+      "runs": 2,
+      "fixtures": 2,
+      "designs": 1,
       "target_hits": 2,
-      "routed_cases": 0,
+      "routed_runs": 0,
+      "routed_designs": 0,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 0,
       "elapsed_ns": 3600120983
     },
     "recorded/route.py": {
-      "cases": 1,
+      "runs": 1,
+      "fixtures": 1,
+      "designs": 1,
       "target_hits": 0,
-      "routed_cases": 1,
+      "routed_runs": 1,
+      "routed_designs": 1,
       "routed_hits": 0,
       "placements_failed": 0,
       "routes_failed": 0,
+      "checks_failed": 1,
       "elapsed_ns": 0
     },
     "maxrects/candidates": {
-      "cases": 3,
+      "runs": 3,
+      "fixtures": 3,
+      "designs": 3,
       "target_hits": 1,
-      "routed_cases": 3,
+      "routed_runs": 3,
+      "routed_designs": 3,
       "routed_hits": 1,
       "placements_failed": 0,
       "routes_failed": 12,
-      "elapsed_ns": 7723473284
+      "checks_failed": 0,
+      "elapsed_ns": 22429150735
+    },
+    "paired/flat": {
+      "runs": 5,
+      "fixtures": 5,
+      "designs": 5,
+      "target_hits": 2,
+      "routed_runs": 3,
+      "routed_designs": 3,
+      "routed_hits": 1,
+      "placements_failed": 0,
+      "routes_failed": 12,
+      "checks_failed": 0,
+      "elapsed_ns": 21158118716
+    },
+    "paired/grouped": {
+      "runs": 5,
+      "fixtures": 5,
+      "designs": 5,
+      "target_hits": 2,
+      "routed_runs": 3,
+      "routed_designs": 3,
+      "routed_hits": 1,
+      "placements_failed": 0,
+      "routes_failed": 5,
+      "checks_failed": 0,
+      "elapsed_ns": 9677118398
     }
   },
   "rows": [
     {
       "family": "exact",
       "fixture": "two-squares",
+      "design": "two-squares",
       "search": "explicit_replay",
       "open_fraction": 0.047619047619047616,
       "target_met": false,
@@ -163,6 +250,7 @@
     {
       "family": "exact",
       "fixture": "two-squares",
+      "design": "two-squares",
       "search": "compact_column",
       "open_fraction": 0.047619047619047616,
       "target_met": false,
@@ -175,6 +263,7 @@
     {
       "family": "gf180",
       "fixture": "gf180-cryo-char-4um",
+      "design": "gf180-cryo-char",
       "search": "explicit_replay",
       "open_fraction": 0.029552878377066508,
       "target_met": true,
@@ -187,6 +276,7 @@
     {
       "family": "gf180",
       "fixture": "gf180-cryo-char-4um",
+      "design": "gf180-cryo-char",
       "search": "compact_column",
       "open_fraction": null,
       "target_met": null,
@@ -199,19 +289,22 @@
     {
       "family": "hierarchical",
       "fixture": "interlock-case.json",
+      "design": "interlock-case.json",
       "search": "flat",
       "open_fraction": 0.16071428571428573,
-      "target_met": true,
+      "target_met": false,
       "outcome": "verified_geometry",
       "routed": null,
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 38366356,
+      "fixture_target_met": true,
       "oracle_target_met": true
     },
     {
       "family": "hierarchical",
       "fixture": "interlock-case.json",
+      "design": "interlock-case.json",
       "search": "fixed_hierarchy",
       "open_fraction": 0.5451612903225806,
       "target_met": false,
@@ -220,37 +313,43 @@
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 24411144,
+      "fixture_target_met": false,
       "oracle_target_met": true
     },
     {
       "family": "hierarchical",
       "fixture": "interlock-case.json",
+      "design": "interlock-case.json",
       "search": "flexible_hierarchy",
       "open_fraction": 0.16071428571428573,
-      "target_met": true,
+      "target_met": false,
       "outcome": "verified_geometry",
       "routed": null,
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 53922362,
+      "fixture_target_met": true,
       "oracle_target_met": true
     },
     {
       "family": "hierarchical",
       "fixture": "snug-case.json",
+      "design": "snug-case.json",
       "search": "flat",
       "open_fraction": 0.16071428571428573,
-      "target_met": true,
+      "target_met": false,
       "outcome": "verified_geometry",
       "routed": null,
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 30964970,
+      "fixture_target_met": true,
       "oracle_target_met": true
     },
     {
       "family": "hierarchical",
       "fixture": "snug-case.json",
+      "design": "snug-case.json",
       "search": "fixed_hierarchy",
       "open_fraction": null,
       "target_met": null,
@@ -259,63 +358,73 @@
       "placements_failed": 1,
       "routes_failed": 0,
       "elapsed_ns": 85440,
+      "fixture_target_met": null,
       "oracle_target_met": null
     },
     {
       "family": "hierarchical",
       "fixture": "snug-case.json",
+      "design": "snug-case.json",
       "search": "flexible_hierarchy",
       "open_fraction": 0.16071428571428573,
-      "target_met": true,
+      "target_met": false,
       "outcome": "verified_geometry",
       "routed": null,
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 39221379,
+      "fixture_target_met": true,
       "oracle_target_met": true
     },
     {
       "family": "hierarchical",
       "fixture": "exchange-case.json",
+      "design": "exchange-case.json",
       "search": "flat",
       "open_fraction": 0.13903061224489796,
-      "target_met": true,
+      "target_met": false,
       "outcome": "verified_geometry",
       "routed": null,
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 31636498,
+      "fixture_target_met": true,
       "oracle_target_met": true
     },
     {
       "family": "hierarchical",
       "fixture": "exchange-case.json",
+      "design": "exchange-case.json",
       "search": "fixed_hierarchy",
       "open_fraction": 0.13903061224489796,
-      "target_met": true,
+      "target_met": false,
       "outcome": "verified_geometry",
       "routed": null,
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 15500604,
+      "fixture_target_met": true,
       "oracle_target_met": true
     },
     {
       "family": "hierarchical",
       "fixture": "exchange-case.json",
+      "design": "exchange-case.json",
       "search": "flexible_hierarchy",
       "open_fraction": 0.13903061224489796,
-      "target_met": true,
+      "target_met": false,
       "outcome": "verified_geometry",
       "routed": null,
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": 32442753,
+      "fixture_target_met": true,
       "oracle_target_met": true
     },
     {
       "family": "gf180",
       "fixture": "cryochar-carrier-45",
+      "design": "gf180-cryo-char",
       "search": "compact_column",
       "open_fraction": null,
       "target_met": null,
@@ -328,6 +437,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-carrier-45",
+      "design": "gf180-cryo-char",
       "search": "explicit_replay",
       "open_fraction": 0.029095552124908584,
       "target_met": true,
@@ -340,6 +450,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-carrier-45",
+      "design": "gf180-cryo-char",
       "search": "maxrects/column",
       "open_fraction": 0.053952370804788846,
       "target_met": false,
@@ -352,6 +463,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-carrier-45",
+      "design": "gf180-cryo-char",
       "search": "maxrects/witness",
       "open_fraction": 0.02898576270373914,
       "target_met": true,
@@ -364,6 +476,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-carrier-45",
+      "design": "gf180-cryo-char",
       "search": "maxrects/expanded_witness",
       "open_fraction": 0.02898576270373914,
       "target_met": true,
@@ -376,6 +489,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-carrier-45",
+      "design": "gf180-cryo-char",
       "search": "pair_exchange",
       "open_fraction": 0.029095552124908584,
       "target_met": true,
@@ -388,6 +502,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-isolated-ring-45",
+      "design": "gf180-cryo-char",
       "search": "compact_column",
       "open_fraction": null,
       "target_met": null,
@@ -400,6 +515,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-isolated-ring-45",
+      "design": "gf180-cryo-char",
       "search": "explicit_replay",
       "open_fraction": 0.029488847638277905,
       "target_met": true,
@@ -412,6 +528,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-isolated-ring-45",
+      "design": "gf180-cryo-char",
       "search": "maxrects/column",
       "open_fraction": 0.05113127511969122,
       "target_met": false,
@@ -424,6 +541,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-isolated-ring-45",
+      "design": "gf180-cryo-char",
       "search": "maxrects/witness",
       "open_fraction": 0.029488847638277905,
       "target_met": true,
@@ -436,6 +554,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-isolated-ring-45",
+      "design": "gf180-cryo-char",
       "search": "maxrects/expanded_witness",
       "open_fraction": 0.029488847638277905,
       "target_met": true,
@@ -448,6 +567,7 @@
     {
       "family": "gf180",
       "fixture": "cryochar-isolated-ring-45",
+      "design": "gf180-cryo-char",
       "search": "pair_exchange",
       "open_fraction": 0.029488847638277905,
       "target_met": true,
@@ -460,25 +580,29 @@
     {
       "family": "gf180",
       "fixture": "gf180-selection-top",
+      "design": "gf180-cryo-char",
       "search": "recorded/route.py",
       "open_fraction": 0.24192745604853352,
       "target_met": false,
-      "outcome": "verified_routed",
-      "routed": "pass",
+      "outcome": "route_rejected",
+      "routed": "rejected",
       "placements_failed": 0,
       "routes_failed": 0,
       "elapsed_ns": null,
+      "signals_verified": true,
       "checks": {
         "pin_entry": "pass",
         "connectivity": "pass",
-        "power_grid": "not_routed",
+        "power_grid": "pass",
         "design_rules": "pass",
         "parasitic_limits": "miss"
-      }
+      },
+      "checks_failed": 1
     },
     {
       "family": "routed",
       "fixture": "five-transistor-ota",
+      "design": "five-transistor-ota",
       "search": "compact_column",
       "open_fraction": 0.42506247438982864,
       "target_met": false,
@@ -492,6 +616,7 @@
     {
       "family": "exact",
       "fixture": "routed_candidates",
+      "design": "routed_candidates",
       "search": "maxrects/candidates",
       "open_fraction": 0.0196078431372549,
       "target_met": true,
@@ -499,7 +624,8 @@
       "routed": "pass",
       "placements_failed": 0,
       "routes_failed": 4,
-      "elapsed_ns": 2736696005,
+      "elapsed_ns": 8262904043,
+      "checks_failed": 0,
       "routes_failed_at": {
         "routing": 4,
         "readback": 0,
@@ -509,6 +635,7 @@
     {
       "family": "exact",
       "fixture": "dense_pair",
+      "design": "dense_pair",
       "search": "maxrects/candidates",
       "open_fraction": null,
       "target_met": null,
@@ -516,7 +643,8 @@
       "routed": "rejected",
       "placements_failed": 0,
       "routes_failed": 2,
-      "elapsed_ns": 297212197,
+      "elapsed_ns": 1682495060,
+      "checks_failed": 0,
       "routes_failed_at": {
         "routing": 2,
         "readback": 0,
@@ -525,7 +653,8 @@
     },
     {
       "family": "routed",
-      "fixture": "five_transistor_ota",
+      "fixture": "five-transistor-ota",
+      "design": "five-transistor-ota",
       "search": "maxrects/candidates",
       "open_fraction": 0.4239154320345119,
       "target_met": false,
@@ -533,12 +662,163 @@
       "routed": "pass",
       "placements_failed": 0,
       "routes_failed": 6,
-      "elapsed_ns": 4689565082,
+      "elapsed_ns": 12483751632,
+      "checks_failed": 0,
       "routes_failed_at": {
         "routing": 6,
         "readback": 0,
         "checks": 0
       }
+    },
+    {
+      "family": "exact",
+      "fixture": "two-squares",
+      "design": "two-squares",
+      "search": "paired/flat",
+      "open_fraction": 0.047619047619047616,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 8819807,
+      "manifest": "small-case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "exact",
+      "fixture": "two-squares",
+      "design": "two-squares",
+      "search": "paired/grouped",
+      "open_fraction": 0.047619047619047616,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 7185140,
+      "manifest": "small-case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "exact",
+      "fixture": "routed_candidates",
+      "design": "routed_candidates",
+      "search": "paired/flat",
+      "open_fraction": 0.0196078431372549,
+      "target_met": true,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 4,
+      "elapsed_ns": 7656920322,
+      "manifest": "routed-candidates/case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "exact",
+      "fixture": "routed_candidates",
+      "design": "routed_candidates",
+      "search": "paired/grouped",
+      "open_fraction": 0.0196078431372549,
+      "target_met": true,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 1,
+      "elapsed_ns": 3030073781,
+      "manifest": "routed-candidates/case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "exact",
+      "fixture": "dense_pair",
+      "design": "dense_pair",
+      "search": "paired/flat",
+      "open_fraction": 0.014778325123152709,
+      "target_met": true,
+      "outcome": "route_rejected",
+      "routed": "rejected",
+      "placements_failed": 0,
+      "routes_failed": 2,
+      "elapsed_ns": 1440282075,
+      "manifest": "routed-candidates/pair-case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "exact",
+      "fixture": "dense_pair",
+      "design": "dense_pair",
+      "search": "paired/grouped",
+      "open_fraction": 0.014778325123152709,
+      "target_met": true,
+      "outcome": "route_rejected",
+      "routed": "rejected",
+      "placements_failed": 0,
+      "routes_failed": 1,
+      "elapsed_ns": 721576892,
+      "manifest": "routed-candidates/pair-case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "gf180",
+      "fixture": "gf180-cryo-char-4um",
+      "design": "gf180-cryo-char",
+      "search": "paired/flat",
+      "open_fraction": 0.07439401918262198,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 227380086,
+      "manifest": "gf180-case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "gf180",
+      "fixture": "gf180-cryo-char-4um",
+      "design": "gf180-cryo-char",
+      "search": "paired/grouped",
+      "open_fraction": 0.16242934939002357,
+      "target_met": false,
+      "outcome": "budget_exhausted",
+      "routed": null,
+      "placements_failed": 0,
+      "routes_failed": 0,
+      "elapsed_ns": 35380612,
+      "manifest": "gf180-case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "routed",
+      "fixture": "five-transistor-ota",
+      "design": "five-transistor-ota",
+      "search": "paired/flat",
+      "open_fraction": 0.4239154320345119,
+      "target_met": false,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 6,
+      "elapsed_ns": 11824716426,
+      "manifest": "routed-candidates/ota-case.json",
+      "checks_failed": 0
+    },
+    {
+      "family": "routed",
+      "fixture": "five-transistor-ota",
+      "design": "five-transistor-ota",
+      "search": "paired/grouped",
+      "open_fraction": 0.5292127238271669,
+      "target_met": false,
+      "outcome": "verified_routed",
+      "routed": "pass",
+      "placements_failed": 0,
+      "routes_failed": 3,
+      "elapsed_ns": 5882901973,
+      "manifest": "routed-candidates/ota-case.json",
+      "checks_failed": 0
     }
   ],
   "flows": {
@@ -640,7 +920,7 @@
             },
             "open_fraction": 0.0196078431372549,
             "target_met": true,
-            "elapsed_ns": 171208578,
+            "elapsed_ns": 641733627,
             "dir": "candidate-0",
             "output": "candidate-0/routed.gds"
           },
@@ -699,7 +979,7 @@
             },
             "open_fraction": 0.0196078431372549,
             "target_met": true,
-            "elapsed_ns": 146251427,
+            "elapsed_ns": 632236868,
             "dir": "candidate-1",
             "output": "candidate-1/routed.gds"
           },
@@ -758,7 +1038,7 @@
             },
             "open_fraction": 0.0196078431372549,
             "target_met": true,
-            "elapsed_ns": 158986920,
+            "elapsed_ns": 624325481,
             "dir": "candidate-2",
             "output": "candidate-2/routed.gds"
           },
@@ -817,7 +1097,7 @@
             },
             "open_fraction": 0.0196078431372549,
             "target_met": true,
-            "elapsed_ns": 154452059,
+            "elapsed_ns": 613002765,
             "dir": "candidate-3",
             "output": "candidate-3/routed.gds"
           },
@@ -861,7 +1141,7 @@
             "failed": null,
             "open_fraction": 0.0196078431372549,
             "target_met": true,
-            "elapsed_ns": 1021260784,
+            "elapsed_ns": 2369711316,
             "dir": "candidate-4",
             "output": "candidate-4/routed.gds",
             "checks": {
@@ -908,7 +1188,7 @@
             "failed": null,
             "open_fraction": 0.0196078431372549,
             "target_met": true,
-            "elapsed_ns": 1077716013,
+            "elapsed_ns": 3373798278,
             "dir": "candidate-5",
             "output": "candidate-5/routed.gds",
             "checks": {
@@ -916,7 +1196,7 @@
             }
           }
         ],
-        "elapsed_ns": 2730421060
+        "elapsed_ns": 8255407857
       },
       "selected": {
         "index": 4,
@@ -1077,7 +1357,7 @@
           "drc": "clean"
         }
       },
-      "elapsed_ns": 2736696005
+      "elapsed_ns": 8262904043
     },
     "dense_pair": {
       "schema_version": 1,
@@ -1170,7 +1450,7 @@
             },
             "open_fraction": 0.014778325123152709,
             "target_met": true,
-            "elapsed_ns": 152485610,
+            "elapsed_ns": 891699904,
             "dir": "candidate-0",
             "output": "candidate-0/routed.gds"
           },
@@ -1222,15 +1502,15 @@
             },
             "open_fraction": 0.014778325123152709,
             "target_met": true,
-            "elapsed_ns": 139820918,
+            "elapsed_ns": 785121318,
             "dir": "candidate-1",
             "output": "candidate-1/routed.gds"
           }
         ],
-        "elapsed_ns": 292518364
+        "elapsed_ns": 1677042905
       },
       "selected": null,
-      "elapsed_ns": 297212197
+      "elapsed_ns": 1682495060
     },
     "five_transistor_ota": {
       "schema_version": 1,
@@ -1353,7 +1633,7 @@
             },
             "open_fraction": 0.14116987801198327,
             "target_met": false,
-            "elapsed_ns": 193969908,
+            "elapsed_ns": 759305953,
             "dir": "candidate-0",
             "output": "candidate-0/routed.gds"
           },
@@ -1434,7 +1714,7 @@
             },
             "open_fraction": 0.14116987801198327,
             "target_met": false,
-            "elapsed_ns": 163571026,
+            "elapsed_ns": 714319391,
             "dir": "candidate-1",
             "output": "candidate-1/routed.gds"
           },
@@ -1515,7 +1795,7 @@
             },
             "open_fraction": 0.14116987801198327,
             "target_met": false,
-            "elapsed_ns": 167181594,
+            "elapsed_ns": 679491112,
             "dir": "candidate-2",
             "output": "candidate-2/routed.gds"
           },
@@ -1596,7 +1876,7 @@
             },
             "open_fraction": 0.14116987801198327,
             "target_met": false,
-            "elapsed_ns": 179256477,
+            "elapsed_ns": 710365331,
             "dir": "candidate-3",
             "output": "candidate-3/routed.gds"
           },
@@ -1677,7 +1957,7 @@
             },
             "open_fraction": 0.14116987801198327,
             "target_met": false,
-            "elapsed_ns": 155113139,
+            "elapsed_ns": 808096444,
             "dir": "candidate-4",
             "output": "candidate-4/routed.gds"
           },
@@ -1758,7 +2038,7 @@
             },
             "open_fraction": 0.14116987801198327,
             "target_met": false,
-            "elapsed_ns": 161068034,
+            "elapsed_ns": 763458938,
             "dir": "candidate-5",
             "output": "candidate-5/routed.gds"
           },
@@ -1802,7 +2082,7 @@
             "failed": null,
             "open_fraction": 0.4239154320345119,
             "target_met": false,
-            "elapsed_ns": 1844803115,
+            "elapsed_ns": 4323443161,
             "dir": "candidate-6",
             "output": "candidate-6/routed.gds",
             "checks": {
@@ -1850,7 +2130,7 @@
             "failed": null,
             "open_fraction": 0.42506247438982864,
             "target_met": false,
-            "elapsed_ns": 1815527255,
+            "elapsed_ns": 3713937366,
             "dir": "candidate-7",
             "output": "candidate-7/routed.gds",
             "checks": {
@@ -1859,7 +2139,7 @@
             }
           }
         ],
-        "elapsed_ns": 4681294143
+        "elapsed_ns": 12473277241
       },
       "selected": {
         "index": 6,
@@ -2114,7 +2394,1147 @@
           "lvs": "match"
         }
       },
-      "elapsed_ns": 4689565082
+      "elapsed_ns": 12483751632
+    }
+  },
+  "paired": {
+    "two-squares": {
+      "seed": 9278,
+      "trial_limit": 65,
+      "candidate_limit": 8,
+      "groups": [
+        [
+          "00",
+          "01"
+        ]
+      ],
+      "manifest_sha256": "81e319d9dc94e6ba47b52b23fd76b2601ae95e30fe40da27c95fe9d67d8e339d",
+      "modes": {
+        "flat": {
+          "outcome": "budget_exhausted",
+          "score": {
+            "schema_version": 1,
+            "case_id": "two-squares",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              21,
+              10
+            ],
+            "occupied_area_nm2": 200,
+            "enclosing_area_nm2": 210,
+            "open_area_nm2": 10,
+            "open_fraction": 0.047619047619047616,
+            "target_met": false
+          },
+          "best_geometry": {
+            "orientations": {
+              "00": "none",
+              "01": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "00",
+                "01"
+              ],
+              "target_bbox_um": {
+                "00": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "01": {
+                  "x": 0.011,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 4,
+          "routed": null,
+          "attempted_routes": 0,
+          "failures": {},
+          "selected": null,
+          "checks": {},
+          "placements_failed": 0,
+          "elapsed_ns": 8819807
+        },
+        "grouped": {
+          "outcome": "budget_exhausted",
+          "score": {
+            "schema_version": 1,
+            "case_id": "two-squares",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              21,
+              10
+            ],
+            "occupied_area_nm2": 200,
+            "enclosing_area_nm2": 210,
+            "open_area_nm2": 10,
+            "open_fraction": 0.047619047619047616,
+            "target_met": false
+          },
+          "best_geometry": {
+            "orientations": {
+              "00": "none",
+              "01": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "00",
+                "01"
+              ],
+              "target_bbox_um": {
+                "00": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "01": {
+                  "x": 0.011,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 1,
+          "routed": null,
+          "attempted_routes": 0,
+          "failures": {},
+          "selected": null,
+          "checks": {},
+          "placements_failed": 0,
+          "elapsed_ns": 7185140
+        }
+      }
+    },
+    "routed_candidates": {
+      "seed": 9278,
+      "trial_limit": 65,
+      "candidate_limit": 8,
+      "groups": [
+        [
+          "cap",
+          "sink"
+        ]
+      ],
+      "manifest_sha256": "3af8c9dde70cca5c84ec67aba4be6f2632403534d965d7b223f6ea718892bfa3",
+      "modes": {
+        "flat": {
+          "outcome": "verified_routed",
+          "score": {
+            "schema_version": 1,
+            "case_id": "routed_candidates",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              30600,
+              10000
+            ],
+            "occupied_area_nm2": 300000000,
+            "enclosing_area_nm2": 306000000,
+            "open_area_nm2": 6000000,
+            "open_fraction": 0.0196078431372549,
+            "target_met": true
+          },
+          "best_geometry": {
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 20.6,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 6,
+          "routed": "pass",
+          "attempted_routes": 6,
+          "failures": {
+            "routing": 4,
+            "readback": 0,
+            "checks": 0
+          },
+          "selected": {
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 20.6,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "checks": {
+            "drc": "clean"
+          },
+          "placements_failed": 0,
+          "elapsed_ns": 7656920322
+        },
+        "grouped": {
+          "outcome": "verified_routed",
+          "score": {
+            "schema_version": 1,
+            "case_id": "routed_candidates",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              30600,
+              10000
+            ],
+            "occupied_area_nm2": 300000000,
+            "enclosing_area_nm2": 306000000,
+            "open_area_nm2": 6000000,
+            "open_fraction": 0.0196078431372549,
+            "target_met": true
+          },
+          "best_geometry": {
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 20.6,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 2,
+          "routed": "pass",
+          "attempted_routes": 2,
+          "failures": {
+            "routing": 1,
+            "readback": 0,
+            "checks": 0
+          },
+          "selected": {
+            "orientations": {
+              "cap": "none",
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "cap",
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "cap": {
+                  "x": 10.3,
+                  "y": 0.0
+                },
+                "sink": {
+                  "x": 20.6,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "checks": {
+            "drc": "clean"
+          },
+          "placements_failed": 0,
+          "elapsed_ns": 3030073781
+        }
+      }
+    },
+    "dense_pair": {
+      "seed": 9278,
+      "trial_limit": 65,
+      "candidate_limit": 8,
+      "groups": [
+        [
+          "sink",
+          "src"
+        ]
+      ],
+      "manifest_sha256": "1298d21b79018b09801e2956c7c57875520f3c61f171c32cab05021d0bad1736",
+      "modes": {
+        "flat": {
+          "outcome": "route_rejected",
+          "score": {
+            "schema_version": 1,
+            "case_id": "dense_pair",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              20300,
+              10000
+            ],
+            "occupied_area_nm2": 200000000,
+            "enclosing_area_nm2": 203000000,
+            "open_area_nm2": 3000000,
+            "open_fraction": 0.014778325123152709,
+            "target_met": true
+          },
+          "best_geometry": {
+            "orientations": {
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "sink": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 10.3,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 2,
+          "routed": "rejected",
+          "attempted_routes": 2,
+          "failures": {
+            "routing": 2,
+            "readback": 0,
+            "checks": 0
+          },
+          "selected": null,
+          "checks": {},
+          "placements_failed": 0,
+          "elapsed_ns": 1440282075
+        },
+        "grouped": {
+          "outcome": "route_rejected",
+          "score": {
+            "schema_version": 1,
+            "case_id": "dense_pair",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              20300,
+              10000
+            ],
+            "occupied_area_nm2": 200000000,
+            "enclosing_area_nm2": 203000000,
+            "open_area_nm2": 3000000,
+            "open_fraction": 0.014778325123152709,
+            "target_met": true
+          },
+          "best_geometry": {
+            "orientations": {
+              "sink": "none",
+              "src": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "sink",
+                "src"
+              ],
+              "target_bbox_um": {
+                "sink": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "src": {
+                  "x": 10.3,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 1,
+          "routed": "rejected",
+          "attempted_routes": 1,
+          "failures": {
+            "routing": 1,
+            "readback": 0,
+            "checks": 0
+          },
+          "selected": null,
+          "checks": {},
+          "placements_failed": 0,
+          "elapsed_ns": 721576892
+        }
+      }
+    },
+    "gf180-cryo-char-4um": {
+      "seed": 9278,
+      "trial_limit": 65,
+      "candidate_limit": 8,
+      "groups": [
+        [
+          "00",
+          "01"
+        ],
+        [
+          "02",
+          "03"
+        ],
+        [
+          "04",
+          "05"
+        ],
+        [
+          "06",
+          "07"
+        ],
+        [
+          "08",
+          "09"
+        ]
+      ],
+      "manifest_sha256": "6ebf88c02d30b536ae1784cd45d3f6b7f0a7449888327305d7a41f4063f870a9",
+      "modes": {
+        "flat": {
+          "outcome": "budget_exhausted",
+          "score": {
+            "schema_version": 1,
+            "case_id": "gf180-cryo-char-4um",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              442400,
+              442960,
+              3315200,
+              1724160
+            ],
+            "occupied_area_nm2": 3406814400000,
+            "enclosing_area_nm2": 3680631360000,
+            "open_area_nm2": 273816960000,
+            "open_fraction": 0.07439401918262198,
+            "target_met": false
+          },
+          "best_geometry": {
+            "orientations": {
+              "00": "none",
+              "01": "none",
+              "02": "none",
+              "03": "none",
+              "04": "none",
+              "05": "none",
+              "06": "none",
+              "07": "none",
+              "08": "none",
+              "09": "none",
+              "15": "none",
+              "16": "none",
+              "17": "none",
+              "18": "none",
+              "19": "none",
+              "20": "none",
+              "21": "none",
+              "22": "none",
+              "23": "none",
+              "24": "none",
+              "25": "none",
+              "26": "none",
+              "27": "none",
+              "28": "none",
+              "29": "none",
+              "30": "none",
+              "31": "none",
+              "452": "none",
+              "453": "none",
+              "454": "none",
+              "455": "none",
+              "60": "none",
+              "62": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "00",
+                "01",
+                "02",
+                "03",
+                "04",
+                "05",
+                "06",
+                "07",
+                "08",
+                "09",
+                "15",
+                "16",
+                "17",
+                "18",
+                "19",
+                "20",
+                "21",
+                "22",
+                "23",
+                "24",
+                "25",
+                "26",
+                "27",
+                "28",
+                "29",
+                "30",
+                "31",
+                "452",
+                "453",
+                "454",
+                "455",
+                "60",
+                "62"
+              ],
+              "target_bbox_um": {
+                "00": {
+                  "x": 2631.4,
+                  "y": 442.96
+                },
+                "01": {
+                  "x": 442.4,
+                  "y": 596.96
+                },
+                "02": {
+                  "x": 1723.4,
+                  "y": 1150.96
+                },
+                "03": {
+                  "x": 1375.4,
+                  "y": 547.96
+                },
+                "04": {
+                  "x": 1064.4,
+                  "y": 547.96
+                },
+                "05": {
+                  "x": 2866.2,
+                  "y": 533.96
+                },
+                "06": {
+                  "x": 1723.4,
+                  "y": 681.96
+                },
+                "07": {
+                  "x": 1723.4,
+                  "y": 1346.96
+                },
+                "08": {
+                  "x": 1064.4,
+                  "y": 442.96
+                },
+                "09": {
+                  "x": 1723.4,
+                  "y": 1241.96
+                },
+                "15": {
+                  "x": 1723.4,
+                  "y": 877.96
+                },
+                "16": {
+                  "x": 753.4,
+                  "y": 533.96
+                },
+                "17": {
+                  "x": 1723.4,
+                  "y": 786.96
+                },
+                "18": {
+                  "x": 1723.4,
+                  "y": 968.96
+                },
+                "19": {
+                  "x": 1375.4,
+                  "y": 442.96
+                },
+                "20": {
+                  "x": 1723.4,
+                  "y": 1585.96
+                },
+                "21": {
+                  "x": 2320.4,
+                  "y": 442.96
+                },
+                "22": {
+                  "x": 2555.2,
+                  "y": 547.96
+                },
+                "23": {
+                  "x": 1723.4,
+                  "y": 1059.96
+                },
+                "24": {
+                  "x": 589.4,
+                  "y": 442.96
+                },
+                "25": {
+                  "x": 2244.2,
+                  "y": 547.96
+                },
+                "26": {
+                  "x": 1893.4,
+                  "y": 442.96
+                },
+                "27": {
+                  "x": 2084.4,
+                  "y": 442.96
+                },
+                "28": {
+                  "x": 1977.2,
+                  "y": 547.96
+                },
+                "29": {
+                  "x": 1686.4,
+                  "y": 442.96
+                },
+                "30": {
+                  "x": 442.4,
+                  "y": 442.96
+                },
+                "31": {
+                  "x": 900.4,
+                  "y": 442.96
+                },
+                "452": {
+                  "x": 1686.4,
+                  "y": 547.96
+                },
+                "453": {
+                  "x": 1723.4,
+                  "y": 1451.96
+                },
+                "454": {
+                  "x": 442.4,
+                  "y": 687.96
+                },
+                "455": {
+                  "x": 2034.4,
+                  "y": 652.96
+                },
+                "60": {
+                  "x": 559.4,
+                  "y": 533.96
+                },
+                "62": {
+                  "x": 442.4,
+                  "y": 505.96
+                }
+              }
+            }
+          },
+          "candidate_count": 8,
+          "routed": null,
+          "attempted_routes": 0,
+          "failures": {},
+          "selected": null,
+          "checks": {},
+          "placements_failed": 0,
+          "elapsed_ns": 227380086
+        },
+        "grouped": {
+          "outcome": "budget_exhausted",
+          "score": {
+            "schema_version": 1,
+            "case_id": "gf180-cryo-char-4um",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              442400,
+              442960,
+              3484200,
+              1780160
+            ],
+            "occupied_area_nm2": 3406814400000,
+            "enclosing_area_nm2": 4067494960000,
+            "open_area_nm2": 660680560000,
+            "open_fraction": 0.16242934939002357,
+            "target_met": false
+          },
+          "best_geometry": {
+            "orientations": {
+              "00": "none",
+              "01": "none",
+              "02": "none",
+              "03": "none",
+              "04": "none",
+              "05": "none",
+              "06": "none",
+              "07": "none",
+              "08": "none",
+              "09": "none",
+              "15": "none",
+              "16": "none",
+              "17": "none",
+              "18": "none",
+              "19": "none",
+              "20": "none",
+              "21": "none",
+              "22": "none",
+              "23": "none",
+              "24": "none",
+              "25": "none",
+              "26": "none",
+              "27": "none",
+              "28": "none",
+              "29": "none",
+              "30": "none",
+              "31": "none",
+              "452": "none",
+              "453": "none",
+              "454": "none",
+              "455": "none",
+              "60": "none",
+              "62": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "00",
+                "01",
+                "02",
+                "03",
+                "04",
+                "05",
+                "06",
+                "07",
+                "08",
+                "09",
+                "15",
+                "16",
+                "17",
+                "18",
+                "19",
+                "20",
+                "21",
+                "22",
+                "23",
+                "24",
+                "25",
+                "26",
+                "27",
+                "28",
+                "29",
+                "30",
+                "31",
+                "452",
+                "453",
+                "454",
+                "455",
+                "60",
+                "62"
+              ],
+              "target_bbox_um": {
+                "00": {
+                  "x": 2119.2,
+                  "y": 547.96
+                },
+                "01": {
+                  "x": 2415.2,
+                  "y": 547.96
+                },
+                "02": {
+                  "x": 1727.2,
+                  "y": 1679.16
+                },
+                "03": {
+                  "x": 2038.2,
+                  "y": 1679.16
+                },
+                "04": {
+                  "x": 3106.2,
+                  "y": 772.96
+                },
+                "05": {
+                  "x": 3106.2,
+                  "y": 667.96
+                },
+                "06": {
+                  "x": 2349.2,
+                  "y": 1679.16
+                },
+                "07": {
+                  "x": 2660.2,
+                  "y": 1679.16
+                },
+                "08": {
+                  "x": 2971.2,
+                  "y": 1679.16
+                },
+                "09": {
+                  "x": 3282.2,
+                  "y": 1679.16
+                },
+                "15": {
+                  "x": 442.4,
+                  "y": 442.96
+                },
+                "16": {
+                  "x": 618.4,
+                  "y": 442.96
+                },
+                "17": {
+                  "x": 929.4,
+                  "y": 442.96
+                },
+                "18": {
+                  "x": 1240.4,
+                  "y": 442.96
+                },
+                "19": {
+                  "x": 1551.4,
+                  "y": 442.96
+                },
+                "20": {
+                  "x": 1862.4,
+                  "y": 442.96
+                },
+                "21": {
+                  "x": 2173.4,
+                  "y": 442.96
+                },
+                "22": {
+                  "x": 2484.4,
+                  "y": 442.96
+                },
+                "23": {
+                  "x": 2795.4,
+                  "y": 442.96
+                },
+                "24": {
+                  "x": 3106.4,
+                  "y": 442.96
+                },
+                "25": {
+                  "x": 709.4,
+                  "y": 533.96
+                },
+                "26": {
+                  "x": 1020.4,
+                  "y": 533.96
+                },
+                "27": {
+                  "x": 1211.4,
+                  "y": 533.96
+                },
+                "28": {
+                  "x": 442.4,
+                  "y": 533.96
+                },
+                "29": {
+                  "x": 2795.4,
+                  "y": 533.96
+                },
+                "30": {
+                  "x": 3002.4,
+                  "y": 533.96
+                },
+                "31": {
+                  "x": 1447.4,
+                  "y": 533.96
+                },
+                "452": {
+                  "x": 3149.4,
+                  "y": 533.96
+                },
+                "453": {
+                  "x": 1534.4,
+                  "y": 547.96
+                },
+                "454": {
+                  "x": 1825.2,
+                  "y": 638.96
+                },
+                "455": {
+                  "x": 442.4,
+                  "y": 681.96
+                },
+                "60": {
+                  "x": 1825.2,
+                  "y": 547.96
+                },
+                "62": {
+                  "x": 2002.2,
+                  "y": 547.96
+                }
+              }
+            }
+          },
+          "candidate_count": 5,
+          "routed": null,
+          "attempted_routes": 0,
+          "failures": {},
+          "selected": null,
+          "checks": {},
+          "placements_failed": 0,
+          "elapsed_ns": 35380612
+        }
+      }
+    },
+    "five-transistor-ota": {
+      "seed": 9278,
+      "trial_limit": 65,
+      "candidate_limit": 8,
+      "groups": [
+        [
+          "diffpair",
+          "mirror"
+        ]
+      ],
+      "manifest_sha256": "d6bbdcb1cd5db353dd02eaa5d3cc28470c459696d1e37f49699b0634596c475a",
+      "modes": {
+        "flat": {
+          "outcome": "verified_routed",
+          "score": {
+            "schema_version": 1,
+            "case_id": "five_transistor_ota",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              4680,
+              29560
+            ],
+            "occupied_area_nm2": 79696000,
+            "enclosing_area_nm2": 138340800,
+            "open_area_nm2": 58644800,
+            "open_fraction": 0.4239154320345119,
+            "target_met": false
+          },
+          "best_geometry": {
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 26.56
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 11.72
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 8,
+          "routed": "pass",
+          "attempted_routes": 8,
+          "failures": {
+            "routing": 6,
+            "readback": 0,
+            "checks": 0
+          },
+          "selected": {
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "mirror": {
+                  "x": 2.59,
+                  "y": 0.0
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 18.84
+                }
+              }
+            }
+          },
+          "checks": {
+            "drc": "clean",
+            "lvs": "match"
+          },
+          "placements_failed": 0,
+          "elapsed_ns": 11824716426
+        },
+        "grouped": {
+          "outcome": "verified_routed",
+          "score": {
+            "schema_version": 1,
+            "case_id": "five_transistor_ota",
+            "geometry_legal": true,
+            "violations": [],
+            "bbox_nm": [
+              0,
+              0,
+              5180,
+              32680
+            ],
+            "occupied_area_nm2": 79696000,
+            "enclosing_area_nm2": 169282400,
+            "open_area_nm2": 89586400,
+            "open_fraction": 0.5292127238271669,
+            "target_met": false
+          },
+          "best_geometry": {
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 0.0,
+                  "y": 26.56
+                },
+                "mirror": {
+                  "x": 0.0,
+                  "y": 11.72
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "candidate_count": 4,
+          "routed": "pass",
+          "attempted_routes": 4,
+          "failures": {
+            "routing": 3,
+            "readback": 0,
+            "checks": 0
+          },
+          "selected": {
+            "orientations": {
+              "diffpair": "none",
+              "mirror": "none",
+              "tail": "none"
+            },
+            "placement": {
+              "strategy": "explicit",
+              "order": [
+                "diffpair",
+                "mirror",
+                "tail"
+              ],
+              "target_bbox_um": {
+                "diffpair": {
+                  "x": 3.09,
+                  "y": 14.84
+                },
+                "mirror": {
+                  "x": 3.09,
+                  "y": 0.0
+                },
+                "tail": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            }
+          },
+          "checks": {
+            "drc": "clean",
+            "lvs": "match"
+          },
+          "placements_failed": 0,
+          "elapsed_ns": 5882901973
+        }
+      }
     }
   }
 }

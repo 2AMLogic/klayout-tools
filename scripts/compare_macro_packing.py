@@ -34,6 +34,24 @@ FLOWS = {
 }
 FAMILIES = ("exact", "gf180", "hierarchical", "routed")
 TARGET = [3, 100]
+FLOW_IDS = {"five_transistor_ota": "five-transistor-ota"}
+# The held-out fixture is the single qualifying design in routed/manifest.json.
+# Groups use the case's existing physical blocks and do not alter the netlist.
+PAIRS = {
+    "two-squares": ("exact", DATA / "small-case.json", (("00", "01"),)),
+    "routed_candidates": ("exact", FLOWS["routed_candidates"], (("cap", "sink"),)),
+    "dense_pair": ("exact", FLOWS["dense_pair"], (("sink", "src"),)),
+    "gf180-cryo-char-4um": (
+        "gf180",
+        DATA / "gf180-case.json",
+        tuple((f"{i:02}", f"{i + 1:02}") for i in range(0, 10, 2)),
+    ),
+    "five-transistor-ota": (
+        "routed",
+        FLOWS["five_transistor_ota"],
+        (("diffpair", "mirror"),),
+    ),
+}
 
 
 def _read(path: Path) -> dict:
@@ -44,6 +62,7 @@ def _row(family, fixture, search, **fields) -> dict:
     return {
         "family": family,
         "fixture": fixture,
+        "design": "gf180-cryo-char" if family == "gf180" else fixture,
         "search": search,
         "open_fraction": None,
         "target_met": None,
@@ -94,13 +113,22 @@ def _hierarchy(doc: dict) -> list[dict]:
                 row["mode"],
                 outcome=row["outcome"],
                 open_fraction=score.get("open_fraction"),
-                target_met=score.get("target_met"),
+                target_met=_strict_target(score),
+                fixture_target_met=score.get("target_met"),
                 oracle_target_met=row["oracle_target_met"],
                 placements_failed=int(score == {}),
                 elapsed_ns=row["elapsed_ns"],
             )
         )
     return rows
+
+
+def _strict_target(score: dict) -> bool | None:
+    return (
+        100 * score["open_area_nm2"] < 3 * score["enclosing_area_nm2"]
+        if score
+        else None
+    )
 
 
 def _floorplans(doc: dict) -> list[dict]:
@@ -156,11 +184,13 @@ def _witness(doc: dict) -> dict:
         "gf180",
         "gf180-selection-top",
         "recorded/route.py",
-        outcome="verified_routed" if doc["routed"] else "route_rejected",
+        outcome="verified_routed" if doc["verified"] else "route_rejected",
         open_fraction=doc["geometry"]["open_fraction"],
         target_met=doc["geometry"]["target_met"],
-        routed="pass" if doc["routed"] else "rejected",
+        routed="pass" if doc["verified"] else "rejected",
+        signals_verified=doc["signals_verified"],
         checks={name: v for name, v in verdicts.items()},
+        checks_failed=sum(v not in {"pass", "within"} for v in verdicts.values()),
         elapsed_ns=None,
     )
 
@@ -169,9 +199,6 @@ def _flow(family: str, fixture: str, report: dict) -> dict:
     """One candidate flow as a comparison row."""
     flow = report["flow"] or {}
     failed = [c for c in flow.get("candidates", []) if c["verdict"] != "passed"]
-    verdict = None
-    if flow:
-        verdict = "pass" if report["selected"] else "rejected"
     return _row(
         family,
         fixture,
@@ -179,34 +206,71 @@ def _flow(family: str, fixture: str, report: dict) -> dict:
         outcome=report["outcome"],
         open_fraction=report["open_fraction"],
         target_met=report["target_met"],
-        routed=verdict,
-        routes_failed=len(failed),
+        routed={
+            "verified_routed": "pass",
+            "routed_unchecked": "unchecked",
+            "route_rejected": "rejected",
+        }.get(report["outcome"]),
+        routes_failed=sum(c["failed"]["stage"] == "routing" for c in failed),
+        checks_failed=sum(c["failed"]["stage"] == "checks" for c in failed),
         routes_failed_at={
             stage: sum(1 for c in failed if c["failed"]["stage"] == stage)
             for stage in ("routing", "readback", "checks")
         },
-        placements_failed=int(report["search"]["candidates"] == 0),
+        placements_failed=int(report["search"]["candidates"] == 0)
+        + sum(c["failed"]["stage"] == "readback" for c in failed),
         elapsed_ns=report["elapsed_ns"],
     )
+
+
+def _paired_rows(paired: dict[str, dict]) -> list[dict]:
+    rows = []
+    for name, pair in paired.items():
+        family, manifest, _ = PAIRS[name]
+        for mode, result in pair["modes"].items():
+            score = result["score"] or {}
+            failures = result["failures"]
+            rows.append(
+                _row(
+                    family,
+                    name,
+                    f"paired/{mode}",
+                    manifest=str(manifest.relative_to(DATA)),
+                    open_fraction=score.get("open_fraction"),
+                    target_met=score.get("target_met"),
+                    outcome=result["outcome"],
+                    routed=result["routed"],
+                    routes_failed=failures.get("routing", 0),
+                    checks_failed=failures.get("checks", 0),
+                    placements_failed=result["placements_failed"]
+                    + failures.get("readback", 0),
+                    elapsed_ns=result["elapsed_ns"],
+                )
+            )
+    return rows
 
 
 def _summary(rows: list[dict]) -> dict:
     """Target hits, routed hits and failures over a group of rows."""
     routed = [r for r in rows if r["routed"] is not None]
     return {
-        "cases": len(rows),
+        "runs": len(rows),
+        "fixtures": len({r["fixture"] for r in rows}),
+        "designs": len({r["design"] for r in rows}),
         "target_hits": sum(1 for r in rows if r["target_met"]),
-        "routed_cases": len(routed),
+        "routed_runs": len(routed),
+        "routed_designs": len({r["design"] for r in routed}),
         "routed_hits": sum(
             1 for r in routed if r["routed"] == "pass" and r["target_met"]
         ),
         "placements_failed": sum(r["placements_failed"] for r in rows),
         "routes_failed": sum(r["routes_failed"] for r in rows),
+        "checks_failed": sum(r.get("checks_failed", 0) for r in rows),
         "elapsed_ns": sum(r["elapsed_ns"] or 0 for r in rows),
     }
 
 
-def compare(flows: dict[str, dict]) -> dict:
+def compare(flows: dict[str, dict], paired: dict[str, dict]) -> dict:
     """The comparison: every row, then the tallies by family and by search."""
     rows = [
         *_replays(_read(DATA / "results.json")),
@@ -215,9 +279,14 @@ def compare(flows: dict[str, dict]) -> dict:
         _witness(_read(DATA / "routed/cryochar-witness/validation.json")),
         *_held_out(_read(DATA / "routed/results.json")),
         *(
-            _flow("exact" if name != "five_transistor_ota" else "routed", name, report)
+            _flow(
+                "exact" if name != "five_transistor_ota" else "routed",
+                FLOW_IDS.get(name, name),
+                report,
+            )
             for name, report in flows.items()
         ),
+        *_paired_rows(paired),
     ]
     families = {
         name: _summary([r for r in rows if r["family"] == name]) for name in FAMILIES
@@ -226,18 +295,21 @@ def compare(flows: dict[str, dict]) -> dict:
     for search in dict.fromkeys(r["search"] for r in rows):
         searches[search] = _summary([r for r in rows if r["search"] == search])
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "target": {"open_fraction_max": TARGET, "comparison": "strict"},
         "open_area": "leaf to outer box: the tight box of the placed leaves, uncovered",
         "families": families,
         "searches": searches,
         "rows": rows,
         "flows": flows,
+        "paired": paired,
     }
 
 
-def measure() -> dict[str, dict]:
+def measure() -> tuple[dict[str, dict], dict[str, dict]]:
     """Run the three candidate flows and keep their reports."""
+    from macro_packing_paired import measure as measure_pair
+
     flows = {}
     with tempfile.TemporaryDirectory(prefix="macro-packing-flow-") as tmp:
         for name, case in FLOWS.items():
@@ -257,24 +329,11 @@ def measure() -> dict[str, dict]:
             report = json.loads(proc.stdout)
             report.pop("out_dir")
             flows[name] = report
-    return flows
-
-
-def _without_timings(doc: dict) -> dict:
-    """The comparison with every runtime removed, for a replay to compare."""
-    rows = [{k: v for k, v in row.items() if k != "elapsed_ns"} for row in doc["rows"]]
-    tallies = {
-        name: {k: v for k, v in tally.items() if k != "elapsed_ns"}
-        for name, tally in doc["searches"].items()
-    }
-    return {
-        "rows": rows,
-        "searches": tallies,
-        "families": {
-            name: {k: v for k, v in tally.items() if k != "elapsed_ns"}
-            for name, tally in doc["families"].items()
-        },
-    }
+        paired = {
+            name: measure_pair(manifest, groups, Path(tmp) / name)
+            for name, (_, manifest, groups) in PAIRS.items()
+        }
+    return flows, paired
 
 
 def main() -> None:
@@ -282,11 +341,15 @@ def main() -> None:
     parser.add_argument(
         "--measure",
         action="store_true",
-        help="run the candidate flows instead of replaying",
+        help="run the candidate flows and paired searches instead of replaying",
     )
     args = parser.parse_args()
-    flows = measure() if args.measure else _read(RECORD)["flows"]
-    print(json.dumps(compare(flows), indent=2))
+    if args.measure:
+        flows, paired = measure()
+    else:
+        record = _read(RECORD)
+        flows, paired = record["flows"], record["paired"]
+    print(json.dumps(compare(flows, paired), indent=2))
 
 
 if __name__ == "__main__":

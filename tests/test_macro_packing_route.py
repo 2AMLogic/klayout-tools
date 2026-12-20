@@ -239,6 +239,28 @@ def test_a_saved_search_report_routes_the_same_candidates(tmp_path, pdk_root):
     assert report["selected"]["placement"] == saved["candidates"][4]["placement"]
     assert report["target_met"] is True
 
+    # The same saved candidates must use the current case's 1% target.
+    stricter = json.loads(path.read_text())
+    stricter["target"]["open_fraction_max"] = [1, 100]
+    path.write_text(json.dumps(stricter))
+    proc = fixtures.run(
+        CLI,
+        path,
+        "--search",
+        report_path,
+        "--out",
+        "strict",
+        "--pdk-root",
+        pdk_root,
+        cwd=tmp_path,
+    )
+    report = json.loads(proc.stdout)
+    geometry = report["selected"]["geometry"]
+    assert report["search"]["outcome"] == "budget_exhausted"
+    assert report["target_met"] is geometry["target_met"] is False
+    assert report["open_fraction"] == geometry["open_fraction"]
+    assert all(not c["target_met"] for c in report["flow"]["candidates"])
+
 
 def test_the_command_routes_the_search_it_runs(tmp_path, pdk_root):
     path = _unchecked_case(tmp_path)
@@ -364,7 +386,7 @@ needs_pdk = pytest.mark.skipif(
 
 @needs_pdk
 def test_the_declared_checks_run_through_klt_on_the_routed_stream(tmp_path):
-    proc = fixtures.run(CLI, CASE, "--out", tmp_path / "out")
+    proc = fixtures.run(CLI, CASE, "--out", "out", cwd=tmp_path)
     report = json.loads(proc.stdout)
     assert (report["outcome"], report["selected"]["checks"]) == (
         "verified_routed",
@@ -386,7 +408,7 @@ def test_a_reference_the_layout_disagrees_with_is_the_failed_stage(tmp_path):
     (tmp_path / "top.spice").write_text(
         ".subckt routed_candidates sig\nM1 sig sig sig sig nfet W=1 L=0.15\n.ends\n"
     )
-    proc = fixtures.run(CLI, path, "--out", tmp_path / "out")
+    proc = fixtures.run(CLI, path, "--out", "out", cwd=tmp_path)
     report = json.loads(proc.stdout)
     assert report["outcome"] == "route_rejected" and report["selected"] is None
     assert [c["stage_reached"] for c in report["flow"]["candidates"]] == [

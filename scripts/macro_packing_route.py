@@ -121,7 +121,13 @@ def rebuild(case: Case, entry: dict) -> Candidate:
     search's witness would: only a size two declared rectangles share needs
     the ``variant`` column.
     """
-    plan = next(p for p in hierarchy.plans(case) if p.selection == entry["variants"])
+    plan = next(
+        (p for p in hierarchy.plans(case) if p.selection == entry["variants"]), None
+    )
+    if plan is None:
+        raise ValueError(
+            "saved placement selects variants unavailable in the current case"
+        )
     rows = sorted(
         (
             Placement(
@@ -136,9 +142,11 @@ def rebuild(case: Case, entry: dict) -> Candidate:
         key=lambda row: row.id,
     )
     named = hierarchy._witness_rows(case, plan, rows)
-    verdict = entry.get("verification") or {
-        k: entry[k] for k in ("open_fraction", "target_met")
-    }
+    verdict = verify(case, named)
+    if not verdict["geometry_legal"]:
+        raise ValueError(
+            f"saved placement is illegal in the current case: {verdict['violations']}"
+        )
     return Candidate(named, verdict, entry["attempts_to_best"], plan)
 
 
@@ -314,6 +322,7 @@ def run_check(
     verdict is ``pass`` at the check's passing status, ``fail`` at any other
     status, and ``error`` when the CLI gave none.
     """
+    out, gds = out.resolve(), gds.resolve()
     if kind == "lvs":
         request = out / "lvs-request.json"
         save(
@@ -332,7 +341,7 @@ def run_check(
     else:
         args = [str(gds), "--deck", spec["deck"], "--top", spec["top"]]
     klt = Path(sysconfig.get_path("scripts")) / "klt"
-    env = {**os.environ, "PDK_ROOT": str(pdk_root)} if pdk_root else None
+    env = {**os.environ, "PDK_ROOT": str(pdk_root.resolve())} if pdk_root else None
     proc = subprocess.run(
         [klt, kind, *args, "--format", "json"],
         cwd=out,
@@ -382,7 +391,7 @@ def _resolved(kind: str, spec: dict, top: str, case_dir: Path) -> dict:
     """A check's declaration with its cell and, for LVS, its netlist resolved."""
     resolved = {**spec, "top": spec.get("top") or top}
     if kind == "lvs":
-        resolved["reference"] = case_dir / spec["reference"]
+        resolved["reference"] = (case_dir / spec["reference"]).resolve()
     return resolved
 
 

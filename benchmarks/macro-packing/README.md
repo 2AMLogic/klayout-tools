@@ -22,10 +22,11 @@ routed analog design Phase 4 validates against.
 ## The comparison
 
 [comparison.json](comparison.json) holds every measured row by design
-family, each with its leaf-to-outer-box open area, its 3% verdict, its
-routed verdict where a flow ran, its runtime and its failures; the three
-candidate flows are kept under `flows`. Rebuild it from the record, or
-re-measure the flows (the sky130A PDK resolvable):
+family. Rows report leaf-to-outer-box open area, the strict 3% verdict,
+routing and check results where available, runtime and failures. The
+`flows` records show each routed candidate. The `paired` records compare
+flat and grouped placement on the same case files. Rebuild the report
+offline or re-measure it with sky130A available.
 
 ```sh
 python3 scripts/compare_macro_packing.py
@@ -33,17 +34,31 @@ uv run --frozen python scripts/compare_macro_packing.py --measure \
     > benchmarks/macro-packing/comparison.json
 ```
 
-| Family | Cases | Target hits | Routed cases | Routed hits | Placements failed | Routes failed |
-|---|---:|---:|---:|---:|---:|---:|
-| Exact | 4 | 1 | 2 | 1 | 0 | 6 |
-| GF180 | 15 | 9 | 1 | 0 | 3 | 0 |
-| Hierarchical | 9 | 7 | 0 | 0 | 1 | 0 |
-| Held-out routed | 2 | 0 | 2 | 0 | 0 | 6 |
+Each paired search has 65 placement trials including seeds, seed 9278
+and a cap of eight route candidates. The grouped search divides those
+trials among its child groups and the parent. It expands the parent
+placements to the original footprints and uses the same geometry verifier
+and configured routing and project checks as the flat search. The five
+GF180 groups pair consecutive banks 00–09. The OTA group binds the
+differential pair and current mirror. Group membership is in the record.
 
-By search: flat 3 of 3 target hits, fixed hierarchy 1 of 3 (one proven
-infeasible), flexible hierarchy 3 of 3; the 33-macro witness meets 3% by
-geometry and the routed selection path, at 24.19% open, does not. Runtimes
-are in the record.
+| Paired case | Flat open area | Grouped open area | Routing result |
+|---|---:|---:|---|
+| Two squares | 4.76% | 4.76% | Geometry only |
+| Three-block exact fixture | 1.96% | 1.96% | Both routed with clean DRC |
+| Dense pair | 1.48% | 1.48% | Both rejected in routing |
+| GF180 CryoChar 33-macro witness | 7.44% | 16.24% | Geometry only |
+| Five-transistor OTA | 42.39% | 52.92% | Both routed with clean DRC and matching LVS |
+
+Open area for a rejected route describes the best legal geometry. The
+family totals count search runs, and separately count unique fixtures and
+designs. The frozen held-out corpus contains one OTA design. Its historical
+column and candidate results plus the two paired searches account for
+four routed runs, with zero 3% hits. The interlock fixtures retain their
+individual target verdicts in `fixture_target_met`. The comparison's
+`target_met` uses a strict 3% across all families. The pinned GF180
+explicit replay measures 2.96% open. The separate routed selection
+measurement is 24.19% open and misses its parasitic allocations.
 
 ## Run the comparison
 
