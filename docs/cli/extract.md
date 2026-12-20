@@ -93,16 +93,19 @@ two disagree, this document (and the code) win.
   already exist (including any missing intermediate directories), matching
   `klt render`/`klt lvs`. For a read-only census that must not drop a
   `<block>.spice` into the source tree, use `--no-netlist` instead.
-- `--no-netlist` — census-only run (issue #2850): write **no** netlist
-  anywhere (nothing lands next to the input). Counts, `device_counts`,
-  `status` and exit codes are identical to a normal run; the report carries
-  `netlist_path: null` and `netlist_sha256: null`. Rejected with exit 1 when
-  combined with `-o/--output` (contradictory) or `--subcircuit`/
-  `--subcircuit-output` (the sub-circuit deck is sliced from the written
-  netlist). `--parasitics`, `--spef` and the other flags do not read the
-  netlist back and combine freely (`--spef` still writes its own file).
-  Without the flag the default is unchanged. A report recorded with
-  `--no-netlist` is replayed as `--no-netlist` by `--check --rerun`.
+- `--no-netlist` writes the full SPICE deck in a private temporary directory
+  and discards it. Allow temporary disk space for the deck. The default
+  engine records narrow-width model substitutions in `warnings[]` while
+  writing device cards. Pin ties and pin ordering still apply to the
+  temporary deck when requested. With `--parasitics`, a separate writer
+  probe supplies the SPICE spellings in `parasitics.nets[]`.
+  Device and net counts are preserved. The census skips the checks that
+  refuse a persistent deck for case collisions in node names or parasitic
+  card names, so the same layout can yield a report here and exit 1 with
+  `-o`. The report carries `null` for `netlist_path`, `netlist_sha256`
+  and `netlist_normalized_sha256`. The flag is incompatible with `-o/--output`,
+  `--subcircuit`/`--subcircuit-output` and `--safe-spice-names`. A requested
+  `--spef` file is still written. `--check --rerun` replays the census mode.
 - `--progress` / `--no-progress` — stderr liveness for long runs (issue
   #3181). `--progress` writes a `klt extract: <stage> started|finished …`
   line per stage and a `<stage> still running (…)` heartbeat every 30 s; a
@@ -1294,10 +1297,11 @@ two things let a caller tell a slow run from a hang and budget the step:
   `unmodeled_marker_diagnostic` (the #3858 prose-only marker scan),
   `parasitics_inject` (building the parasitics report and injecting the R/C
   elements into the netlist, issue #5716; present only with `--parasitics`),
-  `netlist_write`, `netlist_hash` (the raw-file SHA-256), and
+  `netlist_write` (includes the temporary deck under `--no-netlist`),
+  `netlist_hash` (raw-file SHA-256, or temporary deck cleanup), and
   `netlist_normalized_hash` (the numbering-independent
   `netlist_normalized_sha256` canonicalization, issue #3408; present only when a
-  netlist is written, absent under `--no-netlist`). `--progress` heartbeats name
+  netlist is kept, absent under `--no-netlist`). `--progress` heartbeats name
   whichever of these is open, so the parasitics phases are no longer silent.
   `--check --rerun` ignores `timing` (a measurement, not evidence).
 
@@ -10159,8 +10163,8 @@ pins only. On `--backend batch`, set `safe_spice_names` in the request
 document — the argv form forwards only a fixed flag set (see "Batch
 backend").
 
-**Refused by name** (exit 1, never silently ignored): `--no-netlist` (there
-is no deck to rename), `--subcircuit`/`--subcircuit-output` (the sub-circuit
+**Refused by name** (exit 1, never silently ignored): `--no-netlist` (the
+temporary deck is discarded), `--subcircuit`/`--subcircuit-output` (the sub-circuit
 deck is written by its own pass, which does not rename), and
 `--engine klayout-runset` (its deck is not written by this writer).
 

@@ -78,8 +78,8 @@ def _validate_no_netlist_flags(
         return
     if output is not None:
         raise ExtractError(
-            "--no-netlist cannot be combined with -o/--output -- no netlist "
-            "is written, so there is nothing to place at that path"
+            "--no-netlist cannot be combined with -o/--output -- the "
+            "temporary netlist is discarded"
         )
     if subcircuit_cell is not None or subcircuit_output is not None:
         raise ExtractError(
@@ -96,15 +96,14 @@ def _validate_safe_spice_names_flags(
     subcircuit_output: str | None,
 ) -> None:
     """``--safe-spice-names`` (issue #9207) rejections: the pass renames the
-    written flat deck and nothing else, so it cannot serve a run that writes
-    no netlist or one whose ``--subcircuit`` deck is written by its own,
-    non-renaming pass."""
+    written flat deck and nothing else, so it requires a persistent netlist.
+    A separate pass writes the ``--subcircuit`` deck without renaming it."""
     if not safe_spice_names:
         return
     if no_netlist:
         raise ExtractError(
             "--safe-spice-names cannot be combined with --no-netlist -- it "
-            "renames the written netlist, and --no-netlist writes none"
+            "renames the output netlist, and --no-netlist discards it"
         )
     if subcircuit_cell is not None or subcircuit_output is not None:
         raise ExtractError(
