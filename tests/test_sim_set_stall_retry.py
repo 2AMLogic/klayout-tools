@@ -428,22 +428,25 @@ class _SaturatedFleet(_FakeRunner):
 
 
 class _NoStatusFleet(_FakeRunner):
-    """Accept both launches, leave the first job unreadable through its poll timeout."""
+    """Keep returning one status response for the first job; finish the replacement."""
 
     sleep = staticmethod(time.sleep)
 
-    def __init__(self) -> None:
+    def __init__(self, status_read=None) -> None:
         super().__init__()
         self.default = fake_completed(_status("done"))
         self.outputs = {"report.json": _sim_report()}
         self.launches = 0
+        self.status_read = status_read or fake_completed(
+            returncode=1, stderr="NoSuchKey"
+        )
 
     def __call__(self, argv, timeout_s):
         if "launch" in argv and "--apply" in argv:
             self.launches += 1
         if self.launches == 1 and argv[-2].endswith("/status.json"):
             self.calls.append(list(argv))
-            return fake_completed(returncode=1, stderr="NoSuchKey")
+            return self.status_read
         return super().__call__(argv, timeout_s)
 
 

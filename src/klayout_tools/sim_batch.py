@@ -184,6 +184,7 @@ from .sim_batch_unstarted import (
     _check_never_started,
     _format_never_started,  # noqa: F401
     _pending_poll_interval,
+    _poll_waiting_states,
     _report_if_unstarted,
 )
 from .sim_batch_version_remedy import older_client_remedy
@@ -1299,11 +1300,8 @@ def _read_status(
 ) -> dict[str, Any] | None:
     """One ``aws s3 cp <prefix>/status.json -`` read.
 
-    Returns ``None`` -- meaning "keep waiting", never an error -- when the
-    object does not exist yet (the instance has not booted) or holds a
-    partially-uploaded document: ``status.json`` is written repeatedly by
-    the harness, so a transient unreadable read is expected, not a failure.
-    """
+    An absent or unreadable status means keep polling. Only a separate
+    confirmed pending read can authorize a batch-set withdrawal."""
     argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")
     try:
         result = run(argv, _BATCH_AWS_TIMEOUT_S)
@@ -1443,6 +1441,8 @@ def poll_status(
     (issue #2978).
     """
     run = runner if runner is not None else _run_subprocess
+    waiting_states = _poll_waiting_states()
+    on_state = on_state or sim_batch_observer.observed_state_hook(job_id)
     started = monotonic()
     last_state: str | None = None
     beat_state: str | None = None
@@ -1475,11 +1475,11 @@ def poll_status(
                 from .sim_batch_cancel import terminal_or_cancelled  # deferred
 
                 return terminal_or_cancelled(job_id, status)
-            if last_state not in BATCH_WAITING_STATES:
+            if last_state not in waiting_states:
                 raise BatchError(
                     f"job {job_id}: status.json reported unknown state "
                     f"{last_state!r} (expected one of "
-                    f"{', '.join(BATCH_WAITING_STATES + BATCH_TERMINAL_STATES)})"
+                    f"{', '.join(waiting_states + BATCH_TERMINAL_STATES)})"
                 )
             interrupted_since = _advance_interrupted_clock(
                 last_state, interrupted_since, now
@@ -1511,7 +1511,7 @@ def poll_status(
         ):
             _heartbeat(job_id, last_state, elapsed)
             beat_state, beat_at = last_state, elapsed
-        sleep(_pending_poll_interval(config.poll_interval_s, job_id, last_state))
+        sleep(_pending_poll_interval(config, job_id, last_state, run))
 
 
 def collect_outputs(

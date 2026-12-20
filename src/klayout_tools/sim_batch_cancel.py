@@ -236,6 +236,24 @@ def _status_object_missing(stderr: str, uri: str) -> bool:
     return (error[1] if error else detail) in _MISSING_HEAD_CODES
 
 
+def job_is_pending(
+    config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
+) -> bool:
+    """Confirm a pending state, or a missing status object for a staged job."""
+    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
+    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
+    try:
+        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
+        if result.returncode == 0:
+            status = json.loads(result.stdout)
+            return isinstance(status, dict) and status.get("state") == PENDING_STATE
+        return _status_object_missing(
+            result.stderr or "", uri
+        ) and sim_batch.job_exists(config, job_id, runner=run)
+    except Exception:  # Transport or decoding failures leave the state unknown.
+        return False
+
+
 def _nothing_to_cancel(
     config: sim_batch.BatchConfig,
     job_id: str,
@@ -245,20 +263,7 @@ def _nothing_to_cancel(
     """Add the hint for an explicit pending state or a confirmed missing
     status object with an existing job.json. An inconclusive read leaves
     the original fleet refusal intact."""
-    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
-    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
-    try:
-        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
-        if result.returncode == 0:
-            status = json.loads(result.stdout)
-            pending = isinstance(status, dict) and status.get("state") == PENDING_STATE
-        else:
-            pending = _status_object_missing(
-                result.stderr or "", uri
-            ) and sim_batch.job_exists(config, job_id, runner=run)
-    except Exception:  # A failed diagnostic must never mask the cancel refusal.
-        pending = False
-    hint = QUEUED_JOB_HINT if pending else None
+    hint = QUEUED_JOB_HINT if job_is_pending(config, job_id, run) else None
     return BatchCancelNothingToCancel(f"batch backend failed: {exc}", hint=hint)
 
 

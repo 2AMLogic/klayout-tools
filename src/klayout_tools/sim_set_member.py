@@ -57,9 +57,16 @@ def client_interrupted(report: dict[str, Any]) -> bool:
     return bool(env.get("interrupted") or remote.get("interrupted"))
 
 
-def job_ids(report: dict[str, Any]) -> list[str]:
+def job_ids(report: dict[str, Any], shards: list[dict[str, Any]]) -> list[str]:
     """The job ids a member's report names (several for a sharded request)."""
     remote = (report.get("environment") or {}).get("remote") or {}
+    if remote.get("split") and isinstance(remote.get("shards"), list):
+        observed = {shard["job_id"] for shard in shards}
+        return [
+            row["job_id"]
+            for row in remote["shards"]
+            if isinstance(row, dict) and row.get("job_id") in observed
+        ]
     fleet = remote.get("fleet")
     blocks = fleet if isinstance(fleet, list) else [remote]
     return [b["job_id"] for b in blocks if isinstance(b, dict) and b.get("job_id")]
@@ -85,7 +92,7 @@ def collected_fields(
     written for it (relative to ``portable_base`` under ``--portable-paths``),
     and -- only when true -- ``interrupted``, for a member the client
     stopped."""
-    ids = job_ids(report)
+    ids = job_ids(report, shards)
     fields: dict[str, Any] = {
         "status": report["status"],
         "exit_code": entry_exit_code(report["status"]),
@@ -199,6 +206,23 @@ def cancel_stalled_job(path: str, job_id: str) -> None:
         raise SimError(f"fleet could not terminate {', '.join(instances)}")
 
 
+def _confirm_stalled_jobs(path: str, job_ids: list[str]) -> bool:
+    """Recheck every candidate after polling, before withdrawing any shard."""
+    from . import sim_batch
+    from .sim import load_request
+    from .sim_batch_cancel import job_is_pending
+
+    try:
+        config = sim_batch.resolve_batch_config(
+            load_request(path), corner_count=0, timeout_s=0.0, check_runner=False
+        )
+    except (OSError, ValueError, SimError, sim_batch.BatchError):
+        return False
+    return all(
+        job_is_pending(config, job_id, sim_batch._run_subprocess) for job_id in job_ids
+    )
+
+
 class WithdrawalError(SimError):
     """A failed withdrawal leaves the unconfirmed job IDs available for recovery."""
 
@@ -242,6 +266,11 @@ def run_with_capacity_retries(
             pending, number = tracker.capacity_retry(limit, refused=False)
             if number is None:
                 return report
+            if not _confirm_stalled_jobs(path, pending):
+                tracker.record_failed_withdrawal(pending)
+                return report
+            if not tracker.stall_retry_requested(pending[0]):
+                return report  # The scheduler closed the member during the fleet read.
             code = BATCH_POLL_TIMEOUT_CODE
 
         _withdraw_pending(path, pending, cancel, tracker)

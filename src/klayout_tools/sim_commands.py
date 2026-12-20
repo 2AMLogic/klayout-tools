@@ -47,6 +47,7 @@ from typing import Any
 
 from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_batch
 from ._jsonnum import is_number
+from .sim_batch_observer import notify_staged
 from .sim_errors import SimError, request_options
 
 #: Top-level request field and report ``mode`` of a command-list request.
@@ -725,9 +726,7 @@ def _install_units(
 def _run_batch(
     request: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
 ) -> dict[str, Any]:
-    """Submit the unit list as one batch job and collect it. Config and
-    packaging problems raise before any upload; once submitting, every
-    failure becomes failed units -- never a local run."""
+    """Submit one batch job. After packaging, failures become failed units."""
     os.makedirs(outdir, exist_ok=True)
     serial_worst_s = sum(u["timeout_s"] * len(u["steps"]) for u in units)
     config = sim_batch.resolve_batch_config(
@@ -746,6 +745,7 @@ def _run_batch(
         environment = sim_batch._batch_job_environment(config, job_id)
         try:
             sim_batch.submit_job(config, job_id, spec)
+            notify_staged(job_id)
             sim_batch.launch_job(config, job_id)
             status = sim_batch.poll_status(config, job_id)
         except sim_batch.BatchPollTimeout as exc:

@@ -47,6 +47,7 @@ from . import (
 )
 from .sim_batch_cancel import terminal_or_cancelled
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
+from .sim_batch_observer import current_job_observer, notify_staged, observe_batch_jobs
 from .sim_decks_split_failure import (
     RunnerVersionRefusal,
     failure_report,
@@ -119,15 +120,10 @@ def merge_reports(
     shard_map: str,
     extra_remote: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One deck report from the per-slice reports: units in slice order (the
-    request order), recounted, with ``environment.remote`` describing the
-    shards -- each keeping its own worker's PDK stamp and comparison (issue
-    #9399), its ``capacity_wait`` when this client launched it (issue #9944)
-    and its launch configuration (issue #9908) -- and keeping the first
-    slice's pool diagnostic and report-level ``diagnostics[]``, when any
-    slice reported one. The thread pin and generated init differ per shard
-    (one slice may pin where another did not), so the merged top-level
-    ``environment`` carries neither: each shard's own is the record."""
+    """Merge units in request order and recount them. Each shard retains its
+    worker's PDK comparison (#9399), capacity wait (#9944), launch configuration
+    (#9908), thread pin and generated init. Keep the first slice's pool
+    diagnostic and the first reported set of top-level diagnostics."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
@@ -237,6 +233,7 @@ def run_split(
     refusal = RunnerVersionRefusal()
     watch = sim_batch._CapacityWatch(len(prepared))
 
+    @observe_batch_jobs(current_job_observer())
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
         index, ids, config, spec, worker = item
         job_id = manifest.planned_job_id(index) or sim_batch.new_job_id()
@@ -255,6 +252,7 @@ def run_split(
         try:
             with sim_batch_transport.scope_sharded_metadata_env():
                 sim_batch.submit_job(config, job_id, spec)
+                notify_staged(job_id)
                 manifest.mark(index, "submitted")
                 observed = watch.launch(
                     config, job_id, index, on_phase=partial(manifest.mark, index)

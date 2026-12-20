@@ -12,6 +12,7 @@ import contextvars
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 
@@ -66,12 +67,17 @@ def report_progress(
     print(f"klt sim: batch job {job_id}{label}: {state}", file=sys.stderr, flush=True)
 
 
-def report_submitted(job_id: str) -> None:
-    """A job id now exists: tell this thread's observer, then report it."""
+def notify_staged(job_id: str) -> None:
+    """Register the job as soon as its upload succeeds, before attempting launch."""
     observer = current_job_observer()
     if observer is not None and observer.on_job is not None:
         observer.on_job(job_id)
-    report_progress(job_id, "submitted", observer)
+
+
+def report_submitted(job_id: str) -> None:
+    """A job id now exists: tell this thread's observer, then report it."""
+    notify_staged(job_id)
+    report_progress(job_id, "submitted", current_job_observer())
 
 
 def retry_observer(retries: int) -> JobObserver | None:
@@ -97,6 +103,14 @@ def report_failure(job_id: str, error: dict[str, Any] | None) -> None:
     observer = current_job_observer()
     if error is not None and observer is not None and observer.on_failure is not None:
         observer.on_failure(job_id, error)
+
+
+def observed_state_hook(job_id: str) -> Callable[[str], None] | None:
+    """Forward states for polls without a caller-supplied progress hook."""
+    observer = current_job_observer()
+    if observer is None or observer.on_state is None:
+        return None
+    return partial(observer.on_state, job_id)
 
 
 def state_hook(

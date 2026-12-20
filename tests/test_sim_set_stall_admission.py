@@ -22,8 +22,13 @@ from test_sim_batch import (
 from test_sim_set_stall_retry import _fleet_job_store, _NoStatusFleet, _shards
 
 
-@pytest.mark.parametrize("poll_interval_s", [None, 1800])
-def test_stall_stops_poll_before_grace_expires(tmp_path, monkeypatch, poll_interval_s):
+@pytest.mark.parametrize(
+    "poll_interval_s, status_read",
+    [(None, None), (1800, None), (None, fake_completed('{"state": "pending"}'))],
+)
+def test_stall_stops_poll_before_grace_expires(
+    tmp_path, monkeypatch, poll_interval_s, status_read
+):
     now = 0.0
     scanned = threading.Event()
 
@@ -52,7 +57,7 @@ def test_stall_stops_poll_before_grace_expires(tmp_path, monkeypatch, poll_inter
         "__kwdefaults__",
         {**sb.poll_status.__kwdefaults__, "monotonic": clock},
     )
-    runner = _NoStatusFleet()
+    runner = _NoStatusFleet(status_read)
     _install_fake_batch_transport(monkeypatch, runner=runner)
     monkeypatch.setattr(
         sb._run_batch_job,

@@ -2393,7 +2393,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   interrupted members" below;
   [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)). A
   poll timeout also qualifies when the scheduler saw that stall and the
-  same job is still pending when polling ends. Before each re-submit the
+  worker confirms that the job is still queued. It checks for an explicit
+  pending state, or a missing `status.json` with an existing `job.json`.
+  If the state is unreadable, the worker leaves the job running and keeps
+  its ID in the member entry. Before each re-submit the
   member's worker cancels each outstanding queued job through
   `klt sim --cancel <job id>` and announces the pass on stderr
   (`klt sim: <request>: batch job <id> did not launch within <N>s (still
