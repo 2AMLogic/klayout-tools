@@ -3,8 +3,8 @@
 A ``request.library.route_layers`` cap that starts the signal range two or
 more layers above the pin layer changes how OpenROAD reaches every such
 pin: the detailed router has to stack vias through the closed layer, and
-its global-route guides no longer reach all of them, which is what the
-``DRT-0218`` abort on #10008's ~124k-instance block looks like. The
+its global-route guides may miss some pins. Whether that contributed to
+the ``DRT-0218`` abort on #10008's ~124k-instance block is unknown. The
 pre-flight reads the resolved cell LEF and warns; it never refuses, and it
 must stay silent on every working configuration -- above all each
 platform's default range, which reserves exactly one layer below the range
@@ -96,10 +96,10 @@ def test_excluded_access_warns_naming_range_layer_and_correction(tmp_path):
     for fragment in (
         _HEADLINE,
         "signal routing range met2-met5 for cell_library 'sky130_fd_sc_hd'",
-        "excludes met1, the only layer(s) between the range and li1, where "
-        "the signal pins of 1 cells sit (e.g. sky130_fd_sc_hd__buf_1 A)",
-        "stacking vias through the excluded layer",
-        "aborts detailed_route with DRT-0218",
+        "excludes met1. Affected cells (1) have signal pins confined to li1 "
+        "(e.g. sky130_fd_sc_hd__buf_1 A)",
+        "stacking vias through excluded routing layers",
+        "the narrowed range may contribute to DRT-0218",
         'request.library.route_layers {"low": "met1", "high": "met5"}',
     ):
         assert fragment in warning, fragment
@@ -181,6 +181,33 @@ def test_unknown_layer_and_unparsed_geometry_are_not_flagged(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        "PATH 0.1 0.1 1.0 0.1",
+        "POLYGON MASK 1 0 0 1 0 1 1 0 1",
+        "VIA 0.1 0.1 via1",
+    ],
+)
+@pytest.mark.parametrize(
+    "port_break",
+    ["", "    END\n    PORT\n", "    END\n    PORT CLASS CORE ;\n"],
+    ids=["same-port", "second-port", "second-port-inline-class"],
+)
+def test_other_geometry_prevents_a_partial_pin_warning(tmp_path, geometry, port_break):
+    pin = (
+        "  PIN A\n    USE SIGNAL ;\n    PORT\n"
+        "      LAYER li1 ; RECT 0 0 1 1 ;\n"
+        f"{port_break}      LAYER met2 ; {geometry} ;\n"
+        "    END\n  END A\n"
+    )
+    lib = _validate_library(_MET2_MET5)
+    assert pin_access_risk(_SKY130, lib, _lef(tmp_path, _buf(pin))) is None
+    risk = pin_access_risk(_SKY130, lib, _lef(tmp_path, _buf(pin + _pin("Y", ["li1"]))))
+    assert risk is not None
+    assert risk.example == (f"{_SKY130}__buf_1", "Y")
+
+
 def test_unverified_library_and_unreadable_lef_skip(tmp_path):
     lef = _lef(tmp_path, _buf(_LI1_PINS))
     lib = _validate_library(_MET2_MET5)
@@ -211,9 +238,19 @@ def test_pre_route_target_stage_does_not_warn(tmp_path, target_stage):
     )
 
 
-def test_suggested_low_reaches_the_highest_excluded_pin_layer(tmp_path):
+@pytest.mark.parametrize(
+    ("pin_a_layers", "suggested_low"),
+    [(["li1"], "met1"), (["li1", "met1"], "met2")],
+)
+def test_suggested_range_restores_access_to_every_pin(
+    tmp_path, pin_a_layers, suggested_low
+):
     lib = _validate_library({"route_layers": {"low": "met3", "high": "met4"}})
-    lef = _lef(tmp_path, _buf(_LI1_PINS), (f"{_SKY130}__buf_2", _pin("A", ["met1"])))
+    lef = _lef(
+        tmp_path,
+        _buf(_pin("A", pin_a_layers)),
+        (f"{_SKY130}__buf_2", _pin("A", ["met1"])),
+    )
 
     risk = pin_access_risk(_SKY130, lib, lef)
 
@@ -221,8 +258,17 @@ def test_suggested_low_reaches_the_highest_excluded_pin_layer(tmp_path):
     assert risk.pin_layers == ("li1", "met1")
     assert risk.cell_count == 2
     assert risk.closed_layers == ("met1", "met2")
-    assert risk.suggested_range == "met2-met4"
-    assert '{"low": "met2", "high": "met4"}' in pin_access_warning(risk)
+    assert risk.suggested_range == f"{suggested_low}-met4"
+    correction = json.loads(
+        pin_access_warning(risk).split("request.library.route_layers ")[1]
+    )
+    assert correction == {"low": suggested_low, "high": "met4"}
+    assert (
+        pin_access_warnings(
+            _SKY130, _validate_library({"route_layers": correction}), lef
+        )
+        == []
+    )
 
 
 def test_io_layer_range_check_is_unchanged_alongside_the_warning(tmp_path):
@@ -319,10 +365,7 @@ def test_run_warns_on_stderr_before_the_stages_and_echoes_in_the_report(
 
     assert report["status"] == "ok"
     (warning,) = [w for w in report["warnings"] if w.startswith(_HEADLINE)]
-    assert (
-        "where the signal pins of 1 cells sit (e.g. sky130_fd_sc_hd__buf_1 A)"
-        in warning
-    )
+    assert "signal pins confined to li1 (e.g. sky130_fd_sc_hd__buf_1 A)" in warning
     err = capsys.readouterr().err
     assert f"klt place-and-route: warning: {warning}" in err
 

@@ -47,7 +47,7 @@ import at all -- this module has no KLayout dependency.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from typing import Any
 
 #: Strip everything from a ``#`` to end of line -- LEF's only comment form.
@@ -364,58 +364,57 @@ def parse_lef_header(text: str) -> dict[str, Any]:
     }
 
 
-def _port_boxes(body: str) -> list[dict[str, Any]]:
-    """The ``[{"layer": str, "bbox_um": [x0, y0, x1, y1]}, ...]`` list for one
-    ``PORT`` body, one entry per ``RECT``/``POLYGON`` statement, in source
-    order.
-
-    A statement seen before any ``LAYER`` statement (malformed LEF) is
-    skipped rather than attributed to a guessed layer, and a statement whose
-    coordinates do not parse as floats is skipped too -- this is a
-    best-effort reader, matching :func:`parse_lef_header`'s own
-    never-raise-on-malformed-input contract.
-    """
-    boxes: list[dict[str, Any]] = []
+def _port_boxes(body: str) -> Iterator[dict[str, Any] | None]:
+    """Yield one box per PORT shape, or None for an unclassified shape."""
     layer: str | None = None
     for keyword, raw_args in _PORT_STATEMENT_RE.findall(body):
         key = keyword.upper()
         args = raw_args.split()
         if key == "LAYER":
             layer = args[0] if args else None
+        elif key not in ("CLASS", "WIDTH"):
+            bbox = _shape_bbox(key, args)
+            yield {"layer": layer, "bbox_um": bbox} if layer and bbox else None
+
+
+def _shape_bbox(key: str, args: list[str]) -> list[float] | None:
+    if key not in ("RECT", "POLYGON"):
+        return None
+    # A mask index labels the shape and is never a vertex coordinate.
+    if args and args[0].upper() == "MASK":
+        args = args[2:]
+    coords: list[float] = []
+    for token in args:
+        try:
+            coords.append(float(token))
+        except ValueError:
             continue
-        if layer is None or key not in ("RECT", "POLYGON"):
-            # PATH/VIA statements (and any LEF58 extension) are deliberately
-            # out of scope -- see the module docstring's scope note.
-            continue
-        # `MASK <n>` / `ITERATE ...` modifiers may precede the coordinates;
-        # keeping only the tokens that parse as numbers drops them without
-        # this reader needing a LEF grammar.
-        coords: list[float] = []
-        for token in args:
-            try:
-                coords.append(float(token))
-            except ValueError:
-                continue
-        if key == "RECT":
-            if len(coords) < 4:
-                continue
-            x0, y0, x1, y1 = coords[:4]
-        else:  # POLYGON -- reduced to its bounding box, see the module docstring
-            if len(coords) < 6 or len(coords) % 2:
-                continue
-            xs = coords[0::2]
-            ys = coords[1::2]
-            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
-        boxes.append(
-            {
-                "layer": layer,
-                "bbox_um": [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)],
-            }
-        )
+    if key == "RECT" and len(coords) >= 4:
+        x0, y0, x1, y1 = coords[:4]
+        return [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+    if key == "POLYGON" and len(coords) >= 6 and len(coords) % 2 == 0:
+        xs, ys = coords[0::2], coords[1::2]
+        return [min(xs), min(ys), max(xs), max(ys)]
+    return None
+
+
+def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
+    port_bodies = _PORT_BLOCK_RE.findall(pin_body)
+    if require_complete and len(port_bodies) != len(_PORT_PRESENT_RE.findall(pin_body)):
+        return []
+    boxes = []
+    for port_body in port_bodies:
+        for box in _port_boxes(port_body):
+            if box is not None:
+                boxes.append(box)
+            elif require_complete:
+                return []
     return boxes
 
 
-def parse_lef_macro_pin_ports(text: str) -> dict[str, dict[str, list[dict[str, Any]]]]:
+def parse_lef_macro_pin_ports(
+    text: str, *, require_complete: bool = False
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
     """Parse every macro pin's ``PORT`` bounding boxes out of raw LEF ``text``
     (issue #620).
 
@@ -431,6 +430,9 @@ def parse_lef_macro_pin_ports(text: str) -> dict[str, dict[str, list[dict[str, A
     declared" -- the same distinction ``klt lef-abstract``'s
     ``unroutable_pins[]`` draws.
 
+    With ``require_complete=True``, a single unclassified shape in any PORT
+    makes the whole pin map to ``[]``. By default the known boxes are retained.
+
     Complements :func:`parse_lef_header` rather than extending it: that
     function's returned shape is a published contract several verbs already
     consume, so the geometry lives behind its own entry point. Never raises
@@ -441,13 +443,10 @@ def parse_lef_macro_pin_ports(text: str) -> dict[str, dict[str, list[dict[str, A
     for kind, name, body in _BLOCK_RE.findall(clean):
         if kind != "MACRO":
             continue
-        pins: dict[str, list[dict[str, Any]]] = {}
-        for pin_name, pin_body in _PIN_RE.findall(body):
-            boxes: list[dict[str, Any]] = []
-            for port_body in _PORT_BLOCK_RE.findall(pin_body):
-                boxes.extend(_port_boxes(port_body))
-            pins[pin_name] = boxes
-        macros[name] = pins
+        macros[name] = {
+            pin_name: _pin_boxes(pin_body, require_complete)
+            for pin_name, pin_body in _PIN_RE.findall(body)
+        }
     return macros
 
 

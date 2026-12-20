@@ -3247,21 +3247,18 @@ offending layer/datatype — see
 pin out on. One layer is each platform's default -- `met1`-`met5` over
 `li1` pins for `sky130_fd_sc_hd`, `Metal2`-… over `Metal1` for gf180mcu and
 sg13g2, `M2`-`M7` for ASAP7 -- and is never flagged. A range that starts
-**two or more** layers above the pin layer changes how OpenROAD reaches
-every such pin: the detailed router has to stack vias through the closed
-layer with no wire there, and its global-route guides no longer reach all of
-them. On a dense block `detailed_route` then aborts with `[ERROR DRT-0218]
-Guide is not connected to design for net <net>` -- #10008's ~124k-instance
-sky130hd block (`met2`-`met5`) failed on 59 nets after floorplan, placement,
-CTS and global routing had all run, with a message naming neither the pin
-nor the range.
+**two or more** layers above a signal pin's highest shape requires the
+router to stack vias to reach the range from that pin. Global-route guides
+can miss such pins. On the ~124k-instance sky130hd block in #10008,
+`detailed_route` reported 59 `DRT-0218` errors (“Guide is not connected
+to design for net”) under `met2`-`met5`. The narrowed range may have
+contributed to that failure. Both smaller probes below routed successfully.
 
 Before the first OpenROAD stage runs, `klt place-and-route` reads the
-resolved cell LEF -- the same `PORT` shapes `klt extract --abstract-cells`
-reads, plus each pin's `USE` -- and, for a `target_stage` of `route`,
-checks every **signal** pin (`USE` other than `POWER`/`GROUND`/`NC`) whose
-parsed `RECT`/`POLYGON` shapes all sit on layers the library's routing
-stack declares:
+resolved cell LEF when `target_stage` is `route`. It checks signal pins
+(`USE` other than `POWER`, `GROUND` or `NC`) across all their `PORT` blocks.
+It uses `RECT` and `POLYGON` shapes, including masked shapes. If any shape
+is unclassified or on an unknown layer, it skips that pin.
 
 | Pin shapes under range `met2`-`met5` (`sky130_fd_sc_hd`) | Verdict |
 |---|---|
@@ -3270,7 +3267,7 @@ stack declares:
 | `li1` **and** `met2` (a multilayer pin) | reachable -- a shape inside the range |
 | `li1` or `met1`, `USE POWER`/`GROUND` (the `VPWR`/`VGND` rails) | not a signal pin -- the PDN reaches it |
 | a layer the routing stack does not declare | no opinion -- OpenROAD's own diagnostics apply |
-| no parsed `RECT`/`POLYGON` | no opinion -- the no-`PORT` check (issue #464) owns that |
+| no parsed shapes, or a `PATH` or `VIA` alongside a `li1` rectangle | no opinion for this pin |
 
 When any cell has an at-risk pin the run **warns** and proceeds -- it is
 never refused, because the engine can still route such pins (below) and the
@@ -3279,12 +3276,11 @@ LEF shows only where the shapes are:
 ```
 klt place-and-route: warning: standard-cell pin access at risk (issue
 #10010): signal routing range met2-met5 for cell_library 'sky130_fd_sc_hd'
-excludes met1, the only layer(s) between the range and li1, where the
-signal pins of 417 cells sit (e.g. sky130_fd_sc_hd__a2bb2o_1 A1_N); the
-detailed router then reaches such a pin only by stacking vias through the
-excluded layer, and a pin its global-route guide does not reach aborts
-detailed_route with DRT-0218 (guide is not connected to design for net)
-after global_route has completed; widen the range, e.g.
+excludes met1. Affected cells (417) have signal pins confined to li1
+(e.g. sky130_fd_sc_hd__a2bb2o_1 A1_N). Reaching those pins requires stacking
+vias through excluded routing layers. If global-route guides miss those pins,
+the narrowed range may contribute to DRT-0218 during detailed_route (guide
+is not connected to design for net). Widen the range, e.g.
 request.library.route_layers {"low": "met1", "high": "met5"}
 ```
 
@@ -3299,12 +3295,13 @@ envelope, issue #6935), and it is attached only when **both** pieces of
 evidence are present -- an at-risk pin shape alone does not prove a net
 fails, and `DRT-0218` has other causes.
 
-The supported adjustment is the one the warning names: lower
-`library.route_layers.low` to the layer directly above the highest at-risk
-pin layer (`met1` for `li1` pins -- the platform default), keeping the
-`high` endpoint. No lower-layer escape is generated: `set_routing_layers
--signal` is the only signal-range control the generated Tcl has, and the
-engine's own via stacking already is the escape. The top-level
+The warning keeps `library.route_layers.high`. To choose `low`, it finds
+each affected pin's highest shape. It takes the lowest of those layers
+and moves up one layer. This is the narrowest adjustment that leaves
+every affected pin within one via of the range. For example, with a
+`li1`-only pin and a separate `met1`-only pin below `met3`-`met4`, the
+suggested range is `met1`-`met4`. The generated Tcl applies that range with
+`set_routing_layers -signal`, and OpenROAD handles via stacking. The top-level
 `io.layer_h`/`io.layer_v` check above (#2473) is independent and
 unchanged -- widening the range can only make an `io` layer legal.
 
@@ -3319,12 +3316,11 @@ unchanged -- widening the range can only make an `io` layer legal.
 
 `DRT-0218` does **not** reproduce on these small probes: the router
 reaches `li1` pins by stacking `mcon` + `via` through `met1` with zero
-wire on it, exactly as under the default range. What the narrowed range
-does change is the global router's view -- `estimate_parasitics
--global_routing` reports cell pins its guides do not reach (`EST-0026`,
-on inverter/buffer output pins only), none under the default -- which is
-the precondition of the reporter's abort. On
-the real library LEF the pre-flight flags 417 of 437 macros under
+wire on it, as in the default-range control. Under the narrowed range,
+`estimate_parasitics -global_routing` reported missing guide connections
+to inverter and buffer outputs (`EST-0026`). The default-range control
+recorded none. These measurements leave the cause of the large-block abort open.
+On the real library LEF the pre-flight flags 417 of 437 macros under
 `met2`-`met5` (1,707 signal pins sit on `li1`, 56 on `met1`) and none under
 the default; `gf180mcu_fd_sc_mcu9t5v0` behaves the same way (215 cells
 under `Metal3`-`Metal5`, none under its `Metal2`-`Metal5` default).

@@ -1,19 +1,12 @@
-- **`klt place-and-route` warns before routing when the signal range closes
-  the cells' pin access** (#10010, additive — no `schema_version` bump). A
-  `library.route_layers` cap that starts two or more layers above the pin
-  layer (`met2`-`met5` over sky130hd's `li1` pins) makes OpenROAD reach
-  every such pin by stacking vias through the closed layer, and its
-  global-route guides stop reaching all of them -- on one ~124k-instance
-  block `detailed_route` then aborted with `DRT-0218` (#10008) after the
-  whole flow had already run. The command now reads the resolved cell LEF
-  before the first stage and writes a warning to stderr naming the range,
-  the closed layer, an example cell and pin, and the wider range that
-  restores access; the same string joins the response's `warnings` array
-  and, when the `route` stage fails with `DRT-0218`, the `error.message`
-  as a `-- possible DRT-0218 cause` clause. It is a warning, never a
-  refusal: both live probes under `met2`-`met5` (18 and 1,056 cells,
-  OpenROAD `26Q3-1510-g6cb3f2b704`) routed to zero violations. Each
-  platform's default range, which reserves exactly one layer below the
-  range for pin access, is never flagged, and the `io.layer_h`/`io.layer_v`
-  range check (#2473) is unchanged. See "Standard-cell pin access below
-  the signal range" in `docs/cli/place-and-route.md`.
+- **`klt place-and-route` warns before routing when the signal range
+  restricts standard-cell pin access** (#10010). For example, under
+  `met2`-`met5`, sky130hd signal pins confined to `li1` require stacked
+  vias. Global-route guides missed pins on two small probes that still
+  routed to zero violations. A narrowed range may contribute to the
+  `DRT-0218` failure reported on a larger block (#10008).
+  The warning names the range, excluded layers, an example pin, and the
+  narrowest range that puts every affected pin within one via. It appears
+  on stderr before the first stage, in a successful response's `warnings`,
+  and as a possible cause in `error.message` if routing fails with
+  `DRT-0218`. The run proceeds after a warning. See “Standard-cell pin
+  access below the signal range” in `docs/cli/place-and-route.md`.

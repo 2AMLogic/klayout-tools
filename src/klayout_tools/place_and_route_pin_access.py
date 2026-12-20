@@ -2,25 +2,19 @@
 #10010, parent #10008 gap 2).
 
 A ``request.library.route_layers`` cap can start the signal range two or
-more layers above the layer the cells pin out on. OpenROAD's detailed
-router still reaches such a pin -- by stacking vias through the closed
-layer, with no wire there -- but its global-route guides no longer reach
-every one of them, and on a dense block ``detailed_route`` then aborts with
-``[ERROR DRT-0218] Guide is not connected to design for net``: #10008's
-~124k-instance sky130hd block (range ``met2``-``met5``, pins on ``li1``)
-failed on 59 nets after floorplan, placement, CTS and global routing had
-all run, with a message naming neither the pin nor the range.
+more layers above the layer the cells pin out on. With ``met2``-``met5``
+over ``li1`` pins, #10008's ~124k-instance sky130hd block reported 59
+``[ERROR DRT-0218] Guide is not connected to design for net`` messages
+during detailed routing. The narrowed range is a possible contributor.
 
 Characterized live on OpenROAD ``26Q3-1510-g6cb3f2b704`` (sky130A
 ``f6eeac7dad08``): an 18-cell and a 1,056-cell probe both routed to zero
 violations under ``met2``-``met5`` with 0 um of wire on ``li1``/``met1``
 (37 ``li1`` and 37 ``met1`` up-vias on the small probe -- identical to its
-``met1``-``met5`` control), so the abort is **not** deterministic and this
-is a warning about a risk, never a finding that a given net fails. What the
-narrowed range did change on both probes is the global router's view:
+``met1``-``met5`` control). Neither probe reproduced the abort. Under the narrowed range,
 ``estimate_parasitics -global_routing`` reported ``[WARNING EST-0026]
-Missing route to pin`` for 3 and 175 cell pins respectively, none under
-the default range.
+Missing route to pin`` for 3 and 175 cell pins respectively. The 18-cell
+default-range control reported none.
 
 Deliberately **not** flagged:
 
@@ -36,7 +30,7 @@ Deliberately **not** flagged:
   :data:`~klayout_tools.place_and_route_layers._ROUTING_LAYER_STACK` does
   not declare: the stack has no opinion on the latter, and OpenROAD's own
   diagnostics stay the authority. A pin with no parsed ``PORT`` shape at
-  all is likewise skipped (issue #464's own no-``PORT`` check owns that).
+  all, or any shape the LEF reader cannot classify, is likewise skipped.
 - ``USE POWER``/``GROUND`` pins, which the PDN and the row rails reach
   rather than signal routing, and ``USE NC`` pins, which are never wired.
 
@@ -93,7 +87,7 @@ class PinAccessRisk:
     closed_layers: tuple[str, ...]
     #: The narrowest range that restores single-via access to every affected
     #: pin: the same ``high``, with ``low`` moved to the layer directly
-    #: above the highest ``pin_layers`` entry.
+    #: above the lowest of the affected pins' individual highest shapes.
     suggested_range: str
 
 
@@ -104,19 +98,6 @@ def _non_signal_pins(text: str) -> set[tuple[str, str]]:
         for pin in macro["pins"]
         if (pin["use"] or "").upper() in _NON_SIGNAL_USES
     }
-
-
-def _below_pin_access(
-    boxes: list[dict[str, Any]], stack: tuple[str, ...], reachable_from: int
-) -> bool:
-    """``True`` when every shape of one pin sits below stack index
-    ``reachable_from`` (the layer one via below the range) and none is on a
-    layer the stack does not declare. ``False`` for a pin with no parsed
-    shape -- there is no evidence either way for it here."""
-    indexes = [stack.index(box["layer"]) for box in boxes if box["layer"] in stack]
-    return (
-        bool(indexes) and len(indexes) == len(boxes) and max(indexes) < reachable_from
-    )
 
 
 def pin_access_risk(
@@ -146,18 +127,22 @@ def pin_access_risk(
     pin_layers: set[str] = set()
     cells: set[str] = set()
     example: tuple[str, str] | None = None
-    for cell, pins in parse_lef_macro_pin_ports(text).items():
+    suggested_low = low_index
+    for cell, pins in parse_lef_macro_pin_ports(text, require_complete=True).items():
         for pin, boxes in pins.items():
-            below = _below_pin_access(boxes, stack, low_index - 1)
-            if (cell, pin) in non_signal or not below:
+            layers = {box["layer"] for box in boxes}
+            if (cell, pin) in non_signal or not layers or not layers.issubset(stack):
                 continue
-            pin_layers.update(box["layer"] for box in boxes)
+            highest = max(stack.index(layer) for layer in layers)
+            if highest >= low_index - 1:
+                continue
+            suggested_low = min(suggested_low, highest + 1)
+            pin_layers.update(layers)
             cells.add(cell)
             example = example or (cell, pin)
     if example is None:
         return None
     lowest = min(stack.index(layer) for layer in pin_layers)
-    highest = max(stack.index(layer) for layer in pin_layers)
     return PinAccessRisk(
         cell_library=cell_library,
         layer_range=f"{routable[0]}-{routable[-1]}",
@@ -165,7 +150,7 @@ def pin_access_risk(
         cell_count=len(cells),
         example=example,
         closed_layers=stack[lowest + 1 : low_index],
-        suggested_range=f"{stack[highest + 1]}-{routable[-1]}",
+        suggested_range=f"{stack[suggested_low]}-{routable[-1]}",
     )
 
 
@@ -178,13 +163,13 @@ def pin_access_warning(risk: PinAccessRisk) -> str:
     return (
         "standard-cell pin access at risk (issue #10010): signal routing "
         f"range {risk.layer_range} for cell_library '{risk.cell_library}' "
-        f"excludes {', '.join(risk.closed_layers)}, the only layer(s) between "
-        f"the range and {', '.join(risk.pin_layers)}, where the signal pins "
-        f"of {risk.cell_count} cells sit (e.g. {cell} {pin}); the detailed "
-        "router then reaches such a pin only by stacking vias through the "
-        "excluded layer, and a pin its global-route guide does not reach "
-        "aborts detailed_route with DRT-0218 (guide is not connected to "
-        "design for net) after global_route has completed; widen the range, "
+        f"excludes {', '.join(risk.closed_layers)}. Affected cells "
+        f"({risk.cell_count}) have signal pins confined to "
+        f"{', '.join(risk.pin_layers)} (e.g. {cell} {pin}). "
+        "Reaching those pins requires stacking vias "
+        "through excluded routing layers. If global-route guides miss those pins, "
+        "the narrowed range may contribute to DRT-0218 during detailed_route "
+        "(guide is not connected to design for net). Widen the range, "
         "e.g. request.library.route_layers "
         f'{{"low": "{low}", "high": "{high}"}}'
     )
@@ -226,9 +211,8 @@ def announce_pin_access(warnings: list[str]) -> None:
     """Write each pre-flight pin-access ``warnings`` entry to stderr now,
     before any OpenROAD stage runs (issue #10010).
 
-    A route stage that aborts on this very risk never assembles a response,
-    so the response's ``warnings`` array alone would stay silent in the one
-    case that needs the diagnosis most. Emitted through
+    A guide-connectivity error can abort the route before a response is
+    assembled, so a caller may never see its ``warnings`` array. Emitted through
     :func:`klayout_tools._warn.warn`, so ``--format json`` defers the lines
     (issue #6935): they are flushed beside a produced report, and dropped
     in favour of the error envelope -- whose message carries the same
