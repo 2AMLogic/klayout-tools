@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
+from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim
 from test_sim_steps import (
     _noise_request,
@@ -133,22 +134,35 @@ _SENSE_BODY = (
 
 
 @_SKIP_NO_NGSPICE
-def test_real_ngspice_reads_a_hierarchical_branch_current(tmp_path):
+@pytest.mark.parametrize(
+    "kind, args, index",
+    [
+        pytest.param("op", "", "", id="op-scalar"),
+        pytest.param("dc", "VIN 1 2 1", "[0]", id="dc-indexed"),
+        # ngspice 42 rejects indexing a length-one vector. Keep the exact
+        # issue reproduction on ngspice 47, where it works, and exercise the
+        # same indexed expression on a two-point sweep on every version.
+        pytest.param(
+            "op", "", "[0]", marks=requires_ngspice(min_major=47), id="op-indexed"
+        ),
+    ],
+)
+def test_real_ngspice_reads_a_hierarchical_branch_current(tmp_path, kind, args, index):
     _write_body(tmp_path, _SENSE_BODY)
     request = {
         "netlist": "body.spice",
         "analysis_steps": [
             {
                 "name": "main",
-                "analysis": {"kind": "op", "args": ""},
+                "analysis": {"kind": kind, "args": args},
                 "measurements": [
                     {
                         "name": "branch_ua",
-                        "expr": "-v.x1.vsense#branch[0]*1e6",
+                        "expr": f"-v.x1.vsense#branch{index}*1e6",
                         "unit": "uA",
                         "limits": {"min": 999, "max": 1001},
                     },
-                    {"name": "tap_v", "expr": "v(x1.tap)[0]", "unit": "V"},
+                    {"name": "tap_v", "expr": f"v(x1.tap){index}", "unit": "V"},
                 ],
             }
         ],

@@ -7,8 +7,10 @@
   `<step>.spectrum.<vector>` reference and refuse the request at validation,
   so a bench had to derive the current from node voltages instead. The
   `#branch` suffix now marks the token as a simulator vector and it reaches
-  the deck untouched, indexing, unary negation and scaling included; a step
-  or measurement name can never contain `#`, so a step whose name shares the
+  the deck untouched, indexing, unary negation and scaling included. For an
+  `op` step on ngspice 42, omit `[0]` because it rejects indexing a length-one
+  vector. The same index works on a multi-point sweep. A step or measurement
+  name can never contain `#`, so a step whose name shares the
   vector's leading segments (`v.x1`) does not capture it. Ordinary
   `<step>.<measurement>` and `<step>.spectrum.<vector>` references, their
   validation errors and `v(<node>)` arguments are unchanged. The vector is

@@ -9823,9 +9823,10 @@ error, exit 1).
   and scaling reach the deck intact. With `VIN in 0 1`, `X1 in sense` and a
   `.subckt sense in` holding `Vsense tap in 0` and `Rload tap 0 1k`, the
   load's 1 mA flows through `Vsense` against the direction ngspice defines a
-  branch current in, so the vector reads −1 mA. This measurement, in a step
-  named `main`, reports `main.branch_ua` = `1000` and grades like any other
-  step measurement:
+  branch current in, so the vector reads −1 mA at `VIN = 1 V`. This
+  measurement, in a step named `main` with `"kind": "dc"` and
+  `"args": "VIN 1 2 1"`, reads the first sweep point, reports
+  `main.branch_ua` = `1000` and grades like any other step measurement:
 
   ```json
   {
@@ -9835,6 +9836,9 @@ error, exit 1).
     "limits": {"min": 999, "max": 1001}
   }
   ```
+
+  For an `op` step, use `-v.x1.vsense#branch*1e6`: ngspice 42 rejects
+  indexing a one-point vector, while ngspice 47 accepts `[0]` there too.
 
   A branch current is read in the step whose solve produced it. A derived
   (top-level) `expr` runs in a fresh plot, so it must reach the value through
