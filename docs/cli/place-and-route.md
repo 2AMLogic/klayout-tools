@@ -2219,15 +2219,16 @@ the net.
 When FastRoute marks a zero-capacity aggregate edge, klt gives OpenROAD's
 experimental CUGR solver one attempt from the same CTS checkpoint with the
 requested routing layers and capacity adjustments. Before detailed routing, klt
-requires a fresh, empty CUGR congestion report and checks each planar
-segment against FastRoute's adjusted capacity on its selected layer and
-direction. This uses a FastRoute grid initialized with no wire demand, so
-its OpenDB usage counts the tracks lost to blockages and adjustments.
-Pin-access vias can still reach the signal layers. Over-macro tracks with
-capacity remain usable.
+requires zero overflow in CUGR's fractional congestion table and a fresh,
+empty marker report. It checks each planar segment against the net's routing
+layer range and FastRoute's adjusted capacity on the selected layer and
+direction. The FastRoute grid starts with no wire demand, so its OpenDB usage
+counts the tracks lost to blockages and adjustments. Pin-access vias can still
+reach the signal layers, and over-macro tracks with capacity remain usable.
 
-klt checks the guides again after antenna repair and requires a routed
-design. A verified detour reports zero global overflow. The CUGR run has
+klt runs the same CUGR checks on the repaired design before each antenna
+reroute's detailed-routing pass and requires a routed design. A verified
+detour reports zero global overflow. The CUGR run has
 its own retained engine log. Its fractional layer table uses a different
 schema, so the FastRoute layer breakdown is unavailable on this path.
 

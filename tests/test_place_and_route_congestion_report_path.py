@@ -150,12 +150,13 @@ def test_global_route_flags_follow_the_variable_unchanged(tmp_path, monkeypatch)
         route_allow_congestion=True,
     )
 
-    route = next(
-        line for line in script.splitlines() if line.startswith("global_route")
-    )
+    lines = script.splitlines()
+    route = next(line for line in lines if line.startswith("global_route"))
     flags = " -critical_nets_percentage 20 -congestion_iterations 64 -allow_congestion"
     assert route == _VARIABLE_CALL + flags
-    assert "  klt_detour $klt_detour_dir" + flags in script.splitlines()
+    assert f"  set klt_detour_flags [list{flags}]" in lines
+    assert "  klt_detour $klt_detour_dir {*}$klt_detour_flags" in lines
+    assert "  klt_route_detour $klt_detour_dir {*}$klt_detour_flags" in lines
 
 
 def test_congestion_report_path_is_tcl_quoted_as_one_word(tmp_path, monkeypatch):

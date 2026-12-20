@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import place_and_route_detour
+from klayout_tools import place_and_route_detour, place_and_route_script
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_route_overflow import BLOCKED_GCELL_CODE
 from test_post_route_sta import _LIVE_ONLY
@@ -115,7 +115,8 @@ set_routing_layers -signal met1-met5
 global_route -start_incremental
 global_route -end_incremental
 set tech [ord::get_db_tech]
-set grid [[ord::get_db_block] getGCellGrid]
+set block [ord::get_db_block]
+set grid [$block getGCellGrid]
 foreach name {met1 met2 met3 met4 met5} {
   set layer [$tech findLayer $name]
   for {set x 11} {$x <= 18} {incr x} {
@@ -127,7 +128,8 @@ foreach name {met1 met2 met3 met4 met5} {
   }
 }
 set wire {72450 293250 met1 134550 293250 met1}
-if {![catch {klt_check_segment $wire n1 $grid $tech} message]
+set range [list [$block getMinRoutingLayer] [$block getMaxRoutingLayer]]
+if {![catch {klt_check_segment $wire n1 $grid $tech $range} message]
     || ![string match "Detour for n1 crosses a blocked met1 edge*" $message]} {
   error "missed the blocked segment: $message"
 }
@@ -208,7 +210,95 @@ def test_live_detour_reaches_both_sides_of_tall_macro(
     assert global_route["total_overflow"] == 0
     assert 0 < global_route["usage_pct"] <= global_route["max_layer_usage_pct"]
     assert global_route["routed_net_count"] == 2
+    log = _retry_log(tmp_path)
+    assert log.count("CUGR congestion report:") == 1 + antenna_passes
     _assert_tall_detour(tmp_path)
+
+
+def _retry_log(tmp_path):
+    logs = (tmp_path / ".klt/place-and-route/openroad-logs").glob("*/stdout.log")
+    return next(
+        text
+        for path in logs
+        if "CUGR congestion report:" in (text := path.read_text(encoding="utf-8"))
+    )
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [
+        (
+            {"route_layer_adjustments": {"met1-met5": 0.85}},
+            "CUGR did not report zero fractional overflow",
+        ),
+        (
+            {
+                "library": {"route_layers": {"low": "met1", "high": "met3"}},
+                "route_clock_layers": "met2-met4",
+                "route_layer_adjustments": {"met2": 0.7},
+            },
+            "Detour for n1 uses met4 outside its routing layer range",
+        ),
+    ],
+    ids=["fractional-overflow", "clock-only-layer"],
+)
+def test_live_invalid_detour_preserves_fast_route_evidence(
+    tmp_path, monkeypatch, settings, reason
+):
+    monkeypatch.setenv("PDK", "sky130A")
+    request = _live_request(
+        tmp_path,
+        "blocked_gcell_macro_tall.lef",
+        [0, 0, 500, 710],
+        [10, 10, 490, 700],
+        69.0,
+        13.8,
+        **settings,
+    )
+
+    with pytest.raises(PlaceAndRouteError) as info:
+        run_place_and_route(request, pdk_variant="sky130A")
+
+    _assert_blocked_net(info.value)
+    log = _retry_log(tmp_path)
+    assert reason in log
+    assert "KLT_VERIFIED_GCELL_DETOUR" not in log
+    report = tmp_path / ".klt/place-and-route/top_route_congestion.rpt"
+    assert report.stat().st_size > 0
+
+
+@_LIVE_ONLY
+def test_live_fractional_overflow_after_antenna_repair_is_rejected(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PDK", "sky130A")
+    reroute = place_and_route_script.reroute_detour_lines()
+    # Induce the same small overflow only on the independent post-repair
+    # route. The first CUGR route must be accepted before the test can reach it.
+    reroute.insert(1, "  set_global_routing_layer_adjustment met1-met5 0.85")
+    monkeypatch.setattr(place_and_route_script, "reroute_detour_lines", lambda: reroute)
+    request = _live_request(
+        tmp_path,
+        "blocked_gcell_macro_tall.lef",
+        [0, 0, 500, 710],
+        [10, 10, 490, 700],
+        69.0,
+        13.8,
+        max_antenna_repair_iterations=1,
+    )
+
+    with pytest.raises(PlaceAndRouteError) as info:
+        run_place_and_route(request, pdk_variant="sky130A")
+
+    _assert_blocked_net(info.value)
+    log = _retry_log(tmp_path)
+    assert log.count("CUGR congestion report:") == 2
+    assert log.index("KLT_CHECKED_GCELL_DETOUR") < log.index(
+        "KLT_REJECTED_GCELL_DETOUR"
+    )
+    assert "CUGR did not report zero fractional overflow" in log
+    assert "KLT_VERIFIED_GCELL_DETOUR" not in log
 
 
 @_LIVE_ONLY
@@ -232,8 +322,12 @@ def test_live_die_spanning_wall_names_disconnected_net(
     with pytest.raises(PlaceAndRouteError) as info:
         run_place_and_route(request, pdk_variant="sky130A")
 
-    assert info.value.code == BLOCKED_GCELL_CODE
-    block = info.value.details["congestion"]["global_route"]["blocked_gcell_segments"]
+    _assert_blocked_net(info.value)
+
+
+def _assert_blocked_net(error):
+    assert error.code == BLOCKED_GCELL_CODE
+    block = error.details["congestion"]["global_route"]["blocked_gcell_segments"]
     assert block["edge_count"] > 0
     assert [entry["net"] for entry in block["nets"]] == ["n1"]
     assert block["nets"][0]["macros"]["inside_footprint"] == ["u_blk"]

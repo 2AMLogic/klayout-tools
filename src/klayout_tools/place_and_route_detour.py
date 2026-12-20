@@ -24,11 +24,23 @@ def detour_lines(primary_call: str, flags: str) -> list[str]:
     return [
         *helpers.splitlines(),
         "if {[info exists klt_detour_dir]} {",
-        f"  klt_detour $klt_detour_dir{flags}",
+        f"  set klt_detour_flags [list{flags}]",
+        "  klt_detour $klt_detour_dir {*}$klt_detour_flags",
         "} else {",
         "klt_primary_route {",
         primary_call + flags,
         "}",
+        "}",
+    ]
+
+
+def reroute_detour_lines() -> list[str]:
+    # Incremental antenna rerouting reports only integer overflow on the
+    # pinned engine. Run CUGR on the repaired placement to check fractional
+    # overflow on the guides the next detailed-route pass will use.
+    return [
+        "if {[info exists klt_detour_dir]} {",
+        "  klt_route_detour $klt_detour_dir {*}$klt_detour_flags",
         "}",
     ]
 
@@ -107,11 +119,12 @@ def detour_congestion(stdout: str, routed_net_count: int | None) -> dict[str, An
     # Both the CUGR marker check and the FastRoute capacity check passed.
     # CUGR reports fractional resources and via demand. Only its usage
     # percentages are directly comparable to the FastRoute layer table.
-    after_header = stdout.partition("GRT-0130] CUGR congestion report:")[2]
+    after_header = stdout.rpartition("GRT-0130] CUGR congestion report:")[2]
     table = after_header.partition("[INFO")[0]
     number = r"\d+(?:\.\d+)?"
     rows = re.findall(
-        rf"^(\S+)[ \t]+(?:[HV][ \t]+)?(?:{number}[ \t]+){{4}}({number})[ \t]*$",
+        rf"^(\S+)[ \t]+(?:[HV][ \t]+)?(?:{number}[ \t]+){{4}}({number})"
+        rf"(?:(?:[ \t]+{number}){{3}})?[ \t]*$",
         table,
         re.MULTILINE,
     )
