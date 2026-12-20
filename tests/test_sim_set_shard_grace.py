@@ -398,6 +398,9 @@ def test_a_job_that_launches_after_the_request_ends_the_hold(tmp_path, monkeypat
         clock.now += 10.5
         sched._scan_stalled()
         assert sched.results == [None]
+        # A new stall gets its own hold, but cannot replace a live sibling.
+        assert tracker.capacity_retry(1, "launch_refusal") == ([], None)
+        tracker.on_state("job-late", "done")
     assert tracker.capacity_retry(1, "launch_refusal") == (["job-next"], 1)
 
 
