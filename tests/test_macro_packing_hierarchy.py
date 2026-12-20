@@ -3,7 +3,8 @@
 The search saves a ``klt gen-compose`` request for its selected variants.
 The replay is checked independently of the search: instance transforms and
 pin labels are recomputed from the manifest and the source cells, never from
-the search's own report or compose's response.
+the search's own report or compose's response. A flexible group's replay
+(#9985) is held to the same checks, leaf by leaf.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+from itertools import combinations
 
 import klayout.db as kdb
 import pytest
@@ -19,8 +21,9 @@ from helpers import macro_packing_variants as fixtures
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from test_gen_compose import pdk_root as pdk_root
 
-DATA, SEARCH = fixtures.DATA, fixtures.SEARCH
+DATA, SEARCH, INTERLOCK = fixtures.DATA, fixtures.SEARCH, fixtures.INTERLOCK
 LI1, LI1_PIN = fixtures.LI1, fixtures.LI1_PIN
+gap, overlaps = fixtures.gap, fixtures.overlaps
 
 
 @pytest.mark.usefixtures("pdk_isolation")
@@ -57,71 +60,11 @@ def test_saved_request_replays_variants_ports_and_instances(tmp_path, pdk_root, 
 
     # Independent of the search and of compose's report: the stream and the
     # manifest decide every expected transform and pin position.
-    layout = kdb.Layout()
-    layout.read(str(tmp_path / "request.gds"))
-    top = layout.top_cell()
-    assert top.name == "matched-pair-parent"
-    source = kdb.Layout()
-    source.read(str(DATA / "variants.gds"))
-    labels = {}
-    for layer in layout.layer_indexes():
-        for shape in top.shapes(layer).each():
-            if shape.is_text():
-                info = layout.get_info(layer)
-                labels[shape.text.string] = (
-                    shape.text.trans.disp.x,
-                    shape.text.trans.disp.y,
-                    (info.layer, info.datatype),
-                )
-    placed = {}
-    for inst in top.each_inst():
-        block, cell_name = inst.cell.name.split("__", 1)
-        variant = next(
-            s
-            for s in fixtures.shapes(doc, block)
-            if s["layout"]["cell_name"] == cell_name
-        )
-        assert variant["name"] == result["variants"][block]
-        signs = fixtures.signs(variant["orientations"][0])
-        assert inst.trans * kdb.Vector(1, 0) == kdb.Vector(signs[0], 0)
-        assert inst.trans * kdb.Vector(0, 1) == kdb.Vector(0, signs[1])
-        box = source.cell(cell_name).bbox()
-        assert (box.width(), box.height()) == (
-            variant["width_nm"],
-            variant["height_nm"],
-        )
-        target = result["placement"]["target_bbox_um"][block]
-        lower = (round(target["x"] * 1000), round(target["y"] * 1000))
-        assert inst.trans.disp == kdb.Vector(
-            lower[0] - min(signs[0] * box.left, signs[0] * box.right),
-            lower[1] - min(signs[1] * box.bottom, signs[1] * box.top),
-        )
-        assert (inst.bbox().left, inst.bbox().bottom) == lower
-        # The matched group stays whole: its leaves sit where the variant declares.
-        assert fixtures.leaf_boxes(inst.cell) == fixtures.declared_leaves(variant)
-        placed[block] = (variant, signs, lower)
-    assert set(placed) == {"pad", "pair"}
-
-    assert len(result["pins"]) == len(doc["pins"])
-    for pin, claim in zip(doc["pins"], result["pins"], strict=True):
-        variant, signs, lower = placed[pin["block"]]
-        port = next(p for p in variant["ports"] if p["name"] == pin["port"])
-        offset = (
-            variant["width_nm"] - port["x_nm"] if signs[0] < 0 else port["x_nm"],
-            variant["height_nm"] - port["y_nm"] if signs[1] < 0 else port["y_nm"],
-        )
-        expected = (lower[0] + offset[0], lower[1] + offset[1])
-        assert labels[pin["net"]] == (*expected, LI1_PIN)
-        assert (round(claim["x_um"] * 1000), round(claim["y_um"] * 1000)) == expected
-        assert claim["layer"] == {"layer": LI1[0], "datatype": LI1[1]}
-        assert claim["direction_deg"] == fixtures.facing(port["direction_deg"], signs)
-        composed = next(p for p in report["ports"] if p["name"] == pin["net"])
-        assert (composed["block"], composed["port"]) == (pin["block"], pin["port"])
-        assert (
-            round(composed["x_um"] * 1000),
-            round(composed["y_um"] * 1000),
-        ) == expected
-        assert composed["direction_deg"] == claim["direction_deg"]
+    stream = fixtures.check_stream(tmp_path, doc, result, "matched-pair-parent")
+    assert set(stream["placed"]) == {"pad", "pair"}
+    # The matched group stays whole: its leaves sit where the variant declares.
+    assert stream["placed"]["pair"][3] == [(0, 30, 20, 50), (30, 30, 50, 50)]
+    fixtures.check_pins(doc, result, report, stream)
 
 
 def test_request_resolves_relative_layout_paths_against_the_manifest(tmp_path):
@@ -184,16 +127,29 @@ def test_replay_refuses_what_it_cannot_place(tmp_path):
     assert "measures 20 x 50 nm, not the declared 50 x 20 nm" in proc.stderr
 
 
-def test_layout_fixture_matches_its_manifest_and_generator(tmp_path):
-    doc = fixtures.document()
-    gds = DATA / "variants.gds"
+@pytest.mark.parametrize(
+    ("case", "gds", "generator"),
+    [
+        (fixtures.CASE, DATA / "variants.gds", "make_variants.py"),
+        *[
+            (
+                INTERLOCK / f"{stem}-case.json",
+                INTERLOCK / "interlock.gds",
+                "make_interlock.py",
+            )
+            for stem in ("interlock", "snug", "exchange")
+        ],
+    ],
+)
+def test_layout_fixture_matches_its_manifest_and_generator(
+    tmp_path, case, gds, generator
+):
+    doc = fixtures.document(case, gds)
     assert hashlib.sha256(gds.read_bytes()).hexdigest() == doc["source"]["sha256"]
-    spec = importlib.util.spec_from_file_location(
-        "make_variants", DATA / "make_variants.py"
-    )
+    spec = importlib.util.spec_from_file_location(gds.stem, gds.with_name(generator))
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
-    regenerated = tmp_path / "variants.gds"
+    regenerated = tmp_path / gds.name
     generator.write(regenerated)
     for path in (gds, regenerated):
         layout = kdb.Layout()
@@ -215,3 +171,56 @@ def test_layout_fixture_matches_its_manifest_and_generator(tmp_path):
                     any(pad.contains(port["x_nm"], port["y_nm"]) for pad in pads)
                     for port in shape["ports"]
                 )
+
+
+@pytest.mark.usefixtures("pdk_isolation")
+def test_saved_request_replays_interlocked_alternatives(tmp_path, pdk_root, capsys):
+    """A flexible group's replay is read back leaf by leaf (#9985)."""
+    from klayout_tools.cli import main
+
+    doc = fixtures.interlock()
+    doc["pdk"] = {"variant": "sky130A", "root": str(pdk_root)}
+    case = fixtures.manifest(tmp_path / "case.json", doc)
+    request_path = tmp_path / "request.json"
+    result = fixtures.search(
+        case, "--work-limit", 64, "--compose-request", request_path
+    )
+    saved = json.loads(request_path.read_text())
+    assert saved["placement"] == result["placement"]
+    assert [
+        (b["id"], b["cell"]["cell_name"], b["orientation"]) for b in saved["blocks"]
+    ] == [
+        ("ana", "ana_pair_small", "none"),
+        ("ctl", "ctl_open_tl", "none"),
+        ("dll", "dll_b", "mirror_x"),
+    ]
+    assert main(["gen-compose", str(request_path), "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["warnings"] == []
+
+    # The stream, not the search: the mirrored alternatives are the cells
+    # written, each leaf sits where its declaration puts it after the
+    # orientation, and the written leaves keep the clearance inside the core.
+    stream = fixtures.check_stream(tmp_path, doc, result, "interlock")
+    placed = stream["placed"]
+    assert [placed["dll"][3], placed["ctl"][3]] == [
+        [(0, 32, 10, 52), (0, 52, 30, 62)],
+        [(12, 30, 42, 40), (32, 42, 42, 62)],
+    ]
+    for a, b in combinations(placed.values(), 2):
+        assert overlaps(a[4], b[4])
+    assert (
+        min(
+            gap(x, y)
+            for p, q in combinations(placed.values(), 2)
+            for x in p[3]
+            for y in q[3]
+        )
+        == 2
+    )
+    assert all(
+        0 <= a and 0 <= b and c <= 62 and d <= 62
+        for entry in placed.values()
+        for a, b, c, d in entry[3]
+    )
+    fixtures.check_pins(doc, result, report, stream)

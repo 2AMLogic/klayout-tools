@@ -245,8 +245,13 @@ def test_benchmark_smoke_checks_the_published_inputs(monkeypatch):
             assert recorded["verification"]["open_fraction"] <= 0.03
 
 
-LOADERS = ("macro_packing_case", "macro_packing_variants", "macro_packing_hierarchy")
-MACRO_PACKING = ("verify_macro_packing", "search_macro_packing", *LOADERS)
+SIBLINGS = (
+    "macro_packing_case",
+    "macro_packing_variants",
+    "macro_packing_hierarchy",
+    "macro_packing_refine",
+)
+MACRO_PACKING = ("verify_macro_packing", "search_macro_packing", *SIBLINGS)
 DIGEST_ENTRIES = {
     "verifier_sha256": "verify_macro_packing",
     "search_sha256": "search_macro_packing",
@@ -259,7 +264,11 @@ def test_benchmark_digests_cover_the_sibling_import_graph(monkeypatch):
 
     published = [
         json.loads(path.read_text())
-        for path in (DATA / "results.json", DATA / "cryochar/results.json")
+        for path in (
+            DATA / "results.json",
+            DATA / "cryochar/results.json",
+            DATA / "interlock/results.json",
+        )
     ]
     members = {
         "verify_macro_packing": {
@@ -279,8 +288,8 @@ def test_benchmark_digests_cover_the_sibling_import_graph(monkeypatch):
         )
 
 
-@pytest.mark.parametrize("edited", LOADERS)
-def test_loader_edit_moves_each_digest_whose_entry_imports_it(
+@pytest.mark.parametrize("edited", SIBLINGS)
+def test_sibling_edit_moves_each_digest_whose_entry_imports_it(
     tmp_path, monkeypatch, edited
 ):
     monkeypatch.syspath_prepend(str(CLI.parent))

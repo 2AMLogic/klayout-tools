@@ -4,8 +4,10 @@
 shares, and the declarations a footprint may carry beyond its own rectangle:
 :class:`Variant`, each a realizable rectangle with the layout that realizes
 it, its allowed compose transforms, its pin geometry (:class:`Port`) and the
-rectangles its leaves occupy (:class:`Leaf`). ``macro_packing_case.py`` builds
-the case model on these and re-exports every name.
+rectangles its leaves occupy (:class:`Leaf`). :func:`oriented` moves a leaf or
+a port inside its variant's rectangle under the variant's orientation, which
+is how a flexible group's leaves are read (#9985). ``macro_packing_case.py``
+builds the case model on these and re-exports every name.
 
 Standard library only, like the verifier: ``python3
 scripts/verify_macro_packing.py`` runs from a clean checkout with a bare
@@ -20,6 +22,11 @@ from typing import Any
 
 #: The name of a footprint's own rectangle among its variants.
 DEFAULT_VARIANT = "default"
+#: The compose orientations that negate a local x, respectively a local y.
+FLIPS_X = ("mirror_x", "rotate_180")
+FLIPS_Y = ("mirror_y", "rotate_180")
+#: Every compose orientation: each keeps an axis-aligned rectangle's spans.
+ORIENTATIONS = ("none", "mirror_x", "mirror_y", "rotate_180")
 
 
 class InputError(Exception):
@@ -40,6 +47,10 @@ class Rect:
     @property
     def area(self) -> int:
         return (self.x1 - self.x0) * (self.y1 - self.y0)
+
+    def moved(self, dx: int, dy: int) -> Rect:
+        """The rectangle translated by ``(dx, dy)``."""
+        return Rect(self.x0 + dx, self.y0 + dy, self.x1 + dx, self.y1 + dy)
 
 
 @dataclass(frozen=True)
@@ -77,7 +88,8 @@ class Variant:
     orientations: tuple[str, ...] = ("none",)
     layout: dict[str, Any] | None = None
     ports: tuple[Port, ...] = ()
-    leaves: tuple[Leaf, ...] = ()
+    # A sealed alternative can omit geometry while retaining its default inventory.
+    leaves: tuple[Leaf, ...] | None = None
 
 
 # --- validators ----------------------------------------------------------------
@@ -128,6 +140,17 @@ def _rectangle(value: Any, where: str, code: str = "invalid_rectangle") -> Rect:
 
 def _outside(at: str, name: str, width: int, height: int) -> str:
     return f"{at} ('{name}') lies outside the {width} x {height} nm rectangle"
+
+
+def oriented(rect: Rect, width: int, height: int, orientation: str) -> Rect:
+    """A rectangle inside a ``width x height`` variant, after ``orientation``.
+
+    The compose orientations only flip signs, so a rectangle keeps its spans
+    whatever the layout cell's own origin is.
+    """
+    x = width - rect.x1 if orientation in FLIPS_X else rect.x0
+    y = height - rect.y1 if orientation in FLIPS_Y else rect.y0
+    return Rect(x, y, x + rect.x1 - rect.x0, y + rect.y1 - rect.y0)
 
 
 # --- variant declarations ------------------------------------------------------
@@ -188,10 +211,10 @@ def _ports(value: Any, where: str, width: int, height: int) -> tuple[Port, ...]:
     return tuple(out)
 
 
-def _leaves(value: Any, where: str, width: int, height: int) -> tuple[Leaf, ...]:
-    """Occupied rectangles, each inside the variant's rectangle."""
+def _leaves(value: Any, where: str, width: int, height: int) -> tuple[Leaf, ...] | None:
+    """Declared rectangles, or None when the shape omits leaf metadata."""
     if value is None:
-        return ()
+        return None
     if not isinstance(value, list):
         _fail("invalid_leaves", f"{where}.leaves must be an array")
     out = []
