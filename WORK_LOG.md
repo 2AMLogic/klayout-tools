@@ -11,6 +11,26 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-20
 
+- **PR #10024**: fix(sim): stop reading #branch current vectors as step references
+- **PR #10013**: feat: bound local OpenROAD stages with a request timeout
+- **PR #10021**: fix: name failing antenna repair and keep its congestion report
+- **PR #10020**: test: count a collected zombie as gone in OpenROAD teardown checks
+- **PR #9999**: feat(sim): submit a split deck list for --attach without blocking
+- **PR #10006**: fix: re-presign a refused artifact put upload once, naming the object
+- **PR #10016**: fix: refuse routes through fully blocked GCells and name the nets
+- **PR #10014**: feat: configure global routing capacity and clock layers
+- **PR #10003**: fix(drc): disclose the unmodeled sg13g2 DRM rule families by id
+- **PR #10007**: perf: take the macro-packing core-area proof once in the driver
+- **Issue #10022** (closed): `klt sim` refuses a measurement that names a hierarchical branch-current vector
+- **Issue #10011** (closed): place-and-route: optional wall-clock bound for local OpenROAD stages
+- **Issue #10015** (closed): place-and-route: repair_antennas fails the route stage with opaque ODB-0269 / GRT-0232 on a macro with interior-blocked pins
+- **Issue #10017** (closed): Test flake in OpenROAD stuck-driver teardown on Python 3.10
+- **Issue #9978** (closed): sim decks (split): support --submit-only and fresh-client --attach for a split deck list
+- **Issue #10023** (closed): CI flake: Python 3.13 hosted runner disconnects during pytest
+- **Issue #10001** (closed): klt artifact put: one rejected presigned PUT (HTTP 403 AccessDenied) fails the whole batch, names no object and is not retried
+- **Issue #10009** (closed): place-and-route: expose global-routing capacity adjustments and clock layer range
+- **Issue #9998** (closed): sg13g2 curated deck: Passiv, seal-ring, metal-slit, antenna, ThickGateOxide, HV gate-length and density rules are neither modelled nor disclosed
+- **Issue #10000** (closed): Macro packing: use one core-area proof for the case and its assignments
 - **PR #9991**: feat: refine macro floorplans across flexible group boundaries
 - **Issue #9985** (closed): [Epic #8890] Phase 3: refine floorplans across flexible group boundaries
 

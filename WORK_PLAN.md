@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-20T02:44:55Z (snapshot; compare against live labels)_
+_Generated: 2026-12-20T08:15:26Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,30 +42,31 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
-- **#9978**: sim decks (split): support --submit-only and fresh-client --attach for a split deck list
+- **#9979**: sim decks (split): resume --submit-only from a partially launched shard map, reusing the corner contract
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs
-- **#9998**: sg13g2 curated deck: Passiv, seal-ring, metal-slit, antenna, ThickGateOxide, HV gate-length and density rules are neither modelled nor disclosed
-- **#10000**: Macro packing: use one core-area proof for the case and its assignments
-- **#10001**: klt artifact put: one rejected presigned PUT (HTTP 403 AccessDenied) fails the whole batch, names no object and is not retried
 - **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them
-- **#10009**: place-and-route: expose global-routing capacity adjustments and clock layer range
+- **#10004**: [Epic #8890] Phase 4: model routing space and pin access in packing search
 - **#10010**: place-and-route: diagnose excluded standard-cell pin access before detailed routing
-- **#10011**: place-and-route: optional wall-clock bound for local OpenROAD stages
+- **#10026**: klt sim: options.waveform_vectors cannot name a .save @dev[param] device current, and the failed write is silent (waveform: null, status pass, no diagnostic)
+- **#10029**: klt netlist: stock devices/ symbols are unresolved with a resolved PDK and no project rcfile
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
-- **#9999**: feat(sim): submit a split deck list for --attach without blocking
-- **#10003**: fix(drc): disclose the unmodeled sg13g2 DRM rule families by id
-- **#10006**: fix: re-presign a refused artifact put upload once, naming the object
+- **#10018**: feat: model routing space and pin access in the macro-packing search
+- **#10019**: feat: warn when the signal range closes standard-cell pin access
+- **#10025**: fix: verify global routing detours around blocked macro interiors
+- **#10027**: feat: resume partially launched split deck submissions
+- **#10028**: fix: sim waveform_vectors accepts device currents; failed writes warn
+- **#10030**: fix(netlist): add xschem's stock devices library to the search path
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#10007**: perf: take the macro-packing core-area proof once in the driver — closes #10000
+_None._
 
 ## Proposed
 
@@ -93,19 +94,16 @@ Issues carrying `loom:curated`.
 - **#9786**: Recover and resume curated DRC results after a batch timeout *(curated)* *(held)*
 - **#9904**: Split deck lists have no async submit, and shards waiting on slice capacity log nothing *(curated)* *(held)*
 - **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
-- **#9978**: sim decks (split): support --submit-only and fresh-client --attach for a split deck list *(curated)*
+- **#9979**: sim decks (split): resume --submit-only from a partially launched shard map, reusing the corner contract *(curated)*
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs *(curated)*
-- **#9998**: sg13g2 curated deck: Passiv, seal-ring, metal-slit, antenna, ThickGateOxide, HV gate-length and density rules are neither modelled nor disclosed *(curated)*
-- **#10001**: klt artifact put: one rejected presigned PUT (HTTP 403 AccessDenied) fails the whole batch, names no object and is not retried *(curated)*
 - **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(curated)*
-- **#10009**: place-and-route: expose global-routing capacity adjustments and clock layer range *(curated)*
 - **#10010**: place-and-route: diagnose excluded standard-cell pin access before detailed routing *(curated)*
-- **#10011**: place-and-route: optional wall-clock bound for local OpenROAD stages *(curated)*
+- **#10026**: klt sim: options.waveform_vectors cannot name a .save @dev[param] device current, and the failed write is silent (waveform: null, status pass, no diagnostic) *(curated)*
+- **#10029**: klt netlist: stock devices/ symbols are unresolved with a resolved PDK and no project rcfile *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
-- **#10004**: [Epic #8890] Phase 4: model routing space and pin access in packing search *(architect)*
 - **#10005**: [Epic #8890] Phase 4: validate candidate floorplans through real routing *(architect)* *(held)*
 
 ## Epics
@@ -121,11 +119,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 10 |
-| Held, no other bucket | 27 |
-| PRs awaiting review | 4 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 30 |
-| Architect / Hermit proposals | 3 |
+| In Progress (`loom:building`) | 8 |
+| Held, no other bucket | 26 |
+| PRs awaiting review | 7 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 28 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
