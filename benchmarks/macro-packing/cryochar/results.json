@@ -4,7 +4,7 @@
   "terminals": 3472,
   "pins_sha256": "e3ba277a70a864f5694a18b7a786aba89632c7321a3b08fbc273b7f9d12035f8",
   "runner_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
-  "search_sha256": "15b268798b00c4afe9d342a227676fa7ff37ef392fa5eb7e17f33cf5ff0e9daf",
+  "search_sha256": "39011889dd9121584f4f577ec58fa6a35fb6e4c387d8a0b85b48e8ef41c6bcd8",
   "column_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
   "verifier_sha256": "16cffd1d4644beb681b1c7182fc12d40251dbcefbf20e5c1417e54dbe58a7419",
   "rows": [
@@ -16,7 +16,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 3143137,
+      "elapsed_ns": 3024326,
       "outcome": "budget_exhausted",
       "best_trial": null,
       "verification": null,
@@ -282,7 +282,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 3029976,
+      "elapsed_ns": 2989945,
       "outcome": "verified_geometry",
       "best_trial": 0,
       "verification": {
@@ -331,7 +331,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 13514870389,
+      "elapsed_ns": 6023339467,
       "outcome": "budget_exhausted",
       "best_trial": 1873,
       "verification": {
@@ -613,7 +613,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 11761934130,
+      "elapsed_ns": 5765793511,
       "outcome": "verified_geometry",
       "best_trial": 1580,
       "verification": {
@@ -662,7 +662,7 @@
       "initial": "expanded_witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 11188621762,
+      "elapsed_ns": 5809256892,
       "outcome": "verified_geometry",
       "best_trial": 1580,
       "verification": {
@@ -711,7 +711,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 1902287959,
+      "elapsed_ns": 1156431378,
       "outcome": "verified_geometry",
       "best_trial": 1791,
       "verification": {
@@ -760,7 +760,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 3142972,
+      "elapsed_ns": 2100072,
       "outcome": "budget_exhausted",
       "best_trial": null,
       "verification": null,
@@ -946,7 +946,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 0,
-      "elapsed_ns": 2981885,
+      "elapsed_ns": 2159464,
       "outcome": "verified_geometry",
       "best_trial": 0,
       "verification": {
@@ -995,7 +995,7 @@
       "initial": "column",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 10469764674,
+      "elapsed_ns": 5957349928,
       "outcome": "budget_exhausted",
       "best_trial": 1993,
       "verification": {
@@ -1197,7 +1197,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 10059038254,
+      "elapsed_ns": 5666617841,
       "outcome": "verified_geometry",
       "best_trial": 1,
       "verification": {
@@ -1246,7 +1246,7 @@
       "initial": "expanded_witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 10015311823,
+      "elapsed_ns": 5645863651,
       "outcome": "verified_geometry",
       "best_trial": 1,
       "verification": {
@@ -1295,7 +1295,7 @@
       "initial": "witness",
       "seed": 9278,
       "work_limit": 2048,
-      "elapsed_ns": 1929875146,
+      "elapsed_ns": 1197129265,
       "outcome": "verified_geometry",
       "best_trial": 0,
       "verification": {

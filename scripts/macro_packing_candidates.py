@@ -36,6 +36,11 @@ class Candidate:
     attempts: int
     plan: VariantPlan | None = None
 
+    def same_placement(self, other: Candidate) -> bool:
+        selection = self.plan.selection if self.plan else None
+        other_selection = other.plan.selection if other.plan else None
+        return self.rows == other.rows and selection == other_selection
+
 
 def offer(
     pool: list[tuple[tuple, Candidate]],
@@ -45,10 +50,10 @@ def offer(
 ) -> None:
     """Keep a legal placement among the best ``limit`` by ``rank``, best first.
 
-    A placement already kept is not kept twice, and of two with one rank the
-    earlier occurrence stays.
+    A placement with the same variant selection is kept once. Of two with
+    one rank the earlier occurrence stays.
     """
-    if limit <= 0 or any(kept.rows == candidate.rows for _, kept in pool):
+    if limit <= 0 or any(kept.same_placement(candidate) for _, kept in pool):
         return
     index = len(pool)
     while index > 0 and rank < pool[index - 1][0]:

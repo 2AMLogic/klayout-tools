@@ -77,11 +77,14 @@ def _frame(case: Case, rng: random.Random, trial: int) -> Rect:
         return case.core
     # Without a hard outline, use a finite trial bin. Include absolute anchors
     # and keepouts, with room to try either side of them across restarts.
+    # Include routing clearances and room for access on both sides.
     reserved = [*case.regions.values(), *case.routing.corridors.values()]
     xs = [0, *(p[0] for p in case.fixed.values()), *(r.x0 for r in reserved)]
     ys = [0, *(p[1] for p in case.fixed.values()), *(r.y0 for r in reserved)]
-    width = sum(fp.width + case.clearance for fp in case.footprints.values())
-    height = sum(fp.height + case.clearance for fp in case.footprints.values())
+    spacing = max([case.clearance, *(c.clearance for c in case.routing.channels)])
+    spacing += 2 * (case.routing.access or 0)
+    width = sum(fp.width + spacing for fp in case.footprints.values())
+    height = sum(fp.height + spacing for fp in case.footprints.values())
     xmax = max([*xs, *(r.x1 for r in reserved)])
     ymax = max([*ys, *(r.y1 for r in reserved)])
     x = min(xs) - (rng.randrange(width + 1) if trial % 4 == 2 else 0)
@@ -228,6 +231,7 @@ def _search_fixed(
         offer(pool, rank, Candidate(ordered, verdict, trial), candidates)
         if best_key is None or key < best_key:
             best_key = key
+            result.best_rank = rank
             result.rows = ordered
             result.verification = verdict
             result.best_trial = trial

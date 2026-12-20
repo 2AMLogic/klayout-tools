@@ -64,7 +64,7 @@ def test_search_reports_a_bounded_set_of_distinct_legal_candidates(monkeypatch):
     assert (result["outcome"], result["candidate_limit"]) == ("verified_geometry", 8)
     kept = result["candidates"]
     assert len(kept) == 8
-    assert len({json.dumps(c["placement"]) for c in kept}) == len(kept)
+    assert len({json.dumps([c["variants"], c["placement"]]) for c in kept}) == len(kept)
     for candidate in kept:
         assert set(candidate) == CANDIDATE_KEYS
         verdict = oracle.verify(case, _rows(doc, candidate))
@@ -214,3 +214,187 @@ def test_a_corridor_is_off_limits_though_a_footprint_may_touch_it(monkeypatch):
     slid = refine.slide(declared, [oracle.Placement("a", 0, 8, 6, 6)], vertical=True)
     assert _at(slid)["a"] == (0, 5)
     assert oracle.verify(declared, slid)["violations"] == []
+
+
+@pytest.mark.parametrize("work_limit", [0, 64])
+@pytest.mark.parametrize("limit", [1, 8])
+def test_same_size_variant_winner_is_first_and_replayable(
+    tmp_path, monkeypatch, work_limit, limit
+):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    import verify_macro_packing as oracle
+
+    leaves = [
+        {"id": "one", "rect_nm": [0, 0, 2, 2]},
+        {"id": "two", "rect_nm": [8, 8, 10, 10]},
+    ]
+    doc = {
+        "schema_version": 1,
+        "case_id": "same-size",
+        "units": "nm",
+        "core_nm": [0, 0, 10, 10],
+        "regions_nm": {},
+        "clearance_nm": 0,
+        "target": {"open_fraction_max": [1, 2]},
+        "footprints": {
+            "group": {
+                "kind": "flexible_group",
+                "flexible": True,
+                "width_nm": 10,
+                "height_nm": 10,
+                "leaves": leaves,
+                "variants": [
+                    {
+                        "name": "compact",
+                        "width_nm": 10,
+                        "height_nm": 10,
+                        "leaves": [leaves[0], {"id": "two", "rect_nm": [2, 0, 4, 2]}],
+                    }
+                ],
+            }
+        },
+        "fixed_nm": {"group": [0, 0]},
+    }
+    path = fixtures.manifest(tmp_path / "group.json", doc)
+    result = fixtures.search(path, "--work-limit", work_limit, "--candidates", limit)
+    assert result["variants"] == {"group": "compact"}
+    assert result["outcome"] == "verified_geometry"
+    kept = result["candidates"]
+    assert len(kept) == min(limit, 2)
+    assert kept[0]["variants"] == result["variants"]
+    assert kept[0]["placement"] == result["placement"]
+    if limit == 8:
+        assert kept[1]["variants"] == {"group": "default"}
+        assert kept[1]["placement"] == result["placement"]
+    case = oracle.load_case(path)
+    for candidate in kept:
+        assert oracle.verify(case, _rows(doc, candidate)) == candidate["verification"]
+    assert kept[0]["verification"] == result["verification"]
+
+
+@pytest.mark.parametrize("sides", [("bottom",), ("bottom", "left")])
+@pytest.mark.parametrize("corridor", [False, True])
+def test_search_fits_one_open_side_in_the_only_access_space(
+    monkeypatch, sides, corridor
+):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    from dataclasses import replace
+
+    import macro_packing_refine as refine
+    import search_macro_packing as search
+    import verify_macro_packing as oracle
+
+    block = _block("a", 10, 10, sides)
+    corridors = {"breakout": oracle.Rect(0, 0, 10, 2)} if corridor else {}
+    case = replace(
+        _case((0, 0, 10, 12), {"a": block}, _routing(access=2, corridors=corridors)),
+        clearance=0,
+    )
+    legal = [oracle.Placement("a", 0, 2, 10, 10)]
+    assert oracle.verify(case, legal)["geometry_legal"]
+    placed = search.search(case, seed=9278, work_limit=64)
+    assert placed.rows == legal
+    assert placed.verification == oracle.verify(case, legal)
+    assert refine.slide(case, legal, vertical=False) == legal
+    assert refine.slide(case, legal, vertical=True) == legal
+
+
+def test_outline_free_frame_includes_channel_distance(monkeypatch):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    from fractions import Fraction
+
+    import macro_packing_routing as routing
+    import search_macro_packing as search
+    import verify_macro_packing as oracle
+
+    case = oracle.Case(
+        "space",
+        None,
+        {},
+        0,
+        (1, 1),
+        {name: _block(name, 1, 1) for name in ("a", "b")},
+        aspect=(Fraction(1, 1000), Fraction(1000)),
+        routing=_routing(channels=(routing.Channel("bus", ("a", "b"), 100),)),
+    )
+    result = search.search(case, seed=9278, work_limit=64)
+    assert result.rows
+    assert result.verification == oracle.verify(case, result.rows)
+    assert result.verification["geometry_legal"]
+
+
+def test_placed_pin_can_keep_either_side_during_compaction(monkeypatch):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    from dataclasses import replace
+
+    import macro_packing_refine as refine
+    import verify_macro_packing as oracle
+
+    pinned = _block("a", 4, 4, ("left", "right"))
+    case = replace(
+        _case(
+            (0, 0, 14, 9),
+            {"a": pinned, "b": _block("b", 2, 2)},
+            _routing(access=2),
+            fixed={"a": (5, 5)},
+        ),
+        clearance=0,
+    )
+    initial = [oracle.Placement("a", 5, 5, 4, 4), oracle.Placement("b", 12, 3, 2, 2)]
+    slid = refine.slide(case, initial, vertical=False)
+    assert _at(slid)["b"] == (5, 3)
+    assert oracle.verify(case, slid)["geometry_legal"]
+
+
+@pytest.mark.parametrize("clearance", [0, 2])
+def test_access_windows_can_overlap_each_other_and_clearance_bands(
+    monkeypatch, clearance
+):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    from dataclasses import replace
+
+    import macro_packing_refine as refine
+    import verify_macro_packing as oracle
+
+    blocks = {"a": _block("a", 10, 10, ("top",)), "b": _block("b", 10, 10, ("bottom",))}
+    case = replace(
+        _case((0, 0, 10, 22), blocks, _routing(access=2), fixed={"a": (0, 0)}),
+        clearance=clearance,
+    )
+    anchors = [oracle.Placement("a", 0, 0, 10, 10)]
+    placed = refine.maxrects(case, case.core, anchors, ["b"], 0)
+    assert _at(placed) == {"a": (0, 0), "b": (0, 12)}
+    assert oracle.verify(case, placed)["geometry_legal"]
+
+
+def test_footprint_may_touch_corridor_on_its_padded_side(monkeypatch):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    import macro_packing_refine as refine
+    import verify_macro_packing as oracle
+
+    case = _case(
+        (0, 0, 10, 12),
+        {"a": _block("a", 10, 10, ("top",))},
+        _routing(access=2, corridors={"rail": oracle.Rect(0, 10, 10, 12)}),
+    )
+    placed = refine.maxrects(case, case.core, [], ["a"], 0)
+    assert _at(placed) == {"a": (0, 0)}
+    assert oracle.verify(case, placed)["geometry_legal"]
+
+
+def test_later_footprint_may_cover_one_of_a_placed_pins_sides(monkeypatch):
+    monkeypatch.syspath_prepend(str(fixtures.SCRIPTS))
+    from dataclasses import replace
+
+    import macro_packing_refine as refine
+    import verify_macro_packing as oracle
+
+    blocks = {"a": _block("a", 6, 6, ("bottom", "right")), "b": _block("b", 10, 6)}
+    case = replace(
+        _case((0, 0, 16, 16), blocks, _routing(access=5), fixed={"a": (4, 10)}),
+        clearance=0,
+    )
+    anchors = [oracle.Placement("a", 4, 10, 6, 6)]
+    rows = refine.maxrects(case, case.core, anchors, ["b"], 0)
+    assert _at(rows)["b"] == (0, 0)
+    assert oracle.verify(case, rows)["geometry_legal"]

@@ -115,21 +115,24 @@ All lengths are integer nanometres in the case's frame.
   without a core a window is not bounded. Otherwise the violation is
   `pin_access`, naming the `port` and its placed `sides`.
 
-The placer reserves corridors and placed windows in its free space, holds a
-channel's partner at the channel's clearance on every side, and treats a
-rectangle with access sides as a pattern with its windows, anchored by the
-rectangle or by a window. The slide stops a block at a channel's clearance,
-at a corridor's edge and at the edge of any window, its own or another's.
-Left of or below a corridor the placer still keeps the block's own
-clearance, where the oracle lets it touch; the oracle alone decides. A case
-that declares none of this is placed exactly as before.
+The placer reserves occupied rectangles and corridors in free space and
+holds a channel's partner at the channel's clearance on every side. A pin
+keeps its permitted sides as alternatives, and the placement may anchor to
+an edge of a window or a rectangle. A new footprint must leave at least one
+reachable side of every placed pin. Windows may overlap other windows,
+clearance bands and corridors. The slide chooses a reachable side per pin
+that allows the translation while preserving access. An outline-free
+search includes declared channel widths and access depths in its trial
+frames. A case that declares none of this retains its previous placement
+behavior.
 
 ## Candidates
 
 Beside its best placement the search reports `candidates`, at most
 `MAX_CANDIDATES` = 8 and fewer with `--candidates N`: the reported placement
 first, then the next best distinct legal ones, a target hit before a denser
-miss. Each carries `attempts_to_best`, the `variants` it selected, its
+miss. Two candidates at the same coordinates are distinct when their
+variant selections differ. Each carries `attempts_to_best`, the `variants` it selected, its
 `orientations` and explicit `placement`, the geometry `verification` and the
 transformed `pins`. Nothing is routed: `outcome` stays `verified_geometry`,
 and a routed verdict is the second increment's to add.

@@ -64,6 +64,7 @@ class SearchResult:
     proof: str | None = None
     plan: VariantPlan | None = None
     attempts_to_best: int | None = None
+    best_rank: tuple | None = None
     #: ``(rank, candidate)`` best first, within one assignment before
     #: :func:`search` merges them.
     candidates: list[tuple[tuple, Candidate]] = field(default_factory=list)
@@ -240,7 +241,10 @@ def _candidates(
     if reported is None:
         return []
     assert reported[1].plan is not None
-    ordered = [reported, *(entry for entry in kept if entry is not reported)]
+    ordered = [
+        reported,
+        *(entry for entry in kept if not entry[1].same_placement(reported[1])),
+    ]
     out = []
     for rank, candidate in ordered[:limit]:
         assert candidate.plan is not None
@@ -303,14 +307,13 @@ def search(
             assert result.best_trial is not None
             result.attempts_to_best = spent + result.best_trial
             best = (result, plan)
-            reported = next(
-                (
-                    entry
-                    for entry in kept
-                    if entry[1].attempts == result.attempts_to_best
-                    and entry[1].rows == result.rows
+            assert result.verification is not None
+            assert result.best_rank is not None
+            reported = (
+                result.best_rank,
+                Candidate(
+                    result.rows, result.verification, result.attempts_to_best, plan
                 ),
-                None,
             )
         spent += budget[index]
     if proven == len(assignments):

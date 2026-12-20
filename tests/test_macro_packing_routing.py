@@ -341,22 +341,31 @@ def test_corridors_join_the_area_proof_and_the_outcomes_stay_distinct(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("routing", "code"),
+    ("routing", "code", "message"),
     [
-        ([], "invalid_routing"),
-        ({"access_nm": 0}, "invalid_routing"),
-        ({"channel": []}, "invalid_routing"),
-        ({"access_nm": 3.5}, "invalid_routing"),
-        ({"corridors_nm": {"c": [0, 5, 4]}}, "invalid_routing"),
-        ({"corridors_nm": {"c": [0, 4, 44, 30]}}, "invalid_routing"),
-        ({"corridors_nm": {"c": [0, 4, 4, 30], "d": [0, 6, 6, 8]}}, "invalid_routing"),
+        ([], "invalid_routing", "routing must be an object"),
+        ({"access_nm": 0}, "invalid_routing", "access_nm must be a positive integer"),
+        ({"channel": []}, "invalid_routing", "no field 'channel'"),
+        ({"access_nm": 3.5}, "invalid_routing", "access_nm must be a positive integer"),
+        (
+            {"corridors_nm": {"c": [0, 5, 4]}},
+            "invalid_routing",
+            "must be [x0, y0, x1, y1]",
+        ),
+        (
+            {"corridors_nm": {"c": [0, 4, 44, 30]}},
+            "invalid_routing",
+            "lies outside the core",
+        ),
         (
             {"channels": [{"name": "bus", "between": ["pa"], "clearance_nm": 6}]},
             "invalid_routing",
+            "between must name two footprints",
         ),
         (
             {"channels": [{"name": "bus", "between": ["pa", "pa"], "clearance_nm": 6}]},
             "invalid_routing",
+            "channels a footprint to itself",
         ),
         (
             {
@@ -365,6 +374,7 @@ def test_corridors_join_the_area_proof_and_the_outcomes_stay_distinct(tmp_path):
                 ]
             },
             "invalid_routing",
+            "names unknown footprint 'nope'",
         ),
         (
             {
@@ -373,6 +383,7 @@ def test_corridors_join_the_area_proof_and_the_outcomes_stay_distinct(tmp_path):
                 ]
             },
             "invalid_routing",
+            "clearance_nm must be >= 0",
         ),
         (
             {
@@ -382,23 +393,32 @@ def test_corridors_join_the_area_proof_and_the_outcomes_stay_distinct(tmp_path):
                 ]
             },
             "invalid_routing",
+            "repeats a channel name",
         ),
         (
             {"channels": [{"between": ["pa", "pb"], "clearance_nm": 6}]},
-            "invalid_routing",
+            "invalid_name",
+            "name must be a non-empty string",
         ),
-        ({"corridors_nm": {"c": [10, 10, 20, 20]}}, "invalid_routing"),
-        ({"corridors_nm": {"stripe": [0, 4, 4, 30]}}, "invalid_routing"),
+        (
+            {"corridors_nm": {"c": [10, 10, 20, 20]}},
+            "invalid_routing",
+            "overlaps reserved region 'decoder'",
+        ),
     ],
 )
-def test_malformed_routing_space_gives_no_verdict(tmp_path, routing, code):
+def test_malformed_routing_space_gives_no_verdict(tmp_path, routing, code, message):
     doc = fixtures.space()
     doc["regions_nm"] = {"decoder": [15, 15, 25, 25]}
     doc["routing"] = routing
+    for shape in fixtures.shapes(doc, "ana"):
+        shape["ports"][0].pop("access_sides")
     case = fixtures.manifest(tmp_path / "case.json", doc)
     proc = fixtures.verify(case, DENSE)
     assert (proc.returncode, proc.stdout) == (2, "")
-    assert json.loads(proc.stderr)["error"]["code"] == code
+    error = json.loads(proc.stderr)["error"]
+    assert error["code"] == code
+    assert message in error["message"]
 
 
 @pytest.mark.parametrize(
@@ -440,3 +460,18 @@ def test_a_case_without_routing_space_has_an_empty_one(monkeypatch):
     for earlier in (fixtures.CASE, fixtures.INTERLOCK / "interlock-case.json"):
         assert not oracle.load_case(earlier).routing
     assert not oracle.Case("bare", None, {}, 0, (1, 1), {}).routing
+
+
+@pytest.mark.parametrize(
+    "corridors",
+    [
+        {"stripe": [0, 4, 4, 30]},
+        {"stripe": [0, 4, 4, 30], "overlap": [0, 6, 4, 8]},
+    ],
+)
+def test_corridors_may_overlap_other_corridors(tmp_path, corridors):
+    doc = fixtures.space()
+    doc["routing"] = {"access_nm": 3, "corridors_nm": corridors}
+    path = fixtures.manifest(tmp_path / "corridors.json", doc)
+    code, verdict = _verdict(path, RAISED_ROWS, tmp_path / "raised.csv")
+    assert (code, verdict["violations"]) == (0, [])

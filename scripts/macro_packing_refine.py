@@ -22,9 +22,20 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import chain
+from itertools import chain, product
 
 from macro_packing_case import Case, Footprint
+from macro_packing_refine_access import (
+    PinWindows,
+    edge_sites,
+    open_groups,
+    pin_windows,
+    preserve,
+    slide_stops,
+)
+from macro_packing_refine_access import (
+    stops as _stops,
+)
 from verify_macro_packing import Placement, Rect, gap
 
 
@@ -99,22 +110,25 @@ def _overlaps(a: Rect, b: Rect) -> bool:
 @dataclass
 class Held:
     """What is placed so far, for the routing-space rules (#10004): every
-    footprint's rectangles, and the windows its pins need open, in top
+    footprint's rectangles, and its pins' alternative windows, in top
     coordinates."""
 
     cells: dict[str, list[Rect]] = field(default_factory=dict)
-    windows: list[Rect] = field(default_factory=list)
+    windows: dict[str, PinWindows] = field(default_factory=dict)
 
     def add(self, case: Case, row: Placement) -> None:
         fp = case.footprints[row.id]
         self.cells[row.id] = [rect for _, rect in fp.occupied(row)]
-        depth = case.routing.access
-        if depth is not None:
-            self.windows += [
-                window
-                for _, _, windows in fp.pin_access(row, depth)
-                for window in windows
-            ]
+        self.windows[row.id] = pin_windows(fp, row, case.routing.access)
+
+    def reachable(self, case: Case) -> PinWindows:
+        return [
+            group
+            for owner, groups in self.windows.items()
+            for group in open_groups(
+                groups, owner, self.cells, case.core, case.regions.values()
+            )
+        ]
 
 
 def _widened(rect: Rect, clearance: int, gap: int) -> Rect:
@@ -142,26 +156,16 @@ def _joins(case: Case, name: str, held: Held) -> list[tuple[str, int]]:
     return out
 
 
-def _window_open(case: Case, window: Rect, held: Held) -> bool:
-    """A pin's window under the oracle's rule: inside the core when the case
-    has one, and off every placed rectangle and reserved region."""
-    if case.core is not None and not _contains(case.core, window):
-        return False
-    placed = [rect for cells in held.cells.values() for rect in cells]
-    return not any(
-        _overlaps(window, rect) for rect in [*placed, *case.regions.values()]
-    )
-
-
 def _lawful(
     case: Case,
+    name: str,
     joins: list[tuple[str, int]],
     cells: list[Rect],
-    windows: list[Rect],
+    windows: PinWindows,
     held: Held,
+    reachable: PinWindows,
 ) -> bool:
-    """The declared routing space, read as the oracle reads it, for a
-    footprint whose rectangles are ``cells`` and whose pins need ``windows``."""
+    """Check the actual cells and the alternative windows independently."""
     if any(
         gap(a, b) < clearance
         for other, clearance in joins
@@ -169,9 +173,10 @@ def _lawful(
         for b in held.cells[other]
     ):
         return False
-    if not all(_window_open(case, window, held) for window in windows):
+    if any(_overlaps(a, r) for a in cells for r in case.routing.corridors.values()):
         return False
-    return not any(_overlaps(a, w) for a in cells for w in held.windows)
+    mine = open_groups(windows, name, held.cells, case.core, case.regions.values())
+    return all(mine) and preserve(reachable, cells)
 
 
 def _sites(
@@ -255,6 +260,30 @@ def _anchored(
         yield from ((x, y) for y in ys for x in xs)
 
 
+def _routing_sites(
+    case: Case,
+    pattern: list[Rect],
+    cells: list[Rect],
+    windows: list[Rect],
+    obstacles: list[Rect],
+    reachable: PinWindows,
+    held: Held,
+    bin: Rect,
+) -> Iterable[tuple[int, int]]:
+    """Fallback site hints at the boundaries of the actual routing rules."""
+    occupied = [r for rects in held.cells.values() for r in rects]
+    pairs = chain(
+        product(pattern, obstacles),
+        product(cells, case.routing.corridors.values()),
+        product(cells, (w for group in reachable for w in group)),
+        product(windows, [*occupied, *case.regions.values()]),
+    )
+    bounds = ((p, bin) for p in pattern)
+    if case.core is not None:
+        bounds = chain(bounds, ((w, case.core) for w in windows))
+    return edge_sites(pairs, bounds)
+
+
 def nest(
     case: Case,
     name: str,
@@ -271,8 +300,8 @@ def nest(
     holds it, as in Phase 1. A pattern anchors one leaf in a corner of a free
     rectangle and is accepted only when every leaf is inside the frame and
     clear of everything held, so it may interlock with a neighbour. A
-    channel's partner is held at the channel's clearance, and a pin's access
-    window is part of the pattern.
+    channel's partner is held at the channel's clearance, and each pin must
+    have at least one reachable access window.
     """
     fp = case.footprints[name]
     cells = _cells(fp)
@@ -281,11 +310,9 @@ def nest(
         return _snug(name, fp, cells[0], spaces, gap, rule)
     joins = _joins(case, name, held)
     home = Placement(name, 0, 0, fp.width, fp.height)
-    windows = (
-        [w for _, _, ws in fp.pin_access(home, case.routing.access) for w in ws]
-        if case.routing.access is not None
-        else []
-    )
+    groups = pin_windows(fp, home, case.routing.access)
+    windows = [w for group in groups for w in group]
+    reachable = held.reachable(case)
     offered, widened = spaces, []
     for other, clearance in joins:
         for rect in held.cells[other]:
@@ -296,21 +323,40 @@ def nest(
     obstacles = [*used, *widened]
 
     def stands(at: tuple[int, int]) -> bool:
-        """The frame and the held rectangles clear, then the declared space."""
-        if not _clear([*pattern, *windows], at, obstacles, bin):
+        if not _clear(pattern, at, obstacles, bin):
             return False
         x, y = at
         return _lawful(
             case,
+            name,
             joins,
             [cell.moved(x, y) for cell in cells],
-            [window.moved(x, y) for window in windows],
+            [tuple(w.moved(x, y) for w in group) for group in groups],
             held,
+            reachable,
         )
 
-    sites: Iterable[tuple[int, int]] = _sites(offered, [*pattern, *windows], rule)
-    if windows:
-        sites = chain(sites, _anchored(offered, pattern, windows, rule))
+    # Window edges supply candidate sites, but only actual occupied
+    # cells and keepouts reserve free space. Try more sites if hints fail.
+    hinted = offered
+    for group in reachable:
+        for window in group:
+            hinted = _reserve(hinted, window)
+    sites = chain(
+        _sites(hinted, [*pattern, *windows], rule),
+        _anchored(hinted, pattern, windows, rule) if windows else (),
+        _sites(offered, [*pattern, *windows], rule) if hinted is not offered else (),
+        _anchored(offered, pattern, windows, rule)
+        if windows and hinted is not offered
+        else (),
+    )
+    if case.routing:
+        sites = chain(
+            sites,
+            _routing_sites(
+                case, pattern, cells, windows, obstacles, reachable, held, bin
+            ),
+        )
     site = next((at for at in sites if stands(at)), None)
     return None if site is None else Placement(name, *site, fp.width, fp.height)
 
@@ -321,19 +367,12 @@ def hold(
     fp: Footprint,
     row: Placement,
     gap: int,
-    depth: int | None = None,
 ) -> list[Rect]:
-    """Reserve what a placed footprint covers: every leaf keeps its own gap,
-    and each pin's access window stays clear of what is placed after it."""
+    """Reserve what a placed footprint covers, each leaf with its own gap."""
     for _, rect in fp.occupied(row):
         taken = _padded(rect, gap)
         used.append(taken)
         spaces = _reserve(spaces, taken)
-    if depth is not None:
-        for _, _, windows in fp.pin_access(row, depth):
-            for window in windows:
-                used.append(window)
-                spaces = _reserve(spaces, window)
     return spaces
 
 
@@ -343,18 +382,19 @@ def maxrects(
     """Place ``order`` into the free space that ``frame``, the keepouts and
     ``anchors`` leave; ``None`` when a footprint does not fit."""
     gap = case.clearance
-    depth = case.routing.access
     bin = Rect(frame.x0, frame.y0, frame.x1 + gap, frame.y1 + gap)
     spaces = [bin]
     used: list[Rect] = []
     kept_out = [_padded(region, gap) for region in case.regions.values()]
-    for taken in [*kept_out, *case.routing.corridors.values()]:
+    for taken in kept_out:
         used.append(taken)
         spaces = _reserve(spaces, taken)
+    for corridor in case.routing.corridors.values():
+        spaces = _reserve(spaces, corridor)
     held = Held()
     rows = anchors.copy()
     for row in anchors:
-        spaces = hold(spaces, used, case.footprints[row.id], row, gap, depth)
+        spaces = hold(spaces, used, case.footprints[row.id], row, gap)
         if case.routing:
             held.add(case, row)
     for name in order:
@@ -362,7 +402,7 @@ def maxrects(
         if row is None:
             return None
         rows.append(row)
-        spaces = hold(spaces, used, case.footprints[name], row, gap, depth)
+        spaces = hold(spaces, used, case.footprints[name], row, gap)
         if case.routing:
             held.add(case, row)
     return rows
@@ -379,17 +419,6 @@ def enclosure(case: Case, rows: list[Placement]) -> Rect:
     )
 
 
-def _stops(cells: list[Rect], obstacles: list[tuple[int, Rect]]) -> Iterable[int]:
-    """Shifts at which a rectangle meets an obstacle to its left, each
-    obstacle keeping its own clearance; a window meets at clearance 0."""
-    return (
-        b.x1 + need - r.x0
-        for r in cells
-        for need, b in obstacles
-        if b.x1 + need <= r.x0 and max(r.y0 - b.y1, b.y0 - r.y1) < need
-    )
-
-
 def _need_of(case: Case, name: str):
     """The clearance ``name`` owes another footprint: the case's, or the
     wider channel between them when one is declared."""
@@ -398,17 +427,11 @@ def _need_of(case: Case, name: str):
     return lambda other: max(case.clearance, case.routing.clearance(name, other) or 0)
 
 
-def _windows_of(case: Case, rows: list[Placement], axes) -> dict[str, list[Rect]]:
-    """The access windows each placed footprint's pins need open, in the
-    sliding axis's frame; empty when the case declares no depth."""
-    depth = case.routing.access
-    if depth is None:
-        return {}
+def _windows_of(case: Case, rows: list[Placement], axes) -> dict[str, PinWindows]:
     return {
         p.id: [
-            axes(window)
-            for _, _, windows in case.footprints[p.id].pin_access(p, depth)
-            for window in windows
+            tuple(axes(w) for w in group)
+            for group in pin_windows(case.footprints[p.id], p, case.routing.access)
         ]
         for p in rows
     }
@@ -422,8 +445,8 @@ def slide(case: Case, rows: list[Placement], vertical: bool) -> list[Placement]:
     slides as one pattern: the first of its leaves to meet an edge stops them
     all, so an interlocked neighbour keeps its clearance. A channel's partner
     stops a block at the channel's clearance, a corridor at its edge, and the
-    windows a pin needs open move with their rectangle and stop a neighbour
-    as a rectangle does.
+    open alternatives for each pin determine how far a footprint can go
+    while preserving access.
     """
 
     def axes(r: Rect) -> Rect:
@@ -447,27 +470,24 @@ def slide(case: Case, rows: list[Placement], vertical: bool) -> list[Placement]:
         if name in case.fixed:
             continue
         cells = boxes[name]
-        mine = windows.get(name, [])
         # A protruding leaf can also be blocked by a group still to slide.
         others = [(other, r) for other in boxes if other != name for r in boxes[other]]
         need = _need_of(case, name)
         stops = _stops(cells, [(gap, r) for r in regions])
         stops = chain(stops, _stops(cells, [(need(other), r) for other, r in others]))
+        boundary = origin - min(r.x0 for r in cells)
         if case.routing:
-            bare = [(0, r) for _, r in others] + [(0, r) for r in regions]
-            theirs = [
-                (0, w) for other, ws in windows.items() if other != name for w in ws
-            ]
+            core = axes(case.core) if case.core else None
             stops = chain(
                 stops,
                 _stops(cells, [(0, r) for r in corridors]),
-                _stops(mine, bare),
-                _stops(cells, theirs),
+                slide_stops(name, boxes, windows, core, regions, boundary),
             )
-        boundary = origin - min(r.x0 for r in [*cells, *mine])
         shifts[name] = max([boundary, *stops])
         boxes[name] = [r.moved(shifts[name], 0) for r in cells]
-        windows[name] = [w.moved(shifts[name], 0) for w in mine]
+        windows[name] = [
+            tuple(w.moved(shifts[name], 0) for w in group) for group in windows[name]
+        ]
     return [
         replace(
             p,
