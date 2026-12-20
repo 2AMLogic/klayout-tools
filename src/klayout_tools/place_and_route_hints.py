@@ -16,6 +16,7 @@ from .place_and_route_base import (
     _ANTENNA_CANDIDATES_END,
     _CONGESTION_REPORT_VAR,
 )
+from .place_and_route_detour import detour_lines
 from .place_and_route_reports import parse_global_route_congestion
 
 
@@ -80,16 +81,17 @@ def global_route_lines(
     Unable to open <bytes> to write markers``). A ``set`` variable holds the
     Tcl object, so the aliased string lives until the script ends.
     """
-    call = f"global_route -verbose -congestion_report_file ${_CONGESTION_REPORT_VAR}"
+    flags = ""
     if critical_nets_percentage:
-        call += f" -critical_nets_percentage {critical_nets_percentage}"
-    call += _global_route_congestion_flags(congestion_iterations, allow_congestion)
+        flags += f" -critical_nets_percentage {critical_nets_percentage}"
+    flags += _global_route_congestion_flags(congestion_iterations, allow_congestion)
+    call = f"global_route -verbose -congestion_report_file ${_CONGESTION_REPORT_VAR}"
     report = tcl_literal(
         os.path.join(output_dir, f"{hdl_toplevel}_route_congestion.rpt")
     )
     return [
         f"set {_CONGESTION_REPORT_VAR} {report}",
-        call,
+        *detour_lines(call, flags),
     ]
 
 

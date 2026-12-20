@@ -102,7 +102,7 @@ wrapper and rediscovering the same tool behaviours, one of which is silent
 caller supply their own. The invocation is always:
 
 ```
-<xschem> -n -s -q -x -r [--rcfile <path>] -o <private temp dir> <schematic>
+<xschem> -n -s -q -x -r [--rcfile <path>] --tcl <stock library Tcl> -o <private temp dir> <schematic>
 ```
 
 | Flag | Why it is forced |
@@ -112,6 +112,9 @@ caller supply their own. The invocation is always:
 | `-q` | Quit once the command line has been processed. |
 | `-x` | Do **not** use X. The load-bearing one — see below. |
 | `-r` | Do not use readline, so a batch run can never block on an interactive Tcl prompt. |
+| `--tcl` | Adds xschem's stock `devices/` library to the search path. See [Stock `devices/` symbols](#stock-devices-symbols). |
+
+`--tcl` is forced like the five flags, and like them it is not a caller-supplied option: its value is always the same one-line Tcl command, shown in [`xschem.argv`](#json-output).
 
 **`-x` is forced because omitting it does not fail — it hangs, after
 appearing to succeed.** Without `-x`, xschem initialises its full Tk GUI
@@ -229,7 +232,9 @@ scanned — **including** `*` comment lines, since the marker lives in one — f
 number and text. It applies to `--check` too, which fails with this cause
 instead of reporting `drifted`, and nothing is written. Under `--backend batch`
 the same code is returned. This is on by default; there is no flag. xschem's
-ERC output is only consulted with `--erc` (below).
+ERC output is only consulted with `--erc` (below). xschem's stock
+`devices/` symbols need no rc file to resolve — see
+[Stock `devices/` symbols](#stock-devices-symbols).
 
 ## `diagnostics` and `--erc`
 
@@ -818,6 +823,43 @@ through unchanged, so `~/.xschem/xschemrc` is still read, and klt's own
 environment is never modified. Under the fallback that file is not read, so
 give the project's rc file with `--rcfile`.
 
+## Stock `devices/` symbols
+
+xschem's stock symbols — `devices/ipin.sym`, `devices/opin.sym`,
+`devices/lab_pin.sym` and the rest of its `xschem_library/devices/` — are
+referenced with their directory part, and xschem looks a reference up as
+`<search path entry>/devices/<name>.sym`. The stock library's *parent*,
+`<share dir>/xschem_library`, therefore has to be on `XSCHEM_LIBRARY_PATH`.
+xschem's built-in default names its compile-time prefix instead (its
+`.../xschem_library/devices` entry does not match a reference that carries
+`devices/` itself), so the stock pins came out `unresolved_symbol` on an
+install that moved — an `XSCHEM_SHAREDIR` wrapper, an unpack away from its
+build prefix — and under any rc file that starts with
+`set XSCHEM_LIBRARY_PATH {}`, the usual shape of a PDK rc (issue #10029).
+
+`klt netlist` therefore passes one fixed `--tcl` command, which xschem
+evaluates after every rc file:
+
+```tcl
+if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} {
+    append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"
+}
+```
+
+`XSCHEM_SHAREDIR` is the *running* xschem's own Tcl variable — the environment
+override, its source tree or its compile-time prefix, in xschem's order — so
+the directory added is the one that xschem loads its own files from, never a
+path klt guessed. The command appends two entries using Tcl's path separator
+(`;` on Windows and `:` on Unix). xschem searches the configured paths first,
+then its working directory (`.`), then the added stock library. A project-local
+`devices/res.sym` therefore keeps its pin connections and SPICE parameters
+while missing port symbols can resolve from stock. klt still passes
+`XSCHEM_USER_LIBRARY_PATH`, `PDK_ROOT` and `PDK` to xschem as before.
+Where the stock library is not
+installed under the share directory the command does nothing. It has to be
+Tcl, not an exported variable: xschem ignores an `XSCHEM_LIBRARY_PATH` set in
+its environment.
+
 ## JSON output
 
 ```json
@@ -828,7 +870,7 @@ give the project's rc file with `--rcfile`.
   "mode": "generate",
   "xschem": {
     "binary": "xschem",
-    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
+    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
     "forced_flags": ["-n", "-s", "-q", "-x", "-r"],
     "exit_status": 1,
     "exit_status_trusted": false,
@@ -871,7 +913,7 @@ give the project's rc file with `--rcfile`.
 | --- | --- | --- |
 | `binary` | string | The executable that was run (`--xschem-binary`). |
 | `version` | string \| null | xschem's version (e.g. `"3.4.7"`), from a bounded `<binary> --version` probe run after the export. `null` — never an error — when the probe fails, times out, or prints nothing parseable. Always `null` for a `--backend batch` runner whose `klt` predates this field. |
-| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. |
+| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the stock `devices/` library ([Stock `devices/` symbols](#stock-devices-symbols)). |
 | `forced_flags` | array\<string\> | The flags this verb always passes, in a fixed order. |
 | `exit_status` | integer | xschem's own exit status. **Not the verdict** — non-zero on success. |
 | `exit_status_trusted` | boolean | Always `false`, stated in the payload so a consumer is not left to infer it. |

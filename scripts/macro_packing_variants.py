@@ -7,7 +7,8 @@ it, its allowed compose transforms, its pin geometry (:class:`Port`) and the
 rectangles its leaves occupy (:class:`Leaf`). :func:`oriented` moves a leaf or
 a port inside its variant's rectangle under the variant's orientation, which
 is how a flexible group's leaves are read (#9985). ``macro_packing_case.py``
-builds the case model on these and re-exports every name.
+builds the case model on these and re-exports every name. The routing space
+a case declares (#10004) is the sibling ``macro_packing_routing.py``.
 
 Standard library only, like the verifier: ``python3
 scripts/verify_macro_packing.py`` runs from a clean checkout with a bare
@@ -27,6 +28,8 @@ FLIPS_X = ("mirror_x", "rotate_180")
 FLIPS_Y = ("mirror_y", "rotate_180")
 #: Every compose orientation: each keeps an axis-aligned rectangle's spans.
 ORIENTATIONS = ("none", "mirror_x", "mirror_y", "rotate_180")
+#: The sides of a rectangle a pin may be reached from.
+SIDES = ("left", "right", "bottom", "top")
 
 
 class InputError(Exception):
@@ -55,7 +58,11 @@ class Rect:
 
 @dataclass(frozen=True)
 class Port:
-    """A pin a variant declares: ``x``/``y`` in nm from the rectangle's lower left."""
+    """A pin a variant declares: ``x``/``y`` in nm from the rectangle's lower left.
+
+    ``access_sides`` names the sides a router may reach the pin from
+    (#10004); empty when the case declares none.
+    """
 
     name: str
     x: int
@@ -63,6 +70,7 @@ class Port:
     layer: tuple[int, int]
     width_um: float | None = None
     direction_deg: int | None = None
+    access_sides: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -90,6 +98,11 @@ class Variant:
     ports: tuple[Port, ...] = ()
     # A sealed alternative can omit geometry while retaining its default inventory.
     leaves: tuple[Leaf, ...] | None = None
+
+    @property
+    def has_pin_access(self) -> bool:
+        """Whether any port on this rectangle declares an access window."""
+        return any(port.access_sides for port in self.ports)
 
 
 # --- validators ----------------------------------------------------------------
@@ -205,10 +218,36 @@ def _ports(value: Any, where: str, width: int, height: int) -> tuple[Port, ...]:
         ):
             _fail("invalid_ports", f"{at} (name '{name}').width_um must be > 0")
         out.append(
-            Port(name, x, y, (layer["layer"], layer["datatype"]), port_width, direction)
+            Port(
+                name,
+                x,
+                y,
+                (layer["layer"], layer["datatype"]),
+                port_width,
+                direction,
+                _sides(raw.get("access_sides"), at, name),
+            )
         )
     _unique([p.name for p in out], where, "port", "invalid_ports")
     return tuple(out)
+
+
+def _sides(value: Any, at: str, name: str) -> tuple[str, ...]:
+    """The sides a pin may be reached from, or none when undeclared."""
+    if value is None:
+        return ()
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(s, str) and s in SIDES for s in value)
+        or len(set(value)) != len(value)
+    ):
+        _fail(
+            "invalid_ports",
+            f"{at} (name '{name}').access_sides must name distinct sides among "
+            f"{', '.join(SIDES)}",
+        )
+    return tuple(value)
 
 
 def _leaves(value: Any, where: str, width: int, height: int) -> tuple[Leaf, ...] | None:

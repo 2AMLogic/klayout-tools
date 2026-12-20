@@ -22,6 +22,12 @@ The selection is replayed on the existing explicit placement path:
 turns it into a ``klt gen-compose`` request with the selected layout per
 child. :func:`pin_locations` reports where each of the case's top-level pins
 lands, as a claim the written stream is checked against independently.
+
+A flat case keeps the routing space the case declares (#10004), with the
+selected rectangle's pins, so every assignment is searched and judged under
+the same channels, corridors and access sides. The search also keeps the
+best few distinct legal placements it meets, :class:`Candidate`, for routed
+verification: their verdicts are the geometry oracle's alone.
 """
 
 from __future__ import annotations
@@ -30,11 +36,17 @@ import itertools
 import math
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from fractions import Fraction
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from macro_packing_candidates import (
+    MAX_CANDIDATES,
+    NM_PER_UM,
+    Candidate,
+    coordinate_um,
+    offer,
+)
 from macro_packing_case import Case, Footprint
 from macro_packing_variants import FLIPS_X, FLIPS_Y, Port, Variant
 from verify_macro_packing import Placement, union_area
@@ -42,7 +54,6 @@ from verify_macro_packing import Placement, union_area
 from klayout_tools.gen_compose import GenComposeError, read_cell_bbox_um
 from klayout_tools.gen_compose_base import orient_port
 
-NM_PER_UM = 1000
 #: Assignments beyond this cost more in seeds and verifications than a search
 #: can use; the author should narrow the variants instead.
 MAX_ASSIGNMENTS = 256
@@ -57,6 +68,10 @@ class SearchResult:
     proof: str | None = None
     plan: VariantPlan | None = None
     attempts_to_best: int | None = None
+    best_rank: tuple | None = None
+    #: ``(rank, candidate)`` best first, within one assignment before
+    #: :func:`search` merges them.
+    candidates: list[tuple[tuple, Candidate]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -67,9 +82,16 @@ class VariantPlan:
     case: Case
     variants: dict[str, Variant]
 
+    def pin_locations(self, rows: list[Placement]) -> list[dict[str, Any]]:
+        return pin_locations(self.case, self, rows)
+
 
 def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
-    """``case`` with every footprint reduced to its selected variant's rectangle."""
+    """``case`` with every footprint reduced to its selected variant's rectangle.
+
+    The rectangle keeps its pins, and the case its routing space, so an
+    assignment is placed and judged under the declared access sides.
+    """
 
     def bare(item: tuple[str, Footprint]) -> tuple[str, Footprint]:
         footprint_id, fp = item
@@ -80,6 +102,7 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
             variant.width,
             variant.height,
             variant.orientations,
+            ports=variant.ports,
             leaves=variant.leaves or (),
             flexible=fp.flexible,
         )
@@ -96,6 +119,7 @@ def _flat_case(case: Case, chosen: dict[str, Variant]) -> Case:
         inclusive=case.inclusive,
         pins=case.pins,
         pdk=case.pdk,
+        routing=case.routing,
     )
 
 
@@ -158,7 +182,8 @@ def infeasibility_proof(case: Case) -> str | None:
     """Phase 1's area proof, at the smallest declared variant of every footprint.
 
     A flexible group counts its leaves, not the box around them, so two groups
-    whose boxes overrun a core may still interlock inside it. The driver takes
+    whose boxes overrun a core may still interlock inside it. A reserved
+    corridor counts too: no footprint may cover it (#10004). The driver takes
     it for the case and again for each assignment it flattens, where every
     footprint is one rectangle.
     """
@@ -167,7 +192,12 @@ def infeasibility_proof(case: Case) -> str | None:
     smallest = sum(
         min(covered_area(fp, v) for v in fp.shapes) for fp in case.footprints.values()
     )
-    return "footprint area exceeds core area" if smallest > case.core.area else None
+    corridors = union_area(list(case.routing.corridors.values()))
+    if smallest + corridors <= case.core.area:
+        return None
+    if corridors:
+        return "footprint and corridor area exceeds core area"
+    return "footprint area exceeds core area"
 
 
 def _assignment_seeds(
@@ -207,6 +237,27 @@ def _witness_rows(
     return rows
 
 
+def _candidates(
+    case: Case,
+    kept: list[tuple[tuple, Candidate]],
+    reported: tuple[tuple, Candidate] | None,
+    limit: int,
+) -> list[tuple[tuple, Candidate]]:
+    """The kept placements in report order: the reported one first, then the
+    best others, each row naming the rectangle its assignment selected."""
+    if reported is None:
+        return []
+    ordered = [
+        reported,
+        *(entry for entry in kept if not entry[1].same_placement(reported[1])),
+    ]
+    out = []
+    for rank, candidate in ordered[:limit]:
+        named = _witness_rows(case, candidate.plan, candidate.rows)
+        out.append((rank, replace(candidate, rows=named)))
+    return out
+
+
 def search(
     case: Case,
     *,
@@ -217,6 +268,7 @@ def search(
     engine: str,
     flat: Callable[..., SearchResult],
     extra_exchange_groups: frozenset[str] = frozenset(),
+    candidates: int = MAX_CANDIDATES,
 ) -> SearchResult:
     """Search every variant assignment under one work limit; keep the best result.
 
@@ -225,7 +277,9 @@ def search(
     rectangles it carries. An area proof can rule out the whole case at once
     or each admissible assignment in turn; ``flat`` takes none itself. The
     planner hands back the case itself when no footprint has variants, and
-    that assignment reuses the proof already taken.
+    that assignment reuses the proof already taken. The best ``candidates``
+    distinct legal placements met on the way are kept as :class:`Candidate`,
+    the reported one first.
     """
     proof = infeasibility_proof(case)
     if proof is not None:
@@ -235,47 +289,57 @@ def search(
     seeds = _assignment_seeds(case, assignments, initial)
     spent = 0
     proven = 0
+    kept: list[tuple[tuple, Candidate]] = []
+    reported: tuple[tuple, Candidate] | None = None
     best: tuple[SearchResult, VariantPlan] | None = None
     for index, plan in enumerate(assignments):
-        if plan.case is not case and infeasibility_proof(plan.case) is not None:
+        proof = infeasibility_proof(plan.case) if plan.case is not case else None
+        if proof is not None:
             proven += 1
             continue
         result = flat(
-            plan.case,
+            plan,
             seed=seed + index,
             work_limit=budget[index],
             initial=seeds.get(index),
             tie_break=tie_break,
             engine=engine,
+            candidates=candidates,
         )
+        for rank, candidate in result.candidates:
+            offered = replace(candidate, attempts=spent + candidate.attempts)
+            offer(kept, rank, offered, candidates)
         if result.rows and (best is None or _rank(result) < _rank(best[0])):
             assert result.best_trial is not None
             result.attempts_to_best = spent + result.best_trial
             best = (result, plan)
+            assert result.verification is not None
+            assert result.best_rank is not None
+            reported = (
+                result.best_rank,
+                Candidate(
+                    result.rows, result.verification, result.attempts_to_best, plan
+                ),
+            )
         spent += budget[index]
     if proven == len(assignments):
+        # All assignments use the same reserved corridors in their area proof.
         return SearchResult(
             [],
             None,
             "proven_infeasible",
-            proof="footprint area exceeds core area for every admissible assignment",
+            proof=f"{proof} for every admissible assignment",
         )
     if best is None:
         return SearchResult([], None, "budget_exhausted")
     result, plan = best
     result.plan = plan
     result.rows = _witness_rows(case, plan, result.rows)
+    result.candidates = _candidates(case, kept, reported, candidates)
     return result
 
 
 # --- replay --------------------------------------------------------------------
-
-
-def _coordinate_um(nm: int) -> float:
-    um = nm / NM_PER_UM
-    if Fraction(str(um)) * NM_PER_UM != nm:
-        raise ValueError(f"{nm} nm cannot be replayed exactly as a compose coordinate")
-    return um
 
 
 def case_orientations(case: Case) -> dict[str, str]:
@@ -296,7 +360,7 @@ def explicit(case: Case, rows: list[Placement]) -> dict:
             "strategy": "explicit",
             "order": [p.id for p in rows],
             "target_bbox_um": {
-                p.id: {"x": _coordinate_um(p.x), "y": _coordinate_um(p.y)} for p in rows
+                p.id: {"x": coordinate_um(p.x), "y": coordinate_um(p.y)} for p in rows
             },
         }
         if rows
@@ -319,6 +383,8 @@ def pin_locations(
     case: Case, plan: VariantPlan, rows: list[Placement]
 ) -> list[dict[str, Any]]:
     """Where each of the case's top-level pins lands, in the composed frame."""
+    if not case.pins:
+        return []
     placed = {row.id: row for row in rows}
     out = []
     for net, block_id, port_name in case.pins:
@@ -333,8 +399,8 @@ def pin_locations(
                 "block": block_id,
                 "port": port_name,
                 "layer": {"layer": port.layer[0], "datatype": port.layer[1]},
-                "x_um": (placed[block_id].x + x) / NM_PER_UM,
-                "y_um": (placed[block_id].y + y) / NM_PER_UM,
+                "x_um": coordinate_um(placed[block_id].x + x),
+                "y_um": coordinate_um(placed[block_id].y + y),
                 "direction_deg": facing["direction_deg"],
             }
         )

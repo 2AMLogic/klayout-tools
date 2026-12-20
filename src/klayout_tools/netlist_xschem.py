@@ -35,6 +35,27 @@ from .netlist_export import NetlistError
 #: Order is fixed so ``xschem.argv`` in the payload is stable and diffable.
 FORCED_XSCHEM_FLAGS = ("-n", "-s", "-q", "-x", "-r")
 
+#: Tcl every run evaluates inside xschem (``--tcl``), so the stock ``devices/``
+#: library resolves wherever the *running* xschem keeps it (issue #10029).
+#: A symbol reference carries its directory part (``devices/ipin.sym``) and
+#: xschem looks it up as ``<search path>/devices/ipin.sym``, so the stock
+#: library's parent -- ``$XSCHEM_SHAREDIR/xschem_library`` -- must be on
+#: ``XSCHEM_LIBRARY_PATH``. xschem's built-in default instead names its
+#: compile-time prefix, which an ``XSCHEM_SHAREDIR`` wrapper or a relocated
+#: unpack leaves pointing nowhere, and an rc file that starts with ``set
+#: XSCHEM_LIBRARY_PATH {}`` (the usual PDK rc) drops it altogether. The Tcl
+#: variable ``XSCHEM_SHAREDIR`` is xschem's own answer -- environment
+#: override, source tree, then compile-time prefix, in xschem's order -- so
+#: klt never guesses the location. It has to be Tcl: xschem ignores an
+#: ``XSCHEM_LIBRARY_PATH`` exported to it. xschem evaluates ``--tcl`` after
+#: every rc file. xschem falls back to its working directory after searching
+#: configured paths. Append ``.`` before the stock root to preserve that lookup.
+STOCK_LIBRARY_TCL = (
+    'if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} '
+    "{append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . "
+    '$tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"}'
+)
+
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
 #: install, a PATH wrapper, or a test stub -- never to change the flag set.
 DEFAULT_XSCHEM_BINARY = "xschem"
@@ -139,10 +160,16 @@ def _build_argv(
     half-written run can never leave a plausible-looking artifact behind --
     which is exactly how issue #55's gf180-bandgap netlist went silently
     stale.
+
+    ``--tcl STOCK_LIBRARY_TCL`` is as forced as the flag set: whatever rc
+    file the caller passes, xschem evaluates it first and this command last,
+    so the stock ``devices/`` library is on the search path after every
+    entry the rc file set (:data:`STOCK_LIBRARY_TCL`, issue #10029).
     """
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
+    argv.extend(["--tcl", STOCK_LIBRARY_TCL])
     argv.extend(["-o", work_dir, schematic])
     return argv
 
