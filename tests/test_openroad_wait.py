@@ -361,3 +361,22 @@ def test_an_expiry_of_the_wait_interval_is_retried(share_of_interval):
 
     assert process._communicate(_Outliving()) == (b"out", b"err")
     assert waits == [process._WAIT_INTERVAL_S] * 4
+
+
+def test_deadline_shortens_the_last_wait_and_preserves_partial_output(monkeypatch):
+    now = 10.0
+    waits = []
+
+    class Busy:
+        def communicate(self, timeout):
+            nonlocal now
+            waits.append(timeout)
+            assert len(waits) <= 3
+            now += timeout
+            raise subprocess.TimeoutExpired("openroad", timeout, output=b"working")
+
+    monkeypatch.setattr(process.time, "monotonic", lambda: now)
+    with pytest.raises(subprocess.TimeoutExpired) as exc:
+        process._communicate(Busy(), deadline=12.25)
+    assert waits == [1.0, 1.0, 0.25]
+    assert exc.value.stdout == b"working"

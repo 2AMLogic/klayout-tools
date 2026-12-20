@@ -179,13 +179,7 @@ from .place_and_route_reports import (
     count_route_drc_violations as _count_route_drc_violations,
 )
 
-# The request-validation subsystem (issue #3699 split) lives in
-# `place_and_route_request.py`: the pure validators/resolvers that take a request
-# dict and return validated values or raise `PlaceAndRouteError`, plus that
-# exception and the validation-only tables. Still-referenced helpers are
-# re-exported (redundant `X as X` aliases, same convention as the blocks above
-# and below) so `klayout_tools.place_and_route.<name>` keeps resolving for the
-# CLI, `eval`, the batch backend and the test suite.
+# Preserve the request validator imports used by the CLI, eval and batch backend.
 from .place_and_route_request import (
     _PDN_PRESETS as _PDN_PRESETS,
 )
@@ -198,6 +192,7 @@ from .place_and_route_request import (
 from .place_and_route_request import (
     _macro_instance_port_connections as _macro_instance_port_connections,
 )
+from .place_and_route_request import _positive_number
 from .place_and_route_request import (
     _reject_unsupported_netlist_constructs as _reject_unsupported_netlist_constructs,
 )
@@ -457,6 +452,7 @@ _ALLOWED_REQUEST_KEYS = (
     "constraints",
     "seed",
     "threads",
+    "stage_timeout_s",
     "target_stage",
     "route_critical_nets_percentage",
     "placement_density",
@@ -493,6 +489,8 @@ def load_request(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
+    if "stage_timeout_s" in request:
+        _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
     _validate_outputs(request, request_path)
     return request
 
@@ -1156,6 +1154,7 @@ def _run_single_corner(
             metrics_path,
             error_cls=PlaceAndRouteError,
             threads=threads,
+            timeout_s=request.get("stage_timeout_s"),
             engine_logs=engine_logs,
             repo_root=out_root,
         )
