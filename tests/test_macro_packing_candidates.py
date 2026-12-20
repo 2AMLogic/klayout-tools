@@ -86,19 +86,23 @@ def test_search_reports_a_bounded_set_of_distinct_legal_candidates(monkeypatch):
     assert result["verification"]["bbox_nm"] == [0, 0, 22, 21]
 
 
-def test_unreplayable_secondary_candidate_keeps_the_exact_winner(tmp_path):
-    bottom = 10**16
+def _two_squares(tmp_path, x, y):
     block = {"kind": "square", "width_nm": 1, "height_nm": 1}
     doc = {
         "schema_version": 1,
         "case_id": "large-offset",
-        "core_nm": [0, bottom, 10, bottom + 10],
+        "core_nm": [x, y, x + 10, y + 10],
         "clearance_nm": 0,
         "regions_nm": {},
         "target": {"open_fraction_max": [1, 2]},
         "footprints": {"a": block, "b": block},
     }
-    case = fixtures.manifest(tmp_path / "case.json", doc)
+    return fixtures.manifest(tmp_path / "case.json", doc)
+
+
+def test_unreplayable_secondary_candidate_keeps_the_exact_winner(tmp_path):
+    bottom = 10**16
+    case = _two_squares(tmp_path, 0, bottom)
     witness = tmp_path / "winner.csv"
     result = fixtures.search(case, "--work-limit", 8, "--csv", witness)
     assert result["outcome"] == "verified_geometry"
@@ -109,6 +113,41 @@ def test_unreplayable_secondary_candidate_keeps_the_exact_winner(tmp_path):
     assert winner["placement"]["target_bbox_um"] == {"a": left, "b": right}
     assert other["placement"]["target_bbox_um"] == {"a": right, "b": left}
     assert json.loads(fixtures.verify(case, witness).stdout) == winner["verification"]
+
+
+@pytest.mark.parametrize("limit", [0, 1, 8])
+def test_inexact_seed_yields_to_a_replayable_winner(tmp_path, limit):
+    left = 10**16
+    case = _two_squares(tmp_path, left, 0)
+    witness = tmp_path / "winner.csv"
+    result = fixtures.search(
+        case, "--work-limit", 8, "--candidates", limit, "--csv", witness
+    )
+    assert result["outcome"] == "verified_geometry"
+    assert result["best_trial"] > 0
+    targets = result["placement"]["target_bbox_um"].values()
+    assert {(p["x"], p["y"]) for p in targets} == {
+        (left // 1000, 0),
+        (left // 1000, 0.001),
+    }
+    verified = fixtures.verify(case, witness)
+    assert verified.returncode == 0
+    assert json.loads(verified.stdout) == result["verification"]
+    if limit:
+        winner = result["candidates"][0]
+        for key in ("placement", "variants", "verification"):
+            assert winner[key] == result[key]
+        assert winner["attempts_to_best"] == result["best_trial"]
+    else:
+        assert result["candidates"] == []
+
+
+def test_only_inexact_seed_exhausts_the_budget(tmp_path):
+    case = _two_squares(tmp_path, 10**16, 0)
+    result = fixtures.search(case, "--work-limit", 0)
+    assert result["outcome"] == "budget_exhausted"
+    assert result["placement"] is result["verification"] is result["best_trial"] is None
+    assert result["candidates"] == []
 
 
 @pytest.mark.parametrize("limit", [0, 2])

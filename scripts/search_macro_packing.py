@@ -210,16 +210,19 @@ def _search_fixed(
     """
     rng = random.Random(seed)
     initial = compact_column(case) if initial is None else initial
-    result = SearchResult([], None, "budget_exhausted")
+    # A legal trial can guide later moves even if compose cannot replay it.
+    incumbent: list[Placement] = []
     best_key = None
     pool: list[tuple[tuple, Candidate]] = []
+    # Keep the winner internally even when the caller requests no candidates.
+    pool_limit = max(1, candidates)
     for trial in range(work_limit + 1):
         if trial == 0:
             rows = initial
         elif engine == "pair_exchange":
-            rows = _exchange(case, result.rows or initial, rng)
+            rows = _exchange(case, incumbent or initial, rng)
         else:
-            rows = _restart(case, initial, result.rows, rng, trial - 1)
+            rows = _restart(case, initial, incumbent, rng, trial - 1)
         if rows is None:
             continue
         verdict = verifier.verify(case, rows)
@@ -228,18 +231,23 @@ def _search_fixed(
         key = (verdict["enclosing_area_nm2"], tie_break(rows) if tie_break else 0)
         ordered = sorted(rows, key=lambda row: row.id)
         rank = (not verdict["target_met"], *key)
-        offer(pool, rank, Candidate(ordered, verdict, trial), candidates)
+        offer(pool, rank, Candidate(ordered, verdict, trial), pool_limit)
         if best_key is None or key < best_key:
             best_key = key
-            result.best_rank = rank
-            result.rows = ordered
-            result.verification = verdict
-            result.best_trial = trial
-            result.outcome = (
-                "verified_geometry" if verdict["target_met"] else "budget_exhausted"
-            )
-    result.candidates = pool
-    return result
+            incumbent = ordered
+    if not pool:
+        return SearchResult([], None, "budget_exhausted")
+    rank, winner = pool[0]
+    return SearchResult(
+        winner.rows,
+        winner.verification,
+        "verified_geometry"
+        if winner.verification["target_met"]
+        else "budget_exhausted",
+        best_trial=winner.attempts,
+        best_rank=rank,
+        candidates=pool[:candidates],
+    )
 
 
 def _exchange(
