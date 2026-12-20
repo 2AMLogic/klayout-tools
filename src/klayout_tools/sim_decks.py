@@ -1699,10 +1699,10 @@ def _run_decks_batch_pending(
             entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
         ],
     }
-    from . import sim_batch_observer, sim_decks_batch, sim_decks_split
+    from . import sim_decks_batch, sim_decks_resume, sim_decks_split
 
     slices = sim_decks_split.plan_slices(pending_request, pending)
-    if len(slices) > 1 or sim_batch_observer.capacity_retry_report() is not None:
+    if len(slices) > 1 or sim_decks_resume.retry_shards():
         return sim_decks_split.run_split(
             request,
             pending_request,
@@ -1858,16 +1858,14 @@ def run_deck_request(
             request, units, request_dir=request_dir, backend=backend
         )
 
-    resumed = (
-        sim_decks_resume._resolve_resumed(
-            units,
-            backend=backend,
-            request_dir=request_dir,
-            outdir=outdir,
-            ngspice_binary=ngspice_binary,
-        )
-        if resume
-        else {}
+    resumed = sim_decks_resume.resolve_resumed(
+        request,
+        units,
+        resume=resume,
+        backend=backend,
+        request_dir=request_dir,
+        outdir=outdir,
+        ngspice_binary=ngspice_binary,
     )
     pending = [unit for index, unit in enumerate(units) if index not in resumed]
 

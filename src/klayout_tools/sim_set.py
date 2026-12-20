@@ -42,7 +42,7 @@ from typing import Any
 
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
-from .sim_batch_observer import observe_batch_jobs
+from .sim_batch_observer import RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_member import (
@@ -158,9 +158,9 @@ def _run_one(
     *,
     _ownership: ExitStack,
 ) -> dict[str, Any]:
+    retry_inputs = RetryInputs() if run is run_sim and capacity_retries else None
     # Inventory probes can update a resume record after run_sim returns.
-    owned_run = partial(run_sim, _ownership=_ownership)
-    member_run = owned_run if run is run_sim and capacity_retries else run
+    member_run = partial(run_sim, _ownership=_ownership) if retry_inputs else run
     tracker = tracker if tracker is not None else _ShardTracker()
     entry: dict[str, Any] = {
         "index": index,
@@ -196,18 +196,17 @@ def _run_one(
             manifest.update(index, status="running", attempts=attempt)
         observer = tracker.observer(path, _on_job, capacity_retries, launch_budget_s)
         observer = replace(
-            observer, retry_report=previous_report if run is run_sim else None
+            observer,
+            retry_inputs=retry_inputs,
+            retry_report=previous_report if retry_inputs else None,
         )
+        resume = resuming or observer.retry_report is not None
         with observe_batch_jobs(observer):
             return member_run(
                 path,
                 artifacts_dir=directory,
                 backend="batch",
-                **attempt_kwargs(
-                    attach or {},
-                    run_kwargs,
-                    resuming or observer.retry_report is not None,
-                ),
+                **attempt_kwargs(attach or {}, run_kwargs, resume),
             )
 
     try:

@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from .sim_errors import ShardDispatchClosed
+from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -87,6 +87,13 @@ class FleetAllocations:
             write()
 
 
+@dataclass
+class RetryInputs:
+    """Input identity of the attempt whose results a member may carry forward."""
+
+    identity: object = None
+
+
 @dataclass(frozen=True)
 class JobObserver:
     """Who to tell, and what to call the request, when a batch job id exists.
@@ -129,6 +136,7 @@ class JobObserver:
     #: Results from this member's previous attempt, available without re-reading S3.
     retry_report: dict[str, Any] | None = None
     retired_job: Callable[[str], bool] | None = None
+    retry_inputs: RetryInputs | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -186,6 +194,22 @@ def is_retired_job(job_id: str) -> bool:
 def capacity_retry_report() -> dict[str, Any] | None:
     observer = current_job_observer()
     return observer.retry_report if observer is not None else None
+
+
+def check_capacity_retry_inputs(identify: Callable[[], object]) -> None:
+    """Capture inputs on a fresh attempt, verify them before using a partial report."""
+    observer = current_job_observer()
+    if observer is None or observer.retry_inputs is None:
+        return
+    current = identify()
+    if observer.retry_report is None:
+        observer.retry_inputs.identity = current
+    elif current != observer.retry_inputs.identity:
+        raise SimError(
+            "The request or its inputs changed since the partial result was collected. "
+            "Submit a fresh run in a new output directory.",
+            code="resume_fingerprint_mismatch",
+        )
 
 
 def retained_retry_units(report: dict[str, Any], key: str) -> list[dict[str, Any]]:

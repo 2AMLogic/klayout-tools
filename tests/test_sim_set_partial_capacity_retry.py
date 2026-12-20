@@ -27,7 +27,7 @@ from test_sim_batch_fleet_status import inventory
 from test_sim_batch_launch_credentials import _sharded_request
 from test_sim_decks import write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet, _request, _staged_ids
-from test_sim_set_stall_retry import _fleet_job_store, _shards
+from test_sim_set_stall_retry import BUDGET_S, _fast_scan, _fleet_job_store, _shards
 from test_sim_set_unsupported_withdrawal import UNKNOWN_VERB
 
 
@@ -137,10 +137,7 @@ def test_legacy_withdrawal_only_probes_the_current_attempt(
     )
 
 
-@pytest.mark.parametrize("retries", [1, 2])
-def test_split_corner_retry_preserves_the_collected_sibling(
-    tmp_path, monkeypatch, retries
-):
+def _corner_fleet(tmp_path, monkeypatch, retries):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     submitted = {}
@@ -180,6 +177,14 @@ def test_split_corner_retry_preserves_the_collected_sibling(
     _write_body(tmp_path)
     path = _write_request(tmp_path, _sharded_request(tmp_path, max_concurrent_jobs=1))
     _fleet_job_store(tmp_path)
+    return path, submitted, jobs, cancelled
+
+
+@pytest.mark.parametrize("retries", [1, 2])
+def test_split_corner_retry_preserves_the_collected_sibling(
+    tmp_path, monkeypatch, retries
+):
+    path, submitted, jobs, cancelled = _corner_fleet(tmp_path, monkeypatch, retries)
     envelope = sim_set.run_sim_set(
         [str(path)],
         outdir=str(tmp_path / "out"),
@@ -205,10 +210,45 @@ def test_split_corner_retry_preserves_the_collected_sibling(
     ]
 
 
-@pytest.mark.parametrize("retries", [1, 2])
-def test_split_deck_retry_preserves_the_collected_sibling(
-    tmp_path, monkeypatch, retries
+@pytest.mark.parametrize("resume", [False, True])
+def test_changed_corner_inputs_cannot_seed_the_next_resume(
+    tmp_path, monkeypatch, resume
 ):
+    path, submitted, jobs, cancelled = _corner_fleet(tmp_path, monkeypatch, 1)
+    root = tmp_path / "out"
+    directory = root / path.stem
+    checkpoint = directory / "checkpoint.json"
+    before_retry = None
+
+    def change_netlist(_):
+        nonlocal before_retry
+        before_retry = checkpoint.read_bytes() if checkpoint.exists() else None
+        netlist = tmp_path / "body.spice"
+        netlist.write_text(netlist.read_text().replace("1k", "2k"))
+
+    (entry,) = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(root),
+        capacity_retries=1,
+        member_capacity_retries=0,
+        capacity_wait_s=0,
+        sleep=change_netlist,
+        resume=resume,
+    )["requests"]
+    assert entry["error"]["code"] == "resume_fingerprint_mismatch", entry
+    assert cancelled == jobs[1:] and len(jobs) == 2
+    assert (checkpoint.read_bytes() if checkpoint.exists() else None) == before_retry
+
+    shard_map = directory / sb.BATCH_SHARDS_FILENAME
+    shard_map.rename(directory / "old-shards.json")
+    report = sim.run_sim(
+        str(path), backend="batch", artifacts_dir=str(directory), resume=True
+    )
+    assert len(report["corners"]) == 2 and report["errored"] == 0
+    assert [submitted[j] for j in jobs[2:]] == [submitted[j] for j in jobs[:2]]
+
+
+def _deck_fleet(tmp_path, monkeypatch, refusals):
     fleet = _MultiFleet()
     poll = sb.poll_status
     _install(monkeypatch, fleet)
@@ -218,7 +258,7 @@ def test_split_deck_retry_preserves_the_collected_sibling(
 
     def launch(config, job_id, **kwargs):
         launches.append(job_id)
-        if 2 <= len(launches) <= retries + 1:
+        if len(launches) in refusals:
             raise sb.BatchError("fleet at capacity", code="batch_no_capacity")
 
     def transport(argv, timeout):
@@ -226,7 +266,10 @@ def test_split_deck_retry_preserves_the_collected_sibling(
             return fake_completed(json.dumps(inventory()))
         if (
             status := _refused_status(
-                argv, launches[1 : retries + 1], cancelled, pending=True
+                argv,
+                [j for i, j in enumerate(launches, 1) if i in refusals],
+                cancelled,
+                pending=True,
             )
         ) is not None:
             return status
@@ -240,13 +283,21 @@ def test_split_deck_retry_preserves_the_collected_sibling(
     monkeypatch.setattr(sb, "launch_job", launch)
     monkeypatch.setattr(sb, "_run_subprocess", transport)
     write_stub_engine(tmp_path)
-    path = write_request(
-        tmp_path,
-        _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1),
-    )
+    request = _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1)
     (tmp_path / "batch-fleet.env").write_text(
         "BATCH_JOB_BUCKET=fake-bucket\nBATCH_JOBS_PREFIX=jobs\n"
     )
+    return fleet, request, launches, cancelled
+
+
+@pytest.mark.parametrize("retries", [1, 2])
+def test_split_deck_retry_preserves_the_collected_sibling(
+    tmp_path, monkeypatch, retries
+):
+    fleet, request, launches, cancelled = _deck_fleet(
+        tmp_path, monkeypatch, range(2, retries + 2)
+    )
+    path = write_request(tmp_path, request)
     envelope = sim_set.run_sim_set(
         [str(path)],
         outdir=str(tmp_path / "out"),
@@ -272,3 +323,101 @@ def test_split_deck_retry_preserves_the_collected_sibling(
     )
     assert manifest["deck_slices"] == [["d0"], ["d1"]]
     assert [row["job_id"] for row in manifest["shards"]] == entry["job_ids"]
+
+
+def test_changed_decks_cannot_be_combined_with_a_retained_pass(tmp_path, monkeypatch):
+    fleet, request, launches, cancelled = _deck_fleet(tmp_path, monkeypatch, {2})
+    first, second = tmp_path / "first.spice", tmp_path / "second.spice"
+    for unit, deck, code in zip(request["decks"], (first, second), (0, 1), strict=True):
+        unit["deck"] = deck.name
+        deck.write_text(f"* stub-exit: {code}\n")
+    path = write_request(tmp_path, request)
+
+    def swap_exits(_):
+        first.write_text("* stub-exit: 1\n")
+        second.write_text("* stub-exit: 0\n")
+
+    (entry,) = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(tmp_path / "out"),
+        capacity_wait_s=0,
+        capacity_retries=1,
+        sleep=swap_exits,
+    )["requests"]
+    assert (
+        entry["status"] == "error"
+        and entry["error"]["code"] == "resume_fingerprint_mismatch"
+    ), entry
+    assert [_staged_ids(spec) for spec in fleet.specs.values()] == [["d0"], ["d1"]]
+    assert cancelled == launches[1:]
+
+
+@pytest.mark.parametrize("source", ["input", "include"])
+def test_changed_pending_deck_dependency_stops_the_retry(tmp_path, monkeypatch, source):
+    fleet, request, _, cancelled = _deck_fleet(tmp_path, monkeypatch, {2})
+    dependency = tmp_path / "device.inc"
+    dependency.write_text("R1 a b 1k\n")
+    pending = request["decks"][1]
+    if source == "input":
+        pending["inputs"] = [dependency.name]
+    else:
+        pending["deck"] = "second.spice"
+        (tmp_path / "second.spice").write_text('.include "model.inc"\n')
+        (tmp_path / "model.inc").write_text('.include "device.inc"\n')
+    path = write_request(tmp_path, request)
+
+    (entry,) = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(tmp_path / "out"),
+        capacity_wait_s=0,
+        capacity_retries=1,
+        sleep=lambda _: dependency.write_text("R1 a b 2k\n"),
+    )["requests"]
+    assert entry["error"]["code"] == "resume_fingerprint_mismatch", entry
+    assert len(fleet.specs) == 2 and len(cancelled) == 1
+
+
+def test_resumed_deck_retry_keeps_the_single_job_report_shape(tmp_path, monkeypatch):
+    fleet, request, launches, cancelled = _deck_fleet(tmp_path, monkeypatch, set())
+    path = write_request(tmp_path, request)
+    dest = tmp_path / "out" / path.stem
+    seed = write_request(
+        tmp_path, {**request, "decks": request["decks"][:1]}, name="seed.json"
+    )
+    sim.run_sim(str(seed), backend="local", artifacts_dir=str(dest))
+    held = _fast_scan(monkeypatch)
+    real_poll = sb.poll_status
+
+    def poll(config, job_id, **kwargs):
+        if len(launches) == 1:
+            assert held.wait(5)
+            raise sb.BatchPollTimeout("job remains queued", last_state="pending")
+        return real_poll(config, job_id, **kwargs)
+
+    # The independent pre-withdrawal status read must also see the queued job.
+    transport = sb._run_subprocess
+
+    def pending_status(argv, timeout):
+        status = _refused_status(argv, launches[:1], cancelled, pending=True)
+        return status if status is not None else transport(argv, timeout)
+
+    monkeypatch.setattr(sb, "poll_status", poll)
+    monkeypatch.setattr(sb, "_run_subprocess", pending_status)
+    (entry,) = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(dest.parent),
+        capacity_wait_s=BUDGET_S,
+        capacity_retries=1,
+        resume=True,
+        sleep=lambda _: None,
+    )["requests"]
+    assert entry["status"] == "pass" and entry["capacity_retries"] == 1, entry
+    assert [_staged_ids(spec) for spec in fleet.specs.values()] == [["d1"], ["d1"]]
+    assert cancelled == launches[:1] and entry["job_ids"] == launches[1:]
+    report = json.loads(Path(entry["report"]).read_text())
+    assert [(u["id"], u["resumed"]) for u in report["units"]] == [
+        ("d0", True),
+        ("d1", False),
+    ]
+    assert report["environment"]["remote"]["job_id"] == launches[-1]
+    assert "shards" not in report["environment"]["remote"]

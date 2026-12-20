@@ -46,6 +46,7 @@ from . import (
     sim_decks_batch,
     sim_decks_collect,
     sim_decks_pool,
+    sim_decks_resume,
     sim_remote,
 )
 from .output_lock import hold_output_dir
@@ -72,10 +73,8 @@ def plan_slices(
     """Balanced contiguous slices of ``units`` under the request's
     ``max_units_per_job``; a single slice (no split) when it is unset or the
     list already fits."""
-    if (previous := sim_batch_observer.capacity_retry_report()) is not None:
-        from .sim_decks_resume import retry_slices
-
-        return retry_slices(previous, units)
+    if previous_shards := sim_decks_resume.retry_shards():
+        return sim_decks_resume.retry_slices(previous_shards, units)
     config = _plan_config(request, units)
     cap = config.max_units_per_job
     if cap is None or len(units) <= cap:
@@ -222,7 +221,7 @@ def run_split(
             SLICES_KEY: [ids for _i, ids, *_rest in prepared],
         },
     )
-    if sim_batch_observer.capacity_retry_report() is not None:
+    if sim_decks_resume.retry_shards():
         # Preserve the completed rows and replace only the refused slices.
         document = _load_shard_map(request, manifest.path)
         manifest = DeckShardManifest.from_document(manifest.path, document)

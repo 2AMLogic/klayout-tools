@@ -2494,7 +2494,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   cancelling it. If that shard has started, the member keeps its job ID for
   recovery and stops the retry. When a sharded corner or deck request has
   collected results from a completed sibling, the next pass reuses those
-  results and submits only the unfinished units.
+  results and submits only the unfinished units. A deck resume with one batch
+  job left retries that job on its own. Before reusing a partial result, the
+  worker checks the corner checkpoint fingerprint or, for decks, the request
+  and the contents of the decks, declared inputs and staged includes. A change
+  during backoff ends the retry with `resume_fingerprint_mismatch` before
+  a replacement is submitted or a corner checkpoint is written.
   If the state or fleet inventory is unreadable, the worker preserves the
   job and keeps its ID in the member entry. Before each re-submit the
   worker requires a provisioner with an atomic `cancel-queued <job id> --apply`

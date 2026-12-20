@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import sim_batch_observer, sim_batch_pdk
+from . import _digest, sim_batch_observer, sim_batch_pdk, sim_batch_shards
 from .sim_errors import SimError
 
 
@@ -39,6 +39,20 @@ def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
             "request -- a completion record does not say which PDK revision "
             "its worker used"
         )
+
+
+def _retry_identity(
+    request: dict[str, Any], units: list[dict[str, Any]]
+) -> tuple[str, dict[str, str]]:
+    """Identify the request and every distinct source staged by the submitter."""
+    sources = {
+        ref["staged"]
+        for unit in units
+        for ref in (unit["deck"], *unit["inputs"], *unit["includes"])
+    }
+    return sim_batch_shards.request_sha256(request), {
+        path: _digest.sha256_file_required(path) for path in sources
+    }
 
 
 def _find_resumable(
@@ -93,19 +107,27 @@ def _apply_resume(
         "resumed_units": len(resumed),
         "resumed_ids": [units[index]["id"] for index in sorted(resumed)],
     }
-    if (previous := sim_batch_observer.capacity_retry_report()) is not None:
-        _merge_retry_shards(report, previous, resumed)
+    if shards := retry_shards():
+        _merge_retry_shards(report, shards, resumed)
     return report
 
 
+def retry_shards() -> list[dict[str, Any]]:
+    """Only a previously split submission has a shard map to continue."""
+    previous = sim_batch_observer.capacity_retry_report()
+    if previous is None:
+        return []
+    return previous["environment"]["remote"].get("shards", [])
+
+
 def retry_slices(
-    previous: dict[str, Any], pending: list[dict[str, Any]]
+    shards: list[dict[str, Any]], pending: list[dict[str, Any]]
 ) -> list[list[dict[str, Any]]]:
     """Retain the original partition for withdrawn deck shards."""
     by_id = {unit["id"]: unit for unit in pending}
     slices = [
         [by_id[unit] for unit in row["unit_ids"]]
-        for row in previous["environment"]["remote"]["shards"]
+        for row in shards
         if set(row["unit_ids"]) <= by_id.keys()
     ]
     if {unit["id"] for chunk in slices for unit in chunk} != by_id.keys():
@@ -117,16 +139,14 @@ def retry_slices(
 
 def _merge_retry_shards(
     report: dict[str, Any],
-    previous: dict[str, Any],
+    previous_shards: list[dict[str, Any]],
     resumed: dict[int, dict[str, Any]],
 ) -> None:
     """Keep the collected shards' job identities and worker provenance."""
     retained = {unit["id"] for unit in resumed.values()}
     remote = report["environment"]["remote"]
     shards = [
-        row
-        for row in previous["environment"]["remote"]["shards"]
-        if set(row["unit_ids"]) <= retained
+        row for row in previous_shards if set(row["unit_ids"]) <= retained
     ] + remote["shards"]
     remote.update(
         shards=sorted(shards, key=lambda row: row["index"]), shard_count=len(shards)
@@ -158,9 +178,11 @@ def _recount(report: dict[str, Any]) -> None:
     )
 
 
-def _resolve_resumed(
+def resolve_resumed(
+    request: dict[str, Any],
     units: list[dict[str, Any]],
     *,
+    resume: bool,
     backend: str,
     request_dir: str,
     outdir: str,
@@ -170,6 +192,12 @@ def _resolve_resumed(
     index -> completion record for every unit that can be skipped."""
     from .sim import _probe_engine_version
 
+    if backend == "batch":
+        sim_batch_observer.check_capacity_retry_inputs(
+            lambda: _retry_identity(request, units)
+        )
+    if not resume:
+        return {}
     if (previous := sim_batch_observer.capacity_retry_report()) is not None:
         retained = {
             unit["id"]: unit
