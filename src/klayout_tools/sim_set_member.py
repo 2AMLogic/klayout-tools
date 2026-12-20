@@ -235,6 +235,14 @@ class WithdrawalError(SimError):
         )
 
 
+def _reported_stall_code(report: dict[str, Any]) -> str | None:
+    """Split decks return launch refusals on units, as pollers do for timeouts."""
+    codes = _diagnostic_codes(report)
+    if BATCH_POLL_TIMEOUT_CODE in codes:
+        return BATCH_POLL_TIMEOUT_CODE
+    return next((code for code in CAPACITY_CODES if code in codes), None)
+
+
 def run_with_capacity_retries(
     attempt: Callable[[bool], dict[str, Any]],
     tracker: _ShardTracker,
@@ -244,7 +252,7 @@ def run_with_capacity_retries(
     cancel: Callable[[str, str], Any],
     sleep: Callable[[float], None],
 ) -> dict[str, Any]:
-    """Retry a refused launch or a timed-out poll of a scheduler-confirmed stall."""
+    """Retry a launch refusal or a report that confirms the scheduler's stall."""
     capacity_retry = False
     while True:
         try:
@@ -260,9 +268,10 @@ def run_with_capacity_retries(
             if (
                 not limit
                 or client_interrupted(report)
-                or BATCH_POLL_TIMEOUT_CODE not in _diagnostic_codes(report)
+                or (report_code := _reported_stall_code(report)) is None
             ):
                 return report
+            code = report_code
             pending, number = tracker.capacity_retry(limit, refused=False)
             if number is None:
                 return report
@@ -271,7 +280,6 @@ def run_with_capacity_retries(
                 return report
             if not tracker.stall_retry_requested(pending[0]):
                 return report  # The scheduler closed the member during the fleet read.
-            code = BATCH_POLL_TIMEOUT_CODE
 
         _withdraw_pending(path, pending, cancel, tracker)
         backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (number - 1)

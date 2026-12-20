@@ -1167,10 +1167,9 @@ def submit_job(
     runner: remote_transport.CommandRunner | None = None,
     progress: bool = True,
 ) -> None:
-    """Upload ``inputs/**`` in one recursive copy (#5539) and ``job.json``
-    last so ``launch`` never observes a partial upload. Pass ``progress=False``
-    when stderr carries a JSON error envelope. Under sharded sim dispatch,
-    applies the scoped AWS metadata timeout/attempt defaults."""
+    """Check set admission, upload inputs recursively, then publish job.json.
+    Shards use scoped AWS metadata defaults. Suppress progress for JSON stderr."""
+    sim_batch_observer.admit_dispatch()
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
     if progress:
@@ -1263,6 +1262,7 @@ def launch_job(
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
+                sim_batch_observer.admit_dispatch()
                 on_phase("launching")
                 _run_checked(
                     run,

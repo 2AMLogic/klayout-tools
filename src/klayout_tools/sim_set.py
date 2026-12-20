@@ -187,6 +187,7 @@ def _run_one(
             tracker.on_failure,
             tracker.on_awaiting_retry,
             launch_budget_s=launch_budget_s,
+            admit_dispatch=tracker.admit_dispatch,
             stall_retry_requested=(
                 tracker.stall_retry_requested
                 if launch_budget_s is not None and spent < capacity_retries

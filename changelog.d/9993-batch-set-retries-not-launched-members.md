@@ -15,12 +15,13 @@
   <id> did not launch within <N>s (still pending); cancelled <id> and
   re-submitting the member (retry 1 of 3) in 5s`). The entry carries
   `capacity_retries` when any pass was spent, whether the member then
-  finished or not. A poll timeout retries a stall the scheduler confirmed
-  if the job is still pending. A failed cancellation keeps the outstanding
+  finished or not. A poll timeout or a capacity refusal in a split-deck
+  report retries a stall the scheduler confirmed if the jobs are still
+  pending. A failed cancellation keeps the outstanding
   job IDs for recovery. An interruption during backoff leaves the retry
   unspent. A capacity code raised by the run cancels the job the
-  refused launch left queued the same way. Without `--capacity-retries`
-  nothing changes but the message: it no longer points at `--attach`, which
-  only waits on a job that never boots, and names `klt sim --cancel <job id>`
-  followed by a fresh submit (keeping `--job-status <job id>`). See
+  refused launch left queued the same way. When the set closes a member,
+  queued shards stop before submitting or launching, including with retries
+  disabled. The refusal names `klt sim --cancel <job id>` followed by a
+  fresh submit and keeps `--job-status <job id>`. See
   `docs/cli/sim.md`, "Submitting a set of requests".

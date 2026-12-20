@@ -206,6 +206,12 @@ class _ShardTracker:
         with self._lock:
             return self._withdrawal_failed
 
+    def admit_dispatch(self) -> None:
+        """A queued shard may submit or launch only while its member is open."""
+        with self._lock:
+            if self._closed:
+                raise SimError("batch-set member closed before shard dispatch")
+
     def start_attempt(self, *, capacity_retry: bool) -> int:
         """Admit the attempt and return the number of capacity retries started."""
         with self._lock:

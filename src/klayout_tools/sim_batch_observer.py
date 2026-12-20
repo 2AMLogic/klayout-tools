@@ -37,6 +37,8 @@ class JobObserver:
     launch_budget_s: float | None = None
     #: Whether a still-pending job's poll should yield to a set-level retry.
     stall_retry_requested: Callable[[str], bool] | None = None
+    #: Raises if the set closed this member while a shard was waiting to dispatch.
+    admit_dispatch: Callable[[], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -56,6 +58,13 @@ def observe_batch_jobs(observer: JobObserver | None) -> Any:
 
 def current_job_observer() -> JobObserver | None:
     return _JOB_OBSERVER.get()
+
+
+def admit_dispatch() -> None:
+    """Check the owning member before starting a fleet write."""
+    observer = current_job_observer()
+    if observer is not None and observer.admit_dispatch is not None:
+        observer.admit_dispatch()
 
 
 def report_progress(

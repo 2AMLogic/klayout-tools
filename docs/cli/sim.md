@@ -2392,8 +2392,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `pending` past the whole `--wait-for-capacity` budget ("Stuck or
   interrupted members" below;
   [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)). A
-  poll timeout also qualifies when the scheduler saw that stall and the
-  worker confirms that the job is still queued. It checks for an explicit
+  poll timeout or a split-deck unit reporting a capacity refusal qualifies
+  when the scheduler saw the stall and the worker confirms that each
+  outstanding job is still queued. It checks for an explicit
   pending state, or a missing `status.json` with an existing `job.json`.
   If the state is unreadable, the worker leaves the job running and keeps
   its ID in the member entry. Before each re-submit the
@@ -2513,8 +2514,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `--capacity-retries N` (above) the set does both itself, up to `N` times:
   the stalled member is handed back to its own worker, which cancels the job
   and submits the request again while holding its `--max-in-flight` slot
-  ("Capacity refusals"). Without the flag nothing changes. Finished members
-  keep their results.
+  ("Capacity refusals"). Once the set closes a member, its queued shards
+  cannot submit or launch. Finished members keep their results.
   A shard whose launch the fleet refused for capacity (`batch_no_capacity` /
   `batch_concurrency_cap`) while a capacity-retry pass can still re-launch it
   ([#9725](https://github.com/2AMLogic/klayout-tools/issues/9725); the default
