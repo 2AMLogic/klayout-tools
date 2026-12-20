@@ -101,46 +101,49 @@ def overflow_by_region(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def blocked_gcell_segments(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Segments the global router assigned to GCell edges whose capacity is
-    zero on every signal routing layer (issue #10002).
+    """Summarize directional edges with zero aggregate signal capacity.
 
-    A record's ``capacity`` is the engine's own effective capacity: the
-    tracks left on that directional GCell edge after every obstruction and
-    adjustment, summed over the layers available to signal nets. At ``0`` no
-    layer can host the wire, whichever direction the record has and however
-    many layers were blocked -- so one zero-capacity record is evidence
-    about that edge alone, never grounds to exclude a whole GCell. A record
-    with positive capacity is ordinary congestion and is left to
-    ``overflow_by_region``. Every record naming a net is one segment of that
-    net through such an edge. ``nets`` carries the worst
-    :data:`BLOCKED_GCELL_NETS_TOP_N`; ``net_count`` is the full population.
+    The pinned engine reports the aggregate as ``on Layer -`` (``layer=None``).
+    A violation on a named layer cannot establish capacity on the other
+    layers. Count each aggregate record once. For each named net, sum the
+    overflow of the edges it uses, including overflow shared with other nets.
     """
     nets: dict[str, dict[str, Any]] = {}
-    segment_count = 0
+    edge_count = 0
     overflow_sum = 0
     for record in records:
-        if record["capacity"] != 0:
+        if record["capacity"] != 0 or record["layer"] is not None:
             continue
-        segment_count += 1
+        edge_count += 1
         overflow_sum += record["overflow"]
-        for net in record["nets"]:
+        for net in set(record["nets"]):
             entry = nets.setdefault(
                 net,
-                {"net": net, "segment_count": 0, "overflow_sum": 0, "macros": set()},
+                {
+                    "net": net,
+                    "edge_count": 0,
+                    "edge_overflow_sum": 0,
+                    "macros": {"inside_footprint": set(), "keepout_band": set()},
+                },
             )
-            entry["segment_count"] += 1
-            entry["overflow_sum"] += record["overflow"]
+            entry["edge_count"] += 1
+            entry["edge_overflow_sum"] += record["overflow"]
             if record["macro"]:
-                entry["macros"].add(record["macro"])
+                entry["macros"][record["where"]].add(record["macro"])
     ranked = sorted(
-        nets.values(), key=lambda entry: (-entry["overflow_sum"], entry["net"])
+        nets.values(), key=lambda entry: (-entry["edge_overflow_sum"], entry["net"])
     )
     return {
-        "segment_count": segment_count,
+        "edge_count": edge_count,
         "overflow_sum": overflow_sum,
         "net_count": len(ranked),
         "nets": [
-            {**entry, "macros": sorted(entry["macros"])}
+            {
+                **entry,
+                "macros": {
+                    where: sorted(names) for where, names in entry["macros"].items()
+                },
+            }
             for entry in ranked[:BLOCKED_GCELL_NETS_TOP_N]
         ],
     }
@@ -247,37 +250,37 @@ def _congestion_details(
 
 
 def blocked_gcell_hint(block: dict[str, Any]) -> str:
-    """The message clause naming the nets behind a non-empty
-    ``blocked_gcell_segments`` block: the diagnostic code, the segment and net
-    counts, the worst nets with their segment counts and the macro footprint
-    each sits in, then why ``route_allow_congestion`` cannot waive it."""
+    """Name the worst nets and distinguish available detail from omitted nets."""
     shown = []
     for entry in block["nets"][:_BLOCKED_GCELL_NAMED]:
-        where = f", inside {', '.join(entry['macros'])}" if entry["macros"] else ""
-        shown.append(
-            f"{entry['net']} ({entry['segment_count']} segment(s), "
-            f"overflow {entry['overflow_sum']}{where})"
-        )
-    unlisted = block["net_count"] - len(block["nets"])
-    if unlisted > 0:
-        shown.append(
-            f"{unlisted} more in congestion.global_route.blocked_gcell_segments"
-        )
+        details = [
+            f"{entry['edge_count']} edge(s)",
+            f"edge overflow {entry['edge_overflow_sum']}",
+        ]
+        macros = entry["macros"]
+        if macros["inside_footprint"]:
+            details.append(f"inside {', '.join(macros['inside_footprint'])}")
+        if macros["keepout_band"]:
+            details.append(f"in keep-out band of {', '.join(macros['keepout_band'])}")
+        shown.append(f"{entry['net']} ({', '.join(details)})")
+    extra = len(block["nets"]) - len(shown)
+    omitted = block["net_count"] - len(block["nets"])
+    if extra:
+        shown.append(f"{extra} more in congestion.global_route.blocked_gcell_segments")
+    if omitted:
+        shown.append(f"{omitted} omitted from the detail list")
     named = "; ".join(shown) or "the engine named no nets"
     return (
-        f"{BLOCKED_GCELL_CODE}: {block['segment_count']} segment(s) of "
-        f"{block['net_count']} net(s) cross GCells whose capacity is zero on "
-        "every signal routing layer (a fully blocked region, typically a macro "
-        f"interior), where no layer can host a wire: {named}. Such a net has no "
-        "legal path there and `route_allow_congestion` cannot waive it -- give "
-        "it a way around the blocked region (macro pin escape, placement or "
-        "routing layers)."
+        f"{BLOCKED_GCELL_CODE}: {block['edge_count']} blocked edge(s), "
+        f"{block['net_count']} named net(s). These edges have zero capacity on "
+        f"every signal routing layer: {named}. "
+        "`route_allow_congestion` cannot waive it."
     )
 
 
-def _with_segments(block: dict[str, Any] | None) -> dict[str, Any] | None:
-    """``block`` when it holds at least one segment, else ``None``."""
-    return block if block and block["segment_count"] else None
+def _with_blocked_edges(block: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the diagnostic only when there is a blocked edge."""
+    return block if block and block["edge_count"] else None
 
 
 def blocked_gcell_failure(
@@ -290,7 +293,7 @@ def blocked_gcell_failure(
     raised under -- ``GRT-0116`` reads as generic congestion otherwise. A
     report with only ordinary overflow, or none at all, changes nothing."""
     congestion = (details or {}).get("congestion") or {}
-    block = _with_segments(
+    block = _with_blocked_edges(
         (congestion.get("global_route") or {}).get("blocked_gcell_segments")
     )
     if block is None:
@@ -324,7 +327,7 @@ def refuse_blocked(
     returns. A clean report, or one with only ordinary overflow, passes.
     """
     global_route = congestion["global_route"]
-    block = _with_segments(global_route.get("blocked_gcell_segments"))
+    block = _with_blocked_edges(global_route.get("blocked_gcell_segments"))
     if block is None:
         return
     reasons = {
@@ -334,7 +337,7 @@ def refuse_blocked(
     }
     raise PlaceAndRouteError(
         "openroad 'route' stage failed: the engine exited 0 but global routing "
-        f"left {block['segment_count']} segment(s) in fully blocked GCells -- "
+        f"used {block['edge_count']} fully blocked GCell edge(s) -- "
         f"{blocked_gcell_hint(block)}",
         code=BLOCKED_GCELL_CODE,
         details=_congestion_details(

@@ -1981,14 +1981,17 @@ the engine's raw values:
   `zero_capacity_overflow_sum / overflow_sum`, the tile share is
   `zero_capacity_tile_count / violation_tile_count`. The whole object is
   `null` (same reason in `null_reasons`) when no report was written or it
-  held no violation. `blocked_gcell_segments` (issue #10002) isolates the
-  records at `capacity: 0` -- GCell edges with no capacity on any signal
-  routing layer, where no layer can host the wire: `segment_count` (such
-  records), `overflow_sum`, `net_count` and `nets`, the worst 20 nets with
-  `net`, `segment_count`, `overflow_sum` and the `macros` whose footprint
-  holds them. A report with only ordinary overflow reads as all-zero
-  counters and an empty `nets`; the object is `null` (same reason) when no
-  report was written. See "Fully blocked GCells" below.
+  held no violation. `blocked_gcell_segments` (issue #10002) counts directional
+  edges with zero aggregate capacity across the signal routing layers.
+  `edge_count` and `overflow_sum` count each qualifying report record once.
+  `net_count` counts distinct names. The `nets` list contains the worst 20,
+  ranked by `edge_overflow_sum`. Each entry gives the net name, its
+  `edge_count`, and the full overflow of those edges in `edge_overflow_sum`.
+  A shared edge contributes to each named net, so these per-net sums can
+  overlap. Each net's `macros.inside_footprint` and `macros.keepout_band`
+  list the instances attributed by GCell centre. A report containing only
+  ordinary overflow yields zero counters and an empty list. An absent or
+  empty report yields `null` with a reason. See “Fully blocked GCells” below.
 - **`detailed_route`** — the violation series of the *first* `detailed_route`
   pass (the primary route, before antenna-repair reroutes): the count after the
   first iteration, `iteration_count`, the full `drc_violations_per_iteration`
@@ -2061,7 +2064,7 @@ produce it, and the other's data is still returned. A report file left by a
 stage launches OpenROAD, so only a report this invocation wrote counts as
 evidence.
 
-When that report holds records at `capacity: 0`, the same error also carries
+When that report holds aggregate records (`on Layer -`) at `capacity: 0`, the same error also carries
 `code: "route_blocked_gcell_overflow"` and ends (before the appended
 invocation record) in the clause named under "Fully blocked GCells" below;
 `congestion.global_route.blocked_gcell_segments` is in the envelope either
@@ -2088,36 +2091,24 @@ relieved by widening a channel. The `sky130-npu` keep-out record
 buses, whose macro pins sit on the macro edges while their routes run deep
 into the interiors.
 
-`klt place-and-route` does not reroute those nets: nothing in the engine's
-Tcl interface raises the cost of a zero-capacity edge, so the keep-out klt
-can apply is to refuse the route and say exactly which nets have no legal
-path. The route stage reads the report the engine already wrote and, for
-every `capacity: 0` record, takes `srcs:` as the segments to name.
+`klt place-and-route` reads the directional congestion records written by
+`global_route`. In the pinned engine, `on Layer -` reports effective capacity
+summed across signal routing layers. An aggregate record at `capacity:0`
+establishes blockage on that edge. Its `srcs:` line names the affected nets.
+Records naming an individual layer remain available in `overflow_regions`
+and `overflow_by_region`. Another layer over the same macro can still carry
+the net.
 
-- **Evidence, not inference.** The record's capacity is the engine's own
-  sum over the layers available to signal nets after every obstruction and
-  adjustment, so a zero there settles that directional edge on all eligible
-  layers at once. A zero-capacity record on one layer or in one direction is
-  never read as a blocked GCell: only the summed zero counts, ordinary
-  overflow on usable resources keeps its `overflow_regions` /
-  `overflow_by_region` reporting untouched, and legal pin escapes and
-  over-macro layers stay usable because they keep a positive capacity.
-- **A failing engine exit** (`GRT-0116`, or any later error): the error
-  gains `code: "route_blocked_gcell_overflow"` and a `--
-  route_blocked_gcell_overflow: N segment(s) of M net(s) cross GCells whose
-  capacity is zero on every signal routing layer ...: <net> (<segments>
-  segment(s), overflow <n>, inside <macro>)` clause naming the five worst
-  nets, so the cause no longer reads as generic congestion.
-- **A successful engine exit** (`route_allow_congestion: true`): the stage
-  fails with the same code, clause and `congestion` evidence instead of
-  returning a route. The detailed router cannot legalize such a segment --
-  on the fixture below it leaves wires shorting the macro obstruction, two
-  DRC violations -- so `route_allow_congestion` cannot waive it. The refusal
-  reads the global router's report alone: a guide through a fully blocked
-  GCell is never a legal instruction to hand on.
-- **Clean route:** `congestion.global_route.blocked_gcell_segments` is
-  `null` with its reason when no report was written, and all-zero counters
-  when the report holds only ordinary overflow.
+On either engine exit, a blocked edge produces the error code
+`route_blocked_gcell_overflow`, including when `route_allow_congestion` is
+true. The message names up to five nets, identifies edges inside macro
+footprints and in adjacent keep-out bands, and counts additional names in
+the 20-net detail list separately from those omitted. For example, two
+nets sharing one blocked edge of overflow 2 contribute one edge and two
+overflow units to the total. Each net's `edge_overflow_sum` is 2.
+
+With `--resume`, a checkpoint written before this check replays the route
+stage. Earlier stages remain eligible for reuse.
 
 Regression, on the real engine: `tests/fixtures/place_and_route/
 blocked_gcell_macro_*.lef` are hard macros with `met2`-`met5` obstructed
@@ -2132,16 +2123,11 @@ segments, and klt refuses the route with the diagnostic. Both runs are
 tests (`post-route-sta-live` lane); the stubbed-engine cases beside them are
 `tests/test_place_and_route_blocked_gcell.py`.
 
-The named diagnostic needs no engine version beyond the pinned one. Making
-the global router route around instead of failing is an OpenROAD change --
-its two-dimensional maze must treat a zero-capacity GCell edge as
-impassable unless the net has a pin inside -- and until then a design whose
-nets have no reachable path around a macro fails here rather than in the
-detailed router. [sky130-riscv-soc #37](https://github.com/2AMLogic/sky130-riscv-soc/issues/37)
-and [sky130-npu #43](https://github.com/2AMLogic/sky130-npu/issues/43) each
-pin the first `klt` release carrying this entry and retry once: the retry
-either routes, or ends with `route_blocked_gcell_overflow` naming the nets
-to give a pin escape, a placement or a routing layer.
+The diagnostic works with the pinned OpenROAD version. Issue #10002 tracks
+the engine change needed to take a legal detour on a previously failing
+design. The single retry for each chip waits for a klt release carrying that
+routing fix. [sky130-riscv-soc #37](https://github.com/2AMLogic/sky130-riscv-soc/issues/37),
+[sky130-npu #43](https://github.com/2AMLogic/sky130-npu/issues/43).
 
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
 

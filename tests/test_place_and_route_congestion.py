@@ -340,7 +340,7 @@ def test_route_response_carries_overflow_by_region_alongside_regions(
     # Issue #10002: ordinary overflow only, so the digest has no blocked
     # segment; each region names the nets the engine put on it.
     assert gr["blocked_gcell_segments"] == {
-        "segment_count": 0,
+        "edge_count": 0,
         "overflow_sum": 0,
         "net_count": 0,
         "nets": [],

@@ -247,7 +247,7 @@ def test_build_congestion_null_reason_and_value():
     digest = {
         "overflow_regions": [{"overflow": 1}],
         "overflow_by_region": {"horizontal": {}},
-        "blocked_gcell_segments": {"segment_count": 0, "nets": []},
+        "blocked_gcell_segments": {"edge_count": 0, "nets": []},
     }
     c = reports.build_congestion(**base, overflow=digest)
     assert c["global_route"]["overflow_regions"] == digest["overflow_regions"]

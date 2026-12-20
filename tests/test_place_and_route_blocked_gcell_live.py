@@ -125,9 +125,9 @@ def test_live_engine_crossing_a_blocked_macro_fails_with_the_named_diagnostic(
     assert "n1 (" in error.args[0] and "inside u_blk" in error.args[0]
     block = error.details["congestion"]["global_route"]["blocked_gcell_segments"]
     assert [entry["net"] for entry in block["nets"]] == ["n1"]
-    assert block["nets"][0]["macros"] == ["u_blk"]
-    assert block["segment_count"] > 0
-    assert block["overflow_sum"] == block["segment_count"]
+    assert block["nets"][0]["macros"]["inside_footprint"] == ["u_blk"]
+    assert block["edge_count"] > 0
+    assert block["overflow_sum"] == block["edge_count"]
 
 
 @_LIVE_ONLY
