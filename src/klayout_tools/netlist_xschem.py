@@ -48,12 +48,12 @@ FORCED_XSCHEM_FLAGS = ("-n", "-s", "-q", "-x", "-r")
 #: override, source tree, then compile-time prefix, in xschem's order -- so
 #: klt never guesses the location. It has to be Tcl: xschem ignores an
 #: ``XSCHEM_LIBRARY_PATH`` exported to it. xschem evaluates ``--tcl`` after
-#: every rc file, and ``append`` keeps each entry they set ahead of the stock
-#: library, so a PDK symbol of the same name still wins. Where the stock
-#: library is not installed the command does nothing.
+#: every rc file. xschem falls back to its working directory after searching
+#: configured paths. Append ``.`` before the stock root to preserve that lookup.
 STOCK_LIBRARY_TCL = (
     'if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} '
-    '{append XSCHEM_LIBRARY_PATH ":$XSCHEM_SHAREDIR/xschem_library"}'
+    "{append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . "
+    '$tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"}'
 )
 
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned

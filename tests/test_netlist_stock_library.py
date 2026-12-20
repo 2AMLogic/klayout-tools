@@ -16,8 +16,8 @@ module docstring) to record the environment they were launched with. The Tcl
 itself runs under a real ``tclsh`` where one is installed, and the live cases
 run real xschem: the issue's reproduction, each in a layout whose default
 search path lacks the parent of ``devices/`` though the stock library is
-installed, then the two precedence contracts -- PDK and caller-supplied
-directories stay ahead of the stock library.
+installed. Configured libraries and the working directory must keep their
+precedence over the stock library.
 
 Split from ``test_netlist.py``, which is at its file-size ceiling.
 """
@@ -142,7 +142,9 @@ def test_stock_library_tcl_leaves_the_pdk_and_symbol_path_env_as_built(
     assert seen == {
         "PDK_ROOT": str(root),
         "PDK": "sky130A",
-        "XSCHEM_USER_LIBRARY_PATH": f"{os.path.realpath(syms)}:/pre/existing",
+        "XSCHEM_USER_LIBRARY_PATH": os.pathsep.join(
+            [os.path.realpath(syms), "/pre/existing"]
+        ),
     }
     argv = _recorded_argv(argv_log)
     assert argv[argv.index("--rcfile") + 1] == str(rc)
@@ -154,12 +156,15 @@ def test_stock_library_tcl_leaves_the_pdk_and_symbol_path_env_as_built(
 # --------------------------------------------------------------------------- #
 
 
-def _evaluated(tmp_path: Path, share: Path, before: str) -> str:
+def _evaluated(
+    tmp_path: Path, share: Path, before: str, *, sep: str = os.pathsep
+) -> str:
     """``XSCHEM_LIBRARY_PATH`` after ``STOCK_LIBRARY_TCL`` runs with xschem's
-    two variables as xschem sets them before evaluating ``--tcl``."""
+    variables as xschem sets them before evaluating ``--tcl``."""
     script = tmp_path / "probe.tcl"
     script.write_text(
-        f"set XSCHEM_SHAREDIR {{{share}}}\n"
+        f"set tcl_platform(pathSeparator) {{{sep}}}\n"
+        f"set XSCHEM_SHAREDIR {{{share.as_posix()}}}\n"
         f"set XSCHEM_LIBRARY_PATH {{{before}}}\n"
         f"{STOCK_LIBRARY_TCL}\n"
         "puts $XSCHEM_LIBRARY_PATH\n",
@@ -167,6 +172,7 @@ def _evaluated(tmp_path: Path, share: Path, before: str) -> str:
     )
     proc = subprocess.run(
         [shutil.which("tclsh"), str(script)],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         check=True,
@@ -177,19 +183,28 @@ def _evaluated(tmp_path: Path, share: Path, before: str) -> str:
 
 @pytest.mark.skipif(shutil.which("tclsh") is None, reason="requires a Tcl interpreter")
 class TestStockLibraryTcl:
-    def test_appends_the_stock_library_root_after_the_existing_path(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("sep", "configured"),
+        [(":", ["/pdk", "/project"]), (";", ["C:/pdk", "D:/project"])],
+        ids=["unix", "windows"],
+    )
+    def test_appends_the_stock_library_root_after_the_existing_path(
+        self, tmp_path, sep, configured
+    ):
         """The fix itself: ``<share>/xschem_library`` -- the parent of
         ``devices/``, which is how the reference is looked up -- goes on the
         end of the path, so every entry an rc file or ``--symbol-path`` put
         there is still searched first."""
-        share = tmp_path / "share" / "xschem"
-        (share / "xschem_library" / "devices").mkdir(parents=True)
+        share = Path("share/xschem")
+        (tmp_path / share / "xschem_library" / "devices").mkdir(parents=True)
 
-        result = _evaluated(tmp_path, share, "/pdk/sky130A/libs.tech/xschem:/project")
+        result = _evaluated(tmp_path, share, sep.join(configured), sep=sep)
 
-        assert (
-            result == f"/pdk/sky130A/libs.tech/xschem:/project:{share}/xschem_library"
-        )
+        assert result.split(sep) == [
+            *configured,
+            ".",
+            f"{share.as_posix()}/xschem_library",
+        ]
 
     def test_is_a_no_op_where_the_stock_devices_are_not_installed(self, tmp_path):
         """An install without the stock library keeps the path it had: the
@@ -205,7 +220,9 @@ class TestStockLibraryTcl:
         share = tmp_path / "share dir" / "xschem"
         (share / "xschem_library" / "devices").mkdir(parents=True)
 
-        assert _evaluated(tmp_path, share, "/pdk") == f"/pdk:{share}/xschem_library"
+        assert _evaluated(tmp_path, share, "/pdk") == os.pathsep.join(
+            ["/pdk", ".", f"{share.as_posix()}/xschem_library"]
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -229,7 +246,8 @@ _PDK_RC = (
 #: The same rc, honouring what ``--symbol-path`` exports.
 _CALLER_RC = _PDK_RC + (
     "if {[info exists env(XSCHEM_USER_LIBRARY_PATH)]} {\n"
-    "  append XSCHEM_LIBRARY_PATH :$env(XSCHEM_USER_LIBRARY_PATH)\n"
+    "  append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) "
+    "$env(XSCHEM_USER_LIBRARY_PATH)\n"
     "}\n"
 )
 
@@ -307,7 +325,7 @@ def _netlist(tmp_path: Path, sheet: str, **kwargs) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def stock_library() -> Iterator[Path]:
+def stock_library(tmp_path_factory) -> Iterator[Path]:
     """``<share dir>/xschem_library`` of the running xschem when it holds the
     stock port symbols, else every live case skips.
 
@@ -330,6 +348,7 @@ def stock_library() -> Iterator[Path]:
                 f'puts "{_PROBE_MARK}$XSCHEM_SHAREDIR"; flush stdout; exit 0',
             ],
             VERSION_PROBE_TIMEOUT_S,
+            env={**os.environ, "HOME": str(tmp_path_factory.mktemp("xschem-home"))},
         )
     except NetlistError:
         pytest.skip("xschem did not answer the share-directory probe")
@@ -445,3 +464,24 @@ def test_real_xschem_keeps_a_caller_symbol_path_ahead_of_the_stock_library(
     assert "*.ipin A" in cards
     assert "*.opin B caller_wins" in cards
     assert "R1 A B 1k" in cards
+
+
+def test_real_xschem_keeps_a_project_resistor_ahead_of_stock(
+    tmp_path, monkeypatch, stock_library
+):
+    monkeypatch.chdir(tmp_path)
+    devices = tmp_path / "devices"
+    devices.mkdir()
+    project_resistor = _RESISTOR.replace('@value"', '@value tc1=0.002"')
+    (devices / "res.sym").write_text(project_resistor, encoding="utf-8")
+
+    cards = _netlist(
+        tmp_path,
+        _SHEET.replace("pdkres.sym", "devices/res.sym"),
+        rcfile=_rc(tmp_path, _PDK_RC),
+        pdk="sky130A",
+        pdk_root=str(_pdk(tmp_path)),
+    )
+
+    assert all(line in cards for line in _PORT_LINES)
+    assert "R1 A B 1k tc1=0.002" in cards

@@ -841,17 +841,21 @@ build prefix — and under any rc file that starts with
 evaluates after every rc file:
 
 ```tcl
-if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} {append XSCHEM_LIBRARY_PATH ":$XSCHEM_SHAREDIR/xschem_library"}
+if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} {
+    append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"
+}
 ```
 
 `XSCHEM_SHAREDIR` is the *running* xschem's own Tcl variable — the environment
 override, its source tree or its compile-time prefix, in xschem's order — so
 the directory added is the one that xschem loads its own files from, never a
-path klt guessed. The command *appends*: every entry the rc files put on the
-path is still searched first, so a PDK's own `devices/<name>.sym` wins over
-the stock symbol of that name, and an explicit `--rcfile` is honoured exactly
-as before. `--symbol-path`'s exported `XSCHEM_USER_LIBRARY_PATH` and the
-exported `PDK_ROOT`/`PDK` are untouched. Where the stock library is not
+path klt guessed. The command appends two entries using Tcl's path separator
+(`;` on Windows and `:` on Unix). xschem searches the configured paths first,
+then its working directory (`.`), then the added stock library. A project-local
+`devices/res.sym` therefore keeps its pin connections and SPICE parameters
+while missing port symbols can resolve from stock. klt still passes
+`XSCHEM_USER_LIBRARY_PATH`, `PDK_ROOT` and `PDK` to xschem as before.
+Where the stock library is not
 installed under the share directory the command does nothing. It has to be
 Tcl, not an exported variable: xschem ignores an `XSCHEM_LIBRARY_PATH` set in
 its environment.
@@ -866,7 +870,7 @@ its environment.
   "mode": "generate",
   "xschem": {
     "binary": "xschem",
-    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH \":$XSCHEM_SHAREDIR/xschem_library\"}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
+    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
     "forced_flags": ["-n", "-s", "-q", "-x", "-r"],
     "exit_status": 1,
     "exit_status_trusted": false,
