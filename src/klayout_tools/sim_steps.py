@@ -143,14 +143,14 @@ _STEP_SPECTRUM_VECTORS = (*sim_noise.NOISE_SPECTRUM_VECTORS, "frequency")
 #: A step-scoped ``.meas``/``.measure`` card: type, name, remainder.
 _MEAS_CARD_RE = re.compile(r"^\s*\.meas(?:ure)?\s+(\S+)\s+(\S+)(.*)$", re.IGNORECASE)
 
-#: One token of an expression this module cares about: a signal accessor
-#: (``v(x1.out)``, ``i(vdd)``, ``vdb(out)``) whose argument may legitimately
-#: contain dots and is passed through untouched; or a step-qualified
-#: reference ``<step>.<measurement>`` (or ``<step>.spectrum.<vector>``). The
-#: look-behind keeps ``1.5``, ``@m.x1.m0[id]`` and an already-qualified
-#: ``{$p}.x`` from matching.
+#: A bare ngspice vector can contain punctuation. Operators such as a minus
+#: belong to the name only inside quotes (e.g. ``"v.xadc-1.vsense#branch"``).
+_BRANCH_NAME_CHAR = r"[\w.:!?#}]"
+#: Consume signal accessors and whole branch vectors before matching step references.
+#: The look-behind keeps ``1.5``, ``@m.x1.m0[id]`` and ``{$p}.x`` from matching.
 _TOKEN_RE = re.compile(
-    r"(?P<signal>\b[vi][a-z]{0,2}\s*\([^()]*\))"
+    r'(?P<signal>\b[vi][a-z]{0,2}\s*\([^()]*\)|"[^"\r\n]+#branch"|(?<![\w.$}@])'
+    rf"[a-z_]{_BRANCH_NAME_CHAR}*#branch(?!{_BRANCH_NAME_CHAR}))"
     r"|(?<![\w.$}@])(?P<step>[A-Za-z_][A-Za-z0-9_]*)\.(?P<meas>[A-Za-z_][A-Za-z0-9_]*)"
     r"(?:\.(?P<vec>[A-Za-z_][A-Za-z0-9_]*))?\b",
     re.IGNORECASE,
