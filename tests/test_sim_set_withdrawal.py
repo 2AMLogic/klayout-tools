@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -18,14 +19,107 @@ from test_sim_batch import (
     _sim_report,
     _status,
     _write_body,
+    _write_request,
 )
+from test_sim_batch_fleet_status import inventory
 from test_sim_batch_launch_credentials import _sharded_request
 from test_sim_commands import _approvals, _unit_outputs
 from test_sim_commands import _request as command_request
 from test_sim_commands import fake as command_fleet  # noqa: F401 (pytest fixture)
 from test_sim_decks import batch_deck_request, write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet
-from test_sim_set_stall_retry import _fleet_job_store, _NoStatusFleet, _shards
+from test_sim_set_stall_retry import _fleet_job_store, _shards
+
+
+class _SaturatedFleet(_FakeRunner):
+    """Refuses the first ``launch --apply`` for capacity, slowly enough for
+    the set's scan to see the job stall; launches and finishes every job after.
+    Real sleeps: the set's clock and the launch share one wall clock."""
+
+    sleep = staticmethod(time.sleep)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.default = fake_completed(_status("done"))
+        self.outputs = {"report.json": _sim_report()}
+        self.refusing = True
+        self.refused_job = None
+
+    def __call__(self, argv, timeout_s):
+        if self.refusing and "launch" in argv and "--apply" in argv:
+            self.calls.append(list(argv))
+            time.sleep(0.6)
+            self.refusing = False
+            self.refused_job = argv[3]
+            return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+        if argv[-2].endswith(f"/{self.refused_job}/status.json"):
+            return fake_completed(returncode=1, stderr="NoSuchKey")
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
+        return super().__call__(argv, timeout_s)
+
+
+class _NoStatusFleet(_FakeRunner):
+    """Keep returning one status response for the first job; finish the replacement."""
+
+    sleep = staticmethod(time.sleep)
+
+    def __init__(self, status_read=None) -> None:
+        super().__init__()
+        self.default = fake_completed(_status("done"))
+        self.outputs = {"report.json": _sim_report()}
+        self.launches = 0
+        self.status_read = status_read or fake_completed(
+            returncode=1, stderr="NoSuchKey"
+        )
+
+    def __call__(self, argv, timeout_s):
+        if "launch" in argv and "--apply" in argv:
+            self.launches += 1
+        if argv[1:3] == ["status", "--json"]:
+            self.calls.append(list(argv))
+            return fake_completed(json.dumps(inventory()))
+        if self.launches == 1 and argv[-2].endswith("/status.json"):
+            self.calls.append(list(argv))
+            return self.status_read
+        return super().__call__(argv, timeout_s)
+
+
+@pytest.mark.parametrize("fleet", [_SaturatedFleet, _NoStatusFleet])
+def test_the_real_run_sim_stall_is_cancelled_through_the_fleet_and_resubmitted(
+    tmp_path, monkeypatch, capsys, fleet
+):
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    runner = fleet()
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path)
+    request["batch"].update(poll_timeout_s=0.5, poll_interval_s=0.02)
+    path = _write_request(tmp_path, request)
+    _fleet_job_store(tmp_path)
+
+    envelope = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(tmp_path / "out"),
+        capacity_wait_s=0.2,
+        capacity_retries=1,
+        sleep=lambda seconds: None,
+    )
+
+    (entry,) = envelope["requests"]
+    assert entry["error"] is None and entry["capacity_retries"] == 1
+    assert entry["report"] == str(tmp_path / "out" / "request" / "report.json")
+    (fresh,) = entry["job_ids"]
+    (stuck, _) = [shard["job_id"] for shard in entry["shards"]]
+    assert _shards(entry) == {stuck: "cancelled", fresh: "done"}
+    (withdrawal,) = runner.argvs_matching("cancel")
+    assert withdrawal[1:4] == ["cancel", stuck, "--apply"]
+    assert len(runner.argvs_matching("launch", "--apply")) == 2
+    assert (
+        f"klt sim: {path}: batch job {stuck} did not launch within 0.2s (still "
+        f"pending); cancelled {stuck} and re-submitting the member (retry 1 of 1) "
+        "in 5s"
+    ) in capsys.readouterr().err
 
 
 def test_command_capacity_refusal_retries_with_only_a_request_wait_budget(
@@ -50,6 +144,8 @@ def test_command_capacity_refusal_retries_with_only_a_request_wait_budget(
             events.append(("launch", job))
             if job == refused:
                 return fake_completed(returncode=75, stderr="capacity refused")
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
         if argv[-2].endswith(f"/{refused}/status.json"):
             events.append(("confirm", refused))
             return fake_completed('{"state":"pending"}')
@@ -131,6 +227,16 @@ def test_deck_member_withdraws_staged_job_before_replacement(tmp_path, monkeypat
 
     write_stub_engine(tmp_path)
     _install(monkeypatch, Fleet())
+    transport = sb._run_subprocess
+
+    def queued_status(argv, timeout):
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
+        if argv[-2].endswith("/status.json"):
+            return fake_completed('{"state":"pending"}')
+        return transport(argv, timeout)
+
+    monkeypatch.setattr(sb, "_run_subprocess", queued_status)
     path = write_request(tmp_path, batch_deck_request(tmp_path))
     result = sim_set.run_sim_set(
         [str(path)],
@@ -201,6 +307,8 @@ class _RefusingCornerFleet(_FakeRunner):
                     self.refused.append(job)
                 self.calls.append(list(argv))
                 return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
         if argv[-2].endswith("/status.json"):
             job = argv[-2].split("/")[-2]
             if job in self.refused:

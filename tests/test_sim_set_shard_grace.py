@@ -6,6 +6,8 @@ import json
 import os
 import threading
 
+import pytest
+
 from klayout_tools import sim_set, sim_set_runtime
 from klayout_tools.sim_batch_observer import current_job_observer
 from klayout_tools.sim_set_runtime import (
@@ -15,6 +17,7 @@ from klayout_tools.sim_set_runtime import (
     _unfinished_entry,
 )
 from test_sim_batch import _fake_report
+from test_sim_set_stall_retry import queued_probe  # noqa: F401
 
 
 class _FakeClock:
@@ -426,6 +429,7 @@ def test_one_scan_crossing_the_launch_deadline_keeps_the_retry(tmp_path):
     assert sched.trackers[0].capacity_retry(1, "poll_timeout") == (["stuck"], 1)
 
 
+@pytest.mark.usefixtures("queued_probe")
 def test_closing_during_capacity_backoff_prevents_the_next_run(tmp_path, monkeypatch):
     in_backoff = threading.Event()
     release = threading.Event()

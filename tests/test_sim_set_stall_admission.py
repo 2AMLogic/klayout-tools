@@ -20,7 +20,8 @@ from test_sim_batch import (
     _write_request,
     _write_set,
 )
-from test_sim_set_stall_retry import _fleet_job_store, _NoStatusFleet, _shards
+from test_sim_set_stall_retry import _fleet_job_store, _shards, queued_probe  # noqa: F401
+from test_sim_set_withdrawal import _NoStatusFleet
 
 
 @pytest.mark.parametrize(
@@ -136,6 +137,7 @@ def test_refused_withdrawal_keeps_pending_job_slot(tmp_path, monkeypatch, budget
     assert stuck in second["error"]["message"]
 
 
+@pytest.mark.usefixtures("queued_probe")
 def test_an_exhausted_capacity_refusal_holds_the_slot(tmp_path):
     attempts = []
     cancelled = []

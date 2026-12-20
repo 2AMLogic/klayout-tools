@@ -35,6 +35,7 @@ import json
 import os
 import time
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from .output_lock import OutputLockError
@@ -186,12 +187,13 @@ def _run_one(
             tracker.on_state,
             tracker.on_failure,
             tracker.on_awaiting_retry,
+            on_launched=tracker.on_launched if capacity_retries else None,
             launch_budget_s=launch_budget_s,
             admit_dispatch=tracker.admit_dispatch,
             publication=tracker.publication,
             stall_retry_requested=(
-                tracker.stall_retry_requested
-                if launch_budget_s is not None and spent < capacity_retries
+                partial(tracker.stall_retry_requested, budget_s=launch_budget_s)
+                if launch_budget_s is not None and capacity_retries
                 else None
             ),
         )
@@ -223,10 +225,10 @@ def _run_one(
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
-        entry.update(raised_fields(exc, tracker.outstanding_jobs))
+        entry.update(raised_fields(exc, tracker.outstanding_jobs, directory))
         entry["shards"] = tracker.summary(None)
         if manifest:
-            manifest.update(index, status="error")
+            manifest.record_error(index, entry)
         return entry
 
     os.makedirs(directory, exist_ok=True)

@@ -11,6 +11,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_observer, sim_set, sim_set_runtime
 from klayout_tools.cli import main
+from test_sim_batch_fleet_status import inventory
 from test_sim_decks import write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet, _request
 from test_sim_set_stall_retry import BUDGET_S, _fast_scan, _shards
@@ -54,6 +55,8 @@ class _RefusingSplitFleet(_MultiFleet):
             raise sb.BatchError("fleet at capacity", code=self.refusal)
 
     def transport(self, argv, timeout):
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
         if argv[1] == "cancel":
             job_id = argv[2]
             self.events.append(("cancel", job_id))

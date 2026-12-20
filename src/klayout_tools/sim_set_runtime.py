@@ -54,6 +54,13 @@ def _pending_job_advice(job_id: str) -> str:
     )
 
 
+def not_launched_message(job_id: str, budget_s: float) -> str:
+    return (
+        f"batch job {job_id} was accepted but did not launch "
+        f"within {budget_s:g}s (still pending) -- {_pending_job_advice(job_id)}"
+    )
+
+
 class _Manifest:
     """Thread-safe, atomically rewritten ``set-manifest.json``."""
 
@@ -81,6 +88,15 @@ class _Manifest:
                 return  # abandoned member: its final entry is already written
             self._entries[index].update(fields)
             self._flush()
+
+    def record_error(self, index: int, entry: dict[str, Any]) -> None:
+        """Keep the recovery IDs of a worker that returned an error."""
+        fields: dict[str, Any] = {"status": "error"}
+        if entry["job_ids"]:
+            fields.update(job_id=entry["job_id"], job_ids=entry["job_ids"])
+        if entry["error"]["code"] == NOT_LAUNCHED_CODE:
+            fields["error_code"] = NOT_LAUNCHED_CODE
+        self.update(index, **fields)
 
     def finalize(
         self, index: int, *, extra_job_ids: Iterable[str] = (), **fields: Any
@@ -364,9 +380,7 @@ class _MemberScheduler:
                 self._finish(
                     index,
                     NOT_LAUNCHED_CODE,
-                    f"batch job {job_id} was accepted but did not launch "
-                    f"within {self.launch_budget:g}s (still pending) -- "
-                    f"{_pending_job_advice(job_id)}",
+                    not_launched_message(job_id, self.launch_budget),
                 )
             else:
                 failed_id, error = stall.failure

@@ -35,6 +35,8 @@ class JobObserver:
     #: can still re-launch it, ``False`` once it launched (issue #9725). A
     #: job in that state is waiting on the retry, not stalled.
     on_awaiting_retry: Callable[[str, bool], None] | None = None
+    #: A successful paid launch may precede the first harness status write.
+    on_launched: Callable[[str], None] | None = None
     #: Time the set scheduler allows a submitted shard to stay pending.
     launch_budget_s: float | None = None
     #: Whether a still-pending job's poll should yield to a set-level retry.
@@ -111,6 +113,13 @@ def notify_staged(job_id: str) -> None:
     observer = current_job_observer()
     if observer is not None and observer.on_job is not None:
         observer.on_job(job_id)
+
+
+def report_launched(job_id: str) -> None:
+    """Preserve launch acknowledgement through the harness boot window."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_launched is not None:
+        observer.on_launched(job_id)
 
 
 def report_submitted(job_id: str) -> None:

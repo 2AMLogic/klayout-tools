@@ -107,9 +107,12 @@ def _pending_poll_interval(
     ):
         return interval_s
     if observer.stall_retry_requested(job_id):
-        from .sim_batch_cancel import job_is_pending
+        from .sim_batch_cancel import withdrawal_state
 
-        if job_is_pending(config, job_id, run):
+        state = withdrawal_state(config, job_id, run)
+        if state is not None and state != "pending" and observer.on_state is not None:
+            observer.on_state(job_id, state)
+        if state == "pending":
             raise BatchPollTimeout(
                 f"job {job_id} stayed pending past the batch-set launch budget",
                 last_state=last_state,

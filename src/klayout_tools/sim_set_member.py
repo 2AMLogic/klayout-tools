@@ -39,6 +39,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
 from .sim_errors import SimError
+from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
 
 #: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
@@ -139,14 +140,18 @@ def _with_member_capacity_retries(
     return run_kwargs if count is None else {**run_kwargs, "capacity_retries": count}
 
 
-def raised_fields(exc: BaseException, outstanding: list[str]) -> dict[str, Any]:
+def raised_fields(
+    exc: BaseException, outstanding: list[str], directory: str
+) -> dict[str, Any]:
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
         code, message = getattr(exc, "code", None), str(exc)
     else:
         code, message = None, f"{type(exc).__name__}: {exc}"
     fields: dict[str, Any] = {
-        "exit_code": 4 if code == COLLECTED_NETLIST_MISMATCH else 1,
+        "exit_code": 4
+        if code in (COLLECTED_NETLIST_MISMATCH, NOT_LAUNCHED_CODE)
+        else 1,
         "error": {"message": message, "code": code},
     }
     if outstanding:
@@ -154,6 +159,8 @@ def raised_fields(exc: BaseException, outstanding: list[str]) -> dict[str, Any]:
             job_ids=outstanding,
             job_id=outstanding[0] if len(outstanding) == 1 else None,
         )
+    if code == NOT_LAUNCHED_CODE and outstanding:
+        fields["expected_report"] = os.path.join(directory, REPORT_FILENAME)
     return fields
 
 
@@ -284,12 +291,25 @@ def run_with_capacity_retries(
                 path, tracker, limit, signal, cancel, budget_s
             )
             if number is None or not pending:
+                if signal == "poll_timeout":
+                    _raise_exhausted_stall(path, tracker, limit, budget_s)
                 return report
 
         backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (number - 1)
         _announce_capacity_retry(path, pending, code, budget_s, number, limit, backoff)
         sleep(backoff)
         capacity_retry = True
+
+
+def _raise_exhausted_stall(
+    path: str, tracker: _ShardTracker, limit: int, budget_s: float | None
+) -> None:
+    """Match the scheduler's refusal when the final pending poll returns first."""
+    if budget_s is None or tracker.retries_spent < limit:
+        return
+    job_id = tracker.expired_pending_job(budget_s)
+    if job_id is not None and _withdrawal_probe(path, tracker)(job_id) == "pending":
+        raise SimError(not_launched_message(job_id, budget_s), code=NOT_LAUNCHED_CODE)
 
 
 def _withdraw_for_retry(
@@ -303,21 +323,18 @@ def _withdraw_for_retry(
     pending, number = tracker.capacity_retry(limit, signal, budget_s)
     if number is None or not pending:
         return pending, number
-    # A direct refusal identifies the one launch that failed. A report or a
-    # multi-job refusal needs fleet evidence for every candidate before any cancel.
-    probe = None
-    if signal != "launch_refusal" or len(pending) > 1:
-        probe = _withdrawal_probe(path, tracker)
-        # Read the first cancellation candidate last so its result is fresh.
-        if not all(probe(job_id) == "pending" for job_id in reversed(pending)):
-            tracker.hold_pending(pending)
-            return pending, None
-        if tracker.capacity_retry(limit, signal, budget_s) != (pending, number):
-            return pending, None
+    # A refusal describes one launch attempt. Read the fleet before any cancel,
+    # including the single-job direct refusal path.
+    probe = _withdrawal_probe(path, tracker)
+    if not all(probe(job_id) == "pending" for job_id in reversed(pending)):
+        tracker.hold_pending(pending)
+        return pending, None
+    if tracker.capacity_retry(limit, signal, budget_s) != (pending, number):
+        return pending, None
 
     for index, job_id in enumerate(pending):
         try:
-            if index and probe is not None:
+            if index:
                 state = probe(job_id)
                 if state != "pending":
                     raise SimError(f"fleet state is {state or 'unknown'}")

@@ -2444,16 +2444,19 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `pending` past the whole `--wait-for-capacity` budget ("Stuck or
   interrupted members" below;
   [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)). A
-  poll timeout qualifies when the scheduler saw the stall. A unit reporting
-  a capacity refusal qualifies even between scheduler polls or with only a
-  request-level wait budget. In both cases the worker confirms that each
-  outstanding job is still queued. It checks for an explicit
-  pending state, or a missing `status.json` with an existing `job.json`.
+  poll timeout qualifies when the job has exceeded the launch budget. A unit
+  reporting a capacity refusal qualifies even between scheduler polls or with
+  only a request-level wait budget. For both capacity refusal codes and poll
+  timeouts, the worker confirms that each outstanding job is still queued.
+  It checks for an explicit pending state, or a missing `status.json` with an
+  existing `job.json`, and reads the fleet instance inventory to confirm no
+  instance is allocated. A successful launch can precede the first harness
+  status write; an acknowledged launch stays under observation during boot.
   After each shard cancellation, the worker rechecks the next shard before
   cancelling it. If that shard has started, the member keeps its job ID for
   recovery and stops the retry.
-  If the state is unreadable, the worker leaves the job running and keeps
-  its ID in the member entry. Before each re-submit the
+  If the state or fleet inventory is unreadable, the worker preserves the
+  job and keeps its ID in the member entry. Before each re-submit the
   member's worker cancels each outstanding queued job through
   `klt sim --cancel <job id>` and announces the pass on stderr
   (`klt sim: <request>: batch job <id> did not launch within <N>s (still
@@ -2570,7 +2573,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `--capacity-retries N` (above) the set does both itself, up to `N` times:
   the stalled member is handed back to its own worker, which cancels the job
   and submits the request again while holding its `--max-in-flight` slot
-  ("Capacity refusals"). When the set closes a member, a shard still copying
+  ("Capacity refusals"). A confirmed pending job that exhausts its passes
+  reports `not_launched` even when the final poll returns between scheduler
+  scans. When the set closes a member, a shard still copying
   inputs stops before publishing its job descriptor. If the descriptor upload
   is already in flight, the entry and manifest retain its job ID for recovery.
   Queued shards cannot launch after closure. Finished members keep their results.

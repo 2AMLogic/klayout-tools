@@ -64,6 +64,12 @@ class _ShardTracker:
                 "since": self._clock(),
             }
 
+    def on_launched(self, job_id: str) -> None:
+        """A successful launch can still be booting without status.json."""
+        with self._lock:
+            self._register_pending(job_id)
+            self._jobs[job_id]["launch_acknowledged"] = True
+
     def on_state(self, job_id: str, state: str) -> None:
         with self._lock:
             job = self._jobs.setdefault(
@@ -114,7 +120,12 @@ class _ShardTracker:
         return (first_failed, {}) if first_failed is not None else None
 
     def _stalled_job(
-        self, now: float, budget_s: float, since_floor: float | None = None
+        self,
+        now: float,
+        budget_s: float,
+        since_floor: float | None = None,
+        *,
+        include_acknowledged: bool = False,
     ) -> str | None:
         """First pending job past its budget in this snapshot (lock held)."""
         for job_id, job in self._jobs.items():
@@ -124,6 +135,7 @@ class _ShardTracker:
             if (
                 job["last_state"] == "pending"
                 and not job.get("awaiting_retry")
+                and (include_acknowledged or not job.get("launch_acknowledged"))
                 and now - since > budget_s
             ):
                 return job_id
@@ -135,6 +147,13 @@ class _ShardTracker:
         """For the admission gate, age held jobs from at least the abandonment."""
         with self._lock:
             return self._stalled_job(self._clock(), budget_s, since_floor)
+
+    def expired_pending_job(self, budget_s: float) -> str | None:
+        """A worker can verify pending jobs even after a launch acknowledgement."""
+        with self._lock:
+            if self._failed_job() is not None:
+                return None
+            return self._stalled_job(self._clock(), budget_s, include_acknowledged=True)
 
     def pending_job(self) -> str | None:
         """A job id last seen ``pending``, in first-sight order (issue
@@ -176,8 +195,13 @@ class _ShardTracker:
                 j for j, job in self._jobs.items() if job["last_state"] == "pending"
             ]
             refused = signal != "poll_timeout"
-            eligible = signal == "launch_refusal" or self._can_retry(refused, budget_s)
-            if self._retries_spent >= limit or not eligible:
+            if self._retries_spent >= limit or not self._can_retry(refused, budget_s):
+                if signal != "reported_refusal":
+                    pending = [
+                        j
+                        for j, job in self._jobs.items()
+                        if job["last_state"] not in BATCH_TERMINAL_STATES
+                    ]
                 self._hold_pending(pending)
                 return [], None
             return pending, self._retries_spent + 1
@@ -191,7 +215,9 @@ class _ShardTracker:
             return False
         if refused:
             return True
-        if budget_s is not None and self._stalled_job(self._clock(), budget_s):
+        if budget_s is not None and self._stalled_job(
+            self._clock(), budget_s, include_acknowledged=True
+        ):
             return True
         if self._stall_request is None:
             return False
@@ -203,13 +229,17 @@ class _ShardTracker:
             and job["since"] <= requested_at
         )
 
-    def stall_retry_requested(self, job_id: str) -> bool:
+    def stall_retry_requested(self, job_id: str, budget_s: float) -> bool:
         """A still-pending poll can yield to the worker handling the stall."""
         with self._lock:
-            if self._closed or not self._can_retry(refused=False):
+            if self._closed or not self._can_retry(refused=False, budget_s=budget_s):
                 return False
             job = self._jobs.get(job_id)
-            return job is not None and job["last_state"] == "pending"
+            return (
+                job is not None
+                and job["last_state"] == "pending"
+                and self._clock() - job["since"] > budget_s
+            )
 
     def hold_pending(self, job_ids: list[str]) -> None:
         """Keep the slot occupied while these jobs can still launch."""
@@ -294,7 +324,11 @@ class _ShardTracker:
         ``--collect-partial`` read left unfinished carry the state it read."""
         with self._lock:
             jobs = {
-                k: {x: y for x, y in v.items() if x not in ("since", "awaiting_retry")}
+                k: {
+                    x: y
+                    for x, y in v.items()
+                    if x not in ("since", "awaiting_retry", "launch_acknowledged")
+                }
                 for k, v in self._jobs.items()
             }
         remote = ((report or {}).get("environment") or {}).get("remote") or {}

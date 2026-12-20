@@ -236,10 +236,10 @@ def _status_object_missing(stderr: str, uri: str) -> bool:
     return (error[1] if error else detail) in _MISSING_HEAD_CODES
 
 
-def withdrawal_state(
+def _staged_state(
     config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
 ) -> str | None:
-    """Read the state before withdrawal. Only a confirmed staged job implies pending."""
+    """Read status, inferring staging only from a confirmed missing object."""
     uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
     argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
     try:
@@ -257,10 +257,29 @@ def withdrawal_state(
     return None
 
 
-def job_is_pending(
+def withdrawal_state(
     config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
-) -> bool:
-    return withdrawal_state(config, job_id, run) == PENDING_STATE
+) -> str | None:
+    """Confirm a queued job has no live instance before authorizing withdrawal.
+
+    A descriptor without status also exists during boot. The fleet inventory
+    covers that window, including pending instances. An unreadable inventory
+    leaves the withdrawal decision unknown.
+    """
+    from .sim_batch_fleet_status import read_fleet_inventory
+
+    state = _staged_state(config, job_id, run)
+    if state != PENDING_STATE:
+        return state
+    try:
+        inventory = read_fleet_inventory(config, runner=run)
+    except Exception:  # A failed inventory read cannot establish absence.
+        return None
+    if any(job["job_id"] == job_id for job in inventory["jobs"]):
+        return "launched"
+    if any(job["job_id"] is None for job in inventory["jobs"]):
+        return None
+    return _staged_state(config, job_id, run)
 
 
 def _nothing_to_cancel(
@@ -272,7 +291,9 @@ def _nothing_to_cancel(
     """Add the hint for an explicit pending state or a confirmed missing
     status object with an existing job.json. An inconclusive read leaves
     the original fleet refusal intact."""
-    hint = QUEUED_JOB_HINT if job_is_pending(config, job_id, run) else None
+    hint = (
+        QUEUED_JOB_HINT if _staged_state(config, job_id, run) == PENDING_STATE else None
+    )
     return BatchCancelNothingToCancel(f"batch backend failed: {exc}", hint=hint)
 
 

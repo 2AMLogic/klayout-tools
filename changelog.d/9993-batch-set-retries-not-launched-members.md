@@ -15,9 +15,12 @@
   <id> did not launch within <N>s (still pending); cancelled <id> and
   re-submitting the member (retry 1 of 3) in 5s`). The entry carries
   `capacity_retries` when any pass was spent, whether the member then
-  finished or not. A poll timeout retries a stall the scheduler observed.
-  A capacity refusal in a unit report can trigger the same retry between
-  scheduler polls. Both paths confirm the outstanding jobs are still pending.
+  finished or not. A poll timeout retries a confirmed pending job past its
+  launch budget, even between scheduler polls. All withdrawal paths confirm
+  current job state and the absence of a live instance in the fleet inventory,
+  preserving a successful launch during boot. A final confirmed pending job
+  reports `not_launched` when retry passes are exhausted, regardless of
+  scheduler timing.
   A failed cancellation keeps the outstanding
   job IDs for recovery. An interruption during backoff leaves the retry
   unspent. A capacity code raised by the run cancels the job the

@@ -1269,6 +1269,7 @@ def launch_job(
                         classify=_classify_launch_failure,
                         redact=config.bucket,
                     )
+            sim_batch_observer.report_launched(job_id)
             return tally.observed()
         except BatchError as exc:
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
