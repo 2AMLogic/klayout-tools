@@ -40,6 +40,113 @@ def test_input_directories_never_hand_over_a_filesystem_root(root_file):
     assert mounts.input_directories([root_file, "/w/top.lef"]) == ("/w",)
 
 
+def test_input_directories_follow_a_symlinked_input_to_its_target(tmp_path):
+    """``views/blk.lef -> ../real/blk.lef``: the link's directory is mounted
+    but the container cannot follow it into ``real`` unless that is mounted
+    too (issue #10205). The link's own directory stays listed -- the Tcl
+    names the link path, which must stay readable."""
+    views, real = tmp_path / "views", tmp_path / "real"
+    views.mkdir()
+    real.mkdir()
+    (real / "blk.lef").write_text("VERSION 5.7 ;\n", encoding="utf-8")
+    (views / "blk.lef").symlink_to("../real/blk.lef")
+    assert mounts.input_directories([str(views / "blk.lef")]) == (
+        str(views),
+        str(real),
+    )
+
+
+def test_input_directories_follow_every_hop_of_a_link_chain(tmp_path):
+    """Each link on the way is resolved by the container, so each hop's
+    directory is needed, not just the final target's. An absolute target
+    is taken as written."""
+    first, second, last = (tmp_path / name for name in ("first", "second", "last"))
+    for directory in (first, second, last):
+        directory.mkdir()
+    (last / "blk.lef").write_text("VERSION 5.7 ;\n", encoding="utf-8")
+    (second / "blk.lef").symlink_to(last / "blk.lef")
+    (first / "blk.lef").symlink_to("../second/blk.lef")
+    assert mounts.input_directories([str(first / "blk.lef")]) == (
+        str(first),
+        str(second),
+        str(last),
+    )
+
+
+def test_input_directories_stop_at_a_link_loop_and_a_dangling_link(tmp_path):
+    loop = tmp_path / "loop"
+    loop.mkdir()
+    (loop / "a.lef").symlink_to("b.lef")
+    (loop / "b.lef").symlink_to("a.lef")
+    assert mounts.input_directories([str(loop / "a.lef")]) == (str(loop),)
+
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    (gone / "blk.lef").symlink_to("../absent/blk.lef")
+    assert mounts.input_directories([str(gone / "blk.lef")]) == (
+        str(gone),
+        str(tmp_path / "absent"),
+    )
+
+
+def test_input_directories_never_hand_over_a_link_target_in_the_root(tmp_path):
+    (tmp_path / "blk.lef").symlink_to("/blk.lef")
+    assert mounts.input_directories([str(tmp_path / "blk.lef")]) == (str(tmp_path),)
+
+
+def _decoy_layout(tmp_path: Path) -> tuple[Path, Path]:
+    """A real directory whose name ends in a newline and continues with the
+    absolute path of an unrelated real directory, holding the input -- so
+    split at the newline, its tail names ``decoy`` (a stand-in for a
+    credentials directory), which holds no input."""
+    decoy = tmp_path / "decoy_ssh"
+    decoy.mkdir()
+    evil = Path(f"{tmp_path}/evil\n{decoy}")
+    evil.mkdir(parents=True)
+    lef = evil / "m.lef"
+    lef.write_text("VERSION 5.7 ;\n", encoding="utf-8")
+    return decoy, lef
+
+
+def test_input_directories_skip_a_directory_whose_name_holds_a_newline(tmp_path):
+    decoy, lef = _decoy_layout(tmp_path)
+    plain = tmp_path / "views"
+    plain.mkdir()
+    assert mounts.input_directories([str(lef), str(plain / "ok.lef")]) == (str(plain),)
+    # The value a launch would carry never names the decoy.
+    value = mounts.input_dirs_env_value(
+        mounts.input_directories([str(lef), str(plain / "ok.lef")])
+    )
+    assert str(decoy) not in value.split("\n")
+
+
+def test_script_input_directories_skip_a_newline_directory_round_trip(tmp_path):
+    """Through the script the Tcl escapes the newline as ``\\n`` and
+    :func:`tcl_words` reads it back as a newline -- the directory is then
+    skipped, not split into a decoy."""
+    decoy, lef = _decoy_layout(tmp_path)
+    script = tmp_path / "pnr_top_floorplan.tcl"
+    script.write_text(
+        f"read_lef {tcl_literal(str(lef))}\n"
+        f"read_lef {tcl_literal(str(tmp_path / 'views' / 'ok.lef'))}\n",
+        encoding="utf-8",
+    )
+    assert "\\n" in script.read_text(encoding="utf-8")
+    directories = mounts.script_input_directories(str(script))
+    assert directories == (str(tmp_path / "views"),)
+    assert str(decoy) not in directories
+
+
+def test_input_directories_skip_a_link_target_directory_with_a_newline(tmp_path):
+    decoy, lef = _decoy_layout(tmp_path)
+    views = tmp_path / "views"
+    views.mkdir()
+    (views / "m.lef").symlink_to(lef)
+    # The link's own directory is still listed; its unrepresentable target
+    # directory is not.
+    assert mounts.input_directories([str(views / "m.lef")]) == (str(views),)
+
+
 def test_script_input_directories_reads_every_input_command(tmp_path):
     script = tmp_path / "pnr_top_floorplan.tcl"
     script.write_text(
@@ -48,7 +155,8 @@ def test_script_input_directories_reads_every_input_command(tmp_path):
         "  read_lef /pdk/techlef/top.tlef\n"
         "read_lef /pdk/lef/top.lef\n"
         "read_def -floorplan_initialize /w/def/top.def\n"
-        "read_verilog /w/synth/top.v\n",
+        "read_verilog /w/synth/top.v\n"
+        "read_spef /w/ext/top.spef\n",
         encoding="utf-8",
     )
     assert mounts.script_input_directories(str(script)) == (
@@ -58,19 +166,19 @@ def test_script_input_directories_reads_every_input_command(tmp_path):
         "/pdk/lef",
         "/w/def",
         "/w/synth",
+        "/w/ext",
     )
 
 
 def test_script_input_directories_skip_commands_the_invocation_writes_beside(
     tmp_path,
 ):
-    """``read_db``/``read_spef`` name files in the output directory the
-    same invocation writes to; a relative path is no container-path
-    problem; comments, other commands and mid-line words are not inputs."""
+    """``read_db`` names a checkpoint in the output directory the same
+    invocation writes to; a relative path is no container-path problem;
+    comments, other commands and mid-line words are not inputs."""
     script = tmp_path / "pnr_top_route.tcl"
     script.write_text(
         "read_db /w/out/top.odb\n"
-        "read_spef /w/out/top.spef\n"
         "read_verilog synth/top.v\n"
         "# read_lef /commented/top.lef\n"
         "puts {read_lef /printed/top.lef}\n"

@@ -89,8 +89,9 @@
 # And it mounts the directories of request-supplied inputs (issue #10205):
 # `klt place-and-route` resolves every input on the HOST and names it by
 # absolute path in the generated Tcl (`read_lef`/`read_liberty`/
-# `read_verilog`/`read_def`), including files the request itself supplies
-# such as a macro LEF or Liberty in a sibling directory of the request file.
+# `read_verilog`/`read_def`/`read_spef`), including files the request itself
+# supplies such as a macro LEF or Liberty in a sibling directory of the
+# request file.
 # With only the mounts above, a request run from its own directory failed on
 # its first stage with `[ERROR ORD-0001] <path> does not exist.` for a file
 # the caller could read. Each run, klt lists those directories in

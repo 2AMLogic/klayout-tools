@@ -221,9 +221,9 @@ exist.` — true inside the container, false on the host. The wrapper
 writes now closes that. Every OpenROAD launch sets `KLT_OPENROAD_INPUT_DIRS`
 to the newline-separated directories of the host files its own script reads
 — read back from the script's `read_liberty`/`read_lef`/`read_verilog`/
-`read_def` lines: the netlist, the tech and cell LEF, every Liberty it loads
-including each corner's macro Liberty, the macro LEFs, a `floorplan.def_path`
-— and the wrapper mounts each one not already under `$PWD`, `$PDK_ROOT`,
+`read_def`/`read_spef` lines: the netlist, the tech and cell LEF, every
+Liberty it loads including each corner's macro Liberty, the macro LEFs, a
+`floorplan.def_path`, a `klt sta` `spef` — and the wrapper mounts each one not already under `$PWD`, `$PDK_ROOT`,
 `$TMPDIR`, `/tmp` or the klt cache root **read-only at the identical path**,
 so the paths in the Tcl resolve unchanged. A directory already under one of
 those mounts keeps that mount's access mode (`$PWD` and `$TMPDIR` stay
@@ -233,10 +233,17 @@ runs from `work/route` (the sibling directory is mounted automatically) and
 from `work` (it is already under `$PWD`); native OpenROAD reads the same
 paths from either and is unaffected. Because the list is read off each
 script, `klt sta`'s launches get the same treatment for their LEF, Liberty,
-DEF and Verilog inputs. The variable is read by the wrapper, not forwarded
+DEF, Verilog and SPEF inputs (`request.spef`, scalar or per-corner map, is
+resolved against the request directory like a macro LEF). An input that is a
+symbolic link also lists the directory of every link on the way to the file
+it names, because the container resolves each hop with only its own mounts;
+a directory whose name contains a newline is never listed, since the
+variable cannot represent it — that run fails as it did before. The
+variable is read by the wrapper, not forwarded
 into the container; set it by hand to give a direct `openroad` invocation
 the same mounts. `macros[].gds` is deliberately not
-listed: the DEF→GDS merge reads it on the host. Outputs — the stage
+listed: the DEF→GDS merge reads it on the host, and neither is a `read_db`
+checkpoint, which lives in the directory the invocation writes to. Outputs — the stage
 scripts, checkpoints, metrics, DEF and GDS under `.klt/place-and-route/`
 or `outputs.dir` — are still written by the container and must stay under
 `$PWD` or `$TMPDIR`.

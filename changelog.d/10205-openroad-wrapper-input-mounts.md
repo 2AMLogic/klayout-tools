@@ -11,19 +11,26 @@
   the container, false on the host, with nothing naming a mount gap. Every
   OpenROAD launch now sets `KLT_OPENROAD_INPUT_DIRS` to the newline-separated
   directories of the host files its own script reads, read back from the
-  script's `read_liberty`/`read_lef`/`read_verilog`/`read_def` lines (the
-  stages, the global-route detour retry, the corner sweep, the SPEF timing
-  session, and `klt sta` alike), and a wrapper generated from the current
+  script's `read_liberty`/`read_lef`/`read_verilog`/`read_def`/`read_spef`
+  lines (the stages, the global-route detour retry, the corner sweep, the
+  SPEF timing session, and `klt sta` alike, including its `request.spef`
+  and the per-corner map form), and a wrapper generated from the current
   installer mounts each one not already under `$PWD`, `$PDK_ROOT`,
   `$TMPDIR`, `/tmp` or the klt cache root read-only at the identical path,
   so the paths in the Tcl resolve unchanged. A directory already under one
   of those mounts keeps that mount's access mode, the filesystem root is
   never mounted, and a directory that does not exist is ignored rather than
-  created by Docker. The same request therefore runs from `work/route` and
+  created by Docker. An input that is a symbolic link also lists the
+  directory of every link on the way to the file it names (`views/blk.lef ->
+  ../real/blk.lef` lists `real` too), since the container resolves each hop
+  with only its own mounts; and a directory whose name contains a newline is
+  never listed -- the variable cannot represent it, and split at the newline
+  its tail would name some other directory for the wrapper to mount -- so
+  that run fails as it did before this change. The same request therefore runs from `work/route` and
   from `work`; native OpenROAD is unaffected. `macros[].gds` is not listed
-  (the DEF->GDS merge reads it on the host), checkpoints and SPEF files are
-  not either (their invocation writes beside them), and outputs must still
-  stay under `$PWD` or `$TMPDIR`. The mount-namespace hint on an engine
+  (the DEF->GDS merge reads it on the host), nor are `read_db` checkpoints
+  (their invocation writes beside them), and outputs must still stay under
+  `$PWD` or `$TMPDIR`. The mount-namespace hint on an engine
   error now also names the installer, since a wrapper generated before this
   change ignores the variable: its users keep the common-ancestor
   workaround (`cd work && klt place-and-route route/request.json`) or
