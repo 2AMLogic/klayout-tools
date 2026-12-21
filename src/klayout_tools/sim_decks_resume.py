@@ -55,6 +55,20 @@ def _retry_identity(
     }
 
 
+def tracked_source_digests() -> dict[str, str]:
+    """Source path -> digest the member's first attempt verified, or ``{}``
+    when no capacity retry is tracked. The staged copy of each is checked
+    against it (:mod:`sim_batch_verified_input`), so the bytes uploaded are the
+    bytes the identity covered, not whatever the path holds by then."""
+    observer = sim_batch_observer.current_job_observer()
+    identity = (
+        observer.retry_inputs.identity if observer and observer.retry_inputs else None
+    )
+    if isinstance(identity, tuple) and isinstance(identity[1], dict):
+        return identity[1]
+    return {}
+
+
 def _find_resumable(
     units: list[dict[str, Any]],
     *,

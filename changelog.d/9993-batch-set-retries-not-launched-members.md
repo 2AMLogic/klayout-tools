@@ -35,7 +35,12 @@
   that supports it. A re-attached job's allocation evidence is checked before
   every paid launch attempt, including after a refusal's backoff and after
   waiting for a subprocess slot. Re-submission of split decks or corners
-  preserves collected sibling results and dispatches only unfinished units.
+  preserves collected sibling results and dispatches only unfinished units,
+  and only for the request and input bytes those results came from: a changed
+  worker-visible option such as `options.ngspice_init`, or a deck file edited
+  after the identity check but before upload (verified on the staged copy that
+  is uploaded), ends the retry with `resume_fingerprint_mismatch` before
+  anything is submitted.
   Manual cleanup of a previous capacity-refused job on an older provisioner
   leaves later retry passes available. An interruption during backoff leaves
   the retry unspent. A capacity code raised by the run cancels the job the

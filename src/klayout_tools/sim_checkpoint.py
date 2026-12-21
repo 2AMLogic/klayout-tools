@@ -322,7 +322,14 @@ def resume_fingerprint(
 
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.
-        sim_batch_observer.check_capacity_retry_inputs(fingerprint)
+        # The fingerprint leaves out request fields the worker still reads
+        # (``options.ngspice_init``), so the request document is identity too,
+        # as for a deck list. Checked here, before anything is written or sent.
+        from . import sim_batch_shards
+
+        sim_batch_observer.check_capacity_retry_inputs(
+            lambda: (fingerprint(), sim_batch_shards.request_sha256(request))
+        )
     return fingerprint
 
 
