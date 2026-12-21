@@ -136,10 +136,18 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
         )
     dbu = get_nominal_dbu(family)
     width, spacing = params["width_um"], params["spacing_um"]
+    # A symmetric winding's outer leads and its bridge share the underpass
+    # metal at spacing_um; the single-ended underpass meets no other shape.
+    underpass_spacing = (
+        (("spacing_um", spacing, "space", underpass),)
+        if (params.get("topology") == "symmetric_ct")
+        else ()
+    )
     for name, value, check, level in (
         ("width_um", width, "width", winding),
         ("width_um", width, "width", underpass),
         ("spacing_um", spacing, "space", winding),
+        *underpass_spacing,
     ):
         layer = metals[level - 1]
         rule = deck_rule(family, check, layer)

@@ -2,10 +2,11 @@
 
 Draws the geometry of
 :func:`klayout_tools.gen_spiral_inductor.spiral_inductor_layout` in integer
-database units: the winding as one closed outline on the winding metal, the
-underpass as one rectangle, the via cuts, and -- when ``recognition_marker``
-resolved layers -- the device-recognition marker, pins, labels and device
-text. Request validation and reporting live in
+database units: the winding as closed outlines on the winding metal (one for
+the single-ended topology, two half-windings and a tap lead for
+``symmetric_ct``, issue #10069), the underpass shapes, the via cuts, and --
+when ``recognition_marker`` resolved layers -- the device-recognition marker,
+pins, labels and device text. Request validation and reporting live in
 :mod:`klayout_tools.gen_spiral_inductor_spec`.
 """
 
@@ -20,7 +21,14 @@ from ._common_params import DynamicPCellAttrs
 
 
 def _declare_request_params(pcell: Any) -> None:
-    """Declare ``spiral_inductor``'s eight request-facing parameters."""
+    """Declare ``spiral_inductor``'s nine request-facing parameters."""
+    pcell.param(
+        "topology",
+        pcell.TypeString,
+        "Winding topology: 'single' (default; PLUS and MINUS) or "
+        "'symmetric_ct' ('differential' is accepted; PLUS, MINUS and CT)",
+        default="single",
+    )
     pcell.param(
         "shape",
         pcell.TypeString,
@@ -100,7 +108,7 @@ def _declare_hidden_params(pcell: Any, kdb: Any) -> None:
     pcell.param(
         "recognition", pcell.TypeBoolean, "Draw recognition", default=False, hidden=True
     )
-    for name in ("device_text", "port_a_label", "port_b_label"):
+    for name in ("device_text", "port_a_label", "port_b_label", "port_ct_label"):
         pcell.param(name, pcell.TypeString, "Recognition text", default="", hidden=True)
 
 
@@ -141,7 +149,8 @@ def _text(
 
 
 def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
-    """Build the ``spiral_inductor`` PCell -- a single-ended planar spiral.
+    """Build the ``spiral_inductor`` PCell -- a planar spiral, single-ended
+    or symmetric centre-tapped.
 
     Defined inside a function so importing ``klayout_tools.gen`` doesn't pay
     ``klayout.db``'s load cost until a generator runs (the same lazy-import
@@ -152,9 +161,11 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
     from klayout_tools.gen_spiral_inductor import SpiralRules, spiral_inductor_layout
 
     class _SpiralInductorPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
-        """Single-ended square or octagonal spiral on the winding metal with
-        a via-landed underpass exit one metal below (issue #10068)."""
+        """Square or octagonal spiral on the winding metal with via-landed
+        exits one metal below: single-ended (issue #10068) or symmetric
+        centre-tapped (issue #10069)."""
 
+        topology: str
         shape: str
         outer_diameter_um: float
         width_um: float
@@ -178,6 +189,7 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
         device_text: str
         port_a_label: str
         port_b_label: str
+        port_ct_label: str
 
         def __init__(self) -> None:
             super().__init__()
@@ -186,14 +198,17 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
 
         def display_text_impl(self) -> str:
             return (
-                f"spiral_inductor({self.shape},{self.turns}t,"
+                f"spiral_inductor({self.topology},{self.shape},{self.turns}t,"
                 f"{self.outer_diameter_um}um)"
             )
 
         def produce_impl(self) -> None:
-            from klayout_tools.gen_spiral_inductor import recognition_shapes
+            from klayout_tools.gen_spiral_inductor_symmetric import (
+                recognition_shapes,
+            )
 
             request = {
+                "topology": self.topology,
                 "shape": self.shape,
                 "outer_diameter_um": self.outer_diameter_um,
                 "width_um": self.width_um,
@@ -215,15 +230,26 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
             )
             layout = spiral_inductor_layout(request, rules)
             cell, klayout = self.cell, self.layout
-            _polygon(cell, klayout, self.winding_layer, layout["winding"])
-            _polygon(cell, klayout, self.underpass_layer, layout["underpass"])
+            symmetric = self.topology == "symmetric_ct"
+            for outline in (
+                layout["winding_shapes"] if symmetric else [layout["winding"]]
+            ):
+                _polygon(cell, klayout, self.winding_layer, outline)
+            for outline in (
+                layout["underpass_shapes"] if symmetric else [layout["underpass"]]
+            ):
+                _polygon(cell, klayout, self.underpass_layer, outline)
             _boxes(cell, klayout, self.via_layer, layout["via"])
             if self.recognition:
                 shapes = recognition_shapes(
-                    request, layout, rules, self.port_a_label, self.port_b_label
+                    request,
+                    layout,
+                    rules,
+                    (self.port_a_label, self.port_b_label, self.port_ct_label),
                 )
-                _boxes(cell, klayout, self.winding_layer, [shapes["minus_pad"]])
-                _boxes(cell, klayout, self.via_layer, shapes["minus_vias"])
+                if "minus_pad" in shapes:
+                    _boxes(cell, klayout, self.winding_layer, [shapes["minus_pad"]])
+                    _boxes(cell, klayout, self.via_layer, shapes["minus_vias"])
                 _boxes(cell, klayout, self.marker_layer, [shapes["marker"]])
                 for pin in shapes["pins"]:
                     _boxes(cell, klayout, self.pin_layer, [pin["box"]])
