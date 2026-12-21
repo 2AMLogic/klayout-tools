@@ -227,7 +227,7 @@ from ._digest import (
     netlist_digest_fields,
 )
 from ._engine_proc import run_in_group
-from ._jsonnum import is_finite_number, is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._provenance import (
     INPUT_ROLE_SOURCE,
@@ -292,6 +292,9 @@ from .synthesize_arithmetic import _parse_yosys_param_int as _parse_yosys_param_
 from .synthesize_arithmetic import _probe_add_widths as _probe_add_widths
 from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
+)
+from .synthesize_constrained_timing import (
+    _period_to_ps as _period_to_ps,
 )
 from .synthesize_constrained_timing import (
     _resolve_clocks as _resolve_clocks,
@@ -2107,9 +2110,11 @@ def _resolve_delay_target_ps(constraints: dict[str, Any] | None) -> int | None:
     exactly as they did before issue #807. Only the *target* is caller-
     supplied.
 
-    Raises :class:`SynthesizeError` for a non-numeric or non-positive value
-    -- a request that means to constrain the run but expresses it wrongly
-    must not be silently downgraded to "unconstrained".
+    Raises :class:`SynthesizeError` for a non-numeric, non-finite or
+    non-positive value, or one too large to express as picoseconds -- a
+    request that means to constrain the run but expresses it wrongly must
+    not be silently downgraded to "unconstrained". A listed clock's period
+    was already checked by :func:`_resolve_clocks`.
     """
     if not constraints:
         return None
@@ -2119,7 +2124,7 @@ def _resolve_delay_target_ps(constraints: dict[str, Any] | None) -> int | None:
         if clocks:
             return int(round(min(c["period_ns"] for c in clocks) * 1000))
         return None
-    if not is_number(clock_period_ns):
+    if not is_finite_number(clock_period_ns):
         raise SynthesizeError(
             "request.constraints.clock_period_ns must be a positive number "
             "(nanoseconds) or null"
@@ -2128,7 +2133,7 @@ def _resolve_delay_target_ps(constraints: dict[str, Any] | None) -> int | None:
         raise SynthesizeError(
             "request.constraints.clock_period_ns must be greater than zero"
         )
-    return int(round(clock_period_ns * 1000))
+    return _period_to_ps(clock_period_ns, "request.constraints.clock_period_ns")
 
 
 def _describe_clock_targets(

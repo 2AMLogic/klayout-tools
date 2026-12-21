@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import macros as macro_spec
-from ._jsonnum import is_number
+from ._jsonnum import is_finite_number
 from ._macros_blackbox import validate_blackbox_entry
 from ._sta_multicycle import validate_multicycle_paths
 from .post_route_sta_errors import PostRouteStaError
@@ -19,10 +19,11 @@ def _resolve_clocks(constraints: dict[str, Any] | None) -> list[dict[str, Any]]:
     (issue #2883), empty when omitted/``null``.
 
     Each entry must be an object with a non-empty string ``port`` (unique
-    across the list) and a positive numeric ``period_ns``. Unknown entry keys
-    and a non-array / empty list are errors -- a request that means to
-    constrain several clocks but expresses it wrongly must not be silently
-    downgraded, exactly as for ``clock_period_ns``.
+    across the list) and a positive finite numeric ``period_ns`` that converts
+    to a finite picosecond target. Unknown entry keys and a non-array / empty
+    list are errors -- a request that means to constrain several clocks but
+    expresses it wrongly must not be silently downgraded, exactly as for
+    ``clock_period_ns``.
     """
     if not constraints:
         return []
@@ -52,8 +53,8 @@ def _validate_clock_entry(entry: Any, where: str) -> dict[str, Any]:
     (issue #2883).
 
     Checks the entry in isolation -- object shape, no unknown keys, a
-    non-empty string ``port`` and a positive numeric ``period_ns``. The
-    list-level checks (array type, non-empty, unique ports) stay in
+    non-empty string ``port`` and a positive finite numeric ``period_ns``.
+    The list-level checks (array type, non-empty, unique ports) stay in
     :func:`_resolve_clocks`. ``where`` prefixes every error message.
     """
     if not isinstance(entry, dict):
@@ -67,13 +68,31 @@ def _validate_clock_entry(entry: Any, where: str) -> dict[str, Any]:
     port = entry.get("port")
     if not isinstance(port, str) or not port.strip():
         raise SynthesizeError(f"{where}.port must be a non-empty string")
-    if not is_number(period := entry.get("period_ns")):
+    if not is_finite_number(period := entry.get("period_ns")):
         raise SynthesizeError(
             f"{where}.period_ns must be a positive number (nanoseconds)"
         )
     if period <= 0:
         raise SynthesizeError(f"{where}.period_ns must be greater than zero")
+    _period_to_ps(period, f"{where}.period_ns")
     return {"port": port, "period_ns": period}
+
+
+def _period_to_ps(period_ns: int | float, field: str) -> int:
+    """A nanosecond clock period as the integer picosecond ABC delay target.
+
+    Raises :class:`SynthesizeError` naming ``field`` when the conversion
+    leaves the finite-number range: a period that is itself finite can
+    multiply past what a float holds (``1e308`` nanoseconds, or the integer
+    ``10**308``), which used to escape as an uncaught ``OverflowError`` from
+    the verb or hand ``abc -D`` a target hundreds of digits long.
+    """
+    period_ps = period_ns * 1000
+    if not is_finite_number(period_ps):
+        raise SynthesizeError(
+            f"{field} ({period_ns!r}) is too large to express in picoseconds"
+        )
+    return int(round(period_ps))
 
 
 def mapped_sta_constraints(constraints: dict[str, Any] | None) -> dict[str, Any] | None:
