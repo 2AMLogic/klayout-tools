@@ -157,6 +157,31 @@
                 "additionalProperties": true
               }
             },
+            "native_fired": {
+              "description": "Unmapped native categories with positive marker totals, sorted by id. Omitted if the native run did not complete.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "markers", "curated"],
+                "properties": {
+                  "id": {"type": "string"},
+                  "markers": {"type": "integer", "minimum": 1},
+                  "curated": {"enum": ["transcribed", "unmodeled", "undisclosed", "unknown"]},
+                  "curated_rules": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": ["rule", "checked"],
+                      "properties": {"rule": {"type": "string"}, "checked": {"type": "boolean"}}
+                    }
+                  }
+                },
+                "if": {"properties": {"curated": {"const": "transcribed"}}},
+                "then": {"required": ["curated_rules"]},
+                "else": {"not": {"required": ["curated_rules"]}}
+              }
+            },
             "unmapped": {
               "type": "object",
               "required": ["curated", "native"],
