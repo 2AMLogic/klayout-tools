@@ -273,8 +273,15 @@ def test_substrate_stays_family_level_for_every_curated_variant(variant, family)
 
 
 def test_family_surface_is_unchanged_by_the_variant_split():
-    assert pdk_stackup.supported_families() == ["gf180mcu", "sky130"]
+    assert pdk_stackup.supported_families() == [
+        "asap7",
+        "gf180mcu",
+        "sg13cmos5l",
+        "sg13g2",
+        "sky130",
+    ]
     with pytest.raises(
-        pdk_stackup.PdkStackupError, match="Curated families: gf180mcu, sky130"
+        pdk_stackup.PdkStackupError,
+        match="Curated families: asap7, gf180mcu, sg13cmos5l, sg13g2, sky130",
     ):
-        pdk_stackup._resolve_family("ihp-sg13g2")
+        pdk_stackup._resolve_family("ihp130")
