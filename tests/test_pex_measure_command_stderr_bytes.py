@@ -12,10 +12,11 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
-from klayout_tools import pex_measure_stderr
+from klayout_tools import pex_measure_command, pex_measure_stderr
 from klayout_tools.cli import main
 from klayout_tools.pex_measure_command import STDERR_LOG_NAME, run_measure_command
 from test_pex import (
@@ -182,9 +183,124 @@ def test_cli_failed_measure_run_leaves_lines_then_one_trailing_envelope(
     assert "exited 4" in error_envelope(captured.err)["error"]["message"]
 
 
-def _forwarder(monkeypatch, sink) -> pex_measure_stderr._Forwarder:
+# A descendant that holds stderr open after the harness itself has exited.
+# Its final write is gated by the test, so it necessarily arrives after the
+# timeout and the CLI's error envelope.
+_DESCENDANT = """\
+import os, time
+from pathlib import Path
+release = Path(os.environ["KLT_PEX_ARTIFACTS_DIR"]) / "release"
+deadline = time.monotonic() + 60
+while not release.exists() and time.monotonic() < deadline:
+    os.write(2, b"burst " + b"x" * 190 + b"\\n")
+os.write(2, b"after timeout\\n")
+"""
+
+
+@pytest.mark.parametrize("interrupt", [False, True], ids=["timeout", "interrupt"])
+def test_cli_stops_forwarding_even_if_reader_outlives_command(
+    tmp_path, resistor_layout, capsys, monkeypatch, interrupt
+):
+    harness = _write_harness(
+        tmp_path,
+        "import subprocess, sys\n"
+        f"subprocess.Popen([sys.executable, '-c', {_DESCENDANT!r}], "
+        "stdout=subprocess.DEVNULL)\n",
+    )
+    art = tmp_path / "art"
+    measure = art / "measure" / "schematic"
+    log = measure / STDERR_LOG_NAME
+    release = measure / "release"
+    real_wait = subprocess.Popen.wait
+    real_tee = pex_measure_command.tee_stderr
+    done = threading.Event()
+
+    def wait(proc, *args, **kwargs):
+        if proc.args[:2] != harness or "timeout" not in kwargs:
+            return real_wait(proc, *args, **kwargs)
+        # Let the harness exit and wait until its descendant is writing. The
+        # short deadline can then expire in the reader join, not during startup.
+        result = real_wait(proc, timeout=60)
+        for _ in range(1200):
+            if log.exists() and log.stat().st_size:
+                break
+            time.sleep(0.05)
+        assert log.exists() and log.stat().st_size
+        if interrupt:
+            raise KeyboardInterrupt
+        return result
+
+    def tee(*args):
+        try:
+            real_tee(*args)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(subprocess.Popen, "wait", wait)
+    monkeypatch.setattr(pex_measure_command, "tee_stderr", tee)
+    argv = [
+        *("pex", resistor_layout, "--deck", "sky130"),
+        *("-o", str(tmp_path / "res.spice"), "--outdir", str(art)),
+        *("--measure-command", shlex.join(harness), "--format", "json"),
+        *("--measure-timeout-s", "0.1"),
+        *("--reference-netlist", str(_write_schematic_dut(tmp_path / "d.spice"))),
+    ]
+    try:
+        if interrupt:
+            with pytest.raises(KeyboardInterrupt):
+                main(argv)
+        else:
+            assert main(argv) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "[schematic] burst " in captured.err
+        if not interrupt:
+            assert (
+                "did not finish within"
+                in error_envelope(captured.err)["error"]["message"]
+            )
+        assert not done.is_set(), "the descendant should still hold stderr open"
+    finally:
+        release.touch()
+        assert done.wait(60), "the descendant did not close stderr"
+
+    assert log.read_bytes().endswith(b"after timeout\n")
+    assert capsys.readouterr().err == ""
+
+
+def test_cli_chatty_command_timeout_exits_one_with_a_trailing_envelope(
+    tmp_path, resistor_layout
+):
+    harness = _write_harness(
+        tmp_path,
+        'import os\nwhile True:\n    os.write(2, b"burst " + b"x" * 190 + b"\\n")\n',
+    )
+    proc = subprocess.run(
+        [
+            *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
+            *("--deck", "sky130", "-o", str(tmp_path / "res.spice")),
+            *(
+                "--outdir",
+                str(tmp_path / "art"),
+                "--measure-command",
+                shlex.join(harness),
+            ),
+            *("--reference-netlist", str(_write_schematic_dut(tmp_path / "d.spice"))),
+            *("--measure-timeout-s", "2", "--format", "json"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 1, proc.stderr[-4000:]
+    assert proc.stdout == ""
+    assert "[schematic] burst " in proc.stderr
+    assert "did not finish within 2s" in error_envelope(proc.stderr)["error"]["message"]
+
+
+def _forwarder(monkeypatch, sink) -> pex_measure_stderr.StderrForwarder:
     monkeypatch.setattr(sys, "stderr", sink)
-    return pex_measure_stderr._Forwarder("extracted")
+    return pex_measure_stderr.StderrForwarder("extracted")
 
 
 def test_forwarder_pairs_a_crlf_split_across_reads(monkeypatch):
@@ -245,7 +361,7 @@ def test_unwritable_log_is_reported_and_draining_continues(tmp_path, monkeypatch
     missing = tmp_path / "missing" / STDERR_LOG_NAME
     pex_measure_stderr.tee_stderr(
         io.BufferedReader(io.BytesIO(b"still forwarded\n")),
-        "schematic",
+        pex_measure_stderr.StderrForwarder("schematic"),
         str(missing),
         chunks,
     )

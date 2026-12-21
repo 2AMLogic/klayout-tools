@@ -27,6 +27,7 @@ import io
 import os
 import re
 import sys
+import threading
 from typing import BinaryIO, TextIO
 
 #: The file a measure command's stderr is kept in, inside its
@@ -39,7 +40,10 @@ _LINE_END = re.compile(rb"\r\n|\r|\n")
 
 
 def tee_stderr(
-    stream: io.BufferedIOBase, side: str, log_path: str, chunks: list[bytes]
+    stream: io.BufferedIOBase,
+    forward: StderrForwarder,
+    log_path: str,
+    chunks: list[bytes],
 ) -> None:
     """Drain ``stream`` into ``chunks`` and the log, forwarding it as it arrives
     (a reader thread's target).
@@ -47,8 +51,7 @@ def tee_stderr(
     A failing sink is dropped rather than allowed to stop the draining, since
     a pipe nobody reads would block the command.
     """
-    log = _open_log(log_path, side)
-    forward = _Forwarder(side)
+    log = _open_log(log_path, forward)
     try:
         while chunk := stream.read1(_READ_SIZE):
             chunks.append(chunk)
@@ -61,11 +64,11 @@ def tee_stderr(
             log.close()
 
 
-def _open_log(log_path: str, side: str) -> BinaryIO | None:
+def _open_log(log_path: str, forward: StderrForwarder) -> BinaryIO | None:
     try:
         return open(log_path, "wb")
     except OSError as exc:
-        _Forwarder(side).say(
+        forward.say(
             f"klt pex: could not save this command's stderr to {log_path}: {exc}"
         )
         return None
@@ -83,16 +86,32 @@ def _write_log(log: BinaryIO | None, chunk: bytes) -> BinaryIO | None:
     return log
 
 
-class _Forwarder:
+class StderrForwarder:
     """Render the byte stream as ``[<side>] <line>`` lines on :data:`sys.stderr`."""
 
     def __init__(self, side: str) -> None:
         self._prefix = f"[{side}] "
         self._sink: TextIO | None = sys.stderr
+        self._stopped = threading.Event()
+        self._write_lock = threading.Lock()
         self._pending: list[bytes] = []
         self._after_cr = False
 
+    def stop(self) -> None:
+        """Disable forwarding and wait for any in-flight stderr write to finish.
+
+        A reader can outlive the command when a descendant holds the pipe
+        open. Setting the event first prevents it from starting another write
+        while we wait for the current one, including its flush, to finish.
+        """
+        self._stopped.set()
+        with self._write_lock:
+            self._sink = None
+
     def feed(self, chunk: bytes) -> None:
+        if self._stopped.is_set():
+            self._pending.clear()
+            return
         # A lone ``\r`` ends a line as soon as it arrives, so ``\r`` progress
         # stays live; a ``\n`` that follows it in the next chunk is its pair.
         if self._after_cr and chunk[:1] == b"\n":
@@ -117,16 +136,17 @@ class _Forwarder:
         self.say(line)
 
     def say(self, line: str) -> None:
-        if self._sink is None:
-            return
-        try:
-            self._sink.write(f"{self._prefix}{line}\n")
-            self._sink.flush()
-        except BrokenPipeError:
-            _silence(self._sink)
-            self._sink = None
-        except (OSError, ValueError):
-            self._sink = None
+        with self._write_lock:
+            if self._stopped.is_set() or self._sink is None:
+                return
+            try:
+                self._sink.write(f"{self._prefix}{line}\n")
+                self._sink.flush()
+            except BrokenPipeError:
+                _silence(self._sink)
+                self._sink = None
+            except (OSError, ValueError):
+                self._sink = None
 
 
 def _silence(stream: TextIO) -> None:

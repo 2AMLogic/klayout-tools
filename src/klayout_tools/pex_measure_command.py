@@ -16,7 +16,7 @@ from typing import Any, BinaryIO
 from . import output_lock
 from ._jsonnum import is_number
 from .pex_errors import PexError
-from .pex_measure_stderr import STDERR_LOG_NAME, tee_stderr
+from .pex_measure_stderr import STDERR_LOG_NAME, StderrForwarder, tee_stderr
 
 _MEASUREMENT_STATUSES = ("pass", "fail", "error")
 
@@ -187,13 +187,14 @@ def run_measure_command(
 
     stdout: list[bytes] = []
     stderr_chunks: list[bytes] = []
+    forward = StderrForwarder(side)
     readers = [
         threading.Thread(target=_read_all, args=(proc.stdout, stdout), daemon=True),
         threading.Thread(
             target=tee_stderr,
             args=(
                 proc.stderr,
-                side,
+                forward,
                 os.path.join(artifacts_dir, STDERR_LOG_NAME),
                 stderr_chunks,
             ),
@@ -206,16 +207,14 @@ def run_measure_command(
     try:
         _wait_for(proc, readers, timeout_s=timeout_s)
     except subprocess.TimeoutExpired as exc:
-        proc.kill()
-        proc.wait()
+        _stop_command(proc, readers[1], forward)
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) did not "
             f"finish within {timeout_s:g}s -- raise the cap with "
             "`--measure-timeout-s` if the harness is genuinely this slow"
         ) from exc
     except BaseException:
-        proc.kill()
-        proc.wait()
+        _stop_command(proc, readers[1], forward)
         raise
 
     stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
@@ -240,6 +239,27 @@ def run_measure_command(
         ),
         proc.returncode,
     )
+
+
+def _stop_command(
+    proc: subprocess.Popen[bytes],
+    stderr_reader: threading.Thread,
+    forward: StderrForwarder,
+) -> None:
+    """Reap the command and finish forwarding before the caller emits an error.
+
+    Give the reader a short grace period to drain the killed child's pipe.
+    A descendant may still hold it open, so never wait for EOF indefinitely.
+    Even in that case, stop synchronizes with the last stderr write before
+    returning, so no reader can interleave progress with the error envelope
+    or be writing to sys.stderr at interpreter shutdown.
+    """
+    try:
+        proc.kill()
+        proc.wait()
+        stderr_reader.join(timeout=0.25)
+    finally:
+        forward.stop()
 
 
 def _wait_for(

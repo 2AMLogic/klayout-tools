@@ -2214,6 +2214,8 @@ klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
     example, whatever reads `klt pex`'s stderr has gone away), forwarding
     stops for the rest of that command, the log below is still written, and
     the exit code is unaffected: a successful run still exits `0`.
+    On timeout, forwarding stops before klt reports the error, even if a
+    descendant of the command still has its stderr pipe open.
   - *Kept verbatim.* The exact bytes the command wrote to stderr, with no
     decoding or newline translation, are saved as
     `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log` whether the command
