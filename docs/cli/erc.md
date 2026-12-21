@@ -28,13 +28,13 @@ klt erc --pnr-response <run.json> [--format json]
   (**required** in that case — like `klt mom`/`klt power`, `klt erc` needs
   exactly one root to analyse, unlike `klt layers`, which defaults to
   summing across every top cell).
-- `--pdk` — PDK antenna-ratio limit table each non-gate `stackup` level's
-  `antenna_ratio` is compared against (currently: `sky130`, `ihp-sg13g2`, `gf180mcu`). Optional — see
-  "Antenna-ratio verdict" below for what happens when it's omitted. Omitted
-  or unsupported-for-antenna (e.g. `sg13cmos5l`) means `status: "not_checked"`
-  and exit 4 **by design**, not a tool failure: gate on `erc_status` instead
-  (see "Two verdicts"). Not
-  validated by argparse: an unrecognised name is a clean exit-1 error, like
+- `--pdk` — select a PDK antenna-ratio limit table (`sky130`, `ihp-sg13g2`,
+  or `gf180mcu`). Without `--pdk`, only non-gate `stackup` levels covered by
+  a spec `antenna_limits` entry are graded (see "Antenna-ratio verdict").
+  The command reports `status: "not_checked"` and exits 4 only when
+  no level is graded. Gate on `erc_status` for connectivity
+  findings (see "Two verdicts").
+  Not validated by argparse: an unrecognised name is a clean exit-1 error, like
   `klt drc`'s own `--deck`.
 - `--deck` (issue #2204) — a curated extraction deck (currently: `gf180mcu`,
   `sg13cmos5l`, `sg13g2`, `sky130` — the same registry `klt extract
