@@ -137,6 +137,16 @@ def normalize_declared(
     return declared, False
 
 
+def malformed_coverage_fields(block: Any) -> list[str]:
+    """The :data:`COVERAGE_FIELDS` a ``coverage`` block carries as a key but
+    not as a list (issue #10243) -- ``[]`` when it carries none or is not an
+    object. Read off the raw block: :func:`drc_coverage_disclosure` has
+    normalised every such value to ``[]`` by the time a comparison runs."""
+    if not isinstance(block, Mapping):
+        return []
+    return [f for f in COVERAGE_FIELDS if f in block and not isinstance(block[f], list)]
+
+
 def declared_problem(spec: dict[str, Any]) -> dict[str, Any] | None:
     """The ``detail`` for item 3's ``invalid_evidence`` when the entry's
     ``coverage_disclosed`` declaration is malformed, or ``None`` when it
@@ -153,7 +163,9 @@ def declared_problem(spec: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def coverage_refusal(
-    spec: dict[str, Any], citation: dict[str, Any]
+    spec: dict[str, Any],
+    citation: dict[str, Any],
+    envelope: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The ``detail.coverage_undisclosed`` for a would-be-``met`` item 3
     citation under the ratchet, or ``None`` when the declaration is
@@ -170,6 +182,12 @@ def coverage_refusal(
     curated sg13g2 ``"x"``, #5723) compares exactly like a chapter name.
     A malformed declaration is :data:`None` here -- ``declared_problem``
     reports it as ``invalid_evidence`` instead.
+
+    ``envelope`` is the cited report (issue #10243): a field it carries as
+    anything but a list, which the citation's normalised ``coverage`` shows
+    as ``[]``, is refused as ``reason: "malformed_coverage_field"`` naming
+    the ``fields``, whatever the declaration says. An *absent* field is not
+    that case (#10182); with no envelope only the normalised comparison runs.
     """
     declared, malformed = normalize_declared(spec.get("coverage_disclosed"))
     if malformed:
@@ -177,6 +195,10 @@ def coverage_refusal(
     reported = citation.get("coverage")
     if not isinstance(reported, dict):
         return {"coverage_undisclosed": {"reason": "no_coverage_block"}}
+    unreadable = malformed_coverage_fields((envelope or {}).get("coverage"))
+    if unreadable:
+        detail = {"reason": "malformed_coverage_field", "fields": unreadable}
+        return {"coverage_undisclosed": detail}
     fields: dict[str, Any] = {}
     for field in COVERAGE_FIELDS:
         actual = {str(entry) for entry in reported.get(field) or []}
@@ -211,6 +233,7 @@ def item3_coverage_verdict(
     require_on: bool,
     spec: dict[str, Any],
     graded: tuple[str, str | None, dict[str, Any] | None, dict[str, Any]],
+    envelope: Mapping[str, Any] | None = None,
 ) -> tuple[str, str | None, dict[str, Any] | None, dict[str, Any]]:
     """The ``(status, reason, citation, detail)`` a per-citation grading
     should return -- ``graded`` (the ordinary verdict) unchanged, or item
@@ -227,14 +250,16 @@ def item3_coverage_verdict(
       an opt-in requirement must never fail open, so the check runs before
       the ``met`` gate, not only on a would-be pass;
     - a ``met`` ``drc`` citation whose declaration disagrees with the
-      coverage it reports is ``unmet`` / :data:`COVERAGE_UNDISCLOSED` with
-      ``detail.coverage_undisclosed`` from :func:`coverage_refusal`, plus
-      ``detail.cited_evidence`` -- the citation itself, verbatim, in the
-      same shape a ``met`` item's would have carried (the
-      ``nothing_checked`` precedent, #5479): ``citation`` is documented as
-      present only on a ``met`` item, so the unmet item names what was read
-      additively instead. Every other verdict (a failing envelope, a
-      ``wrong_kind``, no evidence at all) passes through unchanged.
+      coverage it reports, or whose report (``envelope``) carries a
+      present non-list coverage field (#10243), is ``unmet`` /
+      :data:`COVERAGE_UNDISCLOSED` with ``detail.coverage_undisclosed``
+      from :func:`coverage_refusal`, plus ``detail.cited_evidence`` -- the
+      citation itself, verbatim, in the same shape a ``met`` item's would
+      have carried (the ``nothing_checked`` precedent, #5479): ``citation``
+      is documented as present only on a ``met`` item, so the unmet item
+      names what was read additively instead. Every other verdict (a
+      failing envelope, a ``wrong_kind``, no evidence at all) passes
+      through unchanged.
     """
     status, reason, citation, detail = graded
     if not require_on or item_id != COVERAGE_DISCLOSURE_ITEM_ID:
@@ -244,7 +269,7 @@ def item3_coverage_verdict(
         return "unmet", _INVALID_EVIDENCE, None, problem
     if status != "met" or citation is None or citation.get("kind") != "drc":
         return graded
-    refusal = coverage_refusal(spec, citation)
+    refusal = coverage_refusal(spec, citation, envelope=envelope)
     if refusal is None:
         return graded
     return "unmet", COVERAGE_UNDISCLOSED, None, {**refusal, "cited_evidence": citation}
@@ -256,9 +281,13 @@ def format_undisclosed(refusal: Mapping[str, Any]) -> str:
     :data:`COVERAGE_PREVIEW` entries then summarised as ``+N more`` (the
     JSON carries every entry; this cap only keeps a terminal line readable
     for a deck with dozens of rule-free layers). A ``no_coverage_block``
-    refusal says that instead -- there are no entries to name."""
+    refusal says so -- there are no entries to name -- and a
+    ``malformed_coverage_field`` one names its unreadable fields (#10243)."""
     if refusal.get("reason") == "no_coverage_block":
         return "cited evidence reports no coverage block"
+    if refusal.get("reason") == "malformed_coverage_field":
+        fields = ", ".join(refusal["fields"])
+        return "cited evidence reports coverage fields that are not lists: " + fields
 
     def shown(entries: list[Any]) -> str:
         names = [str(entry) for entry in entries[:COVERAGE_PREVIEW]]

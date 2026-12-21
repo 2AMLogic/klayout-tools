@@ -5306,12 +5306,12 @@ def _build_tier_item(
         ):
             return "unmet", _REASON_WRONG_KIND, None, spec_detail
         _remember_envelope(met_envelopes, spec, sink)  # not for wrong_kind (#6027)
-        # Issue #5789: refuse an item 3 whose declared coverage disagrees.
-        return _item3_coverage_verdict(
+        return _item3_coverage_verdict(  # Issue #5789: item 3's coverage refusal
             item_id,
             require_coverage_disclosure,
             spec,
             (spec_status, spec_reason, spec_citation, spec_detail),
+            envelope=sink[0] if sink else None,  # raw report, Issue #10243
         )
 
     raw_entry = _lookup_evidence(evidence, item_id, partition_kind)
