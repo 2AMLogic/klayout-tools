@@ -1669,6 +1669,7 @@
         "klayout_tools._sta_spef_inputs",
         "klayout_tools._sta_timing_derate",
         "klayout_tools._sta_wire_load",
+        "klayout_tools._sta_work_dir",
         "klayout_tools.post_route_sta",
         "klayout_tools.post_route_sta_clock_propagation",
         "klayout_tools.post_route_sta_electrical",
