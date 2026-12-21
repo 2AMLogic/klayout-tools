@@ -35,8 +35,9 @@ Thirteen subcommands, all emitting through the shared envelope helpers in
   its elevation, thickness and sheet resistance/conductivity, and per
   dielectric its z-range and relative permittivity (issue #1609). Unlike
   ``em-limits``, this is not a pure live parse — real tech LEFs carry no
-  elevation and no permittivity, so those come from a curated per-family
-  table (:mod:`klayout_tools.pdk_stackup`) and the rest is derived live.
+  elevation and no permittivity, so those come from a curated per-variant
+  table (:mod:`klayout_tools.pdk_stackup`; the family default for a variant
+  without a table of its own) and the rest is derived live.
 
 The discovery logic itself lives in :mod:`klayout_tools.pdk`; these handlers
 only translate flags into library calls and render the result — the
