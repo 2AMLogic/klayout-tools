@@ -43,10 +43,7 @@ def _error(result: tuple[int, dict | None, str]) -> str:
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("engine", ["curated", "both"])
-def test_repeat_is_refused_for_other_engines_before_any_launch(
-    tmp_path, capsys, engine
-):
+def test_repeat_is_refused_for_curated_before_any_launch(tmp_path, capsys):
     gds, _ = _inputs(tmp_path)
     exe = _constant_klayout(tmp_path)
 
@@ -57,7 +54,7 @@ def test_repeat_is_refused_for_other_engines_before_any_launch(
                 "drc",
                 gds,
                 "--engine",
-                engine,
+                "curated",
                 "--deck",
                 "sky130",
                 "--klayout-binary",
@@ -68,7 +65,7 @@ def test_repeat_is_refused_for_other_engines_before_any_launch(
         )
     )
 
-    assert f"--repeat is not supported with --engine {engine}" in message
+    assert "--repeat is not supported with --engine curated" in message
     assert "docs/cli/drc.md" in message
     assert _launches(tmp_path) == 0
 

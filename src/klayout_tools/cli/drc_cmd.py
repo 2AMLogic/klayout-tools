@@ -129,9 +129,10 @@ def run(args: argparse.Namespace) -> int:
         request_arg = args.file
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        if args.keep_deck_artifacts is not None and args.engine != "klayout":
-            raise DrcError("--keep-deck-artifacts requires --engine klayout")
+        if args.keep_deck_artifacts is not None and args.engine == "curated":
+            raise DrcError("--keep-deck-artifacts requires --engine klayout or both")
         with hold_deck_artifacts_dir(args.keep_deck_artifacts):
+            check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
             return _emit_report(_drc_portable.apply(_run(args), args), args)
     except DrcError as exc:
         reqdoc.annotate_missing_file(exc, str(request_arg), str(args.file))
@@ -365,6 +366,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
         top=args.top,
         pdk_variant=args.pdk,
         pdk_root=args.pdk_root,
+        repeat=args.repeat,
         native_unavailable_reason=native_deck.native_family_error(args),
         native_kwargs={
             "timeout_s": args.timeout_s,
@@ -375,6 +377,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
             "expected_rule_categories": args.expect_rule_categories,
             "min_klayout_version": min_version,
             "klayout_binary": args.klayout_binary,
+            "keep_deck_artifacts": args.keep_deck_artifacts,
             "expected_rule_category_names": _expected_rule_category_names(args),
             "negative_control": args.negative_control,
             "negative_control_categories": _negative_control_categories(args),
@@ -406,7 +409,6 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
-    check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
     return run_drc_klayout_engine_repeated(
         args.file,
         deck_file,
