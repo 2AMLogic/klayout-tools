@@ -605,7 +605,22 @@ kept metal that an abstracted cell's pin landed on, which the SPEF omits)
 and a dead-metal census of 153,092 clusters over 474,722 routing-stack
 shapes — the SRAM's kept interior metal and the fillers' local-interconnect
 dots (233,099 clusters / 575,093 shapes with the cells flat). The remaining
-cost is tracked in #9372.
+cost was tracked in #9372.
+
+**The two lookups windowed (issue #9372, PR #9491; measured live
+2026-12-21).** `_fragment_port_groups_um` and `_fragment_port_points_um` now
+intersect each fragment with only the polygons whose bounding box touches
+its own. On the Spot fleet, over one regenerated stand-in for this shape
+(120 `sky130_fd_sc_hd` cells around the same SRAM; 261 after CTS and repair,
+16,649 fillers, OpenROAD `26Q4-1310-g98c6045c72`), with two wheels that
+differ in that one module and nothing else, the pass's own `run_extract`
+call measured `parasitics_compute` at **1,849.9 s** with the change reversed
+and **388.6 s** with it (4.76x; a second run on another instance, 4.67x) —
+same routed DEF, same merged GDS, byte-identical SPEF body and parasitics
+report. The whole call went from 2,004 s to 534 s, so the pass now spends
+about 9 min in its extraction, 73% of it still in `parasitics_compute`. The
+record is `docs/design/sky130-sram-spef-live-run.md`; the driver is
+`scripts/sky130_sram_spef_live_bench.py`.
 
 The SPEF and STA side, with the standard cells abstracted: 262 `*D_NET`
 blocks under the same 262 net names as before, with identical `*CONN`
@@ -2593,7 +2608,9 @@ What this does **not** change:
   the extraction took 1782.8 s with the macro alone abstracted and 1800.4 s
   with every standard cell abstracted too, 93% of it in `parasitics_compute`
   over the kept routing stack ("Hard macro with `post_route_spef`" under
-  "Live verification"). That remaining cost is tracked in #9372.
+  "Live verification"). That remaining cost was #9372's: windowing the two
+  per-fragment lookups then took `parasitics_compute` from 1,850 s to 389 s
+  on the same shape, live (`docs/design/sky130-sram-spef-live-run.md`).
 - The session in step 2 links the same libraries either way: the abstraction
   alters only what `klt extract` sees, and that session reads every
   `macros[].lib` for the run's corner, so a hard macro is timed there too, in
