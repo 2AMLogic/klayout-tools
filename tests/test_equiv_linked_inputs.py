@@ -12,16 +12,20 @@ would move an `` `include `` lookup away from the link's own directory. The
 resolved side, and so the report's ``gold`` / ``gate`` path fields, still
 carry the path as given.
 
-Pure plumbing tests (no yosys): the fixtures are links with absolute targets,
-a file link and a linked directory, as the sandbox fails them.
+The plumbing fixtures use links with absolute targets, as the sandbox fails
+them. Live Yosys tests also verify literal file selection through relative links.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
+from pathlib import Path
 
 import pytest
 
+from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_report import _resolve_side
 from klayout_tools.equiv_yosys import _side_prep_lines
 
@@ -123,9 +127,7 @@ def test_side_script_names_link_free_path_for_liberty_inputs(tmp_path):
     assert side["liberty"] != str(real_pdk / "cells.lib")
 
 
-@pytest.mark.parametrize(
-    "target_dir", ["real sp", "real\tsp", "real;sp", "real#sp", "real\\sp"]
-)
+@pytest.mark.parametrize("target_dir", ["real sp", "real\tsp", "real;sp", "real#sp"])
 def test_side_script_quotes_linked_liberty_target(tmp_path, target_dir):
     request_dir, real_pdk = _stage_linked_request(tmp_path, target_dir)
     side = _resolve_side(_SPEC, str(request_dir), "gate")
@@ -142,7 +144,10 @@ def test_side_script_quotes_linked_liberty_target(tmp_path, target_dir):
     ]
 
 
-@pytest.mark.parametrize("target_dir", ['real"sp', "real\nsp", "real\rsp"])
+@pytest.mark.parametrize(
+    "target_dir",
+    ['real"sp', "real\nsp", "real\rsp", "PDK[1]", "PDK?", "PDK*", "PDK\\1"],
+)
 def test_side_script_keeps_link_for_unsupported_liberty_target(tmp_path, target_dir):
     request_dir, _ = _stage_linked_request(tmp_path, target_dir)
     side = _resolve_side(_SPEC, str(request_dir), "gate")
@@ -171,6 +176,54 @@ def test_side_script_keeps_verilog_inputs_as_given(tmp_path):
     assert f"read_verilog {request_dir / 'gate.v'}" in lines
     assert f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}" in lines
     assert str(request_dir.parent / "real" / "pdk" / "gate.v") not in "\n".join(lines)
+
+
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not installed")
+@pytest.mark.parametrize("field", ["liberty", "liberty_fallback", "blackbox_liberty"])
+@pytest.mark.parametrize("target_dir", ["PDK[1]", "PDK?", "PDK*", "PDK\\1"])
+def test_linked_liberty_reads_literal_file_with_matching_sibling(
+    tmp_path, field, target_dir
+):
+    """A sibling selected by a filename pattern would turn AND into OR."""
+    intended = tmp_path / target_dir / "cells.lib"
+    sibling = tmp_path / "PDK1" / "cells.lib"
+    intended.parent.mkdir()
+    sibling.parent.mkdir()
+    intended.write_text(_MINI_LIBERTY, encoding="utf-8")
+    sibling.write_text(_MINI_LIBERTY.replace("A&B", "A|B"), encoding="utf-8")
+    request_dir = tmp_path / "request"
+    request_dir.mkdir()
+    link = request_dir / "cells.lib"
+    link.symlink_to(Path("..") / target_dir / "cells.lib")
+    (request_dir / "gate.v").write_text(_GATE_RTL, encoding="utf-8")
+    (request_dir / "gold.v").write_text(
+        "module top(input a, b, output y); assign y = a | b; endmodule\n",
+        encoding="utf-8",
+    )
+    value = ["cells.lib"] if field == "blackbox_liberty" else "cells.lib"
+    request = request_dir / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "gold": {"top": "top", "sources": ["gold.v"]},
+                "gate": {"top": "top", "sources": ["gate.v"], field: value},
+                "timeout_s": 10,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = run_equiv(str(request))
+
+    log = Path(report["artifacts"]["log_path"]).read_text(encoding="utf-8")
+    assert f"Executing Liberty frontend: {link}\n" in log
+    assert str(sibling) not in log
+    if field == "blackbox_liberty":
+        assert report["status"] == "inconclusive"
+        assert report["diagnostics"][0]["code"] == "opaque_cell_unprovable"
+    else:
+        assert report["status"] == "counterexample"
+        assert report["counterexample"]["diverging_outputs"] == ["y"]
 
 
 @pytest.mark.parametrize("liberty_dir_name", ["pdk", 'pdk"v1'])

@@ -177,11 +177,13 @@ def _engine_liberty_path(path: str) -> str:
         return path
 
     # Preserve the supplied link if its target cannot be quoted safely.
+    # Yosys expands filename patterns and backslash escapes even in quotes,
+    # so resolving such a target could select a different library.
     # Native Yosys can still follow the link, and sandbox failures get a hint.
-    if re.search(r'["\r\n]', resolved):
+    if re.search(r'["\r\n*?\[\]\\]', resolved):
         return path
     # A link target may introduce Yosys token delimiters.
-    if re.search(r"[\s;#\\]", resolved):
+    if re.search(r"[\s;#]", resolved):
         return f'"{resolved}"'
     return resolved
 
