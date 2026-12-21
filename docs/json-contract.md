@@ -3684,12 +3684,14 @@ narration print as they happen (they are progress, not one-shot warnings),
 and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
-and this one is not rare: `klt pex` forwards each line to its stderr as
+and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (and keeps the exact bytes as
 `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log`), so **under `--format json`
 a failed measure run's stderr is the harness's forwarded lines followed by
 the error envelope**, and nearly every failing harness prints something
-first. This is a deliberate contract change: before #10124 that stderr was
+first. Live progress is best effort when the stderr reader falls behind
+(#10134). The per-side log still records the full byte stream.
+This is a deliberate contract change: before #10124 that stderr was
 the envelope alone. Stdout is untouched and no report field changes. To find
 the envelope in any of these cases, take the trailing JSON object that starts
 at column 0: the envelope is printed last, as an indented object whose first

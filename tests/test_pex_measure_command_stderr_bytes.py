@@ -158,6 +158,78 @@ def error_envelope(stderr: str) -> dict:
     return json.loads(stderr[start:])
 
 
+@pytest.mark.parametrize("scenario", ["success", "timeout", "timeout_mid_line"])
+def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario):
+    # Outgrow the pipe before producing the measurement. Keep stdout in a file
+    # so only the progress consumer is stalled.
+    times_out = scenario.startswith("timeout")
+    if scenario == "timeout_mid_line":
+        block, count, end = "€".encode(), 350_000, b"\n"
+    else:
+        block, count, end = b"x" * 254 + b"\xff\r", 4096, b""
+    payload = block * count + end
+    harness = _write_harness(
+        tmp_path,
+        "import os, sys, time\nfrom pathlib import Path\n"
+        "art = Path(os.environ['KLT_PEX_ARTIFACTS_DIR'])\n"
+        "(art / 'pid').write_text(str(os.getpid()))\n"
+        f"sys.stderr.buffer.write({block!r} * {count} + {end!r})\n"
+        "sys.stderr.flush()\n"
+        + ("time.sleep(120)\n" if times_out else "")
+        + _MEASURE_HARNESS,
+    )
+    art = tmp_path / "art"
+    envelope = tmp_path / "envelope.json"
+    stdout = tmp_path / "stdout.json"
+    argv = [
+        *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
+        *("--deck", "sky130", "-o", str(tmp_path / "res.spice"), "--outdir", str(art)),
+        *("--measure-command", shlex.join(harness), "--measure-timeout-s", "2"),
+        *("--reference-netlist", str(_write_schematic_dut(tmp_path / "dut.spice"))),
+        *("--format", "json", "--envelope-out", str(envelope)),
+    ]
+    with (
+        stdout.open("wb") as output,
+        subprocess.Popen(
+            argv,
+            stdout=output,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        ) as proc,
+    ):
+        try:
+            if times_out:
+                # klt writes this file after timeout cleanup, just before
+                # delivering the same envelope to its still-paused stderr.
+                deadline = time.monotonic() + 20
+                while not envelope.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert envelope.exists(), "timeout cleanup stalled on forwarding"
+                pid = int((art / "measure" / "schematic" / "pid").read_text())
+                if os.name == "posix":
+                    with pytest.raises(ProcessLookupError):
+                        os.kill(pid, 0)
+            else:
+                assert proc.wait(timeout=20) == 0
+            _, stderr = proc.communicate(timeout=20)
+        finally:
+            proc.kill()
+
+    progress = stderr.decode()
+    assert progress.startswith("[schematic] ")
+    if times_out:
+        assert proc.returncode == 1
+        assert stdout.read_bytes() == b""
+        assert progress.count("\n{") == 1
+        error = error_envelope(progress)
+        assert error == json.loads(envelope.read_bytes())
+        assert "did not finish within 2s" in error["error"]["message"]
+    else:
+        assert json.loads(stdout.read_bytes())["status"] == "pass"
+    for side in ("schematic",) if times_out else ("schematic", "extracted"):
+        assert (art / "measure" / side / STDERR_LOG_NAME).read_bytes() == payload
+
+
 def test_cli_failed_measure_run_leaves_lines_then_one_trailing_envelope(
     tmp_path, resistor_layout, capsys
 ):
@@ -315,6 +387,22 @@ def test_forwarder_pairs_a_crlf_split_across_reads(monkeypatch):
     )
 
 
+def test_responsive_pipe_receives_a_long_line_live(monkeypatch):
+    read_end, write_end = os.pipe()
+    with open(read_end, "rb") as reader, open(write_end, "w", encoding="utf-8") as sink:
+        forward = _forwarder(monkeypatch, sink)
+        progress = "€" * 32_768
+        received = []
+        consumer = threading.Thread(target=lambda: received.append(reader.readline()))
+        consumer.start()
+        try:
+            forward.feed(progress.encode() + b"\r")
+            consumer.join(timeout=10)
+            assert received == [f"[extracted] {progress}{os.linesep}".encode()]
+        finally:
+            forward.stop()
+
+
 class _Failing(io.StringIO):
     def __init__(self, error: BaseException) -> None:
         super().__init__()
@@ -330,7 +418,8 @@ class _Failing(io.StringIO):
 def test_forwarder_stops_after_a_failed_write(monkeypatch, error):
     sink = _Failing(error)
     forward = _forwarder(monkeypatch, sink)
-    forward.feed(b"first\nsecond\n")
+    forward.feed(b"first\n")
+    forward.feed(b"second\n")
 
     assert sink.writes == 1
 
@@ -344,6 +433,7 @@ def test_broken_pipe_points_the_sink_at_the_null_device(monkeypatch):
         forward = _forwarder(monkeypatch, sink)
         forward.feed(b"nobody is reading\n")
         forward.feed(b"so this is dropped\n")
+        forward.stop()
         sink.write("buffered after the failure")
         sink.flush()  # would raise BrokenPipeError without the redirect
     finally:

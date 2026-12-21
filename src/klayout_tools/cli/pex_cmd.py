@@ -42,6 +42,7 @@ from ..pex_device_delta import (
     parse_device_equivalence,
 )
 from ..pex_dry_run import run_pex_dry_run
+from ..pex_progress_pipe import finish_progress_line
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
     parse_deck_options,
@@ -142,6 +143,7 @@ def _fail(
         getattr(args, "envelope_out", None), {"schema_version": 1, "error": error}
     )
     kwargs = {} if exit_code is None else {"exit_code": exit_code}
+    finish_progress_line(sys.stderr)
     return emit_error("pex", message, args.format, code=code, details=details, **kwargs)
 
 

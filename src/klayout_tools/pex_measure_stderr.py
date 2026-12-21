@@ -13,12 +13,9 @@ Two copies of the command's stderr leave the reader thread:
   ``--format json`` error envelope that follows them stays the one trailing
   JSON object that starts at column 0.
 
-Forwarding is best effort: once a write to stderr fails, forwarding stops for
-the rest of the command and the log carries on. A reader that went away
-(``BrokenPipeError``) also gets stderr's descriptor pointed at the null
-device, so data still buffered in :data:`sys.stderr` cannot fail the
-interpreter's flush at exit and turn a successful run's exit ``0`` into
-``120``.
+Forwarding is best effort. A full progress queue drops lines while the log
+carries on. After a broken pipe, stderr's descriptor points at the null
+device so the interpreter can flush any buffered data and exit cleanly.
 """
 
 from __future__ import annotations
@@ -29,6 +26,8 @@ import re
 import sys
 import threading
 from typing import BinaryIO, TextIO
+
+from .pex_progress_pipe import ProgressPipe
 
 #: The file a measure command's stderr is kept in, inside its
 #: ``$KLT_PEX_ARTIFACTS_DIR``. klt reserves this name there and rewrites it on
@@ -96,16 +95,26 @@ class StderrForwarder:
         self._write_lock = threading.Lock()
         self._pending: list[bytes] = []
         self._after_cr = False
+        self._pipe: ProgressPipe | None = None
+        self._has_fd = False
+        try:
+            self._has_fd = sys.stderr.fileno() >= 0
+        except (AttributeError, OSError, ValueError):
+            # In-process memory captures can accept progress directly. A
+            # custom sink with no descriptor offers no cancellable write.
+            if not isinstance(sys.stderr, io.StringIO) and not isinstance(
+                getattr(sys.stderr, "buffer", None), io.BytesIO
+            ):
+                self._sink = None
 
     def stop(self) -> None:
-        """Disable forwarding and wait for any in-flight stderr write to finish.
-
-        A reader can outlive the command when a descendant holds the pipe
-        open. Setting the event first prevents it from starting another write
-        while we wait for the current one, including its flush, to finish.
-        """
+        """Close progress input and reap the relay before emitting diagnostics."""
         self._stopped.set()
         with self._write_lock:
+            if self._pipe is not None:
+                if self._pipe.close() and self._sink is not None:
+                    _silence(self._sink)
+                self._pipe = None
             self._sink = None
 
     def feed(self, chunk: bytes) -> None:
@@ -117,35 +126,46 @@ class StderrForwarder:
         if self._after_cr and chunk[:1] == b"\n":
             chunk = chunk[1:]
         self._after_cr = chunk.endswith(b"\r")
+        lines = []
         start = 0
         for match in _LINE_END.finditer(chunk):
             self._pending.append(chunk[start : match.start()])
-            self._emit()
+            lines.append(self._render_line())
             start = match.end()
         if start < len(chunk):
             self._pending.append(chunk[start:])
+        if lines:
+            self._write("".join(lines))
 
     def finish(self) -> None:
         """Forward a final line the command left unterminated."""
         if self._pending:
-            self._emit()
+            self._write(self._render_line())
 
-    def _emit(self) -> None:
+    def _render_line(self) -> str:
         line = b"".join(self._pending).decode("utf-8", errors="replace")
         self._pending = []
-        self.say(line)
+        return f"{self._prefix}{line}\n"
 
     def say(self, line: str) -> None:
+        self._write(f"{self._prefix}{line}\n")
+
+    def _write(self, rendered: str) -> None:
         with self._write_lock:
             if self._stopped.is_set() or self._sink is None:
                 return
             try:
-                self._sink.write(f"{self._prefix}{line}\n")
-                self._sink.flush()
+                if self._has_fd:
+                    if self._pipe is None:
+                        self._pipe = ProgressPipe(self._sink)
+                    self._pipe.offer(rendered)
+                else:
+                    self._sink.write(rendered)
+                    self._sink.flush()
             except BrokenPipeError:
                 _silence(self._sink)
                 self._sink = None
-            except (OSError, ValueError):
+            except (OSError, RuntimeError, ValueError):
                 self._sink = None
 
 
