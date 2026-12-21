@@ -5,9 +5,10 @@ Split from :mod:`klayout_tools.sim_batch_contract` (issue #4065), moved verbatim
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,7 @@ from .sim_batch_contract_spec import (
     _release_segment,
 )
 from .sim_errors import SimError
+from .sim_staging import MAX_STAGED_MODEL_FILES
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -39,8 +41,13 @@ WORKER_CAPTURE_BANNER_MAX = 2000
 WORKER_CAPTURE_STR_MAX = 300
 WORKER_CAPTURE_FILE_MAX = 65536
 WORKER_CAPTURE_PROBE_TIMEOUT_S = 10
-#: Most staged model files the worker capture digests / the client re-reads.
-WORKER_CAPTURE_MODEL_INPUTS_MAX = 64
+#: Staged model files the worker capture digests: the stager's own cap, so a
+#: closure the stager accepts is compared in full (issue #10090).
+WORKER_CAPTURE_MODEL_INPUTS_MAX = MAX_STAGED_MODEL_FILES
+#: Per-file entries the capture keeps beside the closure digest and the client
+#: re-reads: a bounded sample that names differing files, never the comparison's
+#: coverage.
+WORKER_CAPTURE_MODEL_INPUTS_REPORT_MAX = 64
 
 #: Bounds for init lines retained from the worker's simulation report.
 WORKER_INIT_LINES_MAX = 256
@@ -81,7 +88,7 @@ def _bounded_simulator(
 
 
 def _bounded_model_inputs(doc: dict[str, Any]) -> list[dict[str, str | None]] | None:
-    """The worker-reported ``model_inputs`` list, re-validated and bounded.
+    """The worker-reported ``model_inputs`` sample, re-validated and bounded.
     ``None`` (not ``[]``) when the capture carries no list at all."""
     models_in = doc.get("model_inputs")
     if not isinstance(models_in, list):
@@ -91,9 +98,36 @@ def _bounded_model_inputs(doc: dict[str, Any]) -> list[dict[str, str | None]] | 
             "name": _bounded_str(entry.get("name")),
             "sha256": _bounded_str(entry.get("sha256"), 64),
         }
-        for entry in models_in[:WORKER_CAPTURE_MODEL_INPUTS_MAX]
+        for entry in models_in[:WORKER_CAPTURE_MODEL_INPUTS_REPORT_MAX]
         if isinstance(entry, dict)
     ]
+
+
+def _bounded_model_inputs_closure(doc: dict[str, Any]) -> dict[str, Any] | None:
+    """The worker's digest over every staged model file it hashed (issue
+    #10090), ``{"count": <files digested>, "sha256": <hex>}``; ``None`` when
+    the capture carries none, or a malformed one."""
+    raw = doc.get("model_inputs_closure")
+    if not isinstance(raw, dict):
+        return None
+    sha256 = normalize_sha256(raw.get("sha256"))
+    count = raw.get("count")
+    if sha256 is None or not is_int(count) or count < 0:
+        return None
+    return {"count": count, "sha256": sha256}
+
+
+def model_inputs_closure_digest(entries: Iterable[tuple[str, str]]) -> str:
+    """SHA-256 over the sorted ``(name, sha256)`` pairs of a staged model
+    closure (issue #10090). The client recomputes it from
+    ``environment.staged_model_inputs`` and compares it with the worker's
+    ``model_inputs_closure.sha256``; :data:`_WORKER_CAPTURE_PROGRAM`'s
+    ``closure_digest`` is the worker-side mirror, so a change here is a
+    change there."""
+    digest = hashlib.sha256()
+    for name, sha256 in sorted(entries):
+        digest.update(name.encode("utf-8") + b"\0" + sha256.encode("ascii") + b"\n")
+    return digest.hexdigest()
 
 
 def _bounded_init_lines(value: Any) -> list[str] | None:
@@ -269,13 +303,29 @@ def manifest():
 doc["image_manifest"] = guard("image manifest", manifest)
 def model_inputs():
     if staged != "1":
-        return None
+        return None, None
     base = os.environ.get("EDA_INPUT_DIR") or "."
     found = []
     for name in model_names:
         found.append({"name": clip(name), "sha256": file_sha256(os.path.join(base, name))})
-    return found
-doc["model_inputs"] = guard("model inputs", model_inputs)
+    return found[:@MODEL_REPORT@], closure_digest(found)
+def closure_digest(found):
+    # Mirror of the client's `model_inputs_closure_digest`: sha256 over the
+    # sorted (name, sha256) pairs of every file hashed, by the name the job
+    # was given. No digest (None) unless every file hashed.
+    if not found:
+        return None
+    pairs = []
+    for name, entry in zip(model_names, found):
+        if not isinstance(entry["sha256"], str):
+            return None
+        pairs.append((name, entry["sha256"]))
+    h = hashlib.sha256()
+    for name, sha in sorted(pairs):
+        h.update(name.encode("utf-8") + b"\0" + sha.encode("ascii") + b"\n")
+    return {"count": len(pairs), "sha256": h.hexdigest()}
+doc["model_inputs"], doc["model_inputs_closure"] = guard(
+    "model inputs", model_inputs, (None, None))
 doc["diagnostics"] = diag[:20]
 body = json.dumps(doc, ensure_ascii=True)
 tmp = out + ".tmp"
@@ -289,6 +339,7 @@ _WORKER_CAPTURE_PROGRAM = (
     .replace("@STR@", str(WORKER_CAPTURE_STR_MAX))
     .replace("@TIMEOUT@", str(WORKER_CAPTURE_PROBE_TIMEOUT_S))
     .replace("@MODELS@", str(WORKER_CAPTURE_MODEL_INPUTS_MAX))
+    .replace("@MODEL_REPORT@", str(WORKER_CAPTURE_MODEL_INPUTS_REPORT_MAX))
     .replace("@STORE_EVIDENCE@", worker_store_evidence_source())
     .replace("@DESCRIPTOR_READER@", _DESCRIPTOR_READER.read_text("utf-8"))
 )
