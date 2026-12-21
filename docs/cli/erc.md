@@ -2017,9 +2017,9 @@ The first box is the substrate below the row's well, across the parent's
 width; the other two reach from it around the right end of the row's well
 and back over the top, so the strip joins the body that holds the tap. Boxes
 union, as `tap_boxes` does, so the three are one asserted polygon. The row
-run reports `erc_status: "clean"` (exit `4` without `--pdk` — the spec
-declares no `antenna_limits`, so no antenna level is graded; the runs above
-exit `3`) with:
+run reports `erc_status: "clean"` (exit `4`: `ROW` draws no gate, so antenna
+coverage records `no_gates` and nothing is graded, with or without `--pdk` or
+spec `antenna_limits`; the runs above exit `3`) with:
 
 - no `erc_findings`, and `matched_islands: 1` for both `VDD` and `VSS` —
   the per-cell supply-island check is intact;
