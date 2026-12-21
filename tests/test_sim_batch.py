@@ -4680,7 +4680,7 @@ def _worker_env(tmp_path, monkeypatch, files, request=None):
 
 def _local_pdk(tmp_path, monkeypatch, text="open_pdks abc\n"):
     root = tmp_path / "pdkroot"
-    (root / "sky130A").mkdir(parents=True)
+    (root / "sky130A" / "libs.tech").mkdir(parents=True)
     (root / "sky130A" / "SOURCES").write_text(text)
     monkeypatch.setenv("PDK_ROOT", str(root))
     return {"netlist": "body.spice", "models": {"pdk": "sky130A"}}

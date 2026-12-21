@@ -121,6 +121,7 @@ from . import (
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
+    sim_mismatch_sensitivity,
     sim_model_bins,
     sim_noise,
     sim_noise_mechanism,
@@ -1905,6 +1906,7 @@ class _ResolvedSimRequest:
     netlist_identity_error: Any
     adapt_environment: Any
     netlist_overrides_report: Any
+    mismatch_sensitivity: Any
     netlist_path: Any
     netlist_source: Any
     ngspice_binary: Any
@@ -2449,7 +2451,7 @@ def _prepare_sim_request(
 
     # Issue #3919: `.subckt` override of the include closure. Applied on top of
     # the (possibly gated) netlist; refused up front on an off-host backend.
-    dispatch_netlist_path, netlist_overrides_report = _maybe_override_subckts(
+    dispatch_netlist_path, netlist_overrides_report = sim_subckt_override.maybe_apply(
         request,
         dispatch_netlist_path,
         request_dir=request_dir,
@@ -2473,6 +2475,25 @@ def _prepare_sim_request(
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
+    # Issue #10179: per-instance mismatch slopes. After the caller's own names
+    # are checked, each point fans out into its nominal unit plus a +/- pair
+    # per probe -- ordinary `params` points against a rewritten closure copy.
+    dispatch_netlist_path, corner_points, sensitivity_plan = (
+        sim_mismatch_sensitivity.prepare(
+            request,
+            dispatch_netlist_path,
+            corner_points,
+            analysis=analysis,
+            engine=engine,
+            backend=backend,
+            explicit_points=explicit_points_wire is not None,
+            measurements_spec=measurements_spec,
+            library_context=sim_mismatch_declarations.gate_context(
+                models, request_dir, corner_points, _resolve_lib_ref
+            ),
+            repo_root=repo_root,
+        )
+    )
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
     sim_xspice_bridge.validate_netlist(dispatch_netlist_path, engine=engine)
     supply_maps = [point.supply_v for point in corner_points]
@@ -2611,6 +2632,7 @@ def _prepare_sim_request(
         netlist_identity_error=netlist_identity_error,
         adapt_environment=adapt_env,
         netlist_overrides_report=netlist_overrides_report,
+        mismatch_sensitivity=sensitivity_plan,
         netlist_path=netlist_path,
         netlist_source=netlist_source,
         ngspice_binary=ngspice_binary,
@@ -3565,6 +3587,8 @@ def _run_sim_corners(
         report, monte_carlo_info, dispatch_points
     )
     sim_mismatch_scale.attach_no_spread(report, monte_carlo_info, request.get("models"))
+    # Additive/optional (issue #10179): only for a `mismatch_sensitivity` request.
+    sim_mismatch_sensitivity.attach(report, resolved.mismatch_sensitivity, corners)
     _attach_not_reached_count(report, per_corner_specs, corners)
     if plot_dir is not None:
         # Additive/optional: only present when `--plot`/`plot_dir` was
@@ -3708,6 +3732,7 @@ _KNOWN_REQUEST_KEYS = frozenset(
         " schema_version target_ci_halfwidth _explicit_points _regrade"
     ).split()
     + [sim_staging.STAGED_MODEL_INPUTS_FIELD, sim_stimulus.REQUEST_KEY]
+    + [sim_mismatch_sensitivity.REQUEST_KEY]
 )
 
 
@@ -4144,46 +4169,6 @@ def _maybe_gate_instances(
 
 def _netlist_overrides_environment(report: Any) -> dict[str, Any]:
     return {} if report is None else {"netlist_overrides": report}
-
-
-def _maybe_override_subckts(
-    request: dict[str, Any],
-    netlist_path: str,
-    *,
-    request_dir: str,
-    backend: str,
-    explicit_points: bool,
-    repo_root: str | None,
-) -> tuple[str, dict[str, Any] | None]:
-    """Apply ``request.netlist_overrides`` (issue #3919): returns
-    ``(netlist_to_dispatch, environment_entry)``; unchanged and ``None`` when
-    absent. Raises :class:`SimError` before any corner is dispatched."""
-    import atexit
-
-    if "netlist_overrides" not in request:
-        return netlist_path, None
-    if backend in OFFHOST_BACKENDS or explicit_points:
-        raise SimError(
-            "request.netlist_overrides is only supported on local backends "
-            f"(got backend {backend!r}); the rewritten include closure is not "
-            "forwarded to remote/batch workers"
-        )
-    try:
-        overrides = sim_subckt_override.parse_spec(
-            request["netlist_overrides"], request_dir
-        )
-        work_dir = _tmp_work_dir()
-        atexit.register(_cleanup_dir, work_dir)
-        new_path, entries = sim_subckt_override.apply_overrides(
-            netlist_path,
-            overrides,
-            work_dir=work_dir,
-            roots=sim_staging.host_resolved_roots(request),
-            repo_root=repo_root,
-        )
-    except sim_subckt_override.OverrideError as exc:
-        raise SimError(str(exc)) from exc
-    return new_path, {"subckt": entries}
 
 
 def _validate_spec_row(value: Any, field: str) -> str | None:

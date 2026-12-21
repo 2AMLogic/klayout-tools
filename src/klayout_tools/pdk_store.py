@@ -306,10 +306,16 @@ def resolved_variant_dir(variant: str) -> str | None:
     return variant_dir_of(info)
 
 
-def client_pdk_stamp(variant: Any, root: Any = None) -> dict[str, Any] | None:
+def client_pdk_stamp(
+    variant: Any, root: Any = None, *, fallback_root: Any = None
+) -> dict[str, Any] | None:
     """The submitter's stamp for ``variant`` (``SOURCES``, else the bundle
     ``.pdk-store.json``): under ``root`` when one is pinned, otherwise from
-    the install the PDK search order resolves (issue #5474).
+    the install the PDK search order resolves (issue #5474) -- the one a
+    PDK-relative ``models.lib`` resolves under, so the two never describe
+    different installs (issue #10163). ``fallback_root`` (``$PDK_ROOT``, the
+    search order's own first candidate) is read as a pinned root only when
+    that search selects no install at all.
 
     A pinned root resolves layout-aware through
     :func:`klayout_tools.pdk.variant_dir_of`: a nested store's variant is
@@ -321,6 +327,11 @@ def client_pdk_stamp(variant: Any, root: Any = None) -> dict[str, Any] | None:
     """
     if not (isinstance(variant, str) and variant):
         return None
+    candidates: list[str | None] = []
+    if not (isinstance(root, str) and root):
+        selected = resolved_variant_dir(variant)
+        candidates = [selected]
+        root = fallback_root if selected is None else None
     if isinstance(root, str) and root:
         # Lazy for the same circular-import reason as ``resolved_variant_dir``.
         from .pdk import variant_dir_of
@@ -328,8 +339,6 @@ def client_pdk_stamp(variant: Any, root: Any = None) -> dict[str, Any] | None:
         primary: str | None = variant_dir_of({"root": root, "variant": variant})
         nested = os.path.join(root, variant)
         candidates = [primary, nested] if nested != primary else [primary]
-    else:
-        candidates = [resolved_variant_dir(variant)]
     for variant_dir in candidates:
         if variant_dir is None:
             continue

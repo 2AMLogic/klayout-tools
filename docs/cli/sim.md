@@ -4355,12 +4355,22 @@ A third sibling covers the OSDI objects the runner loaded (issue #5562):
 the submitter resolves locally and reports a `mismatch` only when both sides
 give the **same variant under the same stamp scheme**; a missing stamp or an
 unlike scheme is `not_comparable`, never a proven mismatch. The submitter's
-side is stamped from `models.pdk_root` when the request pins one, else
-`$PDK_ROOT`, else -- since issue #5474 -- the install the PDK search order
-resolves, i.e. the very one `provenance.pdk` names. A batch run therefore gets
-a comparison without pinning anything, which matters because `models.pdk_root`
-is *refused* for `batch` (`models_pdk_root_host_path`, it is a submitting-host
-path) and a host whose PDK lives under `~/.ciel` pins nothing.
+side is stamped from `models.pdk_root` when the request pins one, else --
+since issue #5474 -- from the install the PDK search order resolves, i.e. the
+very one `provenance.pdk` names and a PDK-relative `models.lib` resolves under.
+A batch run therefore gets a comparison without pinning anything, which
+matters because `models.pdk_root` is *refused* for `batch`
+(`models_pdk_root_host_path`, it is a submitting-host path) and a host whose
+PDK lives under `~/.ciel` pins nothing.
+`$PDK_ROOT` is that search order's first candidate, not a separate pin (issue
+#10163): a `$PDK_ROOT` that discovery does not take for `models.pdk` -- a flat
+root with no descriptor whose directory is not named for the variant, or a
+root that does not hold the variant -- is skipped for the stamp exactly as it
+is for the model library, so the stamp and `models_lib` always describe one
+install. To pin an exact variant directory, point `$PDK_ROOT` at a root that
+holds it as `<variant>/`, or at a flat root that names the variant (its
+directory name, or its `klt-pdk.json` descriptor). `$PDK_ROOT` is read
+directly only when the search resolves no install at all.
 The `reason` says which: `client_stamp_unavailable` means no install on the
 submitting host holds `models.pdk`, or the one that does has neither a readable
 `SOURCES` nor a bundle `.pdk-store.json` (set `models.pdk`, and on a host with
@@ -4370,8 +4380,10 @@ reported no stamp (older worker or absent capture); `variant_differs` /
 (`SOURCES` wins when present, so a `SOURCES` side against a store-only side is
 `scheme_differs`).
 
-**Pinned-root layout caveat:** the client resolves the variant directory via
-`pdk.variant_dir_of`, with a legacy `root/<variant>` stamp-source fallback
+**Pinned-root layout caveat:** for a root it reads directly (`models.pdk_root`,
+or a `$PDK_ROOT` when the search resolved nothing) the client resolves the
+variant directory via `pdk.variant_dir_of`, with a legacy `root/<variant>`
+stamp-source fallback
 when the resolved directory has no readable stamp. The standalone worker
 reads `root/<variant>/SOURCES`. A flat worker root with only `root/SOURCES`
 normally yields `not_comparable` / `worker_stamp_unavailable` unless the
@@ -12422,6 +12434,220 @@ injects itself and let `klt sim` own the draws and report them:
 Worked example: `examples/sim/request-monte-carlo-injected.json` (with
 `testbench-mc-injected.spice`).
 
+## Deterministic per-instance mismatch slopes (`mismatch_sensitivity`, [#10179](https://github.com/2AMLogic/klayout-tools/issues/10179))
+
+A Monte Carlo spread says how much a measurement varies; it does not say
+which device, and which of its parameters, the variation comes from.
+`request.mismatch_sensitivity` answers that without sampling: for one scalar
+transient measurement it moves one primitive mismatch input of one named
+instance at a time, reports the signed slope, scales it by the one-device
+sigma the selected model itself defines for that instance, and combines the
+terms in quadrature at each PVT point.
+
+```json
+"mismatch_sensitivity": {
+  "measurement": "ia",
+  "probes": [
+    {"instance": "xa", "parameter": "delvto"},
+    {"instance": "xa", "parameter": "mulu0"},
+    {"instance": "xc", "parameter": "mulu0", "step": 0.005}
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `mismatch_sensitivity.measurement` | string, required | `name` of an entry of `request.measurements` declared with `spice` or `expr` — the scalar the slopes are taken of. Every other measurement is still read in every unit. |
+| `mismatch_sensitivity.probes[]` | array\<object\>, required, non-empty | One primitive input of one instance each. A given `(instance, parameter)` may appear once. |
+| `probes[].instance` | string, required | A top-level `X` instance of the netlist **or of a flat `.include` it resolves on this host** (case-insensitive, no hierarchy). The instance must be defined exactly once. |
+| `probes[].parameter` | string, required | `"delvto"` (threshold shift, **V**, offset from `0`) or `"mulu0"` (low-field mobility multiplier, **dimensionless**, offset from `1`). |
+| `probes[].step` | number | Positive finite half-width `h` of the central difference, in the parameter's units. Defaults: `1e-3` V for `delvto`, `1e-2` for `mulu0`. |
+
+The request uses the original circuit, include and PDK files as they are.
+Nothing is added to them by hand — no selector parameters, no copied device
+wrappers:
+
+1. **Locate.** Each probed instance is found in the netlist's `.include`
+   closure, and the device wrapper it instantiates (`pfet_06v0`, say) is read
+   from exactly the `.lib` sections this request's corners select.
+2. **Rewrite a copy.** In a scratch copy of the closure the instance is
+   re-pointed at a generated copy of its wrapper,
+   `klt_msens_<device>`, which differs from the PDK's in two ways only: it
+   takes two extra formals (`klt_delvto=0 klt_mulu0=0`) and its primitive
+   reads `delvto='klt_delvto' mulu0='1+klt_mulu0'` instead of the model's
+   random terms. The instance wires them to one generated top-level `.param`
+   per probe (`klt_msens_<instance>_<parameter>`, default `0`). The caller's
+   files are never written; a copied file's relative `.include` and `.lib`
+   references are made absolute.
+3. **Random variation off.** The copy redefines the PDK's statistical
+   switches — `sw_stat_global` and `sw_stat_mismatch` for gf180mcu — to `0`
+   as its last cards, so neither global nor local random variation runs, even
+   under a body or `models.param_file` that switches them on. A
+   `corners.params` axis may not sweep either switch or a generated name.
+4. **Run.** Each PVT point (process × supply × temperature × `corners.params`
+   row) becomes `1 + 2 × len(probes)` ordinary corners: the nominal unit (all
+   offsets `0`) and a `+step`/`−step` pair per probe with every other offset
+   at `0`. The offsets ride the existing `corners.params` mechanism
+   (`alterparam` + `reset`), so each unit is a normal `corners[]` entry whose
+   `params` and `corner_id` say exactly what it simulated.
+
+With both offsets at `0` the primitive sees `delvto=0` and `mulu0=1`, which
+is what the PDK's own wrapper gives it with its switches off: the nominal
+unit reads what the untouched circuit reads. A **positive `mulu0` step
+raises the primitive's multiplier** (`mulu0 = 1 + offset`), whatever sign the
+wrapper gives its own random draw (gf180mcu writes `1 - mis_k*…`).
+
+### Slope, sigma and contribution
+
+- **Slope.** `slope = (m(+h) − m(−h)) / (2h)`, signed, in measurement units
+  per volt (`delvto`) or per unit multiplier (`mulu0`). Both raw readings and
+  their `corner_id`s are in the report. A reading is a `.meas` value as
+  ngspice prints it (six significant digits), so at the default steps a slope
+  keeps about three digits; widen `step` for a flatter measurement, narrow it
+  if the response is visibly nonlinear over ±`h`.
+- **Sigma.** Read from the selected model, not from a table in klt: the
+  wrapper's primitive carries `delvto='<draw>*sw_stat_mismatch'` /
+  `mulu0='1±<draw>*sw_stat_mismatch'`, the draw is
+  `agauss(0, <variation>, <level>)`, and `sigma = |variation / level|` with
+  the wrapper's `.param` chain evaluated at the instance's own geometry (an
+  instance-line value, else the wrapper's default). For gf180mcu that is
+  `0.7071 · par_vth|par_k · 1e-6 / sqrt((l − par_l) · par · (w − par_w))`.
+  `sigma_model` records the draw, the variation expression, the sigma level
+  and every numeric input used.
+- **Modelled zero.** A coefficient the model sets to zero (gf180mcuD's
+  `nfet_06v0` has `par_k=0`) gives `sigma: 0.0` with
+  `sigma_status: "modelled"`, and its contribution is the number `0.0` even
+  when the slope is not zero.
+- **Unavailable coefficient.** `sigma: null`, `sigma_status: "unavailable"`
+  and a `sigma_reason` when the wrapper passes no such term to its primitive
+  (gf180mcuD's `nfet_06v0_nvt` passes neither), the term is not the shape
+  above, or the geometry is not a numeric literal on the instance line
+  (`w={wp}`). The slope is still measured and reported.
+- **Budget.** `contribution = |slope| · sigma` per probe (the sign stays in
+  `slope`), and `sigma_total = sqrt(Σ contribution²)` over the probes of one
+  PVT point — the probes are treated as independent, and points are never
+  combined with each other. If any requested term is missing (an unavailable
+  coefficient, or a unit whose reading failed) the point has
+  `complete: false`, `sigma_total: null`, the reason in `missing[]`, and the
+  quadrature sum of the terms that *are* available under
+  `sigma_of_available_terms`, so a partial sum is never mistaken for a total.
+
+The block is a report, not a check: it never changes a corner's or the
+run's `status`. A first-order budget is only as good as its probe list — a
+device you did not probe contributes nothing to `sigma_total`.
+
+### Report
+
+The report gains one additive top-level object (absent without the request
+field; `schema_version` unchanged):
+
+```json
+"mismatch_sensitivity": {
+  "measurement": "ia",
+  "unit": "A",
+  "method": "central_difference",
+  "pdk_family": "gf180mcu",
+  "random_variation": {"sw_stat_global": 0, "sw_stat_mismatch": 0},
+  "probes": [
+    {
+      "instance": "XA", "parameter": "mulu0", "units": "1", "nominal": 1.0,
+      "step": 0.01, "param": "klt_msens_xa_mulu0", "model": "pfet_06v0",
+      "source": {"path": "examples/sim/dut-mismatch-sensitivity.spice", "scope": "repo"},
+      "source_line": 2,
+      "instance_line": "XA da ga vdd vdd klt_msens_pfet_06v0 w=10u l=1u par=1 klt_delvto={klt_msens_xa_delvto} klt_mulu0={klt_msens_xa_mulu0}",
+      "sigma": 0.001354895157831602, "sigma_status": "modelled",
+      "sigma_model": {"draw": "mis_k", "variation": "var_k", "sigma_level": 1.0,
+                      "inputs": {"l": 1e-06, "par": 1.0, "par_k": 0.00517, "par_l": 3e-07, "par_w": -4e-07, "w": 9.999999999999999e-06}}
+    }
+  ],
+  "generated_cards": ["* klt sim mismatch_sensitivity (#10179): …", ".param klt_msens_xa_mulu0=0", "…"],
+  "points": [
+    {
+      "corner_id": "typical/novdd/27C", "process": "typical", "supply_v": {}, "temperature_c": 27,
+      "nominal": {"corner_id": "typical/novdd/27C/params:klt_msens_xa_mulu0=0", "value": 0.000137323},
+      "terms": [
+        {
+          "instance": "XA", "parameter": "mulu0", "step": 0.01,
+          "plus": {"corner_id": "…/params:klt_msens_xa_mulu0=0.01", "value": 0.000138605},
+          "minus": {"corner_id": "…/params:klt_msens_xa_mulu0=-0.01", "value": 0.00013604},
+          "slope": 0.00012825, "sigma": 0.001354895157831602,
+          "contribution": 1.7376530399190296e-07, "status": "ok"
+        }
+      ],
+      "sigma_total": 1.7376530399190296e-07,
+      "sigma_of_available_terms": 1.7376530399190296e-07,
+      "complete": true,
+      "missing": []
+    }
+  ],
+  "complete": true
+}
+```
+
+| Field | Description |
+|---|---|
+| `measurement` / `unit` | The measurement the slopes are of, and its declared `unit` (`null` when the measurement declares none). |
+| `method` | Always `"central_difference"`. |
+| `random_variation` | The statistical switches held at `0` in every unit. |
+| `probes[]` | One row per requested probe, in request order: `instance` (as the netlist spells it), `parameter`, `units` (`"V"` or `"1"`), `nominal` (`0.0` or `1.0`), `step`, `param` (the generated `.param`), `model` (the device wrapper), `source` (`{path, scope}` of the file holding the instance) and `source_line` (1-based), `instance_line` (the rewritten line), and the sigma: `sigma`, `sigma_status` (`"modelled"` \| `"unavailable"`), then `sigma_model` or `sigma_reason`. |
+| `generated_cards[]` | Every card appended to the top-level netlist copy: the offset `.param`s, the generated wrapper copies, the switch definitions. |
+| `points[]` | One budget per PVT point, in corner order: the point's `corner_id`, `process`, `supply_v`, `temperature_c` (and `params` when the request has a `corners.params` axis), `nominal`, `terms[]`, `sigma_total`, `sigma_of_available_terms`, `complete`, `missing[]`. |
+| `points[].nominal`, `terms[].plus`, `terms[].minus` | `{corner_id, value}` of the unit read — the same number as that corner's `measurements[]` entry. `value` is `null` with a `reason` when the unit gave no finite reading or ended `status: "error"`. |
+| `points[].terms[]` | Per probe: `instance`, `parameter`, `step`, `plus`, `minus`, `slope` (`null` if a reading failed), `sigma`, `contribution` (`null` unless `status` is `"ok"`), `status` (`"ok"` \| `"failed_reading"` \| `"sigma_unavailable"`) and a `reason` when not `"ok"`. |
+| `points[].missing[]` | What keeps the point from being a total: `{instance, parameter, reason}` per missing term, and `{term: "nominal", reason}` for a failed nominal reading. |
+| `complete` | `true` only when every point is complete. |
+
+### Worked example: gf180mcuD 6 V devices
+
+`examples/sim/request-mismatch-sensitivity.json` probes a flat, design-owned
+include (`dut-mismatch-sensitivity.spice`) holding two `pfet_06v0` and one
+`nfet_06v0` (all W = 10 µm, L = 1 µm), each with its drain clamped by its own
+source so its current is observable on its own
+(`testbench-mismatch-sensitivity.spice`). The gates step at 1 ns; `ia`, `ib`
+and `ic` are the clamp currents at 5 ns. It needs an installed gf180mcuD PDK
+that `klt pdk find --pdk gf180mcuD` resolves:
+
+```bash
+klt sim examples/sim/request-mismatch-sensitivity.json --backend local --format json
+```
+
+Two temperatures × (1 + 2 × 3 probes) = 14 units. Reference values, ngspice-47
+on gf180mcuD `typical` (the `xa` rows reproduce the independent hand
+measurement recorded on issue #10179):
+
+| Point | Nominal `ia` | `xa` `delvto` slope | `xa` `mulu0` slope | `xc` `mulu0` slope | Contributions (`delvto`, `mulu0`, `xc`) | `sigma_total` |
+|---|---|---|---|---|---|---|
+| 27 °C | 137.323 µA | +238.5 µA/V | +128.25 µA | 0 | 0.657 µA, 0.174 µA, 0 | 0.680 µA |
+| 85 °C | 126.757 µA | +206.0 µA/V | +120.2 µA | 0 | 0.567 µA, 0.163 µA, 0 | 0.590 µA |
+
+The sigmas are `2.75434 mV` (`xa` `delvto`) and `0.00135490` (`xa` `mulu0`,
+from `pfet_06v0`'s `par_k = 0.00517`), and exactly `0` for `xc` `mulu0`
+(`nfet_06v0`'s `par_k = 0`). `ib` is identical in all 7 units of each
+temperature, so perturbing `XA` leaves `XB` at its nominal input. The `xc`
+units do move `ic` (−428 µA per unit mobility at 27 °C); set
+`"measurement": "ic"` to budget that current instead — the mobility
+contribution stays `0`, because that is what the model says.
+
+### Backends and limits
+
+- **Backends.** Local only (`local`, `local-parallel`): the rewritten closure
+  is not forwarded to `remote`/`batch` workers, so an off-host backend is
+  refused before anything runs, with a message naming the limitation. That
+  includes a host-default `$KLT_SIM_BACKEND=batch` — a request is always more
+  than one unit — so pass `--backend local` there.
+- **PDK.** `models.pdk` must name a gf180mcu variant: the wrapper shape and
+  the statistical switches are that family's. Other families are refused
+  rather than guessed at.
+- **Engine and analysis.** ngspice, a plain `tran` analysis. Not combinable
+  with `monte_carlo` (the request is deterministic) or `--regrade`.
+- **Instances.** Top-level `X` instances only, in the netlist or a flat
+  `.include` that resolves on this host; an instance inside a `.subckt` body,
+  or in an include left to `$VAR` or the PDK root, is not found. The device
+  must be a single-MOS wrapper (a PDK one, or a design-owned one in the
+  closure — which, having no mismatch term, reports an unavailable sigma). A
+  wrapper that two selected process sections define differently is refused;
+  probe those corners in separate requests.
+
 ## Retrying a non-converged unit (`options.retry_on_convergence_error`)
 
 Issue #2973. One unit of a large `monte_carlo` request can end `status: "error"`
@@ -14183,6 +14409,7 @@ the *response* echoes back.
 | `options.measurement_cases` | array\<string\> | Issue #5731. Case scopes for templated `measurements[]` entries: every `{case}` occurrence in a templated entry's `name`/`spice`/`expr` is substituted with each scope in turn, expanding it into one ordinary measurement per case, each result carrying a `case` provenance field. Non-empty, unique strings matching `[A-Za-z0-9_]+`; a placeholder in any other field, a case list with no templated entry, a placeholder with no case list, and templated entries combined with `analysis_steps[]` are all request errors (exit 1) naming the offending field. Resolved client-side before dispatch — the forwarded document carries only the expanded plain measurements, so a `remote`/`batch` runner needs no new capability. Unset: no change. See "Measurement templates over a case list" above. |
 | `options.ngspice_init`   | array\<string\>   | Issue #2520. Lines materialized as a `.spiceinit` file inside each corner's own artifact directory (`cwd=` for that corner's `ngspice` invocation), most commonly `["set ngbehavior=hsa"]` to select a compatibility mode for vendor decks written in HSPICE style. Defaults to unset — no `.spiceinit` is written (no behavior change). `engine: "ngspice"` only; accepted-and-ignored for `"xyce"`. See "ngspice's working directory, and `.spiceinit` compatibility mode" above. |
 | *(CLI-only)* `--plot <dir>` | string         | No request-document equivalent (like `trajectory --plot`) — writes one waveform SVG per non-sweep signal per corner to `<dir>`, forcing `options.waveforms`/`keep_artifacts` on for this run. See "Waveform plots" above. |
+| `mismatch_sensitivity`   | object            | Optional (issue #10179). Deterministic per-instance mismatch slopes for one scalar `tran` measurement: `measurement` (a `measurements[].name`) and `probes[]` of `{instance, parameter: "delvto"\|"mulu0", step?}`. Each PVT point runs `1 + 2 × len(probes)` units with random variation off, and the report gains a top-level `mismatch_sensitivity` object with signed slopes, model-resolved sigmas and a per-point quadrature budget. gf180mcu, ngspice, local backends only. See "Deterministic per-instance mismatch slopes". |
 | `expect_netlist_identity` | string           | Optional (issue #3074). The `environment.netlist_identity` stamp of the record this run is compared against. When present and different from the identity computed for this request, `klt sim` refuses before simulating (application error, exit 1) with a message naming both stamps. Absent or matching changes nothing. Also refused if the identity cannot be computed (see `netlist_identity_error`). |
 | `netlist_source`         | string            | Optional caller-declared provenance of `netlist`: `"schematic"` (pre-layout, e.g. an S6 sizing netlist), `"extracted"` (post-layout, from `klt extract`), or `"gate-level"` (a netlist assembled from a structural post-synthesis/post-route netlist plus a timing library — event-driven primitives with Liberty-derived delays; issue #5638). Omit for unchanged behavior — the field is purely additive. An unrecognized value is an application error (exit 1). See "Post-layout verification" above. |
 | `decks[]`                | array\<object\>   | Issue #2804. **Deck-list request**: declares pre-composed caller-owned ngspice decks to transport, instead of the corner matrix above. When present, `netlist`/`corners`/`analysis`/`measurements` and friends must be absent, and the report takes the deck shape (`mode: "decks"`). Per-unit fields (`id`, `deck`, `inputs`, `outputs`, `timeout_s`) and the preservation/isolation contract are documented in "Pre-composed decks" above. |
@@ -14312,6 +14539,7 @@ carries a non-null `monte_carlo` block and a `/mc<sample_index>`-suffixed
 | `provenance`    | object          | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` is best-effort from `models.pdk` (else `null`), and carries the additional `ambiguous_sources` key when the resolved variant was installed more than once on this host (issue #2564 — see "Model library resolution" above); `deck` pins the resolved model library (`name` = its filename, `content_hash` = `sha256:` digest) when a process axis resolved one, else `null`. `input` (issue #2039) pins the netlist under test — `{content_hash, role: "netlist"}` — always present, deliberately duplicating `environment.netlist_sha256` (equal by construction since issue #5569: both cite the same pre-dispatch capture, so a mid-run file edit cannot make them disagree) so `klt signoff --manifest`'s generic `provenance.input.content_hash` staleness gate and role-scoped cross-check can see a `klt sim` report the same way it already sees `klt lvs` (issue #1969 precedent); the `netlist` role means signoff never compares it against a `layout`-role hash from a `drc`/`lvs` report in the same bundle — but `klt lvs`'s pre-extracted (`layout.netlist`) request shape, `klt place-and-route`, and `klt sta`'s `verilog` request are *also* `netlist`-role (see [`docs/json-contract.md`](../json-contract.md)'s `role` table), so a bundle pairing `klt sim` with one of those **is** compared, and is refused unless both pin the same netlist file. That is the intended binding for a post-layout simulation of an extracted netlist; a schematic-level `klt sim` (this verb's usual mode) should not be bundled with a `netlist`-role `lvs`/`place-and-route`/`sta` citation of a different design stage. Complements the sim-specific `environment` block, which hashes the same library alongside the netlist. |
 | `measurements`  | array\<object\> | The optional grid-statistic entry carries `statistic: "probit_sigma"` and has no per-draw observation (see “Noise sigma from binary decisions at two stimuli”). For sampled measurements, the rollup across corners carries `name`, `unit`, `limits`, aggregate `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` when an `optional` measurement had no value at every corner — issue #2925 — and `"inconclusive"` when one of the contributing corners was graded so, or when this measurement's own value fell outside its plausibility bound — issues #2492/#2493, precedence `error > inconclusive > fail > pass`), and `worst_case` (the worst corner and its margin; still scanned over every corner, distrusted ones included, so an inconclusive rollup stays debuggable). **For a measurement with no `limits`, `worst_case` is not an extreme** (every margin is `null`, so it names the first non-absent corner); use `min`/`max`. Additive (issue #5221): every entry carries `min` and `max`, each `{corner_id, value}` over the corners with a **finite** numeric value (absent/errored corners skipped, as are booleans, NaN and +/-infinity -- issue #5580; ties resolve to the first corner in expansion order), or `null` when no corner has one. `klt sim-merge` output carries them too (shared rollup). Additive/optional (issue #2482): the same `step`/`derived_from` provenance fields as the per-corner entries, for an `analysis_steps[]` request. Additive/optional (issue #2493): also carries `plausible_range` when this measurement declared (or inherited from `options.node_voltage_bounds`) one. Additive/optional (issue #5731): the same `case` provenance field as the per-corner entries, for a measurement expanded from a `{case}` template (`options.measurement_cases`). Additive/optional (issue #7184): an entry declared with `derive` is reduced across corners, carries a `derive` block (`{from, axis, reduce, group_by, reference?, divisor?, expected_axis_values, groups[]}`), and its `worst_case.corner_id` repeats the binding group's `group_id` — see "Cross-corner derived measurement" above. A measurement that ran under `monte_carlo` additionally carries a `monte_carlo` statistics block (`{n, errored, inconclusive, mean, stddev, min, max, quantiles, sigma_window, by_corner}`) — see "Monte Carlo statistics" above. Additive/optional (issue #1723): only present when `--plot` was used, each entry also carries `plot` — the SVG path for that measurement's own signal at its `worst_case` corner, or `null` if no rendered plot matches. See "Waveform plots" above. |
 | `corners`       | array\<object\> | One entry per expanded corner, always `corner_count` entries, in the deterministic expansion order.             |
+| `mismatch_sensitivity` | object    | Additive/optional (issue #10179): only present when the request carries `mismatch_sensitivity` — per probe the instance, input, step, units and model-resolved sigma; per PVT point the nominal reading, each signed central-difference slope with its contribution, and the quadrature `sigma_total` (`null`, with `complete: false`, when a requested term is missing). See "Deterministic per-instance mismatch slopes". |
 | `plots`         | array\<object\> | Additive/optional (issue #1723): only present when `--plot` was used — every SVG actually written, as `{corner_id, signal, path}`, in corner/signal order. See "Waveform plots" above. |
 
 #### `metrics` object
