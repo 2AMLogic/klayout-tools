@@ -373,10 +373,10 @@ fn shape_counts_must_match_and_only_one_bent_outline_is_read() {
 fn rectangle_outlines_keep_the_box_route() {
     // A single rectangle drawn as a 4-point polygon is its own bbox: a bar.
     let long = [[0.0, 0.0], [100.0, 0.0], [100.0, 2.0], [0.0, 2.0]];
-    assert_eq!(
-        classify_polygon_conductor(0, &conductor(vec![outline(&long)])).unwrap(),
-        ConductorTopology::ParallelBundle
-    );
+    assert!(matches!(
+        classify_polygon_conductor(4, &conductor(vec![outline(&long)])).unwrap(),
+        ConductorTopology::ParallelBundle(bars) if matches!(bars.as_slice(), [(4, "winding", _)])
+    ));
     // The tiled U drawn as three rectangle polygons: the box classifier's
     // axis-aligned path, leg for leg.
     let u: Vec<PolygonRequest> = [

@@ -9415,7 +9415,7 @@ without the flag — output is byte-identical to a run that never had it):
 | Field | Meaning |
 |---|---|
 | `status` | `ok`; `skipped` (fewer than two terminals, `too_few_terminals`); or `unsupported` (no graph — see `diagnostics`). `skipped`/`unsupported` nets keep the legacy scalar exactly. |
-| `terminals` | Terminal names, sorted. `via@x,y` is a contact/via where current leaves the modelled conductor (µm, centre of the cut); `device@x,y` is a device-body cut edge (a fragment edge strictly inside the role's drawn layer). `pin:<name>@x,y` is a promoted pin at its drawn anchor. `[]` when `unsupported`. |
+| `terminals` | Terminal names, sorted. `via@x,y` is a contact/via where current leaves the modelled conductor (µm, centre of the cut); `device@x,y` is a device card terminal's port -- a device-body cut edge (a fragment edge strictly inside the role's drawn layer), a MOS face on a deck with diffusion contacts, or, on a net admitted by contact grouping, the group of one-sided contacts one card terminal owns (issue #10135), named after the group's first contact. `pin:<name>@x,y` is a promoted pin at its drawn anchor. `[]` when `unsupported`. |
 | `pair_resistance_ohm` | `T x T` symmetric effective resistance between terminals, ohms, `0.0` diagonal, `null` for two terminals in different connected components (with `terminals_disconnected`). `[]` unless `ok`. |
 | `legacy_resistance_ohm` | The unchanged series-sum `resistance_ohm` of the same net, as a cross-check. |
 | `selected_resistance_ohm` / `resistance_source` / `resistance_source_reason` | Scalar selection (issue #2983, see below). `resistance_source` is `"graph"` or `"legacy"`; `selected_resistance_ohm` is the number a caller wanting the topology-aware scalar should read (never `null`). |
@@ -9553,7 +9553,10 @@ applies the terminal ties and selects the retained pairs. For `T` retained
 terminals the network has at most `T(T-1)/2` resistors. A grounded DC solve
 checks the resulting resistors against those pairs to 1e-6 relative
 tolerance. A disconnected graph (`pair_resistance_unavailable`) or
-inaccurate reduction (`singular_system`) keeps the legacy network.
+inaccurate reduction (`singular_system`) keeps the legacy network. On a net
+that contact grouping admitted (next section) each card terminal already is
+one graph port, so no tie remains to apply and the matrix is sized to the
+grouped terminals.
 Ground capacitance splits equally across the emitted nodes. The additive
 `resistance_graph.network` block reports `written`
 (`reduced`/`scalar`/`legacy`), `resistor_count` and `fallback_reason`,
@@ -9589,6 +9592,41 @@ the message says which flag to raise. The node cap is then checked a second
 time on the assembled graph (pieces plus ports, together with the edge cap),
 which is why a large polygon usually takes `-max-cells` together with
 `-max-nodes` and `-max-edges`.
+
+**The terminal cap counts contacts and faces per card terminal (issue #10135).** On a deck
+without curated diffusion contacts (sky130) a MOS source or drain is not a
+graph conductor, so each of its one-sided contacts is a `via@` terminal of its
+own: a contacted parallel-finger net carries hundreds of terminals where its
+netlist has a few cards, and the terminal cap refused it before the
+card-terminal grouping of `--resistance-network` could reduce it. When the
+raw count exceeds the cap, one-sided contacts and device faces with the same
+unambiguous card-terminal owner share one `device@x,y` port. Its patches
+retain all the attachment locations. Pins and unowned landings count
+individually. An external pin that cannot be located still keeps the legacy
+star, including when grouping leaves only two graph terminals.
+
+- The adjusted count meets the cap: the net is built and solved with that
+  many terminals, so neither the pair matrix nor the solve is sized to the
+  raw count, and the other three caps apply to the grouped graph as before.
+- The adjusted count is still over the cap: the net is `graph_too_large` as
+  before, and the configured cap is what a caller must raise.
+- Conflicting owners (for example, two cards sharing a diffusion region)
+  keep the raw count. A card whose contacts reach separate conductors keeps
+  those contacts separate, preserving the disconnected pairs.
+- If the candidate count already exceeds the cap, extraction checks the
+  proposed ties against conductor connectivity without solving a pair
+  matrix. If a build limit prevents verification, the cap applies to the raw
+  count and the adjusted count is `null`.
+
+In every examined case the terminal-cap diagnostic's `detail` adds
+`raw_terminals` and `adjusted_terminals` beside `terminals` (the count the
+cap compared) and `max_terminals`: `{"terminals": 4, "max_terminals": 3,
+"raw_terminals": 6, "adjusted_terminals": 4}` for a net still refused, and
+`{"terminals": 5, "max_terminals": 3, "raw_terminals": 5,
+"adjusted_terminals": null}` when conflicting owners made the adjusted count
+unavailable. A net with no owned contacts or faces (for example, a rail of
+unowned landings) keeps the two-key `detail`, `terminals` being both counts. Under
+the cap nothing is grouped and the report is unchanged.
 
 **Cost of raising them.** The defaults are resource bounds, not accuracy
 limits: raising them costs time and output size, never a different model.
