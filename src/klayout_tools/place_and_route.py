@@ -148,6 +148,10 @@ from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
 
+# Issue #10204: the hard-macro Liberty pre-flight (an output arc with a delay
+# table and no transition table crashes the timing-driven place stage).
+from .place_and_route_macro_lib import check_output_transition_tables
+
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
 
@@ -1005,6 +1009,18 @@ def _run_single_corner(
     )
     for swept in corners:
         _sweep_macro_libs(macros, swept["name"])
+    # Issue #10204: every macro Liberty a stage or the sweep will read, each
+    # once, before any stage script reaches the engine.
+    check_output_transition_tables(
+        [
+            *macro_liberty_paths,
+            *(
+                path
+                for swept in corners
+                for path in _sweep_macro_libs(macros, swept["name"])
+            ),
+        ]
+    )
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
