@@ -798,7 +798,15 @@ draws that the spec never declared" below.
     `tap_requires` to narrow. This changes no geometry; it is the
     declaration that keeps such a tie graded as *checked* work instead of
     the skipped-degenerate classification a bare `tap_layer` otherwise
-    gets (see "Well/tap connectivity" below). Anything but a JSON boolean
+    gets (see "Well/tap connectivity" below). The assertion is appropriate
+    when **every** tap the layer draws inside each checked well region is
+    of the class intended for that tie: `erc.missing_tie` passes a well as
+    soon as *any* `tap_layer` polygon in it reaches `net`, whatever sits
+    under that polygon. A layer the PDK shares between two tap classes
+    (one implant per class) is tap-only but not single-class, so a
+    foreign-class tap can satisfy it; such a layer needs `tap_requires`
+    naming its class's implant, which this key alone does not narrow (see
+    "A shared tap layer, two tap classes" below). Anything but a JSON boolean
     is an error rather than a coercion — a truthy `"false"` string quietly
     asserting the opposite of what it reads is the exact silent-pass shape
     this key exists to close.
@@ -1390,7 +1398,75 @@ the same geometry as before, for degenerate and well-formed declarations
 alike; what changed is that the envelope now states that the check could
 not be performed instead of letting a clean verdict stand for it. To clear
 the skip, narrow the tap with `tap_requires`, or affirm `tap_is_dedicated`
-when the layer really is tap-only.
+when the layer really is tap-only — and single-class in every well it
+checks, which is not the same thing (see "A shared tap layer, two tap
+classes" below).
+
+#### A shared tap layer, two tap classes (`tap_is_dedicated` vs `tap_requires`, issue #10120)
+
+`tap_is_dedicated` says the `tap_layer` is tap-only, so the whole layer is
+taken as the tap and `erc.missing_tie` asks one question per well: does at
+least one polygon of it in the well reach the declared `net`? Which implant
+sits under that polygon is never asked. The assertion therefore holds only
+when every tap the layer draws inside each checked well region is of the
+class this tie is about. A PDK that draws **one** tap layer for both
+classes and tells them apart by implant (one per class) meets "tap-only"
+but not that condition — and here the tool is silent about the narrowing
+it needs: the tie is graded `checked`, `erc_coverage` carries no note, and
+a narrowing that *is* needed but absent looks exactly like one that is not.
+
+Take a PDK whose taps are one layer (`1/0`) marked per class by an implant
+(`14/0` for class A, `15/0` for class B), a well on `31/0`, and a tie that
+reaches `met1` through a `cont` cut (the `poly`/`met1` stackup of the
+`through` example above). Draw a class-A well with **no** class-A tap in
+it, and a class-B tap on `VSS` that **overlaps** the well — part of its
+area lies inside the well, rather than merely touching its edge — with its
+own `met1` landing and cut. Label a `VDD` rail elsewhere. Declared as the
+class-A tie but pointed at the foreign tap's rail, the dedicated entry
+passes:
+
+```json
+{"name": "nwell_vdd", "well_layer": "31/0", "tap_layer": "1/0",
+ "connect_to": "met1", "through": "cont", "net": "VSS",
+ "tap_is_dedicated": true}
+```
+
+The class-B polygon is `tap_layer` inside the well and it reaches `VSS`,
+so the well is reported as tied — although nothing in it ties the well to
+the rail its own class should reach. Re-declaring the same entry with
+`"net": "VDD"` reports one finding, so a negative control like that is the
+only way to see that the declaration is wrong: `erc_coverage` lists the tie
+as `checked` either way. Narrow the tap to the class the tie is about
+instead:
+
+```json
+{"name": "nwell_vdd", "well_layer": "31/0", "tap_layer": "1/0",
+ "tap_requires": ["14/0"], "connect_to": "met1", "through": "cont",
+ "net": "VDD"}
+```
+
+`tap_requires` intersects the class-A implant into the tap, so the class-B
+polygon is no longer a tap site. The narrowing removed something, so the tie
+is graded `checked`, never skipped as `degenerate_tap_declaration`. The same
+layout, with each declaration pointed at each rail:
+
+| Declaration | `net` | `erc.missing_tie` on the well |
+| ----------- | ----- | ----------------------------- |
+| `tap_is_dedicated: true` | `VSS` (the foreign tap's rail) | none; the tie is listed in `erc_coverage.checked`, `erc_status: clean` |
+| `tap_is_dedicated: true` | `VDD` | one, "well/tub tap is not connected to declared net 'VDD'" |
+| `tap_requires: ["14/0"]` | `VSS` | one, "well/tub region has no 'nwell_vdd' tap contact drawn inside it" |
+| `tap_requires: ["14/0"]` | `VDD` | one, "well/tub region has no 'nwell_vdd' tap contact drawn inside it" |
+
+The last row is the honest answer: no class-A tap is drawn. Draw the
+missing class-A tap on `VDD` and the narrowed entry clears for `VDD` while
+still reporting the foreign rail; the dedicated entry clears for either —
+it cannot tell the two rails apart.
+
+The overlap has to be positive-area. The derived tap region is clipped to
+the well before the per-well check (`tap_sites = tap_region ∩ well`, see
+"One well layer, two bias classes" below), so a foreign-class tap that
+merely touches the well's edge leaves no tap site inside it and the well is
+still reported.
 
 #### A tie with no distinguishing marker layer at all (`tap_boxes`, `ties_disclosure`, issue #2234)
 
