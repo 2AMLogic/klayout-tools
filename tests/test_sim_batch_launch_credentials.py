@@ -425,9 +425,8 @@ def test_mixed_sharded_run_reports_credentials_healthy_and_lost_siblings(
         lost_stderr="create-fleet refused every pool",
     )
 
-    req_path = _write_request(
-        tmp_path, _sharded_request(tmp_path, hosts=4, capacity_retries=0)
-    )
+    request = _sharded_request(tmp_path, hosts=4, capacity_retries=0)
+    req_path = _write_request(tmp_path, request)
     report = sim.run_sim(
         str(req_path), backend="batch", artifacts_dir=str(tmp_path / "out")
     )
@@ -437,7 +436,7 @@ def test_mixed_sharded_run_reports_credentials_healthy_and_lost_siblings(
     by_temp = {c["temperature_c"]: c for c in report["corners"]}
 
     assert by_temp[27]["status"] == "pass" and by_temp[27]["diagnostics"] == []
-    for temp in (28, 29):
+    for shard_index, temp in enumerate((28, 29), start=1):
         corner = by_temp[temp]
         assert corner["status"] == "error"
         assert corner["engine_exit_code"] is None
@@ -446,6 +445,7 @@ def test_mixed_sharded_run_reports_credentials_healthy_and_lost_siblings(
         (diag,) = corner["diagnostics"]
         assert diag["severity"] == "error"
         assert diag["code"] == "batch_launch_credentials"
+        assert f"shard {shard_index}:" in diag["message"]
         for secret in (_FAKE_IMDS_TOKEN, _FAKE_SECRET, FAKE_BUCKET):
             assert secret not in diag["message"]
         assert "--resume" in diag["message"]

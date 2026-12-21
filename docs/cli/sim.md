@@ -2166,8 +2166,10 @@ batch client retries the same input upload, `job.json` upload, or output
 download up to twice. It waits 1 second before the second attempt and 2 seconds
 before the third. This applies to single jobs and deck lists even when
 `--wait-for-capacity` is unset. Launch requires both uploads to succeed.
-Polling uses its existing interval and timeout. A credential failure from the
-provisioner itself stops the launch attempt because the fleet may have accepted it.
+If a status read fails because of credentials, polling checks again at the next
+interval. The poll timeout and interrupted-job grace period continue to run.
+A credential failure from the provisioner itself stops the launch attempt
+because the fleet may have accepted it.
 
 If the fleet reports `done` and the download still fails, the error names the
 completed job. A credential failure at this stage has code

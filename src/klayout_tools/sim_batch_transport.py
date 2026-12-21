@@ -171,6 +171,15 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "missing_process",
+        re.compile(
+            r"Error when retrieving credentials from custom-process:.*"
+            r"(?:\bcommand not found\b|:\s*not found\s*$|"
+            r"\[Errno 2\] No such file or directory\b)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "retrieval",
         re.compile(
             r"\bCredentialRetrievalError(?=:|$)"
@@ -195,6 +204,10 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _CREDENTIAL_FAILURE_DETAILS: dict[str, str] = {
+    "missing_process": (
+        "AWS could not run the configured credential process. Check the "
+        "credential_process command for the configured AWS profile"
+    ),
     "retrieval": "AWS could not retrieve credentials. Check the configured source",
     "imds": (
         "EC2 instance metadata (IMDS) request failed or timed out. Check host "
@@ -238,11 +251,14 @@ def _classify_credential_reason(stderr: str) -> str | None:
     reasons = set()
     denied = False
     for detail, operation in _aws_diagnostics(stderr):
+        operation = (operation or "").casefold()
+        if (
+            operation == "getrolecredentials"
+            and detail.casefold() == "unauthorizedexception"
+        ):
+            return "expired_or_invalid"
         if detail.casefold() == "accessdenied":
-            if (operation or "").casefold() in {
-                "assumerole",
-                "assumerolewithwebidentity",
-            }:
+            if operation in {"assumerole", "assumerolewithwebidentity"}:
                 return "role"
             denied = True
         for category, pattern in _CREDENTIAL_FAILURE_PATTERNS:
@@ -252,20 +268,26 @@ def _classify_credential_reason(stderr: str) -> str | None:
     # A provider can wrap a permanent service error in CredentialRetrievalError.
     if denied and reasons:
         return "unresolvable"
-    order = ("profile", "expired_or_invalid", "imds", "retrieval", "unresolvable")
+    order = (
+        "profile",
+        "expired_or_invalid",
+        "missing_process",
+        "imds",
+        "retrieval",
+        "unresolvable",
+    )
     return next((reason for reason in order if reason in reasons), None)
 
 
-class TransientCredentialError(BatchError):
-    """A credential lookup can be attempted again on an idempotent operation."""
+class BatchCredentialError(BatchError):
+    """The AWS CLI could not obtain or use credentials for this operation."""
 
 
-def _credential_error(label: str, returncode: int, category: str) -> BatchError:
-    error = (
-        TransientCredentialError if category in {"imds", "retrieval"} else BatchError
-    )
+def _credential_error(
+    label: str, returncode: int, category: str
+) -> BatchCredentialError:
     detail = _CREDENTIAL_FAILURE_DETAILS[category]
-    return error(
+    return BatchCredentialError(
         f"AWS credential resolution failed during {label} "
         f"(exit {returncode}): {detail}.",
         code=BATCH_LAUNCH_CREDENTIALS_CODE,
@@ -290,10 +312,9 @@ def run_aws(
         category = _classify_credential_reason(result.stderr or "")
         if category is None:
             return result
-        error = _credential_error(label, result.returncode, category)
         delay = next(delays, None)
-        if delay is None or not isinstance(error, TransientCredentialError):
-            raise error
+        if delay is None or category not in {"imds", "retrieval"}:
+            raise _credential_error(label, result.returncode, category)
         sleep(delay)
         if before_retry is not None:
             before_retry()
@@ -307,7 +328,7 @@ def _read_status(
     """One ``aws s3 cp <prefix>/status.json -`` read.
 
     Credential failures raise so a one-shot probe cannot infer absence.
-    The poller waits for another read on transient retrieval errors."""
+    During polling, a credential failure leaves the status unreadable for this tick."""
     from .sim_batch import _aws_argv, job_uri
 
     argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")
@@ -341,10 +362,12 @@ def collecting_outputs(
             code = BATCH_COLLECT_CREDENTIALS_CODE
         target = shlex.quote(attach_target)
         raise BatchError(
-            f"Batch job {job_id} is done. Collect its outputs with "
-            f"`klt sim <request> --backend batch --attach {target}`. "
-            f"Download failed: {exc}",
+            f"Batch job {job_id} is done. Download failed: {exc}",
             code=code,
+            recovery_hint=(
+                "Collect its outputs with "
+                f"`klt sim <request> --backend batch --attach {target}`."
+            ),
         ) from exc
 
 

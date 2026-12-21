@@ -3318,16 +3318,17 @@ class _BatchFleetRun:
         job_id: str,
         index: int | None,
     ) -> NoReturn:
-        if type(exc) is not BatchError:
-            raise exc
         if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
             prefix = f"shard {index}: " if index is not None else ""
             raise BatchError(f"{prefix}{exc}", code=exc.code) from exc
+        if type(exc) is not BatchError:
+            raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
         raise BatchError(
-            f"shard {index}: {exc}{_remote_state_note(shard_config, job_id)}",
+            f"shard {index}: {exc.detail}{_remote_state_note(shard_config, job_id)}",
             code=exc.code,
+            recovery_hint=exc.recovery_hint,
         ) from exc
 
     def start_retry_pass(self) -> list[int]:

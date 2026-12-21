@@ -21,7 +21,6 @@ from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
-    _poll_with_clock,
     _receipt_job_kwargs,
     _shard_resume_fixture,
     _sim_report,
@@ -130,6 +129,23 @@ def test_failed_reattach_cannot_authorize_a_replacement(
     assert not runner.argvs_matching("--apply") and not runner.argvs_matching("/inputs")
 
 
+def test_reattach_resubmission_notice_reports_the_download_failure(
+    tmp_path, runner, capsys
+):
+    runner.default = fake_completed(_status("done"))
+    runner.queue(
+        "/outputs/", fake_completed(returncode=1, stderr="NoSuchKey: lost outputs")
+    )
+    kwargs = _receipt_job_kwargs(tmp_path, runner, attach=True)
+    result = sim_batch_reattach._try_reattach_job(
+        lambda: sb._run_batch_job(**kwargs), job_id="job-1"
+    )
+    assert result is None
+    notice = capsys.readouterr().err.split("cannot re-attach batch job")[-1]
+    assert "job-1" in notice and "NoSuchKey: lost outputs" in notice
+    assert "submitting the request again" in notice and "--attach" not in notice
+
+
 @pytest.mark.parametrize("deck_list", [False, True], ids=["corners", "decks"])
 def test_failed_download_identifies_completed_job(
     tmp_path, monkeypatch, runner, deck_list
@@ -174,32 +190,6 @@ def test_failed_download_identifies_completed_job(
     assert first == second
 
 
-def test_poll_retries_credential_read_on_its_own_clock(tmp_path, runner):
-    runner.queue("status.json", fake_completed(_status("running")))
-    _fail_retrieval(runner, "status.json")
-    runner.queue("status.json", fake_completed(_status("done")))
-    result = _poll_with_clock(tmp_path, runner, poll_timeout_s=20)
-    assert result["state"] == "done"
-    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
-
-
-def test_unreadable_poll_preserves_interrupted_clock(tmp_path, runner):
-    runner.queue("status.json", fake_completed(_status("interrupted")))
-    _fail_retrieval(runner, "status.json", 2)
-    with pytest.raises(sb.BatchJobInterrupted) as error:
-        _poll_with_clock(tmp_path, runner, interrupted_grace_s=20)
-    assert error.value.last_state == "interrupted" and error.value.interrupted_s == 20
-    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
-
-
-def test_persistent_credential_failure_respects_poll_timeout(tmp_path, runner):
-    runner.default = fake_completed(returncode=255, stderr=_IMDS_STDERR)
-    with pytest.raises(sb.BatchPollTimeout) as error:
-        _poll_with_clock(tmp_path, runner, poll_timeout_s=20)
-    assert error.value.last_state is None
-    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
-
-
 @pytest.mark.parametrize(
     "stderr, code",
     [
@@ -210,6 +200,16 @@ def test_persistent_credential_failure_respects_poll_timeout(tmp_path, runner):
             "batch_launch_credentials",
         ),
         ("An error occurred (AccessDenied) when calling the PutObject operation", None),
+        (
+            "CredentialRetrievalError: Error when retrieving credentials from "
+            "custom-process: /bin/sh: helper: command not found",
+            "batch_launch_credentials",
+        ),
+        (
+            "CredentialRetrievalError: An error occurred (UnauthorizedException) "
+            "when calling the GetRoleCredentials operation: Session is invalid",
+            "batch_launch_credentials",
+        ),
     ],
 )
 def test_permanent_upload_failure_stops_immediately(tmp_path, runner, stderr, code):
@@ -417,6 +417,12 @@ def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
             "expired_or_invalid",
         ),
         ("launch: cannot open /tmp/NoCredentialsError", None),
+        (
+            "An error occurred (UnauthorizedException) when calling "
+            "the GetObject operation",
+            None,
+        ),
+        ("helper: command not found", None),
     ],
 )
 def test_wrapped_aws_diagnostics(stderr, expected):

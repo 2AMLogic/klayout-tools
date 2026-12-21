@@ -229,7 +229,7 @@ def _try_reattach_job(
         if exc.code in {BATCH_LAUNCH_CREDENTIALS_CODE, BATCH_COLLECT_CREDENTIALS_CODE}:
             raise
         print(
-            f"klt sim: notice: cannot re-attach batch job {job_id} ({exc}); "
+            f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
             f"submitting {resubmit_what} again",
             file=sys.stderr,
         )

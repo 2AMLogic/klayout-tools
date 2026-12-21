@@ -11,9 +11,17 @@ import subprocess
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_reattach, sim_batch_transport
 from klayout_tools import sim_batch as sb
-from test_sim_batch import _attach, _config, _FakeRunner, _split_runner
+from test_sim_batch import (
+    _attach,
+    _config,
+    _FakeRunner,
+    _poll_with_clock,
+    _receipt_job_kwargs,
+    _split_runner,
+    _status,
+)
 from test_sim_batch_async import _launch_dies_on, _submit_shards
 
 _ACCESS_DENIED = (
@@ -25,6 +33,16 @@ _THROTTLED = (
     "(reached max retries: 4): Please reduce your request rate."
 )
 _EXPIRED = "An error occurred (ExpiredToken): The provided token has expired."
+_EXPIRED_GET_OBJECT = (
+    "An error occurred (ExpiredToken) when calling the GetObject operation"
+)
+
+
+@pytest.fixture
+def runner(monkeypatch):
+    fake = _FakeRunner()
+    monkeypatch.setattr(sim_batch_transport, "sleep", fake.sleep)
+    return fake
 
 
 @pytest.mark.parametrize("stderr", [_ACCESS_DENIED, _THROTTLED])
@@ -56,6 +74,61 @@ def test_attach_reports_expired_probe_credentials_with_a_refresh_hint(tmp_path):
     assert "never submitted" not in message
     assert runner.argvs_matching("status.json") == []
     assert runner.argvs_matching("launch") == []
+
+
+def test_expired_credentials_on_prelaunch_status_probe_stop_reattach(tmp_path, runner):
+    runner.queue(
+        "/status.json", fake_completed(returncode=255, stderr=_EXPIRED_GET_OBJECT)
+    )
+    kwargs = _receipt_job_kwargs(
+        tmp_path, runner, attach=True, launch_if_unlaunched=True
+    )
+    with pytest.raises(sb.BatchError) as error:
+        sim_batch_reattach._try_reattach_job(
+            lambda: sb._run_batch_job(**kwargs), job_id="job-1"
+        )
+    assert error.value.code == sb.BATCH_LAUNCH_CREDENTIALS_CODE
+    assert len(runner.argvs_matching("/status.json")) == 1
+    assert not runner.argvs_matching("--apply") and not runner.argvs_matching("/inputs")
+
+
+@pytest.fixture(
+    params=[
+        "Error when retrieving credentials from Ec2InstanceMetadata",
+        _EXPIRED_GET_OBJECT,
+    ],
+    ids=["imds", "expired"],
+)
+def failed_read(request):
+    return fake_completed(returncode=255, stderr=request.param)
+
+
+def test_poll_retries_credential_read_on_its_own_clock(tmp_path, runner, failed_read):
+    runner.queue("status.json", fake_completed(_status("running")))
+    runner.queue("status.json", failed_read)
+    runner.queue("status.json", fake_completed(_status("done")))
+    result = _poll_with_clock(tmp_path, runner, poll_timeout_s=20)
+    assert result["state"] == "done"
+    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
+
+
+def test_unreadable_poll_preserves_interrupted_clock(tmp_path, runner, failed_read):
+    runner.queue("status.json", fake_completed(_status("interrupted")))
+    runner.default = failed_read
+    with pytest.raises(sb.BatchJobInterrupted) as error:
+        _poll_with_clock(tmp_path, runner, interrupted_grace_s=20)
+    assert error.value.last_state == "interrupted" and error.value.interrupted_s == 20
+    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
+
+
+def test_persistent_credential_failure_respects_poll_timeout(
+    tmp_path, runner, failed_read
+):
+    runner.default = failed_read
+    with pytest.raises(sb.BatchPollTimeout) as error:
+        _poll_with_clock(tmp_path, runner, poll_timeout_s=20)
+    assert error.value.last_state is None
+    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
 
 
 @pytest.mark.parametrize(
