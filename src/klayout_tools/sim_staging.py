@@ -29,6 +29,12 @@ builders cannot drift apart on include handling:
   raises :class:`IncludeStagingError`, which the backends re-raise as
   ``SimError`` -- a named, exit-1 submit-time failure instead of a job that
   cannot possibly run.
+- **Read each directive as one card.** A trailing ``;``/``$`` comment is
+  not part of the target -- a quoted filename keeps its own -- so
+  ``.include dut.spice $ the DUT`` stages like the plain line, and a
+  file-bearing ``.lib`` whose section is on a ``+`` continuation line is
+  refused where it starts rather than shipped with the submitting host's
+  path (issue #10268).
 
 Two classes of include are deliberately **left verbatim**, because they are
 the executing host's to resolve, not this host's:
@@ -91,6 +97,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ._provenance import sha256_file_required
+from ._spice_text import strip_spice_inline_comment
 from .sim_errors import SimError
 from .sim_param_file import declared_model_refs, rewrite_model_refs
 from .sim_provenance import closure_entries, staged_asset_json
@@ -99,18 +106,26 @@ from .sim_provenance import closure_entries, staged_asset_json
 #: either quoted or bare. Deliberately the same shape ``pex.py``'s own
 #: ``_INCLUDE_RE`` matches (the directive `klt pex` re-points for its
 #: extracted-side leg), so the file `klt pex` rewrites and the file this
-#: module stages are recognized by one convention, not two.
+#: module stages are recognized by one convention, not two. Matched against
+#: the line without its trailing comment (:func:`_directive_text`).
 _INCLUDE_RE = re.compile(
     r"^(?P<prefix>\s*\.(?:include|inc)\s+)(?P<target>\S.*?)\s*$", re.IGNORECASE
 )
 
 #: A ``.lib`` directive line (issue #2668, followed only inside a staged
-#: *model* closure). ``rest`` is tokenized by :meth:`_Stager._parse_lib`:
-#: one token is a section *definition* (``.lib tt`` ... ``.endl``), left
-#: verbatim; two tokens are a file-bearing ``.lib <file> <section>``
-#: reference, staged and rewritten; anything else is refused by name.
+#: *model* closure). ``rest`` -- the arguments after the keyword -- is
+#: tokenized by :meth:`_Stager._parse_lib`: one token is a section
+#: *definition* (``.lib tt`` ... ``.endl``), left verbatim; two tokens are a
+#: file-bearing ``.lib <file> <section>`` reference, staged and rewritten;
+#: anything else is refused by name. ``sim_deck_expand`` reads both groups
+#: for the deck writer's own closure scan, so the shape is shared.
 _PDK_ROOT_VAR_RE = re.compile(r"\$\{?PDK_ROOT\b")
 _LIB_RE = re.compile(r"^(?P<prefix>\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
+
+#: A quoted span of a directive line: a quote, then everything up to its
+#: closing quote or the end of the line. :func:`_directive_text` masks these
+#: before applying the package's shared comment rule, which is quote-blind.
+_QUOTED_SPAN = re.compile(r'"[^"]*"?' + r"|'[^']*'?")
 
 #: Characters allowed in a staged job-relative filename. Everything else in
 #: an included file's basename is replaced with ``_`` -- the staged name is
@@ -943,7 +958,7 @@ class _Stager:
         for index, raw_line in enumerate(lines, start=1):
             body = raw_line.rstrip("\r\n")
             ending = raw_line[len(body) :]
-            new_body = self._rewrite_line(body, item, index, decodable)
+            new_body = self._rewrite_line(body, item, index, decodable, lines=lines)
             if new_body is None:
                 rewritten.append(raw_line)
                 continue
@@ -960,93 +975,161 @@ class _Stager:
         )
 
     def _rewrite_line(
-        self, body: str, item: _Pending, index: int, decodable: bool
+        self,
+        body: str,
+        item: _Pending,
+        index: int,
+        decodable: bool,
+        *,
+        lines: Sequence[str],
     ) -> str | None:
-        """The rewritten directive line, or ``None`` to keep it verbatim."""
+        """The rewritten directive line, or ``None`` to keep it verbatim.
+
+        Each directive pattern is matched against the line as written, and
+        the match's ``prefix`` -- leading whitespace and the keyword -- is
+        kept: a trailing comment can only shorten what follows it. That
+        rest is read without its comment (:func:`_directive_text`), which is
+        appended again after a rewrite, so only the target ever changes.
+        ``lines`` are the file's physical lines and ``index`` is this one's
+        1-based position in them: a netlist-body ``.lib`` is refused at the
+        line it starts on even when a ``+`` continuation carries its section.
+
+        A line neither pattern matches as written is not a directive -- a
+        comment can only shorten a line, never reveal one -- so only a
+        directive line pays to have its comment read; this runs once per
+        physical line of every staged file, element cards included.
+        """
         local_path = item.local_path
-        match = _INCLUDE_RE.match(body)
-        if match is not None:
-            target = _unquote(match.group("target"))
-            if item.mode == _MODE_MODEL:
-                resolved = self._resolve_model_target(
-                    target, item=item, index=index, directive="`.include`"
+        include = _INCLUDE_RE.match(body)
+        lib = None if include is not None else _LIB_RE.match(body)
+        if include is None:
+            if lib is None:
+                return None
+            prefix = lib.group("prefix")
+            directive = _directive_text(body)
+            comment = body[len(directive) :]
+            rest = directive[len(prefix) :]
+            if item.mode != _MODE_MODEL:
+                return self._rewrite_netlist_lib(
+                    prefix, rest, comment, item, index, decodable, lines=lines
                 )
-            else:
-                env_form = self._client_pdk_root_form(target, origin=local_path)
-                if env_form is not None:
-                    self._require_decodable(item, index, decodable)
-                    self.host_directives.append(("include", env_form, "env_var"))
-                    return f'{match.group("prefix")}"{env_form}"'
-                resolved = self._resolve(target, origin=local_path)
-                if resolved is None:
-                    reason = "env_var" if "$" in target else "pdk_root"
-                    self.host_directives.append(("include", target, reason))
-                    return None
-                if not os.path.isfile(resolved):
-                    raise IncludeStagingError(
-                        f"netlist '{local_path}' line {index}: `.include` target "
-                        f"{target!r} does not resolve to a readable file on this "
-                        f"host (looked for '{resolved}'). An off-host backend "
-                        "stages the netlist's whole include closure, so it cannot "
-                        "ship a file it cannot read -- fix the path, inline the "
-                        "file into the netlist, or, if the target is meant to be "
-                        "resolved by the executing host, name it under the PDK "
-                        "root or through an environment variable (e.g. "
-                        "`$PDK_ROOT/...`)"
-                    )
+            tokens = self._parse_lib(rest, item=item, index=index)
+            if len(tokens) == 1:
+                return None  # `.lib <section>` -- a section definition, kept intact
+            target, section = tokens
+            resolved = self._resolve_model_target(
+                target, item=item, index=index, directive="`.lib`"
+            )
             self._require_decodable(item, index, decodable)
             name = self.stage(
                 resolved,
-                mode=item.mode,
+                mode=_MODE_MODEL,
                 field=item.field,
-                where=f"included from '{local_path}' line {index}",
+                where=f"referenced by `.lib` in '{local_path}' line {index}",
             )
-            return f'{match.group("prefix")}"{name}"'
+            return f'{prefix} "{name}" {section}{comment}'
 
-        if item.mode != _MODE_MODEL:
-            return self._rewrite_netlist_lib(body, item, index, decodable)
-        lib_match = _LIB_RE.match(body)
-        if lib_match is None:
+        directive = _directive_text(body)
+        match = _INCLUDE_RE.match(directive)
+        if match is None:
+            # `.include $ note`: the comment was the card's only argument.
+            if item.mode == _MODE_MODEL:
+                raise ModelStagingError(
+                    f"{item.field}: `.include` in '{local_path}' line {index} "
+                    "names no file"
+                )
             return None
-        tokens = self._parse_lib(lib_match.group("rest"), item=item, index=index)
-        if len(tokens) == 1:
-            return None  # `.lib <section>` -- a section definition, kept intact
-        target, section = tokens
-        resolved = self._resolve_model_target(
-            target, item=item, index=index, directive="`.lib`"
+        return self._rewrite_include(
+            match, body[len(directive) :], item, index, decodable
         )
+
+    def _rewrite_include(
+        self,
+        match: re.Match[str],
+        comment: str,
+        item: _Pending,
+        index: int,
+        decodable: bool,
+    ) -> str | None:
+        """Resolve one ``.include``/``.inc`` directive's target, stage it and
+        return the line rewritten to the staged name, ``comment`` appended
+        again; ``None`` when the executing host resolves the target. A
+        netlist's include may be left to the executing host (see
+        :meth:`_client_pdk_root_form` and :meth:`_resolve`); a model
+        closure's is always resolved here."""
+        local_path = item.local_path
+        target = _unquote(match.group("target"))
+        if item.mode == _MODE_MODEL:
+            resolved = self._resolve_model_target(
+                target, item=item, index=index, directive="`.include`"
+            )
+        else:
+            env_form = self._client_pdk_root_form(target, origin=local_path)
+            if env_form is not None:
+                self._require_decodable(item, index, decodable)
+                self.host_directives.append(("include", env_form, "env_var"))
+                return f'{match.group("prefix")}"{env_form}"{comment}'
+            resolved = self._resolve(target, origin=local_path)
+            if resolved is None:
+                reason = "env_var" if "$" in target else "pdk_root"
+                self.host_directives.append(("include", target, reason))
+                return None
+            if not os.path.isfile(resolved):
+                raise IncludeStagingError(
+                    f"netlist '{local_path}' line {index}: `.include` target "
+                    f"{target!r} does not resolve to a readable file on this "
+                    f"host (looked for '{resolved}'). An off-host backend "
+                    "stages the netlist's whole include closure, so it cannot "
+                    "ship a file it cannot read -- fix the path, inline the "
+                    "file into the netlist, or, if the target is meant to be "
+                    "resolved by the executing host, name it under the PDK "
+                    "root or through an environment variable (e.g. "
+                    "`$PDK_ROOT/...`)"
+                )
         self._require_decodable(item, index, decodable)
         name = self.stage(
             resolved,
-            mode=_MODE_MODEL,
+            mode=item.mode,
             field=item.field,
-            where=f"referenced by `.lib` in '{local_path}' line {index}",
+            where=f"included from '{local_path}' line {index}",
         )
-        return f'{lib_match.group("prefix")} "{name}" {section}'
+        return f'{match.group("prefix")}"{name}"{comment}'
 
     def _rewrite_netlist_lib(
-        self, body: str, item: _Pending, index: int, decodable: bool
+        self,
+        prefix: str,
+        rest: str,
+        comment: str,
+        item: _Pending,
+        index: int,
+        decodable: bool,
+        *,
+        lines: Sequence[str],
     ) -> str | None:
         """Rewrite a netlist-body ``.lib <file> <section>`` the way ``.include``
         is (issue #4097): an absolute path under this host's ``$PDK_ROOT``
         becomes ``$PDK_ROOT/<rel>``; an absolute submitter-local path outside
         every PDK root is refused, since the runner cannot read it. One-token
-        ``.lib <section>``, ``$VAR`` and relative targets stay verbatim."""
-        lib_match = _LIB_RE.match(body)
-        if lib_match is None:
-            return None
+        ``.lib <section>``, ``$VAR`` and relative targets stay verbatim --
+        except a one-token line whose absolute path is continued by a ``+``
+        line: that is the same reference split across lines, refused where it
+        starts (issue #10268). ``prefix`` is the line's ``.lib`` keyword,
+        ``rest`` its arguments without a trailing comment, and ``comment`` is
+        appended again after a rewrite."""
         try:
-            tokens = shlex.split(lib_match.group("rest"))
+            tokens = shlex.split(rest)
         except ValueError:
             return None
         if len(tokens) != 2:
+            if tokens:
+                self._refuse_split_lib(tokens[0], item=item, index=index, lines=lines)
             return None
         target, section = tokens
         env_form = self._client_pdk_root_form(target, origin=item.local_path)
         if env_form is not None:
             self._require_decodable(item, index, decodable)
             self.host_directives.append(("lib", env_form, "env_var"))
-            return f'{lib_match.group("prefix")} "{env_form}" {section}'
+            return f'{prefix} "{env_form}" {section}{comment}'
         if _PDK_ROOT_VAR_RE.search(target):
             raise IncludeStagingError(
                 f"netlist '{item.local_path}' line {index}: `.lib` target "
@@ -1069,6 +1152,36 @@ class _Stager:
             "`Could not find library file`). Name it by an absolute path under "
             "this host's `$PDK_ROOT` (exported for klt, which rewrites it for "
             "the runner), or add the section via corners.process[].sections[]"
+        )
+
+    def _refuse_split_lib(
+        self, target: str, *, item: _Pending, index: int, lines: Sequence[str]
+    ) -> None:
+        """Refuse a file-bearing ``.lib <file>`` whose ``<section>`` sits on a
+        ``+`` continuation line (issue #10268), at the line the directive
+        starts on.
+
+        A one-token ``.lib`` is a section definition, which is why the
+        physical line alone cannot tell the two apart; a ``+`` line following
+        an absolute path makes it the reference split across lines. Only the
+        one-line form is rewritten or refused, so the split form would
+        otherwise ship with the submitting host's path and die on the runner
+        (ngspice does not load a ``.lib`` written this way either -- verified
+        on ngspice 47). A path the executing host owns -- under a forwarded
+        root, or ``$VAR`` for it to expand -- is left alone exactly as its
+        one-line form is."""
+        if not os.path.isabs(os.path.expanduser(target)):
+            return
+        if self._resolve(target, origin=item.local_path) is None:
+            return
+        if not _continued_by(lines, index):
+            return
+        raise IncludeStagingError(
+            f"netlist '{item.local_path}' line {index}: `.lib` names the file "
+            f"{target!r} but its section is on a following `+` continuation "
+            "line. An off-host backend rewrites or refuses only a one-line "
+            "`.lib <file> <section>`, and ngspice does not load a `.lib` split "
+            "across lines -- write the directive on one line"
         )
 
     @staticmethod
@@ -1213,6 +1326,41 @@ def _unquote(target: str) -> str:
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
         text = text[1:-1].strip()
     return text
+
+
+def _directive_text(body: str) -> str:
+    """``body`` up to a trailing ``;``/``$`` comment, or all of ``body``
+    when it carries none (issue #10268).
+
+    The rule is the package's shared one
+    (:func:`~klayout_tools._spice_text.strip_spice_inline_comment`), read on
+    ``body`` with every quoted span masked out. That rule is quote-blind, and
+    a quoted ``.include``/``.lib`` filename may legitimately hold a ``;``, a
+    ``$`` or whitespace. Masking keeps every character's offset, so the cut
+    found on the masked line lands at the same place on ``body``; what
+    follows it is the comment, appended again after a rewrite. The mask is
+    only built for a line that quotes something.
+    """
+    masked = body
+    if '"' in body or "'" in body:
+        masked = _QUOTED_SPAN.sub(lambda span: "~" * len(span.group()), body)
+    stripped = strip_spice_inline_comment(masked)
+    if len(stripped) == len(masked.rstrip()):
+        return body
+    return body[: len(stripped)]
+
+
+def _continued_by(lines: Sequence[str], index: int) -> bool:
+    """Whether the card on 1-based line ``index`` of ``lines`` is continued by
+    a ``+`` line. ngspice keeps folding across blank and ``*`` comment lines
+    (verified on ngspice 47), and a line that is only an inline comment is
+    blank by the shared rule, so all of those are skipped."""
+    for line in lines[index:]:
+        text = strip_spice_inline_comment(line).strip()
+        if not text or text.startswith("*"):
+            continue
+        return text.startswith("+")
+    return False
 
 
 def _is_under(path: str, root: str) -> bool:
