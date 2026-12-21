@@ -215,7 +215,7 @@ def test_blocking_run_reports_finished_decks_from_their_records(tmp_path, monkey
     # The cut-off deck keeps the fallback verdict over its cut transcript,
     # flagged partial and named in the diagnostic; nothing else is installed.
     assert (cut["stdout_partial"], cut["stderr_partial"]) == (True, True)
-    assert "output: stdout.bin, stderr.bin -- the unit left no valid" in message
+    assert "output: stdout.bin, stderr.bin -- completion was not verified" in message
     assert (outdir / cut["stdout"]).read_bytes() == b"ngspice-46 stu"
     assert _tree(outdir / "cut") == {"stdout.bin": b"ngspice-46 stu", "stderr.bin": b""}
     assert not (outdir / "stray").exists()

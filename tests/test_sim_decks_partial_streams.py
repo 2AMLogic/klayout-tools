@@ -122,10 +122,6 @@ def _record_stream_opens(monkeypatch, unit_dir: Path) -> list[tuple[str, bool]]:
     return opens
 
 
-def _holds(path: Path, payload: bytes) -> bool:
-    return path.is_file() and path.read_bytes() == payload
-
-
 def test_streams_are_open_before_the_engine_runs_and_only_read_afterwards(
     tmp_path, monkeypatch
 ):
@@ -196,21 +192,21 @@ def test_a_runner_killed_from_outside_leaves_the_transcript_and_no_record(tmp_pa
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    stdout = outdir / "u0" / _STDOUT_NAME
+    unit_dir = outdir / "u0"
     try:
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and not _holds(stdout, _STDOUT):
+        while not (flushed := _CUT.items() <= _tree(unit_dir).items()):
             assert runner.poll() is None, runner.communicate()
+            assert time.monotonic() < deadline, _tree(unit_dir)
             time.sleep(0.05)
-        # Observed on disk while the engine is still running, before any exit.
-        assert _holds(stdout, _STDOUT) and runner.poll() is None
+        # Both observed on disk while the engine is still running.
+        assert flushed and runner.poll() is None
         os.killpg(runner.pid, signal.SIGKILL)
         runner.wait(timeout=30)
     finally:
         if runner.poll() is None:
             os.killpg(runner.pid, signal.SIGKILL)
 
-    unit_dir = outdir / "u0"
     assert (unit_dir / _STDOUT_NAME).read_bytes() == _STDOUT
     assert (unit_dir / _STDERR_NAME).read_bytes() == _STDERR
     assert not (unit_dir / "unit.json").exists()
@@ -301,8 +297,8 @@ def _assert_fallback(unit: dict, outdir: Path, code: str, streams: dict[str, byt
     assert _tree(outdir / unit["id"]) == streams
     note = (
         f"partial streams recovered from the job's uploaded output: "
-        f"{', '.join(streams)} -- the unit left no valid completion record, so "
-        "this is a cut transcript, not a completed result"
+        f"{', '.join(streams)} -- completion was not verified for this "
+        "collection, so a stream may be incomplete; not a completed result"
     )
     if streams:
         assert message.endswith(f"({note})")
@@ -408,9 +404,10 @@ def _assert_reclaim(report: dict, outdir: Path) -> None:
     )
     assert sorted(recovery["partial_streams"]) == ["bad", "cut", "done", "one"]
     assert (
-        "stayed 'interrupted': no unit has a valid completion record"
-        in (recovery["message"])
+        "stayed 'interrupted': completion records are read only for a job "
+        "killed at its ceiling" in recovery["message"]
     )
+    assert "valid completion record" not in recovery["message"]
 
 
 def test_an_interrupted_job_whose_upload_cannot_be_read_keeps_the_fallback(
@@ -443,17 +440,19 @@ def test_a_client_interrupt_during_the_snapshot_download_propagates(
     tmp_path, monkeypatch
 ):
     """Ctrl-C while the reclaimed job's outputs download is the client's own
-    interrupt, not a failed recovery: it propagates -- the stale unit trees
-    cleared -- as it does on a ``done`` job's download."""
+    interrupt, not a failed recovery: it propagates, and -- the download's
+    report never having been checked -- the unit trees are left as they
+    were, as on a ``done`` job's download."""
     _install(monkeypatch, _InterruptedDownloadFleet(_MIXED))
     outdir = tmp_path / "out"
     _collected_trees(outdir, _IDS)
+    before = _tree(outdir)
 
     with pytest.raises(SimError) as err:
         _run(tmp_path, _request(tmp_path, _IDS))
 
     assert err.value.code == sb.BATCH_INTERRUPTED_CODE
-    assert not any((outdir / unit_id).exists() for unit_id in _IDS)
+    assert _tree(outdir) == before
 
 
 def test_a_running_job_past_the_poll_budget_collects_nothing(tmp_path, monkeypatch):

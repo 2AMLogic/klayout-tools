@@ -38,11 +38,13 @@ what it had printed. For a unit without a verified record,
 :func:`recover_interrupted_streams` (a job still ``interrupted`` when the
 client gave up, :class:`~klayout_tools.sim_batch.BatchJobInterrupted`)
 install just those streams under ``outdir``, and :func:`mark_partial_streams`
-flags each on the unit -- ``stdout_partial`` / ``stderr_partial``: a cut
-transcript, not a completed result. No verdict, duration, exit code or
-output is inferred from them; the unit keeps the job's own failure as its
-diagnostic, which names the streams that came back. A unit with a verified
-record is reported from it, streams whole, with no partial marker.
+flags each on the unit -- ``stdout_partial`` / ``stderr_partial``:
+completion was not verified, so the transcript may be incomplete. No
+verdict, duration, exit code or output is inferred from them; the unit keeps
+the job's own failure as its diagnostic, which names the streams that came
+back. A unit with a verified record is reported from it, streams whole, with
+no partial marker. Records are consulted only for a ceiling kill, so on the
+other paths a unit that did finish is flagged the same way.
 
 Imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports this module
 lazily, inside the functions that use it, and :mod:`sim_decks_collect` -- whose
@@ -53,10 +55,12 @@ at load time.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from typing import Any
 
 from . import _provenance, sim_batch, sim_decks
@@ -133,16 +137,20 @@ def install_partial_streams(
     skip: set[int],
     collected: str,
     outdir: str,
-) -> dict[int, list[str]]:
-    """Into each unit's -- already cleared -- directory under ``outdir``,
-    copy the streams the fresh download (``collected``) holds for every unit
-    whose index is not in ``skip``, and return index -> the stream names
-    copied. Only the streams are installed: a record that does not verify
-    and a declared output cut mid-write are not evidence of a completed
-    unit. Only the copying itself can raise (the caller then clears and
-    falls back for the whole job)."""
+) -> tuple[dict[int, list[str]], str | None]:
+    """For every unit whose index is not in ``skip``, copy the streams the
+    fresh download (``collected``) holds into a new directory under
+    ``outdir``. Only the streams are installed: a record that does not
+    verify and a declared output cut mid-write are not evidence of a
+    completed unit. A directory still there from before (its cleanup
+    failed) gets nothing, so this job's streams never sit beside another
+    run's files, and a stream whose copy fails leaves no file. Returns index
+    -> the stream names actually installed, and a note naming what was not
+    (``None`` when nothing failed). A failure here costs only its own
+    stream or unit, never the units reported from their records."""
     source_root = os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME)
     partial: dict[int, list[str]] = {}
+    failures: list[str] = []
     for index, unit in enumerate(units):
         if index in skip:
             continue
@@ -152,30 +160,55 @@ def install_partial_streams(
             continue
         target = os.path.join(outdir, unit["id"])
         ensure_outdir(outdir)
-        os.makedirs(target, exist_ok=True)
+        try:
+            os.makedirs(target)
+        except OSError as exc:
+            failures.append(
+                f"no stream of {unit['id']} was installed, its directory could "
+                f"not be cleared and made afresh ({exc})"
+            )
+            continue
         for name in names:
-            shutil.copyfile(os.path.join(source, name), os.path.join(target, name))
-        partial[index] = names
-    return partial
+            try:
+                _install_stream(os.path.join(source, name), os.path.join(target, name))
+            except OSError as exc:
+                failures.append(f"{unit['id']}/{name} was not installed ({exc})")
+            else:
+                partial.setdefault(index, []).append(name)
+        if index not in partial:
+            with contextlib.suppress(OSError):
+                os.rmdir(target)
+    return partial, "; ".join(failures) or None
+
+
+def _install_stream(source: str, destination: str) -> None:
+    """Copy ``source`` to ``destination`` whole or not at all."""
+    staged = f"{destination}.tmp"
+    try:
+        shutil.copyfile(source, staged)
+        os.replace(staged, destination)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(staged)
 
 
 def recover_failed_job_units(
     units: list[dict[str, Any]], *, state: str, collected: str, outdir: str
-) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]]]:
+) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], str | None]:
     """Leave under ``outdir`` the unit trees of this job that verify and the
-    partial streams of the rest, and return both as index -> recorded
-    result and index -> stream names. Every unit directory of the request is
-    cleared first (the fallback's own discipline), so a stale local tree or
-    an uploaded tree without a valid record is never left to read as this
-    run's evidence. A job killed at its ceiling (``state == "timeout"``)
-    then gets the tree of each unit whose completion record in the fresh
-    download (``collected``) verifies installed; any other terminal state
-    recovers no record, and so does every unit without a valid record.
-    Whatever streams the upload holds for each of those other units are
-    installed as partial (issue #10199), whatever the state. A unit the
-    request does not declare is ignored, never installed. Only the
-    installation itself can raise (the caller then clears and falls back for
-    the whole job)."""
+    partial streams of the rest, and return index -> recorded result, index
+    -> stream names, and the note of :func:`install_partial_streams`. Every
+    unit directory of the request is cleared first (the fallback's own
+    discipline), so a stale local tree or an uploaded tree without a valid
+    record is never left to read as this run's evidence. A job killed at its
+    ceiling (``state == "timeout"``) then gets the tree of each unit whose
+    completion record in the fresh download (``collected``) verifies
+    installed; any other terminal state recovers no record, and so does
+    every unit without a valid record. Whatever streams the upload holds for
+    each of those other units are installed as partial (issue #10199),
+    whatever the state. A unit the request does not declare is ignored,
+    never installed. Only installing the verified trees can raise (the
+    caller then clears and falls back for the whole job)."""
     recovered: dict[int, dict[str, Any]] = {}
     source_root = os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME)
     if state == "timeout":
@@ -191,10 +224,10 @@ def recover_failed_job_units(
     sim_decks._install_unit_trees(
         [units[index] for index in recovered], outdir=outdir, source_root=source_root
     )
-    partial = install_partial_streams(
+    partial, note = install_partial_streams(
         units, skip=set(recovered), collected=collected, outdir=outdir
     )
-    return recovered, partial
+    return recovered, partial, note
 
 
 def recover_interrupted_streams(
@@ -203,28 +236,34 @@ def recover_interrupted_streams(
     config: sim_batch.BatchConfig,
     job_id: str,
     outdir: str,
+    read_report: Callable[[str], dict[str, Any]],
 ) -> tuple[dict[int, list[str]], str | None]:
     """Best-effort snapshot of a job the client gave up on while it was
-    still ``interrupted`` (issue #10199): clear every unit directory (the
-    fallback's own discipline), download the job's outputs once and install
-    whatever streams the declared units left. No completion record is
-    consulted and nothing is reported as completed -- the fleet may
+    still ``interrupted`` (issue #10199): download the job's outputs once,
+    then clear every unit directory (the fallback's own discipline) and
+    install whatever streams the declared units left. A deck report in the
+    snapshot is first put to ``read_report``, so an attach's ID check refuses
+    one naming other decks (``SimError``) with ``outdir`` untouched; a
+    missing or unreadable report is still a snapshot. No completion record
+    is consulted and nothing is reported as completed -- the fleet may
     re-launch the job, so this is evidence, not a verdict. Returns index ->
-    stream names and ``None``; a download that fails recovers nothing and
-    says why in the note instead. A client interrupt during the download is
-    the client's, and propagates."""
-    sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
+    stream names, and a note saying what could not be recovered (``None``
+    when nothing failed). A client interrupt during the download is the
+    client's, and propagates."""
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
             sim_batch.collect_outputs(config, job_id, collected)
-            partial = install_partial_streams(
+            with contextlib.suppress(sim_batch.BatchError):
+                read_report(collected)
+            sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
+            return install_partial_streams(
                 units, skip=set(), collected=collected, outdir=outdir
             )
     except sim_batch.BatchClientInterrupted:
         raise
     except (sim_batch.BatchError, OSError) as exc:
+        sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
         return {}, str(exc)
-    return partial, None
 
 
 def recovered_report(
@@ -247,7 +286,7 @@ def recovered_report(
     the result, while the job's own failure stays the outcome: ``status`` is
     ``"error"`` even when every unit verifies, because the job was still
     killed before it published its report. ``partial`` (index -> stream
-    names, :func:`install_partial_streams`) marks each cut transcript on its
+    names, :func:`install_partial_streams`) marks each recovered transcript on its
     unit (:func:`mark_partial_streams`). ``environment.remote.unit_recovery``
     then says which units came from where (:func:`note_recovery`), in the
     terms of ``base_message`` (the job's own failure)."""
@@ -339,9 +378,15 @@ def _records_sentence(
     code: str, base_message: str, ids: list[str], recovered: dict[int, Any]
 ) -> str:
     """What became of the job's completion records: how many units are
-    reported from one, and what the rest -- or every unit, without one --
-    are reported as."""
+    reported from one, and what the rest -- or every unit, without one or
+    where records are not read at all -- are reported as."""
     total, found = len(ids), len(recovered)
+    if code != "batch_job_timeout":
+        return (
+            f"{base_message}: completion records are read only for a job killed "
+            "at its ceiling, so no unit's completion was verified for this "
+            f"collection and every unit is reported {code}"
+        )
     if not found:
         return (
             f"{base_message}: no unit has a valid completion record, so every "
@@ -370,18 +415,18 @@ def _partial_sentence(ids: list[str], partial: dict[int, list[str]]) -> str:
     )
     return (
         f"; partial streams were recovered from the job's uploaded output for "
-        f"{len(partial)} unit(s): {named} -- what the engine had printed, cut at "
-        "an unknown point, not a completed transcript"
+        f"{len(partial)} unit(s): {named} -- completion was not verified for "
+        "this collection, so each stream may be incomplete"
     )
 
 
 def mark_partial_streams(report: dict[str, Any], partial: dict[int, list[str]]) -> None:
-    """Flag each recovered cut transcript on its unit, in place
+    """Flag each recovered, possibly incomplete, transcript on its unit, in place
     (issue #10199): ``stdout_partial: true`` / ``stderr_partial: true`` for
     the files actually recovered, and the job's own diagnostic on the unit
     -- the one reporting the job's failure -- extended to name them. The
     unit's verdict, ``duration_s``, ``exit_code`` and outputs are left as
-    the failure report wrote them: a cut transcript is evidence of how far
+    the failure report wrote them: such a transcript is evidence of how far
     the engine printed, never of a result."""
     for index, names in partial.items():
         unit = report["units"][index]
@@ -390,6 +435,6 @@ def mark_partial_streams(report: dict[str, Any], partial: dict[int, list[str]]) 
         unit["diagnostics"][0]["message"] += (
             " (partial streams recovered from the job's uploaded output: "
             + ", ".join(names)
-            + " -- the unit left no valid completion record, so this is a cut "
-            "transcript, not a completed result)"
+            + " -- completion was not verified for this collection, so a stream "
+            "may be incomplete; not a completed result)"
         )

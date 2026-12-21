@@ -5047,7 +5047,7 @@ directory of the request is left alone.
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
 | `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version`; `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its other fields are that earlier run's, verbatim), `false` for a unit that ran. |
-| `units[].stdout_partial` / `units[].stderr_partial` | Present only on a unit that a job without a usable deck report left **without a verified completion record**, and only for each stream the job's uploaded output held (additive, [#10199](https://github.com/2AMLogic/klayout-tools/issues/10199)): `true` means the file at `stdout` / `stderr` is a **cut transcript** — exactly what the engine had printed when the runner died, no more — and not the transcript of a completed unit. The unit keeps the job's own failure (`batch_job_timeout` / `batch_job_failed` / `batch_job_interrupted`): `status: "error"`, `duration_s: null`, `exit_code: null`, every declared output in `missing_outputs`; its diagnostic names the streams that came back. Never present on a unit reported from its completion record or on a collected report. See "Partial streams of a unit cut off mid-run". |
+| `units[].stdout_partial` / `units[].stderr_partial` | Present only on a unit that a job without a usable deck report left **with its completion unverified** — no verified completion record on the ceiling-kill path; records are not read at all for a `failed` or `interrupted` job — and only for each stream installed from the job's uploaded output (additive, [#10199](https://github.com/2AMLogic/klayout-tools/issues/10199)): `true` means the file at `stdout` / `stderr` **may be incomplete** — what the upload held of the engine's output — and is not evidence of a completed unit. The unit keeps the job's own failure (`batch_job_timeout` / `batch_job_failed` / `batch_job_interrupted`): `status: "error"`, `duration_s: null`, `exit_code: null`, every declared output in `missing_outputs`; its diagnostic names the streams that came back. Never present on a unit reported from its completion record or on a collected report. See "Partial streams of a unit cut off mid-run". |
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
 | `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. Every run that launched units also carries the corner report's `threads_per_worker` and `ngspice_init` — the pin and the init klt generated for them, `ngspice_init` being `null` when klt generated none ("Threads per worker"); a `batch` run exposes the worker's through `remote.worker_environment` too, and a split run keeps each shard's own `threads_per_worker` and `ngspice_init` on its `remote.shards[]` entry instead of the top level ([#9908](https://github.com/2AMLogic/klayout-tools/issues/9908)), `null` where the worker reported none. A `batch` run this client launched also carries the corner report's `capacity_wait` on its `remote`, and on each `remote.shards[]` entry of a split run ([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)); `--attach` omits it. A deck-list job that left no usable report adds `unit_recovery` — the decks reported from their completion records, and the streams recovered partial (`partial_streams`) — see "Recovering finished decks after a whole-job timeout" and "Partial streams of a unit cut off mid-run" below. |
@@ -5298,7 +5298,7 @@ report. `environment.remote.unit_recovery` says what happened:
 "unit_recovery": {
   "code": "batch_job_timeout",
   "severity": "error",
-  "message": "batch job klt-sim-… finished 'timeout' (job exceeded 3600s): the job published no deck-list report; 2 of 3 unit(s) are reported from the completion records the worker wrote before the job was killed; the other 1 unit(s) have no valid record and are reported batch_job_timeout; partial streams were recovered from the job's uploaded output for 1 unit(s): ff_27c (stdout.bin, stderr.bin) -- what the engine had printed, cut at an unknown point, not a completed transcript",
+  "message": "batch job klt-sim-… finished 'timeout' (job exceeded 3600s): the job published no deck-list report; 2 of 3 unit(s) are reported from the completion records the worker wrote before the job was killed; the other 1 unit(s) have no valid record and are reported batch_job_timeout; partial streams were recovered from the job's uploaded output for 1 unit(s): ff_27c (stdout.bin, stderr.bin) -- completion was not verified for this collection, so each stream may be incomplete",
   "recovered_ids": ["tt_27c", "ss_125c"],
   "unrecovered_ids": ["ff_27c"],
   "partial_streams": {"ff_27c": ["stdout.bin", "stderr.bin"]}
@@ -5372,7 +5372,7 @@ mid-write are not evidence of a completed unit. On the unit,
   "stderr_partial": true,
   "outputs": [],
   "missing_outputs": ["out/measure.raw"],
-  "diagnostics": [{"severity": "error", "code": "batch_job_timeout", "message": "batch job klt-sim-… finished 'timeout' (job exceeded 3600s) (partial streams recovered from the job's uploaded output: stdout.bin, stderr.bin -- the unit left no valid completion record, so this is a cut transcript, not a completed result)"}]
+  "diagnostics": [{"severity": "error", "code": "batch_job_timeout", "message": "batch job klt-sim-… finished 'timeout' (job exceeded 3600s) (partial streams recovered from the job's uploaded output: stdout.bin, stderr.bin -- completion was not verified for this collection, so a stream may be incomplete; not a completed result)"}]
 }
 ```
 
@@ -5381,16 +5381,27 @@ recovered**: a unit whose upload lost one stream carries the other marker
 alone, and the path names a file that is not there; a unit the runner never
 reached carries neither and has no directory. The bytes are exactly the
 upload's — an empty `stderr.bin` is the engine having printed nothing to
-stderr, not a recovery failure. The marker means *cut at an unknown point*:
-read the transcript for how far the engine had come, but do not read a
-verdict into it. `status`, `duration_s`, `exit_code`, `outputs` and the
-run's counts stay the unrun shape the fallback always had, no progress is
-extracted, and the job's own diagnostic — which names the streams that came
-back — stays the unit's only verdict. `environment.remote.unit_recovery`
-lists what came back per unit (`partial_streams`) and says so in its
-`message`; a unit whose record verifies is reported from that record with
-its streams whole and **no** partial marker. A partial transcript is not a
-resume key: `--resume` runs such a unit again.
+stderr, not a recovery failure. The marker means *completion was not
+verified, so the transcript may be incomplete*: read it for how far the
+engine had come, but do not read a verdict into it. A unit that did finish is
+flagged too wherever its record is not read (a `failed` or `interrupted`
+job). `status`, `duration_s`, `exit_code`, `outputs` and the run's counts
+stay the unrun shape the fallback always had, no progress is extracted, and
+the job's own diagnostic — which names the streams that came back — stays the
+unit's only verdict. `environment.remote.unit_recovery` lists what came back
+per unit (`partial_streams`) and says so in its `message`; a unit whose
+record verifies is reported from that record with its streams whole and
+**no** partial marker. A partial transcript is not a resume key: `--resume`
+runs such a unit again.
+
+**What could not be installed.** Recovery of each stream stands alone. A
+stream whose copy fails leaves no file and no marker, and the unit's other
+stream, the other units and the units reported from their records are
+unaffected. A unit directory left over from an earlier run that could not be
+removed (a read-only subdirectory, say) gets no stream at all, so this job's
+transcript never sits beside another run's files — whatever is in that
+directory is not from this job. Either is named in an
+`[output recovery: …]` note on the job's diagnostic.
 
 **A Spot reclaim (`batch_job_interrupted`).** The job is not known to be
 over — 2am's `reconcile` may re-launch it — so the client consults no
@@ -5398,7 +5409,10 @@ completion record on this path: a deck that did finish is reported
 `batch_job_interrupted` like the rest, with its streams flagged partial, and
 nothing is reported as passed. The report keeps its code, `state:
 "interrupted"` and `interrupted_s`; the download is one best-effort attempt
-made after the grace expired. A download that fails leaves the report exactly
+made after the grace expired. Under `--attach`, a readable deck report in
+that download naming other decks is refused (`attach_request_mismatch`)
+before the output directory is modified; a matching, missing or unreadable
+report changes nothing. A download that fails leaves the report exactly
 as before — every unit `batch_job_interrupted`, no stream, no
 `unit_recovery` — with `[output recovery: …]` on the diagnostic naming why; a
 plain poll-budget overrun on a job still `running` collects nothing at all,

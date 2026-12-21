@@ -1056,16 +1056,13 @@ def _spawn_engine(
     diagnostics: list[dict[str, str]],
     binary: str,
 ) -> _EngineSpawn:
-    """Run ``ngspice -b <deck>`` with ``unit_dir`` as cwd, the engine's
-    stdout and stderr going straight into the unit's ``stdout.bin`` and
-    ``stderr.bin`` (issue #10199): both files are open before the engine
-    spawns and hold what it printed as it printed it, so a runner killed
-    from outside -- a Spot reclaim, a job-ceiling kill, an instance loss --
-    still leaves the transcript in the tree the harness uploads. The bytes
-    are read back once the engine is gone; the files are never reopened for
-    writing. A timeout keeps the engine's partial output; a spawn failure
-    records a diagnostic and leaves both streams empty. Never raises for
-    anything the engine (or its absence) did."""
+    """Run ``ngspice -b <deck>`` in ``unit_dir``, its stdout and stderr going
+    straight into the unit's ``stdout.bin`` / ``stderr.bin`` (issue #10199):
+    both are open before the engine spawns and are written as it prints, so a
+    runner killed from outside still leaves the transcript in the uploaded
+    tree. Read back once it is gone, never reopened for writing. A timeout
+    keeps the partial output; a spawn failure records a diagnostic and leaves
+    both empty. Never raises for anything the engine (or its absence) did."""
     exit_code: int | None = None
     timed_out = False
 
@@ -1085,13 +1082,15 @@ def _spawn_engine(
             exit_code = process.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             timed_out = True
-            process.kill()
-            process.wait()
             fail(
                 "timeout",
                 f"ngspice did not complete within {timeout_s:g}s, killed -- partial "
                 "streams preserved",
             )
+        finally:
+            if exit_code is None:  # timed out, or the runner was interrupted
+                process.kill()
+                process.wait()
     return _EngineSpawn(
         stdout=_read_stream(unit_dir, DECK_STDOUT_FILENAME),
         stderr=_read_stream(unit_dir, DECK_STDERR_FILENAME),
