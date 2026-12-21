@@ -37,11 +37,12 @@ Producers:
   stage never runs in-process, so its lines are recovered from the retained
   ``openroad-logs``.
 - the unresolved engine version (issue #10155,
-  :func:`engine_version_warning`): ``engine_version`` is read off the
-  ``OpenROAD <version>`` banner of the run's own retained stage logs
-  (:func:`resolve_engine_version`) before the one-shot ``openroad -version``
-  probe is paid, and a report left with ``null`` says so here instead of
-  staying silently unnamed.
+  :func:`engine_version_warning`, :func:`mixed_engine_builds_warning`):
+  ``engine_version`` is read off the ``OpenROAD <version>`` banner of every
+  retained stage log of the run (:func:`resolve_engine_version`) before the
+  one-shot ``openroad -version`` probe is paid, and a report left with
+  ``null`` -- nothing resolved, or the logs name more than one build --
+  says so here instead of staying silently unnamed or naming one build.
 """
 
 from __future__ import annotations
@@ -275,24 +276,29 @@ def liberty_model_response_warnings(lines: list[str]) -> list[str]:
 # Engine version (issue #10155)
 # --------------------------------------------------------------------------- #
 
-#: Characters read from the head of a retained transcript when looking for the
+#: Bytes read from the head of a retained transcript when looking for the
 #: engine's banner. The splash is the first line, and a large design's
 #: route-stage log runs to tens of MB, so a log is never read whole here.
-_BANNER_HEAD_CHARS = 4096
+_BANNER_HEAD_BYTES = 4096
 
 
-def engine_banner_version(records: list[dict[str, Any]], output_dir: str) -> str | None:
-    """Issue #10155: the build string from the first retained OpenROAD
-    transcript under ``output_dir`` that opens with the engine's banner.
+def engine_banner_builds(
+    records: list[dict[str, Any]], output_dir: str
+) -> list[tuple[str, str]]:
+    """Issue #10155: ``(invocation, build)`` for every retained OpenROAD
+    transcript under ``output_dir`` that opens with the engine's banner, in
+    record order. ``invocation`` is the record's ``script_name`` (its
+    ``invocation_id`` when that is missing).
 
     Reads the same ``openroad-logs/<invocation_id>/{stdout,stderr}.log``
-    files :func:`engine_log_texts` does, but only each file's head, and
-    stops at the first banner. Live and ``--resume``d stages alike are
-    covered, because every invocation retains its transcript; a missing or
-    unreadable log contributes nothing, so a retention failure falls back
-    to the probe (:func:`resolve_engine_version`) rather than failing the
-    run or inventing a version.
+    files :func:`engine_log_texts` does, but only each file's head, as raw
+    bytes (:func:`openroad_banner_version` decodes the banner line
+    strictly). Every record is read, not just the first with a banner: on
+    ``--resume`` the resumed stages' logs were written by the interrupted
+    run's engine, which need not be the build that ran the live stages. A
+    missing or unreadable log, or one with no banner, contributes nothing.
     """
+    builds: list[tuple[str, str]] = []
     for record in records:
         invocation_id = record.get("invocation_id")
         if not invocation_id:
@@ -302,40 +308,72 @@ def engine_banner_version(records: list[dict[str, Any]], output_dir: str) -> str
                 output_dir, "openroad-logs", invocation_id, f"{stream}.log"
             )
             try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    head = handle.read(_BANNER_HEAD_CHARS)
+                with open(path, "rb") as handle:
+                    head = handle.read(_BANNER_HEAD_BYTES)
             except OSError:
                 continue
             version = openroad_banner_version(head)
             if version is not None:
-                return version
-    return None
+                builds.append((record.get("script_name") or invocation_id, version))
+                break
+    return builds
 
 
 def resolve_engine_version(
     records: list[dict[str, Any]], output_dir: str
-) -> str | None:
-    """Issue #10155: one run's ``engine_version`` -- the banner of its own
-    stage logs first, the ``openroad -version`` probe only when no log
-    carries one, ``None`` when neither resolves.
+) -> tuple[str | None, list[str]]:
+    """Issue #10155: one run's ``engine_version`` and its ``warnings`` slice.
 
-    The banner is the engine's own claim about the build that ran the
-    script, so nothing is lost by skipping the probe once it is found --
-    and much is saved: behind a container wrapper every invocation pays
-    ``docker run`` startup, so on a loaded host the probe can exceed its
-    budget while every stage, with its own larger one, completes.
+    The banners of the run's own stage logs come first: when every banner
+    names the same build, that build is the version and the probe is not
+    launched. Behind a container wrapper every invocation pays ``docker
+    run`` startup, so on a loaded host the probe can exceed its budget
+    while every stage, with its own larger one, completes. When the banners
+    name more than one build (a ``--resume`` across an engine upgrade), no
+    single build is true of the run: the version is ``None`` and the
+    warning names each build and the invocations it ran
+    (:func:`mixed_engine_builds_warning`). Only when no log carries a
+    banner is the ``openroad -version`` probe run; ``None`` from it adds
+    :func:`engine_version_warning`'s entry.
     """
-    banner = engine_banner_version(records, output_dir)
-    return banner if banner is not None else openroad_version()
+    builds = engine_banner_builds(records, output_dir)
+    distinct = {build for _invocation, build in builds}
+    if len(distinct) == 1:
+        return distinct.pop(), []
+    if distinct:
+        return None, [mixed_engine_builds_warning(builds)]
+    version = openroad_version()
+    return version, engine_version_warning(version)
+
+
+def _grouped_builds(builds: list[tuple[str, str | None]]) -> str:
+    """``build: a, b; other: c`` in first-seen order (``unresolved`` for
+    ``None``)."""
+    grouped: dict[str, list[str]] = {}
+    for name, build in builds:
+        grouped.setdefault(build or "unresolved", []).append(name)
+    return "; ".join(f"{build}: {', '.join(names)}" for build, names in grouped.items())
+
+
+def mixed_engine_builds_warning(builds: list[tuple[str, str]]) -> str:
+    """Issue #10155: the ``warnings`` entry of a run whose retained stage
+    logs name more than one OpenROAD build -- each build with the
+    invocations whose log it opened."""
+    return (
+        "engine version mixed: engine_version is null because this run's "
+        "retained stage logs name more than one OpenROAD build ("
+        f"{_grouped_builds(list(builds))}), as a --resume across an engine "
+        "upgrade does; this report does not name a single engine build"
+    )
 
 
 def engine_version_warning(engine_version: str | None) -> list[str]:
     """Issue #10155: the zero-or-one-element ``warnings`` slice for the
     engine build string -- ``[]`` for a resolved version; one entry,
     saying the report does not name its engine, for ``None``, which
-    :func:`resolve_engine_version` reaches only after the run's own stage
-    logs carried no banner and the ``openroad -version`` probe failed,
-    timed out or printed no version."""
+    :func:`resolve_engine_version` reaches here only after the run's own
+    stage logs carried no banner and the ``openroad -version`` probe
+    failed, timed out or printed no version."""
     if engine_version is not None:
         return []
     return [
@@ -351,19 +389,35 @@ def aggregate_engine_version(corner_runs: list[dict[str, Any]]) -> dict[str, Any
     fields -- ``engine_version``, plus ``warnings`` only when it is
     ``null``.
 
-    The first unit's own resolved build string wins (each unit resolved
-    its own through :func:`resolve_engine_version`), the rule the
-    ``--backend batch`` aggregate applies, so the slow probe is not paid
-    again on top of the units' runs. The probe stays the fallback of an
-    aggregate whose units resolved nothing (every unit failed before any
-    stage ran), and an aggregate left unresolved then carries the caveat
-    in its own ``warnings``; a resolved aggregate's keys are unchanged.
+    Every unit that produced a report resolved its own version through
+    :func:`resolve_engine_version`. When they all name the same build, that
+    is the aggregate's, and the slow probe is not paid again. When they do
+    not -- different builds, or a unit left ``null`` (unresolved, or a
+    mixed-build unit) -- no single build is true of the aggregate: it is
+    ``null``, and its warning names each corner's build. Only when no unit
+    produced a report (every unit failed before any stage ran) is the probe
+    the aggregate's fallback.
     """
-    resolved = [
-        run["engine_version"] for run in corner_runs if run.get("engine_version")
+    reported = [
+        (run.get("corner", "?"), run["engine_version"])
+        for run in corner_runs
+        if "engine_version" in run
     ]
-    version = resolved[0] if resolved else openroad_version()
-    fields: dict[str, Any] = {"engine_version": version}
-    if version is None:
-        fields["warnings"] = engine_version_warning(version)
-    return fields
+    if not reported:
+        version = openroad_version()
+        fields: dict[str, Any] = {"engine_version": version}
+        if version is None:
+            fields["warnings"] = engine_version_warning(version)
+        return fields
+    distinct = {build for _corner, build in reported}
+    if len(distinct) == 1 and None not in distinct:
+        return {"engine_version": distinct.pop()}
+    return {
+        "engine_version": None,
+        "warnings": [
+            "engine version unresolved: engine_version is null because the "
+            "corner units do not name one common OpenROAD build ("
+            f"{_grouped_builds(reported)}); this report does not name a "
+            "single engine build"
+        ],
+    }

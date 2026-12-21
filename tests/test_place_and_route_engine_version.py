@@ -274,9 +274,14 @@ def test_rebuild_corners_aggregate_warns_when_no_unit_resolved_a_version(
     report = json.loads(captured.out)
     assert report["status"] == "ok"
     assert report["engine_version"] is None
-    assert report["warnings"] == [UNRESOLVED]
+    (aggregate_warning,) = report["warnings"]
+    assert aggregate_warning == (
+        "engine version unresolved: engine_version is null because the corner "
+        f"units do not name one common OpenROAD build (unresolved: "
+        f"{', '.join(CORNERS)}); this report does not name a single engine build"
+    )
     lines = captured.err.splitlines()
-    assert lines.count(f"klt place-and-route: warning: {UNRESOLVED}") == 1
+    assert lines.count(f"klt place-and-route: warning: {aggregate_warning}") == 1
     for run in report["corner_runs"]:
         assert run["engine_version"] is None
         assert run["warnings"][-1] == UNRESOLVED
@@ -299,33 +304,185 @@ def test_rebuild_corners_aggregate_probes_when_every_unit_failed(tmp_path, monke
     assert probes == [["openroad", "-version"]]
 
 
+def _retained(root, invocation_id: str, script_name: str | None = None, **streams):
+    """A record whose retained ``openroad-logs/<invocation_id>/`` holds
+    ``streams`` (``str`` written as text, ``bytes`` raw)."""
+    directory = root / "openroad-logs" / invocation_id
+    directory.mkdir(parents=True)
+    for stream, content in streams.items():
+        path = directory / f"{stream}.log"
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content)
+    record = {"invocation_id": invocation_id}
+    if script_name is not None:
+        record["script_name"] = script_name
+    return record
+
+
 def test_banner_lookup_skips_missing_and_unreadable_logs(tmp_path):
     """A transcript that was not retained or cannot be opened contributes
     nothing; the lookup moves on to the next invocation's log rather than
     failing the run, and accepts the splash on either stream."""
-
-    def retained(invocation_id: str, **streams: str) -> dict:
-        directory = tmp_path / "openroad-logs" / invocation_id
-        directory.mkdir(parents=True)
-        for stream, text in streams.items():
-            (directory / f"{stream}.log").write_text(text)
-        return {"invocation_id": invocation_id}
-
     (tmp_path / "openroad-logs" / "gone").mkdir(parents=True)  # nothing retained
-    locked = retained("locked", stdout=BANNER)
+    locked = _retained(tmp_path, "locked", stdout=f"{BANNER}\n")
     os.chmod(tmp_path / "openroad-logs" / "locked", 0o000)
     try:
-        version = pnr_warnings.engine_banner_version(
+        builds = pnr_warnings.engine_banner_builds(
             [
                 {},
                 {"invocation_id": "gone"},
                 locked,
-                retained("quiet", stdout="[INFO ORD-0030] Using 16 thread(s).\n"),
-                retained("stderr", stdout="", stderr=BANNER),
+                _retained(
+                    tmp_path, "quiet", stdout="[INFO ORD-0030] Using 16 thread(s).\n"
+                ),
+                _retained(tmp_path, "stderr", stdout="", stderr=f"{BANNER}\n"),
             ],
             str(tmp_path),
         )
     finally:
         os.chmod(tmp_path / "openroad-logs" / "locked", 0o700)
 
-    assert version == "26Q4-1310-g98c6045c72"
+    assert builds == [("stderr", "26Q4-1310-g98c6045c72")]
+
+
+def test_banner_lookup_rejects_an_undecodable_banner_line(tmp_path):
+    """The log's head is read as bytes and the banner line decoded strictly,
+    the way the ``openroad -version`` probe refuses undecodable output: a
+    build string never carries replacement characters. Bytes that are not
+    UTF-8 *after* a clean banner line do not hide it."""
+    builds = pnr_warnings.engine_banner_builds(
+        [
+            _retained(tmp_path, "bad", stdout=b"OpenROAD 26Q3\xff\xfe-2056\n[INFO]\n"),
+            _retained(
+                tmp_path,
+                "good",
+                stdout=f"{BANNER}\n".encode() + b"[INFO] \xff\xfe binary tail\n",
+            ),
+        ],
+        str(tmp_path),
+    )
+
+    assert builds == [("good", "26Q4-1310-g98c6045c72")]
+
+
+#: Two real OpenROAD builds a resumed run can span (``openroad/orfs:latest``
+#: moves between an interrupted run and its ``--resume``).
+OLD_BUILD, NEW_BUILD = "26Q3-1510-g6cb3f2b704", "26Q3-2056-g41a28926b9"
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param((OLD_BUILD, NEW_BUILD), id="old-first"),
+        pytest.param((NEW_BUILD, OLD_BUILD), id="new-first"),
+    ],
+)
+def test_logs_naming_two_builds_report_null_and_name_both(tmp_path, monkeypatch, order):
+    """Neither the first nor the last log wins: a run whose stage logs name
+    two builds has no single engine, so ``engine_version`` is ``None`` and
+    the warning names every build with the invocations it ran. The probe
+    is not consulted -- it would only name a third claim."""
+    monkeypatch.setattr(pnr_warnings, "openroad_version", _no_probe)
+    first, second = order
+    records = [
+        _retained(
+            tmp_path, "a", "pnr_gcd_floorplan.tcl", stdout=f"OpenROAD {first} \n"
+        ),
+        _retained(tmp_path, "b", "pnr_gcd_place.tcl", stdout=f"OpenROAD {second} \n"),
+        _retained(tmp_path, "c", "pnr_gcd_cts.tcl", stdout=f"OpenROAD {second} \n"),
+        _retained(tmp_path, "d", "pnr_gcd_route.tcl", stdout="no banner\n"),
+    ]
+
+    version, warnings = pnr_warnings.resolve_engine_version(records, str(tmp_path))
+
+    assert version is None
+    assert warnings == [
+        "engine version mixed: engine_version is null because this run's retained "
+        f"stage logs name more than one OpenROAD build ({first}: "
+        f"pnr_gcd_floorplan.tcl; {second}: pnr_gcd_place.tcl, pnr_gcd_cts.tcl), "
+        "as a --resume across an engine upgrade does; this report does not name "
+        "a single engine build"
+    ]
+
+
+def test_logs_that_agree_name_their_build_without_a_probe(tmp_path, monkeypatch):
+    monkeypatch.setattr(pnr_warnings, "openroad_version", _no_probe)
+    records = [
+        _retained(tmp_path, name, stdout=f"OpenROAD {NEW_BUILD} \n[INFO]\n")
+        for name in ("a", "b", "c")
+    ]
+
+    assert pnr_warnings.resolve_engine_version(records, str(tmp_path)) == (
+        NEW_BUILD,
+        [],
+    )
+
+
+def _no_probe(*args, **kwargs):
+    raise AssertionError("openroad -version must not be probed here")
+
+
+def test_resume_across_an_engine_upgrade_reports_no_single_build(tmp_path, monkeypatch):
+    """The Judge's reproduction (PR #10188): ``floorplan`` runs on one build,
+    then a ``--resume`` to ``place`` runs on a newer one. The report must
+    not name the interrupted run's build -- nor the newer one -- as the
+    engine of a run that used both."""
+    request_path = _resumable_request(tmp_path, monkeypatch)
+    _stub_openroad_success(monkeypatch)
+    _patch(monkeypatch, banner=f"OpenROAD {OLD_BUILD}", probe=_timed_out_probe)
+    assert run_place_and_route(request_path)["engine_version"] == OLD_BUILD
+
+    request = json.loads(open(request_path, encoding="utf-8").read())
+    request["target_stage"] = "place"
+    with open(request_path, "w", encoding="utf-8") as handle:
+        json.dump(request, handle)
+    _stub_openroad_success(monkeypatch)
+    probes = _patch(monkeypatch, banner=f"OpenROAD {NEW_BUILD}", probe=_timed_out_probe)
+    resumed = run_place_and_route(request_path, resume=True)
+
+    assert resumed["resume"] == {"resumed_stages": ["floorplan"]}
+    assert resumed["stage_reached"] == "place"
+    assert resumed["engine_version"] is None
+    assert probes == []
+    mixed = resumed["warnings"][-1]
+    assert mixed.startswith("engine version mixed: ")
+    assert f"({OLD_BUILD}: pnr_" in mixed and "_floorplan.tcl; " in mixed
+    assert f"; {NEW_BUILD}: pnr_" in mixed and "_place.tcl" in mixed
+    assert UNRESOLVED not in resumed["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("versions", "expected"),
+    [
+        pytest.param([NEW_BUILD, NEW_BUILD], NEW_BUILD, id="agree"),
+        pytest.param([OLD_BUILD, NEW_BUILD], None, id="disagree"),
+        pytest.param([NEW_BUILD, OLD_BUILD], None, id="disagree-reversed"),
+        pytest.param([NEW_BUILD, None], None, id="one-unit-unresolved"),
+    ],
+)
+def test_aggregate_names_a_build_only_when_every_unit_names_it(
+    monkeypatch, versions, expected
+):
+    """No corner's build stands in for the aggregate when the units differ:
+    neither the first unit nor the last wins, and a unit left ``null``
+    (unresolved or itself mixed) is not papered over by its siblings. A
+    failed unit with no report has no say."""
+    monkeypatch.setattr(pnr_warnings, "openroad_version", _no_probe)
+    runs = [
+        {"corner": f"c{index}", "engine_version": version}
+        for index, version in enumerate(versions)
+    ]
+    runs.append({"corner": "broken", "status": "failed"})
+
+    fields = pnr_warnings.aggregate_engine_version(runs)
+
+    assert fields["engine_version"] == expected
+    if expected is not None:
+        assert "warnings" not in fields
+    else:
+        (warning,) = fields["warnings"]
+        for index, version in enumerate(versions):
+            assert f"c{index}" in warning and (version or "unresolved") in warning
+        assert "broken" not in warning

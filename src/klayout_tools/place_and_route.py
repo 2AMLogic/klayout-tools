@@ -1588,8 +1588,10 @@ def _run_single_corner(
 
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
-    engine_version = _pnr_warnings.resolve_engine_version(engine_logs, output_dir)
-    warnings.extend(_pnr_warnings.engine_version_warning(engine_version))
+    engine_version, version_warnings = _pnr_warnings.resolve_engine_version(
+        engine_logs, output_dir
+    )
+    warnings.extend(version_warnings)
     deck_name = f"{cell_library}__{corner}"
     provenance = build_provenance(
         deck_name=deck_name,
@@ -1742,11 +1744,9 @@ def _run_single_corner(
         # see before trusting this run's numbers. Always present (`[]` when
         # there is nothing to say), never `null`, mirroring the same
         # `warnings: [str, ...]` shape `klt extract`/`klt pdk`/`klt
-        # lef-abstract` already use. The first producer was the power-delivery
-        # audit above -- a run that placed no tapcells, no PDN and no fillers
-        # says so in its artifact instead of only by its silence -- and each
-        # `extend` above adds one more. A warning, not a refusal: `request.power`
-        # stays optional, so `status`/exit codes are unchanged.
+        # lef-abstract` already use. Each `extend` above adds one producer
+        # (the first was the power-delivery audit). A warning, not a refusal:
+        # `request.power` stays optional, so `status`/exit codes are unchanged.
         "warnings": warnings,
         "provenance": {**provenance, **bindings},
     }

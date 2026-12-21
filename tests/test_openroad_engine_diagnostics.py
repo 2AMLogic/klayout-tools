@@ -252,6 +252,36 @@ _BANNER_HEAD = (
 )
 
 
+@pytest.mark.parametrize(
+    ("head", "version"),
+    [
+        # The live banner of the build on the review host, trailing space kept.
+        pytest.param(
+            "OpenROAD 26Q3-2056-g41a28926b9 \n", "26Q3-2056-g41a28926b9", id="live"
+        ),
+        pytest.param(
+            b"OpenROAD 26Q3-2056-g41a28926b9 \n[INFO] \xff\n",
+            "26Q3-2056-g41a28926b9",
+            id="bytes-with-a-binary-tail",
+        ),
+        pytest.param(
+            "OpenROAD v26Q4-1310-g98c6045c72\n", "v26Q4-1310-g98c6045c72", id="v-tag"
+        ),
+        pytest.param(
+            "OpenROAD v2.0-17598-ga008522d8\n", "v2.0-17598-ga008522d8", id="v2.0"
+        ),
+        pytest.param("OpenROAD 26Q3\n", "26Q3", id="release-tag"),
+        pytest.param(
+            "OpenROAD 26Q3-2056-g41a28926b9-dirty\n",
+            "26Q3-2056-g41a28926b9-dirty",
+            id="dirty",
+        ),
+    ],
+)
+def test_banner_version_accepts_real_build_shapes(head, version):
+    assert openroad_banner_version(head) == version
+
+
 def test_banner_version_reads_the_engines_opening_line():
     assert openroad_banner_version(_BANNER_HEAD) == "26Q4-1310-g98c6045c72"
     # A blank lead-in and CRLF line endings do not hide it.
@@ -272,6 +302,16 @@ def test_banner_version_reads_the_engines_opening_line():
         ),
         pytest.param("KLT_MARKER OpenROAD 1.2.3\n", id="mid-line-mention"),
         pytest.param("OpenROAD\n", id="no-version-token"),
+        pytest.param("OpenROAD could not open /p/26Q3-1510.odb\n", id="a-word"),
+        pytest.param("OpenROAD /tmp/OpenROAD 26Q3-1510/x.tcl\n", id="a-path"),
+        pytest.param("OpenROAD 26Q3-20\n", id="truncated-suffix"),
+        pytest.param("OpenROAD 26Q3-2056-g41a28926b9", id="unterminated-line"),
+        pytest.param("OpenROAD 26Q3-2056-g41a28926b9 extra\n", id="trailing-text"),
+        pytest.param("OpenROAD version 1\n", id="v-without-a-digit"),
+        pytest.param("OpenROAD 26Q3\ufffd\ufffd-2056\n", id="replacement-chars"),
+        pytest.param("\ufeffOpenROAD 26Q3-2056-g41a28926b9\n", id="bom"),
+        pytest.param(b"OpenROAD 26Q3\xff\xfe-2056\n", id="undecodable-bytes"),
+        pytest.param(b"OpenROAD 26Q3-2056-g41a28926b9", id="unterminated-bytes"),
     ],
 )
 def test_banner_version_refuses_anything_but_the_opening_splash(text):
