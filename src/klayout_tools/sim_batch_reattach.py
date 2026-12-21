@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import sim_batch_receipt
+from . import sim_batch_observer, sim_batch_receipt
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BatchClientInterrupted,
@@ -41,6 +41,10 @@ _RESUME_INTERRUPTED_GRACE_S = 1.0
 _CAPPED_INTERRUPTED_GRACE_S = 300.0
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
+
+
+class _AllocationIdentified(Exception):
+    """An instance for the re-attached job was identified before a paid launch."""
 
 
 def _resume_attach_config(config: _ConfigT, grace_s: float) -> _ConfigT:
@@ -148,26 +152,44 @@ def _launch_attached_if_unlaunched(
     runner: remote_transport.CommandRunner | None,
     now: Callable[[], str],
     notify: Callable[[str], None],
+    record: tuple[str, tuple[_ShardManifest, int] | None],
     admit_dispatch: Callable[[], None] | None = None,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
-    #3896), but only while the fleet has published no ``status.json`` -- one
-    that exists means a launch already happened, and a second would
-    double-bill. Returns the launch timestamp and what the launch waited
-    through for capacity (issue #9729), or ``(None, None)`` when no launch
-    was needed."""
+    #3896). A harness status or positive evidence of an allocation already
+    identifies a launched job. Returns the launch timestamp and capacity wait
+    (issue #9729), or ``(None, None)`` when no launch was needed."""
     from .sim_batch import _read_status, _run_subprocess, launch_job
 
+    def identified() -> bool:
+        return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
+
+    def check_allocation() -> None:
+        if identified():
+            raise _AllocationIdentified
+
+    def gated(state: str) -> None:
+        # Recheck before recording every launch phase, including after backoff.
+        if state == "launching":
+            check_allocation()
+        notify(state)
+
     run = runner if runner is not None else _run_subprocess
-    if _read_status(config, job_id, run) is not None:
+    status = _read_status(config, job_id, run)
+    if status is not None or identified():
         notify("launched")
         return None, None
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_job(
-        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
-    )
+    try:
+        with sim_batch_observer.guard_attached_launch(check_allocation):
+            observed = launch_job(
+                config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
+            )
+    except _AllocationIdentified:
+        notify("launched")  # keep polling the original job; never launch it again
+        return None, None
     launched_at = now()
     notify("launched")
     sys.stderr.write(
@@ -224,6 +246,7 @@ def _try_reattach_job(
             any(d.get("code") == code for d in corner.get("diagnostics") or [])
             for corner in corners
         ):
+            sim_batch_observer.report_replaced_job(job_id)
             print(
                 f"klt sim: notice: batch job {job_id} {what}; submitting "
                 f"{resubmit_what} again",

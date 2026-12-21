@@ -36,7 +36,9 @@ from typing import Any, cast
 from . import (
     _batch_common,
     sim_batch,
+    sim_batch_observer,
     sim_batch_plan,
+    sim_batch_receipt,
     sim_batch_shards,
     sim_batch_transport,
     sim_decks,
@@ -44,6 +46,7 @@ from . import (
     sim_decks_batch,
     sim_decks_collect,
     sim_decks_pool,
+    sim_decks_resume,
     sim_remote,
 )
 from .output_lock import hold_output_dir
@@ -70,6 +73,8 @@ def plan_slices(
     """Balanced contiguous slices of ``units`` under the request's
     ``max_units_per_job``; a single slice (no split) when it is unset or the
     list already fits."""
+    if previous_shards := sim_decks_resume.retry_shards():
+        return sim_decks_resume.retry_slices(previous_shards, units)
     config = _plan_config(request, units)
     cap = config.max_units_per_job
     if cap is None or len(units) <= cap:
@@ -116,15 +121,10 @@ def merge_reports(
     shard_map: str,
     extra_remote: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One deck report from the per-slice reports: units in slice order (the
-    request order), recounted, with ``environment.remote`` describing the
-    shards -- each keeping its own worker's PDK stamp and comparison (issue
-    #9399), its ``capacity_wait`` when this client launched it (issue #9944)
-    and its launch configuration (issue #9908) -- and keeping the first
-    slice's pool diagnostic and report-level ``diagnostics[]``, when any
-    slice reported one. The thread pin and generated init differ per shard
-    (one slice may pin where another did not), so the merged top-level
-    ``environment`` carries neither: each shard's own is the record."""
+    """Merge units in request order and recount them. Each shard retains its
+    worker's PDK comparison (#9399), capacity wait (#9944), launch configuration
+    (#9908), thread pin and generated init. Keep the first slice's pool
+    diagnostic and the first reported set of top-level diagnostics."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
@@ -221,6 +221,15 @@ def run_split(
             SLICES_KEY: [ids for _i, ids, *_rest in prepared],
         },
     )
+    if sim_decks_resume.retry_shards():
+        # Preserve the completed rows and replace only the refused slices.
+        document = _load_shard_map(request, manifest.path)
+        manifest = DeckShardManifest.from_document(manifest.path, document)
+        indexes = {tuple(ids): i for i, ids in enumerate(document[SLICES_KEY])}
+        prepared = [
+            (indexes[tuple(ids)], ids, config, spec, worker)
+            for _index, ids, config, spec, worker in prepared
+        ]
     for index, ids, *_rest in prepared:
         manifest.record(index, sim_batch.new_job_id(), units_digest(ids))
     print(
@@ -234,9 +243,13 @@ def run_split(
     refusal = RunnerVersionRefusal()
     watch = sim_batch._CapacityWatch(len(prepared))
 
+    @sim_batch_observer.observe_batch_jobs(sim_batch_observer.current_job_observer())
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
         index, ids, config, spec, worker = item
         job_id = manifest.planned_job_id(index) or sim_batch.new_job_id()
+        sim_batch_receipt.bind_allocation_record(
+            config, job_id, manifest.path, (manifest, index)
+        )
         if (message := refusal.message) is not None:
             manifest.record(
                 index,
@@ -364,7 +377,12 @@ def _partial_state(
         status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
     except Exception:  # An unreadable status is "unknown".
         status = None
-    state = str(terminal_or_cancelled(job_id, status or {}).get("state") or "unknown")
+    # Record terminal IDs even when cancellation ends collection before polling.
+    state = str((status or {}).get("state") or "unknown")
+    on_state = sim_batch_observer.observed_state_hook(job_id)
+    if on_state is not None and state in sim_batch.BATCH_TERMINAL_STATES:
+        on_state(state)
+    terminal_or_cancelled(job_id, status or {})
     if (
         state in sim_batch.BATCH_WAITING_STATES
         or state in sim_batch.BATCH_TERMINAL_STATES

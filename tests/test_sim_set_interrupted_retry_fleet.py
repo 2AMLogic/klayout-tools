@@ -11,16 +11,20 @@ import json
 from pathlib import Path
 
 import jsonschema
+import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_set
 from klayout_tools.sim_batch_contract import BATCH_JOB_INTERRUPTED_CODE
+from test_sim_batch_fleet_status import inventory
 from test_sim_decks import (
     _FakeFleet,
     batch_deck_request,
     install_fake_batch,
     write_request,
 )
+from test_sim_set_stall_retry import _fleet_job_store, _shards
 
 SET_SCHEMA_PATH = (
     Path(__file__).resolve().parents[1]
@@ -195,3 +199,170 @@ def test_a_reclaimed_corner_member_is_resumed_through_the_real_run_sim(
         f"klt sim: {paths[0]}: job interrupted (Spot reclaimed); resuming member "
         "(retry 1 of 1) in 5s"
     ) in err
+
+
+@pytest.mark.parametrize(
+    ("manual_resume", "prior_state", "prior_code"),
+    [
+        (False, "interrupted", BATCH_JOB_INTERRUPTED_CODE),
+        (True, "interrupted", BATCH_JOB_INTERRUPTED_CODE),
+        (True, "failed", "batch_job_failed"),
+    ],
+    ids=["automatic", "manual", "failed-receipt"],
+)
+def test_capacity_retry_after_corner_resume(
+    tmp_path, monkeypatch, manual_resume, prior_state, prior_code
+):
+    """A resumed job's capacity refusal can be retried with its old history intact."""
+    from test_sim_batch import (
+        _CAPACITY_REFUSAL,
+        _batch_request,
+        _FakeRunner,
+        _install_fake_batch_transport,
+        _sim_report,
+        _status,
+        _write_body,
+    )
+
+    monkeypatch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.01)
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    _fleet_job_store(tmp_path)
+    request = _batch_request(tmp_path)
+    request["batch"]["interrupted_grace_s"] = 0.05
+    path = write_request(tmp_path, request)
+    jobs = []
+
+    def transport(argv, timeout):
+        if "launch" in argv and "--apply" in argv:
+            jobs.append(argv[3])
+            if len(jobs) == 2:
+                runner.calls.append(list(argv))
+                return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
+        if jobs and argv[-2].endswith(f"/{jobs[0]}/status.json"):
+            return fake_completed(_status(prior_state, exit_code="1"))
+        if len(jobs) >= 2 and argv[-2].endswith(f"/{jobs[1]}/status.json"):
+            return fake_completed('{"state":"pending"}')
+        return runner(argv, timeout)
+
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    options = {
+        "outdir": str(tmp_path / "out"),
+        "capacity_retries": 1,
+        "sleep": lambda _: None,
+    }
+    paths = [str(path)]
+    if manual_resume:
+        prior = sim_set.run_sim_set(paths, **options)["requests"][0]
+        assert prior["status"] == "error"
+        assert prior["job_ids"] == jobs and len(jobs) == 1
+        assert _shards(prior) == {jobs[0]: prior_state}
+        report = json.loads(Path(prior["report"]).read_text())
+        assert {
+            d["code"] for corner in report["corners"] for d in corner["diagnostics"]
+        } == {prior_code}
+        result = sim_set.run_sim_set(paths, resume=True, **options)
+    else:
+        result = sim_set.run_sim_set(paths, retry_interrupted=1, **options)
+    (entry,) = result["requests"]
+    previous, refused, fresh = jobs
+    (cancel,) = runner.argvs_matching("cancel")
+    assert cancel[2] == refused
+    assert runner.calls.index(cancel) < runner.calls.index(
+        runner.argvs_matching("launch", "--apply")[-1]
+    )
+    assert entry["status"] == "not_checked" and entry["error"] is None
+    assert entry["job_ids"] == [fresh]
+    assert entry["capacity_retries"] == 1
+    assert entry.get("interrupted_retries", 0) == (0 if manual_resume else 1)
+    assert _shards(entry) == {
+        previous: prior_state,
+        refused: "cancelled",
+        fresh: "done",
+    }
+
+
+@pytest.mark.parametrize(
+    ("status_present", "capacity_retries"),
+    [(True, 1), (False, 1), (False, 0)],
+    ids=["pending", "missing", "missing-retries-disabled"],
+)
+def test_capacity_retry_after_resuming_queued_corner(
+    tmp_path, monkeypatch, status_present, capacity_retries
+):
+    """A verified receipt identifies the queued job even before its first status."""
+    from test_sim_batch import (
+        _batch_request,
+        _FakeRunner,
+        _install_fake_batch_transport,
+        _sim_report,
+        _status,
+        _write_body,
+    )
+
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    _write_body(tmp_path)
+    _fleet_job_store(tmp_path)
+    request = _batch_request(tmp_path)
+    request["batch"].update(poll_timeout_s=0.25, poll_interval_s=0.01)
+    path = write_request(tmp_path, request)
+    jobs = []
+    cancelled = set()
+
+    def transport(argv, timeout):
+        if "launch" in argv and "--apply" in argv:
+            jobs.append(argv[3])
+        if argv[1] == "cancel-queued":
+            cancelled.add(argv[2])
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
+        if jobs and argv[-2].endswith(f"/{jobs[0]}/status.json"):
+            if jobs[0] in cancelled:
+                return fake_completed(_status("cancelled"))
+            if status_present:
+                return fake_completed('{"state":"pending"}')
+            return fake_completed(returncode=1, stderr="NoSuchKey")
+        return runner(argv, timeout)
+
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    out = str(tmp_path / "out")
+    paths = [str(path)]
+    initial = sim_set.run_sim_set(paths, outdir=out)["requests"][0]
+    (queued,) = jobs
+    assert initial["status"] == "error"
+    assert initial["job_ids"] == [queued]
+
+    resumed = sim_set.run_sim_set(
+        paths,
+        outdir=out,
+        resume=True,
+        capacity_wait_s=0.05,
+        capacity_retries=capacity_retries,
+        sleep=lambda _: None,
+    )
+    (entry,) = resumed["requests"]
+    if not capacity_retries:
+        assert entry["status"] == "error"
+        assert "capacity_retries" not in entry
+        assert jobs == [queued]
+        assert runner.argvs_matching("cancel") == []
+        return
+    assert entry["status"] == "not_checked" and entry["error"] is None
+    assert entry["capacity_retries"] == 1
+    _, fresh = jobs
+    (cancel,) = runner.argvs_matching("cancel")
+    assert cancel[2] == queued
+    assert runner.calls.index(cancel) < runner.calls.index(
+        runner.argvs_matching("launch", "--apply")[-1]
+    )
+    assert entry["job_ids"] == [fresh]
+    assert _shards(entry) == {queued: "cancelled", fresh: "done"}

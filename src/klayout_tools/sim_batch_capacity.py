@@ -35,7 +35,7 @@ Split out of :mod:`klayout_tools.sim_batch` (file-size ratchet):
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .sim_batch_contract import _CAPACITY_BACKOFF_BASE_S, _CAPACITY_BACKOFF_CAP_S
@@ -100,10 +100,13 @@ class CapacityWaitObserved:
     """What a job waited through for capacity: ``waited_s`` is the backoff
     sleep that elapsed after retryable capacity refusals and ``attempts`` the
     re-launches that followed those sleeps. Both are zero when the first
-    launch succeeded."""
+    launch succeeded. ``allocated`` (issue #9993) is whether the provisioner's
+    launch summary confirmed an instance; the submit receipt records it. It is
+    provenance of the launch, not of the wait, so it never affects equality."""
 
     waited_s: float = 0.0
     attempts: int = 0
+    allocated: bool = field(default=False, compare=False)
 
 
 @dataclass
@@ -118,8 +121,8 @@ class CapacityWaitTally:
         self.waited_s += seconds
         self.attempts += 1
 
-    def observed(self) -> CapacityWaitObserved:
-        return CapacityWaitObserved(self.waited_s, self.attempts)
+    def observed(self, allocated: bool = False) -> CapacityWaitObserved:
+        return CapacityWaitObserved(self.waited_s, self.attempts, allocated)
 
 
 class CapacityWaitLedger:

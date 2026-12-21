@@ -49,8 +49,8 @@ def test_stuck_member_becomes_not_launched_entry(tmp_path, monkeypatch):
     assert "job-stuck" in stuck["error"]["message"]
     assert "cancel or attach" not in stuck["error"]["message"]
     assert "klt sim --job-status job-stuck" in stuck["error"]["message"]
-    assert "--attach job-stuck" in stuck["error"]["message"]
-    assert "--attach <batch-shards.json>" in stuck["error"]["message"]
+    assert "klt sim --cancel job-stuck" in stuck["error"]["message"]
+    assert "--attach" not in stuck["error"]["message"]
     assert stuck["job_ids"] == ["job-stuck"]
     assert report["status"] == "error"
     manifest = json.loads((tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text())
@@ -139,7 +139,8 @@ def test_never_launching_job_ends_unstarted_members_as_not_launched(
         assert "job-stuck" in entry["error"]["message"]
         assert "cancel or attach" not in entry["error"]["message"]
         assert "klt sim --job-status job-stuck" in entry["error"]["message"]
-        assert "--attach <batch-shards.json>" in entry["error"]["message"]
+        assert "klt sim --cancel job-stuck" in entry["error"]["message"]
+        assert "--attach" not in entry["error"]["message"]
         assert entry["job_ids"] == []
         assert "expected_report" not in entry
     assert report["status"] == "error"
@@ -377,6 +378,35 @@ def test_single_member_set_stuck(tmp_path, monkeypatch):
     finally:
         release.set()
     assert report["requests"][0]["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
+
+
+def test_retries_off_neither_cancels_nor_resubmits_a_stuck_member(
+    tmp_path, monkeypatch
+):
+    """Issue #9993: the default (no ``--capacity-retries``) is unchanged -- one
+    run, the ``not_launched`` entry, and nothing withdraws the queued job."""
+    _fast_poll(monkeypatch)
+    paths = _write_set(tmp_path, 1)
+    release = threading.Event()
+    cancelled: list[str] = []
+
+    def cancel(path, job_id):
+        cancelled.append(job_id)
+
+    try:
+        report = sim_set.run_sim_set(
+            paths,
+            outdir=str(tmp_path / "out"),
+            run=_stuck_run(release, "req0"),
+            capacity_wait_s=0.05,
+            cancel=cancel,
+        )
+    finally:
+        release.set()
+    (entry,) = report["requests"]
+    assert entry["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
+    assert "capacity_retries" not in entry
+    assert cancelled == []
 
 
 def test_keyboard_interrupt_mid_set_emits_partial_envelope(tmp_path, monkeypatch):
