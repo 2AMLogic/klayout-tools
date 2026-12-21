@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from klayout_tools import sim, sim_batch_pdk
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
@@ -37,7 +38,7 @@ _OTHER_SHA = "b" * 64
 def _gated_run(tmp_path, monkeypatch, *, pin, tree, enforced, worker_sha=_WORKER_SHA):
     """One batch job under the gate. ``tree``: the local PDK tree's stamp text
     (``None`` for no local tree at all)."""
-    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "missing-install"))
+    scrub_pdk_search_space(monkeypatch)
     request = {"netlist": "body.spice", "models": {"pdk": "sky130A"}}
     if tree is not None:
         request = _local_pdk(tmp_path, monkeypatch, tree)
