@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -290,8 +291,11 @@ def test_batch_set_dry_run_ignores_a_bad_default(tmp_path, monkeypatch, capsys):
     assert not outdir.exists()
 
 
+@pytest.mark.parametrize(
+    ("state", "exit_code"), [("done", 0), ("cancelled", 4), ("running", 4)]
+)
 def test_batch_set_collection_validates_only_members_that_will_launch(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, state, exit_code
 ):
     fleet = _install_and_fleet(monkeypatch)
     monkeypatch.setattr(
@@ -308,6 +312,14 @@ def test_batch_set_collection_validates_only_members_that_will_launch(
     assert (outdir / "deck" / sb.BATCH_SHARDS_FILENAME).is_file()
     original_jobs = set(fleet.specs)
     assert len(original_jobs) == 2
+    assert set(original["job_ids"]) == original_jobs
+    original_ids = original["job_ids"]
+    if state != "done":
+        fleet.statuses[original_ids[1]] = {"state": state}
+    submit = Mock(wraps=fleet.submit)
+    launch = Mock(wraps=fleet.launch)
+    monkeypatch.setattr(sb, "submit_job", submit)
+    monkeypatch.setattr(sb, "launch_job", launch)
 
     monkeypatch.setenv(_ENV, "bad")
     assert main([*args, str(fresh), "--collect-partial"]) == 1
@@ -318,10 +330,18 @@ def test_batch_set_collection_validates_only_members_that_will_launch(
     assert set(fleet.specs) == original_jobs
     assert not (outdir / "fresh").exists()
 
-    assert main([*args, "--collect-partial"]) == 0
+    assert main([*args, "--collect-partial"]) == exit_code
     collected = json.loads(capsys.readouterr().out)["requests"][0]
-    assert collected["job_ids"] == original["job_ids"]
+    assert collected["job_ids"] == original_ids
+    assert {shard["job_id"]: shard["last_state"] for shard in collected["shards"]} == {
+        original_ids[0]: "done",
+        original_ids[1]: state,
+    }
+    manifest = json.loads((outdir / "set-manifest.json").read_text())
+    assert manifest["requests"][0]["job_ids"] == original_ids
     assert set(fleet.specs) == original_jobs
+    submit.assert_not_called()
+    launch.assert_not_called()
 
 
 _COMMAND_UNIT = {"id": "u1", "argv": ["sh", "-c", "true"]}

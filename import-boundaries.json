@@ -972,6 +972,8 @@
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
+        "klayout_tools.pdk_stackup_gf180mcu",
+        "klayout_tools.pdk_stackup_sky130",
         "klayout_tools.pdk_store",
         "klayout_tools.pdk_top_metal_floors"
       ]
@@ -1195,6 +1197,7 @@
         "klayout_tools._netlist_purge",
         "klayout_tools._openroad_engine",
         "klayout_tools._openroad_io",
+        "klayout_tools._openroad_io_delay",
         "klayout_tools._openroad_logs",
         "klayout_tools._openroad_mount_hint",
         "klayout_tools._openroad_process",
@@ -1432,6 +1435,7 @@
         "klayout_tools.sim_batch_progress",
         "klayout_tools.sim_batch_netlist",
         "klayout_tools.sim_batch_receipt",
+        "klayout_tools.sim_batch_verified_input",
         "klayout_tools.sim_batch_version_remedy",
         "klayout_tools.sim_batch_runner_version",
         "klayout_tools.sim_batch_warn",
@@ -1544,6 +1548,7 @@
         "klayout_tools.sim_set",
         "klayout_tools.sim_set_member",
         "klayout_tools.sim_set_runtime",
+        "klayout_tools.sim_set_tracker",
         "klayout_tools.sim_settled",
         "klayout_tools.sim_slug",
         "klayout_tools.sim_slope_band",

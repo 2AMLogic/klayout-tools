@@ -44,6 +44,11 @@
             "minimum": 1,
             "description": "How many --retry-interrupted resumes the member used (issue #9310). Present only when at least one was used."
           },
+          "capacity_retries": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many --capacity-retries re-submits the set spent on the member, whether it then finished, failed or ended not_launched (issue #9993). Present only when at least one was spent."
+          },
           "shards": {
             "type": "array",
             "items": {
