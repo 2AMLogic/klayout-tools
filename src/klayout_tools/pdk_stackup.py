@@ -39,6 +39,23 @@ So this module layers two sources, and says per field which is which:
   published, open, non-NDA'd source it was transcribed from (see
   :data:`_SKY130_STACKUP`).
 
+Per-variant, not per-family (issue #10063)
+------------------------------------------
+
+A family prefix is not one stack. open_pdks builds ``sky130A`` and ``sky130B``
+with different BEOLs (``sky130B`` adds the ReRAM module, thickening ``via1`` from
+0.27 to 0.565 µm and lifting met2-met5 by 0.295 µm), and the four gf180mcu
+variants ship 3, 4, 5 and 5 routing metals. So the curated geometry is keyed by
+**resolved variant** first: :data:`_VARIANT_STACKUPS` maps each of the six curated
+variants to the table transcribed from that variant's own
+``libs.tech/magic/<variant>.tech``. A same-family name with no table of its own -- an
+install literally named ``sky130`` or ``gf180mcu``, or a future ``sky130C`` -- falls
+back to the family's default table (:data:`_STACKUPS`: ``sky130A``'s and
+``gf180mcuD``'s geometry), exactly as every variant was resolved before, and the
+report says so in ``warnings``. The family level is kept for
+:func:`supported_families`, the uncurated-family error message and :func:`substrate`,
+which is the same for every variant of a family.
+
 An install whose family has no curated table entry raises
 :class:`PdkStackupError` rather than emitting a partial stack — a stackup with no z
 axis is not a usable field-solver input, and emitting one silently would be worse.
@@ -115,15 +132,19 @@ _THICKNESS_ABS_TOL = 1e-9
 # here is NDA'd, and nothing here is guessed -- each entry names its source.
 # --------------------------------------------------------------------------- #
 
-#: sky130 BEOL stack-up.
+#: sky130A BEOL stack-up -- and the sky130 family default.
 #:
 #: **Elevation/thickness source** — ``libs.tech/magic/sky130A.tech``, the
 #: ``height <types> <z0> <thickness>`` stanza of the ``cifoutput``-adjacent 3D
-#: section (lines 5043-5072 of the ``open_pdks f6eeac7`` build; the same
-#: stanza is present in every open_pdks sky130A/sky130B build). open_pdks is
-#: efabless's own published, Apache-2.0, non-NDA sky130 distribution, and this
-#: is the elevation table magic itself uses for 3D extraction, so it is the
-#: authoritative open statement of the sky130 z axis. Transcribed verbatim:
+#: section (lines 5051-5069 of the ``open_pdks f6eeac7`` build). This is the
+#: ``sky130A`` table: it is also what an install literally named ``sky130``
+#: and any other same-family variant without a table of its own resolve to.
+#: It is *not* sky130B's stack -- that variant's ``-DRERAM`` build has its
+#: own, different stanza (:data:`_SKY130B_STACKUP`, issue #10063).
+#: open_pdks is efabless's own published, Apache-2.0, non-NDA sky130
+#: distribution, and this is the elevation table magic itself uses for 3D
+#: extraction, so it is the authoritative open statement of the sky130 z
+#: axis. Transcribed verbatim:
 #:
 #:     height allli   0.9361 0.10     height v3     3.6311 0.39
 #:     height mcon    1.0361 0.34     height allm4  4.0211 0.845
@@ -184,6 +205,8 @@ _THICKNESS_ABS_TOL = 1e-9
 #: layer could be stated here.
 _SKY130_STACKUP: dict[str, Any] = {
     "family": "sky130",
+    # The resolved variant whose own files this table was transcribed from.
+    "variant": "sky130A",
     "description": "sky130 BEOL stack-up (local interconnect through met5)",
     "variant_prefixes": ("sky130",),
     "references": [
@@ -285,18 +308,167 @@ _SKY130_STACKUP: dict[str, Any] = {
     ],
 }
 
-#: gf180mcu BEOL stack-up (issue #1616).
+#: sky130B BEOL stack-up (issue #10063): sky130A with the ReRAM module.
+#:
+#: open_pdks builds ``sky130B`` with ``-DRERAM`` (upstream
+#: ``sky130/Makefile.in``; the define itself is not part of the installed
+#: tree), which inserts the ReRAM between met1 and met2 (magic ``reram``,
+#: ``calma RERAM 201 20`` at ``sky130B.tech`` line 4045). That is a
+#: physically different BEOL from sky130A's, and until issue #10063 this
+#: module reported sky130A's elevations for it.
+#:
+#: **Elevation/thickness source** — ``sky130B/libs.tech/magic/sky130B.tech``,
+#: the same ``height <types> <z0> <thickness>`` stanza, lines 5078-5096 of
+#: the ``open_pdks f6eeac7`` build (re-verified 2026-12-21 against a real
+#: ciel-fetched ``sky130B``). Transcribed verbatim:
+#:
+#:     height allli   0.9361 0.10     height v3     3.9261 0.39
+#:     height mcon    1.0361 0.34     height allm4  4.3161 0.845
+#:     height allm1   1.3761 0.36     height v4     5.1611 0.505
+#:     height v1      1.7361 0.565    height allm5  5.6661 1.26
+#:     height allm2   2.3011 0.36
+#:     height v2      2.6611 0.42
+#:     height allm3   3.0811 0.845
+#:
+#: Against :data:`_SKY130_STACKUP`: ``li1``/``mcon``/``met1`` are identical,
+#: ``v1`` keeps its z0 (1.7361) but is 0.565 um thick instead of 0.27, and
+#: ``allm2``..``allm5``/``v2``..``v4`` are lifted by exactly that 0.295 um
+#: with unchanged thicknesses (asserted pairwise in
+#: ``tests/test_pdk_stackup.py``). The stanza's MIM-capacitor entries move
+#: by the same 0.295 um (``mimcap`` 2.4661 -> 2.7611), which corroborates
+#: the shift; they are not routing layers and are not transcribed. Contiguous
+#: by construction, like sky130A's.
+#:
+#: **Dielectric names/materials source** — the film names and order of
+#: ``sky130B/libs.tech/klayout/tech/xsect/sky130.xs``, with one caveat that
+#: matters here: that script is byte-identical to sky130A's (``diff`` clean
+#: at ``f6eeac7``) and still states ``ild3_thickness = 0.27 + m1_thickness``
+#: -- the ReRAM-era via1 is **not** modelled in the XSection script. So the
+#: slab *boundaries* below come from the magic ``height`` stanza alone, and
+#: the script supplies only names and order. The ReRAM module itself is not
+#: a routing layer of this stack and is not modelled.
+#:
+#: **GDS layer/datatype source** — ``sky130B/libs.tech/klayout/tech/sky130B.map``,
+#: byte-identical to ``sky130A.map`` (``diff`` clean at ``f6eeac7``), so the
+#: mapping is the one :data:`_SKY130_STACKUP` cites.
+#:
+#: **Permittivity source** — the family's 3.9, corroborated against
+#: ``sky130B.tech``'s own ``defaultareacap`` coefficients (its first
+#: "Nominal capacitances" block, lines 5331-5469) at sky130B's own
+#: elevations:
+#:
+#:     defaultareacap allli  locali  36.99  @ z0 0.9361  ->  ε_r = 3.91
+#:     defaultareacap allm1  metal1  25.78  @ z0 1.3761  ->  ε_r = 4.01
+#:     defaultareacap allm2  metal2  14.73  @ z0 2.3011  ->  ε_r = 3.83
+#:     defaultareacap allm3  metal3  11.19  @ z0 3.0811  ->  ε_r = 3.89
+#:     defaultareacap allm4  metal4   7.84  @ z0 4.3161  ->  ε_r = 3.82
+#:     defaultareacap allm5  metal5   5.99  @ z0 5.6661  ->  ε_r = 3.83
+#:
+#: (``ε_r = C_area · z0 / ε0``; re-derived in ``tests/test_pdk_stackup.py``.)
+#: Read against sky130A's elevations, the same coefficients imply an ε_r
+#: 6.8-14.4% below 3.9, so they corroborate the 0.295 um shift itself.
+#: The passivation nitride's ε_r and every loss tangent stay ``null`` for
+#: the reasons :data:`_SKY130_STACKUP` gives.
+#:
+#: **Not curated here: via1 resistance.** sky130B doubles via1's per-cut
+#: resistance in its magic tech file (``contact m2c 9000``, line 5160, vs
+#: ``4500`` at ``sky130A.tech`` line 5133), but this module derives
+#: ``via_resistance_ohm`` live from the tech LEFs -- and there the doubling
+#: is a *corner*: ``sky130_fd_sc_hd__nom.tlef`` states ``RESISTANCE 4.50``
+#: (line 138, identical to sky130A's) while
+#: ``sky130_fd_sc_hd__rram__nom.tlef`` states ``9.00`` (line 138).
+#: ``--corner rram__nom`` reports it. No resistance is transcribed into
+#: this table.
+_SKY130B_STACKUP: dict[str, Any] = {
+    "family": "sky130",
+    "variant": "sky130B",
+    "description": (
+        "sky130B BEOL stack-up (local interconnect through met5, ReRAM via1)"
+    ),
+    "variant_prefixes": ("sky130",),
+    "references": [
+        "open_pdks f6eeac7 <PDK_ROOT>/sky130B/libs.tech/magic/sky130B.tech"
+        " -- `height <types> <z0_um> <thickness_um>` stanza, lines 5078-5096"
+        " (elevation, thickness) and the first `defaultareacap` block, lines"
+        " 5331-5469 (permittivity corroboration)",
+        "open_pdks f6eeac7 <PDK_ROOT>/sky130B/libs.tech/klayout/tech/xsect/sky130.xs"
+        " -- process section (dielectric film names/order only; the script is"
+        " byte-identical to sky130A's and does not model the ReRAM via1)",
+        "open_pdks f6eeac7 <PDK_ROOT>/sky130B/libs.tech/klayout/tech/sky130B.map"
+        " -- GDS layer/datatype per routing and cut layer (byte-identical to"
+        " sky130A.map)",
+    ],
+    # z = 0 is the top of the silicon substrate; every elevation below is in
+    # micrometres above that origin, the same as _SKY130_STACKUP.
+    "substrate": _SKY130_STACKUP["substrate"],
+    # (name, kind, lef_layer, gds_layer, material, z0_um, thickness_um)
+    "conductors": [
+        ("li1", "conductor", "li1", "67/20", "titanium nitride", 0.9361, 0.10),
+        ("mcon", "via", "mcon", "67/44", "tungsten", 1.0361, 0.34),
+        ("met1", "conductor", "met1", "68/20", "aluminium", 1.3761, 0.36),
+        ("via", "via", "via", "68/44", "tungsten", 1.7361, 0.565),
+        ("met2", "conductor", "met2", "69/20", "aluminium", 2.3011, 0.36),
+        ("via2", "via", "via2", "69/44", "tungsten", 2.6611, 0.42),
+        ("met3", "conductor", "met3", "70/20", "aluminium", 3.0811, 0.845),
+        ("via3", "via", "via3", "70/44", "tungsten", 3.9261, 0.39),
+        ("met4", "conductor", "met4", "71/20", "aluminium", 4.3161, 0.845),
+        ("via4", "via", "via4", "71/44", "tungsten", 5.1611, 0.505),
+        ("met5", "conductor", "met5", "72/20", "aluminium", 5.6661, 1.26),
+    ],
+    # (name, material, z0_um, z1_um, permittivity, note)
+    #
+    # The same slab sequence as _SKY130_STACKUP, shifted from ild3 up: each
+    # boundary is the `height` z0 of the conductor that starts there.
+    "dielectrics": [
+        ("pmd", "borophosphosilicate glass (BPSG)", 0.0, 0.9361, 3.9, None),
+        ("ild2", "silicon dioxide", 0.9361, 1.3761, 3.9, None),
+        (
+            "ild3",
+            "silicon dioxide",
+            1.3761,
+            2.3011,
+            3.9,
+            "spans met1 (1.3761-1.7361) and the 0.565 um ReRAM-era via1"
+            " (1.7361-2.3011), so it is 0.925 um thick where sky130A's ild3"
+            " is 0.63 um; the boundary is the magic `height` stanza's"
+            " `allm2` z0, not the XSection script's ild3_thickness (see the"
+            " curated-table provenance note)",
+        ),
+        ("ild4", "silicon dioxide", 2.3011, 3.0811, 3.9, None),
+        ("ild5", "silicon dioxide", 3.0811, 4.3161, 3.9, None),
+        ("ild6", "silicon dioxide", 4.3161, 5.6661, 3.9, None),
+        (
+            "passivation",
+            "silicon nitride",
+            5.6661,
+            7.5261,
+            None,
+            "spans the met5 level (5.6661-6.9261) plus the 0.6 um nitride"
+            " overcoat above it -- _SKY130_STACKUP's `passivation` slab"
+            " lifted 0.295 um with the met5 beneath it, with the same"
+            " conformal-deposit approximation and the same unstated"
+            " permittivity",
+        ),
+    ],
+}
+
+#: gf180mcuD BEOL stack-up (issue #1616) -- and the gf180mcu family default.
 #:
 #: **Elevation/thickness source** — ``libs.tech/magic/gf180mcuD.tech``
-#: (verified against a real ``volare``-fetched ``gf180mcuD``; the same
-#: filename pattern and ``height`` stanza is present, byte-for-byte on the
-#: BEOL entries, in every open_pdks gf180mcuA/B/C/D build). This is
+#: (verified against a real ``volare``-fetched ``gf180mcuD``). This is
 #: GlobalFoundries/Google's own published, Apache-2.0, non-NDA gf180mcu
 #: distribution -- the same open_pdks tree ``_SKY130_STACKUP`` cites -- and
 #: this is the elevation table magic itself uses for 3D extraction, so it is
 #: the authoritative open statement of the gf180mcu z axis. Transcribed
 #: verbatim (lines 3279-3287 of the ``open_pdks f6eeac7`` build; re-verified
 #: 2026-10-16, identical ``height`` stanzas to the prior ``c6d73a3`` build):
+#:
+#: This is the ``gf180mcuD`` table. ``gf180mcuC``'s ``height`` block is
+#: identical to it (:data:`_GF180MCUC_STACKUP` cites C's own file), but
+#: ``gf180mcuA`` and ``gf180mcuB`` stop at ``allm3`` and ``allm4`` and have
+#: their own tables -- the stanza is *not* common to all four variants
+#: (issue #10063). An install literally named ``gf180mcu``, and any other
+#: same-family variant without a table of its own, resolve to this one.
 #:
 #:     height allm1  1.23  0.55      height allm4  4.68  0.55
 #:     height via    1.78  0.60      height via4   5.23  0.60
@@ -376,8 +548,28 @@ _SKY130_STACKUP: dict[str, Any] = {
 #: origin-inconsistency problem sky130's FEOL entries have (see
 #: ``_SKY130_STACKUP``'s own "Deliberately out of scope" note) -- they are
 #: not transcribed here.
+#
+#: Dielectric notes shared by the gf180mcu variant tables (issue #10063):
+#: the same pre-metal-dielectric caveat at the bottom of every variant's
+#: stack, and the same "ends at the top metal, no invented overcoat" rule
+#: for the five-metal top slab that ``gf180mcuC`` and ``gf180mcuD`` share.
+_GF180MCU_PMD_NOTE = (
+    "material name is a generic pre-metal-dielectric assumption --"
+    " no XSection script or comparable open gf180mcu source states"
+    " it (see the curated-table provenance note)"
+)
+_GF180MCU_MET5_SLAB_NOTE = (
+    "spans only the met5 level (5.83-6.8325); unlike"
+    " _SKY130_STACKUP's top `passivation` slab, this does not"
+    " extend over a passivation/overglass overcoat -- no open"
+    " gf180mcu source states one's thickness, and this module never"
+    " invents an unstated elevation"
+)
+
 _GF180MCU_STACKUP: dict[str, Any] = {
     "family": "gf180mcu",
+    # The resolved variant whose own files this table was transcribed from.
+    "variant": "gf180mcuD",
     "description": (
         "gf180mcu BEOL stack-up (metal1 through metal5, no local interconnect)"
     ),
@@ -453,40 +645,258 @@ _GF180MCU_STACKUP: dict[str, Any] = {
     # _SKY130_STACKUP's dielectrics satisfy (asserted in
     # tests/test_pdk_stackup.py).
     "dielectrics": [
-        (
-            "pmd",
-            "silicon dioxide",
-            0.0,
-            1.23,
-            4.0,
-            "material name is a generic pre-metal-dielectric assumption --"
-            " no XSection script or comparable open gf180mcu source states"
-            " it (see the curated-table provenance note)",
-        ),
+        ("pmd", "silicon dioxide", 0.0, 1.23, 4.0, _GF180MCU_PMD_NOTE),
         ("ild2", "silicon dioxide", 1.23, 2.38, 4.0, None),
         ("ild3", "silicon dioxide", 2.38, 3.53, 4.0, None),
         ("ild4", "silicon dioxide", 3.53, 4.68, 4.0, None),
         ("ild5", "silicon dioxide", 4.68, 5.83, 4.0, None),
+        ("ild6", "silicon dioxide", 5.83, 6.8325, 4.0, _GF180MCU_MET5_SLAB_NOTE),
+    ],
+}
+
+#: gf180mcuA (3 metal levels), gf180mcuB (4) and gf180mcuC (5) BEOL
+#: stack-ups (issue #10063).
+#:
+#: The four open_pdks gf180mcu variants do not share one BEOL: A stops at
+#: ``Metal3``, B at ``Metal4``, and C and D both reach ``Metal5``. Their
+#: magic ``height`` stanzas are prefixes of one another -- the same
+#: ``allm1 1.23 0.55`` / ``via 1.78 0.60`` figures throughout, one more
+#: metal+via pair per variant -- and each table below is transcribed from
+#: its own variant's file:
+#:
+#: ============  ======  ======================================
+#: variant       metals  ``libs.tech/magic/<variant>.tech``
+#: ============  ======  ======================================
+#: ``gf180mcuA``  3       lines 3030-3034
+#: ``gf180mcuB``  4       lines 3118-3124
+#: ``gf180mcuC``  5       lines 3279-3287
+#: ``gf180mcuD``  5       lines 3279-3287 (:data:`_GF180MCU_STACKUP`)
+#: ============  ======  ======================================
+#:
+#: (open_pdks ``f6eeac7`` build, re-verified 2026-12-21 against real
+#: ciel-fetched installs; C's and D's ``height`` blocks are ``diff``-clean
+#: against each other.) Until issue #10063 every variant was reported with
+#: D's five-metal table, emitting ``met4``/``met5`` levels that do not exist
+#: in gf180mcuA or gf180mcuB.
+#:
+#: **Which routing layers exist** is read from the ``height`` stanza and the
+#: tech-LEF inventory, never from the GDS layer map: every variant's
+#: ``<variant>-GDS.tech`` carries the same ``calma`` statements at lines
+#: 379-411 (all four files ``diff``-clean against D's), upper metals
+#: included, so the map alone cannot tell A from D.
+#:
+#: **Dielectrics** -- the same rule as :data:`_GF180MCU_STACKUP` (boundaries
+#: induced from the stanza's own contiguity; ``ildN`` spans ``met(N-1)`` and
+#: the via above it). For A and B the top slab is therefore ``ild4``
+#: (3.53-4.08) and ``ild5`` (4.68-5.23): the stack ends at the top curated
+#: conductor, with no via above it and no invented overcoat.
+#:
+#: **Top-metal thickness, magic vs. tech LEF** -- the two published numbers
+#: disagree on every variant, most sharply on A, and the split is the one
+#: :data:`THICKNESS_SOURCES` describes:
+#:
+#: ===========  ======  ==================  ===============================
+#: variant      magic   nominal tech LEF   ``..._mcu7t5v0__nom.tlef`` line
+#: ===========  ======  ==================  ===============================
+#: gf180mcuA    0.55    3.035 (``Metal3``)  201
+#: gf180mcuB    0.55    1.19  (``Metal4``)  254
+#: gf180mcuC    1.0025  0.99  (``Metal5``)  307
+#: gf180mcuD    1.0025  1.19  (``Metal5``)  306
+#: ===========  ======  ==================  ===============================
+#:
+#: (``libs.ref/gf180mcu_fd_sc_mcu7t5v0/techlef/``; ``Metal1``-``Metal(N-1)``
+#: are ``THICKNESS 0.54`` in every variant.) The magic value is the curated
+#: one -- it is the elevation-grid geometry -- and the LEF's is reported as
+#: ``lef_thickness_um`` with the existing curated-vs-LEF mismatch warning,
+#: or selected with ``--thickness tech-lef``. Nothing else is
+#: variant-specific: permittivity (4.0) is corroborated per variant against
+#: that variant's own ``defaultareacap`` rows, and the substrate is the
+#: family's.
+#:
+#: Those LEF figures are the GlobalFoundries standard-cell libraries'
+#: (``gf180mcu_fd_sc_mcu7t5v0`` and ``..._mcu9t5v0`` agree on all four
+#: variants). A real install also ships the OSU libraries
+#: (``gf180mcu_osu_sc_gp9t3v3``/``gp12t3v3``), whose tech LEFs state 0.54
+#: for A's ``Metal3`` and B's ``Metal4`` and 0.99 for D's ``Metal5`` (they
+#: agree with GF's on C). :func:`_reduce` reports the minimum across the
+#: libraries with its usual "disagree on THICKNESS" warning, so on such an
+#: install a top metal's ``lef_thickness_um`` is the lower of the two
+#: readings, not the foundry figure alone -- the existing cross-library
+#: rule, unchanged, and the reason the mismatch with the curated magic
+#: thickness must stay a warning rather than an error.
+_GF180MCUA_STACKUP: dict[str, Any] = {
+    "family": "gf180mcu",
+    "variant": "gf180mcuA",
+    "description": (
+        "gf180mcuA BEOL stack-up (metal1 through metal3, no local interconnect)"
+    ),
+    "variant_prefixes": ("gf180mcu",),
+    "references": [
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuA/libs.tech/magic/gf180mcuA.tech"
+        " -- `height <types> <z0_um> <thickness_um>` stanza, lines 3030-3034"
+        " (elevation, thickness) and the first (unconditioned) `variants ()`"
+        " `defaultareacap` block, lines 3252-3291 (permittivity corroboration)",
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuA/libs.tech/magic/gf180mcuA-GDS.tech"
+        " -- `calma <LAYER> <layer> <datatype>` statements, lines 379-411 (GDS"
+        " layer/datatype per routing and cut layer); the map is common to every"
+        " gf180mcu variant, so the three-metal inventory comes from the"
+        " `height` stanza, not from it; no KLayout XSection script exists, so"
+        " dielectric material names are a generic BEOL-oxide assumption (see"
+        " _GF180MCU_STACKUP)",
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuA/libs.ref/gf180mcu_fd_sc_mcu7t5v0/"
+        "techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef -- Metal3 THICKNESS 3.035,"
+        " line 201 (live-derived as lef_thickness_um, not curated)",
+    ],
+    "substrate": _GF180MCU_STACKUP["substrate"],
+    "conductors": [
+        ("met1", "conductor", "Metal1", "34/0", "aluminium", 1.23, 0.55),
+        ("via1", "via", "Via1", "35/0", "tungsten", 1.78, 0.60),
+        ("met2", "conductor", "Metal2", "36/0", "aluminium", 2.38, 0.55),
+        ("via2", "via", "Via2", "38/0", "tungsten", 2.93, 0.60),
+        ("met3", "conductor", "Metal3", "42/0", "aluminium", 3.53, 0.55),
+    ],
+    "dielectrics": [
+        ("pmd", "silicon dioxide", 0.0, 1.23, 4.0, _GF180MCU_PMD_NOTE),
+        ("ild2", "silicon dioxide", 1.23, 2.38, 4.0, None),
+        ("ild3", "silicon dioxide", 2.38, 3.53, 4.0, None),
         (
-            "ild6",
+            "ild4",
             "silicon dioxide",
-            5.83,
-            6.8325,
+            3.53,
+            4.08,
             4.0,
-            "spans only the met5 level (5.83-6.8325); unlike"
-            " _SKY130_STACKUP's top `passivation` slab, this does not"
-            " extend over a passivation/overglass overcoat -- no open"
-            " gf180mcu source states one's thickness, and this module never"
-            " invents an unstated elevation",
+            "spans only the met3 level (3.53-4.08): gf180mcuA's top metal, with"
+            " no via above it because the variant's `height` stanza ends at"
+            " `allm3`. Unlike _SKY130_STACKUP's top `passivation` slab it does"
+            " not extend over a passivation/overglass overcoat -- no open"
+            " gf180mcu source states one's thickness",
         ),
     ],
 }
 
-#: Every curated family, keyed by family name. Adding a family is a pure data
+_GF180MCUB_STACKUP: dict[str, Any] = {
+    "family": "gf180mcu",
+    "variant": "gf180mcuB",
+    "description": (
+        "gf180mcuB BEOL stack-up (metal1 through metal4, no local interconnect)"
+    ),
+    "variant_prefixes": ("gf180mcu",),
+    "references": [
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuB/libs.tech/magic/gf180mcuB.tech"
+        " -- `height <types> <z0_um> <thickness_um>` stanza, lines 3118-3124"
+        " (elevation, thickness) and the first (unconditioned) `variants ()`"
+        " `defaultareacap` block, lines 3350-3417 (permittivity corroboration)",
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuB/libs.tech/magic/gf180mcuB-GDS.tech"
+        " -- `calma <LAYER> <layer> <datatype>` statements, lines 379-411 (GDS"
+        " layer/datatype per routing and cut layer); the map is common to every"
+        " gf180mcu variant, so the four-metal inventory comes from the"
+        " `height` stanza, not from it; no KLayout XSection script exists, so"
+        " dielectric material names are a generic BEOL-oxide assumption (see"
+        " _GF180MCU_STACKUP)",
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuB/libs.ref/gf180mcu_fd_sc_mcu7t5v0/"
+        "techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef -- Metal4 THICKNESS 1.19,"
+        " line 254 (live-derived as lef_thickness_um, not curated)",
+    ],
+    "substrate": _GF180MCU_STACKUP["substrate"],
+    "conductors": [
+        ("met1", "conductor", "Metal1", "34/0", "aluminium", 1.23, 0.55),
+        ("via1", "via", "Via1", "35/0", "tungsten", 1.78, 0.60),
+        ("met2", "conductor", "Metal2", "36/0", "aluminium", 2.38, 0.55),
+        ("via2", "via", "Via2", "38/0", "tungsten", 2.93, 0.60),
+        ("met3", "conductor", "Metal3", "42/0", "aluminium", 3.53, 0.55),
+        ("via3", "via", "Via3", "40/0", "tungsten", 4.08, 0.60),
+        ("met4", "conductor", "Metal4", "46/0", "aluminium", 4.68, 0.55),
+    ],
+    "dielectrics": [
+        ("pmd", "silicon dioxide", 0.0, 1.23, 4.0, _GF180MCU_PMD_NOTE),
+        ("ild2", "silicon dioxide", 1.23, 2.38, 4.0, None),
+        ("ild3", "silicon dioxide", 2.38, 3.53, 4.0, None),
+        ("ild4", "silicon dioxide", 3.53, 4.68, 4.0, None),
+        (
+            "ild5",
+            "silicon dioxide",
+            4.68,
+            5.23,
+            4.0,
+            "spans only the met4 level (4.68-5.23): gf180mcuB's top metal, with"
+            " no via above it because the variant's `height` stanza ends at"
+            " `allm4`. Unlike _SKY130_STACKUP's top `passivation` slab it does"
+            " not extend over a passivation/overglass overcoat -- no open"
+            " gf180mcu source states one's thickness",
+        ),
+    ],
+}
+
+_GF180MCUC_STACKUP: dict[str, Any] = {
+    "family": "gf180mcu",
+    "variant": "gf180mcuC",
+    "description": (
+        "gf180mcuC BEOL stack-up (metal1 through metal5, no local interconnect)"
+    ),
+    "variant_prefixes": ("gf180mcu",),
+    "references": [
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuC/libs.tech/magic/gf180mcuC.tech"
+        " -- `height <types> <z0_um> <thickness_um>` stanza, lines 3279-3287"
+        " (elevation, thickness) and the first (unconditioned) `variants ()`"
+        " `defaultareacap` block, lines 3521-3622 (permittivity corroboration)",
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuC/libs.tech/magic/gf180mcuC-GDS.tech"
+        " -- `calma <LAYER> <layer> <datatype>` statements, lines 379-411 (GDS"
+        " layer/datatype per routing and cut layer); no KLayout XSection script"
+        " exists, so dielectric material names are a generic BEOL-oxide"
+        " assumption (see _GF180MCU_STACKUP)",
+        "open_pdks f6eeac7 <PDK_ROOT>/gf180mcuC/libs.ref/gf180mcu_fd_sc_mcu7t5v0/"
+        "techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef -- Metal5 THICKNESS 0.99,"
+        " line 307 (live-derived as lef_thickness_um, not curated)",
+    ],
+    # C's `height` block is identical to D's, so the curated geometry is too;
+    # the two variants differ only in the tech-LEF top-metal thickness, which
+    # is live-derived from each install's own LEF.
+    "substrate": _GF180MCU_STACKUP["substrate"],
+    "conductors": [
+        ("met1", "conductor", "Metal1", "34/0", "aluminium", 1.23, 0.55),
+        ("via1", "via", "Via1", "35/0", "tungsten", 1.78, 0.60),
+        ("met2", "conductor", "Metal2", "36/0", "aluminium", 2.38, 0.55),
+        ("via2", "via", "Via2", "38/0", "tungsten", 2.93, 0.60),
+        ("met3", "conductor", "Metal3", "42/0", "aluminium", 3.53, 0.55),
+        ("via3", "via", "Via3", "40/0", "tungsten", 4.08, 0.60),
+        ("met4", "conductor", "Metal4", "46/0", "aluminium", 4.68, 0.55),
+        ("via4", "via", "Via4", "41/0", "tungsten", 5.23, 0.60),
+        ("met5", "conductor", "Metal5", "81/0", "aluminium", 5.83, 1.0025),
+    ],
+    "dielectrics": [
+        ("pmd", "silicon dioxide", 0.0, 1.23, 4.0, _GF180MCU_PMD_NOTE),
+        ("ild2", "silicon dioxide", 1.23, 2.38, 4.0, None),
+        ("ild3", "silicon dioxide", 2.38, 3.53, 4.0, None),
+        ("ild4", "silicon dioxide", 3.53, 4.68, 4.0, None),
+        ("ild5", "silicon dioxide", 4.68, 5.83, 4.0, None),
+        ("ild6", "silicon dioxide", 5.83, 6.8325, 4.0, _GF180MCU_MET5_SLAB_NOTE),
+    ],
+}
+
+#: Every curated family, keyed by family name, with the table that an
+#: install named exactly after the family and any other same-family variant
+#: without a table of its own resolve to. Adding a family is a pure data
 #: change plus its own provenance block -- no logic below is family-specific.
 _STACKUPS: dict[str, dict[str, Any]] = {
     "gf180mcu": _GF180MCU_STACKUP,
     "sky130": _SKY130_STACKUP,
+}
+
+#: Every table with a specific resolved variant's own geometry, keyed by
+#: case-folded variant name (issue #10063). Built from each table's own
+#: ``variant`` -- the one place a curated variant is declared -- so adding a
+#: variant is its table plus its provenance block, and
+#: :func:`_resolve_table` needs no list of its own.
+_VARIANT_STACKUPS: dict[str, dict[str, Any]] = {
+    table["variant"].lower(): table
+    for table in (
+        _SKY130_STACKUP,
+        _SKY130B_STACKUP,
+        _GF180MCUA_STACKUP,
+        _GF180MCUB_STACKUP,
+        _GF180MCUC_STACKUP,
+        _GF180MCU_STACKUP,
+    )
 }
 
 
@@ -506,12 +916,17 @@ def supported_families() -> list[str]:
 
 
 def _resolve_family(variant: str) -> dict[str, Any]:
-    """Map a resolved variant name (``sky130A``) to its curated family table.
+    """Map a resolved variant name (``sky130A``) to its curated **family**
+    table -- the family's default geometry.
 
     Matching is by documented variant prefix rather than an exhaustive
-    variant list so a new same-family variant (a future ``sky130C``) is
-    covered without a code change, while a genuinely different process
-    (``gf180mcuD``, ``ihp-sg13g2``) still fails loudly.
+    variant list so a same-family name without a table of its own (a future
+    ``sky130C``, an install literally named ``gf180mcu``) is still covered
+    by that family's default table without a code change, while a genuinely
+    different process (``ihp-sg13g2``) still fails loudly. It is the
+    *fallback* behind :func:`_resolve_table`: a variant with its own table
+    (``sky130B``, ``gf180mcuA``) must never reach it, because a family
+    prefix is not one stack (issue #10063).
     """
     lowered = variant.lower()
     for table in _STACKUPS.values():
@@ -524,6 +939,23 @@ def _resolve_family(variant: str) -> dict[str, Any]:
         f" variant cannot be reported at all. Curated families:"
         f" {', '.join(supported_families())}"
     )
+
+
+def _resolve_table(variant: str) -> dict[str, Any]:
+    """Map a resolved variant name to the curated table that covers it.
+
+    A variant with a table transcribed from its own files (the six entries
+    of :data:`_VARIANT_STACKUPS`, matched case-folded) gets that table;
+    every other name falls back to its family's default table through
+    :func:`_resolve_family`. The caller tells the two apart with
+    :func:`_variant_table`, so the fallback is reported, never silent.
+    """
+    return _variant_table(variant) or _resolve_family(variant)
+
+
+def _variant_table(variant: str) -> dict[str, Any] | None:
+    """The curated table for exactly this resolved variant, else ``None``."""
+    return _VARIANT_STACKUPS.get(variant.lower())
 
 
 def substrate(variant: str) -> dict[str, Any]:
@@ -541,11 +973,12 @@ def substrate(variant: str) -> dict[str, Any]:
     and re-measure the whole stack to get it.
 
     ``variant`` may be a full variant name (``"sky130A"``) or a bare family
-    name (``"sky130"``); both resolve through the same documented
-    variant-prefix matching :func:`_resolve_family` applies, and an
-    uncurated family raises the same :class:`PdkStackupError`.
+    name (``"sky130"``); both resolve through :func:`_resolve_table`, and
+    since every variant table of a family carries that family's substrate
+    block, the result depends only on the family. An uncurated family raises
+    the same :class:`PdkStackupError`.
     """
-    table = _resolve_family(variant)
+    table = _resolve_table(variant)
     return {"family": table["family"], **table["substrate"]}
 
 
@@ -632,10 +1065,22 @@ def stackup(
 
     Resolves one PDK install/variant exactly as :func:`klayout_tools.pdk.find_pdk`
     does (same ``variant``/``root`` arguments, same :class:`PdkNotFoundError`
-    when nothing resolves), maps it to its curated family table (see the
-    module docstring for the curated-vs-derived split), and overlays the
-    live-derived electrical fields read out of the install's own tech LEFs at
-    the requested parasitic ``corner``.
+    when nothing resolves), selects the curated table for **that variant**
+    (:func:`_resolve_table`: an exact variant such as ``sky130B`` or
+    ``gf180mcuA`` gets the table transcribed from its own magic tech file;
+    any other same-family name falls back to the family's default and a
+    warning says so -- issue #10063), and overlays the live-derived
+    electrical fields read out of the same resolved install's own tech LEFs
+    at the requested parasitic ``corner``. Curated geometry and live LEF
+    overlay therefore always come from the one resolved variant.
+
+    A bare ``sky130`` or ``gf180mcu`` ``variant`` is an install *name*, not
+    an alias: it needs an install with exactly that resolved name and raises
+    :class:`PdkNotFoundError` otherwise, including against a ``root`` that
+    holds only suffixed variants. The variant selection itself (explicit
+    ``variant``, then ``$PDK``, then the first variant in sorted order at
+    the first matching root) is :func:`klayout_tools.pdk.find_pdk`'s and is
+    not changed here.
 
     Returns a dict matching the documented JSON schema (``docs/cli/pdk.md``)::
 
@@ -673,8 +1118,9 @@ def stackup(
 
     ``conductors``/``dielectrics`` are both emitted in ascending-z order, and
     ``dielectrics`` is a contiguous partition of z from the substrate surface
-    (``z0_um == 0``) to the top of the passivation, with conductors embedded
-    inside those slabs (see :data:`_SKY130_STACKUP`).
+    (``z0_um == 0``) to the top of the stack -- the passivation for sky130,
+    the variant's top metal for gf180mcu -- with conductors embedded inside
+    those slabs (see :data:`_SKY130_STACKUP`).
 
     ``thickness`` selects which of the two published film thicknesses drives
     the emitted geometry (``thickness_um`` and therefore ``z1_um``) --
@@ -698,7 +1144,7 @@ def stackup(
             f" expected one of {', '.join(THICKNESS_SOURCES)}"
         )
     info = find_pdk(variant=variant, root=root)
-    table = _resolve_family(info["variant"])
+    table = _resolve_table(info["variant"])
 
     libs_ref = info["assets"]["libs_ref"]
     all_sources = discover_tech_lefs(libs_ref) if libs_ref is not None else []
@@ -706,6 +1152,13 @@ def stackup(
     sources = [source for source in all_sources if source["corner"] == corner]
 
     warnings: list[str] = []
+    if _variant_table(info["variant"]) is None:
+        warnings.append(
+            f"no curated table for variant '{info['variant']}': reporting the"
+            f" {table['family']} family default geometry, transcribed from"
+            f" {table.get('variant', table['family'])}; its metal inventory and"
+            f" elevations may not match this variant"
+        )
     if not all_sources:
         warnings.append(
             "no tech LEF found under this install's libs.ref: thickness and"

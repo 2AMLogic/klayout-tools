@@ -1,10 +1,11 @@
 """Tests for `klt pdk stackup` (`klayout_tools.pdk_stackup`, issue #1609;
-gf180mcu curation, issue #1616).
+gf180mcu curation, issue #1616; per-variant tables, issue #10063).
 
 Two independently-checkable halves, matching the command's own curated-vs-
 derived split, for each curated family:
 
-1. **The curated table** (``_SKY130_STACKUP``/``_GF180MCU_STACKUP``) is
+1. **The curated table** (``_SKY130_STACKUP``/``_GF180MCU_STACKUP`` and the
+   variant tables beside them) is
    checked against the known-good figures published in the files its own
    provenance block cites — open_pdks' ``<variant>.tech`` ``height`` stanza,
    sky130's ``sky130.xs`` process section, gf180mcu's ``<variant>-GDS.tech``
@@ -339,6 +340,18 @@ _GF180MCU_MAGIC_TO_LAYER = {
     "allm5": "met5",
 }
 
+#: `(defaultareacap aF/um^2, height z0_um)` per metal from the same
+#: gf180mcuD.tech (the first, unconditioned `variants ()` "Nominal
+#: capacitances" block) -- the same rows, at the same elevations, in every
+#: gf180mcuA/B/C/D build for the metals each variant has.
+_GF180MCU_NOMINAL_AREACAP = [
+    (29.304, 1.23),  # defaultareacap allm1 metal1 29.304
+    (15.016, 2.38),  # defaultareacap allm2 metal2 15.016
+    (10.094, 3.53),  # defaultareacap allm3 metal3 10.094
+    (7.602, 4.68),  # defaultareacap allm4 metal4 7.602
+    (5.798, 5.83),  # defaultareacap allm5 metal5 5.798
+]
+
 
 def test_curated_gf180mcu_matches_published_magic_height_stanza():
     """Every curated conductor's elevation and thickness equals the figure
@@ -392,17 +405,7 @@ def test_curated_gf180mcu_has_no_local_interconnect_layer():
 
 @pytest.mark.parametrize(
     ("area_cap_af_per_um2", "z0_um"),
-    [
-        # `defaultareacap <types> <plane> <value>` lines from the same
-        # open_pdks gf180mcuD.tech the elevations come from (the first,
-        # unconditioned `variants ()` "Nominal capacitances" block), paired
-        # with the `height` z0 of the same conductor.
-        (29.304, 1.23),  # defaultareacap allm1 metal1 29.304
-        (15.016, 2.38),  # defaultareacap allm2 metal2 15.016
-        (10.094, 3.53),  # defaultareacap allm3 metal3 10.094
-        (7.602, 4.68),  # defaultareacap allm4 metal4 7.602
-        (5.798, 5.83),  # defaultareacap allm5 metal5 5.798
-    ],
+    _GF180MCU_NOMINAL_AREACAP,
 )
 def test_curated_gf180mcu_permittivity_is_corroborated_by_the_install(
     area_cap_af_per_um2, z0_um
@@ -450,6 +453,389 @@ def test_gf180mcu_stackup_json_reports_the_curated_stack(tmp_path):
     ild6 = _dielectric(report, "ild6")
     assert ild6["permittivity"] == 4.0
     assert ild6["z1_um"] == pytest.approx(6.8325)
+
+
+# --------------------------------------------------------------------------- #
+# 1c. Variant-level curated tables (issue #10063): sky130B's ReRAM via1
+# and the gf180mcuA/B/C/D BEOL metal-count split. A family prefix is not
+# one stack -- each of these variants has its own magic `height` stanza,
+# and each is asserted against an independent transcription of its own.
+# --------------------------------------------------------------------------- #
+
+#: The open_pdks ``sky130B.tech`` ``height`` stanza (lines 5078-5096 at
+#: ``f6eeac7``), transcribed independently of the module under test. Only
+#: ``v1`` and every level above it differ from sky130A's stanza: sky130B
+#: builds with ``-DRERAM``, inserting the ReRAM module between met1 and
+#: met2, which thickens via1 from 0.27 to 0.565 um and lifts met2-met5 and
+#: via2-via4 by exactly that 0.295 um.
+_MAGIC_HEIGHT_STANZA_SKY130B = {
+    "allli": (0.9361, 0.10),
+    "mcon": (1.0361, 0.34),
+    "allm1": (1.3761, 0.36),
+    "v1": (1.7361, 0.565),
+    "allm2": (2.3011, 0.36),
+    "v2": (2.6611, 0.42),
+    "allm3": (3.0811, 0.845),
+    "v3": (3.9261, 0.39),
+    "allm4": (4.3161, 0.845),
+    "v4": (5.1611, 0.505),
+    "allm5": (5.6661, 1.26),
+}
+
+#: The ReRAM via1 elevation shift: ``0.565 - 0.27``, the one number every
+#: sky130A-vs-sky130B difference below is expressed in.
+_RERAM_VIA1_SHIFT_UM = 0.295
+
+#: Per-variant gf180mcu facts, each transcribed independently of the module
+#: under test from the variant's own files at open_pdks ``f6eeac7``:
+#: ``libs.tech/magic/<variant>.tech`` (its ``height`` stanza and first
+#: nominal ``defaultareacap`` rows) and
+#: ``libs.ref/gf180mcu_fd_sc_mcu7t5v0/techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef``
+#: (the top metal's ``THICKNESS``). The four variants share the lower-metal
+#: elevations and differ in how many metals exist and how thick the tech
+#: LEF declares the top one.
+_GF180MCU_VARIANTS = {
+    "gf180mcuA": {
+        "table": "_GF180MCUA_STACKUP",
+        "metals": 3,
+        "stanza": {
+            "allm1": (1.23, 0.55),
+            "via": (1.78, 0.60),
+            "allm2": (2.38, 0.55),
+            "via2": (2.93, 0.60),
+            "allm3": (3.53, 0.55),
+        },
+        "top_lef": 3.035,  # tlef line 201 -- a thick top metal
+        "top_rpersq": 0.040,
+        "areacap": [(29.304, 1.23), (15.016, 2.38), (10.094, 3.53)],
+        "dielectrics": {"pmd", "ild2", "ild3", "ild4"},
+    },
+    "gf180mcuB": {
+        "table": "_GF180MCUB_STACKUP",
+        "metals": 4,
+        "stanza": {
+            "allm1": (1.23, 0.55),
+            "via": (1.78, 0.60),
+            "allm2": (2.38, 0.55),
+            "via2": (2.93, 0.60),
+            "allm3": (3.53, 0.55),
+            "via3": (4.08, 0.60),
+            "allm4": (4.68, 0.55),
+        },
+        "top_lef": 1.19,  # tlef line 254
+        "top_rpersq": 0.060,
+        "areacap": [(29.304, 1.23), (15.016, 2.38), (10.094, 3.53), (7.602, 4.68)],
+        "dielectrics": {"pmd", "ild2", "ild3", "ild4", "ild5"},
+    },
+    "gf180mcuC": {
+        "table": "_GF180MCUC_STACKUP",
+        "metals": 5,
+        "stanza": _GF180MCU_HEIGHT_STANZA,  # C's height block equals D's
+        "top_lef": 0.99,  # tlef line 307
+        "top_rpersq": 0.060,
+        "areacap": _GF180MCU_NOMINAL_AREACAP,
+        "dielectrics": {"pmd", "ild2", "ild3", "ild4", "ild5", "ild6"},
+    },
+    "gf180mcuD": {
+        "table": "_GF180MCU_STACKUP",
+        "metals": 5,
+        "stanza": _GF180MCU_HEIGHT_STANZA,
+        "top_lef": 1.19,  # tlef line 306
+        "top_rpersq": 0.060,
+        "areacap": _GF180MCU_NOMINAL_AREACAP,
+        "dielectrics": {"pmd", "ild2", "ild3", "ild4", "ild5", "ild6"},
+    },
+}
+
+#: GDS layer per gf180mcu level, from the ``calma`` statements every
+#: variant's ``<variant>-GDS.tech`` shares (lines 379-411): the map lists
+#: all five metals even on A/B, which is exactly why the metal inventory
+#: must come from the ``height`` stanza, not the GDS map.
+_GF180MCU_GDS = {
+    "met1": "34/0",
+    "via1": "35/0",
+    "met2": "36/0",
+    "via2": "38/0",
+    "met3": "42/0",
+    "via3": "40/0",
+    "met4": "46/0",
+    "via4": "41/0",
+    "met5": "81/0",
+}
+
+
+def _curated_conductors(table):
+    """``name -> (z0_um, thickness_um)`` for a curated table."""
+    return {
+        name: (z0, thickness)
+        for name, _kind, _lef, _gds, _material, z0, thickness in table["conductors"]
+    }
+
+
+def _expected_gf180mcu_names(metals):
+    names = []
+    for index in range(1, metals + 1):
+        if index > 1:
+            names.append(f"via{index - 1}")
+        names.append(f"met{index}")
+    return names
+
+
+def test_curated_sky130b_matches_its_own_published_magic_height_stanza():
+    """sky130B's curated conductors equal the figures open_pdks'
+    ``sky130B.tech`` publishes -- not sky130A's."""
+    assert _curated_conductors(pdk_stackup._SKY130B_STACKUP) == {
+        _MAGIC_TO_LAYER[magic]: values
+        for magic, values in _MAGIC_HEIGHT_STANZA_SKY130B.items()
+    }
+
+
+def test_curated_sky130b_conductor_stack_is_gap_free():
+    conductors = pdk_stackup._SKY130B_STACKUP["conductors"]
+    for (_n0, _k0, _l0, _g0, _m0, z0, thickness), nxt in zip(
+        conductors, conductors[1:], strict=False
+    ):
+        assert z0 + thickness == pytest.approx(nxt[5], abs=1e-9)
+
+
+def test_curated_sky130b_dielectrics_partition_the_stack():
+    dielectrics = pdk_stackup._SKY130B_STACKUP["dielectrics"]
+    assert dielectrics[0][2] == 0.0
+    for current, nxt in zip(dielectrics, dielectrics[1:], strict=False):
+        assert current[3] == pytest.approx(nxt[2], abs=1e-9)
+
+    for _n, _k, _l, _g, _m, z0, thickness in pdk_stackup._SKY130B_STACKUP["conductors"]:
+        containing = [
+            name
+            for name, _material, d0, d1, _eps, _note in dielectrics
+            if d0 <= z0 and z0 + thickness <= d1 + 1e-9
+        ]
+        assert len(containing) == 1, (z0, containing)
+
+
+def test_curated_sky130b_shifts_met2_through_met5_by_the_reram_via1_delta():
+    """sky130A and sky130B agree below via1; via1 is thicker; everything
+    from met2 up is lifted by exactly that thickening, with unchanged
+    film thicknesses."""
+    sky130a = _curated_conductors(pdk_stackup._SKY130_STACKUP)
+    sky130b = _curated_conductors(pdk_stackup._SKY130B_STACKUP)
+
+    assert list(sky130a) == list(sky130b)
+    for name in ("li1", "mcon", "met1"):
+        assert sky130b[name] == sky130a[name]
+
+    assert sky130b["via"][0] == sky130a["via"][0] == 1.7361
+    assert sky130b["via"][1] == 0.565
+    assert sky130b["via"][1] - sky130a["via"][1] == pytest.approx(
+        _RERAM_VIA1_SHIFT_UM, abs=1e-9
+    )
+
+    for name in ("met2", "via2", "met3", "via3", "met4", "via4", "met5"):
+        assert sky130b[name][0] - sky130a[name][0] == pytest.approx(
+            _RERAM_VIA1_SHIFT_UM, abs=1e-9
+        ), name
+        assert sky130b[name][1] == sky130a[name][1]
+
+
+def test_curated_sky130b_passivation_boundary_is_shifted_with_met5():
+    """The top dielectric boundary moves with met5: same 1.26 um met5
+    level and same 0.6 um nitride overcoat, both 0.295 um higher."""
+    sky130a = next(
+        e for e in pdk_stackup._SKY130_STACKUP["dielectrics"] if e[0] == "passivation"
+    )
+    sky130b = next(
+        e for e in pdk_stackup._SKY130B_STACKUP["dielectrics"] if e[0] == "passivation"
+    )
+    assert sky130b[2] == pytest.approx(5.6661)
+    assert sky130b[3] == pytest.approx(7.5261)
+    assert sky130b[2] - sky130a[2] == pytest.approx(_RERAM_VIA1_SHIFT_UM, abs=1e-9)
+    assert sky130b[3] - sky130a[3] == pytest.approx(_RERAM_VIA1_SHIFT_UM, abs=1e-9)
+    met5_top = 5.6661 + 1.26
+    assert sky130b[3] - met5_top == pytest.approx(0.6, abs=1e-9)
+    assert sky130b[4] is None  # ... and the nitride's ε_r is still unstated
+
+
+@pytest.mark.parametrize(
+    ("area_cap_af_per_um2", "z0_um"),
+    [
+        # `defaultareacap <types> <plane> <value>` lines from sky130B.tech's
+        # first "Nominal capacitances" block (lines 5331-5469), paired with
+        # sky130B's own `height` z0 of the same conductor.
+        (36.99, 0.9361),  # defaultareacap allli locali 36.99
+        (25.78, 1.3761),  # defaultareacap allm1 metal1 25.78
+        (14.73, 2.3011),  # defaultareacap allm2 metal2 14.73
+        (11.19, 3.0811),  # defaultareacap allm3 metal3 11.19
+        (7.84, 4.3161),  # defaultareacap allm4 metal4 7.84
+        (5.99, 5.6661),  # defaultareacap allm5 metal5 5.99
+    ],
+)
+def test_curated_sky130b_permittivity_is_corroborated_by_the_install(
+    area_cap_af_per_um2, z0_um
+):
+    """sky130B keeps the family's curated ε_r = 3.9, and its own area
+    capacitance coefficients at its own elevations imply it to within 3%."""
+    derived = area_cap_af_per_um2 * z0_um / pdk_stackup.VACUUM_PERMITTIVITY_AF_PER_UM
+    assert derived == pytest.approx(3.9, rel=0.03)
+
+
+@pytest.mark.parametrize(
+    ("area_cap_af_per_um2", "z0_sky130b", "z0_sky130a"),
+    [
+        (14.73, 2.3011, 2.0061),
+        (11.19, 3.0811, 2.7861),
+        (7.84, 4.3161, 4.0211),
+        (5.99, 5.6661, 5.3711),
+    ],
+)
+def test_sky130b_area_caps_corroborate_the_shift_itself(
+    area_cap_af_per_um2, z0_sky130b, z0_sky130a
+):
+    """The same coefficients are independent evidence for the shift: read
+    against sky130A's elevations they imply an ε_r 6-14% below the family
+    value, and only against sky130B's do they agree."""
+    eps0 = pdk_stackup.VACUUM_PERMITTIVITY_AF_PER_UM
+    assert area_cap_af_per_um2 * z0_sky130b / eps0 == pytest.approx(3.9, rel=0.03)
+    assert abs(area_cap_af_per_um2 * z0_sky130a / eps0 / 3.9 - 1.0) > 0.03
+
+
+def test_curated_sky130b_ild_permittivity_is_reported_as_3_9():
+    for name in ("pmd", "ild2", "ild3", "ild4", "ild5", "ild6"):
+        entry = next(
+            e for e in pdk_stackup._SKY130B_STACKUP["dielectrics"] if e[0] == name
+        )
+        assert entry[4] == 3.9
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_curated_gf180mcu_variant_matches_its_own_magic_height_stanza(variant):
+    """Every gf180mcu variant's curated conductors equal the figures its
+    own ``<variant>.tech`` publishes -- A stops at met3, B at met4."""
+    facts = _GF180MCU_VARIANTS[variant]
+    assert _curated_conductors(getattr(pdk_stackup, facts["table"])) == {
+        _GF180MCU_MAGIC_TO_LAYER[magic]: values
+        for magic, values in facts["stanza"].items()
+    }
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_curated_gf180mcu_variant_conductor_stack_is_gap_free(variant):
+    conductors = getattr(pdk_stackup, _GF180MCU_VARIANTS[variant]["table"])[
+        "conductors"
+    ]
+    for (_n0, _k0, _l0, _g0, _m0, z0, thickness), nxt in zip(
+        conductors, conductors[1:], strict=False
+    ):
+        assert z0 + thickness == pytest.approx(nxt[5], abs=1e-9)
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_curated_gf180mcu_variant_dielectrics_partition_the_stack(variant):
+    table = getattr(pdk_stackup, _GF180MCU_VARIANTS[variant]["table"])
+    dielectrics = table["dielectrics"]
+    assert dielectrics[0][2] == 0.0
+    for current, nxt in zip(dielectrics, dielectrics[1:], strict=False):
+        assert current[3] == pytest.approx(nxt[2], abs=1e-9)
+
+    for _n, _k, _l, _g, _m, z0, thickness in table["conductors"]:
+        containing = [
+            name
+            for name, _material, d0, d1, _eps, _note in dielectrics
+            if d0 <= z0 and z0 + thickness <= d1 + 1e-9
+        ]
+        assert len(containing) == 1, (z0, containing)
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_curated_gf180mcu_variant_top_dielectric_ends_at_the_top_metal(variant):
+    """The stack ends at the variant's own top metal: a routing layer
+    (never a via) is last, and the last slab's upper boundary is that
+    metal's top -- no unstated via or overcoat above it."""
+    table = getattr(pdk_stackup, _GF180MCU_VARIANTS[variant]["table"])
+    top = table["conductors"][-1]
+    assert top[1] == "conductor"
+    assert top[0] == f"met{_GF180MCU_VARIANTS[variant]['metals']}"
+    assert table["dielectrics"][-1][3] == pytest.approx(top[5] + top[6])
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_curated_gf180mcu_variant_gds_layers_follow_the_shared_calma_map(variant):
+    table = getattr(pdk_stackup, _GF180MCU_VARIANTS[variant]["table"])
+    assert {name: gds for name, _k, _l, gds, _m, _z, _t in table["conductors"]} == {
+        name: _GF180MCU_GDS[name]
+        for name in _expected_gf180mcu_names(_GF180MCU_VARIANTS[variant]["metals"])
+    }
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_curated_gf180mcu_variant_permittivity_is_corroborated_by_the_install(variant):
+    """Each variant's own nominal `defaultareacap` rows, at the shared
+    elevations, imply the curated ε_r = 4.0 to within 10%."""
+    for area_cap_af_per_um2, z0_um in _GF180MCU_VARIANTS[variant]["areacap"]:
+        derived = (
+            area_cap_af_per_um2 * z0_um / pdk_stackup.VACUUM_PERMITTIVITY_AF_PER_UM
+        )
+        assert derived == pytest.approx(4.0, rel=0.1)
+
+
+def test_curated_gf180mcu_c_and_d_share_geometry():
+    """C and D differ only in the tech-LEF top-metal thickness, which is
+    live-derived, never curated -- their curated tables are identical."""
+    assert (
+        pdk_stackup._GF180MCUC_STACKUP["conductors"]
+        == pdk_stackup._GF180MCU_STACKUP["conductors"]
+    )
+    assert [e[:5] for e in pdk_stackup._GF180MCUC_STACKUP["dielectrics"]] == [
+        e[:5] for e in pdk_stackup._GF180MCU_STACKUP["dielectrics"]
+    ]
+
+
+def test_curated_gf180mcu_variants_share_the_lower_metal_elevations():
+    """Each variant's conductor list is a prefix of the five-metal list:
+    the same met1/via1/met2 figures in A, B, C and D."""
+    fullest = _curated_conductors(pdk_stackup._GF180MCU_STACKUP)
+    for variant, facts in _GF180MCU_VARIANTS.items():
+        names = _expected_gf180mcu_names(facts["metals"])
+        assert list(_curated_conductors(getattr(pdk_stackup, facts["table"]))) == names
+        for name in names:
+            assert (
+                _curated_conductors(getattr(pdk_stackup, facts["table"]))[name]
+                == fullest[name]
+            ), (variant, name)
+
+
+@pytest.mark.parametrize(
+    "table_name",
+    [
+        "_SKY130_STACKUP",
+        "_SKY130B_STACKUP",
+        "_GF180MCU_STACKUP",
+        "_GF180MCUA_STACKUP",
+        "_GF180MCUB_STACKUP",
+        "_GF180MCUC_STACKUP",
+    ],
+)
+def test_curated_variant_tables_share_their_family_substrate(table_name):
+    """The substrate is family-level: every variant table carries exactly
+    its family's substrate block, so `substrate()` is unchanged."""
+    family = "sky130" if "SKY130" in table_name else "gf180mcu"
+    family_table = pdk_stackup._STACKUPS[family]
+    assert getattr(pdk_stackup, table_name)["substrate"] == family_table["substrate"]
+    assert getattr(pdk_stackup, table_name)["family"] == family
+
+
+def test_curated_variant_tables_cite_their_own_source_files():
+    """Each variant-specific table names its own variant's magic tech file
+    in its references, so `curated_source` never points at another
+    variant's file."""
+    for table_name, variant in (
+        ("_SKY130B_STACKUP", "sky130B"),
+        ("_GF180MCUA_STACKUP", "gf180mcuA"),
+        ("_GF180MCUB_STACKUP", "gf180mcuB"),
+        ("_GF180MCUC_STACKUP", "gf180mcuC"),
+    ):
+        references = " ".join(getattr(pdk_stackup, table_name)["references"])
+        assert f"/{variant}/libs.tech/magic/{variant}.tech" in references, table_name
+        assert "f6eeac7" in references  # ... and the pinned revision
 
 
 # --------------------------------------------------------------------------- #
@@ -710,6 +1096,548 @@ def test_future_same_family_variant_is_covered_by_prefix_match(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# 3. Variant resolution (issue #10063): the curated geometry and the live
+# tech-LEF overlay come from the *same* resolved variant, a bare selector
+# needs an install with that exact name, and the omitted-selector path
+# ($PDK, then first sorted variant) is unchanged.
+# --------------------------------------------------------------------------- #
+
+
+def _sky130_ab_install(root):
+    """sky130A and sky130B side by side. sky130B's tech LEFs mirror a real
+    install's: the `nom` corner's `via` still states 4.50 ohm per cut, and
+    a separate `rram__nom` corner (`sky130_fd_sc_hd__rram__nom.tlef`) states
+    the ReRAM module's 9.00."""
+    variant_dirs = {}
+    for variant in ("sky130A", "sky130B"):
+        variant_dir = _make_install(root, variant)
+        for corner in ("min", "nom", "max"):
+            _write_tech_lef(
+                variant_dir, "sky130_fd_sc_hd", corner, _sky130_layers(corner)
+            )
+        variant_dirs[variant] = variant_dir
+    _write_tech_lef(
+        variant_dirs["sky130B"],
+        "sky130_fd_sc_hd",
+        "rram__nom",
+        _sky130_layers("nom").replace("RESISTANCE 4.50", "RESISTANCE 9.00"),
+    )
+    return variant_dirs
+
+
+def _gf180mcu_variant_layers(variant):
+    """A gf180mcu-shaped tech LEF body carrying the variant's own metal
+    inventory, with field values verbatim from the real
+    ``gf180mcu_fd_sc_mcu7t5v0__nom.tlef`` of each variant: ``Metal1`` ..
+    ``Metal(N-1)`` at ``THICKNESS 0.54`` / ``RPERSQ 0.090``, ``Via1`` ..
+    ``Via(N-1)`` at ``RESISTANCE 4.5``, and the top metal at the variant's
+    own top-metal THICKNESS."""
+    facts = _GF180MCU_VARIANTS[variant]
+    blocks = []
+    for index in range(1, facts["metals"] + 1):
+        if index > 1:
+            blocks.append(
+                f"LAYER Via{index - 1}\n  TYPE CUT ;\n  RESISTANCE 4.5 ;\n"
+                f"END Via{index - 1}"
+            )
+        if index == facts["metals"]:
+            thickness, rpersq = facts["top_lef"], facts["top_rpersq"]
+        else:
+            thickness, rpersq = 0.54, 0.090
+        blocks.append(
+            f"LAYER Metal{index}\n  TYPE ROUTING ;\n  THICKNESS {thickness} ;\n"
+            f"  RESISTANCE RPERSQ {rpersq} ;\nEND Metal{index}"
+        )
+    return "\n\n".join(blocks) + "\n"
+
+
+def _gf180mcu_variant_install(root, variant):
+    variant_dir = _make_install(root, variant)
+    _write_tech_lef(
+        variant_dir,
+        "gf180mcu_fd_sc_mcu7t5v0",
+        "nom",
+        _gf180mcu_variant_layers(variant),
+    )
+    return variant_dir
+
+
+def _assert_curated_stack_is_contiguous(report):
+    """The three invariants a field solver relies on, on an *emitted*
+    report in the default curated mode: conductor adjacency
+    (``z0[n+1] == z1[n]``), dielectric adjacency (a contiguous partition
+    from ``z = 0``), and conductor containment (each conductor lies inside
+    exactly one slab)."""
+    conductors = report["conductors"]
+    for current, nxt in zip(conductors, conductors[1:], strict=False):
+        assert current["z1_um"] == pytest.approx(nxt["z0_um"], abs=1e-9), current[
+            "name"
+        ]
+    dielectrics = report["dielectrics"]
+    assert dielectrics[0]["z0_um"] == 0.0
+    for current, nxt in zip(dielectrics, dielectrics[1:], strict=False):
+        assert current["z1_um"] == pytest.approx(nxt["z0_um"], abs=1e-9), current[
+            "name"
+        ]
+    for conductor in conductors:
+        containing = [
+            slab["name"]
+            for slab in dielectrics
+            if slab["z0_um"] <= conductor["z0_um"]
+            and conductor["z1_um"] <= slab["z1_um"] + 1e-9
+        ]
+        assert len(containing) == 1, (conductor["name"], containing)
+
+
+def test_sky130b_install_reports_sky130b_geometry_and_its_own_tech_lefs(tmp_path):
+    root = tmp_path / "install"
+    variant_dirs = _sky130_ab_install(root)
+
+    report = pdk_stackup.stackup(variant="sky130B", root=str(root))
+
+    assert report["pdk"] == "sky130B"
+    assert report["family"] == "sky130"
+    via = _conductor(report, "via")
+    assert via["z0_um"] == 1.7361
+    assert via["thickness_um"] == 0.565
+    assert via["curated_thickness_um"] == 0.565
+    assert via["z1_um"] == pytest.approx(2.3011)
+    # The via1 resistance doubling is a tech-LEF corner, not curated
+    # geometry: the `nom` corner still reports 4.50 ohm per cut.
+    assert via["via_resistance_ohm"] == 4.50
+    expected = {
+        "met2": 2.3011,
+        "via2": 2.6611,
+        "met3": 3.0811,
+        "via3": 3.9261,
+        "met4": 4.3161,
+        "via4": 5.1611,
+        "met5": 5.6661,
+    }
+    for name, z0 in expected.items():
+        assert _conductor(report, name)["z0_um"] == pytest.approx(z0), name
+    _assert_curated_stack_is_contiguous(report)
+    # Geometry and LEF overlay come from the same install.
+    assert report["sources"]
+    assert all(
+        source["tech_lef"].startswith(str(variant_dirs["sky130B"]))
+        for source in report["sources"]
+    )
+
+
+def test_sky130b_reram_corner_reports_the_doubled_via_resistance(tmp_path):
+    """sky130B's `sky130_fd_sc_hd__rram__nom.tlef` states 9.00 ohm per
+    via1 cut where `nom` states 4.50 -- reached through `--corner`, the
+    existing live-derived path, with the geometry unchanged."""
+    root = tmp_path / "install"
+    _sky130_ab_install(root)
+
+    report = pdk_stackup.stackup(variant="sky130B", root=str(root), corner="rram__nom")
+
+    assert "rram__nom" in report["available_corners"]
+    assert _conductor(report, "via")["via_resistance_ohm"] == 9.00
+    assert _conductor(report, "via")["thickness_um"] == 0.565
+
+
+def test_sky130a_report_beside_sky130b_is_byte_for_byte_unchanged(tmp_path):
+    root = tmp_path / "install"
+    variant_dirs = _sky130_ab_install(root)
+
+    report = pdk_stackup.stackup(variant="sky130A", root=str(root))
+
+    assert report["pdk"] == "sky130A"
+    assert len(report["conductors"]) == 11
+    assert _conductor(report, "via")["z0_um"] == 1.7361
+    assert _conductor(report, "via")["thickness_um"] == 0.27
+    assert _conductor(report, "met2")["z0_um"] == 2.0061
+    assert _conductor(report, "met5")["z0_um"] == 5.3711
+    passivation = _dielectric(report, "passivation")
+    assert (passivation["z0_um"], passivation["z1_um"]) == (5.3711, 7.2311)
+    assert all(
+        source["tech_lef"].startswith(str(variant_dirs["sky130A"]))
+        for source in report["sources"]
+    )
+
+
+#: LEF/GDS layer name -> the magic type name, the inverse of
+#: ``_GF180MCU_MAGIC_TO_LAYER``.
+_GF180MCU_LAYER_TO_MAGIC = {
+    layer: magic for magic, layer in _GF180MCU_MAGIC_TO_LAYER.items()
+}
+
+
+def _top_curated_thickness(variant, top_name):
+    facts = _GF180MCU_VARIANTS[variant]
+    return facts["stanza"][_GF180MCU_LAYER_TO_MAGIC[top_name]][1]
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_gf180mcu_variant_reports_its_true_metal_count_and_top_metal(tmp_path, variant):
+    """Acceptance criterion (issue #10063): each variant emits its own
+    metal count, GDS mapping, and curated/tech-LEF top-metal thickness,
+    with the existing mismatch warning and a contiguous curated stack."""
+    root = tmp_path / "install"
+    variant_dir = _gf180mcu_variant_install(root, variant)
+    facts = _GF180MCU_VARIANTS[variant]
+
+    report = pdk_stackup.stackup(variant=variant, root=str(root))
+
+    assert report["pdk"] == variant
+    assert report["family"] == "gf180mcu"
+    conductors = report["conductors"]
+    names = _expected_gf180mcu_names(facts["metals"])
+    assert [c["name"] for c in conductors] == names
+    assert [c["gds_layer"] for c in conductors] == [
+        _GF180MCU_GDS[name] for name in names
+    ]
+    top = conductors[-1]
+    assert top["name"] == f"met{facts['metals']}"
+    assert top["kind"] == "conductor"
+    assert top["curated_thickness_um"] == _top_curated_thickness(variant, top["name"])
+    assert top["lef_thickness_um"] == facts["top_lef"]
+    assert top["sheet_resistance_ohm_per_sq"] == facts["top_rpersq"]
+    assert top["thickness_source"] == "curated"
+    assert top["thickness_um"] == top["curated_thickness_um"]
+    assert top["z1_um"] == pytest.approx(top["z0_um"] + top["curated_thickness_um"])
+    assert any(
+        (
+            f"{top['name']}: tech LEF THICKNESS {facts['top_lef']:g} um differs from"
+            f" the curated stack thickness {top['curated_thickness_um']:g} um"
+        )
+        in warning
+        for warning in report["warnings"]
+    )
+    # The non-top metals carry the usual 0.54-vs-0.55 spread.
+    assert _conductor(report, "met1")["lef_thickness_um"] == 0.54
+    assert _conductor(report, "met1")["curated_thickness_um"] == 0.55
+    _assert_curated_stack_is_contiguous(report)
+    assert {d["name"] for d in report["dielectrics"]} == facts["dielectrics"]
+    assert report["dielectrics"][-1]["z1_um"] == pytest.approx(top["z1_um"])
+    # Geometry and LEF overlay come from the same install.
+    assert all(
+        source["tech_lef"].startswith(str(variant_dir)) for source in report["sources"]
+    )
+
+
+@pytest.mark.parametrize("variant", sorted(_GF180MCU_VARIANTS))
+def test_gf180mcu_variant_tech_lef_mode_selects_the_installs_top_metal_thickness(
+    tmp_path, variant
+):
+    root = tmp_path / "install"
+    _gf180mcu_variant_install(root, variant)
+    facts = _GF180MCU_VARIANTS[variant]
+
+    report = pdk_stackup.stackup(variant=variant, root=str(root), thickness="tech-lef")
+
+    assert report["thickness_source"] == "tech-lef"
+    top = report["conductors"][-1]
+    assert top["thickness_source"] == "tech-lef"
+    assert top["thickness_um"] == facts["top_lef"]
+    assert top["z1_um"] == pytest.approx(top["z0_um"] + facts["top_lef"])
+    assert top["curated_thickness_um"] == _top_curated_thickness(variant, top["name"])
+    assert any(
+        "differs from the curated stack thickness" in w for w in report["warnings"]
+    )
+
+
+def test_gf180mcua_top_metal_cross_library_disagreement_keeps_the_existing_rule(
+    tmp_path,
+):
+    """A real gf180mcuA install's libraries disagree on Metal3's thickness:
+    the GF standard-cell LEFs state 3.035 and the OSU LEFs 0.54. The
+    existing cross-library rule applies unchanged -- the minimum (more
+    resistive) reading is reported, `agrees` is False and a warning names
+    the field -- while the curated geometry stays the magic 0.55."""
+    root = tmp_path / "install"
+    variant_dir = _gf180mcu_variant_install(root, "gf180mcuA")
+    _write_tech_lef(
+        variant_dir,
+        "gf180mcu_osu_sc_gp9t3v3",
+        "nom",
+        _gf180mcu_variant_layers("gf180mcuA").replace(
+            "THICKNESS 3.035", "THICKNESS 0.54"
+        ),
+    )
+
+    report = pdk_stackup.stackup(variant="gf180mcuA", root=str(root))
+
+    met3 = _conductor(report, "met3")
+    assert met3["curated_thickness_um"] == 0.55
+    assert met3["lef_thickness_um"] == 0.54
+    assert met3["agrees"]["thickness_um"] is False
+    assert met3["thickness_source"] == "curated"
+    assert any(
+        "met3: tech LEFs at corner 'nom' disagree on THICKNESS" in w
+        for w in report["warnings"]
+    )
+    assert any(
+        "met3: tech LEF THICKNESS 0.54 um differs from the curated stack"
+        " thickness 0.55 um" in w
+        for w in report["warnings"]
+    )
+    assert {source["cell_library"] for source in report["sources"]} == {
+        "gf180mcu_fd_sc_mcu7t5v0",
+        "gf180mcu_osu_sc_gp9t3v3",
+    }
+    assert all(
+        source["tech_lef"].startswith(str(variant_dir)) for source in report["sources"]
+    )
+
+
+def test_exact_bare_sky130_install_uses_the_sky130a_table_byte_for_byte(tmp_path):
+    """An install actually named ``sky130`` (no suffix) keeps the sky130A
+    coordinates exactly."""
+    root = tmp_path / "install"
+    _make_install(root, "sky130")
+
+    report = pdk_stackup.stackup(variant="sky130", root=str(root))
+
+    assert report["pdk"] == "sky130"
+    assert report["family"] == "sky130"
+    assert _curated_conductors(pdk_stackup._SKY130_STACKUP) == {
+        c["name"]: (c["z0_um"], c["curated_thickness_um"]) for c in report["conductors"]
+    }
+    assert _conductor(report, "via")["thickness_um"] == 0.27
+    assert _conductor(report, "met5")["z0_um"] == 5.3711
+
+
+def test_exact_bare_gf180mcu_install_uses_the_legacy_gf180mcud_table(tmp_path):
+    root = tmp_path / "install"
+    _make_install(root, "gf180mcu")
+
+    report = pdk_stackup.stackup(variant="gf180mcu", root=str(root))
+
+    assert report["pdk"] == "gf180mcu"
+    assert report["family"] == "gf180mcu"
+    assert _curated_conductors(pdk_stackup._GF180MCU_STACKUP) == {
+        c["name"]: (c["z0_um"], c["curated_thickness_um"]) for c in report["conductors"]
+    }
+    assert len(report["conductors"]) == 9
+
+
+@pytest.mark.parametrize(
+    ("selector", "installed"),
+    [
+        # a non-default-only root ...
+        ("sky130", "sky130B"),
+        ("gf180mcu", "gf180mcuC"),
+        # ... and a root holding only the family's default variant
+        ("sky130", "sky130A"),
+        ("gf180mcu", "gf180mcuD"),
+    ],
+)
+def test_bare_selector_requires_an_install_with_that_exact_name(
+    tmp_path, selector, installed
+):
+    root = tmp_path / "install"
+    _make_install(root, installed)
+
+    with pytest.raises(pdk.PdkNotFoundError, match=f"variant '{selector}'"):
+        pdk_stackup.stackup(variant=selector, root=str(root))
+
+
+def test_env_pdk_selects_sky130b_with_its_own_geometry_and_tech_lefs(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "install"
+    variant_dirs = _sky130_ab_install(root)
+    monkeypatch.setenv("PDK_ROOT", str(root))
+    monkeypatch.setenv("PDK", "sky130B")
+
+    report = pdk_stackup.stackup()
+
+    assert report["pdk"] == "sky130B"
+    assert _conductor(report, "via")["thickness_um"] == 0.565
+    assert _conductor(report, "met5")["z0_um"] == 5.6661
+    assert all(
+        source["tech_lef"].startswith(str(variant_dirs["sky130B"]))
+        for source in report["sources"]
+    )
+
+
+def test_env_pdk_selects_gf180mcua_with_its_own_geometry_and_tech_lefs(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "install"
+    variant_dirs = {
+        variant: _gf180mcu_variant_install(root, variant)
+        for variant in _GF180MCU_VARIANTS
+    }
+    monkeypatch.setenv("PDK_ROOT", str(root))
+    monkeypatch.setenv("PDK", "gf180mcuA")
+
+    report = pdk_stackup.stackup()
+
+    assert report["pdk"] == "gf180mcuA"
+    assert [c["name"] for c in report["conductors"]] == [
+        "met1",
+        "via1",
+        "met2",
+        "via2",
+        "met3",
+    ]
+    assert _conductor(report, "met3")["lef_thickness_um"] == 3.035
+    assert all(
+        source["tech_lef"].startswith(str(variant_dirs["gf180mcuA"]))
+        for source in report["sources"]
+    )
+
+
+def test_omitted_selector_on_an_all_variants_root_reports_the_first_sorted_variant(
+    tmp_path, monkeypatch
+):
+    """With neither selector nor ``$PDK``, discovery picks ``gf180mcuA``
+    (first in sorted order) -- and must report *its* three-metal geometry
+    and *its* LEFs, not the family's five-metal default (the defect)."""
+    root = tmp_path / "install"
+    variant_dirs = {
+        variant: _gf180mcu_variant_install(root, variant)
+        for variant in _GF180MCU_VARIANTS
+    }
+    monkeypatch.setenv("PDK_ROOT", str(root))
+
+    report = pdk_stackup.stackup()
+
+    assert report["pdk"] == "gf180mcuA"
+    assert len(report["conductors"]) == 5
+    assert report["conductors"][-1]["name"] == "met3"
+    assert report["conductors"][-1]["lef_thickness_um"] == 3.035
+    assert {d["name"] for d in report["dielectrics"]} == {
+        "pmd",
+        "ild2",
+        "ild3",
+        "ild4",
+    }
+    assert all(
+        source["tech_lef"].startswith(str(variant_dirs["gf180mcuA"]))
+        for source in report["sources"]
+    )
+
+
+@pytest.mark.parametrize("only", ["gf180mcuA", "sky130B"])
+def test_omitted_selector_on_a_single_variant_root_reports_that_variant(
+    tmp_path, monkeypatch, only
+):
+    root = tmp_path / "install"
+    if only == "sky130B":
+        variant_dir = _make_install(root, "sky130B")
+        for corner in ("min", "nom", "max"):
+            _write_tech_lef(
+                variant_dir, "sky130_fd_sc_hd", corner, _sky130_layers(corner)
+            )
+        expected_conductors, top_z0, top_thickness = 11, 5.6661, 1.26
+    else:
+        variant_dir = _gf180mcu_variant_install(root, only)
+        expected_conductors, top_z0, top_thickness = 5, 3.53, 0.55
+
+    report = pdk_stackup.stackup(root=str(root))
+
+    assert report["pdk"] == only
+    assert len(report["conductors"]) == expected_conductors
+    top = report["conductors"][-1]
+    assert (top["z0_um"], top["thickness_um"]) == (top_z0, top_thickness)
+    assert all(
+        source["tech_lef"].startswith(str(variant_dir)) for source in report["sources"]
+    )
+
+
+def test_explicit_selector_overrides_env_pdk(tmp_path, monkeypatch):
+    root = tmp_path / "install"
+    variant_dirs = {
+        variant: _gf180mcu_variant_install(root, variant)
+        for variant in ("gf180mcuA", "gf180mcuD")
+    }
+    monkeypatch.setenv("PDK_ROOT", str(root))
+    monkeypatch.setenv("PDK", "gf180mcuA")
+
+    from_env = pdk_stackup.stackup()
+    assert from_env["pdk"] == "gf180mcuA"
+    assert len(from_env["conductors"]) == 5
+
+    explicit = pdk_stackup.stackup(variant="gf180mcuD")
+    assert explicit["pdk"] == "gf180mcuD"
+    assert len(explicit["conductors"]) == 9
+    assert _conductor(explicit, "met5")["lef_thickness_um"] == 1.19
+    assert all(
+        source["tech_lef"].startswith(str(variant_dirs["gf180mcuD"]))
+        for source in explicit["sources"]
+    )
+
+
+def test_explicit_pdk_root_restricts_discovery_to_that_root(tmp_path, monkeypatch):
+    """An explicit ``root`` is the only candidate searched: ``$PDK_ROOT``
+    may hold sky130A, but a root holding only sky130B resolves sky130B
+    and refuses sky130A."""
+    other = tmp_path / "other"
+    _sky130_install(other)
+    root = tmp_path / "install"
+    variant_dir = _make_install(root, "sky130B")
+    _write_tech_lef(variant_dir, "sky130_fd_sc_hd", "nom", _sky130_layers("nom"))
+    monkeypatch.setenv("PDK_ROOT", str(other))
+
+    report = pdk_stackup.stackup(root=str(root))
+
+    assert report["pdk"] == "sky130B"
+    assert report["root"] == str(root)
+    assert _conductor(report, "via")["thickness_um"] == 0.565
+    assert all(
+        source["tech_lef"].startswith(str(variant_dir)) for source in report["sources"]
+    )
+    with pytest.raises(pdk.PdkNotFoundError, match="variant 'sky130A'"):
+        pdk_stackup.stackup(variant="sky130A", root=str(root))
+
+
+def test_other_same_family_suffix_keeps_the_family_default_geometry(tmp_path):
+    """A same-family suffix outside the six curated variants keeps the
+    documented legacy prefix fallback -- the family's default table -- and
+    a warning says which variant's geometry that is."""
+    root = tmp_path / "install"
+    _make_install(root, "gf180mcuE")
+
+    report = pdk_stackup.stackup(root=str(root))
+
+    assert report["pdk"] == "gf180mcuE"
+    assert report["family"] == "gf180mcu"
+    assert _curated_conductors(pdk_stackup._GF180MCU_STACKUP) == {
+        c["name"]: (c["z0_um"], c["curated_thickness_um"]) for c in report["conductors"]
+    }
+    assert any(
+        "gf180mcuE" in warning and "gf180mcuD" in warning
+        for warning in report["warnings"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("variant", "family"),
+    [
+        ("sky130A", "sky130"),
+        ("sky130B", "sky130"),
+        ("sky130", "sky130"),
+        ("gf180mcuA", "gf180mcu"),
+        ("gf180mcuB", "gf180mcu"),
+        ("gf180mcuC", "gf180mcu"),
+        ("gf180mcuD", "gf180mcu"),
+        ("gf180mcu", "gf180mcu"),
+    ],
+)
+def test_substrate_stays_family_level_for_every_curated_variant(variant, family):
+    """`substrate()` needs no install and is used by substrate-resistance
+    extraction; the variant split must not change any result."""
+    entry = pdk_stackup.substrate(variant)
+
+    assert entry == pdk_stackup.substrate(family)
+    assert entry["family"] == family
+
+
+def test_family_surface_is_unchanged_by_the_variant_split():
+    assert pdk_stackup.supported_families() == ["gf180mcu", "sky130"]
+    with pytest.raises(
+        pdk_stackup.PdkStackupError, match="Curated families: gf180mcu, sky130"
+    ):
+        pdk_stackup._resolve_family("ihp-sg13g2")
+
+
+# --------------------------------------------------------------------------- #
 # CLI surface / JSON envelope (docs/json-contract.md)
 # --------------------------------------------------------------------------- #
 
@@ -844,6 +1772,235 @@ def test_cli_no_install_emits_the_error_envelope(tmp_path, capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert json.loads(captured.err)["error"]["command"] == "pdk stackup"
+
+
+# --------------------------------------------------------------------------- #
+# 3b. CLI surface for the variant split (issue #10063)
+# --------------------------------------------------------------------------- #
+
+
+def test_cli_json_payload_for_sky130b(tmp_path, capsys):
+    """Acceptance criterion: `klt pdk stackup --pdk sky130B` reports the
+    0.565 um ReRAM via1 and met2-met5 lifted 0.295 um, in a stack that is
+    still contiguous."""
+    root = tmp_path / "install"
+    _sky130_ab_install(root)
+
+    exit_code = main(
+        [
+            "pdk",
+            "stackup",
+            "--pdk-root",
+            str(root),
+            "--pdk",
+            "sky130B",
+            "--format",
+            "json",
+        ]
+    )
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["schema_version"] == 1
+    assert payload["pdk"] == "sky130B"
+    assert payload["family"] == "sky130"
+    assert payload["thickness_source"] == "curated"
+    assert payload["curated_source"]["references"]
+    assert "sky130B/libs.tech/magic/sky130B.tech" in " ".join(
+        payload["curated_source"]["references"]
+    )
+    assert len(payload["conductors"]) == 11
+    via = next(c for c in payload["conductors"] if c["name"] == "via")
+    assert via["thickness_um"] == 0.565
+    assert via["z1_um"] == pytest.approx(2.3011)
+    met5 = next(c for c in payload["conductors"] if c["name"] == "met5")
+    assert met5["z0_um"] == pytest.approx(5.6661)
+    passivation = next(d for d in payload["dielectrics"] if d["name"] == "passivation")
+    assert passivation["z0_um"] == pytest.approx(5.6661)
+    assert passivation["z1_um"] == pytest.approx(7.5261)
+    _assert_curated_stack_is_contiguous(payload)
+
+
+@pytest.mark.parametrize(
+    ("variant", "conductor_count", "top", "top_gds", "top_lef"),
+    [
+        ("gf180mcuA", 5, "met3", "42/0", 3.035),
+        ("gf180mcuB", 7, "met4", "46/0", 1.19),
+        ("gf180mcuC", 9, "met5", "81/0", 0.99),
+        ("gf180mcuD", 9, "met5", "81/0", 1.19),
+    ],
+)
+def test_cli_json_payload_for_each_gf180mcu_variant(
+    tmp_path, capsys, variant, conductor_count, top, top_gds, top_lef
+):
+    """Acceptance criterion: `klt pdk stackup` for each gf180mcu variant
+    emits that variant's true metal count, GDS mapping and both
+    top-metal thickness readings."""
+    root = tmp_path / "install"
+    _gf180mcu_variant_install(root, variant)
+
+    exit_code = main(
+        [
+            "pdk",
+            "stackup",
+            "--pdk-root",
+            str(root),
+            "--pdk",
+            variant,
+            "--format",
+            "json",
+        ]
+    )
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["pdk"] == variant
+    assert payload["family"] == "gf180mcu"
+    references = " ".join(payload["curated_source"]["references"])
+    assert "libs.tech/magic/" in references
+    if variant != "gf180mcuD":
+        # gf180mcuD's table is the family default and keeps its `<variant>`
+        # placeholder; the variant-specific tables name their own file.
+        assert f"{variant}/libs.tech/magic/{variant}.tech" in references
+    conductors = payload["conductors"]
+    assert len(conductors) == conductor_count
+    assert [c["gds_layer"] for c in conductors] == [
+        _GF180MCU_GDS[name]
+        for name in _expected_gf180mcu_names((conductor_count + 1) // 2)
+    ]
+    top_entry = conductors[-1]
+    assert top_entry["name"] == top
+    assert top_entry["gds_layer"] == top_gds
+    assert top_entry["curated_thickness_um"] == _top_curated_thickness(variant, top)
+    assert top_entry["lef_thickness_um"] == top_lef
+    assert top_entry["thickness_source"] == "curated"
+    assert any(
+        f"{top}: tech LEF THICKNESS {top_lef:g} um differs" in w
+        for w in payload["warnings"]
+    )
+    _assert_curated_stack_is_contiguous(payload)
+
+
+def test_cli_explicit_pdk_overrides_env_pdk(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "install"
+    for variant in ("gf180mcuA", "gf180mcuD"):
+        _gf180mcu_variant_install(root, variant)
+    monkeypatch.setenv("PDK_ROOT", str(root))
+    monkeypatch.setenv("PDK", "gf180mcuA")
+
+    assert main(["pdk", "stackup", "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["pdk"] == "gf180mcuA"
+
+    exit_code = main(["pdk", "stackup", "--pdk", "gf180mcuD", "--format", "json"])
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["pdk"] == "gf180mcuD"
+    assert len(payload["conductors"]) == 9
+
+
+def test_cli_omitted_selector_defaults_to_the_first_sorted_gf180mcu_variant(
+    tmp_path, capsys, monkeypatch
+):
+    root = tmp_path / "install"
+    for variant in _GF180MCU_VARIANTS:
+        _gf180mcu_variant_install(root, variant)
+    monkeypatch.setenv("PDK_ROOT", str(root))
+
+    exit_code = main(["pdk", "stackup", "--format", "json"])
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["pdk"] == "gf180mcuA"
+    assert len(payload["conductors"]) == 5
+    assert payload["conductors"][-1]["lef_thickness_um"] == 3.035
+    assert all(
+        source["tech_lef"].startswith(str(root / "gf180mcuA"))
+        for source in payload["sources"]
+    )
+
+
+def test_cli_explicit_pdk_root_restricts_discovery(tmp_path, capsys, monkeypatch):
+    other = tmp_path / "other"
+    _sky130_install(other)
+    root = tmp_path / "install"
+    _gf180mcu_variant_install(root, "gf180mcuC")
+    monkeypatch.setenv("PDK_ROOT", str(other))
+
+    exit_code = main(["pdk", "stackup", "--pdk-root", str(root), "--format", "json"])
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["pdk"] == "gf180mcuC"
+    assert payload["root"] == str(root)
+
+
+@pytest.mark.parametrize(
+    ("selector", "installed"),
+    [("sky130", "sky130B"), ("gf180mcu", "gf180mcuD")],
+)
+def test_cli_bare_selector_without_an_exact_install_emits_the_error_envelope(
+    tmp_path, capsys, selector, installed
+):
+    """A bare family-name selector is an install name, not an alias: against
+    a pinned root holding only suffixed variants it is the usual
+    `PdkNotFoundError` envelope (exit 1), never a guessed variant."""
+    root = tmp_path / "install"
+    _make_install(root, installed)
+
+    exit_code = main(
+        [
+            "pdk",
+            "stackup",
+            "--pdk-root",
+            str(root),
+            "--pdk",
+            selector,
+            "--format",
+            "json",
+        ]
+    )
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)
+    assert error["schema_version"] == 1
+    assert error["error"]["command"] == "pdk stackup"
+    assert f"variant '{selector}'" in error["error"]["message"]
+
+
+@pytest.mark.parametrize("selector", ["sky130", "gf180mcu"])
+def test_cli_exact_bare_named_install_resolves(tmp_path, capsys, selector):
+    root = tmp_path / "install"
+    _make_install(root, selector)
+
+    exit_code = main(["pdk", "stackup", "--pdk-root", str(root), "--format", "json"])
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["pdk"] == selector
+    assert payload["family"] == selector
+    assert len(payload["conductors"]) == (11 if selector == "sky130" else 9)
+
+
+def test_cli_text_renders_sky130b(tmp_path, capsys):
+    root = tmp_path / "install"
+    _sky130_ab_install(root)
+
+    exit_code = main(["pdk", "stackup", "--pdk-root", str(root), "--pdk", "sky130B"])
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "pdk: sky130B (sky130)" in out
+    via_line = next(line for line in out.splitlines() if line.startswith("via "))
+    assert "0.565" in via_line
+    assert "5.6661" in out  # met5's shifted z0
+    assert "7.5261" in out  # ... and the shifted passivation top
 
 
 def test_cli_rejects_an_unknown_thickness_source(tmp_path):

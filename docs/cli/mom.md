@@ -338,6 +338,10 @@ caller to transcribe elevations and conductivities into JSON by hand:
   a `stackup[]` entry with that conductor's `gds_layer`, `z0_um`, `z1_um`,
   and (when the PDK reports one) `conductivity_S_per_m`. A name absent from
   the resolved PDK's stackup is a clear error, not a silently dropped entry.
+  The inventory is the resolved **variant's** own ([variant
+  resolution](pdk.md#variant-resolution-a-family-is-not-one-stack)): `met5`
+  and `met4` do not exist on the three-metal `gf180mcuA` and are rejected,
+  and `sky130B` contributes its ReRAM-shifted elevations, not `sky130A`'s.
 - `corner` (optional, string, default `"nom"`) — the parasitic corner to
   resolve `conductivity_S_per_m` against, matching `klt pdk stackup
   --corner`'s own default. Recorded in the run's output (see below) so a

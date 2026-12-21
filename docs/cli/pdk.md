@@ -2107,25 +2107,89 @@ passivation nitride's ε_r, every dielectric's loss tangent — the field is
 `1`): a stackup missing its z axis is not a usable field-solver input, so
 `klt pdk stackup --pdk ihp-sg13g2` fails with a message naming which families
 *are* curated rather than emitting the electrical half alone. Curated today:
-`gf180mcu` (issue #1616) and `sky130` (each matched by variant prefix, so a
-future `sky130C`/`gf180mcuE` is covered without a code change).
+`gf180mcu` (issue #1616) and `sky130`.
 
-gf180mcu's curated table (`_GF180MCU_STACKUP`) is a different stack shape,
-not a renumbered copy of sky130's: it has **no local-interconnect layer** (no
-`li1`/`mcon` equivalent — `met1` is the first conductor) and five metal
-levels of uniform 0.55 µm (`met5` at 1.0025 µm) rather than sky130's
-thin/thick split. It also ships no KLayout XSection script analogous to
-sky130's `xsect/sky130.xs`, so its dielectric slab boundaries are induced
-purely from `libs.tech/magic/<variant>.tech`'s `height` stanza contiguity,
-and its film *material* names (`silicon dioxide` throughout) are a generic
+gf180mcu's curated table is a different stack shape, not a renumbered copy of
+sky130's: it has **no local-interconnect layer** (no `li1`/`mcon` equivalent —
+`met1` is the first conductor) and uniform 0.55 µm lower metal levels rather
+than sky130's thin/thick split (the five-metal variants' `met5` is 1.0025 µm).
+It also ships no KLayout XSection script analogous to sky130's
+`xsect/sky130.xs`, so its dielectric slab boundaries are induced purely from
+`libs.tech/magic/<variant>.tech`'s `height` stanza contiguity, and its film
+*material* names (`silicon dioxide` throughout) are a generic
 BEOL-interlayer-dielectric assumption rather than a name transcribed from a
 gf180mcu-specific published source — the per-entry provenance note on
 `_GF180MCU_STACKUP` says so explicitly. Its curated ε_r is **4.0**, not
-sky130's 3.9 — corroborated the same way, against this install's own
+sky130's 3.9 — corroborated the same way, against each variant's own
 `libs.tech/magic/<variant>.tech` `defaultareacap` coefficients (the first,
 unconditioned "Nominal capacitances" `variants ()` block) — because gf180mcu
 is a different, older process node with a different BEOL, not because 3.9
 was assumed to transfer.
+
+### Variant resolution: a family is not one stack
+
+The curated geometry is keyed by the **resolved variant**, not only by its
+family, because same-family variants do not share a BEOL (issue #10063):
+
+| Variant | Curated geometry | Source (open_pdks `f6eeac7`) |
+| --- | --- | --- |
+| `sky130A` | `via` (via1) 0.27 µm, `met2`–`met5` at 2.0061–5.3711 µm | `sky130A.tech` `height` stanza, lines 5051–5069 |
+| `sky130B` | ReRAM `via` (via1) **0.565 µm**; `met2`–`met5` and `via2`–`via4` lifted **+0.295 µm** (`met5` at 5.6661, passivation top at 7.5261) | `sky130B.tech` `height` stanza, lines 5078–5096 |
+| `gf180mcuA` | **3** metals (`met1`–`met3`); top slab `ild4` ends at 4.08 µm | `gf180mcuA.tech`, lines 3030–3034 |
+| `gf180mcuB` | **4** metals (`met1`–`met4`); top slab `ild5` ends at 5.23 µm | `gf180mcuB.tech`, lines 3118–3124 |
+| `gf180mcuC` | 5 metals, `met5` 1.0025 µm | `gf180mcuC.tech`, lines 3279–3287 |
+| `gf180mcuD` | 5 metals, `met5` 1.0025 µm (same stanza as C) | `gf180mcuD.tech`, lines 3279–3287 |
+
+`sky130A` and `gf180mcuD` are each their **family's default table**. Any
+other same-family name resolves to it, with a `warnings` entry saying so
+(`no curated table for variant '…': reporting the … family default
+geometry, transcribed from …; its metal inventory and elevations may not
+match this variant`). That covers:
+
+- **An install with the exact bare name** — a directory literally named
+  `sky130` or `gf180mcu` (the legacy layout). It keeps the `sky130A` /
+  `gf180mcuD` coordinates byte-for-byte and reads its own tech LEFs.
+- **A future same-family suffix** — `sky130C`, `gf180mcuE` — which is
+  reported with the family default and the warning above rather than an
+  error. Treat such a report as default geometry until a variant table is
+  curated for it.
+
+A bare `sky130` / `gf180mcu` **selector is an install name, not an alias**.
+`--pdk sky130` requires an install whose resolved name is exactly `sky130`;
+against a root holding only suffixed variants (`sky130A`, `sky130B`, …) it
+is the ordinary `PdkNotFoundError` (exit `1`), including when the root holds
+only the default variant — it is never guessed into `sky130A`/`gf180mcuD`.
+
+**Which variant is resolved** is `klt pdk find`'s rule, unchanged:
+
+1. an explicit `--pdk <variant>` beats `$PDK`;
+2. otherwise `$PDK`, when set;
+3. otherwise the first variant in sorted order at the first matching root
+   (`gf180mcuA` beside `gf180mcuB`–`D`; `sky130A` beside `sky130B`).
+
+`--pdk-root` pins the root and is then the **only** root searched (`$PDK_ROOT`
+and the store search are ignored), but it does not choose the variant. The
+curated geometry and the live tech-LEF overlay always come from the **same**
+resolved variant — a root holding all four gf180mcu variants with no selector
+reports `gf180mcuA`'s three metals and `gf180mcuA`'s own LEFs, never the
+family's five-metal table.
+
+```
+$ klt pdk stackup --pdk sky130B   # vs. sky130A, above
+pdk: sky130B (sky130)
+…
+met5   conductor  72/20  5.6661  6.9261   1.26  curated     0.0285  2.785e+07
+via4   via        71/44  5.1611  5.6661  0.505  curated   0.38/cut          -
+…
+met2   conductor  69/20  2.3011  2.6611   0.36  curated      0.125  2.222e+07
+via    via        68/44  1.7361  2.3011  0.565  curated   4.5/cut          -
+met1   conductor  68/20  1.3761  1.7361   0.36  curated      0.125  2.222e+07
+```
+
+sky130B's via1 *resistance* is not part of the shift: `via_resistance_ohm`
+is live-derived, and a real sky130B install states `RESISTANCE 4.50` in its
+`nom` tech LEFs (as sky130A does) and `9.00` in separate
+`*__rram__nom.tlef` files — `--corner rram__nom` reports the doubled value.
 
 ### `--corner` and `--thickness`
 
@@ -2152,6 +2216,29 @@ Both readings are always reported (`curated_thickness_um` /
 is always listed in `warnings`. A layer no tech LEF declares a `THICKNESS`
 for (every cut layer) falls back to its curated value per-layer rather than
 emitting a null-thickness slab.
+
+The same two modes apply to every variant, and the spread is largest on a
+gf180mcu **top metal**, where the magic elevation table and the tech LEF
+disagree far more than sky130's ~10 nm:
+
+| Variant | Top metal | `curated_thickness_um` (magic) | `lef_thickness_um` (GF tech LEF) |
+| --- | --- | --- | --- |
+| `gf180mcuA` | `met3` | 0.55 | 3.035 |
+| `gf180mcuB` | `met4` | 0.55 | 1.19 |
+| `gf180mcuC` | `met5` | 1.0025 | 0.99 |
+| `gf180mcuD` | `met5` | 1.0025 | 1.19 |
+
+The default `curated` mode keeps each variant's stack gap-free and reports
+the LEF figure beside it with the usual `differs from the curated stack
+thickness` warning. `tech-lef` mode drives the top metal's `z1_um` from the
+LEF instead, so on `gf180mcuA` the top of the stack is no longer flush with
+the curated top slab — the documented `not flush` consequence, which is why
+`curated` remains the default. A real install ships several cell libraries'
+tech LEFs, and they can disagree with each other too (the OSU libraries
+state 0.54 for `gf180mcuA`'s `Metal3` where the GF libraries state 3.035);
+the existing cross-library rule applies: the more resistive (thinner)
+reading is reported, `agrees.thickness_um` is `false`, and a warning names
+the field.
 
 ### JSON schema
 
@@ -2227,12 +2314,12 @@ emitting a null-thickness slab.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema_version` | integer | `1`. Versioned per command (see [`docs/json-contract.md`](../json-contract.md)). |
-| `pdk`, `root` | string | The resolved variant and install root, exactly as `klt pdk find` reports them. |
-| `family` | string | The curated family this variant matched (`"sky130"`). |
+| `pdk`, `root` | string | The resolved variant and install root, exactly as `klt pdk find` reports them. The curated geometry and the live LEF overlay both come from this one resolved variant. |
+| `family` | string | The curated family this variant matched (`"sky130"`). Family-level only: the geometry itself is per variant (see "Variant resolution" above). |
 | `corner` | string | The parasitic corner requested via `--corner`. |
 | `thickness_source` | string | The `--thickness` mode requested (`"curated"` \| `"tech-lef"`). Per-layer effective source is `conductors[].thickness_source`. |
 | `available_corners` | array of string | Every corner suffix found across the install's tech LEFs, sorted. |
-| `curated_source` | object | `{description, references}` — the published, open sources the curated fields were transcribed from. |
+| `curated_source` | object | `{description, references}` — the published, open sources the curated fields were transcribed from, for the resolved variant (or for the family default when the variant has no table of its own — `warnings` says which). |
 | `sources` | array of object | `{cell_library, corner, tech_lef}` per tech LEF actually parsed (same shape as `em-limits`). Empty when the install ships none. |
 | `substrate` | object | `{name, material, z0_um, z1_um, resistivity_ohm_cm, permittivity, loss_tangent, source}`. `z1_um` is the elevation origin (`0.0`). `z0_um` is the nominal *physical* wafer thickness (negative, below the origin; SEMI M1 200 mm, -725 um). It is **not** an effective depth for spreading-resistance calculations: treat it as an upper bound and choose an effective depth yourself — an open modeling question the `source` string documents explicitly rather than resolving (issue #2560). |
 | `substrate.resistivity_ohm_cm` | float | Bulk resistivity in Ω·cm. No open sky130/gf180mcu source publishes a doping/resistivity figure, so this is a labeled textbook-typical value for a lightly-doped p-type CMOS substrate (for sky130, the lightly-doped p-epi layer, not the heavily-doped P+ handle wafer that makes up most of the `z0_um` depth), not a process-specific measurement — see `source` for the full caveat (issue #2560). |
@@ -2250,13 +2337,16 @@ emitting a null-thickness slab.
 | `dielectrics[].permittivity` | float \| null | Relative permittivity (ε_r). `null` where no open PDK source states one. |
 | `dielectrics[].loss_tangent` | float \| null | Always `null` today: no sky130 loss tangent is published in any open, non-NDA source. |
 | `dielectrics[].note` | string \| null | A caveat about this slab's model where one applies (e.g. sky130's passivation is deposited conformally over the top metal, so treating the whole level as one uniform slab is an approximation). |
-| `warnings` | array of string | Non-fatal findings: curated/tech-LEF thickness disagreement, cross-library disagreement, no tech LEF found, requested corner not shipped. Never affects the exit code. |
+| `warnings` | array of string | Non-fatal findings: family-default fallback (the resolved variant has no table of its own), curated/tech-LEF thickness disagreement, cross-library disagreement, no tech LEF found, requested corner not shipped. Never affects the exit code. |
 
 ### Scope: BEOL only
 
 The emitted stack covers the **BEOL** — local interconnect (`li1`) through
 the top metal (`met5`) — plus the pre-metal dielectric and passivation, over
-a substrate reference plane at `z = 0`. FEOL conductors (poly and below) are
+a substrate reference plane at `z = 0`, for a sky130 variant; a gf180mcu
+variant's stack runs from `met1` to *its own* top metal (`met3` on
+`gf180mcuA`, `met4` on `gf180mcuB`, `met5` on `gf180mcuC`/`D`) and ends at
+that metal's top. FEOL conductors (poly and below) are
 deliberately excluded: open_pdks' `height` stanza states its FEOL entries in
 an origin that is not consistent with its own BEOL entries, so transcribing
 them into one coordinate system would emit a stack that is *wrong* rather
@@ -2320,8 +2410,8 @@ except PdkPCellError as exc:
 ```
 
 `stackup`'s library function is likewise its own module — it is `stackup`, in
-`klayout_tools.pdk_stackup`, alongside the curated per-family cross-section
-table it reads (see "Curated vs. derived" above):
+`klayout_tools.pdk_stackup`, alongside the curated per-variant cross-section
+tables it reads (see "Curated vs. derived" and "Variant resolution" above):
 
 ```python
 from klayout_tools.pdk_stackup import PdkStackupError, stackup, supported_families
@@ -2329,6 +2419,8 @@ from klayout_tools.pdk_stackup import PdkStackupError, stackup, supported_famili
 # same dict `klt pdk stackup` emits
 report = stackup(variant="sky130A", corner="nom")  # PdkNotFoundError if no install
 report = stackup(variant="sky130A", thickness="tech-lef")  # install's own THICKNESS
+report = stackup(variant="sky130B")  # that variant's own geometry + its own LEFs
+report = stackup()  # $PDK, else the first sorted variant at the first matching root
 
 try:
     stackup(variant="ihp-sg13g2")
@@ -2337,6 +2429,11 @@ except PdkStackupError as exc:
 
 supported_families()  # ["gf180mcu", "sky130"]
 ```
+
+`stackup(variant, root)` resolves the install exactly as `find_pdk(variant,
+root)` does — an explicit `variant` beats `$PDK`, `root` pins the only root
+searched — so a bare `variant="sky130"` needs an install named exactly that
+and raises `PdkNotFoundError` otherwise; it is never an alias for `sky130A`.
 
 `PdkStackupError` is deliberately distinct from `PdkNotFoundError`: "there is
 no PDK here" and "there is a PDK here, but this repo has not curated its
