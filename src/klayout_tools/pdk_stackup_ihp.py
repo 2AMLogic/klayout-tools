@@ -19,7 +19,8 @@ and the two solver stackups, and they agree with each other.
 The data half of :mod:`klayout_tools.pdk_stackup`, which imports these
 tables and owns all logic. Pure data: nothing is imported from
 :mod:`klayout_tools` here. The sky130/gf180mcu tables live in
-:mod:`klayout_tools.pdk_stackup_open_pdks` and the asap7 table in
+:mod:`klayout_tools.pdk_stackup_sky130` and
+:mod:`klayout_tools.pdk_stackup_gf180mcu` and the asap7 table in
 :mod:`klayout_tools.pdk_stackup_asap7`.
 """
 

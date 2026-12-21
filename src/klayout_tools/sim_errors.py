@@ -28,6 +28,10 @@ class SimError(Exception):
         self.code = code
 
 
+class ShardDispatchClosed(SimError):
+    """The set closed this member before its fleet command could start."""
+
+
 def request_options(request: dict) -> dict:
     """The request's top-level ``options`` object, ``{}`` when omitted or null.
 

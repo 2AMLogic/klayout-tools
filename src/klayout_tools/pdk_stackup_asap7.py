@@ -12,7 +12,8 @@ of them. Every path below is relative to that commit's tree.
 The data half of :mod:`klayout_tools.pdk_stackup`, which imports this table
 and owns all logic. Pure data: nothing is imported from :mod:`klayout_tools`
 here. The sky130/gf180mcu tables live in
-:mod:`klayout_tools.pdk_stackup_open_pdks`, the IHP ones in
+:mod:`klayout_tools.pdk_stackup_sky130` and
+:mod:`klayout_tools.pdk_stackup_gf180mcu`, the IHP ones in
 :mod:`klayout_tools.pdk_stackup_ihp`.
 """
 

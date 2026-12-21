@@ -8,6 +8,7 @@ from typing import Any
 
 from . import _sta_generated_clocks as _generated
 from ._jsonnum import is_finite_number
+from ._openroad_io_delay import io_delay_lines
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import PlaceAndRouteError
@@ -348,28 +349,22 @@ def _io_delay_lines(
     output_delay_ns: float | None,
     secondary: tuple[tuple[str, float], ...] = (),
 ) -> list[str]:
+    """``set_input_delay``/``set_output_delay`` against the primary clock, or
+    against the virtual clock when there is no port (issue #4913).
+
+    The commands come from the shared ``_openroad_io_delay.io_delay_lines``
+    (issue #10055, in place of this verb's own copy); what stays here is this
+    verb's clock lookup (:func:`_pattern`) and the secondary clocks, which are
+    subtracted from the input set after the primary."""
     if clock_port is None:
         return virtual_io_delay_lines(input_delay_ns, output_delay_ns)
-    lines: list[str] = []
-    if input_delay_ns is not None:
-        lines += [
-            f"set klt_clock_port [get_ports {_pattern(clock_port)}]",
-            "set klt_non_clock_inputs "
-            "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
-            *(
-                "set klt_non_clock_inputs [lsearch -inline -all -not -exact "
-                f"$klt_non_clock_inputs [get_ports {_pattern(port)}]]"
-                for port, _ in secondary
-            ),
-            f"set_input_delay {input_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} $klt_non_clock_inputs",
-        ]
-    if output_delay_ns is not None:
-        lines.append(
-            f"set_output_delay {output_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} [all_outputs]"
-        )
-    return lines
+    return io_delay_lines(
+        clock_port,
+        _pattern(clock_port),
+        input_delay_ns,
+        output_delay_ns,
+        (_pattern(port) for port, _ in secondary),
+    )
 
 
 def virtual_clock_lines(clock_period_ns: float | None, unit_line: str) -> list[str]:

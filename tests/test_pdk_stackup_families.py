@@ -143,6 +143,7 @@ def test_every_family_emits_substrate_layers_bottom_to_top(
     report = _report(variant, tmp_path=tmp_path)
 
     assert report["family"] == family
+    assert not any("no curated table for variant" in w for w in report["warnings"])
     layers = report["substrate_layers"]
     assert [layer["name"] for layer in layers] == names
     for layer in layers:
@@ -173,7 +174,10 @@ def test_substrate_layers_keys_come_before_conductors_in_the_cli_json(
     assert payload["schema_version"] == 1  # additive: no version bump
 
 
-@pytest.mark.parametrize("variant", ["sky130A", "gf180mcuD"])
+@pytest.mark.parametrize(
+    "variant",
+    ["sky130A", "sky130B", "gf180mcuA", "gf180mcuB", "gf180mcuC", "gf180mcuD"],
+)
 def test_uniform_substrate_is_its_own_single_layer(tmp_path, variant):
     """sky130 and gf180mcu are uniform bulk: the legacy block *is* the one
     layer, so nothing new is asserted about their wafer."""

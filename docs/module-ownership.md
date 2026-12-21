@@ -100,8 +100,10 @@ The `pdk` verb discovers and resolves an installed PDK, and answers queries agai
 - **pdk** (`pdk.py`): Core PDK discovery/resolution engine (`find_pdk()` / `list_pdks()`)
 - **pdk_cells** (`pdk_cells.py`): Standard-cell library device-flavor/voltage-domain queries and Liberty-corner resolution (`klt pdk cells`); split out of `pdk.py` per issue #1884
 - **pdk_pcell** (`pdk_pcell.py`): Reaches a resolved PDK's own shipped KLayout PyCell libraries (`klt pdk pcell-check`, issue #1535)
-- **pdk_stackup** (`pdk_stackup.py`): Normalized PDK cross-section/stackup dump (`klt pdk stackup`, issue #1609) — the logic; the curated per-family tables are data-only modules (issue #10062)
-- **pdk_stackup_open_pdks** (`pdk_stackup_open_pdks.py`): Curated sky130 and gf180mcu BEOL stack-up tables with their open_pdks provenance
+- **pdk_stackup** (`pdk_stackup.py`): Normalized PDK cross-section/stackup dump (`klt pdk stackup`, issue #1609) — variant resolution and report assembly; the curated tables are data-only modules (issues #10062 and #10063)
+- **pdk_stackup_conductors** (`pdk_stackup_conductors.py`): Live tech-LEF overlay, resistance fallback, and conductor reporting
+- **pdk_stackup_sky130** (`pdk_stackup_sky130.py`): Curated sky130A and sky130B BEOL stack-up tables with their open_pdks provenance
+- **pdk_stackup_gf180mcu** (`pdk_stackup_gf180mcu.py`): Curated gf180mcu A–D BEOL stack-up tables with their open_pdks provenance
 - **pdk_stackup_ihp** (`pdk_stackup_ihp.py`): Curated IHP sg13g2 and sg13cmos5l BEOL stack-up tables, including the epi-on-bulk `substrate_layers`
 - **pdk_stackup_asap7** (`pdk_stackup_asap7.py`): Curated ASAP7 predictive BEOL stack-up table (M1–M9)
 - **pdk_asap7_models** (`pdk_asap7_models.py`): Pinned acquisition of the ASAP7 RVT/TT Verilog cell models — the pin table, SHA-256 verification and the published descriptor root (`klt pdk asap7-models`, issue #8772)

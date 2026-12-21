@@ -1,10 +1,11 @@
 """Tests for `klt pdk stackup` (`klayout_tools.pdk_stackup`, issue #1609;
-gf180mcu curation, issue #1616).
+gf180mcu curation, issue #1616; per-variant tables, issue #10063).
 
 Two independently-checkable halves, matching the command's own curated-vs-
 derived split, for each curated family:
 
-1. **The curated table** (``_SKY130_STACKUP``/``_GF180MCU_STACKUP``) is
+1. **The curated table** (``_SKY130_STACKUP``/``_GF180MCU_STACKUP`` and the
+   variant tables beside them) is
    checked against the known-good figures published in the files its own
    provenance block cites — open_pdks' ``<variant>.tech`` ``height`` stanza,
    sky130's ``sky130.xs`` process section, gf180mcu's ``<variant>-GDS.tech``
@@ -20,15 +21,32 @@ derived split, for each curated family:
    (mixed-case ``Metal1``/``Via1`` layer names, ``THICKNESS 0.54``/
    ``RESISTANCE RPERSQ 0.090``, ``Via1`` ``RESISTANCE 4.5`` per cut) — CI
    never downloads a real PDK.
+
+The per-variant split (issue #10063) lives in sibling modules sharing
+``tests/_pdk_stackup_support.py``: the variant tables in
+``test_pdk_stackup_variant_tables.py``, variant installs in
+``..._variant_installs.py``, selector resolution in ``..._variant_selection.py``
+and the CLI surface in ``..._variant_cli.py``.
 """
 
 import json
 import math
-from functools import partial
 
 import pytest
 
-from helpers.pdk_install_fixtures import make_install
+from _pdk_stackup_support import (
+    _GF180MCU_HEIGHT_STANZA,
+    _GF180MCU_MAGIC_TO_LAYER,
+    _GF180MCU_NOMINAL_AREACAP,
+    _MAGIC_TO_LAYER,
+    _MET1_RPERSQ,
+    _conductor,
+    _dielectric,
+    _make_install,
+    _sky130_install,
+    _sky130_layers,
+    _write_tech_lef,
+)
 from helpers.pdk_install_fixtures import (
     pdk_isolation_with_home as pdk_isolation_with_home,
 )
@@ -37,72 +55,6 @@ from klayout_tools.cli import main
 from klayout_tools.lef_header import parse_lef_header
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
-
-# --------------------------------------------------------------------------- #
-# Fixtures: fabricated installs (same hermetic pattern as tests/test_pdk.py)
-# --------------------------------------------------------------------------- #
-
-
-_make_install = partial(make_install, assets=("libs_ref",))
-
-
-def _write_tech_lef(variant_dir, cell_library, corner, layers_text):
-    techlef_dir = variant_dir / "libs.ref" / cell_library / "techlef"
-    techlef_dir.mkdir(parents=True, exist_ok=True)
-    (techlef_dir / f"{cell_library}__{corner}.tlef").write_text(
-        layers_text, encoding="utf-8"
-    )
-
-
-#: Per-corner ``met1`` sheet resistance, verbatim from a real ``volare``
-#: sky130A's ``sky130_fd_sc_hd__{min,nom,max}.tlef``. The point of carrying
-#: all three: sheet resistance is corner-dependent in a real install, so
-#: `--corner` is load-bearing, not decorative.
-_MET1_RPERSQ = {"min": 0.105, "nom": 0.125, "max": 0.145}
-
-
-def _sky130_layers(corner):
-    """A sky130-shaped tech LEF body: one ROUTING layer stating THICKNESS +
-    RESISTANCE RPERSQ, one CUT layer stating a per-cut RESISTANCE, and one
-    MASTERSLICE layer stating neither."""
-    return f"""\
-LAYER nwell
-  TYPE MASTERSLICE ;
-END nwell
-
-LAYER li1
-  TYPE ROUTING ;
-  THICKNESS 0.1 ;
-  RESISTANCE RPERSQ 12.8 ;
-END li1
-
-LAYER met1
-  TYPE ROUTING ;
-  THICKNESS 0.35 ;
-  RESISTANCE RPERSQ {_MET1_RPERSQ[corner]} ;
-END met1
-
-LAYER via
-  TYPE CUT ;
-  WIDTH 0.15 ;
-  RESISTANCE 4.50 ;
-END via
-"""
-
-
-def _sky130_install(root, corners=("min", "nom", "max"), library="sky130_fd_sc_hd"):
-    variant_dir = _make_install(root, "sky130A")
-    for corner in corners:
-        _write_tech_lef(variant_dir, library, corner, _sky130_layers(corner))
-    return variant_dir
-
-
-def _conductor(report, name):
-    return next(entry for entry in report["conductors"] if entry["name"] == name)
-
-
-def _dielectric(report, name):
-    return next(entry for entry in report["dielectrics"] if entry["name"] == name)
 
 
 def test_emitted_dielectrics_carry_permittivity_and_null_loss_tangent(tmp_path):
@@ -203,21 +155,6 @@ _MAGIC_HEIGHT_STANZA = {
     "allm5": (5.3711, 1.26),
 }
 
-#: magic type name -> the LEF/GDS layer name this repo reports it under.
-_MAGIC_TO_LAYER = {
-    "allli": "li1",
-    "mcon": "mcon",
-    "allm1": "met1",
-    "v1": "via",
-    "allm2": "met2",
-    "v2": "via2",
-    "allm3": "met3",
-    "v3": "via3",
-    "allm4": "met4",
-    "v4": "via4",
-    "allm5": "met5",
-}
-
 
 def test_curated_sky130_matches_published_magic_height_stanza():
     """Every curated conductor's elevation and thickness equals the figure
@@ -307,34 +244,6 @@ def test_curated_entries_without_a_published_value_are_null_not_guessed():
 # (issue #1616).
 # --------------------------------------------------------------------------- #
 
-#: The open_pdks ``gf180mcuD.tech`` ``height <types> <z0_um> <thickness_um>``
-#: stanza, transcribed independently of the module under test: magic type
-#: name -> (z0_um, thickness_um).
-_GF180MCU_HEIGHT_STANZA = {
-    "allm1": (1.23, 0.55),
-    "via": (1.78, 0.60),
-    "allm2": (2.38, 0.55),
-    "via2": (2.93, 0.60),
-    "allm3": (3.53, 0.55),
-    "via3": (4.08, 0.60),
-    "allm4": (4.68, 0.55),
-    "via4": (5.23, 0.60),
-    "allm5": (5.83, 1.0025),
-}
-
-#: magic type name -> the LEF/GDS layer name this repo reports it under.
-_GF180MCU_MAGIC_TO_LAYER = {
-    "allm1": "met1",
-    "via": "via1",
-    "allm2": "met2",
-    "via2": "via2",
-    "allm3": "met3",
-    "via3": "via3",
-    "allm4": "met4",
-    "via4": "via4",
-    "allm5": "met5",
-}
-
 
 def test_curated_gf180mcu_matches_published_magic_height_stanza():
     """Every curated conductor's elevation and thickness equals the figure
@@ -388,17 +297,7 @@ def test_curated_gf180mcu_has_no_local_interconnect_layer():
 
 @pytest.mark.parametrize(
     ("area_cap_af_per_um2", "z0_um"),
-    [
-        # `defaultareacap <types> <plane> <value>` lines from the same
-        # open_pdks gf180mcuD.tech the elevations come from (the first,
-        # unconditioned `variants ()` "Nominal capacitances" block), paired
-        # with the `height` z0 of the same conductor.
-        (29.304, 1.23),  # defaultareacap allm1 metal1 29.304
-        (15.016, 2.38),  # defaultareacap allm2 metal2 15.016
-        (10.094, 3.53),  # defaultareacap allm3 metal3 10.094
-        (7.602, 4.68),  # defaultareacap allm4 metal4 7.602
-        (5.798, 5.83),  # defaultareacap allm5 metal5 5.798
-    ],
+    _GF180MCU_NOMINAL_AREACAP,
 )
 def test_curated_gf180mcu_permittivity_is_corroborated_by_the_install(
     area_cap_af_per_um2, z0_um

@@ -307,16 +307,19 @@ def test_a_refusal_after_the_run_wide_deadline_names_that_deadline(
     clock.now = 700.0
     (shard_1,) = sim._shard_corner_points(_corner_points(2), 2)[1:]
 
-    with pytest.raises(sb.BatchError, match="batch_no_capacity") as excinfo:
-        fleet.run_shard_points(shard_1)
+    (corner,), _, _ = fleet.run_shard_points(shard_1)
 
-    assert "run-wide capacity wait budget of 600s exhausted" in str(excinfo.value)
+    assert corner["status"] == "error"
+    (diagnostic,) = corner["diagnostics"]
+    assert diagnostic["code"] == "lost_shard"
+    assert diagnostic["cause_code"] == "batch_no_capacity"
+    assert "run-wide capacity wait budget of 600s exhausted" in diagnostic["message"]
     ((index, job_id, code, reason),) = _refusal_lines(lines)
     assert (index, code) == ("1", "batch_no_capacity")
     assert reason == "run-wide capacity wait budget of 600s exhausted"
     # The id is the job this run minted for the shard, with or without a shard
     # map -- the same one the lost-shard diagnostic carries.
-    assert f"[remote job {job_id}:" in str(excinfo.value)
+    assert f"[remote job {job_id}:" in diagnostic["message"]
 
 
 # --------------------------------------------------------------------------- #
