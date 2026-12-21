@@ -7,6 +7,7 @@ module shares.
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -25,17 +26,21 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_complete_resume import _complete_run
 from test_sim_batch_on_demand import (
+    CODE,
     ON_DEMAND,
     SPOT,
     _fresh_read_cache,  # noqa: F401  (autouse pytest fixture)
     offline_transport,  # noqa: F401  (autouse pytest fixture)
 )
+from test_sim_batch_resume_harvest_run import _harvest_run_fixture
 from test_sim_commands import (
     _write,
     fake,  # noqa: F401  (pytest fixture)
     no_local_run,  # noqa: F401  (pytest fixture)
 )
+from test_sim_decks import write_stub_engine
 from test_sim_decks_batch_split import _install_and_fleet, _request, _run
 
 # --------------------------------------------------------------------------- #
@@ -136,6 +141,147 @@ def test_deck_attach_reports_stored_capacities(
         assert shard["capacity"] == stored[
             list(fleet.specs).index(shard["job_id"])
         ].get("capacity", SPOT)
+
+
+# --------------------------------------------------------------------------- #
+# The fleet level carries only what every job in the final list confirms
+# --------------------------------------------------------------------------- #
+
+
+def _partial_first_run(tmp_path, monkeypatch):
+    """Two shards, the second failed: the retained map ``--resume`` harvests."""
+    runner, run, submitted, artifacts = _harvest_run_fixture(
+        tmp_path, monkeypatch, fail_second_shard=True
+    )
+    run()
+    submitted.clear()
+    shards = json.loads((artifacts / sb.BATCH_SHARDS_FILENAME).read_text())["shards"]
+    return runner, run, submitted, shards
+
+
+def _queue_contract(runner, job_id, fields):
+    runner.queue(
+        f"/{job_id}/job.json -",
+        fake_completed(json.dumps({"cmd": "true", **fields})),
+    )
+
+
+@pytest.mark.parametrize(
+    "stored, expected_top", [({"capacity": ON_DEMAND}, None), ({}, SPOT)]
+)
+def test_resume_capacity_covers_harvested_and_dispatched_jobs(
+    tmp_path, monkeypatch, stored, expected_top
+):
+    runner, run, submitted, shards = _partial_first_run(tmp_path, monkeypatch)
+    collected = next(s["job_id"] for s in shards if s["state"] == "collected")
+    _queue_contract(runner, collected, stored)
+
+    remote = run(resume=True)["environment"]["remote"]
+
+    assert len(submitted) == 2
+    assert [entry["capacity"] for entry in remote["fleet"]] == [
+        stored.get("capacity", SPOT),
+        SPOT,
+        SPOT,
+    ]
+    assert remote.get("capacity") == expected_top
+
+
+@pytest.mark.parametrize(
+    "stored, expected_top",
+    [
+        ([{}, {}], SPOT),
+        ([{"capacity": ON_DEMAND}] * 2, ON_DEMAND),
+        ([{"capacity": ON_DEMAND}, {}], None),
+    ],
+)
+def test_harvest_only_resume_reports_the_stored_capacity(
+    tmp_path, monkeypatch, stored, expected_top
+):
+    runner, run, submitted, shards = _partial_first_run(tmp_path, monkeypatch)
+    for shard, fields in zip(shards, stored, strict=True):
+        _queue_contract(runner, shard["job_id"], fields)
+    failed = next(s["job_id"] for s in shards if s["state"] != "collected")
+    inner = sb._run_subprocess
+
+    def finished(argv, timeout_s):  # the failed job's status now reads done
+        joined = " ".join(argv)
+        if joined.endswith("status.json -") and failed in joined:
+            return fake_completed(_status("done"))
+        return inner(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", finished)
+
+    remote = run(resume=True)["environment"]["remote"]
+
+    assert submitted == []
+    assert [entry["capacity"] for entry in remote["fleet"]] == [
+        fields.get("capacity", SPOT) for fields in stored
+    ]
+    assert remote.get("capacity") == expected_top
+
+
+@pytest.mark.parametrize("running, members", [(2, [None, None]), (1, [SPOT, None])])
+def test_partial_deck_attach_omits_unverified_capacity(
+    tmp_path, monkeypatch, running, members
+):
+    fleet = _install_and_fleet(monkeypatch)
+    request = _request(tmp_path, count=4, max_units_per_job=2, capacity=ON_DEMAND)
+    _run(tmp_path, request)
+    # An on-demand local request over legacy (Spot) contracts.
+    for job in fleet.specs:
+        fleet.specs[job] = replace(fleet.specs[job], capacity=None)
+    for job in list(fleet.specs)[-running:]:
+        fleet.statuses[job] = {"state": "running"}
+    monkeypatch.setattr(
+        sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
+    )
+
+    report = _run(
+        tmp_path,
+        request,
+        attach_job_id=str(tmp_path / "out/batch-shards.json"),
+        collect_partial=True,
+    )
+
+    remote = report["environment"]["remote"]
+    assert "capacity" not in remote
+    assert [shard["capacity"] for shard in remote["shards"]] == members
+
+
+# --------------------------------------------------------------------------- #
+# A fully cached --resume launches nothing but still refuses a bad selection
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_completed_corner_resume_refuses_an_invalid_capacity(tmp_path, monkeypatch):
+    fleet, path, artifacts, _first = _complete_run(tmp_path, monkeypatch)
+    document = json.loads(Path(path).read_text())
+    document["batch"]["capacity"] = "invalid"
+    Path(path).write_text(json.dumps(document))
+    fleet.uploads.clear()
+
+    with pytest.raises(sim.SimError) as refused:
+        sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+
+    assert refused.value.code == CODE
+    assert fleet.uploads == []
+
+
+def test_completed_deck_resume_refuses_an_invalid_capacity(tmp_path, monkeypatch):
+    write_stub_engine(tmp_path)
+    fleet = _install_and_fleet(monkeypatch)
+    request = _request(tmp_path, count=2)
+    _run(tmp_path, request, resume=True)
+    fleet.specs.clear()
+    request["batch"]["capacity"] = "invalid"
+
+    with pytest.raises(sim.SimError) as refused:
+        _run(tmp_path, request, resume=True)
+
+    assert refused.value.code == CODE
+    assert not fleet.specs
 
 
 # --------------------------------------------------------------------------- #

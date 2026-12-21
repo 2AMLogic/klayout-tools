@@ -305,9 +305,7 @@ def test_corner_upload_and_report(tmp_path, monkeypatch, hosts, selection, capsy
     expected = selection.get("capacity", SPOT)
     assert len(documents) == len(jobs) == hosts
     for document in documents.values():
-        assert document.get("capacity") == (
-            ON_DEMAND if expected == ON_DEMAND else None
-        )
+        assert document.get("capacity") == selection.get("capacity")
         jsonschema.validate(document, SCHEMA)
     assert remote["capacity"] == expected
     for entry in jobs:
@@ -315,7 +313,7 @@ def test_corner_upload_and_report(tmp_path, monkeypatch, hosts, selection, capsy
 
 
 @pytest.mark.parametrize("shard_size", [1, 3])
-@pytest.mark.parametrize("selection", [{}, {"capacity": ON_DEMAND}])
+@pytest.mark.parametrize("selection", [{}, {"capacity": SPOT}, {"capacity": ON_DEMAND}])
 def test_deck_upload_and_report(tmp_path, monkeypatch, shard_size, selection, capsys):
     request = _request(tmp_path, count=3, max_units_per_job=shard_size, **selection)
     dry = dry_run_json(_write_request(tmp_path, request), capsys, monkeypatch)
@@ -325,9 +323,7 @@ def test_deck_upload_and_report(tmp_path, monkeypatch, shard_size, selection, ca
     expected = selection.get("capacity", SPOT)
     assert len(fleet.specs) == len(documents) == 3 // shard_size
     for document in documents.values():
-        assert document.get("capacity") == (
-            ON_DEMAND if expected == ON_DEMAND else None
-        )
+        assert document.get("capacity") == selection.get("capacity")
         jsonschema.validate(document, SCHEMA)
     remote = report["environment"]["remote"]
     assert remote["capacity"] == expected

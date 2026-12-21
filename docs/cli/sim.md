@@ -1655,7 +1655,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A split deck-list `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below the slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued slice. On retry the same minimum applies to the full recorded slice count. After this check the client launches all eligible slices subject to profile capacity. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. **The trade-off is the bound's honesty**: a stated bound that turns out too low kills the whole job at that age, and units that had finished inside it are lost with it, exactly like a fleet-ceiling kill -- state the wall you actually want the job killed at. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
-| `batch.capacity` | `"spot"` or `"on-demand"` | The purchase model the fleet requests for every job of a `klt sim` batch run ([#10198](https://github.com/2AMLogic/klayout-tools/issues/10198)): `"spot"`, the default, is cheap and reclaimable; `"on-demand"` runs the same profile on capacity Spot cannot reclaim, at the fleet's on-demand rates and outside the Spot vCPU budget. An omitted key and an explicit `"spot"` are the same request. Written to each job's `job.json` as `capacity` only for `"on-demand"` and echoed as `environment.remote.capacity`. Any other value -- another string, `null`, a number, a boolean, a list or an object -- is rejected before any S3 write, dry run included, with `error.code: "batch_capacity_invalid"`. See "On-demand capacity" below. |
+| `batch.capacity` | `"spot"` or `"on-demand"` | The purchase model the fleet requests for every job of a `klt sim` batch run ([#10198](https://github.com/2AMLogic/klayout-tools/issues/10198)): `"spot"`, the default, is cheap and reclaimable; `"on-demand"` runs the same profile on capacity Spot cannot reclaim, at the fleet's on-demand rates and outside the Spot vCPU budget. An omitted key and an explicit `"spot"` both run on Spot. A named value is written to each job's `job.json` as `capacity` (an omitted key writes none) and the resolved choice is echoed as `environment.remote.capacity`. Any other value -- another string, `null`, a number, a boolean, a list or an object -- is rejected before any S3 write, dry run included, with `error.code: "batch_capacity_invalid"`; `--resume` refuses it too, even when every unit is already complete. See "On-demand capacity" below. |
 
 For batch corner and deck-list requests, `klt sim --dry-run --format json`
 reports an explicit per-job limit at `batch.max_launch_attempts`. It omits
@@ -1698,8 +1698,8 @@ cannot reclaim
 
 - **Cost.** On-demand is the opt-in, list-rate purchase: a run that would
   have been relaunch-free on Spot costs more here, for the same profile and
-  the same instance types. The default is unchanged -- omit the key, or say
-  `"spot"` -- and nothing is staged that was not staged before. The
+  the same instance types. The default is unchanged: omit the key, or say
+  `"spot"`. The
   submitting profile's IAM policy must permit the on-demand purchase (the
   fleet's own `infra/aws/batch-fleet.md` calls it a stated interim); a
   refusal there fails the launch outright -- it is not a capacity refusal,
@@ -1715,10 +1715,10 @@ cannot reclaim
   the job's own capacity, so its admitted set is the one `launch` would
   see, and its read cache is kept per capacity: a Spot assessment is never
   reused for an on-demand request, nor the reverse.
-- **The job contract.** `klt sim` writes `capacity: "on-demand"` into each
-  uploaded `job.json` -- every shard of a split run, and the
-  `--submit-only` leg alike -- and stages nothing for Spot, which is the
-  fleet's default for a document with no `capacity`. The
+- **The job contract.** `klt sim` writes a named `batch.capacity`, `"spot"`
+  included, into each uploaded `job.json` as `capacity` -- every shard of a
+  split run, and the `--submit-only` leg alike. An omitted key writes no
+  field, and Spot is the fleet's default for such a document. The
   [job spec schema](../schemas/batch-job-spec.schema.json) accepts both
   values; a job document written before this key exists is Spot. The
   launcher reads the field from the document; klt passes no launch flag.
@@ -1729,9 +1729,11 @@ cannot reclaim
   reports the resolved choice at `batch.capacity` for both request modes.
   `--attach` reads the capacity from the collected job's own persisted
   `job.json` (absent means Spot), so changing the local request cannot
-  describe a collected job falsely; when collected shards disagree, the
-  fleet level leaves the field to the members. A deck `shards[]` entry
-  whose job left no environment reports `null`.
+  describe a collected job falsely. After `--attach <shard map>`, and on a
+  `--resume`d corner sweep, the fleet level carries the field only when every
+  member reports the same value; otherwise it is left to the members. A deck
+  `shards[]` entry whose job left no environment, such as one still
+  unfinished under `--collect-partial`, reports `null`.
 - **What it does not say.** `capacity` records the purchase model that was
   selected for the job. What the run met is still the observed record:
   `lifecycle` and `spot` in `environment.remote`, the launch and status

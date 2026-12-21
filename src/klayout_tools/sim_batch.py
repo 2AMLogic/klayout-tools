@@ -394,8 +394,8 @@ class BatchConfig:
     runner_images: list[dict[str, Any]] | None = None
     image_profile: str | None = None
     max_launch_attempts: int | None = None
-    #: Resolved ``request.batch.capacity`` (issue #10198); ``None`` when not selected.
-    capacity: str | None = None
+    capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
+    staged_capacity: str | None = None  #: As the request named it, for job.json.
 
     def launch_environment(
         self,
@@ -762,6 +762,7 @@ def resolve_batch_config(
         capacity_wait=wait,
         max_launch_attempts=max_launch_attempts,
         capacity=capacity,
+        staged_capacity=batch_spec.get("capacity") if sim_set else None,
         capacity_retries=resolve_capacity_retries(batch_spec),
         runner_version_check=runner_version_check,
         max_job_seconds=max_job_seconds,
@@ -1201,8 +1202,7 @@ def submit_job(
         with open(job_json_path, "w", encoding="utf-8") as handle:
             if config.image_profile not in (None, "sim"):
                 spec = replace(spec, image_profile=config.image_profile)
-            if config.capacity == "on-demand":
-                spec = replace(spec, capacity=config.capacity)
+            spec = replace(spec, capacity=config.staged_capacity)
             json.dump(spec.to_job_json(), handle)
         spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json")
         with sim_batch_observer.publication(job_id):

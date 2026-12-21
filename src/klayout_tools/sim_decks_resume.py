@@ -15,6 +15,7 @@ import os
 from typing import Any
 
 from . import _digest, sim_batch_observer, sim_batch_pdk, sim_batch_shards
+from .sim_batch_knobs import _resolve_capacity
 from .sim_errors import SimError
 
 
@@ -212,6 +213,9 @@ def resolve_resumed(
         )
     if not resume:
         return {}
+    if backend == "batch":
+        # A fully cached resume launches nothing: refuse a bad selection here.
+        _resolve_capacity(request.get("batch") or {})
     if (previous := sim_batch_observer.capacity_retry_report()) is not None:
         retained = {
             unit["id"]: unit

@@ -96,8 +96,8 @@ class BatchJobSpec:
     ``pdk_variant``/``pdk_root`` are exported (the latter is layer 1 of the image's own
     PDK resolution order -- 2am's FSx hook); ``cores_per_job`` divides the instance's
     *physical* core count to derive ``$EDA_JOB_CONCURRENCY``; ``timeout_seconds`` caps
-    the job, clamped down by the instance watchdog; ``capacity`` stages ``on-demand``,
-    the opt-in purchase model (absent: the fleet's Spot default, issue #10198).
+    the job, clamped down by the instance watchdog; ``capacity`` states the purchase
+    model the request named (absent: the fleet's Spot default, issue #10198).
     ``inputs`` is **not** part of that contract -- it is this module's own upload list
     (what lands under ``inputs/``), excluded from :meth:`to_job_json` for that reason.
     """
