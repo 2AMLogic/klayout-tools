@@ -1059,7 +1059,8 @@ end
 backtick yields `""`, `""[10, 40]` is `nil`, and `nil.strip` raises — so the
 deck dies on its **first** `logger.info`, before executing a single rule.
 Before launching `klayout`, `klt drc` therefore scans the deck script and
-the files it pulls in via literal-path `require_relative`/`require`/`load`
+the files it pulls in via literal-path `require_relative`/`require`/`load`,
+`# %include` or a loaded directory glob (see "Deck tree identity")
 for shelled-out command names (backticks, `%x{...}`, `system`/`exec`/`spawn`,
 `IO.popen`, `Open3.*`) and fails up front (exit 1) when any is missing from
 `PATH`:
@@ -6753,12 +6754,13 @@ carries no `code` key.
 #### Deck tree identity
 
 `provenance.deck.content_hash` pins the entry script. When that script pulls
-in other files — through literal `require`/`require_relative`/`load`, or
-through KLayout's own `# %include` preprocessor lines — the report also
-carries an additive `provenance.deck.tree`:
+in other files — through literal `require`/`require_relative`/`load`, through
+KLayout's own `# %include` preprocessor lines, or through a `__dir__`-relative
+directory glob it loads (below) — the report also carries an additive
+`provenance.deck.tree`:
 `{"file_count", "content_hash", "release"}` — a sha256 over the sorted
 (relative path, file hash) pairs of the entry script plus every reachable
-literal include, and `git describe --tags --always --dirty` of the deck's
+include, and `git describe --tags --always --dirty` of the deck's
 checkout (`null` if not a git checkout). Single-file decks omit the field.
 Computed include paths are not followed. `klt drc --check` re-hashes the tree
 and reports `provenance.deck.tree.content_hash` drift. Additive, so
@@ -6782,6 +6784,34 @@ path only exists once KLayout evaluates the expression, which a static scan
 cannot do, so such a file is left out of `file_count` and the tree hash
 rather than guessed at — an edit to it is not drift `--check` can see. The
 same already holds for a computed Ruby `require "#{dir}/x"`.
+
+A directory glob is followed in one shape only: `Dir[...]` or `Dir.glob(...)`
+over `File.join(__dir__, ...)` of string literals — braces expanded as Ruby
+expands them — whose matches the script then `load`s or `require`s inside the
+`each` block over them (or over the variable the glob was assigned to). That
+is how the gf180mcu runset loads its rules, so no rule file is ever named by
+a string literal:
+
+```ruby
+deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.{rb}')]
+deck_paths.each { |p| load p }
+```
+
+`File.dirname(__FILE__)` is accepted as the anchor, and so are `Dir.glob(...)`,
+a `do ... end` block and `require` in place of `load`.
+
+Other glob spellings are still not followed, and for them `file_count` is a
+lower bound that `provenance.deck.tree` does not flag: a bare literal pattern
+(`Dir['rule_decks/*.rb']`, which Ruby resolves against the host's working
+directory rather than the deck's own), a pattern with an interpolated or
+non-literal segment, and a glob whose matches the script does not load.
+
+A gf180mcu report committed before the glob form was followed carries a
+`tree` hashed over 6 files — the entry script and its five helpers, none of
+the files under `rule_decks/`. `klt drc --check` re-hashes that tree over the
+rule files too, so the hash differs and the report shows
+`provenance.deck.tree.content_hash` drift once, even with no rule file edited,
+until it is regenerated.
 
 #### Negative control
 
