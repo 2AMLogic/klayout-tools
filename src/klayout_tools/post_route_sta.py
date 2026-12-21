@@ -344,6 +344,7 @@ from ._sta_request_diag import extract_block as _extract_block
 from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_nets
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
+from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
@@ -592,6 +593,7 @@ def run_sta(
     *,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
+    work_dir: str | None = None,
 ) -> dict[str, Any]:
     """Run OpenSTA timing and power analysis on one DEF or structural Verilog input.
 
@@ -605,7 +607,8 @@ def run_sta(
     Generated Tcl scripts and the raw OpenROAD ``-metrics`` JSON dump are
     written to ``.klt/sta/`` next to the request file (mirroring ``klt
     place-and-route``'s own ``.klt/place-and-route/`` convention) and kept
-    as debuggable artifacts, never deleted.
+    as debuggable artifacts, never deleted. ``work_dir`` (``--work-dir``, issue
+    #10184) replaces that directory -- see :func:`._sta_work_dir.resolve_work_dir`.
     """
     request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
@@ -744,13 +747,7 @@ def run_sta(
         has_spef_map=spef_map is not None,
     )
 
-    output_dir = os.path.join(request_dir, ".klt", "sta")
-    try:
-        os.makedirs(output_dir, exist_ok=True)
-    except OSError as exc:
-        raise PostRouteStaError(
-            f"could not create output directory '{output_dir}': {exc}"
-        ) from exc
+    output_dir = resolve_work_dir(request_dir, work_dir)
 
     input_path = def_path if has_def else verilog_path
     assert input_path is not None
