@@ -34,6 +34,7 @@ from typing import Any
 
 from ._spice_text import fold_spice_continuations
 from .decks import (
+    InductorDevice,
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
     get_extraction_deck,
@@ -52,16 +53,9 @@ from .netlist_resistor_recovery import resistor_classes_for_deck
 CATEGORY_DEVICE_DECK_MISSING = "device.deck_missing"
 
 #: One curated deck's three recovery tables, in the order the layout reader
-#: consults them: drawn resistors (#1157), inductors (#6726), custom devices
-#: (MoM capacitors, #1942).
-_ClassTables = tuple[str, dict[str, str], dict[str, str], dict[str, str]]
-
-#: The recovery lookup a :func:`_deck_recovered_card` kind is passed to.
-_LOOKUP_KEYWORD = {
-    "resistor": "resistor_classes",
-    "inductor": "inductor_classes",
-    "capacitor": "custom_device_classes",
-}
+#: consults them: drawn resistors (#1157), inductors (#6726 -- entries, which
+#: carry each class's terminal count), custom devices (MoM capacitors, #1942).
+_ClassTables = tuple[str, dict[str, str], dict[str, InductorDevice], dict[str, str]]
 
 
 def _bare_resistor_x_card(
@@ -139,20 +133,22 @@ def _deck_recovered_card(
     model: str,
     has_resistance: bool,
     resistors: Mapping[str, str],
-    inductors: Mapping[str, str],
+    inductors: Mapping[str, InductorDevice],
     custom: Mapping[str, str],
-) -> tuple[str, str] | None:
-    """``(kind, class)`` the deck would recover this card as -- the readers'
-    own shape rules: a resistor needs three nets and a declared ``r=``
-    (#1157), an inductor three nets and nothing else -- its parameters are
-    ignored (#6726) -- a MoM capacitor two nets (#1942) -- or ``None`` when no
-    table names the model or the shape does not fit."""
+) -> tuple[str, str, str | InductorDevice] | None:
+    """``(kind, class, lookup value)`` the deck would recover this card as --
+    the readers' own shape rules: a resistor needs three nets and a declared
+    ``r=`` (#1157), an inductor as many nets as its class has terminals and
+    nothing else -- its parameters are ignored (#6726, #10071) -- a MoM
+    capacitor two nets (#1942) -- or ``None`` when no table names the model
+    or the shape does not fit. The lookup value is the table's own entry,
+    what :func:`_deck_reader_rejects` hands the reader."""
     if model in resistors and net_count == 3 and has_resistance:
-        return "resistor", resistors[model]
-    if model in inductors and net_count == 3:
-        return "inductor", inductors[model]
+        return "resistor", resistors[model], resistors[model]
+    if model in inductors and net_count == len(inductors[model].terminals):
+        return "inductor", inductors[model].name, inductors[model]
     if model in custom and net_count == 2:
-        return "capacitor", custom[model]
+        return "capacitor", custom[model], custom[model]
     return None
 
 
@@ -169,20 +165,27 @@ class _Card:
 
 
 def _deck_reader_rejects(
-    kind: str, class_name: str, model: str, net_count: int, params: dict[str, Any]
+    kind: str,
+    lookup: str | InductorDevice,
+    model: str,
+    net_count: int,
+    params: dict[str, Any],
 ) -> bool:
-    """Whether reading this card as a ``kind`` device of ``class_name`` raises,
-    so that adding the deck alone does not help (see
+    """Whether reading this card as a ``kind`` device of the class ``lookup``
+    names -- the class name, or for an inductor the deck entry -- raises, so
+    that adding the deck alone does not help (see
     :func:`~klayout_tools.netlist_capacitor_recovery.x_card_recovery_raises`).
     A card whose parameters are all numbers cannot."""
     if all(isinstance(value, (int, float)) for value in params.values()):
         return False
-    return x_card_recovery_raises(
-        model,
-        net_count,
-        params,
-        **{_LOOKUP_KEYWORD[kind]: {model: class_name}},
-    )
+    if isinstance(lookup, InductorDevice):
+        return x_card_recovery_raises(
+            model, net_count, params, inductor_classes={model: lookup}
+        )
+    table = {model: lookup}
+    if kind == "resistor":
+        return x_card_recovery_raises(model, net_count, params, resistor_classes=table)
+    return x_card_recovery_raises(model, net_count, params, custom_device_classes=table)
 
 
 def deck_missing_x_card_findings(
@@ -216,15 +219,23 @@ def deck_missing_x_card_findings(
         model = card.model_name
         has_resistance = "R" in card.parameters
         matches: dict[tuple[str, str], list[str]] = {}
+        probes: dict[tuple[str, str], str | InductorDevice] = {}
         for deck_name, resistors, inductors, custom in tables:
-            kind = _deck_recovered_card(
+            recovered = _deck_recovered_card(
                 net_count, model, has_resistance, resistors, inductors, custom
             )
-            if kind is not None:
-                matches.setdefault(kind, []).append(deck_name)
+            if recovered is None:
+                continue
+            kind_name, class_name, value = recovered
+            matches.setdefault((kind_name, class_name), []).append(deck_name)
+            probes[(kind_name, class_name)] = value
         for (kind_name, class_name), decks in matches.items():
             rejected = _deck_reader_rejects(
-                kind_name, class_name, model, net_count, card.parameters
+                kind_name,
+                probes[(kind_name, class_name)],
+                model,
+                net_count,
+                card.parameters,
             )
             hits.append(_Card(name, circuit, kind_name, class_name, decks, rejected))
     defined = recovery_subckt_names(

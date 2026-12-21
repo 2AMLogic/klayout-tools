@@ -32,6 +32,7 @@ _DECKLESS = {"layout_deck": None, "reference_deck": None}
 _FAMILIES = [
     pytest.param("res_high_po", "A B BULK", "r=10", "sky130", id="resistor"),
     pytest.param("inductor", "A B BULK", "", "sg13g2", id="inductor"),
+    pytest.param("inductor3", "A B TAP BULK", "", "sg13g2", id="inductor3"),
     pytest.param("cap_cmomi", "A B", "W=4U L=10U", "sg13g2", id="capacitor"),
 ]
 
