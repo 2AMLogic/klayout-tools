@@ -90,11 +90,14 @@ standalone KLayout and no PDK install:
 
 - **`klt drc` curated deck: `clean`, 0 violations**, 43 rules checked, 71
   inapplicable to the geometry. This is **not** full coverage: the report's
-  `coverage.unmodeled_rules` lists 74 rules the deck does not transcribe
-  (gf180mcu `DF.*_MV`, `MT.2b`/`MT.3`/`MT.4`, `MT30.*`, `MSLOT.*`, …). The
-  wide-metal and narrow-line end-of-line classes are not in that list either,
-  which is what #3968 is about. Poly-to-contact spacing is likewise not modeled;
-  the 0.15 µm gap is by construction, not checked.
+  `coverage.unmodeled_rules` lists 744 rules the deck does not transcribe
+  (gf180mcu `DF.*_MV`, `MT.2b`/`MT.3`/`MT.4`, `MT30.*`, `MSLOT<n>.*`, the
+  `DF.*_LV` remainder, antenna, dummy fill and density rules, …). Since
+  #10165 that list names every id the PDK's own runset emits on the 5LM
+  stack that no curated rule transcribes, including the wide-metal and
+  narrow-line end-of-line classes (#3968). Poly-to-contact spacing
+  (`CO.7`/`CO.8`) is in the list: the 0.15 µm gap is by construction, not
+  checked.
 - **`klt extract`**: 14 devices (7 nfet, 7 pfet), 13 nets, 8 pins.
 - **`klt lvs`** (`klayout` engine) against `row_mix_gf180.sp`: `match`. The one
   warning is a `bjt` device class with no devices on either side.
