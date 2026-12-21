@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from .gen_spiral_inductor import SpiralRules, on_grid, snap_up, via_array_extent
+from .gen_spiral_inductor_shield import ShieldPattern
 from .pdk_top_metal_floors import (
     TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID,
     TOP_METAL_LANDING_SPACE_FLOOR_UM,
@@ -29,6 +30,10 @@ ENCLOSURE_CHECKS = ("enclosing", "enclosing_adjacent")
 
 #: GF180MCU DRM V1.2b through V4.2b (native ``rule_decks/via.rb``).
 _GF180_LARGE_VIA_SPACE_UM = 0.36
+
+# Both pinned IHP geometry/3_1_offgrid.drc runsets apply the 5 nm
+# drawing grid to metal1_drw. The curated decks omit that Metal1 check.
+_IHP_METAL1_GRID_UM = 0.005
 
 
 def metal_ladder(family: str) -> tuple[Metals, Metals]:
@@ -89,6 +94,29 @@ def landing_enclosure(
     return rule_id, threshold * dbu
 
 
+def shield_pattern(
+    family: str, diameter_um: float
+) -> tuple[tuple[int, int], ShieldPattern]:
+    """Resolve the bottom conductor and its plain width, space and grid rules."""
+    from .decks import get_nominal_dbu
+    from .gen_base import GenError
+    from .gen_layer_params import mfg_grid_um
+
+    layer = metal_ladder(family)[0][0]
+    width = deck_rule(family, "width", layer)
+    space = deck_rule(family, "space", layer)
+    if width is None or space is None:
+        raise GenError(
+            f"generator 'spiral_inductor': shield requires width and space "
+            f"rules for the bottom metal of {family}"
+        )
+    dbu = get_nominal_dbu(family)
+    grid = mfg_grid_um(family, layer) or dbu
+    if family in ("sg13g2", "sg13cmos5l"):
+        grid = max(grid, _IHP_METAL1_GRID_UM)
+    return layer, ShieldPattern.sized(diameter_um, grid, width[1] * dbu, space[1] * dbu)
+
+
 def spiral_rules(
     family: str, winding: int, underpass: int, *, symmetric: bool = False
 ) -> SpiralRules:
@@ -146,6 +174,11 @@ def check_request(variant: str, params: dict[str, Any]) -> tuple[SpiralRules, in
             f"name two adjacent metal levels of {family} (1..{len(metals)}), the "
             "winding directly above the underpass; resolved winding "
             f"{winding}, underpass {underpass}"
+        )
+    if params.get("shield") and underpass == 1:
+        raise GenError(
+            "generator 'spiral_inductor': shield occupies metal level 1; "
+            "choose an underpass_metal of level 2 or higher"
         )
     dbu = get_nominal_dbu(family)
     width, spacing = params["width_um"], params["spacing_um"]

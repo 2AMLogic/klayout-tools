@@ -2898,6 +2898,31 @@ rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
 
+**Patterned ground shield.** Set `"shield": true` on either topology or shape
+to add an isolated shield on metal level 1 (sky130 `li1`, Metal1 elsewhere).
+The underpass must resolve to level 2 or higher. The last entry in `ports`
+is `SHIELD`, on the centre finger at the bottom edge, facing 270°. Route
+that port to ground externally. The generator draws no shield vias or labels.
+
+Slots open toward all four sides to interrupt circulating eddy currents.
+The fingers run perpendicular to the nearest side of the bounding square.
+Four stepped diagonal spines join them at the centre, leaving one connected
+conductor with no enclosed loops. The winding estimates and `klt mom`
+describe only the signal metal. Shield capacitance, substrate loss and Q
+are outside the model. The pattern follows the principle described by
+C. P. Yue and S. S. Wong, *IEEE JSSC*, 1998. [Paper](https://doi.org/10.1109/4.668989)
+
+Finger width is the greater of the bottom-metal minimum width and
+`outer_diameter_um / 128`, rounded up to an even number of grid steps.
+Slot width is the greater of the finger width and the bottom-metal minimum
+spacing, rounded up to the grid. The shield fits inside the winding box.
+Its side and centre round down to grid, and each finger extends at least
+one width beyond its last joint. A diameter too small for this pattern
+is rejected. The layer grid comes from the deck, including the 5 nm Metal1
+grid in the pinned IHP runsets.
+[sg13g2 grid rule](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/5cccb161f7492697cfa52eb14dc03beb00bdca9e/ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc),
+[sg13cmos5l grid rule](https://github.com/IHP-GmbH/ihp-sg13cmos5l/blob/607e18d4bd9214a52575c194b4181ef449f9252f/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc)
+
 **Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's own
 `inductor2` device shapes, every layer and label taken from the deck's
 `InductorDevice` entry (`ind_derivations.lvs`): an `IND` marker (27/0) over
@@ -2945,6 +2970,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
+| `shield` | bool | `false` | Draw a slotted ground shield on the bottom metal and append its `SHIELD` port. Requires an underpass above level 1. |
 
 The `inductor` object (present only for this generator):
 
