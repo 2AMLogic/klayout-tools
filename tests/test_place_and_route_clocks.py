@@ -8,6 +8,7 @@ import pytest
 
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_clock import ClockConstraints
+from klayout_tools.place_and_route_feedback import FEEDBACK_BEGIN, FEEDBACK_END
 from klayout_tools.place_and_route_request import _validate_constraints
 from klayout_tools.place_and_route_unconstrained import cts_stage_lines
 from test_place_and_route import (
@@ -155,6 +156,13 @@ proc clock_tree_synthesis {args} {
 foreach cmd {estimate_parasitics repair_timing detailed_placement write_def} {
     proc $cmd {args} {}
 }
+# Issue #10098: no pin here starts a path into the divider, so the stage's
+# feedback block stays empty and no load is detached.
+proc get_cells {flag obj} {return divider}
+proc get_clocks {name} {return $name}
+proc get_pins {args} {return {}}
+proc find_timing_paths {args} {return {}}
+proc set_propagated_clock {args} {}
 """
     script = tmp_path / "cts.tcl"
     constraints = {
@@ -165,7 +173,9 @@ foreach cmd {estimate_parasitics repair_timing detailed_placement write_def} {
     clocks, *_ = _validate_constraints(constraints)
     script.write_text(prelude + _cts(clocks))
     result = subprocess.run([tcl, script], capture_output=True, text=True, check=True)
-    assert result.stdout.strip() == "clk div_q"
+    lines = result.stdout.splitlines()
+    assert lines[lines.index(FEEDBACK_BEGIN) + 1] == FEEDBACK_END
+    assert lines[: lines.index(FEEDBACK_BEGIN)] == ["clk div_q"]
     assert "-clk_nets" not in _cts(ClockConstraints("clk", 10.0))
 
 
