@@ -5,7 +5,10 @@ Two copies of the command's stderr leave the reader thread:
 - **The log** (:data:`STDERR_LOG_NAME` in the side's artifacts directory) is
   the record: the exact bytes the command wrote, in binary, with no decoding
   and no newline translation, so ``\\r`` progress lines and bytes that are not
-  UTF-8 survive.
+  UTF-8 survive. Of it only the last :data:`TAIL_BYTES` are also held in
+  memory, so a command that never stops writing cannot grow klt's memory
+  before its timeout (#10150); an error message's tail is read back from the
+  log.
 - **The forwarded copy** on this process's own stderr is a courtesy
   rendering: one ``[<side>] <line>`` per line, split on ``\\n``, ``\\r\\n`` or
   a lone ``\\r``, decoded as UTF-8 with undecodable bytes replaced. Every
@@ -28,12 +31,16 @@ import os
 import re
 import sys
 import threading
+from collections import deque
 from typing import BinaryIO, TextIO
 
 #: The file a measure command's stderr is kept in, inside its
 #: ``$KLT_PEX_ARTIFACTS_DIR``. klt reserves this name there and rewrites it on
 #: every invocation (issue #10124).
 STDERR_LOG_NAME = "klt-measure-stderr.log"
+
+#: How much of the stderr is held in memory while the command runs (#10150).
+TAIL_BYTES = 64 * 1024
 
 _READ_SIZE = 65536
 _LINE_END = re.compile(rb"\r\n|\r|\n")
@@ -42,26 +49,23 @@ _LINE_END = re.compile(rb"\r\n|\r|\n")
 def tee_stderr(
     stream: io.BufferedIOBase,
     forward: StderrForwarder,
-    log_path: str,
-    chunks: list[bytes],
+    record: StderrRecord,
 ) -> None:
-    """Drain ``stream`` into ``chunks`` and the log, forwarding it as it arrives
-    (a reader thread's target).
+    """Drain ``stream`` into ``record`` and its log, forwarding it as it
+    arrives (a reader thread's target).
 
     A failing sink is dropped rather than allowed to stop the draining, since
     a pipe nobody reads would block the command.
     """
-    log = _open_log(log_path, forward)
+    record.open(forward)
     try:
         while chunk := stream.read1(_READ_SIZE):
-            chunks.append(chunk)
-            log = _write_log(log, chunk)
+            record.write(chunk)
             forward.feed(chunk)
         forward.finish()
     finally:
         stream.close()
-        if log is not None:
-            log.close()
+        record.close()
 
 
 def _open_log(log_path: str, forward: StderrForwarder) -> BinaryIO | None:
@@ -84,6 +88,99 @@ def _write_log(log: BinaryIO | None, chunk: bytes) -> BinaryIO | None:
     except (OSError, ValueError):
         return None
     return log
+
+
+def _nonblank_lines(data: bytes, *, cut: bool) -> list[str]:
+    """``data`` decoded and split into its nonblank lines; the first is dropped
+    when ``cut``, since the data then starts within a line."""
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if cut:
+        lines = lines[1:]
+    return [line for line in lines if line.strip()]
+
+
+class StderrRecord:
+    """A command's stderr: whole in the log, and in memory only its end.
+
+    The reader thread hands every chunk to :meth:`write`. The log takes them
+    all; of the copy held in memory only the last ``limit`` bytes stay, so a
+    command that writes without end costs klt a bounded amount before its
+    timeout (issue #10150). The tail an error message needs is read back from
+    the log, which has the last lines whole however long they are; what was
+    held stands in only when the log could not be written in full.
+    """
+
+    def __init__(self, log_path: str, *, limit: int = TAIL_BYTES) -> None:
+        self.log_path = log_path
+        self._limit = limit
+        self._chunks: deque[bytes] = deque()
+        self._size = 0
+        self._cut = False
+        self._log: BinaryIO | None = None
+        self._log_failed = False
+
+    def open(self, forward: StderrForwarder) -> None:
+        """Start the log, reporting one that cannot be written on ``forward``."""
+        self._log = _open_log(self.log_path, forward)
+        self._log_failed = self._log is None
+
+    def write(self, chunk: bytes) -> None:
+        self._retain(chunk)
+        if self._log is None:
+            return
+        self._log = _write_log(self._log, chunk)
+        if self._log is None:
+            self._log_failed = True
+
+    def close(self) -> None:
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+
+    @property
+    def retained(self) -> bytes:
+        """What is held in memory: the last bytes written, at most ``limit``."""
+        return b"".join(self._chunks)
+
+    def last_lines(self, count: int) -> list[str]:
+        """The last ``count`` nonblank lines, split as ``str.splitlines`` does."""
+        lines = None if self._log_failed else self._log_lines(count)
+        if lines is None:
+            lines = _nonblank_lines(self.retained, cut=self._cut)
+        return lines[-count:]
+
+    def _retain(self, chunk: bytes) -> None:
+        self._chunks.append(chunk)
+        self._size += len(chunk)
+        while (excess := self._size - self._limit) > 0:
+            self._cut = True
+            oldest = self._chunks.popleft()
+            if len(oldest) > excess:
+                self._chunks.appendleft(oldest[excess:])
+                self._size -= excess
+            else:
+                self._size -= len(oldest)
+
+    def _log_lines(self, count: int) -> list[str] | None:
+        """The log's nonblank lines; ``None`` when it cannot be read.
+
+        A window from the end of the file widens until it holds ``count``
+        complete lines, so a tail costs in proportion to its own length and
+        never to the log's.
+        """
+        try:
+            with open(self.log_path, "rb") as log:
+                size = log.seek(0, io.SEEK_END)
+                window = max(self._limit, 1)
+                while True:
+                    start = max(0, size - window)
+                    log.seek(start)
+                    lines = _nonblank_lines(log.read(size - start), cut=start > 0)
+                    if start == 0 or len(lines) >= count:
+                        return lines
+                    window *= 2
+        except OSError:
+            return None
 
 
 class StderrForwarder:

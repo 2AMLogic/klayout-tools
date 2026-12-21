@@ -357,16 +357,17 @@ def test_silence_ignores_a_stream_without_a_descriptor():
 def test_unwritable_log_is_reported_and_draining_continues(tmp_path, monkeypatch):
     sink = io.StringIO()
     monkeypatch.setattr(sys, "stderr", sink)
-    chunks: list[bytes] = []
-    missing = tmp_path / "missing" / STDERR_LOG_NAME
+    record = pex_measure_stderr.StderrRecord(
+        str(tmp_path / "missing" / STDERR_LOG_NAME)
+    )
     pex_measure_stderr.tee_stderr(
         io.BufferedReader(io.BytesIO(b"still forwarded\n")),
         pex_measure_stderr.StderrForwarder("schematic"),
-        str(missing),
-        chunks,
+        record,
     )
 
-    assert chunks == [b"still forwarded\n"]
+    assert record.retained == b"still forwarded\n"
+    assert record.last_lines(10) == ["still forwarded"]
     lines = sink.getvalue().splitlines()
     assert lines[0].startswith("[schematic] klt pex: could not save")
     assert lines[1:] == ["[schematic] still forwarded"]
@@ -378,3 +379,68 @@ def test_a_failed_log_write_is_dropped(tmp_path):
 
     assert pex_measure_stderr._write_log(log, b"x") is None
     assert pex_measure_stderr._write_log(None, b"x") is None
+
+
+def _record(tmp_path, monkeypatch, **kwargs) -> pex_measure_stderr.StderrRecord:
+    """A record whose forwarded lines go to a string sink, its log open."""
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    record = pex_measure_stderr.StderrRecord(str(tmp_path / STDERR_LOG_NAME), **kwargs)
+    record.open(pex_measure_stderr.StderrForwarder("schematic"))
+    return record
+
+
+def test_record_keeps_only_the_end_in_memory_and_the_whole_log(tmp_path, monkeypatch):
+    """Far more stderr than the in-memory bound: what stays in memory is
+    bounded by it, and the log holds every byte (issue #10150)."""
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    limit = 4096
+    lines = [f"line {i:04d} " + "z" * 200 for i in range(1000)]
+    payload = "".join(line + "\n" for line in lines).encode()
+    record = pex_measure_stderr.StderrRecord(
+        str(tmp_path / STDERR_LOG_NAME), limit=limit
+    )
+    pex_measure_stderr.tee_stderr(
+        io.BufferedReader(io.BytesIO(payload)),
+        pex_measure_stderr.StderrForwarder("schematic"),
+        record,
+    )
+
+    assert len(payload) > 50 * limit
+    assert 0 < len(record.retained) <= limit
+    assert payload.endswith(record.retained)
+    assert (tmp_path / STDERR_LOG_NAME).read_bytes() == payload
+    assert record.last_lines(10) == lines[-10:]
+
+
+#: Twelve lines that together overflow a small bound, so the last ten cannot
+#: all have come from memory.
+_TWELVE_LINES = [f"line {i:02d} " + "y" * 500 for i in range(12)]
+
+
+def test_record_reads_a_tail_too_long_for_its_bound_back_from_the_log(
+    tmp_path, monkeypatch
+):
+    record = _record(tmp_path, monkeypatch, limit=1024)
+    for line in _TWELVE_LINES:
+        record.write((line + "\n").encode())
+    record.close()
+
+    assert len(b"".join((line + "\n").encode() for line in _TWELVE_LINES)) > 4 * 1024
+    assert len(record.retained) <= 1024
+    assert record.last_lines(10) == _TWELVE_LINES[-10:]
+
+
+def test_record_falls_back_to_what_it_retained_once_the_log_fails(
+    tmp_path, monkeypatch
+):
+    """With no complete log to read, the tail is what was retained, without
+    the line the bound cut through."""
+    monkeypatch.setattr(pex_measure_stderr, "_write_log", lambda log, chunk: None)
+    record = _record(tmp_path, monkeypatch, limit=20)
+    for line in (b"first line\n", b"second line\n", b"last line\n"):
+        record.write(line)
+    record.close()
+
+    assert record.retained == b"cond line\nlast line\n"
+    assert record.last_lines(10) == ["last line"]

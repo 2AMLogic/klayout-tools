@@ -185,6 +185,39 @@ def test_measure_command_invalid_stdout_still_reports_the_stderr_tail(tmp_path, 
     assert "[extracted] halfway through the grid" in capsys.readouterr().err
 
 
+#: Twelve 8 KB lines: the last ten together overflow what klt keeps of a
+#: command's stderr in memory, so only the log has them whole (issue #10150).
+_TWELVE_LONG_LINES = [f"line-{i:02d} " + "y" * 8000 for i in range(12)]
+
+_LONG_LINES = (
+    "import os, sys\n"
+    f"for line in {_TWELVE_LONG_LINES!r}:\n"
+    "    os.write(2, (line + chr(10)).encode())\n"
+    "%s\n"
+)
+
+
+@pytest.mark.parametrize(
+    "ending, match",
+    [
+        ("sys.exit(3)", "exited 3"),
+        ("print('not a measurement document')", "stdout is not valid JSON"),
+    ],
+    ids=["nonzero-exit", "invalid-json"],
+)
+def test_measure_command_error_tail_is_whole_however_long_the_lines(
+    tmp_path, ending, match
+):
+    with pytest.raises(PexError, match=match) as caught:
+        _measure(tmp_path, _LONG_LINES % ending)
+
+    message = str(caught.value)
+    _, marker, tail = message.partition(" -- stderr tail:\n")
+    assert marker, message[:200]
+    assert tail == "\n".join(_TWELVE_LONG_LINES[2:])
+    assert _log(tmp_path) == "".join(line + "\n" for line in _TWELVE_LONG_LINES)
+
+
 #: Records its pid, says something, then never returns.
 _HANGS = (
     "import os, sys, time\n"
@@ -355,3 +388,72 @@ def test_cli_pex_measure_command_passes_stderr_through_and_saves_it_per_side(
     for side in ("schematic", "extracted"):
         log = tmp_path / "art" / "measure" / side / STDERR_LOG_NAME
         assert log.read_text(encoding="utf-8") == "edit: C1 dropped\n"
+
+
+#: Runs the argv it is given, then prints the peak resident set size, in bytes,
+#: of the children it waited for: klt, and through klt the harness.
+_RSS_OF_CHILDREN = """\
+import resource, subprocess, sys
+code = subprocess.run(
+    sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+).returncode
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(peak if sys.platform == "darwin" else peak * 1024)
+sys.exit(code)
+"""
+
+#: Both run until the cap ends them: one says a line and waits, the other
+#: writes stderr nonstop.
+_ONE_LINE = "import os, time\nos.write(2, b'one line\\n')\ntime.sleep(60)\n"
+_NONSTOP = "import os\nwhile True:\n    os.write(2, b'burst ' + b'x' * 190 + b'\\n')\n"
+
+
+def _pex_under_harness(tmp_path, resistor_layout, name: str, body: str) -> list[str]:
+    """`klt pex` run with ``body`` as its measure command until the cap ends it."""
+    script = tmp_path / f"{name}.py"
+    script.write_text(body)
+    return [
+        *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
+        *("--deck", "sky130", "-o", str(tmp_path / f"{name}.spice")),
+        *(
+            "--outdir",
+            str(tmp_path / name),
+            "--measure-command",
+            shlex.join([sys.executable, str(script)]),
+        ),
+        *("--reference-netlist", str(_write_schematic_dut(tmp_path / "d.spice"))),
+        *("--measure-timeout-s", "2", "--format", "json"),
+    ]
+
+
+def _peak_rss_bytes(argv: list[str]) -> int:
+    proc = subprocess.run(
+        [sys.executable, "-c", _RSS_OF_CHILDREN, *argv],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 1, proc.stderr[-4000:]
+    return int(proc.stdout)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="resource.getrusage is POSIX")
+def test_chatty_command_does_not_grow_klt_memory_before_it_times_out(
+    tmp_path, resistor_layout
+):
+    """klt keeps only the end of a command's stderr in memory (issue #10150):
+    a harness writing nonstop until the cap leaves klt's peak resident size no
+    larger than a harness that said one line and waited. Both runs end at the
+    cap, with exit 1; a harness that exited early would pass with exit 0."""
+    quiet = _pex_under_harness(tmp_path, resistor_layout, "quiet", _ONE_LINE)
+    chatty = _pex_under_harness(tmp_path, resistor_layout, "chatty", _NONSTOP)
+    quiet_rss = _peak_rss_bytes(quiet)
+    chatty_rss = _peak_rss_bytes(chatty)
+
+    quiet_log = tmp_path / "quiet" / "measure" / "schematic" / STDERR_LOG_NAME
+    assert quiet_log.read_bytes() == b"one line\n"
+    written = (
+        (tmp_path / "chatty" / "measure" / "schematic" / STDERR_LOG_NAME).stat().st_size
+    )
+    assert written >= 64 * 1024 * 1024, "the harness wrote too little to tell"
+    assert chatty_rss - quiet_rss < written / 2, (quiet_rss, chatty_rss, written)
