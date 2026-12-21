@@ -157,7 +157,8 @@ def _write_yosys_log(log_path: str, run: _YosysRunResult) -> None:
 
 def _engine_liberty_path(path: str) -> str:
     """A liberty input argument for the engine (issue #10195). Paths reached
-    through links use ``os.path.realpath``, quoted as needed for ``read_liberty``.
+    through links use ``os.path.realpath``, quoted as needed for ``read_liberty``,
+    whenever the target can be represented safely in a Yosys script.
 
     A WASI-sandboxed Yosys build (e.g. ``yowasp-yosys``) preopens each
     top-level host directory separately and does not follow a link whose
@@ -175,11 +176,10 @@ def _engine_liberty_path(path: str) -> str:
     if resolved == path:
         return path
 
+    # Preserve the supplied link if its target cannot be quoted safely.
+    # Native Yosys can still follow the link, and sandbox failures get a hint.
     if re.search(r'["\r\n]', resolved):
-        raise EquivError(
-            f"liberty path {path!r} resolves to {resolved!r}, which contains "
-            "a double quote or line break unsupported in Yosys scripts"
-        )
+        return path
     # A link target may introduce Yosys token delimiters.
     if re.search(r"[\s;#\\]", resolved):
         return f'"{resolved}"'
@@ -234,7 +234,7 @@ def _side_prep_lines(
 
     Liberty inputs (``liberty``, ``liberty_fallback``, ``blackbox_liberty``)
     reach the engine through :func:`_engine_liberty_path`, i.e. with symbolic
-    links resolved (issue #10195). Verilog inputs (``sources``,
+    links resolved where representable (issue #10195). Verilog inputs (``sources``,
     ``blackbox_verilog``) keep the path as given: resolving one would move
     its `` `include `` lookup away from the link's own directory.
     """

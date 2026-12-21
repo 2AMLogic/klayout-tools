@@ -5,7 +5,9 @@
   given as such a link passed request validation and then failed inside
   the engine as `File '<path>' not found or is a directory`, while the same
   request passed under a native build. The generated script now names
-  `os.path.realpath` of each liberty input, link-free; the report's
+  `os.path.realpath` of each liberty input when it can be represented safely
+  in the script. A link whose target contains a double quote or line break
+  keeps its supplied path for native Yosys compatibility. The report's
   `gold` / `gate` path fields still echo the path as given. Verilog inputs
   (`sources`, `blackbox_verilog`) are deliberately left as given, because
   an `` `include `` lookup follows the file as named; when one of them

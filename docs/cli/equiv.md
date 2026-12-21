@@ -136,8 +136,11 @@ readable on the host — request validation read it one step earlier — and
 the same request passes under a native build. `klt equiv` therefore hands
 the engine the **liberty** inputs (`liberty`, `liberty_fallback` and every
 `blackbox_liberty` entry) with every symbolic link resolved
-(`os.path.realpath`). Paths containing spaces are quoted for Yosys. A resolved
-liberty path containing a double quote or a line break raises a request error.
+(`os.path.realpath`) where the target can be represented in a Yosys script.
+Resolved paths containing spaces are quoted for Yosys. If a link's resolved
+path contains a double quote or a line break, `klt equiv` keeps the supplied
+link path so native Yosys can still follow it. A sandboxed build may fail to
+read that link and will append the same hint described below.
 Yosys ignores liberty `include_file(...)`, so the link and its resolved path
 read the same file. The report's `gold` / `gate` path
 fields are unchanged and still echo the path as given. **Verilog** inputs

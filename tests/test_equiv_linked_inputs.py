@@ -4,8 +4,9 @@ A WASI-sandboxed yosys build (e.g. ``yowasp-yosys``) preopens each top-level
 host directory separately and does not follow a link whose target is an
 absolute path, so it reports a linked input as ``File `<path>' not found or
 is a directory`` even though the host reads it fine. ``klt equiv`` therefore
-hands the engine the link-free path of every liberty input (``liberty``,
-``liberty_fallback``, ``blackbox_liberty``), while Verilog inputs
+hands the engine the link-free path of each liberty input (``liberty``,
+``liberty_fallback``, ``blackbox_liberty``) when representable in the script,
+while Verilog inputs
 (``sources``, ``blackbox_verilog``) keep the path as given -- resolving those
 would move an `` `include `` lookup away from the link's own directory. The
 resolved side, and so the report's ``gold`` / ``gate`` path fields, still
@@ -21,7 +22,6 @@ import os
 
 import pytest
 
-from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_report import _resolve_side
 from klayout_tools.equiv_yosys import _side_prep_lines
 
@@ -143,16 +143,21 @@ def test_side_script_quotes_linked_liberty_target(tmp_path, target_dir):
 
 
 @pytest.mark.parametrize("target_dir", ['real"sp', "real\nsp", "real\rsp"])
-@pytest.mark.parametrize("field", ["liberty", "liberty_fallback", "blackbox_liberty"])
-def test_side_script_rejects_unsupported_liberty_target(tmp_path, target_dir, field):
+def test_side_script_keeps_link_for_unsupported_liberty_target(tmp_path, target_dir):
     request_dir, _ = _stage_linked_request(tmp_path, target_dir)
-    spec = {
-        key: value for key, value in _SPEC.items() if key in ("sources", "top", field)
-    }
-    side = _resolve_side(spec, str(request_dir), "gate")
+    side = _resolve_side(_SPEC, str(request_dir), "gate")
 
-    with pytest.raises(EquivError, match="liberty path.*double quote or line break"):
-        _side_prep_lines("gate", side, {})
+    lines = _side_prep_lines("gate", side, {})
+
+    assert lines[:6] == [
+        f"read_liberty -ignore_miss_func {request_dir / 'cells.lib'}",
+        f"read_verilog {request_dir / 'gate.v'}",
+        "read_liberty -ignore_miss_func -ignore_redef "
+        f"{request_dir / 'pdk' / 'cells.lib'}",
+        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f"read_liberty -lib {request_dir / 'cells.lib'}",
+        f"read_liberty -lib {request_dir / 'pdk' / 'macro.lib'}",
+    ]
 
 
 def test_side_script_keeps_verilog_inputs_as_given(tmp_path):
