@@ -1,10 +1,14 @@
 """LEF text emission for ``klt lef-abstract`` (:mod:`klayout_tools.lef_abstract`):
-:func:`_write_lef` and the two coordinate formatters it uses.
+:func:`_polygon_to_um_shape` (merged region polygon -> the writer's shape
+dict), :func:`_write_lef`, the two coordinate formatters it uses, and
+:func:`dedupe_emission`, which reduces the candidate shapes to one statement
+per distinct shape before they are written and counted (issue #10113).
 
-Extracted as a pure move from ``lef_abstract.py`` (issue #9153) so that file,
-pinned by ``file-size-baseline.json``'s ratchet, does not grow. ``lef_abstract``
-imports ``_write_lef`` back by name, so tests that monkeypatch
-``lef_abstract._write_lef`` are unaffected. The writer takes the verb's
+Extracted as pure moves from ``lef_abstract.py`` (issues #9153, #10113) so
+that file, pinned by ``file-size-baseline.json``'s ratchet, does not grow.
+``lef_abstract`` imports ``_write_lef`` and ``_polygon_to_um_shape`` back by
+name, so tests that monkeypatch ``lef_abstract._write_lef`` or import
+``lef_abstract._polygon_to_um_shape`` are unaffected. The writer takes the verb's
 ``error`` exception class as a parameter (mirroring
 :func:`klayout_tools._layout.load_layout` and the sibling
 ``lef_abstract_no_layout`` helpers) so this module never imports
@@ -39,6 +43,106 @@ def _fmt_num(value: float) -> str:
     return f"{value:.4f}"
 
 
+def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
+    """Convert one merged (dbu-space) ``kdb.Polygon`` into a plain,
+    um-scaled shape dict -- ``rect`` for a simple axis-aligned box, else
+    ``polygon`` (using :meth:`kdb.Polygon.to_simple_polygon` to resolve any
+    hole left by a pin-port subtraction into a single, self-touching point
+    list -- an acceptable simplification for an *abstract* view, see
+    ``docs/cli/lef-abstract.md``, "Obstructions"). Moved here unchanged from
+    ``lef_abstract.py`` (issue #10113) so that file does not grow;
+    ``lef_abstract`` imports it back by name."""
+    if polygon.is_box():
+        bbox = polygon.bbox()
+        return {
+            "kind": "rect",
+            "rect_um": [
+                round(bbox.left * dbu_um, 6),
+                round(bbox.bottom * dbu_um, 6),
+                round(bbox.right * dbu_um, 6),
+                round(bbox.top * dbu_um, 6),
+            ],
+        }
+    simple = polygon.to_simple_polygon()
+    return {
+        "kind": "polygon",
+        # `each_point()` -- *not* `each_point_hull()`, which exists only on
+        # the hole-bearing `kdb.Polygon`, never on the `kdb.SimplePolygon`
+        # `to_simple_polygon()` just returned (issue #1613).
+        "points_um": [
+            [round(pt.x * dbu_um, 6), round(pt.y * dbu_um, 6)]
+            for pt in simple.each_point()
+        ],
+    }
+
+
+def _shape_statement(shape: dict[str, Any]) -> str:
+    """The line ``_write_lef`` emits for one OBS ``shape`` -- ``RECT`` for
+    the ``rect`` kind, ``POLYGON`` otherwise. :func:`dedupe_emission` keys
+    on this text, so two shapes are the same statement exactly when they
+    would be written as the same line."""
+    if shape["kind"] == "rect":
+        return _rect_line(*shape["rect_um"])
+    coords = " ".join(f"{_fmt_num(x)} {_fmt_num(y)}" for x, y in shape["points_um"])
+    return f"        POLYGON {coords} ;"
+
+
+def _first_occurrences(statements: list[str]) -> list[int]:
+    """Indices of each distinct statement's first occurrence, in order."""
+    seen: set[str] = set()
+    kept: list[int] = []
+    for index, statement in enumerate(statements):
+        if statement not in seen:
+            seen.add(statement)
+            kept.append(index)
+    return kept
+
+
+def dedupe_emission(
+    pins_report: list[dict[str, Any]],
+    obs_report: list[tuple[str, list[dict[str, Any]]]],
+) -> tuple[list[dict[str, Any]], list[tuple[str, list[dict[str, Any]]]], int]:
+    """Issue #10113: reduce the candidate emission to one statement per
+    distinct shape, and count what was dropped.
+
+    A port's metal is often drawn on several GDS datatypes that map to one
+    LEF layer, so the pin search matches the same box once per datatype; and
+    two shapes whose coordinates differ in the database can agree at the
+    writer's four-decimal precision. Both used to be written -- and counted
+    -- once per copy. Identity is the emitted statement itself
+    (:func:`_rect_line` for a pin rectangle, :func:`_shape_statement` for an
+    OBS shape, so the shape kind is part of it), scoped to one ``PORT`` (one
+    ``pins_report`` entry) or one OBS layer: an equal statement on another
+    port or layer is independently meaningful and is kept. First-occurrence
+    order is preserved.
+
+    Returns ``(pins_report, obs_report, duplicate_shapes_dropped)`` -- new
+    lists; each pin entry is a copy whose parallel ``rects_um`` /
+    ``rects_dbu`` hold the retained rectangles, and the count is the number
+    of repeated PIN and OBS statements suppressed. Shapes the OBS region
+    union already combined never reach this function and are not counted.
+    """
+    kept_pins: list[dict[str, Any]] = []
+    dropped = 0
+    for pin in pins_report:
+        rects_um = pin["rects_um"]
+        keep = _first_occurrences([_rect_line(*rect) for rect in rects_um])
+        dropped += len(rects_um) - len(keep)
+        kept_pins.append(
+            {
+                **pin,
+                "rects_um": [rects_um[index] for index in keep],
+                "rects_dbu": [pin["rects_dbu"][index] for index in keep],
+            }
+        )
+    kept_obs: list[tuple[str, list[dict[str, Any]]]] = []
+    for lef_layer, shapes in obs_report:
+        keep = _first_occurrences([_shape_statement(shape) for shape in shapes])
+        dropped += len(shapes) - len(keep)
+        kept_obs.append((lef_layer, [shapes[index] for index in keep]))
+    return kept_pins, kept_obs, dropped
+
+
 def _write_lef(
     *,
     output_path: str,
@@ -55,7 +159,10 @@ def _write_lef(
     """Write the ``MACRO`` abstract as LEF text to ``output_path``.
 
     ``foreign_um`` is the ``FOREIGN`` point in micrometres. Raises ``error``
-    (the caller's exception class) when the file cannot be written."""
+    (the caller's exception class) when the file cannot be written. Every
+    supplied shape is written as given: the caller passes the output of
+    :func:`dedupe_emission`, so what the file carries is what the report
+    counts."""
     lines: list[str] = [
         "VERSION 5.7 ;",
         'BUSBITCHARS "[]" ;',
@@ -87,13 +194,7 @@ def _write_lef(
         lines.append("  OBS")
         lines.append(f"    LAYER {lef_layer} ;")
         for shape in shapes:
-            if shape["kind"] == "rect":
-                lines.append(_rect_line(*shape["rect_um"]))
-            else:
-                coords = " ".join(
-                    f"{_fmt_num(x)} {_fmt_num(y)}" for x, y in shape["points_um"]
-                )
-                lines.append(f"        POLYGON {coords} ;")
+            lines.append(_shape_statement(shape))
         lines.append("  END")
 
     lines.append(f"END {macro_name}")

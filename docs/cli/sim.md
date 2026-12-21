@@ -2161,6 +2161,22 @@ explicitly when you want a tighter bound. On overrun every unit is reported
 with a `batch_poll_timeout` diagnostic and `environment.remote.job_id`
 names the job, which may still be running on the fleet.
 
+When AWS reports a transient credential lookup or EC2 metadata failure, the
+batch client retries the same input upload, `job.json` upload, or output
+download up to twice. It waits 1 second before the second attempt and 2 seconds
+before the third. This applies to single jobs and deck lists even when
+`--wait-for-capacity` is unset. Launch requires both uploads to succeed.
+If a status read fails because of credentials, polling checks again at the next
+interval. The poll timeout and interrupted-job grace period continue to run.
+A credential failure from the provisioner itself stops the launch attempt
+because the fleet may have accepted it.
+
+If the fleet reports `done` and the download still fails, the error names the
+completed job. A credential failure at this stage has code
+`batch_collect_credentials`. Run `klt sim <request> --backend batch --attach
+<job_id>` with the original request to collect its outputs. For a split request,
+use its `batch-shards.json` path as the attach argument.
+
 While it waits, `klt sim` writes progress to **stderr only** (so
 `--format json` stdout is unchanged):
 
@@ -5766,9 +5782,9 @@ not just equivalent.
   subprocesses whenever those variables are unset or blank. Explicit caller
   values for either variable take precedence. Both commands pass an explicit
   `--profile` selected by the [`batch.profile` precedence rules](#batch-configuration-fields).
-  An identifiable AWS credential-resolution or IMDS failure during upload or launch
-  ends that shard's dispatch, including when `--resume` launches a previously
-  submitted corner shard. Each affected unit receives a
+  An AWS credential failure that persists through the upload retries, or
+  occurs during provisioner launch, ends that shard's dispatch.
+  Each affected unit receives a
   `batch_launch_credentials` diagnostic with a credential-free message
   (`status: "error"`, `engine_exit_code: null`, `runtime_s: 0.0`). The affected
   units remain outstanding for `--resume` while healthy siblings continue. Any
@@ -13008,7 +13024,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `budget_exceeded`  | The corner never started: the sweep's own `options.wall_clock_budget_s` was exceeded first. See "Wall-clock budget, orphan safety, and resume" above. |
 | `orphaned`         | The corner never started: the launching process exited before its turn. See "Wall-clock budget, orphan safety, and resume" above. |
 | `lost_shard`       | The corner's `hosts > 1` shard never returned (Epic #375). A batch capacity refusal also carries `cause_code` (`batch_no_capacity` or `batch_concurrency_cap`), including after shard retry passes are exhausted. See "Fleet sharding" above. |
-| `batch_launch_credentials` | Issue [#9871](https://github.com/2AMLogic/klayout-tools/issues/9871). The corner's sharded `batch` job never started because AWS credential resolution or EC2 IMDS failed during S3 upload or provisioner launch. Distinct from `lost_shard`: the message names the failing stage and remedy without quoting raw credential-bearing stderr (`status: "error"`, `engine_exit_code: null`, `runtime_s: 0.0`), healthy sibling shards finish normally, and affected corners stay outstanding for `--resume`. See "Fleet sharding" above for the `AWS_METADATA_SERVICE_TIMEOUT` / `AWS_METADATA_SERVICE_NUM_ATTEMPTS` defaults (`10` / `10`) and caller override rules. |
+| `batch_launch_credentials` | AWS credential resolution failed during a batch upload, lookup, or provisioner launch. The message identifies the operation and gives recovery guidance. On a sharded run, healthy siblings can finish and affected corners stay outstanding for `--resume`. See “Waiting, job id, and re-attaching” for retry bounds and “Fleet sharding” for metadata settings. |
 | `batch_job_failed` | The corner never started, or its report was never written: the `batch` backend's fleet job reached a terminal `failed` state with an exit code outside `klt sim`'s own `0`/`3`/`4` (see "Batch backend" above). |
 | `batch_job_timeout` | The corner never completed: the `batch` job exceeded its own `timeout_seconds` on the fleet instance and was killed by 2am's harness. |
 | `all_units_at_timeout` | Report-level only (`environment.job_diagnostic`, never on a corner): every unit of a ≥2-unit run hit the time budget — see "Timeout-budget hint". |

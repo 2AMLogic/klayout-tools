@@ -2168,7 +2168,7 @@ comparison was measured by `klt sim`"*.
 testbench set you supply **one command**, and `klt pex` runs it **twice**:
 
 ```sh
-klt pex 06-layout.gds --deck sky130 \
+klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
   --measure-command 'uv run python3 threshold_crossing_probe.py' \
   --reference-netlist 07-reference.spice \
   --format json
@@ -2315,9 +2315,61 @@ differently can read `$KLT_PEX_BACKEND`.
 
 - The two legs run **sequentially**, so batch wall time is two grid
   submissions back to back.
-- Pass `klt sim -o` a path **outside** `$KLT_PEX_ARTIFACTS_DIR`: a child
-  `klt sim` writing under that tree hits `outdir_locked`
-  ([#3291](https://github.com/2AMLogic/klayout-tools/issues/3291)).
+- A child `klt sim` can write under `$KLT_PEX_ARTIFACTS_DIR` using the
+  inherited output-directory lock. Give each request its own directory
+  there to keep its simulator output separate.
+
+### Retrying an interrupted measurement grid
+
+Repeat the same `klt pex` command with the same `--outdir`. In the example
+above, run it again from the same working directory so `runs/threshold-grid`
+resolves to the same absolute path. Without `--outdir`, the root is
+`.klt/pex/` beside the layout. Give unrelated runs separate output roots,
+especially when several layouts share a directory.
+
+PEX starts the harness again for each leg it reaches. Each invocation gets
+the same absolute `KLT_PEX_ARTIFACTS_DIR` for that leg, including any files
+the harness saved before a failure. The directories are
+`<outdir>/measure/schematic/`, `<outdir>/measure/extracted/`, and, with
+`--device-only-leg`, `<outdir>/measure/device-only/`. The harness decides
+which requests it can reuse. The native batch flags `--resume`,
+`--submit-only`, and `--attach` manage PEX's own testbench submissions.
+
+A Python harness can use the netlist contents and request inputs to name
+each checkpoint.
+
+```python
+import hashlib
+import json
+import os
+from pathlib import Path
+
+directory = Path(os.environ["KLT_PEX_ARTIFACTS_DIR"])
+netlist = Path(os.environ["KLT_PEX_NETLIST"])
+netlist_digest = hashlib.sha256(netlist.read_bytes()).hexdigest()
+
+
+def checkpoint_for(request, config):
+    inputs = [os.environ["KLT_PEX_SIDE"], netlist_digest, request, config]
+    encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return directory / (hashlib.sha256(encoded.encode()).hexdigest() + ".json")
+```
+
+1. Include the full request in the key (corner, stimulus, limits) and all
+   other inputs that affect the result in `config`, such as the harness and
+   simulator versions, seed, and content digests of included decks and model
+   files. A change to any of these gives that request a new filename.
+2. Load the checkpoint for the current key. Reuse it only if it parses and
+   contains a complete, valid result for the expected corner and measurement
+   names. Treat a missing, truncated, or invalid record as a request to run.
+3. After the request completes and its result validates, write the record to
+   a temporary file in the same directory, close it, then publish it with
+   `os.replace(temp_path, checkpoint)`. An interruption before the rename
+   leaves no partial result at the checkpoint filename.
+4. On success, print **one complete measurement document** for the leg,
+   combining reused and fresh results. This also applies when every request
+   was a cache hit. If a request cannot finish, exit nonzero. PEX reports
+   the command failure, and the completed checkpoints are ready for retry.
 
 ### Portability note: `.include`d files travel off-host
 
