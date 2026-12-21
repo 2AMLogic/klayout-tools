@@ -805,7 +805,7 @@ pub(in crate::geometry) mod tests {
     const Z0: f64 = 0.0;
     const Z1: f64 = 2.0;
 
-    fn bx(x0: f64, y0: f64, x1: f64, y1: f64) -> BoxRequest {
+    pub(in crate::geometry) fn bx(x0: f64, y0: f64, x1: f64, y1: f64) -> BoxRequest {
         BoxRequest {
             x0_um: x0,
             y0_um: y0,
@@ -816,7 +816,7 @@ pub(in crate::geometry) mod tests {
         }
     }
 
-    fn conductor(boxes: Vec<BoxRequest>) -> ConductorRequest {
+    pub(in crate::geometry) fn conductor(boxes: Vec<BoxRequest>) -> ConductorRequest {
         ConductorRequest::from_boxes("winding", boxes, None)
     }
 
@@ -992,7 +992,7 @@ pub(in crate::geometry) mod tests {
     }
 
     /// Vertices (0,40) -> (0,0) -> (50,0) -> (50,40), arriving-leg corners.
-    fn u_path() -> Vec<BoxRequest> {
+    pub(in crate::geometry) fn u_path() -> Vec<BoxRequest> {
         vec![
             bx(-1.0, -1.0, 1.0, 40.0),
             bx(1.0, -1.0, 51.0, 1.0),

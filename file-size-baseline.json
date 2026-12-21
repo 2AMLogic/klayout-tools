@@ -37,11 +37,11 @@
     },
     {
       "path": "native/mom/src/geometry.rs",
-      "lines": 1508
+      "lines": 1505
     },
     {
       "path": "native/mom/src/geometry/oriented_path.rs",
-      "lines": 1414
+      "lines": 1396
     },
     {
       "path": "native/mom/src/peec.rs",
