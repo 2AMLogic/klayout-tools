@@ -37,6 +37,12 @@ computed once in ``_resolve_evidence`` (:func:`with_entry`), disclosed by
 the late part-refusal step (:func:`power_delivery_part_refusal`). A refusal's
 ``detail.artifact_binding.members`` names the reference, which the text report
 already prints for every ``unmet`` item.
+
+That same late step is where item 11's ``erc`` part is refused on a drifted
+*layout* (issue #10181): the per-citation verdict items 2-4's single
+citations get from :func:`~.signoff_evidence_pin.layout_stream_refusal`,
+reached through this seam because the compound grader is at its complexity
+ceiling too.
 """
 
 from __future__ import annotations
@@ -49,6 +55,7 @@ from typing import Any
 from ._digest import sha256_file
 from ._report_verify import LIST_ITEM
 from .signoff_artifact import ArtifactUnavailable, resolve_input_artifact_value
+from .signoff_evidence_pin import POWER_DELIVERY_ITEM_ID, layout_stream_refusal
 from .signoff_malformed_coverage import (
     power_delivery_part_refusal as malformed_coverage_part_refusal,
 )
@@ -254,9 +261,18 @@ def power_delivery_part_refusal(
 ) -> tuple[str, dict[str, Any]] | None:
     """Item 11's late refusal over its resolved parts: a malformed coverage
     block on any part first (issue #5643), else its ``lvs`` part's drifted
-    reference (issue #9684) -- the same verdict item 4 gives that report."""
+    reference (issue #9684) -- the same verdict item 4 gives that report --
+    else its ``erc`` part's drifted layout (issue #10181), the verdict items
+    2-4 give a report whose layout no longer re-hashes. Like the reference
+    refusal it comes last, so an electrical failure keeps its own reason."""
     malformed = malformed_coverage_part_refusal(by_kind, citation_of)
     if malformed is not None:
         return malformed
     lvs = by_kind.get("lvs")
-    return None if lvs is None else _refusal(lvs)
+    reference = None if lvs is None else _refusal(lvs)
+    if reference is not None:
+        return reference
+    erc = by_kind.get("erc")
+    if erc is not None and layout_stream_refusal(POWER_DELIVERY_ITEM_ID, erc):
+        return _REASON_STALE_EVIDENCE, {}
+    return None
