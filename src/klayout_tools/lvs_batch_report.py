@@ -161,6 +161,25 @@ def _input_problems(
     return problems
 
 
+def _request_problems(report: dict[str, Any], pinned: dict[str, Any]) -> list[str]:
+    """The request fields the report echoes against the staged request.
+
+    The digests above bind the bytes; these bind the choices made over them.
+    The same stream, reference and deck compare ``match`` under one
+    ``abstract_cells`` pattern and ``mismatch`` under another, so a report of
+    a different request is otherwise indistinguishable by digest. A local
+    report omits an echo the request did not give, so absent, ``null`` and
+    empty all mean "not requested"."""
+    problems: list[str] = []
+    for key, expected in pinned["request_echo"].items():
+        recorded = report.get(key) or None
+        if recorded != expected:
+            problems.append(
+                f"{key} is {recorded!r}, not the staged request's {expected!r}"
+            )
+    return problems
+
+
 def _deck_problems(report: dict[str, Any], pinned: dict[str, Any]) -> list[str]:
     """``provenance.deck`` must name the requested deck and carry a hash."""
     problems: list[str] = []
@@ -263,6 +282,11 @@ def verify_staged_inputs(
 ) -> None:
     """Refuse a collected report that does not describe the staged inputs.
 
+    Checked, against the staged request: the ``abstract_cells`` /
+    ``abstract_cell_lef`` / ``abstract_cell_pins`` / ``def_pins`` echoes
+    (``pinned["request_echo"]``), so a report of another request over the
+    same bytes is refused, not written as this request's verdict.
+
     Checked, against the bytes uploaded: ``provenance.input`` (role
     ``layout`` and ``content_hash``), ``environment.layout_sha256`` and
     ``environment.reference_sha256`` (so ``klt lvs --check`` re-hashes the
@@ -279,6 +303,7 @@ def verify_staged_inputs(
     problems = [
         *_input_problems(report, pinned, staged),
         *_deck_problems(report, pinned),
+        *_request_problems(report, pinned),
         *_pin_order_problems(report, pinned, staged, root),
     ]
     if problems:

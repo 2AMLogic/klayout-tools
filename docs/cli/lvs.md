@@ -4872,7 +4872,14 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   required, and `reference.pin_order_files` is a non-empty list of path
   strings (a bare string is an error there, though not for
   `layout.abstract_cell_lef`): each is exit `1` with the message a local run
-  gives, before any S3 write. An explicit `--progress` / `--no-progress` is
+  gives, before any S3 write. So is every option the local request parser
+  refuses for this request shape, because that parser runs on this host
+  first: `reference.source_cards` on a `gate-level-verilog` reference,
+  `options.compare_mos_flavour` without a `subckt-call` reference,
+  `options.normalize_stacks` or `options.finfet_bulk` without a FinFET
+  `layout.deck`, and `layout.abstract_cell_lef` with no
+  `layout.abstract_cells` to use it. None of them uploads a tree or starts a
+  worker. An explicit `--progress` / `--no-progress` is
   passed to the runner's `klt lvs`, so its stage lines reach
   `environment.remote.stderr_tail`; without either, the runner's default
   applies.
@@ -4912,7 +4919,13 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `$PDK_ROOT/` file path and SHA-256 digest, including when the request also
   supplies tracked pin-order files. `provenance.deck` must name the requested
   `layout.deck` and carry a `content_hash` that `--check` can verify, so a
-  report without it is not evidence. A report that disagrees is exit `1`
+  report without it is not evidence. The report's `abstract_cells`,
+  `abstract_cell_lef`, `abstract_cell_pins` and `def_pins` echoes must also be
+  the staged request's (the LEF and DEF as the root-relative paths that were
+  uploaded, and an echo the request did not give must be absent): the digests
+  cannot tell two requests over the same bytes apart, and the same stream
+  compares `match` under one `abstract_cells` pattern and `mismatch` under
+  another. A report that disagrees is exit `1`
   with `error.code: batch_report_input_mismatch` and
   `error.input_mismatches[]`, never a verdict. A layout edited on this host
   after the upload changes neither the report nor that check: that is drift,

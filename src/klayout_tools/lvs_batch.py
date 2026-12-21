@@ -19,7 +19,9 @@ all :mod:`klayout_tools.sim_batch`'s, and the git-tracked input tree is
    ``reference.form: "gate-level-verilog"`` reference, on the ``klayout``
    engine. ``layout.netlist``, the other engines and the other reference
    forms are refused before any S3 write, as are ``reference.pdk_root`` and
-   ``options.keep_extracted`` (a host path and a host-side output)
+   ``options.keep_extracted`` (a host path and a host-side output), and
+   whatever the local request parser refuses -- it runs on this host first,
+   so an unsupported option never costs an upload or a worker
    -- :mod:`klayout_tools.lvs_batch_job`.
 2. **What runs.** ``klt lvs request.json`` on the runner under ``timeout``
    (``--batch-timeout-s``) with ``KLT_LVS_BACKEND=local`` so it cannot
@@ -33,9 +35,11 @@ all :mod:`klayout_tools.sim_batch`'s, and the git-tracked input tree is
    (``provenance.input.content_hash``, role ``layout``) and ``klt signoff``
    verifies it, with no intermediate SPICE to commit. Before that, the
    report's input digests (the layout, the reference, each pin-order library
-   and the files it ``.include``s) and its deck binding are checked against
-   the staged bytes and the requested deck: a report that does not describe
-   the uploaded inputs is refused (``batch_report_input_mismatch``), never
+   and the files it ``.include``s), its deck binding and its
+   ``abstract_cells`` / ``abstract_cell_lef`` / ``abstract_cell_pins`` /
+   ``def_pins`` echoes are checked against the staged bytes and the staged
+   request: a report that does not describe the uploaded inputs or the
+   submitted request is refused (``batch_report_input_mismatch``), never
    returned as a verdict -- :mod:`klayout_tools.lvs_batch_report`.
    ``environment.remote`` is added; it is transport metadata, so ``klt lvs
    --check --rerun`` leaves it out of the comparison.
