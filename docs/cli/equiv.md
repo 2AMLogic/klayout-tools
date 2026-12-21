@@ -127,6 +127,28 @@ numeric cell-count or depth ceiling is claimed — the boundary is
 design-dependent, so pick a native build for large queries rather than
 reasoning from a threshold.
 
+**Sandboxed builds do not follow symbolic links (issue #10195).** A
+WASI-sandboxed `yosys` resolves paths inside its preopened directory tree
+and does not follow a symbolic link whose target is an absolute path, so an
+input reached through such a link fails as
+`ERROR: File '<path>' not found or is a directory` even though the file is
+readable on the host — request validation read it one step earlier — and
+the same request passes under a native build. `klt equiv` therefore hands
+the engine the **liberty** inputs (`liberty`, `liberty_fallback` and every
+`blackbox_liberty` entry) with every symbolic link resolved
+(`os.path.realpath`); that cannot change what is read, because Yosys does
+not follow a liberty `include_file(...)`. The report's `gold` / `gate` path
+fields are unchanged and still echo the path as given. **Verilog** inputs
+(`sources`, `blackbox_verilog`) are *not* resolved: a source's
+`` `include `` lookup follows the file it is named by, so handing the
+engine a link's target would break an `` `include `` that sits beside the
+link. A linked Verilog input therefore still fails under a sandboxed build,
+and that error appends a hint naming the path. To make it work, replace the
+link with a copy of the file, or point `request.yosys_binary` /
+`$KLT_YOSYS_BINARY` at a native build. A link with a *relative* target is
+followed only while its target stays inside the same top-level directory,
+so it is not a general workaround.
+
 ### `"yosys"` (default) — combinational
 
 Orchestrates Yosys's own built-in equivalence-checking primitives directly
@@ -341,9 +363,9 @@ Nothing is fabricated and nothing silently substitutes for it:
 | Field | Type | Description |
 | --- | --- | --- |
 | `gold` / `gate` | object | The two sides to compare. Required. |
-| `gold.sources` / `gate.sources` | array\<string\> | RTL/gate-level Verilog source file paths (`read_verilog` inputs), resolved relative to the request's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. `.sv`/`.svh` sources (case-insensitive) are read with `read_verilog -sv`; other extensions use plain `read_verilog`. SystemVerilog coverage is that of Yosys's `-sv` front end (issue #3797). |
+| `gold.sources` / `gate.sources` | array\<string\> | RTL/gate-level Verilog source file paths (`read_verilog` inputs), resolved relative to the request's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. `.sv`/`.svh` sources (case-insensitive) are read with `read_verilog -sv`; other extensions use plain `read_verilog`. SystemVerilog coverage is that of Yosys's `-sv` front end (issue #3797). Unlike the liberty fields, a symbolic link in a source path is **not** resolved: the engine is given the link as named, so an `` `include `` beside it is still found (issue #10195, see "Engine" above). |
 | `gold.top` / `gate.top` | string | That side's top module name. The two sides may legally use the *same* top module name (e.g. both `"top"`) — each is elaborated in its own namespace before comparison. Required. |
-| `gold.liberty` / `gate.liberty` | string \| omitted | A standard-cell liberty file, read via `read_liberty -ignore_miss_func` (no `-lib`, so each cell's liberty `function` string becomes real logic, not a blackbox) before that side's `sources`. **Required for a post-synthesis gate-level netlist** (e.g. `klt synthesize`'s own `netlist_path` output) — without it, the netlist's standard-cell instances have no logic definition and elaboration fails outright. Omit for self-contained RTL. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). |
+| `gold.liberty` / `gate.liberty` | string \| omitted | A standard-cell liberty file, read via `read_liberty -ignore_miss_func` (no `-lib`, so each cell's liberty `function` string becomes real logic, not a blackbox) before that side's `sources`. **Required for a post-synthesis gate-level netlist** (e.g. `klt synthesize`'s own `netlist_path` output) — without it, the netlist's standard-cell instances have no logic definition and elaboration fails outright. Omit for self-contained RTL. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded), then any symbolic link in the path is resolved before it reaches the engine — likewise `liberty_fallback` and `blackbox_liberty` (issue #10195, see "Engine" above). |
 | `gold.liberty_fallback` / `gate.liberty_fallback` | string \| omitted | Issue #9652. A standard-cell liberty read **after** that side's `sources` (and before `hierarchy`) as `read_liberty -ignore_miss_func -ignore_redef`: each cell's `function` becomes real logic exactly as for `liberty`, but only for a module the `sources` leave undefined — a cell the RTL defines itself (a legacy stub) keeps the RTL's definition. This is what lets RTL instantiate a library cell by name with no stub. A separate field from `liberty` because `liberty` is read *first*, where a stub for the same cell fails as `Re-definition of module`. `klt synthesize --verify-equivalence` sets it on the gold side only when the RTL names a cell of the request's `pdk.cell_library`. Resolved like `sources`. |
 | `gold.blackbox_verilog` / `gate.blackbox_verilog` | array\<string\> \| omitted | Issue #9652. Opaque module declarations — e.g. a hard macro's `(* blackbox *)` stub — each read after that side's `sources` as `read_verilog -lib`, so an instance of the module elaborates. Give the **same** declarations on both sides when both instantiate the module (the proof cannot reason through it: see "Opaque instances" below). Non-empty when given; resolved like `sources`. |
 | `gold.blackbox_liberty` / `gate.blackbox_liberty` | array\<string\> \| omitted | Issue #9652. Like `blackbox_verilog`, for a liberty file whose cells are opaque (a macro's own timing liberty), each read as `read_liberty -lib`. |

@@ -14,6 +14,7 @@ This module imports nothing from the ``equiv`` group except ``equiv_errors``.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -154,6 +155,26 @@ def _write_yosys_log(log_path: str, run: _YosysRunResult) -> None:
         pass
 
 
+def _engine_liberty_path(path: str) -> str:
+    """The path a liberty input is handed to the engine as (issue #10195):
+    ``os.path.realpath`` of the resolved path, so any symbolic link in it is
+    resolved before it reaches ``read_liberty``.
+
+    A WASI-sandboxed Yosys build (e.g. ``yowasp-yosys``) preopens each
+    top-level host directory separately and does not follow a link whose
+    target is an absolute path, so it reports a linked liberty as ``File
+    `<path>' not found or is a directory`` right after request validation
+    read it. A native build follows the link, so the same request passes
+    there and fails only under the sandbox. Only this ``.ys`` line changes:
+    the resolved side keeps ``os.path.abspath`` of the path as given (the
+    link), so the report's ``gold`` / ``gate`` path fields and the stage
+    fingerprint are unchanged. Resolving a liberty cannot change what is
+    read, because Yosys does not follow a liberty ``include_file(...)`` --
+    which is exactly why Verilog inputs are not resolved too.
+    """
+    return os.path.realpath(path)
+
+
 def _side_prep_lines(
     label: str,
     side: dict[str, Any],
@@ -199,6 +220,12 @@ def _side_prep_lines(
     normalization -- ``opt_dff`` can merge/retime/remove registers, which
     would undercut the register-name correspondence ``equiv_make``'s
     name-based matching (and so this whole engine) depends on.
+
+    Liberty inputs (``liberty``, ``liberty_fallback``, ``blackbox_liberty``)
+    reach the engine through :func:`_engine_liberty_path`, i.e. with symbolic
+    links resolved (issue #10195). Verilog inputs (``sources``,
+    ``blackbox_verilog``) keep the path as given: resolving one would move
+    its `` `include `` lookup away from the link's own directory.
     """
     lines: list[str] = []
     if side.get("liberty"):
@@ -209,7 +236,8 @@ def _side_prep_lines(
         # (e.g. a pure sequential cell) rather than erroring the whole
         # liberty read; such a cell surfaces instead as a missing-submodule
         # `hierarchy` error if the netlist actually instantiates it.
-        lines.append(f"read_liberty -ignore_miss_func {side['liberty']}")
+        liberty = _engine_liberty_path(side["liberty"])
+        lines.append(f"read_liberty -ignore_miss_func {liberty}")
     for path in side["sources"]:
         lines.append(
             read_verilog_line(path, side.get("defines") or {}, side.get("parameters"))
@@ -222,11 +250,13 @@ def _side_prep_lines(
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
     if side.get("liberty_fallback"):
-        lines.append(
-            f"read_liberty -ignore_miss_func -ignore_redef {side['liberty_fallback']}"
-        )
+        fallback = _engine_liberty_path(side["liberty_fallback"])
+        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
     lines += [f"read_verilog -lib {path}" for path in side.get("blackbox_verilog", ())]
-    lines += [f"read_liberty -lib {path}" for path in side.get("blackbox_liberty", ())]
+    lines += [
+        f"read_liberty -lib {_engine_liberty_path(path)}"
+        for path in side.get("blackbox_liberty", ())
+    ]
     # Issue #3466: optional top-level parameter overrides.
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
     hierarchy = f"hierarchy -check -top {side['top']}"

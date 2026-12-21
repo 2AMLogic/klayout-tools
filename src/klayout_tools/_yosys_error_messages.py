@@ -4,7 +4,8 @@
 ``synthesis_error_message`` lived in their respective verb modules, each
 duplicating the other's structure; issue #1755's WASI-sandbox hint had
 diverged between them precisely because the detection lived twice. They are
-co-located here (with issue #5804's wasm-trap hint) so the hint detection
+co-located here (with issue #5804's wasm-trap hint and issue #10195's
+linked-input sandbox hint) so the hint detection
 cannot silently diverge again. Kept out of ``equiv.py``/``synthesize.py``/
 ``_provenance.py`` because those files are under the per-file size ratchet
 (the extraction pattern of e34fedfb1/c07980ca6).
@@ -12,11 +13,28 @@ cannot silently diverge again. Kept out of ``equiv.py``/``synthesize.py``/
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 
 from . import macros as macro_spec
 from ._provenance import wasi_sandbox_hint_if_applicable
+
+# Issue #10195: what Yosys prints when a front end cannot open an input file.
+# A WASI-sandboxed build (e.g. ``yowasp-yosys``) prints it for an input
+# reached through a symbolic link it does not follow, although the host
+# reads the file -- and request validation just did.
+_FILE_NOT_FOUND_RE = re.compile(r"File `(.+)' not found or is a directory")
+
+_LINKED_INPUT_SANDBOX_HINT = (
+    "; the file '{path}' exists on the host, but a symbolic link sits in its "
+    "path and a WASI-sandboxed build (e.g. yowasp-yosys) does not follow it, "
+    "so the engine reports the file as missing. Replace the link with a copy "
+    "of the file, or point request.yosys_binary (or $KLT_YOSYS_BINARY) at a "
+    "native yosys build, which follows links. A link with a relative target "
+    "is followed only while its target stays inside the same top-level "
+    "directory."
+)
 
 # Issue #5804: a WASI yosys (e.g. ``yowasp-yosys``) runs inside a wasm32
 # guest whose linear memory is capped at ~4 GiB. A heavy ``sat -seq <depth>``
@@ -62,6 +80,36 @@ def wasm_trap_hint_if_applicable(output: str) -> str:
     return _WASM_TRAP_HINT
 
 
+def linked_input_sandbox_hint_if_applicable(error_line: str) -> str:
+    """A sandboxed-build hint if ``error_line`` is Yosys's ``File `<path>'
+    not found or is a directory`` shape *and* ``<path>`` is a regular file on
+    the host whose ``os.path.realpath`` differs from its ``os.path.abspath``
+    -- a symbolic link somewhere in it -- otherwise ``""`` (issue #10195).
+
+    No engine probe, on the same inference as
+    :func:`~klayout_tools._provenance.wasi_sandbox_hint_if_applicable`: the
+    host can read the file and the engine says it is missing, and a native
+    build follows links, so a run reporting this shape for such a path is a
+    sandboxed one's. A path that does not exist is a different failure and
+    gets nothing; neither does an existing file with no link in it, which a
+    sandboxed build reads like any other. ``klt equiv`` resolves its liberty
+    inputs itself (``equiv_yosys._engine_liberty_path``), so in practice this
+    is the Verilog inputs' path; the hint names the path and the two
+    remedies that work regardless of input kind.
+    """
+    match = _FILE_NOT_FOUND_RE.search(error_line)
+    if not match:
+        return ""
+    path = match.group(1)
+    if not os.path.isfile(path):
+        return ""
+    if os.path.normcase(os.path.realpath(path)) == os.path.normcase(
+        os.path.abspath(path)
+    ):
+        return ""
+    return _LINKED_INPUT_SANDBOX_HINT.format(path=path)
+
+
 def yosys_error_message(stdout: str, stderr: str, returncode: int | None) -> str:
     """Build an actionable error message from a failed ``yosys -s`` run --
     mirrors ``synthesis_error_message`` below (both live here so their
@@ -87,12 +135,20 @@ def yosys_error_message(stdout: str, stderr: str, returncode: int | None) -> str
     the ``request.yosys_binary``/``$KLT_YOSYS_BINARY`` native-build remedy
     (issue #5804). Output carrying neither an ``ERROR:`` line nor a trap
     signature keeps today's tail-of-output message verbatim.
+
+    When the error line is the ``File `<path>' not found or is a directory``
+    shape *and* ``<path>`` is a regular file on the host reached through a
+    symbolic link, appends the shared
+    :func:`linked_input_sandbox_hint_if_applicable` hint (issue #10195): a
+    WASI-sandboxed build does not follow the link, and the remedies are a
+    copy of the file or the native-build override.
     """
     for stream in (stderr, stdout):
         error_lines = [line.strip() for line in stream.splitlines() if "ERROR:" in line]
         if error_lines:
             message = f"yosys equivalence check failed: {error_lines[-1]}"
             message += wasi_sandbox_hint_if_applicable(error_lines[-1])
+            message += linked_input_sandbox_hint_if_applicable(error_lines[-1])
             return message
 
     tail_source = (stderr or stdout).strip().splitlines()
