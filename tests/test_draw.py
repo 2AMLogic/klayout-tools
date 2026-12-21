@@ -9,6 +9,7 @@ requested; the headline scenario draws a rule-violating cell and asserts
 """
 
 import json
+import re
 
 import klayout.db as kdb
 import pytest
@@ -1033,3 +1034,119 @@ def test_default_path_response_has_no_base_fields(tmp_path):
     report, _ = _draw(tmp_path, params)
     assert "base_gds" not in report
     assert "erased_shape_count" not in report
+
+
+# --------------------------------------------------------------------------- #
+# Non-finite coordinates: a DrawError naming the field, never an uncaught
+# ValueError/OverflowError (issue #10292)
+# --------------------------------------------------------------------------- #
+
+#: The value classes Python's JSON reader accepts and a number-only guard lets
+#: through: the bare ``NaN``/``Infinity`` literals, and exponent overflow --
+#: which only overflows as *text* (read as a Python literal ``1e400`` is already
+#: ``inf``). Every case therefore goes through the JSON reader via
+#: ``load_params_arg`` rather than building a params dict.
+_NON_FINITE_JSON = {
+    "nan": "NaN",
+    "pos_inf": "Infinity",
+    "neg_inf": "-Infinity",
+    "exp_overflow": "1e400",
+}
+
+#: One request template per validation site, with a single ``%s`` for the value
+#: under test (the erase site also has one for the base GDS path), and the
+#: ``DrawError`` text that must name the field.
+_NON_FINITE_SITES = {
+    "rect_um": (
+        '{"shapes": [{"layer": [66, 20], "rect_um": [0, 0, %s, 2.0]}]}',
+        r"shape\[0\]\.rect_um\[2\] must be finite",
+    ),
+    "polygon_um": (
+        '{"shapes": [{"layer": [66, 20], "polygon_um": [[0, 0], [1, 0], [%s, 1]]}]}',
+        r"shape\[0\]\.polygon_um\[2\]\[0\] must be finite",
+    ),
+    "array_pitch_um": (
+        '{"shapes": [{"layer": [66, 20], "rect_um": [0, 0, 1, 1], '
+        '"array": {"pitch_um": [%s, 0.86], "count": [2, 2]}}]}',
+        r"shape\[0\]\.array\.pitch_um\[0\] must be finite",
+    ),
+    "label_at_um": (
+        '{"shapes": [{"layer": [66, 20], "rect_um": [0, 0, 1, 1]}], '
+        '"labels": [{"layer": [66, 20], "text": "IN", "at_um": [%s, 0.5]}]}',
+        r"label\[0\]\.at_um\[0\] must be finite",
+    ),
+    "erase_um": (
+        '{"base_gds": %s, "erase_um": [{"rect_um": [%s, -1, 1, 2]}]}',
+        r"erase_um\[0\]\.rect_um\[0\] must be finite",
+    ),
+    "dbu_um": (
+        '{"dbu_um": %s, "shapes": [{"layer": [66, 20], "rect_um": [0, 0, 1, 1]}]}',
+        r"params\.dbu_um must be a positive number",
+    ),
+}
+
+#: Every site crossed with every value class.
+_NON_FINITE_CASES = [
+    pytest.param(site, value_name, id=f"{site}-{value_name}")
+    for site in _NON_FINITE_SITES
+    for value_name in _NON_FINITE_JSON
+]
+
+
+def _site_params_text(site, value_text, base_gds):
+    """Fill a site's template; the erase site takes the base GDS path first."""
+    template, _ = _NON_FINITE_SITES[site]
+    if site == "erase_um":
+        return template % (json.dumps(base_gds), value_text)
+    return template % value_text
+
+
+@pytest.mark.parametrize("site", list(_NON_FINITE_SITES))
+def test_finite_value_at_every_non_finite_site_writes(tmp_path, base_gds, site):
+    """Each template is a well-formed request apart from the value under test:
+    with a finite value in the same slot it writes a GDS."""
+    text = _site_params_text(site, "1", base_gds)
+    report, _ = _draw(tmp_path, load_params_arg(text))
+    assert (tmp_path / "out.gds").exists()
+    assert report["shape_count"] >= 1
+
+
+@pytest.mark.parametrize("site, value_name", _NON_FINITE_CASES)
+def test_non_finite_value_is_a_draw_error_naming_the_field(
+    tmp_path, base_gds, site, value_name
+):
+    """A NaN/Infinity coordinate is refused as a ``DrawError`` that names the
+    field, before any conversion or write, instead of escaping ``_to_dbu`` as
+    an uncaught ``ValueError``/``OverflowError`` (#10292)."""
+    text = _site_params_text(site, _NON_FINITE_JSON[value_name], base_gds)
+    _, match = _NON_FINITE_SITES[site]
+    with pytest.raises(DrawError, match=match):
+        _draw(tmp_path, load_params_arg(text))
+    assert not (tmp_path / "out.gds").exists()
+
+
+@pytest.mark.parametrize("site, value_name", _NON_FINITE_CASES)
+def test_cli_non_finite_value_is_a_single_error_envelope(
+    tmp_path, base_gds, capsys, site, value_name
+):
+    """``klt draw --params p.json -o out.gds --format json`` exits 1 with empty
+    stdout and one JSON envelope on stderr naming the field (#10292)."""
+    params_file = tmp_path / "p.json"
+    params_file.write_text(
+        _site_params_text(site, _NON_FINITE_JSON[value_name], base_gds)
+    )
+    output = tmp_path / "out.gds"
+    code = main(
+        ["draw", "--params", str(params_file), "-o", str(output), "--format", "json"]
+    )
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # Parsing the whole of stderr is the "single envelope" check: a stray line
+    # is not JSON (the GDS writer's own ``ERROR:`` used to precede the envelope
+    # for ``dbu_um: Infinity``).
+    error = json.loads(captured.err)
+    assert error["error"]["command"] == "draw"
+    _, match = _NON_FINITE_SITES[site]
+    assert re.search(match, error["error"]["message"])
+    assert not output.exists()
