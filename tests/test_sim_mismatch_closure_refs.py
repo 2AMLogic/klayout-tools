@@ -215,16 +215,19 @@ R1 d s {1k*(1+0.1*mm)}
 """
 
 
-def _lib_request(tmp_path, monkeypatch, instances) -> str:
+def _lib_request(tmp_path, monkeypatch, instances, *, relative_lib: bool) -> str:
     pdk = tmp_path / "pdk"
     _write(pdk, "sky130A/libs.tech/ngspice/fake.lib.spice", FAKE_MODELS)
     monkeypatch.setenv("PDK_ROOT", str(pdk))
     design = tmp_path / "design"
     _write(design, "body.cir", "I1 0 d1 1m\nXM1 d1 0 fakefet\n.include sub/frag.cir\n")
+    library = _write(design, "sub/params.lib", PARAMS_LIB)
+    lib_target = library.name if relative_lib else f'"{library}"'
     _write(
-        design, "sub/frag.cir", "I2 0 d2 1m\nR2 d2 0 {rload}\n.lib params.lib loads\n"
+        design,
+        "sub/frag.cir",
+        f"I2 0 d2 1m\nR2 d2 0 {{rload}}\n.lib {lib_target} loads\n",
     )
-    _write(design, "sub/params.lib", PARAMS_LIB)
     mc = {"n": 3, "seed": 11, "vary": "mismatch"}
     if instances is not None:
         mc["instances"] = instances
@@ -254,14 +257,25 @@ def test_a_fragment_relative_lib_runs_under_a_selection(tmp_path, monkeypatch):
     """The reviewed reproduction: a fragment ``.lib``s a parameter library
     beside it and the selection names an instance of the body. Before the
     pin every sample failed with ``Could not find library file params.lib``;
-    now each sample matches the run without a selection, where the only
-    randomised device is the selected one."""
-    selected = sim.run_sim(_lib_request(tmp_path, monkeypatch, {"include": ["xm1"]}))
-    plain = sim.run_sim(_lib_request(tmp_path, monkeypatch, None))
+    now each sample matches an ungated reference using an absolute library
+    path. Both circuits randomise only XM1."""
+    selected = sim.run_sim(
+        _lib_request(
+            tmp_path / "selected", monkeypatch, {"include": ["xm1"]}, relative_lib=True
+        )
+    )
+    reference = sim.run_sim(
+        _lib_request(tmp_path / "reference", monkeypatch, None, relative_lib=False)
+    )
 
-    assert selected["status"] == "pass", selected["corners"][0].get("diagnostics")
+    assert selected["status"] == "pass", [
+        c.get("diagnostics") for c in selected["corners"]
+    ]
+    assert reference["status"] == "pass", [
+        c.get("diagnostics") for c in reference["corners"]
+    ]
     assert [v["vd2"] for v in _values(selected)] == [0.25, 0.25, 0.25]
-    assert _values(selected) == _values(plain)
+    assert _values(selected) == _values(reference)
     gating = selected["environment"]["monte_carlo"]["instance_mismatch"]
     assert [(r["instance"], r["randomised"]) for r in gating["instances"]] == [
         ("XM1", True)
