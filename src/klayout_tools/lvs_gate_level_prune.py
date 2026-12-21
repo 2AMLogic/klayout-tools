@@ -224,6 +224,12 @@ def _reference_power_only_masters(
     reference top circuit, when given) is excluded by identity, mirroring
     :func:`_prune_power_only_circuits`'s layout-side guard for the same
     "never prune the compare target itself" reason.
+
+    The subset test is only as wide as ``power_pin_names``. A tap cell that
+    declares fewer supplies than the fillers beside it used to narrow that
+    universe to its own pins and leave the fillers here, unpruned (issue
+    #10160); the derivation now counts those masters together -- see
+    :func:`~klayout_tools.lvs_gate_level._pins_declared_by_every_master`.
     """
     if not library_pin_orders or not power_pin_names:
         return []
