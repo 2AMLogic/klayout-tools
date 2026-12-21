@@ -2849,6 +2849,14 @@ family's own curated decks (the extraction deck's metal/via ladder and the
 DRC deck's `width`/`space`/`enclosing`/`enclosing_adjacent`/`ongrid` rules), and the documented
 defaults pass `klt drc --deck <family>` clean on all four, in both shapes.
 
+`topology` selects the winding: `"single"` (the default; the two-terminal
+winding described next) or `"symmetric_ct"` — `"differential"` is accepted
+for it and reported as `symmetric_ct` — the symmetric centre-tapped winding
+with `PLUS`, `MINUS` and `CT` ports of the
+[section below](#symmetric-centre-tapped-winding-topology-symmetric_ct-issue-10069).
+Both topologies share every other parameter, the deck rule provenance and the
+response's `inductor` object.
+
 - `shape="square"` — the winding follows nested squares, each turn inset by
   `width_um + spacing_um` on every side; legs meet at 90° miters.
 - `shape="octagonal"` — every corner is cut by a 45° leg, the regular
@@ -2936,11 +2944,12 @@ geometry and two DC estimates, each carrying its assumptions inline:
 
 | `params` field | Type | Default | Description |
 | -------------- | ------ | ------- | ----------- |
+| `topology` | string | `"single"` | `"single"` (`PLUS`/`MINUS`) or `"symmetric_ct"` (`"differential"` is accepted; `PLUS`/`MINUS`/`CT`). |
 | `shape` | string | `"square"` | `"square"` or `"octagonal"`. |
 | `outer_diameter_um` | double | `100.0` | Outer diameter, outer edge to outer edge (µm): the bounding-box side. Must be `> 0` and a multiple of the manufacturing grid. |
 | `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
 | `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm) and a multiple of the grid. |
-| `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
+| `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`: the whole single-ended winding, or one half-winding for `symmetric_ct`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
@@ -2949,7 +2958,9 @@ The `inductor` object (present only for this generator):
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
+| `topology` | string | The canonical topology echoed: `single` or `symmetric_ct`. |
 | `shape`, `turns`, `outer_diameter_um`, `width_um`, `spacing_um` | | Echoes of the request, as drawn. |
+| `inductance.describes`, `series_resistance.describes` | string, object | The terminal pair each estimate describes (`total_ohm`: `PLUS` terminal to `MINUS` terminal). |
 | `inner_diameter_um` | number | `outer_diameter_um − 2 · (turns · width + (turns − 1) · spacing)`, the modified-Wheeler `d_in`. |
 | `corner_cut_um` | number | The octagonal corner cut; `0.0` for a square winding. |
 | `innermost_trim_um` | number | How far the octagonal innermost leg was shortened to keep `spacing_um` at its end; `0.0` when not needed or square. |
@@ -3037,6 +3048,113 @@ The tests use the larger of the curated film thickness used by
 `stackup_from_pdk` and the install's tech-LEF film thickness readings; a
 caller's stackup with a thicker film than
 `inductor.mom.max_thickness_um` is refused even when `compatible` is true.
+
+#### Symmetric centre-tapped winding (`topology: "symmetric_ct"`, issue #10069)
+
+Two mirror-image half-windings on the winding metal, one either side of a
+vertical channel about the cell's centre line. Each half is a rectangle
+spiral -- nested rectangles inset by `width_um + spacing_um` a turn, `shape`
+cutting every corner with the same uniform 45° leg as above -- winding inward
+from its outer end. That outer end lands on a multi-cut via (the same
+deck-sized array as the single-ended landing, as many cuts as fit) to a short
+lead on the underpass metal ending at `y = 0`: the `PLUS` (bottom left) and
+`MINUS` (bottom right) terminals. The two inner ends land on the same arrays
+to a **bridge** on the underpass metal that crosses under the legs between
+them; the bridge's midpoint carries a third landing up to the `CT` lead, which
+runs on the winding metal down the channel to `y = 0`. The channel is the tap
+lead plus `spacing_um` on either side, so the bridge and the tap landing are
+the only crossovers: on each metal the three shapes are separate polygons
+joined only through the five via landings, and the two terminal-to-tap paths
+are mirror images of the same length. Every landing is the same `n × n`
+array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
+On GF180MCU, arrays of 4 × 4 or larger use the foundry's 0.36 µm cut spacing
+(`Vn.2b`). Smaller arrays use the ordinary 0.26 µm cut spacing (`Vn.2a`).
+On gf180mcuC and gf180mcuD, a symmetric winding on Metal5 requires at
+least 0.46 µm between traces under the native top-metal rule `MT.2a`.
+
+- `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
+  multiples of `0.25`), so the series winding `PLUS`–`MINUS` has
+  `2 × turns` turns. Each half must keep room for its inner opening and for
+  the landing in its innermost leg: at the sky130A defaults the 100 µm
+  footprint takes up to `1.75` turns octagonal and `2.0` square, the 150 µm
+  one `3.25` in both shapes. A request beyond that is rejected naming the
+  innermost leg or the opening. `outer_diameter_um` must be an even multiple
+  of the manufacturing grid so the centre line lands on grid.
+- **Ports.** `PLUS` and `MINUS` are on the underpass layer, `CT` on the
+  winding layer: all `width_um` wide on `y = 0`, facing `270°`, at
+  `x = width_um / 2`, `outer_diameter_um − width_um / 2` and
+  `outer_diameter_um / 2`. The bounding box is `outer_diameter_um` square.
+- **Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's
+  `inductor3` device shapes from the deck's `InductorDevice` entry
+  (`ind_derivations.lvs`, `ind_connections.lvs`): the `IND` marker (27/0) one
+  width above the bottom edge, three `IND` pins (27/2) on its bottom edge, the
+  `LA`/`LB`/`LC` pin labels (27/25) -- `PLUS`→`LA`, `MINUS`→`LB`, `CT`→`LC`
+  -- and the `inductor3` device text (63/0). The rule takes `LA`/`LB` from
+  TopMetal1 and `LC` from TopMetal2 (`ind_la_tm1`, `ind_lb_tm1`,
+  `ind_lc_tm2`), which is exactly where the three leads leave, so
+  recognition requires the TopMetal2 winding and TopMetal1 underpass and is
+  refused otherwise. `klt extract --deck sg13g2` cuts the winding out and
+  extracts one four-terminal `inductor3` (`A` = `PLUS`, `B` = `MINUS`,
+  `C` = `CT`, `SUB`); a route on TopMetal1 reaches `LA`/`LB` and a route on
+  either top metal reaches `LC`. The single-ended topology keeps drawing
+  `inductor2` as above.
+
+The `inductor` object keeps every single-ended field and reports the
+symmetric winding through them plus these keys:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `turns` | number | Quarter turns of one half-winding. |
+| `inner_diameter_um` | number | Mean side length of the nominal inner rectangle used for the half-winding's modified-Wheeler `d_in`. |
+| `centreline_length_um` | number | `PLUS` terminal to `MINUS` terminal through the centre landing: both outer leads, both half-windings and the bridge, landing to landing. The `CT` lead is not on this path. |
+| `half_length_um` | number | Half of it: `PLUS` terminal to the centre landing. The `MINUS` half is its mirror image, the same length on the snapped grid. |
+| `underpass_length_um` | number | Both outer leads and the whole bridge. |
+| `segments` | object | The path in pieces: `outer_lead_um` (terminal to the outer landing, `2 × width_um`), `half_winding_um` (outer landing to inner landing), `bridge_um` (inner landing to the centre line), `tap_lead_um` (centre landing to the `CT` terminal). |
+| `paths` | object | `series` and `half`, each `{length_um, describes}`: the terminal pairs the lengths belong to. |
+| `landings` | object | The five via centres as `[x, y]`: `plus`, `minus`, `inner_plus`, `inner_minus`, `ct`. |
+| `winding_area_um2`, `underpass_area_um2` | number | Drawn metal area: both half-windings and the `CT` lead; both outer leads and the bridge. |
+| `inductance` | object | `value_nh` is the series `PLUS`-to-`MINUS` estimate, twice `half_value_nh`, the estimate for one half-winding alone (`PLUS`-to-`CT` with `MINUS` open). `turns_per_half`, `half_outer_diameter_um` and `half_inner_diameter_um` are the fit's inputs; `k1`, `k2`, `reference`, `describes` and `assumptions` as above. |
+| `series_resistance` | object | The single-ended keys, with `total_ohm` the `PLUS`-to-`MINUS` path (`winding_ohm` both half-windings, `underpass_ohm` the leads and the bridge), `tap_lead_ohm` the `CT` lead, and `half_ohm` = `total_ohm / 2 + tap_lead_ohm`, the `PLUS`-to-`CT` terminal path. `describes` names the path of each. |
+| `mom` | object | `compatible` is always `false`: the winding is three polygons on the winding metal. `segments[]` reports `plus_half`, `minus_half` and `ct_lead` each with the single-ended margins and `issues`, plus `length_um` (the centreline the solver integrates, end cap to end cap), `area_um2` and `bbox_um`. The scalar margins are the narrowest over the segments. |
+
+**Estimates.** The halves are rectangle spirals, which the published fit does
+not cover. The fit uses `n = turns` per half. For `d_out`, it averages the
+half-winding's width and the full cell height to the terminal edge at `y = 0`.
+In the 100 µm square example below, the PLUS polygon measures 42.5 × 92.5 µm.
+Its outer lead extends to the terminal edge, giving a nominal rectangle of
+42.5 × 100 µm and `d_out = 71.25 µm`. For `d_in`, the fit insets that rectangle
+on every edge by `width_um + (turns − 1) × (width_um + spacing_um)` and
+averages the two inner side lengths. `value_nh` for the series
+path is twice the isolated half-winding estimate and omits mutual coupling.
+A field solve can include coupling between the halves. Resistance counts
+squares landing to landing along the terminal paths, including the sheet
+resistance of the bridge and leads and omitting the via landings' resistance.
+For ihp-sg13g2 at 100 µm and 1.5 turns, the report estimates 0.559 nH for
+the series path, 2.17 Ω for `total_ohm` and 1.34 Ω for `half_ohm`.
+
+**`klt mom`.** The solver reads one series trace from one polygon per
+conductor, so it refuses the device as drawn and the response says so, naming
+each winding-metal segment and whether it alone is inside the solver's range.
+Solve a segment by clipping its `bbox_um` out of the winding and naming only
+the winding metal (the half-windings' boxes exclude the tap lead and each
+other):
+
+```bash
+$ klt gen spiral_inductor --pdk ihp-sg13g2 \
+    --params '{"topology": "symmetric_ct", "turns": 1.5, "recognition_marker": true}' \
+    -o output/ind3.gds --format json
+$ klt drc output/ind3.gds --deck sg13g2
+$ klt extract output/ind3.gds --deck sg13g2 -o output/ind3.spice   # one inductor3
+$ klt clip output/ind3.gds --region '[0, 7.5, 42.5, 100]' -o output/plus_half.gds
+$ klt clip output/ind3.gds --region '[47.5, 0, 52.5, 90]' -o output/ct_lead.gds
+$ klt mom output/plus_half.gds output/ind.mom.json --format json
+```
+
+with a `stackup_from_pdk` naming `TopMetal2` and `compute_inductance: true`
+as in the worked example above. Measured: the `plus_half` segment solves to
+0.2223 nH and 0.9643 Ω (sheet estimate 0.9643 Ω), the `ct_lead` segment to
+0.0654 nH and 0.2610 Ω (0.2610 Ω); the partial inductances have no current
+return path, as above.
 
 ### `asap7_finfet` (ASAP7 FinFET nFET/pFET, issue #2762)
 
@@ -3279,7 +3397,7 @@ family/variant split the resolver doesn't have. The response's
 | `ports` | array\<object\> | Named terminals for downstream connection — see below. |
 | `drc_hints` | object | DRC-relevant metadata the generator itself already knows — see below. Advisory only; `klt drc` remains the actual authority on rule compliance. |
 | `warnings` | array\<string\> | Non-fatal generator notes (e.g. a requested dimension was snapped to the technology grid). Always present, empty when there is nothing to report. `mos_array`/`diff_pair` also warn when `w_um`/`l_um` is not a multiple of the resolved family's manufacturing grid (read from the curated deck's `ongrid` rule; none for a family without one), naming the nearest representable values -- for `diff_pair` `splits` (and parallel `mos_array` `fingers`) the total width must be a multiple of `splits x grid` (issue #2933). `res_array` snaps a poly resistor's off-grid `length_um` by default (see `drc_hints.length_snap`). With `params.snap=false`, it draws the requested length and, if that length is off-grid, reports the nearest on-grid lengths below and above it. A `length_um` that is not a multiple of the layout dbu is also reported in `drc_hints.length_drawn`, with an entry naming the requested and drawn unit lengths and, for `series: true`, the chain's requested and drawn totals (issue #9066); that entry takes the place of the generic rounded-to-grid one, which stays for a `width_um` or `spacing_um` that was rounded. On gf180mcu it also warns when `length_um` is below the deck's minimum SAB/Pplus mask width (read from the deck rule, e.g. `sab.width.1`); advisory only, the geometry is unchanged (issue #4203). `diode` warns the same way, one entry per off-grid edge, when `width_um` or `length_um` (both diffusion extents) is not a multiple of that grid -- advisory only, `klt drc` stays the authority (issue #6643). |
-| `inductor` | object | **`spiral_inductor` only** (issue #10068; absent for every other generator): the drawn winding's geometry, its modified-Wheeler inductance estimate (Mohan et al., *IEEE JSSC* 34(10), 1999) and a sheet-resistance estimate read from the install's tech LEFs, each with its assumptions -- see the [`spiral_inductor`](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068) section. Additive: no other response changes. |
+| `inductor` | object | **`spiral_inductor` only** (issues #10068, #10069; absent for every other generator): the drawn winding's geometry, its modified-Wheeler inductance estimate (Mohan et al., *IEEE JSSC* 34(10), 1999) and a sheet-resistance estimate read from the install's tech LEFs, each with its assumptions and the terminal pair it describes -- see the [`spiral_inductor`](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068) section. Additive: no other response changes. |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A generator request involves no rule/model deck and no single input layout stream (the request is parameters, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
 
 #### `ports[]` entries
