@@ -882,53 +882,6 @@ _PDK_RES_FLAVOR_MIN_W_UM: dict[str, dict[str, float]] = {
 }
 
 
-#: Per-family poly-resistor *flavour* -> the ``res_array`` ``params.width_um``
-#: that is drawn when a request leaves the width out (issue #10168). Absent
-#: entries keep the PCell's own 0.42um default, :data:`UNIT_MIN_W_UM`.
-#:
-#: gf180mcu's ``"generic"`` (``ppolyf_u``) is the one entry: the runset's
-#: ``PRES.1`` wants 0.8um of resistor poly (``Poly2 & Pplus`` under SAB and
-#: ``RES_MK``), so the generator-wide structural floor drew every default unit
-#: below the rule. It is a *default*, not a floor: a narrower explicit request
-#: is still drawn, as before, and :func:`_res_narrow_width_warnings` flags it.
-#: ``1k``/``2k``/``3k`` draw no Pplus, so ``PRES.*`` never measures them.
-_PDK_RES_FLAVOR_DEFAULT_W_UM: dict[str, dict[str, float]] = {
-    "gf180mcu": {"generic": 0.8},  # PRES.1
-}
-
-
-def _res_width_default(
-    raw_params: dict[str, Any], resolved: dict[str, Any], pdk_info: dict[str, Any]
-) -> None:
-    """Replace ``resolved["width_um"]`` with the resolved PDK family's
-    :data:`_PDK_RES_FLAVOR_DEFAULT_W_UM` when the request left ``width_um``
-    out. An explicit value, a ``metal_level`` request (``flavor`` is ignored
-    there) and any other family/flavour are untouched."""
-    if "width_um" in raw_params or resolved.get("metal_level", 0):
-        return
-    default_um = _PDK_RES_FLAVOR_DEFAULT_W_UM.get(
-        pdk_family(pdk_info["variant"]), {}
-    ).get(resolved.get("flavor", _DEFAULT_RES_FLAVOR))
-    if default_um is not None:
-        resolved["width_um"] = default_um
-
-
-def _res_narrow_width_warnings(family: str, params: dict[str, Any]) -> list[str]:
-    """Advisory ``warnings[]`` entry when an explicit ``width_um`` is below the
-    flavour's :data:`_PDK_RES_FLAVOR_DEFAULT_W_UM` (issue #10168): the unit is
-    still drawn at the requested width and the native deck reports ``PRES.1``."""
-    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
-    rule_um = _PDK_RES_FLAVOR_DEFAULT_W_UM.get(family, {}).get(flavor)
-    if params.get("metal_level", 0) or rule_um is None or params["width_um"] >= rule_um:
-        return []
-    return [
-        f"generator 'res_array': params.width_um={params['width_um']:g} is below "
-        f"the '{family}' runset's PRES.1 minimum resistor width ({rule_um:g}um) "
-        f"for flavor '{flavor}' -- the unit is drawn as requested and the native "
-        "deck will report PRES.1"
-    ]
-
-
 #: PDK families whose poly resistors follow the ``abutting_heads`` topology
 #: (issue #2679): ``polyres`` is the whole resistive body and the poly layer
 #: is only the two abutting contact heads. Must match the families whose

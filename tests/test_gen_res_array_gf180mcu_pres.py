@@ -33,8 +33,8 @@ from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.gen import generate
-from klayout_tools.gen_layer_params import _res_width_default
 from klayout_tools.gen_res_sab import _res_sab_geometry_um
+from klayout_tools.gen_res_width import _res_width_default
 from klayout_tools.pdk_native_drc import native_drc_main_script
 
 # Captured at import: the ``pdk_isolation`` fixture scrubs PDK_ROOT.
