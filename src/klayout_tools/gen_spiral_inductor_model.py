@@ -164,7 +164,7 @@ def inductor_report(
     shape, turns = params["shape"], float(params["turns"])
     width, spacing = params["width_um"], params["spacing_um"]
     outer = params["outer_diameter_um"]
-    inner = outer - 2.0 * (turns * width + (turns - 1.0) * spacing)
+    inner = layout["inner_diameter_um"]
     names = lef_metal_names(family)
     winding_rs = sheet_resistance_ohm_per_sq(libs_ref, names[winding - 1])
     underpass_rs = sheet_resistance_ohm_per_sq(libs_ref, names[underpass - 1])

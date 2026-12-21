@@ -2854,8 +2854,8 @@ defaults pass `klt drc --deck <family>` clean on all four, in both shapes.
 `turns` counts quarter turns (`1.0` .. `16.0`, multiples of `0.25`): one leg
 of the winding is a quarter turn, so `3.0` ends on the innermost bottom leg
 and `3.75` ends heading down the innermost right-hand side. The last leg
-carries the via landing, so a turn count that leaves it too short is
-rejected with the leg's length, never drawn short.
+carries the via landing. Generation rejects a closed inner opening, a reversed
+leg, or a final leg too short to enclose a multi-cut landing.
 
 **Winding, underpass and via.** `winding_metal`/`underpass_metal` are 1-based
 levels in the family's extraction-deck metal ladder (sky130 `li1` = 1 …
@@ -2864,8 +2864,8 @@ top metal and the level directly below it. The two must be adjacent: one via
 layer joins them and no via stack is drawn. The landing is the largest
 `n × n` array of the deck's fixed-size cuts (its own `space` rule, enclosed
 by both metals' `enclosing` minimum plus one grid step) that fits inside the
-last leg, centred half a width from its end — at least 2 × 2 at the default
-`width_um` on every family (`inductor.via_cuts_per_side`). The winding is
+last leg, centred half a width from its end. Every landing requires at least
+2 × 2 cuts (`inductor.via_cuts_per_side`). The winding is
 **one closed outline** with every vertex on the manufacturing grid and every
 edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
 width differs from an axis leg's by at most one grid step. That is the
@@ -2883,13 +2883,15 @@ and run `klt extract`.
 **Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's own
 `inductor2` device shapes, every layer and label taken from the deck's
 `InductorDevice` entry (`ind_derivations.lvs`): an `IND` marker (27/0) over
-the whole cell, an `IND` pin (27/2) on each terminal touching the marker's
-bottom edge, the `LA`/`LB` pin labels (27/25) and the `inductor2` device text
-(63/0). `klt extract --deck sg13g2` then cuts the winding out of the metal
-stack and extracts it as a two-terminal `inductor` between the two terminal
-nets (`device_counts: {"inductor": 1}`); without the marker the winding is
-plain wire and both terminals extract as one net. No other family has a
-curated spiral-inductor recognition rule yet, so the flag is refused there.
+the winding, an `IND` pin (27/2) on each lead at the marker's bottom edge,
+the `LA`/`LB` pin labels (27/25) and the `inductor2` device text (63/0).
+Recognition requires a TopMetal2 winding and a TopMetal1 underpass. The
+marker starts one trace width above the cell's bottom edge. In that strip
+a second via array joins the TopMetal1 `MINUS` port to a TopMetal2 pad
+touching `LB`. The TopMetal2 `PLUS` lead touches `LA`. Routes on the two
+advertised port layers therefore reach terminals A and B after
+`klt extract --deck sg13g2` cuts the winding. The third device terminal is
+the substrate or well. Without the marker both leads form one metal net.
 
 **Estimates.** The response's additive `inductor` object reports the drawn
 geometry and two DC estimates, each carrying its assumptions inline:
@@ -2923,7 +2925,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`. Rejected when the innermost leg would be too short for the via landing. |
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
-| `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes. Refused on any other family. |
+| `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
 
 The `inductor` object (present only for this generator):
 

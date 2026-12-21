@@ -38,15 +38,14 @@ def deck_rule(
     check: str,
     layer: tuple[int, int],
     other: tuple[int, int] | None = None,
-) -> tuple[str, float] | None:
-    """``(rule id, um)`` of the largest-threshold plain ``check`` rule in
+) -> tuple[str, int] | None:
+    """``(rule id, DBU)`` of the largest-threshold plain ``check`` rule in
     ``family``'s DRC deck on ``layer`` against ``other`` (``None`` for a
     same-layer rule), or ``None`` when the deck declares none."""
-    from .decks import get_deck, get_nominal_dbu
+    from .decks import get_deck
 
-    dbu = get_nominal_dbu(family)
     matches = [
-        (rule.id, rule.threshold_dbu * dbu)
+        (rule.id, rule.threshold_dbu)
         for rule in get_deck(family)
         if rule.check == check
         and rule.layer == layer
@@ -56,12 +55,6 @@ def deck_rule(
         and rule.threshold_dbu > 0
     ]
     return max(matches, key=lambda match: match[1]) if matches else None
-
-
-def _rule_text(family: str, rule: tuple[str, float] | None) -> str:
-    if rule is None:
-        return "no curated rule"
-    return f"rule {rule[0]}: {rule[1]:g} um"
 
 
 def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
@@ -75,15 +68,20 @@ def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
     metals, vias = metal_ladder(family)
     via = vias[underpass - 1]
     winding_layer, underpass_layer = metals[winding - 1], metals[underpass - 1]
+    dbu = get_nominal_dbu(family)
     cut = (
         cut_fixed_size_um(family, via)
-        or (deck_rule(family, "width", via) or ("", 0.0))[1]
+        or (deck_rule(family, "width", via) or ("", 0))[1] * dbu
     )
-    grid = max(
-        mfg_grid_um(family, layer) for layer in (winding_layer, underpass_layer, via)
-    ) or get_nominal_dbu(family)
+    grid = (
+        max(
+            mfg_grid_um(family, layer)
+            for layer in (winding_layer, underpass_layer, via)
+        )
+        or dbu
+    )
     enclosure = max(
-        (deck_rule(family, "enclosing", layer, via) or ("", 0.0))[1]
+        (deck_rule(family, "enclosing", layer, via) or ("", 0))[1] * dbu
         for layer in (winding_layer, underpass_layer)
     )
     return SpiralRules(
@@ -91,7 +89,7 @@ def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
         underpass=underpass_layer,
         via=via,
         via_cut_um=cut,
-        via_space_um=(deck_rule(family, "space", via) or ("", 0.0))[1],
+        via_space_um=(deck_rule(family, "space", via) or ("", 0))[1] * dbu,
         via_enclosure_um=enclosure + grid,
         grid_um=grid,
     )
@@ -100,6 +98,7 @@ def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
 def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int, int]:
     """Validate ``params`` against ``family``'s decks and return the
     :class:`SpiralRules` to draw with and the resolved metal levels."""
+    from .decks import get_nominal_dbu
     from .gen_base import GenError
 
     metals, _ = metal_ladder(family)
@@ -111,6 +110,7 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
             "winding directly above the underpass; resolved winding "
             f"{winding}, underpass {underpass}"
         )
+    dbu = get_nominal_dbu(family)
     width, spacing = params["width_um"], params["spacing_um"]
     for name, value, check, level in (
         ("width_um", width, "width", winding),
@@ -119,11 +119,11 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
     ):
         layer = metals[level - 1]
         rule = deck_rule(family, check, layer)
-        if rule is not None and value < rule[1]:
+        if rule is not None and round(value / dbu) < rule[1]:
             raise GenError(
                 f"generator 'spiral_inductor': params.{name} {value:g} um is "
                 f"below the {family} minimum for metal level {level} "
-                f"({layer[0]}/{layer[1]}, {_rule_text(family, rule)})"
+                f"({layer[0]}/{layer[1]}, rule {rule[0]}: {rule[1] * dbu:g} um)"
             )
     rules = spiral_rules(family, winding, underpass)
     if not rules.via_cut_um:

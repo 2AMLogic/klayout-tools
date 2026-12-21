@@ -90,17 +90,11 @@ def on_grid(value: float, grid: float) -> bool:
     return abs(count - round(count)) <= 1e-9
 
 
-def square_centreline(
-    legs: int, side_um: float, pitch_um: float, lead_um: float, corner: Point
-) -> list[Point]:
-    """Vertices of the inward square spiral: ``legs`` legs around nested
-    squares of centreline side ``side_um`` and per-turn inset ``pitch_um``,
-    whose lower-left centreline corner is ``corner``. The first leg runs from
-    the terminal, ``lead_um`` below the corner, up the left side."""
-    x, y = corner[0], corner[1] - lead_um
-    points: list[Point] = [(x, y)]
-    for i in range(legs):
-        length = side_um + lead_um if i == 0 else side_um - pitch_um * (i // 2)
+def square_centreline(lengths: list[float], start: Point) -> list[Point]:
+    """Follow the decreasing, positive leg lengths clockwise from PLUS."""
+    x, y = start
+    points = [start]
+    for i, length in enumerate(lengths):
         dx, dy = _DIRECTIONS[i % 4]
         x, y = x + dx * length, y + dy * length
         points.append((x, y))
@@ -210,11 +204,12 @@ def via_cuts_per_side(rules: SpiralRules, width_um: float, last_leg_um: float) -
     """The most cuts a side of a square via array may hold inside the last
     leg of the winding: every cut enclosed by ``via_enclosure_um`` on all
     four sides, with the array centred half a width from the leg's end. ``0``
-    when not even one cut fits."""
-    for count in range(MAX_VIA_CUTS_PER_SIDE, 0, -1):
+    when a multi-cut landing (at least 2x2) cannot fit."""
+    for count in range(MAX_VIA_CUTS_PER_SIDE, 1, -1):
         half = via_array_extent(count, rules)
-        if half + rules.via_enclosure_um <= width_um / 2.0 and last_leg_um >= (
-            width_um + half
+        if (
+            half + rules.via_enclosure_um <= width_um / 2.0 + 1e-9
+            and last_leg_um + 1e-9 >= width_um + half
         ):
             return count
     return 0
@@ -331,6 +326,9 @@ def innermost_trim(
     grid = rules.grid_um
     room = math.dist(square[-2], square[-1]) - cut_um - params["width_um"]
 
+    if room < -1e-9:
+        return -1.0
+
     def gap(steps: int) -> float:
         points = chamfer(shorten_last_leg(square, steps * grid), cut_um)
         cap = len(points) - 1
@@ -361,19 +359,31 @@ def spiral_inductor_layout(
     Returns the winding outline, the underpass outline, the via cut boxes,
     the winding centreline (all in um), the via count a side, the corner cut,
     the innermost leg's trim and the two terminals, ``(x, y)`` each. Raises
-    :class:`GenError` when the last leg cannot hold even one via cut, or an
+    :class:`GenError` when the winding or multi-cut via landing cannot fit, or an
     octagonal winding has no room for 45-degree corners or for ``spacing_um``
     at its innermost end.
     """
     from .gen_base import GenError
 
     width = float(params["width_um"])
-    side = float(params["outer_diameter_um"]) - width
-    pitch = width + float(params["spacing_um"])
-    legs = round(float(params["turns"]) * 4)
+    grid = rules.grid_um
+    diameter = round(params["outer_diameter_um"] / grid)
+    width_steps = round(width / grid)
+    pitch = width_steps + round(params["spacing_um"] / grid)
+    side = diameter - width_steps
+    turns = float(params["turns"])
+    inner = diameter - 2 * (width_steps + (turns - 1) * pitch)
+    legs = round(turns * 4)
+    lengths = [(side - pitch * (i // 2)) * grid for i in range(legs)]
+    if inner <= 0 or lengths[-1] <= 0:
+        raise GenError(
+            f"generator 'spiral_inductor': params.turns {turns:g} leaves no room "
+            "for the inner opening or final leg; use fewer turns or a larger "
+            "outer_diameter_um"
+        )
     lead = width / 2.0
-    square = square_centreline(legs, side, pitch, lead, (lead, lead))
-    lengths = [math.dist(a, b) for a, b in zip(square[:-1], square[1:], strict=True)]
+    lengths[0] += lead
+    square = square_centreline(lengths, (lead, 0.0))
     centreline, corner, trim, usable = square, 0.0, 0.0, lengths[-1]
 
     if params["shape"] == "octagonal":
@@ -400,12 +410,19 @@ def spiral_inductor_layout(
 
     count = via_cuts_per_side(rules, width, usable)
     if count == 0:
+        half_array = via_array_extent(2, rules)
+        min_width = 2 * (half_array + rules.via_enclosure_um)
+        if width + 1e-9 < min_width:
+            raise GenError(
+                f"generator 'spiral_inductor': params.width_um {width:g} cannot "
+                "enclose a 2x2 underpass via; use a width of at least "
+                f"{snap_up(min_width, 2 * grid):g} um"
+            )
         raise GenError(
             f"generator 'spiral_inductor': params.turns {params['turns']} leaves the "
             f"innermost leg {usable:g} um long, too short for the underpass via "
-            f"({rules.via_cut_um:g} um cuts need a leg at least "
-            f"{width + rules.via_cut_um / 2:g} um); use fewer turns, a larger "
-            "outer_diameter_um or a smaller width_um"
+            f"(2x2 cuts need a leg at least {width + half_array:g} um); use fewer "
+            "turns or a larger outer_diameter_um"
         )
 
     d_last = _unit(_sub(centreline[-1], centreline[-2]))
@@ -430,6 +447,7 @@ def spiral_inductor_layout(
         "via_centre": via_centre,
         "centreline": centreline,
         "via_cuts_per_side": count,
+        "inner_diameter_um": inner * grid,
         "corner_cut_um": corner,
         "innermost_trim_um": trim,
         "plus": centreline[0],
@@ -438,14 +456,19 @@ def spiral_inductor_layout(
 
 
 def recognition_shapes(
-    params: dict[str, Any], layout: dict[str, Any], port_a_label: str, port_b_label: str
+    params: dict[str, Any],
+    layout: dict[str, Any],
+    rules: SpiralRules,
+    port_a_label: str,
+    port_b_label: str,
 ) -> dict[str, Any]:
     """Device-recognition shapes over a drawn spiral, following the PDK
     rule :class:`~klayout_tools.decks.InductorDevice` transcribes: one
-    marker over the whole cell, a pin on each terminal that overlaps its
-    metal inside the marker and touches the marker's bottom edge, a pin
-    label on each pin and the device text at the marker's centre."""
-    diameter, half = params["outer_diameter_um"], params["width_um"] / 2.0
+    marker over the winding and edge pins on its leads. Leave a width of
+    metal below the marker so the MINUS via and pad survive the winding cut."""
+    diameter, width = params["outer_diameter_um"], params["width_um"]
+    half = width / 2.0
+    minus_x = layout["minus"][0]
     pins = []
     for terminal, label in (
         (layout["plus"], port_a_label),
@@ -454,13 +477,15 @@ def recognition_shapes(
         x = terminal[0]
         pins.append(
             {
-                "box": (x - half, 0.0, x + half, half),
+                "box": (x - half, width, x + half, width + half),
                 "label": label,
-                "label_point": (x, half / 2.0),
+                "label_point": (x, width + half / 2.0),
             }
         )
     return {
-        "marker": (0.0, 0.0, diameter, diameter),
+        "marker": (0.0, width, diameter, diameter),
+        "minus_pad": (minus_x - half, 0.0, minus_x + half, width),
+        "minus_vias": via_array((minus_x, half), layout["via_cuts_per_side"], rules),
         "pins": pins,
         "device_text_point": (diameter / 2.0, diameter / 2.0),
     }

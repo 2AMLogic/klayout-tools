@@ -40,6 +40,8 @@ def _ihp_inductor2() -> dict[str, Any]:
     entry = get_extraction_deck("sg13g2").inductors[0]
     return {
         "marker": entry.marker,
+        "port_metal": entry.port_metal,
+        "windings": entry.windings,
         "pin": entry.pin,
         "pin_label": entry.pin_label,
         "device_text_layer": entry.device_text,
@@ -109,6 +111,8 @@ def spiral_inductor_layer_params(
 
     family = pdk_family(pdk_info["variant"])
     rules, _, _ = check_request(family, params)
+    # KLayout logs errors raised inside produce_impl and can write an empty cell.
+    spiral_inductor_layout(params, rules)
     hidden: dict[str, Any] = {
         "winding_layer": kdb.LayerInfo(*rules.winding),
         "underpass_layer": kdb.LayerInfo(*rules.underpass),
@@ -128,6 +132,14 @@ def spiral_inductor_layer_params(
     }
     if params["recognition_marker"]:
         recognition = _recognition_params(family)
+        if (
+            rules.winding != recognition["port_metal"]
+            or rules.underpass not in recognition["windings"]
+        ):
+            raise GenError(
+                f"generator 'spiral_inductor': {family} recognition_marker requires "
+                "the TopMetal2 winding and TopMetal1 underpass"
+            )
         hidden.update(
             {
                 "recognition": True,

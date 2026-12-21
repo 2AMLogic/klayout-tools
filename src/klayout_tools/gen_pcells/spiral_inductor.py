@@ -220,8 +220,10 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
             _boxes(cell, klayout, self.via_layer, layout["via"])
             if self.recognition:
                 shapes = recognition_shapes(
-                    request, layout, self.port_a_label, self.port_b_label
+                    request, layout, rules, self.port_a_label, self.port_b_label
                 )
+                _boxes(cell, klayout, self.winding_layer, [shapes["minus_pad"]])
+                _boxes(cell, klayout, self.via_layer, shapes["minus_vias"])
                 _boxes(cell, klayout, self.marker_layer, [shapes["marker"]])
                 for pin in shapes["pins"]:
                     _boxes(cell, klayout, self.pin_layer, [pin["box"]])
