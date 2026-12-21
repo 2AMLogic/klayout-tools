@@ -26,8 +26,9 @@ docstring states the evidence and, just as precisely, what is deliberately
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from ._layout import region as _region
 from .coverage import work_id
@@ -168,22 +169,10 @@ class _TapClasses:
     combined: _Descriptors
     roles: dict[str, Any]
 
-    def evidence(self, sites: Any) -> tuple[list[dict[str, Any]], bool]:
-        """Return the distinct-class evidence and whether a foreign implant hit.
-
-        A polygon intersection excludes edge touches and retains triangles
-        whose area in integer database units would round down to zero.
-        """
-        marker_hits = {
-            layer
-            for layer, region in self.markers.items()
-            if not (sites & region).is_empty()
-        }
-        required_hits = {
-            layers
-            for layers, region in self.requirements.items()
-            if not (sites & region).is_empty()
-        }
+    def evidence(
+        self, marker_hits: set[_Layer], required_hits: set[frozenset[_Layer]]
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Class descriptors supported by one well's observed markers."""
         combined = _observed_classes(self.combined, marker_hits, required_hits)
         foreign = self.roles.get("foreign") in combined
         if len(combined) >= 2:
@@ -199,7 +188,7 @@ def _known_tap_classes(
     tie: dict[str, Any],
     tie_layers: list[dict[str, Any]],
     deck: Any,
-) -> _TapClasses:
+) -> _TapClasses | None:
     """Compile each marker predicate once for all the wells of this tie."""
     spec = _spec_tap_classes(tie, tie_layers)
     combined: _Descriptors = {}
@@ -219,6 +208,9 @@ def _known_tap_classes(
         if independent and (not intersect or independent == layers):
             combined.setdefault((independent, intersect), descriptor)
 
+    if roles.get("foreign") is None and max(len(spec), len(combined)) < 2:
+        return None
+
     predicates = spec.keys() | combined.keys()
     layers_used = {layer for layers, _ in predicates for layer in layers}
     markers = {layer: _region(layout, top_cell, layer) for layer in layers_used}
@@ -230,77 +222,107 @@ def _known_tap_classes(
     return _TapClasses(markers, requirements, spec, combined, roles)
 
 
-def _tap_nets(
-    l2n: Any, circuit: Any, tie: dict[str, Any], groups: dict[str, int]
-) -> list[tuple[set[str], Any, Any]]:
-    """Per labelled net on this tie's tap layer: its eligible declared
-    names, merged tap polygons and bbox."""
-    nets: list[tuple[set[str], Any, Any]] = []
+def _labelled_nets(circuit: Any, groups: dict[str, int]) -> list[tuple[Any, set[str]]]:
+    """Islands with eligible labels, if distinct declared rails are reachable."""
+    if len(set(groups.values())) < 2:
+        return []
+    labelled = []
+    observed_groups: set[int] = set()
     for net in circuit.each_net():
-        if net.cluster_id == 0:
+        # An unnamed cluster's expanded name is a generated "$N". A real
+        # stream label may have that spelling too, so check the raw name.
+        if net.cluster_id == 0 or not net.name:
             continue
-        names = {label for label in net.expanded_name().split(",") if label in groups}
-        if not names:
-            continue
-        polygons = l2n.polygons_of_net(net, tie["tap_index"]).merged()
-        if not polygons.is_empty():
-            nets.append((names, polygons, polygons.bbox()))
-    return nets
+        names = groups.keys() & net.expanded_name().split(",")
+        if names:
+            labelled.append((net, names))
+            observed_groups.update(groups[name] for name in names)
+    return labelled if len(observed_groups) >= 2 else []
 
 
-def _reached_names(
-    well_poly: Any, well: Any, tap_nets: list[tuple[set[str], Any, Any]]
-) -> set[str]:
-    """The declared net names whose own tap polygons lie inside this well
-    with positive area."""
-    names: set[str] = set()
-    for reached, polygons, bbox in tap_nets:
-        if well_poly.bbox().touches(bbox) and not (polygons & well).is_empty():
-            names |= reached
-    return names
-
-
-def _well_disclosures(
-    tie: dict[str, Any],
-    well_poly: Any,
-    sites: Any,
-    classes: _TapClasses,
-    tap_nets: list[tuple[set[str], Any, Any]],
-    groups: dict[str, int],
-) -> list[dict[str, Any]]:
-    """The disclosure entries for one checked well -- one per stable reason
-    that holds, each carrying its own triggering evidence."""
+def _overlapping_wells(wells: Any, polygons: Any) -> Iterator[Any]:
+    """Query the well index per polygon, then check positive-area overlap."""
     import klayout.db as kdb
 
+    for polygon in polygons.each():
+        region = kdb.Region(polygon)
+        for shape in wells.each_overlapping(polygon.bbox()):
+            well = shape.polygon
+            # A bbox can span a hole. The polygon intersection also keeps
+            # half-DBU² triangles and excludes boundary-only touches.
+            if not (kdb.Region(well) & region).is_empty():
+                yield well
+
+
+_Marker = TypeVar("_Marker", _Layer, frozenset[_Layer])
+
+
+def _marker_hits(
+    wells: Any, sites: Any, markers: dict[_Marker, Any]
+) -> dict[Any, set[_Marker]]:
+    hits: dict[Any, set[_Marker]] = {}
+    for marker, region in markers.items():
+        for well in _overlapping_wells(wells, sites & region):
+            hits.setdefault(well, set()).add(marker)
+    return hits
+
+
+def _class_disclosures(
+    tie_id: str, wells: Any, sites: Any, classes: _TapClasses
+) -> list[dict[str, Any]]:
     from .erc import _bbox_dict
 
-    entry: dict[str, Any] = {
-        "id": work_id("erc.missing_tie", tie["name"]),
-        "well_bbox": _bbox_dict(well_poly.bbox()),
-    }
-    evidence, foreign = classes.evidence(sites)
-    names = _reached_names(well_poly, kdb.Region(well_poly), tap_nets)
-    entries: list[dict[str, Any]] = []
-    if foreign:
-        entries.append(
-            {
-                **entry,
-                "reason": REASON_FOREIGN_TAP_CLASS,
-                "intended_tap_class": classes.roles["intended"],
-                "foreign_tap_class": classes.roles["foreign"],
-            }
-        )
-    if len(evidence) >= 2:
-        entries.append(
-            {
-                **entry,
-                "reason": REASON_DISTINCT_TAP_CLASSES,
-                "tap_classes": evidence,
-            }
-        )
-    if len({groups[name] for name in names}) >= 2:
-        entries.append({**entry, "reason": REASON_DISTINCT_NETS, "nets": sorted(names)})
+    marker_hits = _marker_hits(wells, sites, classes.markers)
+    required_hits = _marker_hits(wells, sites, classes.requirements)
+    entries = []
+    for well, hits in marker_hits.items():
+        evidence, foreign = classes.evidence(hits, required_hits.get(well, set()))
+        entry = {"id": tie_id, "well_bbox": _bbox_dict(well.bbox())}
+        if foreign:
+            entries.append(
+                {
+                    **entry,
+                    "reason": REASON_FOREIGN_TAP_CLASS,
+                    "intended_tap_class": classes.roles["intended"],
+                    "foreign_tap_class": classes.roles["foreign"],
+                }
+            )
+        if len(evidence) >= 2:
+            entries.append(
+                {
+                    **entry,
+                    "reason": REASON_DISTINCT_TAP_CLASSES,
+                    "tap_classes": evidence,
+                }
+            )
     return entries
+
+
+def _net_disclosures(
+    tie_id: str,
+    wells: Any,
+    l2n: Any,
+    tap_index: int,
+    labelled: list[tuple[Any, set[str]]],
+    groups: dict[str, int],
+) -> list[dict[str, Any]]:
+    from .erc import _bbox_dict
+
+    reached: dict[Any, set[str]] = {}
+    for net, names in labelled:
+        polygons = l2n.polygons_of_net(net, tap_index).merged()
+        for well in _overlapping_wells(wells, polygons):
+            reached.setdefault(well, set()).update(names)
+    return [
+        {
+            "id": tie_id,
+            "well_bbox": _bbox_dict(well.bbox()),
+            "reason": REASON_DISTINCT_NETS,
+            "nets": sorted(names),
+        }
+        for well, names in reached.items()
+        if len({groups[name] for name in names}) >= 2
+    ]
 
 
 def _tap_class_coverage(
@@ -358,24 +380,33 @@ def _tap_class_coverage(
     """
     import klayout.db as kdb
 
+    dedicated = [
+        tie
+        for tie in tie_layers
+        if tie["name"] not in degenerate_ties and _relies_on_dedicated_tap(tie)
+    ]
+    if not dedicated:
+        return []
     # Extractor-global declarations are resolved by the extractor itself.
     label_nets = [decl for decl in nets_decl if not decl["extractor_global"]]
     groups = _same_net_group_ids(label_nets, _declared_same_net_pairs(label_nets))
+    labelled = _labelled_nets(circuit, groups)
     entries: list[dict[str, Any]] = []
-    for tie in tie_layers:
-        if tie["name"] in degenerate_ties or not _relies_on_dedicated_tap(tie):
-            continue
+    for tie in dedicated:
         classes = _known_tap_classes(layout, top_cell, tie, tie_layers, deck)
-        tap_nets = _tap_nets(l2n, circuit, tie, groups)
-        # A substrate box can extend across a drawn well. Only the sites
-        # registered in the tie graph belong to this tie's conductor.
-        registered_sites = l2n.polygons_by_index(tie["tap_index"])
-        for well_poly in tie["well_region"].merged().each():
-            sites = registered_sites & kdb.Region(well_poly)
-            if not sites.is_empty():
-                entries.extend(
-                    _well_disclosures(tie, well_poly, sites, classes, tap_nets, groups)
-                )
+        if classes is None and not labelled:
+            continue
+        wells = kdb.Shapes()
+        wells.insert(tie["well_region"].merged())
+        tie_id = work_id("erc.missing_tie", tie["name"])
+        tap_index = tie["tap_index"]
+        if classes is not None:
+            # Registered tap sites already exclude drawn wells from substrate boxes.
+            sites = l2n.polygons_by_index(tap_index)
+            entries.extend(_class_disclosures(tie_id, wells, sites, classes))
+        entries.extend(
+            _net_disclosures(tie_id, wells, l2n, tap_index, labelled, groups)
+        )
     return sorted(
         entries,
         key=lambda item: (
