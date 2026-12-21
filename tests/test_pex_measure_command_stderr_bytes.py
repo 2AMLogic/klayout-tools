@@ -5,6 +5,8 @@ change klt's exit code (issue #10124)."""
 
 from __future__ import annotations
 
+import codecs
+import gzip
 import io
 import json
 import os
@@ -13,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack, redirect_stderr
 
 import pytest
 
@@ -49,6 +52,72 @@ for chunk in {_WRITES!r}:
 print(json.dumps({{"corners": [{{"corner_id": "tt",
     "measurements": [{{"name": "a", "value": 1.0}}]}}]}}))
 """
+
+
+class _StderrProxy:
+    """A file-like redirect that exposes no encoding metadata."""
+
+    def __init__(self, wrapped):
+        self.wrapped = wrapped
+
+    def fileno(self):
+        return self.wrapped.fileno()
+
+    def write(self, text):
+        return self.wrapped.write(text)
+
+    def flush(self):
+        self.wrapped.flush()
+
+
+@pytest.mark.parametrize("paused_pipe", [False, True])
+def test_measure_command_with_stderr_proxy_keeps_the_complete_log(
+    tmp_path, paused_pipe
+):
+    payload = b"x\n" * 524_288
+    netlist = tmp_path / "dut.spice"
+    netlist.touch()
+    body = "import os\nos.write(2, b'x\\n' * 524288)\n" + _MEASURE_HARNESS
+    with ExitStack() as stack:
+        if paused_pipe:
+            read_end, write_end = os.pipe()
+            stack.callback(os.close, read_end)
+            capture = stack.enter_context(os.fdopen(write_end, "w", encoding="utf-8"))
+        else:
+            capture = stack.enter_context(
+                (tmp_path / "capture.txt").open("w", encoding="utf-8")
+            )
+        stack.enter_context(redirect_stderr(_StderrProxy(capture)))
+        report, exit_status = run_measure_command(
+            [sys.executable, "-c", body],
+            side="schematic",
+            netlist_path=str(netlist),
+            artifacts_dir=str(tmp_path / "measure"),
+            timeout_s=20,
+        )
+
+    assert exit_status == 0
+    assert report["measurement_names"]
+    assert (tmp_path / "measure" / STDERR_LOG_NAME).read_bytes() == payload
+
+
+def test_measure_command_respects_wrapped_file_capture(tmp_path):
+    path = tmp_path / "capture.gz"
+    netlist = tmp_path / "dut.spice"
+    netlist.touch()
+    body = "import os\nos.write(2, b'running\\n')\n" + _MEASURE_HARNESS
+    with gzip.open(path, "wt", encoding="utf-8") as capture, redirect_stderr(capture):
+        _, exit_status = run_measure_command(
+            [sys.executable, "-c", body],
+            side="schematic",
+            netlist_path=str(netlist),
+            artifacts_dir=str(tmp_path / "measure"),
+            timeout_s=20,
+        )
+
+    assert exit_status == 0
+    assert gzip.decompress(path.read_bytes()) == b"[schematic] running\n"
+    assert (tmp_path / "measure" / STDERR_LOG_NAME).read_bytes() == b"running\n"
 
 
 def test_measure_command_log_is_the_exact_bytes_written(tmp_path, capsys):
@@ -158,8 +227,9 @@ def error_envelope(stderr: str) -> dict:
     return json.loads(stderr[start:])
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 @pytest.mark.parametrize("scenario", ["success", "timeout", "timeout_mid_line"])
-def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario):
+def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario, encoding):
     # Outgrow the pipe before producing the measurement. Keep stdout in a file
     # so only the progress consumer is stalled.
     times_out = scenario.startswith("timeout")
@@ -175,6 +245,7 @@ def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario):
         "(art / 'pid').write_text(str(os.getpid()))\n"
         f"sys.stderr.buffer.write({block!r} * {count} + {end!r})\n"
         "sys.stderr.flush()\n"
+        "sys.stdout.reconfigure(encoding='utf-8')\n"
         + ("time.sleep(120)\n" if times_out else "")
         + _MEASURE_HARNESS,
     )
@@ -194,7 +265,7 @@ def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario):
             argv,
             stdout=output,
             stderr=subprocess.PIPE,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": encoding},
         ) as proc,
     ):
         try:
@@ -215,8 +286,10 @@ def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario):
         finally:
             proc.kill()
 
-    progress = stderr.decode()
+    progress = stderr.decode(encoding)
     assert progress.startswith("[schematic] ")
+    if encoding == "utf-8-sig":
+        assert stderr.count(codecs.BOM_UTF8) == 1
     if times_out:
         assert proc.returncode == 1
         assert stdout.read_bytes() == b""
@@ -228,6 +301,49 @@ def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario):
         assert json.loads(stdout.read_bytes())["status"] == "pass"
     for side in ("schematic",) if times_out else ("schematic", "extracted"):
         assert (art / "measure" / side / STDERR_LOG_NAME).read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    ("encoding", "bom", "bom_count"),
+    [
+        ("utf-8-sig", codecs.BOM_UTF8, 1),
+        ("utf-16", codecs.BOM_UTF16, 0),
+        ("utf-32", codecs.BOM_UTF32, 0),
+    ],
+)
+@pytest.mark.parametrize("fail_side", ["schematic", "extracted"])
+def test_cli_progress_and_error_share_encoding(
+    tmp_path, resistor_layout, fail_side, encoding, bom, bom_count
+):
+    body = (
+        "import os, sys\n"
+        "os.write(2, b'progress\\n')\n"
+        f"if os.environ['KLT_PEX_SIDE'] == {fail_side!r}:\n"
+        "    sys.exit(4)\n"
+        "sys.stdout.reconfigure(encoding='utf-8')\n" + _MEASURE_HARNESS
+    )
+    command = shlex.join(_write_harness(tmp_path, body))
+    proc = subprocess.run(
+        [
+            *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
+            *("--deck", "sky130", "-o", str(tmp_path / "res.spice")),
+            *("--outdir", str(tmp_path / "art"), "--measure-command", command),
+            *("--reference-netlist", str(_write_schematic_dut(tmp_path / "dut.spice"))),
+            *("--format", "json"),
+        ],
+        capture_output=True,
+        env={**os.environ, "PYTHONIOENCODING": encoding},
+        timeout=60,
+    )
+
+    assert proc.returncode == 1
+    assert proc.stdout == b""
+    stderr = proc.stderr.decode(encoding)
+    assert stderr.startswith("[schematic] progress\n")
+    if fail_side == "extracted":
+        assert "[extracted] progress\n" in stderr
+    assert "exited 4" in error_envelope(stderr)["error"]["message"]
+    assert proc.stderr.count(bom) == bom_count
 
 
 def test_cli_failed_measure_run_leaves_lines_then_one_trailing_envelope(

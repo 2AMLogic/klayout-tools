@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import codecs
+import os
 import queue
 import select
 import subprocess
@@ -13,23 +15,45 @@ from typing import TextIO
 _BROKEN_PIPE = 32
 _GRACE = 0.25
 _MAX_BATCHES = 16
+_ENDIAN = "le" if sys.byteorder == "little" else "be"
 _interrupted: weakref.WeakValueDictionary[int, TextIO] = weakref.WeakValueDictionary()
 
 
 def _relay(encoding: str, errors: str) -> None:
     # A kill during a large blocking write could tear a UTF-8 character.
     # Bound each write to PIPE_BUF, even for a 10-byte backslash escape.
-    characters = getattr(select, "PIPE_BUF", 512) // 10
+    characters = getattr(select, "PIPE_BUF", 512) // 16
     try:
         with (
             open(0, encoding="utf-8", newline="\n", closefd=False) as source,
-            open(1, "w", encoding=encoding, errors=errors, closefd=False) as sink,
+            open(1, "wb", closefd=False) as sink,
         ):
             while text := source.readline(characters):
-                sink.write(text)
+                # End each write in the codec's initial state, even if the
+                # relay is killed before the next chunk of a long line.
+                sink.write(text.replace("\n", os.linesep).encode(encoding, errors))
                 sink.flush()
     except BrokenPipeError:
         raise SystemExit(_BROKEN_PIPE) from None
+
+
+def _relay_encoding(sink: TextIO) -> str:
+    encoding = codecs.lookup(sink.encoding or "utf-8").name
+    if encoding == "utf-8-sig":
+        # Let the original text encoder emit its preamble once. Subsequent
+        # relays and the final diagnostics then continue the same byte stream.
+        # A full pipe (or a descriptor without readiness support) cannot
+        # safely accept even this small write: drop progress in that case.
+        if not select.select([], [sink.fileno()], [], 0)[1]:
+            raise BlockingIOError("stderr cannot accept an encoding preamble")
+        sink.write("")
+        sink.flush()
+        return "utf-8"
+    if encoding in ("utf-16", "utf-32"):
+        # TextIOWrapper on a nonseekable descriptor uses native byte order
+        # without a preamble for these two encodings.
+        return f"{encoding}-{_ENDIAN}"
+    return encoding
 
 
 def finish_progress_line(stream: TextIO) -> None:
@@ -52,7 +76,7 @@ class ProgressPipe:
                 "-I",
                 "-S",
                 __file__,
-                sink.encoding or "utf-8",
+                _relay_encoding(sink),
                 sink.errors or "strict",
             ],
             stdin=subprocess.PIPE,

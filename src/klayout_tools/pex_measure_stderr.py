@@ -23,6 +23,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import stat
 import sys
 import threading
 from typing import BinaryIO, TextIO
@@ -90,22 +91,32 @@ class StderrForwarder:
 
     def __init__(self, side: str) -> None:
         self._prefix = f"[{side}] "
-        self._sink: TextIO | None = sys.stderr
+        sink = sys.stderr
+        self._sink: TextIO | None = sink
         self._stopped = threading.Event()
         self._write_lock = threading.Lock()
         self._pending: list[bytes] = []
         self._after_cr = False
         self._pipe: ProgressPipe | None = None
-        self._has_fd = False
+        self._use_relay = False
         try:
-            self._has_fd = sys.stderr.fileno() >= 0
-        except (AttributeError, OSError, ValueError):
-            # In-process memory captures can accept progress directly. A
-            # custom sink with no descriptor offers no cancellable write.
-            if not isinstance(sys.stderr, io.StringIO) and not isinstance(
-                getattr(sys.stderr, "buffer", None), io.BytesIO
+            if isinstance(sink, io.StringIO) or isinstance(
+                getattr(sink, "buffer", None), io.BytesIO
             ):
+                return
+            if stat.S_ISREG(os.fstat(sink.fileno()).st_mode):
+                # A file has no downstream reader to wait for. Write through
+                # the text sink itself, including compression or other wrappers.
+                return
+            if _plain_text_stream(sink):
+                self._use_relay = True
+            else:
+                # A custom sink might transform writes or block indefinitely.
+                # Its descriptor alone does not give us a cancellable write.
                 self._sink = None
+        except Exception:
+            # Inspecting a caller-supplied stream can itself fail.
+            self._sink = None
 
     def stop(self) -> None:
         """Close progress input and reap the relay before emitting diagnostics."""
@@ -155,7 +166,7 @@ class StderrForwarder:
             if self._stopped.is_set() or self._sink is None:
                 return
             try:
-                if self._has_fd:
+                if self._use_relay:
                     if self._pipe is None:
                         self._pipe = ProgressPipe(self._sink)
                     self._pipe.offer(rendered)
@@ -163,10 +174,23 @@ class StderrForwarder:
                     self._sink.write(rendered)
                     self._sink.flush()
             except BrokenPipeError:
-                _silence(self._sink)
+                if self._use_relay:
+                    _silence(self._sink)
                 self._sink = None
-            except (OSError, RuntimeError, ValueError):
+            except Exception:
+                # Progress is optional, and a custom sink can raise its own
+                # exceptions. Keep draining and writing the verbatim log.
                 self._sink = None
+
+
+def _plain_text_stream(stream: TextIO) -> bool:
+    """Only standard text-over-file streams can be written through their fd."""
+    if type(stream) is not io.TextIOWrapper:
+        return False
+    buffer = stream.buffer
+    if type(buffer) in (io.BufferedWriter, io.BufferedRandom):
+        buffer = buffer.raw
+    return type(buffer) is io.FileIO
 
 
 def _silence(stream: TextIO) -> None:
