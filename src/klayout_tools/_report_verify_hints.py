@@ -33,17 +33,21 @@ _UNPLACED_REPO_PATH_HINT = (
     "the checkout"
 )
 
-#: Issue #10218: the roots ``--check`` resolves against, for a path that
-#: misses at its cwd anchor -- what separates this from real drift. It follows
-#: the remedy when a copy sits beside the report, and is the whole ``hint``
-#: when none does (no remedy applies: the one built on ``override_hint`` needs
-#: that copy).
-_CWD_ANCHORED_HINT = (
-    "a plain path resolves against the current working directory ({cwd}), "
-    "not the report's directory; a repo-scoped echo "
-    '({{path, scope: "repo"}}) resolves against the checkout containing '
-    "the report ({report_dir})"
-)
+
+def _cwd_anchored_hint(cwd: str | None, report_dir: str) -> str:
+    """Name the cwd and the checkout a repo-scoped echo would use."""
+    repo_root = env_provenance.find_repo_root(report_dir)
+    hint = (
+        f"a plain path resolves against the current working directory ({cwd}), "
+        "not the report's directory; a repo-scoped echo "
+        '({path, scope: "repo"}) resolves against the checkout containing the report'
+    )
+    if repo_root is None:
+        return (
+            f"{hint}, but no git checkout contains "
+            f"the report's directory ({report_dir})"
+        )
+    return f"{hint} ({repo_root})"
 
 
 def input_not_found_entry(
@@ -109,9 +113,7 @@ def input_not_found_entry(
         if found_relative_to_report is not None:
             # Only a relative path has a report-relative copy, so there is
             # always a cwd to name here.
-            anchors = _CWD_ANCHORED_HINT.format(
-                cwd=resolved_against, report_dir=report_dir
-            )
+            anchors = _cwd_anchored_hint(resolved_against, report_dir)
             hint = (
                 f"{remedy}; request-file-relative paths resolve against "
                 f"{report_dir}; {anchors}"
@@ -120,9 +122,7 @@ def input_not_found_entry(
             # A `$PDK_ROOT/` token no root could place is not anchored on the cwd.
             hint = None
         else:
-            hint = _CWD_ANCHORED_HINT.format(
-                cwd=resolved_against, report_dir=report_dir
-            )
+            hint = _cwd_anchored_hint(resolved_against, report_dir)
     entry = {
         "path": path,
         "resolved": resolved,

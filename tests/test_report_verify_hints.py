@@ -9,7 +9,6 @@ import os
 import pytest
 
 from klayout_tools._report_verify_hints import (
-    _CWD_ANCHORED_HINT,
     input_hash_check,
     input_not_found_entry,
     stale_pin,
@@ -18,9 +17,7 @@ from klayout_tools.erc import check_erc_report
 from klayout_tools.signoff_artifact import evidence_file_of
 
 
-def test_input_not_found_relative_path_names_anchor_and_working_dir(
-    tmp_path, monkeypatch
-):
+def test_input_not_found_relative_path_names_anchor(tmp_path, monkeypatch):
     pair = tmp_path / "pair"
     pair.mkdir()
     report = pair / "report.json"
@@ -149,9 +146,18 @@ def test_input_hash_check_repo_root_key_presence_follows_the_opt_in(
     assert "resolved_repo_root" not in block(False)
 
 
+def _outside_checkout_hint(cwd, report_dir):
+    return (
+        "a plain path resolves against the current working directory "
+        f"({cwd}), not the report's directory; a repo-scoped echo "
+        '({path, scope: "repo"}) resolves against the checkout containing '
+        "the report, but no git checkout contains the report's directory "
+        f"({report_dir})"
+    )
+
+
 def test_input_not_found_without_override_hint_names_no_flag(tmp_path):
-    """Issue #6840: ``override_hint=None`` means no flag can fix this input
-    (the runset deck on ``klt lvs --check``), so the remedy names no flag."""
+    """A runset remedy names no flag with ``override_hint=None`` (#6840)."""
     entry = input_not_found_entry(
         "pdk.lvs",
         str(tmp_path / "report.json"),
@@ -161,29 +167,26 @@ def test_input_not_found_without_override_hint_names_no_flag(tmp_path):
     assert entry["hint"] == (
         "run --check from the report's directory; "
         f"request-file-relative paths resolve against {tmp_path}; "
-        + _CWD_ANCHORED_HINT.format(cwd=os.getcwd(), report_dir=tmp_path)
+        + _outside_checkout_hint(os.getcwd(), tmp_path)
     )
 
 
 def test_input_not_found_default_hint_pins_the_layout_wording(tmp_path):
-    """Issue #6840's second observation: since #6802/#6830 retargeted
-    ``tests/test_lvs.py``'s assertion, nothing pins the default remedy --
-    the one ``klt lvs --check``'s layout entry emits. Pin it byte-for-byte."""
+    """Pin the default remedy emitted by ``klt lvs --check`` (#6840)."""
     entry = input_not_found_entry(
         "l.gds", str(tmp_path / "report.json"), str(tmp_path / "l.gds")
     )
     assert entry["hint"] == (
         "run --check from the report's directory, or pass --layout/an absolute path; "
         f"request-file-relative paths resolve against {tmp_path}; "
-        + _CWD_ANCHORED_HINT.format(cwd=os.getcwd(), report_dir=tmp_path)
+        + _outside_checkout_hint(os.getcwd(), tmp_path)
     )
 
 
 def test_input_hash_check_relative_path_missing_everywhere_names_the_cwd(
     tmp_path, monkeypatch
 ):
-    """No copy beside the report, so no remedy (issue #6840) -- but a relative
-    echo names its cwd (issue #10218); an absolute one (#6223) stays ``null``."""
+    """A missing relative echo names the cwd (#10218); an absolute one stays null."""
     cwd = tmp_path / "elsewhere"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
@@ -191,11 +194,8 @@ def test_input_hash_check_relative_path_missing_everywhere_names_the_cwd(
     absent = input_hash_check(
         "provenance.runset.content_hash", None, "gone.lvs", report, override_hint=None
     )
-    assert absent["input_not_found"]["hint"] == (
-        "a plain path resolves against the current working directory "
-        f"({cwd}), not the report's directory; a repo-scoped echo "
-        '({path, scope: "repo"}) resolves against the checkout containing '
-        f"the report ({tmp_path / 'pair'})"
+    assert absent["input_not_found"]["hint"] == _outside_checkout_hint(
+        cwd, tmp_path / "pair"
     )
     absolute = input_hash_check(
         "provenance.runset.content_hash",
@@ -293,7 +293,7 @@ def test_erc_check_input_not_found_pins_the_five_key_shape(tmp_path, monkeypatch
         "hint": (
             "run --check from the report's directory; "
             f"request-file-relative paths resolve against {pair}; "
-            + _CWD_ANCHORED_HINT.format(cwd=elsewhere, report_dir=pair)
+            + _outside_checkout_hint(elsewhere, pair)
         ),
     }
     assert "input_not_found" not in _check(result, "provenance.spec.content_hash")

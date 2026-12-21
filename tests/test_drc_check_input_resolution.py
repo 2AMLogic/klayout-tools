@@ -114,7 +114,8 @@ def test_relative_path_beside_report_is_a_hint_never_silently_used(tmp_path, els
         f"against {tmp_path}; a plain path resolves against the current working "
         f"directory ({elsewhere}), not the report's directory; a repo-scoped "
         'echo ({path, scope: "repo"}) resolves against the checkout containing '
-        f"the report ({tmp_path})"
+        "the report, but no git checkout contains the report's directory "
+        f"({tmp_path})"
     )
 
 

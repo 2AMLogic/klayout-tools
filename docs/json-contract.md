@@ -3174,9 +3174,11 @@ All eight share one contract:
   (`--check` is mutually exclusive with ERC's positional inputs) have none,
   so their remedies name only the report's directory. The remedy is followed
   by both roots (#10218): the current working directory a plain path was
-  resolved against, and the report's checkout that a repo-scoped echo uses.
-  A plain relative path missing everywhere gets those roots alone. A
-  repo-scoped echo whose report sits outside every checkout resolves to no
+  resolved against, and the report's checkout root that a repo-scoped echo
+  uses (or an explanation naming the report directory if no checkout
+  contains it). A plain relative path missing everywhere gets that
+  explanation alone. A repo-scoped echo whose report sits outside every
+  checkout resolves to no
   path at all and is diagnosed from what it recorded: `resolved` is the
   recorded path, `resolved_against` is `null`, and the hint says to run
   `--check` on a report kept inside the checkout. `hint` is `null` for an

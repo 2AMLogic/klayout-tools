@@ -9022,7 +9022,8 @@ indistinguishable from "the recorded hash no longer matches". So a
 `checks[]` entry for `layout`/`reference` now carries an **additional,
 optional** `input_not_found` block whenever the echoed path could not be
 found. A recorded digest gives the unavailable field its own status, and the
-path hint identifies where the verifier looked.
+path hint identifies where the verifier looked. In this example, `/work` is
+the checkout root and the current working directory.
 
 ```json
 {
@@ -9037,7 +9038,7 @@ path hint identifies where the verifier looked.
     "found_relative_to_report": "/work/pair/design.gds",
     "resolved_against": "/work",
     "resolved_repo_root": null,
-    "hint": "run --check from the report's directory, or pass --layout/an absolute path; request-file-relative paths resolve against /work/pair; a plain path resolves against the current working directory (/work), not the report's directory; a repo-scoped echo ({path, scope: \"repo\"}) resolves against the checkout containing the report (/work/pair)"
+    "hint": "run --check from the report's directory, or pass --layout/an absolute path; request-file-relative paths resolve against /work/pair; a plain path resolves against the current working directory (/work), not the report's directory; a repo-scoped echo ({path, scope: \"repo\"}) resolves against the checkout containing the report (/work)"
   }
 }
 ```
@@ -9059,12 +9060,13 @@ path hint identifies where the verifier looked.
 - `hint` — when the input exists alongside the report, names the report
   directory and the override for the missing input, then both roots
   (#10218): the current working directory for a plain path and the report's
-  checkout for a repo-scoped echo. A plain relative path missing everywhere
-  gets the two roots alone. A repo-scoped echo whose report sits outside
-  every checkout gets the advice to run `--check` on a report kept inside
-  the checkout. The value is `null` for an absolute path not beside the
-  report, for a `$PDK_ROOT/` token no root could place, and for a
-  repo-scoped echo whose checkout exists but does not hold the recorded
+  checkout root for a repo-scoped echo. If no checkout contains the report,
+  the hint says so and names the report directory. A plain relative path
+  missing everywhere gets the anchor explanation alone. A repo-scoped echo
+  whose report sits outside every checkout gets the advice to run `--check`
+  on a report kept inside the checkout. The value is `null` for an absolute
+  path not beside the report, for a `$PDK_ROOT/` token no root could place,
+  and for a repo-scoped echo whose checkout exists but does not hold the recorded
   file (`path` and `resolved` are then the absolute path looked for under
   that checkout).
 - `resolved_repo_root` (issue #5845) — when `--check` resolves a repo-scoped

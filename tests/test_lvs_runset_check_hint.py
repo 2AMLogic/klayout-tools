@@ -67,7 +67,7 @@ def test_runset_deck_remedy_names_no_flag(tmp_path, monkeypatch, fake_klayout):
         f"request-file-relative paths resolve against {report_dir}; a plain path "
         f"resolves against the current working directory ({os.getcwd()}), not the "
         'report\'s directory; a repo-scoped echo ({path, scope: "repo"}) resolves '
-        f"against the checkout containing the report ({report_dir})"
+        f"against the checkout containing the report ({tmp_path})"
     )
 
     runset = by_field["provenance.runset.content_hash"]["input_not_found"]
@@ -99,5 +99,5 @@ def test_runset_deck_absent_everywhere_names_the_cwd_anchor(
         "a plain path resolves against the current working directory "
         f"({tmp_path}), not the report's directory; a repo-scoped echo "
         '({path, scope: "repo"}) resolves against the checkout containing '
-        f"the report ({report_path.parent})"
+        f"the report ({tmp_path})"
     )
