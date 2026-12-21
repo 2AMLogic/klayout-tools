@@ -27,7 +27,7 @@ _THROTTLED = (
 _EXPIRED = "An error occurred (ExpiredToken): The provided token has expired."
 
 
-@pytest.mark.parametrize("stderr", [_ACCESS_DENIED, _THROTTLED, _EXPIRED])
+@pytest.mark.parametrize("stderr", [_ACCESS_DENIED, _THROTTLED])
 def test_attach_reports_a_non_404_probe_failure_as_a_transport_error(tmp_path, stderr):
     runner = _FakeRunner()
     runner.queue("job.json", fake_completed(returncode=255, stderr=stderr))
@@ -38,6 +38,22 @@ def test_attach_reports_a_non_404_probe_failure_as_a_transport_error(tmp_path, s
     assert stderr in str(excinfo.value)
     assert "never submitted" not in str(excinfo.value)
     assert excinfo.value.code != sb.BATCH_UNKNOWN_JOB_CODE
+    assert runner.argvs_matching("status.json") == []
+    assert runner.argvs_matching("launch") == []
+
+
+def test_attach_reports_expired_probe_credentials_with_a_refresh_hint(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("job.json", fake_completed(returncode=255, stderr=_EXPIRED))
+
+    with pytest.raises(sb.BatchError) as excinfo:
+        _attach(tmp_path, runner)
+
+    assert excinfo.value.code == sb.BATCH_LAUNCH_CREDENTIALS_CODE
+    message = str(excinfo.value)
+    assert "Refresh the credentials for the configured AWS profile" in message
+    assert _EXPIRED not in message
+    assert "never submitted" not in message
     assert runner.argvs_matching("status.json") == []
     assert runner.argvs_matching("launch") == []
 
