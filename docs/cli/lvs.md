@@ -3020,15 +3020,19 @@ class belongs to `reference.deck` is refused with an error (exit 1) naming
 reported as a spurious `mismatch`. Add `layout.deck` to read it as a resistor
 device.
 
-**Inductor `X` cards (issue #6726).** `sg13g2`'s spiral inductor extracts as a
-three-terminal `inductor` device and writes `XD_$1 a b vsubs inductor PARAMS:`.
-With `layout.deck`/`reference.deck` set, such a card in a pre-extracted
-`layout.netlist` or a `reference.netlist` is read as a real device of that class
-(terminals `A`/`B`/`SUB`; `A`/`B` interchangeable) and compared in
-`counts.devices`; a card whose net count is not three is refused by the reader.
-IHP's own CDL writes the device as a model-bearing three-node `L` card, which
-KLayout's SPICE reader rejects before any recovery runs, so rewrite it as the
-`X` card above first. No parameters are compared.
+**Inductor `X` cards (issues #6726, #10071).** `sg13g2`'s spiral inductors
+extract as devices with no SPICE element letter and write `X` cards:
+`XD_$1 a b vsubs inductor PARAMS:` for a two-terminal `inductor2` winding,
+`XD_$1 a b tap vsubs inductor3 PARAMS:` for a centre-tapped `inductor3`. With
+`layout.deck`/`reference.deck` set, such a card in a pre-extracted
+`layout.netlist` or a `reference.netlist` is read as a real device of that
+class (terminals `A`/`B`/`SUB`, plus `C` for the tap of `inductor3`;
+`A`/`B` interchangeable, `C` its own terminal) and compared in
+`counts.devices`; a card whose net count is not its class's terminal count
+is refused by the reader. IHP's own CDL writes the devices as model-bearing
+`L` cards with three or four nodes, which KLayout's SPICE reader rejects
+before any recovery runs, so rewrite them as the `X` cards above first. No
+parameters are compared.
 
 **`layout.deck`/`reference.deck` fixes this.** When a pre-extracted
 `layout.netlist` gives `layout.deck`, or `reference.netlist` gives
@@ -7007,7 +7011,8 @@ path, a `~/` path, a local `file:` URI (`file:///p`, `file:/p` or
 include further files (relative to the working directory, as the reader reads
 them) or `data:` sources. A subcircuit an inline source defines counts as
 defined. It recognizes a resistor with three nets and an `r=`
-parameter, an inductor with three nets (the reader ignores its parameters), or
+parameter, an inductor with as many nets as its class has terminals (three, or
+four for `inductor3`; the reader ignores its parameters), or
 a MoM capacitor with two nets. Each card must name a class declared by a
 curated deck. Calls to subcircuits defined in the active input are excluded.
 A `;` ends a card as it does for the reader, but a `$` does not: it stays on

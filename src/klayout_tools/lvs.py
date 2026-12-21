@@ -2635,7 +2635,7 @@ def _resolve_layout(
         # run_lvs validates layout.deck and its options after X-card recovery.
         custom_device_classes: dict[str, str] = {}
         resistor_classes: dict[str, str] = {}
-        inductor_classes: dict[str, str] = {}
+        inductor_classes = inductor_classes_for_deck(None)
         deck_name = layout_spec.get("deck")
         if deck_name:
             try:
@@ -2881,7 +2881,7 @@ def read_reference_netlist(
     # The subckt-call conversion above reports bad deck names.
     custom_device_classes: dict[str, str] = {}
     resistor_classes: dict[str, str] = {}
-    inductor_classes: dict[str, str] = {}
+    inductor_classes = inductor_classes_for_deck(None)
     if deck:
         try:
             reference_deck_for_recovery = get_extraction_deck(deck)
