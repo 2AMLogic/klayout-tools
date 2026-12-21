@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Collection, Sequence
+from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch
@@ -20,7 +21,13 @@ from . import sim_batch
 
 def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
     """Ignore the stale tail older clients left beyond the stored host count."""
-    return [entry for entry in document["shards"] if 0 <= int(entry["index"]) < hosts]
+    from .sim_batch_observer import is_retired_job
+
+    return [
+        entry
+        for entry in document["shards"]
+        if 0 <= int(entry["index"]) < hosts and not is_retired_job(entry["job_id"])
+    ]
 
 
 #: The fields recording which request a shard map's shards were submitted
@@ -96,6 +103,61 @@ def pending_entry(index: int, job_id: str, digest: str, **extra: Any) -> dict[st
         "interrupted_at": None,
         **{k: v for k, v in extra.items() if v is not None},
     }
+
+
+def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
+    """Apply a launch phase to one shard, preserving prior allocation evidence."""
+    current = entry.get("state")
+    if phase in ("launch_refused", "launch_skipped"):
+        return {**entry, "state": "submitted"} if current == "launching" else None
+
+    stamps = sim_batch._ShardManifest._STATE_FIELDS
+    order = list(stamps)
+    state = "launched" if phase == "allocated" else phase
+    evidence = {"allocation_confirmed": True} if phase == "allocated" else {}
+    if current in order and order.index(current) >= order.index(state):
+        if evidence and entry.get("allocation_confirmed") is not True:
+            return {**entry, **evidence}
+        return None
+    updated = {**entry, "state": state, **evidence}
+    field = stamps[state]
+    if entry.get(field) is None:
+        updated[field] = datetime.now(timezone.utc).isoformat()
+    return updated
+
+
+def confirm_finished_allocation(path: str, job_id: str, *, sharded: bool) -> None:
+    """Merge a late sighting into the current record under output ownership.
+
+    Another run may have replaced the receipt or repurposed a shard index
+    since the original worker released the directory.
+    """
+    from . import _warn, sim_batch_receipt
+    from .output_lock import OutputLockError, hold_output_dir
+
+    try:
+        with hold_output_dir(os.path.dirname(path)):
+            document = sim_batch_receipt._read_receipt_file(path)
+            if document is None:
+                return
+            rows = document.get("shards", []) if sharded else [document]
+            if not isinstance(rows, list):
+                return
+            for row in rows:
+                if (
+                    not isinstance(row, dict)
+                    or row.get("job_id") != job_id
+                    or row.get("allocation_confirmed") is True
+                ):
+                    continue
+                if sharded:
+                    row.update(advance_entry(row, "allocated") or {})
+                else:
+                    row["allocation_confirmed"] = True
+                sim_batch._write_batch_receipt(path, document)
+                return
+    except OutputLockError as exc:
+        _warn.warn(f"klt sim: could not record allocation of {job_id}: {exc}")
 
 
 def dispatch_entries(

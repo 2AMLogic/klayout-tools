@@ -474,3 +474,27 @@ def test_host_default_batch_sends_multiple_units_to_the_fleet(
     report = run_sim(request, command_approvals=_approvals(tmp_path))
     assert report["backend"] == "batch"
     assert len(fake.submissions()) == 1
+
+
+def test_set_tracks_the_command_job_from_staging_to_completion(
+    tmp_path, monkeypatch, fake
+):
+    from klayout_tools import sim_set
+
+    out = tmp_path / "out"
+    launch = sim_batch.launch_job
+
+    def check_registration(config, job_id, **kwargs):
+        manifest = json.loads((out / sim_set.MANIFEST_FILENAME).read_text())
+        assert manifest["requests"][0]["job_ids"] == [job_id]
+        return launch(config, job_id, **kwargs)
+
+    monkeypatch.setattr(sim_batch, "launch_job", check_registration)
+    fake.outputs = _unit_outputs()
+    result = sim_set.run_sim_set(
+        [_request(tmp_path)], outdir=str(out), command_approvals=_approvals(tmp_path)
+    )
+    (entry,) = result["requests"]
+    (shard,) = entry["shards"]
+    assert entry["status"] == "pass" and shard["last_state"] == "done"
+    assert entry["job_ids"] == [shard["job_id"]]
