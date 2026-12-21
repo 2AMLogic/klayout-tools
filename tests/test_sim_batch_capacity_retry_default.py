@@ -19,6 +19,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_set
 from klayout_tools import sim_set_runtime as rt
 from test_sim_batch import (
+    FAKE_BUCKET,
     _batch_request,
     _FakeClock,
     _install_fake_batch_transport,
@@ -144,8 +145,8 @@ class _SetClock:
         tracker, scan = rt._ShardTracker, rt._MemberScheduler._scan_stalled
 
         class _Tracker(tracker):
-            def __init__(self) -> None:
-                super().__init__(clock=set_clock.clock.monotonic)
+            def __init__(self, *, inventory) -> None:
+                super().__init__(clock=set_clock.clock.monotonic, inventory=inventory)
 
             def on_state(self, job_id: str, state: str) -> None:
                 super().on_state(job_id, state)
@@ -206,6 +207,10 @@ def _cli_one_unit_per_shard_set(
         runner.flaky_count, runner.refuse_while = 1, set_clock.refused
     if stubborn:
         runner.stubborn_message = _NO_CAPACITY
+        (tmp_path / "batch-fleet.env").write_text(
+            f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=jobs\n"
+        )
+        runner.queue("cancel", fake_completed(returncode=1, stderr="nothing to cancel"))
     _write_body(tmp_path)
     request = _batch_request(tmp_path)
     request["corners"] = {"temperature_c": [25, 27, 39]}
@@ -301,10 +306,19 @@ def test_an_explicit_cli_count_is_the_set_members_number_of_passes(
         tmp_path, monkeypatch, capsys, flags, stubborn=True
     )
 
-    assert _lost_corners(report) == 1
     assert seen_sleeps == sleeps
     assert len(runner.argvs_matching("launch")) == launches
-    assert entry["error"] is None
+    if flags:
+        # The explicit count also enables the set's whole-member retry; its
+        # withdrawal was refused, so no replacement consumes fleet capacity.
+        assert (
+            report is None
+            and entry["error"]["code"] == "batch_cancel_nothing_to_cancel"
+        )
+        assert entry["job_ids"] == [runner._stubborn_job]
+        assert len(runner.argvs_matching("cancel")) == 1
+    else:
+        assert _lost_corners(report) == 1 and entry["error"] is None
 
 
 @pytest.mark.parametrize(

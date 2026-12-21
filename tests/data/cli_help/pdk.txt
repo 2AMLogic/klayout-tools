@@ -197,9 +197,10 @@ resistance (or per-cut resistance) and derived conductivity; per dielectric:
 z-range and relative permittivity. Thickness and resistance are parsed live
 out of the install's own tech LEFs at the selected parasitic corner; elevation
 and permittivity are not stated in any tech LEF and come from a curated per-
-family table whose published, open sources each entry cites (see
-`curated_source.references`). A variant whose family has no curated entry is
-an explicit error, not a partial stack.
+variant table (the family default for a variant without one of its own) whose
+published, open sources each entry cites (see `curated_source.references`). A
+variant whose family has no curated entry is an explicit error, not a partial
+stack.
 
 options:
   -h, --help show this help message and exit
