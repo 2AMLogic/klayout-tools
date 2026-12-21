@@ -90,6 +90,7 @@ class _Found(NamedTuple):
     ``core_all`` the winding metal under them, ``text`` the device-text labels
     matching the entry's own glob, ``ports`` each signal label's pin polygons
     on their required metal, ``drawn`` the same before that restriction,
+    ``pin_shapes`` the physical pin polygons before clipping to the winding,
     ``tap`` the centre-tap pins and ``core`` the winding components touching
     every port."""
 
@@ -98,8 +99,13 @@ class _Found(NamedTuple):
     text: kdb.Texts
     ports: tuple[kdb.Region, ...]
     drawn: tuple[kdb.Region, ...]
+    pin_shapes: kdb.Region
     tap: kdb.Region
     core: kdb.Region
+
+    def physical_pins(self, drawn: kdb.Region, markers: kdb.Region) -> kdb.Region:
+        """Select whole conductive pins by their labelled parts on these windings."""
+        return self.pin_shapes.overlapping(drawn.interacting(markers))
 
 
 def _find(
@@ -123,7 +129,8 @@ def _find(
     core_all = (winding & marker).merged()
     if core_all.is_empty():
         return None
-    pins = (_region(layout, top_cell, entry.pin) & core_all).merged()
+    pin_shapes = _region(layout, top_cell, entry.pin).merged()
+    pins = (pin_shapes & core_all).merged()
     pins = pins.interacting(marker.edges())
     labels = _texts(layout, top_cell, entry.pin_label)
     drawn = tuple(
@@ -145,6 +152,7 @@ def _find(
         text=_labelled(device_texts, entry.device_text_glob),
         ports=ports,
         drawn=drawn,
+        pin_shapes=pin_shapes,
         tap=pins.interacting(_labelled(labels, entry.centre_tap_label)),
         core=core,
     )
@@ -177,18 +185,21 @@ def _reject_reason(
             f"two-terminal '{entry.device_text_glob}' family does not take"
         )
     problems = []
+    physical_pins: set[kdb.Polygon] = set()
     ports = zip(
         entry.port_labels, found.ports, found.drawn, entry.port_metals, strict=True
     )
     for label, port, drawn, metal in ports:
-        drawn_count = drawn.interacting(polygon).count()
+        pins = found.physical_pins(drawn, polygon)
+        physical_pins.update(pins.each())
+        drawn_count = pins.count()
         if drawn_count != 1:
             problems.append(
                 f"no '{label}' pin"
                 if drawn_count == 0
                 else f"{drawn_count} '{label}' pins"
             )
-        elif metal is not None and port.interacting(polygon).count() != 1:
+        elif metal is not None and port.interacting(polygon).is_empty():
             problems.append(f"its '{label}' pin is not on {metal[0]}/{metal[1]}")
     if problems:
         wanted = [f"one '{label}'" for label in entry.port_labels]
@@ -196,6 +207,8 @@ def _reject_reason(
             f"it needs exactly {_listed(wanted)} pin on its winding at the "
             f"marker edge ({'; '.join(problems)})"
         )
+    if len(physical_pins) != len(entry.port_labels):
+        return "each signal terminal needs a distinct pin polygon"
     if found.core.interacting(polygon).is_empty():
         ends = "both pins" if len(entry.port_labels) == 2 else "all three pins"
         return f"no winding metal touches {ends}"
@@ -263,7 +276,7 @@ def _recognitions(
                 entry,
                 good,
                 item.core.interacting(good),
-                tuple(port.interacting(good) for port in item.ports),
+                tuple(item.physical_pins(drawn, good) for drawn in item.drawn),
                 shrink,
                 tuple(messages),
             )

@@ -2518,7 +2518,8 @@ empty.
 
 **Recognition** follows the PDK's own LVS rules (`ind_derivations.lvs`): an
 `IND` polygon (27/0) whose winding metal touches, at the marker's edge, exactly
-one pin (27/2) per signal terminal, each labelled on 27/25, case-insensitively.
+one distinct pin polygon (27/2) per signal terminal, each labelled on 27/25,
+case-insensitively. Two terminal labels on a single polygon invalidate the marker.
 The device text names the family, and each family's rule judges only the
 markers its text claims:
 
@@ -2533,7 +2534,9 @@ markers its text claims:
 it by touching the pin on the family's port metal -- TopMetal2 for
 `inductor2`, TopMetal1 for `inductor3` (`ind_connections.lvs`'s
 `connect(ind_pin, ...)` lines) -- and a net label on that metal's text layer
-over the pin names the terminal's net. A port the recognition rule ties to one
+over the pin names the terminal's net. A pin needs positive-area overlap with
+its required metal. Once accepted, the entire pin conducts. Separate pins can
+share a net through external routing. A port the recognition rule ties to one
 winding layer joins routing on that layer too, which is what makes the
 `inductor3` tap reachable on TopMetal2, where the PCell declares its pin
 (`TopMetal2.pin`), as well as on TopMetal1. The winding itself is *cut out* of

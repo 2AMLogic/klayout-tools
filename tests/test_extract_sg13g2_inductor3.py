@@ -56,6 +56,7 @@ def _add_tapped(
     extra_tap: bool = False,
     tap_metal: tuple[int, int] = TOPMETAL2,
     tap_lead: tuple[int, int] = TOPMETAL1,
+    partial_tap_overlap: bool = False,
 ) -> None:
     """One ``IND``-marked symmetric winding at x offset ``dx`` (dbu): a
     TopMetal1 inverted U whose legs end in ``LA``/``LB`` pins and a
@@ -90,7 +91,7 @@ def _add_tapped(
     lead(3 * UM, "LA", names[0])
     lead(37 * UM, "LB", names[1])
     if tap:
-        box(tap_metal, 18 * UM, 0, 24 * UM, 28 * UM)
+        box(tap_metal, 18 * UM, UM if partial_tap_overlap else 0, 24 * UM, 28 * UM)
         if tap_metal == TOPMETAL2:
             box(TOPVIA1, 19 * UM, 26 * UM, 23 * UM, 28 * UM)
         box(IND_PIN, 18 * UM, 0, 20 * UM, 2 * UM)
@@ -100,8 +101,10 @@ def _add_tapped(
             text(TOPMETAL2_TEXT, names[2], 19 * UM, -5 * UM)
         else:
             if tap_metal == TOPMETAL2:
-                box(TOPVIA1, 18500, -500, 19500, 500)
-            box(TOPMETAL1, 18 * UM, -10 * UM, 20 * UM, 0)
+                via_lo, via_hi = (1200, 1800) if partial_tap_overlap else (-500, 500)
+                box(TOPVIA1, 18500, via_lo, 19500, via_hi)
+            lead_end = 2 * UM if partial_tap_overlap else 0
+            box(TOPMETAL1, 18 * UM, -10 * UM, 20 * UM, lead_end)
             text(TOPMETAL1_TEXT, names[2], 19 * UM, -5 * UM)
     if extra_tap:
         box(IND_PIN, 21 * UM, 0, 23 * UM, 2 * UM)
@@ -303,6 +306,62 @@ def test_duplicate_tap_on_the_wrong_metal_is_rejected(tmp_path):
     assert "'inductor3'" in warning
     assert "2 'LC' pins" in warning
     assert _leads_joined_through_wire(report) == {"a", "b", "tap"}
+
+
+@pytest.mark.parametrize(("moved", "onto"), [("LB", "LA"), ("LC", "LA"), ("LC", "LB")])
+def test_two_terminal_labels_on_one_physical_pin_are_rejected(tmp_path, moved, onto):
+    def build(top: kdb.Cell) -> None:
+        _tapped(top)
+        x = {"LA": 3 * UM, "LB": 37 * UM, "LC": 19 * UM}
+        layout = top.layout()
+        pins = top.shapes(layout.layer(*IND_PIN))
+        next(p for p in pins.each() if p.bbox().center().x == x[moved]).delete()
+        labels = top.shapes(layout.layer(*IND_TEXT))
+        next(s for s in labels.each() if s.text.string == moved).text = kdb.Text(
+            moved, kdb.Trans(x[onto], UM)
+        )
+        if moved == "LC":
+            # Both labels qualify on their required metal at the shared pin.
+            top.shapes(layout.layer(*TOPMETAL2)).insert(
+                kdb.Box(x[onto] - UM, 0, x[onto] + UM, 2 * UM)
+            )
+
+    report = _extract(tmp_path, build)
+
+    assert report["device_counts"] == {}
+    (warning,) = _label_warnings(report)
+    assert "'inductor3'" in warning and "distinct" in warning
+    assert _leads_joined_through_wire(report) == {"a", "b", "tap"}
+
+
+def test_distinct_pins_can_share_an_externally_routed_net(tmp_path):
+    def build(top: kdb.Cell) -> None:
+        _tapped(top)
+        top.shapes(top.layout().layer(*TOPMETAL1)).insert(
+            kdb.Box(3 * UM, -10 * UM, 19 * UM, -9 * UM)
+        )
+
+    report = _extract(tmp_path, build)
+
+    (inductor,) = _of_class(report)
+    assert inductor["nets"] == {"a": "a|tap", "b": "b", "c": "a|tap", "sub": "vsubs"}
+    assert not _label_warnings(report)
+
+
+def test_one_pin_polygon_touching_separate_winding_legs_is_rejected(tmp_path):
+    def build(top: kdb.Cell) -> None:
+        _tapped(top)
+        # Join the pin shapes outside IND. Clipping to the winding alone
+        # would make three separate shapes out of this continuous pin.
+        top.shapes(top.layout().layer(*IND_PIN)).insert(
+            kdb.Box(2 * UM, -UM, 38 * UM, 0)
+        )
+
+    report = _extract(tmp_path, build)
+
+    assert report["device_counts"] == {}
+    (warning,) = _label_warnings(report)
+    assert "distinct" in warning
 
 
 def test_label_naming_no_recognised_family_is_rejected_once(tmp_path):

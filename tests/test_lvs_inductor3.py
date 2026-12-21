@@ -75,6 +75,16 @@ def test_inline_lvs_matches_the_four_terminal_reference(tmp_path):
     assert not [m for m in report["mismatches"] if m["severity"] == "error"]
 
 
+def test_partially_overlapping_tap_pin_reaches_its_lead(tmp_path):
+    # TopMetal2 covers only the upper half of LC. The via is inside that
+    # half, and TopMetal1 connects the pin to the labelled external lead.
+    gds = _gds(tmp_path, lambda top: _tapped(top, partial_tap_overlap=True))
+    report = _lvs(tmp_path, gds, _REFERENCE, anchor=True)
+
+    assert report["status"] == "match"
+    assert report["counts"]["devices"] == {"layout": 1, "reference": 1, "matched": 1}
+
+
 def test_reference_with_the_outer_ends_swapped_still_matches(tmp_path):
     """``A`` and ``B`` are equivalent (the winding is symmetric): the swap
     matches with the pins anchored or not."""
