@@ -11,7 +11,7 @@ import pytest
 
 from helpers.tool_probes import SKIP_NO_ICARUS as needs_icarus
 from klayout_tools import functional_verification as fv
-from klayout_tools import functional_verification_sdf as sdf
+from klayout_tools import functional_verification_sdf_diagnostics as sdf_diagnostics
 from klayout_tools import signoff
 from klayout_tools.cli import main
 from test_functional_verification import (
@@ -121,7 +121,7 @@ def test_unreadable_or_incomplete_sdf_scan_refuses(
             return InterruptedRead("clean prefix\nSDF ERROR: unread suffix\n")
         return builtins.open(path, *args, **kwargs)
 
-    monkeypatch.setattr(sdf, "open", failing_open, raising=False)
+    monkeypatch.setattr(sdf_diagnostics, "open", failing_open, raising=False)
     with pytest.raises(
         fv.FunctionalVerificationError, match="could not read.*transcript"
     ):
