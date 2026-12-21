@@ -93,6 +93,36 @@ _PIN_CONTACT_CASES = {
         False,
     ),
     "corner_only": ([("I1", [_EDGE_A]), ("I2", [("met1", 200, 200, 400, 400)])], False),
+    # The net line alone, no terminal lines: zero groups is not one group.
+    "net_without_terminal_lines": ([], False),
+    # Only the second shape of the second terminal touches the first one.
+    "later_shape_of_second_terminal": (
+        [("I1", [_EDGE_A]), ("I2", [_FAR, _EDGE_B])],
+        True,
+    ),
+    # I1 and I2 meet only through I3, listed last: the merge must join the
+    # two groups' roots, not just re-point I3.
+    "bridge_terminal_listed_last": (
+        [
+            ("I1", [_EDGE_A]),
+            ("I2", [("met1", 400, 100, 600, 200)]),
+            ("I3", [_EDGE_B]),
+        ],
+        True,
+    ),
+    # A shape without area holds no metal, even lying on the other's edge.
+    "zero_width_shape_on_edge": (
+        [("I1", [("met1", 0, 0, 100, 50)]), ("I2", [("met1", 100, 0, 100, 50)])],
+        False,
+    ),
+    "zero_height_shape_inside": (
+        [("I1", [_EDGE_A]), ("I2", [("met1", 50, 150, 300, 150)])],
+        False,
+    ),
+    "zero_area_point_on_edge": (
+        [("I1", [_EDGE_A]), ("I2", [("met1", 200, 150, 200, 150)])],
+        False,
+    ),
 }
 
 

@@ -38,19 +38,22 @@ _NO_PIN_SHAPES = (
 
 # Helpers the completeness Tcl declares (issue #10154). Each corner of an
 # instance pin box is transformed, read and deleted in turn: in OpenROAD
-# 26Q3-1510-g6cb3f2b704 a second ``odb::Point new`` corrupts the first.
+# 26Q3-1510-g6cb3f2b704 a second ``odb::Point new`` corrupts the first. The
+# delete is wrapped in ``catch`` because 26Q3-2056-g41a28926b9 refuses it
+# ("no ownership operations on handle"), which would otherwise abandon the
+# measurement on the first instance pin.
 _PIN_SHAPES_TCL = r"""
 proc klt_placed_rect {xf x1 y1 x2 y2} {
   set p [odb::Point new $x1 $y1]
   $xf apply $p
   set ax [$p getX]
   set ay [$p getY]
-  $p -delete
+  catch {$p -delete}
   set p [odb::Point new $x2 $y2]
   $xf apply $p
   set bx [$p getX]
   set by [$p getY]
-  $p -delete
+  catch {$p -delete}
   return [list [expr {min($ax, $bx)}] [expr {min($ay, $by)}] \
     [expr {max($ax, $bx)}] [expr {max($ay, $by)}]]
 }
@@ -127,8 +130,11 @@ def routing_completeness_lines() -> list[str]:
 
 def _pin_contact(first: PinShape, second: PinShape) -> bool:
     """Same routing layer with overlapping area or a shared edge. Shapes
-    meeting at a corner alone are not connected."""
+    meeting at a corner alone are not connected, and a shape without area
+    (zero width or height) holds no metal, so it never makes contact."""
     if first[0] != second[0]:
+        return False
+    if any(shape[3] <= shape[1] or shape[4] <= shape[2] for shape in (first, second)):
         return False
     width = min(first[3], second[3]) - max(first[1], second[1])
     height = min(first[4], second[4]) - max(first[2], second[2])

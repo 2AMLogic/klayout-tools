@@ -2307,8 +2307,9 @@ the engine's raw values:
   connected group through same-layer pin contact, and `abutted_nets` names the
   first 20 of them in engine net order. Two shapes make contact when they lie
   on one routing layer and overlap or share an edge; contact at a corner
-  alone, shapes on different layers and shapes on cut layers do not connect,
-  and every terminal of the net must be in the group. Instance pins are the
+  alone, shapes on different layers, shapes on cut layers and shapes without
+  area (zero width or height) do not connect, and every terminal of the net
+  must be in the group. Instance pins are the
   LEF `PIN` shapes placed through their instance's orientation and location,
   top-level pins their DEF `PINS` shapes, both read from OpenDB after the
   final `detailed_route`. An abutted net leaves `unrouted_net_count` but
