@@ -36,6 +36,12 @@ or drifted (3). Cheap mode also reports unverifiable (4) for an unavailable inpu
 which ``--pin-order-file INDEX=PATH`` supplies or ``--skip-external-pin-order``
 waives for the pin-order digests a portable report records with no path (issue
 #9886); both are cheap-mode only.
+
+``--backend batch`` (issue #10076) sends a fresh run to the batch runner
+instead of extracting here: :mod:`klayout_tools.cli._lvs_batch_cmd` loads the
+request with the same loader, the collected report comes back through
+:func:`emit_report` with its provenance bound to this checkout, and the exit
+codes below mean what they mean locally. It is refused with ``--check``.
 """
 
 import argparse
@@ -47,6 +53,7 @@ from ..env_provenance import render_path_field
 from ..lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
 from ..lvs_net_merge_split import write_net_mismatch_markers
 from ..lvs_pin_order_check import parse_pin_order_file_overrides
+from ._lvs_batch_cmd import maybe_run as _maybe_run_batch
 from ._parsing import parse_deck_options
 from .output import (
     emit_error,
@@ -113,6 +120,8 @@ def run(args: argparse.Namespace) -> int:
     pin_order_error = _pin_order_flags_error(args)
     if pin_order_error is not None:
         return emit_error("lvs", pin_order_error, args.format)
+    if (rc := _maybe_run_batch(args)) is not None:
+        return rc
     if args.check is not None:
         if args.deck is not None or args.deck_file is not None or args.deck_var:
             return emit_error(
@@ -173,6 +182,13 @@ def run(args: argparse.Namespace) -> int:
     except LvsError as exc:
         return emit_error("lvs", str(exc), args.format)
 
+    return emit_report(report, args)
+
+
+def emit_report(report: dict, args: argparse.Namespace) -> int:
+    """Write the ``-o`` / ``--markers`` side files, emit ``report`` and map
+    its ``status`` to the exit code -- the tail of a fresh run, shared by the
+    local path and the batch path (issue #10076)."""
     write_failure = _write_output(report, args)
     if write_failure is not None:
         return write_failure
