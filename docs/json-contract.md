@@ -620,7 +620,8 @@ Issue #5747 likewise adds `fallback_reason` (`string | null`) to each
 `null` when `resistance_source` is `graph`, otherwise the reason the legacy
 scalar was kept (the first diagnostic `code` of an `unsupported` graph, else
 `resistance_source_reason`). `terminal_mismatch` covers a two-port scalar
-candidate whose ports have the same owner or conflicting ownership. The
+candidate whose ports have the same owner or conflicting ownership. It also
+covers a grouped graph that cannot represent an external pin. The
 field is opt-in and the `schema_version` stays the same.
 Issue #6964 likewise adds `caps` (`{max_terminals, max_cells, max_nodes,
 max_edges}`, integers) to `extraction.resistance_graph` of `klt pex
@@ -630,6 +631,18 @@ omitted), and absent otherwise -- so an existing graph-enabled envelope is
 unchanged. `klt extract` adds no field for the caps: its per-net
 `graph_too_large` diagnostic names the cap that was exceeded and the value
 applied. No `schema_version` bump.
+Issue #10135 likewise adds `diagnostics` to each
+`extraction.resistance_graph.nets[]` entry of `klt pex --resistance-graph`:
+`klt extract`'s per-net `resistance_graph.diagnostics` verbatim
+(`[{code, message, detail}]`, `[]` for a graph that produced none), so a
+consumer reads which cap a `graph_too_large` net hit and, for the terminal
+cap, how many ports the net has before and after card-terminal ownership
+grouping (`detail.raw_terminals`, `detail.adjusted_terminals` -- the latter
+`null` when ownership or connectivity cannot be verified). Both counts appear
+on the terminal-cap diagnostic when an extracted card terminal claims at least
+one contact or face. `fallback_reason` and `network`
+keep their fields and meaning. Present only with the graph flag; no
+`schema_version` bump.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
@@ -4236,6 +4249,12 @@ copied verbatim from `klt extract`'s per-net `resistance_graph`.
 calculation stopped. A skipped net with one terminal retains that name.
 An unsupported solve can retain both terminal names, while a graph that
 failed before terminal discovery has an empty list.
+Each entry also carries `diagnostics` (issue #10135), the extract report's
+per-net `resistance_graph.diagnostics` verbatim with their structured
+`detail`: a `graph_too_large` net names there the cap it hit and, for the
+terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when
+ownership or connectivity cannot be verified), and
+`terminals_disconnected` surfaces the same way.
 `pair_resistance_ohm` is the symmetric effective-resistance matrix. A
 solved matrix uses `null` for a disconnected pair. A `skipped` or
 `unsupported` net has an empty matrix (`[]`). This closes an honesty gap in the

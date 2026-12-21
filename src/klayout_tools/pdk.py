@@ -248,13 +248,15 @@ def find_pdk(
     the choice was ambiguous is no longer discarded: without it, a run can name a pinned
     ``open_pdks`` commit that the tool never actually read, and the only trace is a
     ``resolved_via`` nobody had reason to suspect. Each entry is ``{"root": <abs path>,
-    "resolved_via": <search-order label>}``, in search order; duplicate candidate paths
-    (``$PDK_ROOT`` pointing at a store dir, say) are reported once, and never as
-    ambiguity against themselves. ``[]`` -- the common, single-install case -- so a
-    caller can gate on ``bool(report["ambiguous_roots"])``, or render
-    :func:`ambiguity_warning`, without special-casing the empty result. An explicit
-    ``root=`` disables the search entirely, so it is always ``[]``. Additive field; see
-    ``docs/json-contract.md``.
+    "resolved_via": <search-order label>}``, in search order, one per distinct install,
+    identified by its variant directory's realpath rather than its root's spelling: a
+    root reaching the winner's own tree under another name (a ``$PDK_ROOT`` naming the
+    symlink-resolved revision dir of a store install, issue #10153) is that install
+    found twice, not a second one, and each competitor is reported once, under the
+    first root to reach it. ``[]`` -- the common, single-install case -- so a caller
+    can gate on ``bool(report["ambiguous_roots"])`` or :func:`ambiguity_warning`
+    without special-casing the empty result, and always ``[]`` under an explicit
+    ``root=``, which disables the search. Additive field; see ``docs/json-contract.md``.
 
     ``alternative_variants`` (issue #3814) lists the sorted names of the *other*
     variants in the chosen root when the variant was **not** explicitly selected (no
@@ -319,9 +321,7 @@ def find_pdk(
             "broken_symlinks": _broken_symlinks_in_assets(assets),
             "has_pcell_library": bool(_pcell_packages_for_assets(assets)),
             "pcell_shim": _pcell_shim_status_for_assets(assets),
-            "ambiguous_roots": _ambiguous_roots(
-                candidates[index + 1 :], chosen["name"], root_path
-            ),
+            "ambiguous_roots": _ambiguous_roots(candidates[index + 1 :], chosen),
             "alternative_variants": (
                 []
                 if effective_variant is not None
@@ -339,28 +339,28 @@ def find_pdk(
 
 
 def _ambiguous_roots(
-    remaining: list[tuple[str, str]], variant_name: str, winning_root: str
+    remaining: list[tuple[str, str]], chosen: dict[str, Any]
 ) -> list[dict[str, str]]:
-    """Return the ``remaining`` search candidates that *also* hold a variant
-    named ``variant_name`` -- the installs :func:`find_pdk`'s first-match-wins
-    loop skipped (issue #2564).
+    """Return the ``remaining`` search candidates that *also* hold the variant
+    ``chosen`` names -- the installs :func:`find_pdk`'s first-match-wins loop
+    skipped (issue #2564).
 
-    Only candidates *after* the winner are probed: the loop returns at the
-    first root holding the effective variant, so an earlier candidate either
-    held nothing at all (the ``$PDK``/``--pdk``-unset case picks the first
-    root with *any* variant) or did not hold this name. Candidate paths are
-    de-duplicated against ``winning_root`` and against each other, so a
-    ``$PDK_ROOT`` that names the very store dir the search would have reached
-    anyway is not reported as a second, conflicting install.
+    An install is its variant directory's ``realpath``, seeded with the winner's
+    own (``chosen["_dir"]``): a later root reaching an already-seen install under
+    another spelling -- a ``$PDK_ROOT`` naming the symlink target of a store
+    install (issue #10153) -- is that install found again, not a second one. Each
+    distinct install is reported once, under the first root to reach it.
     """
-    seen = {winning_root}
+    installs = {os.path.realpath(chosen["_dir"])}
     matches: list[dict[str, str]] = []
     for root_path, resolved_via in remaining:
-        if root_path in seen:
-            continue
-        seen.add(root_path)
-        if any(entry["name"] == variant_name for entry in _probe_root(root_path)):
-            matches.append({"root": root_path, "resolved_via": resolved_via})
+        for entry in _probe_root(root_path):
+            if entry["name"] != chosen["name"]:
+                continue
+            real = os.path.realpath(entry["_dir"])
+            if real not in installs:
+                installs.add(real)
+                matches.append({"root": root_path, "resolved_via": resolved_via})
     return matches
 
 

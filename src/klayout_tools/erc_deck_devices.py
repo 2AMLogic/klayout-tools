@@ -1,17 +1,20 @@
 """Deck-driven device-marker auto-detection for ``klt erc`` (issue #2204).
 
 Split out of :mod:`klayout_tools.erc` to keep that module under its
-file-size ceiling (issue #8931); ``erc.py`` imports the function back.
+file-size ceiling (issue #8931); ``erc.py`` imports the functions back.
 Resolves a curated extraction deck's own device-marker declarations into
 ``stackup``/``vias`` role carve-outs, the deck-driven analogue of the
-hand-declared ``devices[]`` section.
+hand-declared ``devices[]`` section, and resolves the ``--deck`` name itself
+(``_resolve_deck``, a pure move out of ``erc.py`` for the same reason, issue
+#10122).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .decks import ExtractionDeck
+from .decks import ExtractionDeck, UnknownExtractionDeckError, get_extraction_deck
+from .erc_spec import ErcError
 from .extract import (
     capacitor_plate_regions,
     capacitor_top_via_overlap_region,
@@ -176,3 +179,41 @@ def _deck_device_cuts(
             )
 
     return cuts, applied
+
+
+def _resolve_deck(deck: str | None) -> ExtractionDeck | None:
+    """Resolve ``--deck`` to its curated :class:`~klayout_tools.decks.ExtractionDeck`
+    (issue #2204) -- the deck-driven device-marker auto-detection
+    :mod:`klayout_tools.erc`'s own ``devices[]`` carve-out (#2183) otherwise
+    requires a caller to hand-transcribe. Moved here from that module (issue
+    #10122, which needed the lines there): a pure move, no behaviour change.
+
+    Deliberately the *same* curated, name-keyed registry lookup ``klt
+    extract --deck``/``klt lvs --deck`` use
+    (:func:`~klayout_tools.decks.get_extraction_deck`), not an installed PDK
+    resolved via ``--pdk-root`` -- see :mod:`klayout_tools.erc`'s own
+    docstring ("Device bodies", "Deck-driven device-marker auto-detection") for why
+    that is enough: the curated deck already names every device-recognition
+    marker layer a spec author would otherwise transcribe by hand, and
+    needs no filesystem PDK install to read. Deliberately a *separate* flag
+    from ``--pdk`` (which selects only the built-in antenna-ratio limit
+    table, see :func:`_resolve_antenna_limits`) -- the two answer unrelated
+    questions: ``--pdk gf180mcu`` and ``--deck gf180mcu`` are independent.
+
+    Returns ``None`` when ``deck`` is ``None`` -- no auto-detection is
+    attempted, and every device-related output (``gates[]``, every antenna
+    ratio, every finding, ``provenance.deck``, ``provenance.devices``) is
+    byte-identical to a run before this feature existed (issue #2204's own
+    acceptance criteria).
+
+    Raises :class:`ErcError` for an unrecognised deck name, matching
+    :func:`_resolve_antenna_limits`'s own convention for an unrecognised
+    ``--pdk``: a clean exit-1 error, not an argparse usage error, checked
+    eagerly before any layout is even loaded.
+    """
+    if deck is None:
+        return None
+    try:
+        return get_extraction_deck(deck)
+    except UnknownExtractionDeckError as exc:
+        raise ErcError(str(exc)) from exc
