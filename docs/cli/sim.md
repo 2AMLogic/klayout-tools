@@ -5348,7 +5348,9 @@ transcript, and the instance-hours could not be turned into evidence. The
 worker now redirects both streams into the unit's files as the engine prints
 ("Preservation and isolation"), so the tree the harness uploads on any exit
 path holds what the engine had flushed — the same `Reference value : <t>`
-progress trace a unit's own timeout leaves.
+progress trace a unit's own timeout leaves. On Linux, the engine also
+receives a kernel parent-death signal if the runner is killed on its own,
+so it cannot keep writing to the transcript after the runner dies.
 
 The client installs those streams, **flagged, never graded**. On the one
 download a job without a usable deck report already makes — a `timeout` or

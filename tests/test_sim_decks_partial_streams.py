@@ -13,8 +13,8 @@ a result.
 No test here invokes the real ``aws`` CLI, touches S3, or makes a network
 call: the fleet is ``test_sim_decks_batch_timeout_recovery._KilledFleet``,
 whose ``collect`` runs the real worker and then damages each unit tree the
-way a kill would. One test kills a real ``klt sim`` process group;
-everything else is in-process.
+way a kill would. Worker termination tests in
+``test_sim_decks_engine_lifetime`` kill a real ``klt sim`` runner.
 """
 
 from __future__ import annotations
@@ -22,10 +22,6 @@ from __future__ import annotations
 import builtins
 import os
 import shutil
-import signal
-import subprocess
-import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -35,7 +31,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
 from klayout_tools import sim_decks_recovery as rec
 from klayout_tools.sim import SimError
-from test_sim_decks import deck_request, run_local, write_request
+from test_sim_decks import deck_request, run_local
 from test_sim_decks_attach_mismatch import _collected_trees, _tree
 from test_sim_decks_batch_split import _install, _MultiFleet, _run, _staged_ids
 from test_sim_decks_batch_timeout_recovery import (
@@ -82,6 +78,8 @@ sys.stderr.buffer.write(b"warn: \x80\x81\n")
 sys.stderr.buffer.flush()
 with open(sys.argv[2], encoding="utf-8") as deck:
     if "block" in deck.read():
+        with open("engine.pid", "w") as pid_file:
+            pid_file.write(str(os.getpid()))
         time.sleep(600)
 open("exited", "wb").close()
 """
@@ -163,53 +161,6 @@ def test_a_unit_timeout_keeps_the_bytes_printed_before_the_kill(tmp_path):
     assert (unit_dir / _STDOUT_NAME).read_bytes() == _STDOUT
     assert (unit_dir / _STDERR_NAME).read_bytes() == _STDERR
     assert "stdout_partial" not in unit
-    assert not (unit_dir / "exited").exists()
-
-
-def test_a_runner_killed_from_outside_leaves_the_transcript_and_no_record(tmp_path):
-    """The issue: a real ``klt sim`` whose engine is still running is
-    killed -- runner and engine, the way a Spot reclaim takes the instance.
-    What the engine had flushed is in the unit tree; the completion record
-    and the report are not, so nothing mistakes the unit for a finished one."""
-    request = _one_deck(tmp_path, "* block\n", timeout_s=600)
-    path = write_request(tmp_path, request)
-    outdir = tmp_path / "out"
-    runner = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "klayout_tools.cli",
-            "sim",
-            str(path),
-            "--backend",
-            "local",
-            "--format",
-            "json",
-            "--outdir",
-            str(outdir),
-        ],
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    unit_dir = outdir / "u0"
-    try:
-        deadline = time.monotonic() + 60
-        while not (flushed := _CUT.items() <= _tree(unit_dir).items()):
-            assert runner.poll() is None, runner.communicate()
-            assert time.monotonic() < deadline, _tree(unit_dir)
-            time.sleep(0.05)
-        # Both observed on disk while the engine is still running.
-        assert flushed and runner.poll() is None
-        os.killpg(runner.pid, signal.SIGKILL)
-        runner.wait(timeout=30)
-    finally:
-        if runner.poll() is None:
-            os.killpg(runner.pid, signal.SIGKILL)
-
-    assert (unit_dir / _STDOUT_NAME).read_bytes() == _STDOUT
-    assert (unit_dir / _STDERR_NAME).read_bytes() == _STDERR
-    assert not (unit_dir / "unit.json").exists()
     assert not (unit_dir / "exited").exists()
 
 
@@ -319,7 +270,15 @@ def test_each_cut_transcript_comes_back_flagged_partial(
     job's failure over whatever streams the upload holds of it, each
     flagged partial and byte-exact, and nothing else of its tree is
     installed."""
-    _install(monkeypatch, _KilledFleet(_MIXED, status=status))
+    uploaded_done = {}
+    fleet = _KilledFleet(
+        {**_MIXED, "done": [lambda directory: uploaded_done.update(_tree(directory))]},
+        status=status,
+    )
+    _install(monkeypatch, fleet)
+    # The fixture omits the harness stderr; suppress only that generic note
+    # so any output-recovery diagnostic here is from the unit installation.
+    monkeypatch.setattr(sb, "read_stderr_envelope", lambda directory: (None, ""))
     outdir = tmp_path / "out"
     _collected_trees(outdir, _IDS)  # an earlier run's trees
 
@@ -338,6 +297,8 @@ def test_each_cut_transcript_comes_back_flagged_partial(
             False,
         )
         assert (outdir / units["done"]["stdout"]).read_bytes() == _BANNER
+        assert "stderr_partial" not in units["done"]
+        assert uploaded_done and _tree(outdir / "done") == uploaded_done
     else:
         _assert_fallback(units["done"], outdir, code, _WHOLE)
     _assert_fallback(units["cut"], outdir, code, _CUT)
@@ -354,6 +315,12 @@ def test_each_cut_transcript_comes_back_flagged_partial(
         "bad": [_STDOUT_NAME, _STDERR_NAME],
     }
     assert "cut (stdout.bin, stderr.bin), one (stdout.bin)" in recovery["message"]
+    assert "[output recovery:" not in recovery["message"]
+    assert all(
+        "[output recovery:" not in diagnostic["message"]
+        for unit in units.values()
+        for diagnostic in unit["diagnostics"]
+    )
     assert not (outdir / "stray").exists()
 
 

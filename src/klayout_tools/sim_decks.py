@@ -98,6 +98,7 @@ from . import (
 )
 from ._jsonnum import is_int, is_number
 from .remote_launcher import RemoteLauncher
+from .sim_decks_engine import spawn_engine_process
 from .sim_errors import SimError, ensure_outdir, request_options
 from .sim_remote_common import (
     build_remote_environment,
@@ -1074,7 +1075,7 @@ def _spawn_engine(
         open(os.path.join(unit_dir, DECK_STDERR_FILENAME), "wb") as err,
     ):
         try:
-            process = subprocess.Popen(argv, cwd=unit_dir, stdout=out, stderr=err)
+            process = spawn_engine_process(argv, cwd=unit_dir, stdout=out, stderr=err)
         except FileNotFoundError as exc:
             fail("engine_not_found", f"could not launch ngspice ({binary}): {exc}")
             return _EngineSpawn(stdout=b"", stderr=b"", exit_code=None, timed_out=False)
