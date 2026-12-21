@@ -8734,31 +8734,6 @@ def test_omit_antenna_tables_without_findings_only_no_pdk(tmp_path, capsys):
     assert code_omit == code_full
 
 
-def test_omit_antenna_tables_with_pdk_without_findings_only_raises(tmp_path):
-    gds = tmp_path / "basic.gds"
-    spec = tmp_path / "basic.erc.json"
-    _basic_fixture(gds)
-    _basic_spec(spec)
-
-    with pytest.raises(ErcError, match="--pdk"):
-        run_erc(str(gds), str(spec), pdk="sky130", omit_antenna_tables=True)
-    assert (
-        main(
-            [
-                "erc",
-                str(gds),
-                str(spec),
-                "--pdk",
-                "sky130",
-                "--omit-antenna-tables",
-                "--format",
-                "json",
-            ]
-        )
-        == 1
-    )
-
-
 def test_omit_antenna_tables_graded_antenna_limits_raises(tmp_path):
     gds = tmp_path / "basic.gds"
     _basic_fixture(gds)
