@@ -62,9 +62,10 @@ class StageTimer:
         # subtracted on close so a parent reports exclusive time (issue #5716).
         self._child_seconds = 0.0
         self._cursor: _Saved | None = None
-        # Orders the heartbeat's read-to-write against a stage opening or
-        # closing, so no line is printed about a stage after its own
-        # `finished` line (or before its `started` line).
+        # Orders the heartbeat's read against a stage opening or closing. In
+        # narrated mode the heartbeat also writes under it, so no line is
+        # printed about a stage after its own `finished` line (or before its
+        # `started` line); heartbeat-only mode never writes under it.
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -88,22 +89,43 @@ class StageTimer:
         done, total, unit = count
         return f" -- {done}/{total} {unit}"
 
+    def _heartbeat_line(self) -> str | None:
+        """The ``still running`` line for the open stage, or None if none is open.
+
+        Name, start and count come from one snapshot. Call with ``self._lock``
+        held, so the stage cannot change between the read and the clock.
+        """
+        current = self._current
+        if current is None:
+            return None
+        name, started, count = current
+        now = time.monotonic()
+        return (
+            f"{name} still running "
+            f"({now - started:.0f}s in stage, "
+            f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
+        )
+
     def _heartbeat(self) -> None:
         while not self._stop.wait(self._heartbeat_s):
-            # Held from the read to the write: the extraction thread cannot
-            # close or replace the stage while a line sampled from it is on
-            # its way out, so a count never goes backwards on stderr. The
-            # extraction thread waits at most one line's write.
             with self._lock:
-                current = self._current
-                if current is not None:
-                    name, started, count = current
-                    now = time.monotonic()
-                    self._emit(
-                        f"{name} still running "
-                        f"({now - started:.0f}s in stage, "
-                        f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
-                    )
+                line = self._heartbeat_line()
+                if line is not None and self._narrate_stages:
+                    # Narrated: the extraction thread writes this stage's
+                    # `started` and `finished` lines to the same stream, so a
+                    # line sampled from the stage is written before the stage
+                    # can finish or be replaced. It then never lands after
+                    # `finished`, and a count never goes backwards. The
+                    # extraction thread's own writes already wait on stderr,
+                    # so this adds no new way to stall it.
+                    self._emit(line)
+                    line = None
+            if line is not None:
+                # Heartbeat-only: this thread is the sole writer, so its lines
+                # stay in sample order without the lock. Written after the
+                # release, so a full stderr pipe stalls only this thread and
+                # never a stage transition in the extraction thread.
+                self._emit(line)
 
     def start(self) -> None:
         if self._progress and self._thread is None:

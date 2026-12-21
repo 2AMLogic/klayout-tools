@@ -55,6 +55,23 @@ class _WaitableStream(io.StringIO):
             )
 
 
+class _FullPipe(io.StringIO):
+    """A stderr stand-in whose writes block until `release`, like a full pipe."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.write_started = threading.Event()
+        self._release = threading.Event()
+
+    def write(self, text: str) -> int:
+        self.write_started.set()
+        assert self._release.wait(timeout=5)
+        return super().write(text)
+
+    def release(self) -> None:
+        self._release.set()
+
+
 class _HeldHeartbeat:
     """A fake clock that holds the heartbeat thread mid-line.
 
@@ -317,6 +334,40 @@ def test_heartbeat_uses_one_stage_snapshot_across_a_transition(monkeypatch):
     assert all(
         ("netlist_postprocess" in line) == line.endswith("regions") for line in lines
     )
+
+
+def test_heartbeat_only_stage_transitions_do_not_wait_for_a_pending_write():
+    # A caller that reads stdout before it drains stderr leaves the heartbeat's
+    # write pending. In heartbeat-only mode the heartbeat is the only writer, so
+    # the extraction thread must still be able to leave and enter stages.
+    stream = _FullPipe()
+    timer = StageTimer(progress="heartbeat", stream=stream, heartbeat_s=0.01)
+    transitioned = threading.Event()
+
+    def extract():
+        with timer.stage("abstract_cell_wiring", count=(0, 5, "instances")):
+            assert stream.write_started.wait(timeout=5)
+        with timer.stage("netlist_postprocess"):
+            pass
+        transitioned.set()
+
+    extraction = threading.Thread(target=extract)
+    timer.start()
+    extraction.start()
+    try:
+        # Both transitions complete while the heartbeat's write is unreleased.
+        assert transitioned.wait(timeout=5)
+    finally:
+        stream.release()
+        extraction.join(timeout=5)
+        timer.close()
+    first = stream.getvalue().splitlines()[0]
+    assert first.startswith("klt extract: abstract_cell_wiring still running")
+    assert first.endswith(" -- 0/5 instances")
+    assert set(timer.report()["stages"]) == {
+        "abstract_cell_wiring",
+        "netlist_postprocess",
+    }
 
 
 def test_heartbeat_only_mode_carries_counts_and_a_fast_run_stays_quiet():
