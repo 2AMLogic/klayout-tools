@@ -1,10 +1,10 @@
 """Exact binomial intervals and distribution-free threshold crossings for
 ``klt yield-threshold`` (issues #2976, #10231).
 
-Everything here reads the per-level counts without assuming the probit link,
-so a caller whose data fail the goodness-of-fit test still has a threshold
-summary that is not a probit artifact. Pure Python (stdlib only), importing
-nothing from :mod:`probit` -- which imports this module.
+Everything here reads the per-level counts or summaries without assuming the
+probit link, so a caller whose data fail the goodness-of-fit test still has a
+threshold summary. Pure Python (stdlib only), importing nothing from
+:mod:`probit` -- which imports this module.
 
 * **Clopper-Pearson** intervals are implemented here rather than reusing
   ``native/yield``'s: that crate exposes only whole-request JSON entry points
@@ -126,13 +126,23 @@ def _crossing(stimuli: list[float], curve: list[float], p: float) -> float | Non
         if y >= p:
             if j == 0:
                 return None
-            return stimuli[j - 1] + (p - curve[j - 1]) / (y - curve[j - 1]) * (
-                stimuli[j] - stimuli[j - 1]
-            )
+            left, right = stimuli[j - 1], stimuli[j]
+            if y == p:
+                return right
+            rise = y - curve[j - 1]
+            fraction = (p - curve[j - 1]) / rise
+            remaining = (y - p) / rise
+            if left <= 0 <= right:
+                # The difference between opposite-sign stimuli can overflow.
+                return remaining * left + fraction * right
+            # Interpolate from the nearer endpoint to avoid cancellation.
+            if fraction <= 0.5:
+                return left + fraction * (right - left)
+            return right - remaining * (right - left)
     return None
 
 
-def empirical_crossings(levels: list[Level], confidence: float) -> dict[str, Any]:
+def empirical_crossings(levels: list[dict[str, Any]]) -> dict[str, Any]:
     """Where the proportion deciding high first reaches 16 %, 50 % and 84 %.
 
     Returns ``{"p16": ..., "p50": ..., "p84": ...}`` (keys from
@@ -141,16 +151,15 @@ def empirical_crossings(levels: list[Level], confidence: float) -> dict[str, Any
     proportion. ``lower`` and ``upper`` apply the same crossing rule to the
     per-level Clopper-Pearson **upper** curve (it reaches ``p`` first, so it
     bounds the stimulus from below) and **lower** curve (it reaches ``p``
-    last, so it bounds it from above) at ``confidence``; a bound is ``None``
-    when its curve does not straddle ``p``. A non-monotone response is
-    resolved by the *first* crossing. No fit is involved, so every corner
-    carries this block.
+    last, so it bounds it from above) using the ``ci`` already computed in
+    each level; a bound is ``None`` when its curve does not straddle ``p``.
+    A non-monotone response is resolved by the *first* crossing. No fit is
+    involved, so every corner carries this block.
     """
-    stimuli = [s for s, _, _ in levels]
-    proportions = [k / n for _, n, k in levels]
-    bounds = [clopper_pearson(k, n, confidence) for _, n, k in levels]
-    upper_curve = [high for _, high in bounds]
-    lower_curve = [low for low, _ in bounds]
+    stimuli = [level["stimulus"] for level in levels]
+    proportions = [level["proportion"] for level in levels]
+    upper_curve = [level["ci"][1] for level in levels]
+    lower_curve = [level["ci"][0] for level in levels]
     out: dict[str, Any] = {}
     for key, p in CROSSINGS:
         stimulus = _crossing(stimuli, proportions, p)

@@ -665,23 +665,24 @@ def fit_corner(
     gof = None
     if fit["status"] == STATUS_OK:
         gof = goodness_of_fit(levels, fit["mu"], fit["sigma"], confidence)
+    level_entries = [
+        {
+            "stimulus": s,
+            "n": n,
+            "high": k,
+            "proportion": k / n,
+            "ci": list(clopper_pearson(k, n, confidence)),
+        }
+        for s, n, k in levels
+    ]
     entry: dict[str, Any] = {
         "name": name,
         "n_samples": len(points),
         "excluded": excluded,
-        "levels": [
-            {
-                "stimulus": s,
-                "n": n,
-                "high": k,
-                "proportion": k / n,
-                "ci": list(clopper_pearson(k, n, confidence)),
-            }
-            for s, n, k in levels
-        ],
+        "levels": level_entries,
         "fit": fit,
         "goodness_of_fit": gof,
-        "crossings": empirical_crossings(levels, confidence),
+        "crossings": empirical_crossings(level_entries),
         "target": None,
     }
     if target_error_rate is not None and points:

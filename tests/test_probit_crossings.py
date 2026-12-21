@@ -7,6 +7,7 @@ import json
 import math
 import random
 import re
+from fractions import Fraction
 
 import pytest
 
@@ -56,15 +57,16 @@ def _well_fit_levels(seed=7):
 
 
 def _interp(stimuli, curve, p):
-    """First crossing of ``p`` by linear interpolation, written out here as
-    the oracle for the implementation's own crossing helper."""
-    for j, y in enumerate(curve):
-        if y >= p:
-            if j == 0:
-                return None
-            return stimuli[j - 1] + (p - curve[j - 1]) / (y - curve[j - 1]) * (
-                stimuli[j] - stimuli[j - 1]
-            )
+    """Solve the bracketing line equation using exact rational arithmetic."""
+    if not curve or curve[0] >= p:
+        return None
+    for j in range(1, len(curve)):
+        if curve[j] >= p:
+            x0, x1 = map(Fraction, stimuli[j - 1 : j + 1])
+            y0, y1 = map(Fraction, curve[j - 1 : j + 1])
+            slope = (y1 - y0) / (x1 - x0)
+            intercept = y1 - slope * x1
+            return float((Fraction(p) - intercept) / slope)
     return None
 
 
@@ -93,15 +95,28 @@ def _cp_oracle(k, n, alpha=0.05):
     return lower, upper
 
 
-def _assert_bound(actual, expected):
+def _assert_bound(actual, expected, *, rel=None):
     if expected is None:
         assert actual is None
     else:
-        assert actual == pytest.approx(expected, abs=1e-9)
+        assert actual == pytest.approx(expected, abs=1e-9, rel=rel)
+
+
+def _crossings(levels):
+    return probit_empirical.empirical_crossings(
+        [
+            {
+                "stimulus": s,
+                "proportion": k / n,
+                "ci": probit.clopper_pearson(k, n, 0.95),
+            }
+            for s, n, k in levels
+        ]
+    )
 
 
 def test_issue_corner_crossings_match_the_hand_computed_values():
-    crossings = probit_empirical.empirical_crossings(ISSUE_LEVELS, 0.95)
+    crossings = _crossings(ISSUE_LEVELS)
     assert set(crossings) == {"p16", "p50", "p84"}
     assert crossings["p16"]["stimulus"] == pytest.approx(0.3565, abs=1e-3)
     assert crossings["p50"]["stimulus"] == pytest.approx(0.3827, abs=1e-3)
@@ -111,7 +126,7 @@ def test_issue_corner_crossings_match_the_hand_computed_values():
 def test_crossing_ci_runs_the_same_rule_on_the_clopper_pearson_curves():
     """The CP upper curve reaches the target first and bounds the stimulus
     from below; the CP lower curve reaches it last and bounds from above."""
-    crossings = probit_empirical.empirical_crossings(ISSUE_LEVELS, 0.95)
+    crossings = _crossings(ISSUE_LEVELS)
     stimuli = [s for s, _, _ in ISSUE_LEVELS]
     oracle = [_cp_oracle(k, n) for _, n, k in ISSUE_LEVELS]
     upper_curve = [hi for _, hi in oracle]
@@ -128,23 +143,19 @@ def test_crossing_ci_runs_the_same_rule_on_the_clopper_pearson_curves():
 def test_a_bound_is_null_when_its_curve_does_not_straddle_the_target():
     """Every level's CP upper bound is already >= 0.16, so the upper curve has
     no bracketing level below the target: the lower stimulus bound is open."""
-    crossings = probit_empirical.empirical_crossings(ISSUE_LEVELS, 0.95)
+    crossings = _crossings(ISSUE_LEVELS)
     assert crossings["p16"]["ci"][0] is None
     assert crossings["p16"]["ci"][1] is not None
 
 
 def test_the_first_crossing_defines_a_non_monotone_pair():
     """0.4 -> 0.2 -> 0.6: the first pair straddling 0.5 is (0.2, 0.6)."""
-    crossings = probit_empirical.empirical_crossings(
-        [(0.0, 10, 4), (1.0, 10, 2), (2.0, 10, 6)], 0.95
-    )
+    crossings = _crossings([(0.0, 10, 4), (1.0, 10, 2), (2.0, 10, 6)])
     assert crossings["p50"]["stimulus"] == pytest.approx(1.75)
 
 
 def test_flat_proportions_equal_to_the_target_cross_at_that_level():
-    crossings = probit_empirical.empirical_crossings(
-        [(0.0, 10, 2), (1.0, 10, 5), (2.0, 10, 5)], 0.95
-    )
+    crossings = _crossings([(0.0, 10, 2), (1.0, 10, 5), (2.0, 10, 5)])
     assert crossings["p50"]["stimulus"] == pytest.approx(1.0)
 
 
@@ -164,7 +175,7 @@ def test_flat_proportions_equal_to_the_target_cross_at_that_level():
     ],
 )
 def test_crossings_are_null_when_the_curve_never_straddles(levels, null_keys):
-    crossings = probit_empirical.empirical_crossings(levels, 0.95)
+    crossings = _crossings(levels)
     assert set(crossings) == {"p16", "p50", "p84"}
     assert {k for k, v in crossings.items() if v is None} == null_keys
     assert all(set(v) == {"stimulus", "ci"} for v in crossings.values() if v)
@@ -177,7 +188,7 @@ def test_crossing_ci_brackets_the_estimate_and_quantiles_stay_ordered():
     seen = 0
     for _ in range(200):
         levels = [(float(s), 40, rng.randint(0, 40)) for s in range(6)]
-        crossings = probit_empirical.empirical_crossings(levels, 0.95)
+        crossings = _crossings(levels)
         stimuli = []
         for entry in crossings.values():
             if entry is None:
@@ -267,6 +278,20 @@ def test_separated_data_still_gets_the_midpoint_of_its_transition():
     assert corner["crossings"]["p50"]["stimulus"] == pytest.approx(1.5)
 
 
+def test_fit_corner_computes_each_level_interval_once(monkeypatch):
+    calls = []
+    original = probit.clopper_pearson
+
+    def counted(k, n, confidence):
+        calls.append((k, n, confidence))
+        return original(k, n, confidence)
+
+    monkeypatch.setattr(probit, "clopper_pearson", counted)
+    monkeypatch.setattr(probit_empirical, "clopper_pearson", counted)
+    _corner(ISSUE_LEVELS)
+    assert calls == [(k, n, 0.95) for _, n, k in ISSUE_LEVELS]
+
+
 def test_clopper_pearson_family_is_reachable_from_probit_and_unchanged():
     assert probit.clopper_pearson is probit_empirical.clopper_pearson
     assert probit.resolvable_error_rate is probit_empirical.resolvable_error_rate
@@ -281,6 +306,32 @@ def _write(tmp_path, doc):
     path = tmp_path / "records.json"
     path.write_text(json.dumps(doc))
     return str(path)
+
+
+@pytest.mark.parametrize("n", [1, 40])
+def test_cli_crossings_are_finite_across_extreme_stimuli(tmp_path, capsys, n):
+    levels = [(-1e308, n, 0), (1e308, n, n)]
+    path = _write(tmp_path, {"records": _records(levels)})
+    assert main(["yield-threshold", path, "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    json.dumps(payload, allow_nan=False)
+    crossings = payload["corners"][0]["crossings"]
+    assert crossings["p16"]["stimulus"] == pytest.approx(-6.8e307)
+    assert crossings["p50"]["stimulus"] == 0.0
+    assert crossings["p84"]["stimulus"] == pytest.approx(6.8e307)
+    bounds = [_cp_oracle(k, n) for _, n, k in levels]
+    for name, p in (("p16", 0.16), ("p50", 0.5), ("p84", 0.84)):
+        lower, upper = crossings[name]["ci"]
+        stimuli = [-1e308, 1e308]
+        _assert_bound(lower, _interp(stimuli, [hi for _, hi in bounds], p), rel=1e-12)
+        _assert_bound(upper, _interp(stimuli, [lo for lo, _ in bounds], p), rel=1e-12)
+
+
+def test_cli_crossing_preserves_exact_measured_stimulus(tmp_path, capsys):
+    path = _write(tmp_path, {"records": _records([(-1.0, 1, 0), (1e-17, 2, 1)])})
+    assert main(["yield-threshold", path, "--format", "json"]) == 0
+    crossings = json.loads(capsys.readouterr().out)["corners"][0]["crossings"]
+    assert crossings["p50"]["stimulus"] == 1e-17
 
 
 def _corner_chunks(text):
