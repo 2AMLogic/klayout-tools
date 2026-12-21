@@ -150,6 +150,7 @@ from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
+from .sim_batch_pdk import _compare_staged_model_inputs
 from .sim_batch_progress import _format_progress, _heartbeat, _progress
 from .sim_batch_reattach import (
     _RESUME_INTERRUPTED_GRACE_S,
@@ -295,10 +296,12 @@ from .sim_batch_contract_worker import (  # noqa: F401
     WORKER_CAPTURE_BANNER_MAX,
     WORKER_CAPTURE_FILE_MAX,
     WORKER_CAPTURE_MODEL_INPUTS_MAX,
+    WORKER_CAPTURE_MODEL_INPUTS_REPORT_MAX,
     WORKER_CAPTURE_PROBE_TIMEOUT_S,
     WORKER_CAPTURE_STR_MAX,
     _assess_deck_support,
     _bounded_model_inputs,
+    _bounded_model_inputs_closure,
     _bounded_simulator,
     _bounded_str,
     _deck_preflight_lines,
@@ -306,6 +309,7 @@ from .sim_batch_contract_worker import (  # noqa: F401
     _runner_supports_par_backend,
     _worker_capture_command,
     assess_par_backend_support,
+    model_inputs_closure_digest,
     par_backend_preflight_lines,
     runner_ngspice_init,
     runner_threads_per_worker,
@@ -1598,70 +1602,6 @@ def batch_environment(
     }
 
 
-def _compare_staged_model_inputs(
-    client_inputs: Any,
-    worker_inputs: Any,
-    client_stamp: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """``pdk_stamp_comparison`` for a run whose models were staged (issue
-    #4020): the worker's ``pdk.stamp_*`` then describes the image tree, not
-    the executed files, so compare the digests of the files the client shipped
-    (``environment.staged_model_inputs``) with the digests the worker hashed
-    in ``$EDA_INPUT_DIR`` (``model_inputs``). ``match`` proves those files are
-    byte-identical, not that the whole model closure is. ``client_stamp``
-    (the submitter's ``SOURCES`` stamp, when readable) is carried so a caller
-    can pin the revision."""
-    result: dict[str, Any] = {"basis": "staged_model_inputs"}
-    if client_stamp is not None:
-        result["client_stamp"] = client_stamp
-    clients = [
-        entry
-        for entry in (client_inputs if isinstance(client_inputs, list) else [])
-        if isinstance(entry, dict) and entry.get("name") and entry.get("sha256")
-    ]
-    if not clients:
-        return {
-            **result,
-            "status": "not_comparable",
-            "reason": "client_staged_inputs_unavailable",
-        }
-    if not isinstance(worker_inputs, list):
-        return {
-            **result,
-            "status": "not_comparable",
-            "reason": "worker_model_inputs_unavailable",
-        }
-    if len(clients) > WORKER_CAPTURE_MODEL_INPUTS_MAX:
-        return {
-            **result,
-            "status": "not_comparable",
-            "reason": "worker_model_inputs_truncated",
-        }
-    worker_digests: dict[str, set[str | None]] = {}
-    for entry in worker_inputs:
-        worker_digests.setdefault(entry.get("name"), set()).add(entry.get("sha256"))
-    differing = sorted(
-        {
-            entry["name"]
-            for entry in clients
-            if worker_digests.get(entry["name"]) != {entry["sha256"]}
-        }
-    )
-    if not differing:
-        return {**result, "status": "match"}
-    return {
-        **result,
-        "status": "mismatch",
-        "differing": differing[:WORKER_CAPTURE_MODEL_INPUTS_MAX],
-        "warning": (
-            "the model files the worker read differ from the ones the submitter "
-            f"staged ({', '.join(differing[:5])}"
-            f"{', ...' if len(differing) > 5 else ''}); results may differ "
-            "from a local run"
-        ),
-    }
-
-
 def attach_staged_model_comparison(
     remote_environment: dict[str, Any] | None,
     staged_model_inputs: list[dict[str, Any]] | None,
@@ -1679,6 +1619,8 @@ def attach_staged_model_comparison(
     if isinstance(fleet, list):
         entries = [entry for entry in fleet if isinstance(entry, dict)]
     client_stamp = _client_pdk_stamp(request)
+    models = (request or {}).get("models") or {}
+    expected_variant = models.get("pdk")
     for entry in entries:
         worker_env = entry.get("worker_environment")
         if not isinstance(worker_env, dict):
@@ -1691,7 +1633,14 @@ def attach_staged_model_comparison(
                 else "pdk_stamp_comparison"
             )
             worker_env[key] = _compare_staged_model_inputs(
-                staged_model_inputs, worker_env.get("model_inputs"), client_stamp
+                staged_model_inputs,
+                worker_env.get("model_inputs"),
+                client_stamp,
+                worker_closure=worker_env.get("model_inputs_closure"),
+                worker_variant=pdk.get("variant"),
+                expected_variant=(
+                    expected_variant if isinstance(expected_variant, str) else None
+                ),
             )
 
 
@@ -1732,6 +1681,7 @@ def _read_worker_environment(
         "omp_num_threads": None,
         "image_manifest": None,
         "model_inputs": None,
+        "model_inputs_closure": None,
         "diagnostics": [],
         "pdk_stamp_comparison": {
             "status": "not_comparable",
@@ -1792,6 +1742,7 @@ def _read_worker_environment(
             "omp_num_threads": _bounded_str(doc.get("omp_num_threads"), 40),
             "image_manifest": manifest,
             "model_inputs": _bounded_model_inputs(doc),
+            "model_inputs_closure": _bounded_model_inputs_closure(doc),
             "diagnostics": diagnostics,
             "pdk_stamp_comparison": _compare_pdk_stamps(
                 pdk,
