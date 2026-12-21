@@ -1388,8 +1388,8 @@ generator's end-contacted unit:
 
 | Layer | Drawn per unit | Rule |
 | ----- | -------------- | ---- |
-| `Pplus` `(31, 0)` | over each contacted head, `0.18` µm past its poly on the three outward sides and ending exactly at the `RES_MK` edge | `HRES.7`, `HRES.10`, `HRES.12a` |
-| `Resistor` `(62, 0)` | around the whole poly bar, heads included, `0.4` µm past it on every side | `HRES.4` |
+| `Pplus` `(31, 0)` | over each contacted head, at least `0.18` µm past its poly on the three outward sides and ending exactly at the `RES_MK` edge | `HRES.7`, `HRES.10`, `HRES.12a` |
+| `Resistor` `(62, 0)` | around the whole poly bar, heads included, at least `0.4` µm past it on every side | `HRES.4` |
 | `SAB` `(49, 0)` | the body, `0.28` µm past its long edges and `0.1` µm into each head | `HRES.9`, `HRES.10` |
 | `RES_MK` `(110, 5)` | the body alone: `poly AND NOT pplus AND sab` is exactly the `RES_MK` box | `HRES.12a` |
 
@@ -1398,10 +1398,11 @@ keeps `SB.4`'s `0.15` µm), so the head is `0.86` µm long — `0.22 + 2 × 0.32
 the clearance plus the SAB's `0.1` µm into the head — where the generic
 flavour's is `0.52` µm. A unit is therefore `0.68` µm longer than before;
 the body, `RES_MK` and so the extracted `L` and the `poly_res` class are
-unchanged. Neighbouring units' `Pplus` and `Resistor` grow to half the gap
-between them and merge, as sky130's precision masks do, instead of leaving a
-sliver below `PP.2`'s `0.4` µm implant spacing (`HRES.1` says to merge
-`Resistor` marks closer than `0.4` µm). Against the PDK's own deck (`klt drc
+unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
+the larger of the table value and half the gap, including at the array
+boundary and on a single unit. This lets neighbouring masks merge and clears
+the `0.4` µm spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
+Against the PDK's own deck (`klt drc
 --engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
 run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,
 `length_um: 80`, `rows: 2`) reports no `HRES.*` marker and nothing but the
@@ -1409,7 +1410,8 @@ die-level density rules; all 16 bodies enter the selector (a copy with each
 `RES_MK` body grown `0.1` µm into a head reports `HRES.12a` sixteen times).
 `HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
 reports every unit, `width_um` is never widened, and the request carries a
-`warnings[]` entry saying so. `HRES.12b`'s `20` µm spacing between
+`warnings[]` entry saying so. `HRES.3` requires at least `0.4` µm of
+space between neighbouring high-sheet poly bars. `HRES.12b`'s `20` µm spacing between
 `RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |

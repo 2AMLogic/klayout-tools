@@ -4409,7 +4409,7 @@ def test_res_array_gf180_sab_clears_runset_sb_rules(
         {
             "generator": "res_array",
             "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-            "params": {"flavor": flavor, **extra},
+            "params": {"flavor": flavor, "length_um": 20, **extra},
             "options": {"output": str(output)},
         }
     )
@@ -4425,7 +4425,7 @@ def test_res_array_gf180_sab_clears_runset_sb_rules(
     for sab_poly in sab.each():
         box = sab_poly.bbox()
         body = poly & kdb.Region(kdb.Box(box.left, -(10**9), box.right, 10**9))
-        assert (body.sized(0, far) - sab).is_empty()
+        assert (body.sized(0, far, 2) - sab).is_empty()
     # SB.10: poly runs >= 0.22um past the SAB ends along the current flow.
     leftover = (sab & poly).sized(far, 0, 2) - poly
     assert leftover.is_empty(), leftover

@@ -169,10 +169,25 @@ def test_pplus_covers_both_contacted_heads_and_ends_at_the_body(
     regions = _regions(_generate(tmp_path, gf180mcu_root, flavor, **ROW))
     pplus, poly = regions[PPLUS], regions[POLY2]
 
-    assert (regions[CONTACT].sized(200, 200) - pplus).is_empty()
+    assert (regions[CONTACT].sized(200) - pplus).is_empty()
     assert (pplus & regions[RES_MK]).is_empty()
     assert _same((poly - pplus) & regions[SAB], regions[RES_MK])
     assert (poly & pplus).count() == 2 * (ROW["num"] + 2 * ROW["dummy"])
+
+
+@pytest.mark.parametrize(("spacing", "end_enclosure"), [(0.35, 0.18), (0.5, 0.25)])
+def test_head_pplus_enclosure_on_a_single_unit(
+    tmp_path, gf180mcu_root, spacing, end_enclosure
+):
+    gds = _generate(tmp_path, gf180mcu_root, "1k", num=1, dummy=0, spacing_um=spacing)
+    [(x0, y0, x1, y1)] = _unit_boxes(gds, POLY2)
+    left, right = _unit_boxes(gds, PPLUS)
+
+    assert x0 - left[0] == pytest.approx(end_enclosure)
+    assert right[2] - x1 == pytest.approx(end_enclosure)
+    for _, bottom, _, top in (left, right):
+        assert y0 - bottom == pytest.approx(0.2)
+        assert top - y1 == pytest.approx(0.2)
 
 
 @pytest.mark.parametrize("flavor", HIGH_SHEET)
@@ -181,7 +196,7 @@ def test_resistor_encloses_the_whole_unit_by_0p4um(tmp_path, gf180mcu_root, flav
     least 0.4 um on every side."""
     regions = _regions(_generate(tmp_path, gf180mcu_root, flavor, **ROW))
 
-    assert (regions[POLY2].sized(400, 400) - regions[RESISTOR]).is_empty()
+    assert (regions[POLY2].sized(400) - regions[RESISTOR]).is_empty()
 
 
 @pytest.mark.parametrize("flavor", HIGH_SHEET)
@@ -202,7 +217,8 @@ def test_sab_matches_the_hres_enclosures(tmp_path, gf180mcu_root, flavor):
     dbu = _open(gds)[0].dbu
     for x0, _, x1, _ in _unit_boxes(gds, SAB):
         span = kdb.Box(round(x0 / dbu), -(10**9), round(x1 / dbu), 10**9)
-        assert ((poly & kdb.Region(span)).sized(0, round(0.28 / dbu)) - sab).is_empty()
+        required_sab = (poly & kdb.Region(span)).sized(0, round(0.28 / dbu), 2)
+        assert (required_sab - sab).is_empty()
     for strip in (regions[PPLUS] & sab).each():
         assert strip.bbox().width() * dbu == pytest.approx(0.1)
 

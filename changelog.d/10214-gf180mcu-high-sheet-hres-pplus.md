@@ -6,7 +6,7 @@
   the foundry's own `draw_ppolyf_u_high_Rs_res` geometry would have drawn it
   with Pplus over both contacted heads. A unit now carries that cell's four
   enclosures, turned to the generator's end-contacted unit: `Pplus` over each
-  contacted head, 0.18 µm past its poly and ending at the `RES_MK` edge
+  contacted head, at least 0.18 µm past its poly and ending at the `RES_MK` edge
   (`HRES.7`/`HRES.10`/`HRES.12a`); `Resistor` around the whole poly bar by
   0.4 µm (`HRES.4`); `SAB` 0.28 µm past the body's long edges (`HRES.9`), 0.1 µm
   into each head (`HRES.10`) and 0.22 µm from every contact (`HRES.8`); and
