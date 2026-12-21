@@ -843,12 +843,16 @@ def run_deck_unit(
     keeps whatever the engine emitted before it was killed; a spawn failure
     leaves empty stream files so the result shape is uniform. Never raises
     for anything the *engine* did -- only evidence, statuses, and
-    diagnostics.
+    diagnostics. The one raise is before the engine exists: a unit
+    directory that cannot be created -- an unwritable ``outdir``, or the
+    unit's path taken by something that is not a directory -- is a
+    ``SimError`` naming it (issue #10266), the per-unit form of the
+    ``ensure_outdir`` refusal the caller already made for ``outdir`` itself.
     """
     from .sim import _probe_engine_version
 
     shutil.rmtree(unit_dir, ignore_errors=True)
-    os.makedirs(unit_dir, exist_ok=True)
+    ensure_outdir(unit_dir)
     for relative in unit.get("outputs", ()):
         parent = os.path.dirname(os.path.join(unit_dir, relative))
         if parent:
