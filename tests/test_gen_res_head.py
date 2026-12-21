@@ -127,8 +127,11 @@ def test_res_head_len_leaves_generic_and_gf180mcu_geometry_unchanged(
 ):
     """Issue #5704 control: families/flavours outside the head-length table
     draw exactly the pre-#5704 geometry -- a generic sky130 head stays
-    0.42um (0.22 + 2 x 0.1) and a gf180mcu ``1k`` head stays 0.52um (0.22 +
-    2 x 0.15 SAB clearance), ports at the same head centres as before."""
+    0.42um (0.22 + 2 x 0.1) and a gf180mcu ``generic`` head stays 0.52um
+    (0.22 + 2 x 0.15 SAB clearance), ports at the same head centres as
+    before. (The gf180mcu high-sheet ``1k`` head is 0.86um since #10214, by
+    its own HRES.8 clearance --
+    ``tests/test_gen_res_array_gf180mcu_hres.py``.)"""
     output = tmp_path / "generic.gds"
     report = generate(
         {
@@ -161,7 +164,7 @@ def test_res_head_len_leaves_generic_and_gf180mcu_geometry_unchanged(
                 "width_um": 1.0,
                 "num": 1,
                 "dummy": 0,
-                "flavor": "1k",
+                "flavor": "generic",
             },
             "options": {"output": str(gf_output)},
         }

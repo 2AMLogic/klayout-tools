@@ -4,7 +4,8 @@ Sibling of :mod:`klayout_tools.gen_layer_params` in the oversized-module split
 series (#1875, #3722, #5704, #8363), split out while landing issue #9085 so
 the SAB minimum-area rule fits the per-file size ratchet. It holds the
 per-family SAB table and its resolver, moved here from ``gen_layer_params``
-(which re-imports both), plus what #9085 adds: the side extension that keeps
+(which re-imports both), the per-flavour overrides of that table (issue
+#10214), plus what #9085 adds: the side extension that keeps
 each unit's SAB over the deck's minimum area. Like
 :mod:`gen_layer_params_checks`, the resolver reads the flavour tables and the
 manufacturing-grid lookup it needs from ``gen_layer_params`` lazily, inside
@@ -64,6 +65,64 @@ _PDK_RES_SAB_UM: dict[str, dict[str, Any]] = {
     "sg13cmos5l": _IHP_RES_SAB_UM,
 }
 
+#: Per (PDK family, flavour) overrides of :data:`_PDK_RES_SAB_UM`, for a
+#: flavour whose salicide block the PDK's own deck measures differently from
+#: the family's generic one (issue #10214), plus one key the family entry has
+#: no use for:
+#:
+#: - ``end_extension_um``: how far the SAB runs past the body segment's ends
+#:   into the contacted heads (:func:`_res_sab_end_extension_um`). Absent, or
+#:   0.0, keeps it flush with the body.
+#:
+#: gf180mcu's high-sheet flavours, as the native runset's ``rule_decks/hres.rb``
+#: checks them (open_pdks ``f6eeac7d``; the foundry's own
+#: ``draw_ppolyf_u_high_Rs_res`` draws the same stack):
+#:
+#: - ``contact_space_um``: ``HRES.8``, SAB to contact >= 0.22um, where the
+#:   generic flavour keeps ``SB.4``'s 0.15um. Measured from the body edge, so
+#:   it includes the ``end_extension_um`` the SAB runs into the head.
+#: - ``side_extension_um``: ``HRES.9``, SAB overlap of the resistor poly in
+#:   width >= 0.28um (over ``SB.9``/``SB.10``'s 0.22um). Still a minimum: the
+#:   ``SB.13`` area floor (:func:`_sab_area_side_extension_um`) widens it
+#:   further, as for every flavour.
+#: - ``end_extension_um``: ``HRES.10``, minimum *and* maximum Pplus overlap of
+#:   SAB is 0.1um. The head Pplus ends at the RES_MK edge (``HRES.12a``), so
+#:   the SAB is what runs 0.1um into the head; flush with the body it would
+#:   leave the head's poly outside the block (``HRES.5``).
+_GF180MCU_HRES_SAB_UM: dict[str, Any] = {
+    "contact_space_um": 0.32,  # HRES.8 0.22 + end_extension_um 0.1
+    "side_extension_um": 0.28,
+    "end_extension_um": 0.1,
+}
+_PDK_RES_FLAVOR_SAB_UM: dict[str, dict[str, dict[str, Any]]] = {
+    "gf180mcu": {flavor: _GF180MCU_HRES_SAB_UM for flavor in ("1k", "2k", "3k")},
+}
+
+
+def _sab_entry(family: str, flavor: str, metal_level: int = 0) -> dict[str, Any] | None:
+    """The salicide-block table entry of ``flavor`` on ``family`` --
+    :data:`_PDK_RES_SAB_UM` under the flavour's :data:`_PDK_RES_FLAVOR_SAB_UM`
+    overrides -- or ``None`` where the request draws no SAB: a family without
+    a table, a flavour that does not require the SAB layer, or a
+    ``metal_level`` (metal-body) request."""
+    from .gen_layer_params import _PDK_RES_FLAVOR_LAYERS
+
+    entry = _PDK_RES_SAB_UM.get(family)
+    if entry is None or metal_level:
+        return None
+    if entry["layer"] not in _PDK_RES_FLAVOR_LAYERS[family].get(flavor, ()):
+        return None
+    return {**entry, **_PDK_RES_FLAVOR_SAB_UM.get(family, {}).get(flavor, {})}
+
+
+def _res_sab_end_extension_um(family: str, flavor: str, metal_level: int = 0) -> float:
+    """How far (um) ``family``'s salicide block for ``flavor`` runs past the
+    body segment's ends into the contacted heads (see
+    :data:`_PDK_RES_FLAVOR_SAB_UM`; gf180mcu ``HRES.10``, issue #10214), or
+    ``0.0`` where it stays flush with the body."""
+    entry = _sab_entry(family, flavor, metal_level)
+    return entry.get("end_extension_um", 0.0) if entry else 0.0
+
 
 def _res_sab_geometry_um(
     family: str,
@@ -73,20 +132,17 @@ def _res_sab_geometry_um(
     width_um: float = 0.0,
 ) -> tuple[float, float]:
     """``(contact_space_um, side_extension_um)`` of the poly-body salicide
-    block for ``family`` (see :data:`_PDK_RES_SAB_UM`), or ``(0.0, 0.0)`` for
-    a family without one or a ``metal_level`` (metal-body) request.
+    block for ``family`` (see :data:`_PDK_RES_SAB_UM` and the per-flavour
+    overrides in :data:`_PDK_RES_FLAVOR_SAB_UM`), or ``(0.0, 0.0)`` for a
+    family without one or a ``metal_level`` (metal-body) request.
 
     Given the body's ``length_um`` (issue #9085), ``side_extension_um`` also
     clears the deck's minimum-area rule on the SAB layer: it is the table's
     minimum or :func:`_sab_area_side_extension_um`, whichever is larger, so
     the ``length_um * (width_um + 2 * side_extension_um)`` SAB of each unit
     passes. Without ``length_um`` it is the table's minimum alone."""
-    from .gen_layer_params import _PDK_RES_FLAVOR_LAYERS
-
-    entry = _PDK_RES_SAB_UM.get(family)
-    if entry is None or metal_level:
-        return (0.0, 0.0)
-    if entry["layer"] not in _PDK_RES_FLAVOR_LAYERS[family].get(flavor, ()):
+    entry = _sab_entry(family, flavor, metal_level)
+    if entry is None:
         return (0.0, 0.0)
     side_extension_um = entry["side_extension_um"]
     if length_um:

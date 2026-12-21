@@ -1333,9 +1333,10 @@ re-measured: at the generator's own output placement, 9.76 and 9.765 µm
 bodies were both recognised and extracted with the right length; only the
 reporter's placement was seen to fail, so this note is as-reported.) On gf180mcu (issue #1550), `"1k"`/`"2k"`/`"3k"` each draw
 `SAB` `(49, 0)` plus the `Resistor` high-sheet-rho marker `(62, 0)` over the
-`RES_MK` body — no `Pplus`, since `ppolyf_u_1k`'s (and its `_2k`/`_3k`
-siblings') own `requires` set neither needs nor excludes it. All three names
-draw *identical* geometry, since `ppolyf_u_1k`/`_2k`/`_3k` are distinguished
+`RES_MK` body, and `Pplus` `(31, 0)` over the two contacted heads — never
+over the body, which `ppolyf_u_1k`'s (and its `_2k`/`_3k` siblings') own
+`requires` set neither needs nor excludes (issue #10214, below). All three
+names draw *identical* geometry, since `ppolyf_u_1k`/`_2k`/`_3k` are distinguished
 only by which `poly_res` value `klt extract --deck-option poly_res=<1k|2k|3k>`
 selects at extraction time (1000/2000/3000 Ω/□ respectively), not by any
 drawn layer — so a `res_array` built with `flavor="1k"` (or `"2k"`/`"3k"`)
@@ -1373,6 +1374,43 @@ gf180mcu` reports `clean` on the same cells. (`generic` still reports
 every flavour the deck's die-level density rules, as any bare cell does.)
 sky130 output is unchanged; sg13g2's `SalBlock` follows rules of its own,
 described under the sg13g2 flavour table below.
+
+**gf180mcu high-sheet flavours — the native `HRES` stack (issue #10214).**
+The `1k`/`2k`/`3k` body above used to carry no `Pplus` at all, and the PDK's
+own deck never saw it: `rule_decks/hres.rb` selects a high-sheet resistor
+with `poly2_drawn.interacting(pplus).interacting(sab).interacting(res_mk)`,
+then `.interacting(resistor)`, and the foundry's own
+`draw_ppolyf_u_high_Rs_res` puts Pplus over both contacted heads. With the
+selector empty, no `HRES.*` rule evaluated the block and `klt drc --engine
+klayout` called a resistor with five real `HRES` violations clean. A unit now
+draws the same four enclosures as that foundry cell, turned to this
+generator's end-contacted unit:
+
+| Layer | Drawn per unit | Rule |
+| ----- | -------------- | ---- |
+| `Pplus` `(31, 0)` | over each contacted head, `0.18` µm past its poly on the three outward sides and ending exactly at the `RES_MK` edge | `HRES.7`, `HRES.10`, `HRES.12a` |
+| `Resistor` `(62, 0)` | around the whole poly bar, heads included, `0.4` µm past it on every side | `HRES.4` |
+| `SAB` `(49, 0)` | the body, `0.28` µm past its long edges and `0.1` µm into each head | `HRES.9`, `HRES.10` |
+| `RES_MK` `(110, 5)` | the body alone: `poly AND NOT pplus AND sab` is exactly the `RES_MK` box | `HRES.12a` |
+
+`HRES.8` wants the SAB `0.22` µm from every contact (the generic flavour
+keeps `SB.4`'s `0.15` µm), so the head is `0.86` µm long — `0.22 + 2 × 0.32`,
+the clearance plus the SAB's `0.1` µm into the head — where the generic
+flavour's is `0.52` µm. A unit is therefore `0.68` µm longer than before;
+the body, `RES_MK` and so the extracted `L` and the `poly_res` class are
+unchanged. Neighbouring units' `Pplus` and `Resistor` grow to half the gap
+between them and merge, as sky130's precision masks do, instead of leaving a
+sliver below `PP.2`'s `0.4` µm implant spacing (`HRES.1` says to merge
+`Resistor` marks closer than `0.4` µm). Against the PDK's own deck (`klt drc
+--engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
+run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,
+`length_um: 80`, `rows: 2`) reports no `HRES.*` marker and nothing but the
+die-level density rules; all 16 bodies enter the selector (a copy with each
+`RES_MK` body grown `0.1` µm into a head reports `HRES.12a` sixteen times).
+`HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
+reports every unit, `width_um` is never widened, and the request carries a
+`warnings[]` entry saying so. `HRES.12b`'s `20` µm spacing between
+`RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
 | -------- | ------------------- | ------- | -------------------- |
