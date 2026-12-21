@@ -62,6 +62,10 @@ class StageTimer:
         # subtracted on close so a parent reports exclusive time (issue #5716).
         self._child_seconds = 0.0
         self._cursor: _Saved | None = None
+        # Orders the heartbeat's read-to-write against a stage opening or
+        # closing, so no line is printed about a stage after its own
+        # `finished` line (or before its `started` line).
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -86,15 +90,20 @@ class StageTimer:
 
     def _heartbeat(self) -> None:
         while not self._stop.wait(self._heartbeat_s):
-            current = self._current
-            if current is not None:
-                name, started, count = current
-                now = time.monotonic()
-                self._emit(
-                    f"{name} still running "
-                    f"({now - started:.0f}s in stage, "
-                    f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
-                )
+            # Held from the read to the write: the extraction thread cannot
+            # close or replace the stage while a line sampled from it is on
+            # its way out, so a count never goes backwards on stderr. The
+            # extraction thread waits at most one line's write.
+            with self._lock:
+                current = self._current
+                if current is not None:
+                    name, started, count = current
+                    now = time.monotonic()
+                    self._emit(
+                        f"{name} still running "
+                        f"({now - started:.0f}s in stage, "
+                        f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
+                    )
 
     def start(self) -> None:
         if self._progress and self._thread is None:
@@ -113,30 +122,32 @@ class StageTimer:
             self._cursor = None
 
     def _open(self, name: str, note: str | None, count: _Count | None) -> _Saved:
-        saved = (self._current, self._child_seconds)
-        self._current = (name, time.monotonic(), count)
-        self._child_seconds = 0.0
-        if self._narrate_stages:
-            suffix = f" -- {note}" if note else ""
-            self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
+        with self._lock:
+            saved = (self._current, self._child_seconds)
+            self._current = (name, time.monotonic(), count)
+            self._child_seconds = 0.0
+            if self._narrate_stages:
+                suffix = f" -- {note}" if note else ""
+                self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
         return saved
 
     def _close(self, saved: _Saved) -> None:
         previous, previous_child = saved
-        assert self._current is not None
-        name, started, count = self._current
-        took = time.monotonic() - started
-        # Exclusive time: a nested stage's seconds belong to the nested
-        # stage alone, so sum(stages) never exceeds the wall total.
-        exclusive = max(took - self._child_seconds, 0.0)
-        self._stages[name] = self._stages.get(name, 0.0) + exclusive
-        if self._narrate_stages:
-            self._emit(
-                f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
-                f"{self._count_suffix(count)}"
-            )
-        self._current = previous
-        self._child_seconds = previous_child + took
+        with self._lock:
+            assert self._current is not None
+            name, started, count = self._current
+            took = time.monotonic() - started
+            # Exclusive time: a nested stage's seconds belong to the nested
+            # stage alone, so sum(stages) never exceeds the wall total.
+            exclusive = max(took - self._child_seconds, 0.0)
+            self._stages[name] = self._stages.get(name, 0.0) + exclusive
+            if self._narrate_stages:
+                self._emit(
+                    f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
+                    f"{self._count_suffix(count)}"
+                )
+            self._current = previous
+            self._child_seconds = previous_child + took
 
     @contextlib.contextmanager
     def stage(

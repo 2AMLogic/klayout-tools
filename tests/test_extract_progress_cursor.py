@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import threading
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,61 @@ def _reconciles(timer: StageTimer) -> bool:
     return sum(timing["stages"].values()) + timing["unattributed_seconds"] == (
         pytest.approx(timing["total_seconds"], abs=0.01)
     )
+
+
+class _WaitableStream(io.StringIO):
+    """A stderr stand-in a test can block on until some line satisfies a check."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._written = threading.Condition()
+
+    def write(self, text: str) -> int:
+        with self._written:
+            size = super().write(text)
+            self._written.notify_all()
+        return size
+
+    def wait_for_line(self, wanted: Callable[[str], bool]) -> None:
+        with self._written:
+            assert self._written.wait_for(
+                lambda: any(wanted(line) for line in self.getvalue().splitlines()),
+                timeout=5,
+            )
+
+
+class _HeldHeartbeat:
+    """A fake clock that holds the heartbeat thread mid-line.
+
+    The heartbeat's first clock read blocks until `release`. By then it has
+    sampled the open stage but not yet written its line, so whatever another
+    thread does to the stage meanwhile races an in-flight heartbeat line at a
+    point the test picks, not one a sleep happens to land on.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        self._held = threading.Event()
+        self._release = threading.Event()
+        monkeypatch.setattr(
+            progress_module, "time", SimpleNamespace(monotonic=self._monotonic)
+        )
+
+    def _monotonic(self) -> float:
+        sampled = self.now
+        if (
+            threading.current_thread().name == "klt-extract-heartbeat"
+            and not self._held.is_set()
+        ):
+            self._held.set()
+            assert self._release.wait(timeout=5)
+        return sampled
+
+    def wait_held(self) -> None:
+        assert self._held.wait(timeout=5)
+
+    def release(self) -> None:
+        self._release.set()
 
 
 def test_advance_opens_a_stage_the_next_advance_closes():
@@ -150,66 +206,116 @@ def test_advance_and_stage_count_are_noops_without_an_active_timer():
 
 
 def test_heartbeat_and_finished_line_carry_the_open_stage_count():
-    stream = io.StringIO()
-    timer = StageTimer(progress=True, stream=stream, heartbeat_s=0.02)
+    stream = _WaitableStream()
+    timer = StageTimer(progress=True, stream=stream, heartbeat_s=0.01)
     with active_timer(timer):
-        with stage("abstract_cell_wiring"):
-            stage_count(0, 3, unit="instances")
-            time.sleep(0.15)
+        with stage("abstract_cell_wiring", count=(0, 3, "instances")):
+            stream.wait_for_line(lambda line: line.endswith(" -- 0/3 instances"))
             stage_count(3, 3, unit="instances")
+            # The stage is still open, so a line with the completed count
+            # is a heartbeat, not the finished line.
+            stream.wait_for_line(
+                lambda line: (
+                    "still running" in line and line.endswith(" -- 3/3 instances")
+                )
+            )
     lines = stream.getvalue().splitlines()
     assert lines[0] == "klt extract: abstract_cell_wiring started (0s total)"
     assert lines[-1].startswith("klt extract: abstract_cell_wiring finished in")
     assert lines[-1].endswith(" -- 3/3 instances")
     beats = lines[1:-1]
-    assert beats and all(line.endswith(" -- 0/3 instances") for line in beats)
+    assert all("still running" in line for line in beats)
+    done = [int(line.rsplit(" -- ", 1)[1].split("/")[0]) for line in beats]
+    # A heartbeat may report the completed count before the stage exits;
+    # what it reports never goes backwards.
+    assert done == sorted(done)
+    assert done[0] == 0 and done[-1] == 3
+
+
+def test_a_delayed_heartbeat_never_prints_after_the_stage_finished_line(monkeypatch):
+    clock = _HeldHeartbeat(monkeypatch)
+    stream = io.StringIO()
+    timer = StageTimer(progress=True, stream=stream, heartbeat_s=0.01)
+    counted = threading.Event()
+    complete = threading.Event()
+    finished = threading.Event()
+
+    def extract():
+        with timer.stage("abstract_cell_wiring", count=(0, 5, "instances")):
+            timer.stage_count(4, 5, unit="instances")
+            counted.set()
+            assert complete.wait(timeout=5)
+            timer.stage_count(5, 5, unit="instances")
+        finished.set()
+
+    extraction = threading.Thread(target=extract)
+    extraction.start()
+    try:
+        assert counted.wait(timeout=5)
+        timer.start()
+        # The heartbeat has sampled 4/5 and is held before writing its line.
+        clock.wait_held()
+        complete.set()
+        # Give the extraction thread every chance to finish the stage while
+        # that line is still pending.
+        finished.wait(timeout=0.2)
+    finally:
+        clock.release()
+        extraction.join(timeout=5)
+        timer.close()
+    lines = stream.getvalue().splitlines()
+    assert lines[0] == "klt extract: abstract_cell_wiring started (0s total)"
+    assert lines[1] == (
+        "klt extract: abstract_cell_wiring still running "
+        "(0s in stage, 0s total) -- 4/5 instances"
+    )
+    assert all("still running" in line for line in lines[1:-1])
+    # The finished line, with the completed count, is the last wiring line.
+    assert lines[-1] == (
+        "klt extract: abstract_cell_wiring finished in 0.0s (0s total) -- 5/5 instances"
+    )
 
 
 def test_heartbeat_uses_one_stage_snapshot_across_a_transition(monkeypatch):
-    now = 1000.0
-    paused = threading.Event()
-    resume = threading.Event()
-    emitted = threading.Event()
-
-    def monotonic():
-        sampled = now
-        if (
-            threading.current_thread().name == "klt-extract-heartbeat"
-            and not paused.is_set()
-        ):
-            paused.set()
-            assert resume.wait(timeout=5)
-        return sampled
-
-    monkeypatch.setattr(progress_module, "time", SimpleNamespace(monotonic=monotonic))
+    clock = _HeldHeartbeat(monkeypatch)
     stream = io.StringIO()
     timer = StageTimer(progress="heartbeat", stream=stream, heartbeat_s=0.01)
-    real_emit = timer._emit
+    entered = threading.Event()
+    leave = threading.Event()
 
-    def emit(message):
-        real_emit(message)
-        emitted.set()
+    def open_wiring():
+        with timer.stage("abstract_cell_wiring", count=(0, 5, "instances")):
+            entered.set()
+            assert leave.wait(timeout=5)
 
-    monkeypatch.setattr(timer, "_emit", emit)
+    opener = threading.Thread(target=open_wiring)
     try:
         with timer.stage("netlist_postprocess"):
             timer.stage_count(2, 3, unit="regions")
-            now += 1
+            clock.now += 1
             timer.start()
-            assert paused.wait(timeout=5)
-            # The heartbeat has read the stage and is paused in its clock
-            # read. Change both the stage start and the count before it emits.
-            now += 4
-            with timer.stage("abstract_cell_wiring"):
-                timer.stage_count(0, 5, unit="instances")
-                resume.set()
-                assert emitted.wait(timeout=5)
+            clock.wait_held()
+            # The heartbeat has read the stage and is held before it writes.
+            # Change the clock, then open a stage with another count, as the
+            # extraction thread would.
+            clock.now += 4
+            opener.start()
+            clock.release()
+            assert entered.wait(timeout=5)
+            leave.set()
+            opener.join(timeout=5)
     finally:
-        resume.set()
+        clock.release()
+        leave.set()
         timer.close()
-    assert stream.getvalue().splitlines()[0] == (
+    lines = stream.getvalue().splitlines()
+    assert lines[0] == (
         "klt extract: netlist_postprocess still running "
         "(1s in stage, 1s total) -- 2/3 regions"
+    )
+    # No line pairs one stage's name with the other stage's count.
+    assert all(
+        ("netlist_postprocess" in line) == line.endswith("regions") for line in lines
     )
 
 
