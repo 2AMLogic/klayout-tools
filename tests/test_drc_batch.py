@@ -62,6 +62,10 @@ class _ExecutingRunner(FakeS3BatchRunner):
     #: Exceptions that stand for the runner's ``timeout`` killing ``klt drc``
     #: mid-run (issue #9786): the job fails with exit 124 and no report.
     killed_by: tuple[type[BaseException], ...] = ()
+    #: What the runner's identity file reports, and whether its klt writes a
+    #: checkpoint at all (an image pinned below klt 0.10.2 writes none).
+    runner_version: str = CLIENT_VERSION
+    checkpoint: bool = True
 
     def __init__(self, keep_dir: Path, runner_dir: Path) -> None:
         super().__init__(keep_dir)
@@ -95,7 +99,8 @@ class _ExecutingRunner(FakeS3BatchRunner):
         shutil.rmtree(outputs, ignore_errors=True)
         outputs.mkdir()
         checkpoint = outputs / CHECKPOINT_FILENAME
-        os.environ[CHECKPOINT_ENV] = str(checkpoint)
+        if self.checkpoint:
+            os.environ[CHECKPOINT_ENV] = str(checkpoint)
         try:
             os.chdir(tree)
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -111,11 +116,17 @@ class _ExecutingRunner(FakeS3BatchRunner):
             else:
                 os.environ[db.BACKEND_ENV] = previous
         job_rc = 0 if rc in (0, 3, 4) else rc
+        # The fleet harness's own mapping: exit 124/137 is its ``timeout``
+        # state, whichever timer ended the job (the runner's ``timeout`` or
+        # its cap), as two live jobs on 2026-12-21 showed.
+        state = (
+            "done" if job_rc == 0 else "timeout" if job_rc in (124, 137) else "failed"
+        )
         self.statuses = [
             json.dumps(
                 {
                     "job_id": "klt-drc-fake",
-                    "state": "done" if job_rc == 0 else "failed",
+                    "state": state,
                     "exit_code": str(job_rc),
                     "instance_id": "i-0fake",
                     "region": "us-east-1",
@@ -128,12 +139,12 @@ class _ExecutingRunner(FakeS3BatchRunner):
             "tree_root.txt": f"{tree}\n{tree}\n",
             "runner_identity.json": json.dumps(
                 {
-                    "runner_klt_version": CLIENT_VERSION,
+                    "runner_klt_version": self.runner_version,
                     "client_klt_version": CLIENT_VERSION,
                 }
             ),
         }
-        if checkpoint.exists():
+        if self.checkpoint and checkpoint.exists():
             self.outputs[CHECKPOINT_FILENAME] = checkpoint.read_text(encoding="utf-8")
 
 
