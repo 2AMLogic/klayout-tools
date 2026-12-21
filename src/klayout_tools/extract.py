@@ -305,6 +305,7 @@ from .extract_mom_crosscheck import (
     _mom_ground_entry_for_crosscheck as _mom_ground_entry_for_crosscheck,
 )
 from .extract_mos_capacitor import _resolve_mos_capacitors
+from .extract_net_locations import netlist_outliving_extractor
 from .extract_net_renames import (
     LvsNetNames,
     apply_lvs_net_names,
@@ -7388,28 +7389,27 @@ def _extract_netlist(
     # API (only `layout`'s own static instance tree plus each device's own
     # `trans`), so it is computed straight from the same final top circuit,
     # read back exactly as `run_extract`'s own `_describe_devices` call will.
-    # `Device.id()` survives the `netlist.dup()` below unchanged (KLayout
-    # preserves per-device ids across a netlist duplication), so this
-    # mapping keys correctly against the devices `run_extract` later reads
-    # from the duplicated netlist.
+    # `Device.id()` is read off the very netlist returned below -- no copy
+    # intervenes -- so this mapping keys correctly against the devices
+    # `run_extract` later reads.
     device_instance_paths = (
         _device_instance_paths(top_cell, final_circuit_for_labels)
         if final_circuit_for_labels is not None
         else {}
     )
 
-    # Issue #9502: hand `l2n` to the caller's handle before the release
-    # described below, so `klt lvs` can read net shapes back after its
-    # compare (see `LayoutNetLocations`).
+    # Issue #9502: hand `l2n` and the deck to the caller's handle, so `klt
+    # lvs` can read net shapes back after its compare (see
+    # `LayoutNetLocations`).
     if net_locations is not None:
         net_locations.bind(l2n, deck)
 
-    # `l2n` (and the Region/Texts objects it owns) would otherwise be
-    # garbage-collected once this function returns, which invalidates the
-    # netlist it produced (KLayout raises on subsequent use) -- `dup()`
-    # detaches an independently-owned copy.
+    # KLayout destroys the netlist with the `l2n` that owns it, which would
+    # be collected once this function returns. The netlist keeps the extractor
+    # alive instead of paying for a `dup()` that grows faster than the design
+    # (issue #10084) -- see `netlist_outliving_extractor`.
     return (
-        netlist.dup(),
+        netlist_outliving_extractor(l2n),
         warnings,
         parasitic_nets,
         black_box_regions,
@@ -7523,10 +7523,9 @@ def _device_instance_paths(
     the device-level analogue of what ``nets[].label_positions_um``/
     ``pin_index`` (issue #1540) already does for nets.
 
-    Keyed by ``device.id()`` rather than by device index/name so it survives
-    an intervening ``kdb.Netlist.dup()`` unchanged (verified: ``dup()``
-    preserves every device's ``id()``) -- the same "resolve by object id, not
-    by position or name" convention ``net_id``/``pin_index`` already follow.
+    Keyed by ``device.id()`` rather than by device index/name -- the same
+    "resolve by object id, not by position or name" convention
+    ``net_id``/``pin_index`` already follow.
     A device with an empty resolved path (see
     :func:`_instance_path_for_point`'s docstring) is simply absent from the
     returned mapping.

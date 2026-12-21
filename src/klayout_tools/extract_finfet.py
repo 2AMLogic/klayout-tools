@@ -70,6 +70,7 @@ from .extract_abstract import (
     _def_net_name_probes,
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
+from .extract_net_locations import netlist_outliving_extractor
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -877,7 +878,7 @@ def _extract_with_parasitics(
         _def_net_name_probes(layout, top_cell, deck.metals) if def_net_names else {}
     )
     _extract_connected_netlist(l2n, join_same_named_nets)
-    netlist = l2n.netlist()
+    netlist = netlist_outliving_extractor(l2n)
     drop_ignored_cell_devices(
         layout, top_cell, deck, netlist.circuit_by_name(top_cell.name), *ignore_devices
     )
@@ -921,8 +922,7 @@ def _extract_with_parasitics(
             **parasitics_options,
         )
     )
-    # `l2n` owns the netlist; detach a copy before it is collected.
-    return netlist.dup(), warnings, parasitic_nets
+    return netlist, warnings, parasitic_nets
 
 
 # --- Integration points used by extract.py / klt lvs ----------------------- #
