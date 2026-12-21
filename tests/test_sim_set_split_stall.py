@@ -3,7 +3,6 @@
 import json
 import threading
 from contextlib import contextmanager
-from functools import partial
 
 import pytest
 
@@ -111,40 +110,28 @@ def test_deck_launch_budget_without_retries(tmp_path, monkeypatch, count, alloca
         assert _shards(entry) == dict.fromkeys(launches, "pending")
 
 
-def _refusal_timing(monkeypatch, scheduler_first, confirming):
-    # Only the initial refusal can advance the launch budget in this test.
-    clock = _FakeClock()
+def _refusal_timing(monkeypatch, scheduler_first):
     tracker_cls = sim_set_runtime._ShardTracker
     held = _fast_scan(monkeypatch)
-    monkeypatch.setattr(
-        sim_set_runtime, "_ShardTracker", partial(tracker_cls, clock.monotonic)
-    )
-    if scheduler_first:
-
-        def wait_for_hold():
-            clock.now = 2 * BUDGET_S
-            return held.wait(5)
-
-        return wait_for_hold
-    # Deliver the first stall scan only after the worker acts on the unit report.
     scan = tracker_cls.scan_stall
 
-    def scan_after_report(tracker, *args):
-        if confirming.is_set():
+    def scan_initial_stall(tracker, *args):
+        # Only the scan-first case needs a stall hold. The admission gate still
+        # runs on every scan, including after a withdrawal fails.
+        if scheduler_first and not held.is_set():
             return scan(tracker, *args)
         return None
 
-    monkeypatch.setattr(tracker_cls, "scan_stall", scan_after_report)
-    return lambda: not held.is_set()
+    monkeypatch.setattr(tracker_cls, "scan_stall", scan_initial_stall)
+    return lambda: held.wait(5) if scheduler_first else not held.is_set()
 
 
 class _RefusingSplitFleet(_MultiFleet):
-    def __init__(self, refusal, second_job, refusal_due, confirming):
+    def __init__(self, refusal, second_job, refusal_due):
         super().__init__()
         self.refusal = refusal
         self.second_job = second_job
         self.refusal_due = refusal_due
-        self.confirming = confirming
         self.events = []
         self.refused = []
         self.cancelled = []
@@ -184,7 +171,6 @@ class _RefusingSplitFleet(_MultiFleet):
         if argv[-2].endswith("/status.json"):
             job_id = argv[-2].split("/")[-2]
             if job_id in self.refused:
-                self.confirming.set()
                 self.events.append(("confirm", job_id))
                 state = self.statuses.get(job_id, {"state": "pending"})
                 return fake_completed(json.dumps(state))
@@ -207,9 +193,8 @@ class _RefusingSplitFleet(_MultiFleet):
 def test_split_capacity_report_withdraws_pending_shards_before_admission(
     tmp_path, monkeypatch, refusal, second_job, scheduler_first
 ):
-    confirming = threading.Event()
-    refusal_due = _refusal_timing(monkeypatch, scheduler_first, confirming)
-    fleet = _RefusingSplitFleet(refusal, second_job, refusal_due, confirming)
+    refusal_due = _refusal_timing(monkeypatch, scheduler_first)
+    fleet = _RefusingSplitFleet(refusal, second_job, refusal_due)
     poll = sb.poll_status
     _install(monkeypatch, fleet)
     monkeypatch.setattr(sb, "poll_status", poll)
