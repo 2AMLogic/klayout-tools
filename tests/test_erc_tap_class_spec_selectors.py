@@ -8,11 +8,18 @@ the tool knows about tap classes there. Fixtures come from
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
+
+from klayout_tools.erc import _resolve_deck
 from test_erc_tap_class_coverage import (
     FOREIGN_WELL,
     NPLUS,
+    NPLUS_CLASS,
     PPLUS,
     TIE_ID,
+    WIDE_WELL,
     _disclosed,
     _run,
     _Stream,
@@ -115,3 +122,102 @@ def test_selectors_on_another_tap_layer_are_not_known_classes(tmp_path):
     report = _run(tmp_path, "other_layer", stream, ties)
 
     assert _disclosed(report) == []
+
+
+@pytest.mark.parametrize("box_left", [7, 0], ids=["outside_well", "includes_well"])
+def test_substrate_box_counts_only_registered_substrate_taps(tmp_path, box_left):
+    stream = _Stream()
+    stream.well(0, 0, 6, 6)
+    stream.tap(1, 1, 3, 3, "VDD", implants=(NPLUS,))
+    stream.tap(10, 1, 12, 3, "VSS")
+    stream.rail("VDD", 8)
+    ties = [
+        _tie("VDD", tap_requires=["32/0"], tap_excludes=["31/0"]),
+        _tie(name="substrate_vss", well_layer=None, well_boxes=[[box_left, 0, 16, 6]]),
+    ]
+    report = _run(tmp_path, "boxed", stream, ties)
+    assert report["erc_coverage"]["skipped"] == []
+    assert _disclosed(report) == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_multi_layer_selectors_keep_their_boolean_meaning(tmp_path, reverse):
+    stream = _Stream()
+    stream.well(0, 0, 12, 6)
+    stream.tap(1, 1, 3, 3, "VDD", implants=(NPLUS,))
+    stream.tap(7, 1, 9, 3, "VDD")
+    selectors = [
+        _tie(name="require_pair", tap_requires=["32/0", "61/0"]),
+        _tie(name="exclude_pair", tap_excludes=["61/0", "32/0"]),
+    ]
+    if reverse:
+        selectors.reverse()
+    ties = [_tie("VDD"), *selectors, _tie(name="pplus", tap_requires=["31/0"])]
+    report = _run(tmp_path, "selector_order", stream, ties)
+    assert report["erc_coverage"]["skipped"] == []
+    assert _disclosed(report) == [
+        _entry(
+            WIDE_WELL,
+            "distinct_tap_classes",
+            tap_classes=[
+                _spec_class("tap_excludes", "exclude_pair", ["32/0", "61/0"]),
+                _spec_class("tap_requires", "pplus", ["31/0"]),
+            ],
+        )
+    ]
+
+
+@pytest.mark.parametrize("pplus_present", [False, True])
+def test_partial_deck_and_spec_share_evidence(tmp_path, monkeypatch, pplus_present):
+    deck = replace(_resolve_deck("gf180mcu"), tap_pplus=None)
+    monkeypatch.setattr("klayout_tools.erc._resolve_deck", lambda name: deck)
+    stream = _Stream()
+    stream.well(0, 0, 12, 6)
+    stream.tap(1, 1, 3, 3, "VDD", implants=(NPLUS,))
+    if pplus_present:
+        stream.tap(7, 1, 9, 3, "VDD")
+    # Both spec keys and the deck identify the same N+ marker.
+    ties = [
+        _tie("VDD"),
+        _narrowed("nplus", "20/0", {"tap_requires": ["32/0"]}, "VSS"),
+        _narrowed("exclude_nplus", "20/0", {"tap_excludes": ["32/0"]}, "VSS"),
+        _narrowed("pplus", "20/0", {"tap_requires": ["31/0"]}, "VSS"),
+    ]
+    report = _run(tmp_path, "partial_deck", stream, ties, deck="custom")
+    expected = _entry(
+        WIDE_WELL,
+        "distinct_tap_classes",
+        tap_classes=[
+            NPLUS_CLASS,
+            _spec_class("tap_requires", "pplus", ["31/0"]),
+        ],
+    )
+    assert _disclosed(report) == ([expected] if pplus_present else [])
+
+
+@pytest.mark.parametrize(
+    ("key", "extra_marker", "disclosed"),
+    [
+        ("tap_requires", True, False),
+        ("tap_excludes", False, False),
+        ("tap_excludes", True, True),
+    ],
+)
+def test_compound_selector_sharing_a_deck_implant(
+    tmp_path, key, extra_marker, disclosed
+):
+    stream = _Stream()
+    stream.well(0, 0, 6, 6)
+    implants = (NPLUS, (61, 0)) if extra_marker else (NPLUS,)
+    stream.tap(1, 1, 3, 3, "VDD", implants=implants)
+    ties = [_tie("VDD"), _narrowed("selector", "20/0", {key: ["32/0", "61/0"]}, "VDD")]
+    report = _run(tmp_path, "compound", stream, ties, deck="gf180mcu")
+    expected = _entry(
+        FOREIGN_WELL,
+        "distinct_tap_classes",
+        tap_classes=[
+            NPLUS_CLASS,
+            _spec_class(key, "selector", ["32/0", "61/0"]),
+        ],
+    )
+    assert _disclosed(report) == ([expected] if disclosed else [])

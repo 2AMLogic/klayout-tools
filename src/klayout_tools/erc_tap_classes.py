@@ -26,6 +26,7 @@ docstring states the evidence and, just as precisely, what is deliberately
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from ._layout import region as _region
@@ -126,30 +127,53 @@ def _selector_region(layout: Any, top_cell: Any, layers: Any, intersect: bool) -
     return region
 
 
+# A predicate is an unordered set of marker layers and whether all must match.
+# A singleton always uses False because its union and intersection coincide.
+_Predicate = tuple[frozenset[tuple[int, int]], bool]
+_Descriptors = dict[_Predicate, dict[str, Any]]
+
+
 def _spec_tap_classes(
-    layout: Any, top_cell: Any, tie: dict[str, Any], tie_layers: list[dict[str, Any]]
-) -> list[tuple[dict[str, Any], Any, str]]:
-    """The tap classes the spec itself marks on this tie's ``tap_layer``:
-    every entry's ``tap_requires`` and ``tap_excludes``, deduplicated by
-    layer set, each as ``(descriptor, region, "spec")``."""
-    classes: list[tuple[dict[str, Any], Any, str]] = []
-    seen: set[frozenset[Any]] = set()
-    for other in tie_layers:
+    tie: dict[str, Any], tie_layers: list[dict[str, Any]]
+) -> _Descriptors:
+    """One representative for each predicate declared on this tap layer."""
+    classes: _Descriptors = {}
+    for other in sorted(tie_layers, key=lambda entry: entry["name"]):
         if other["tap_layer"] != tie["tap_layer"]:
             continue
         for key in ("tap_requires", "tap_excludes"):
             layers = frozenset(other[key])
-            if not layers or layers in seen:
-                continue
-            seen.add(layers)
-            classes.append(
-                (
-                    _descriptor("spec", key, layers, other["name"]),
-                    _selector_region(layout, top_cell, layers, key == "tap_requires"),
-                    "spec",
-                )
-            )
+            predicate = (layers, key == "tap_requires" and len(layers) > 1)
+            if layers and predicate not in classes:
+                classes[predicate] = _descriptor("spec", key, layers, other["name"])
     return classes
+
+
+@dataclass
+class _TapClasses:
+    regions: dict[_Predicate, Any]
+    spec: _Descriptors
+    combined: _Descriptors
+    roles: dict[str, Any]
+
+    def evidence(self, sites: Any) -> tuple[list[dict[str, Any]], bool]:
+        """Return the distinct-class evidence and whether a foreign implant hit.
+
+        A polygon intersection excludes edge touches and retains triangles
+        whose area in integer database units would round down to zero.
+        """
+        hits = {
+            key
+            for key, region in self.regions.items()
+            if not (sites & region).is_empty()
+        }
+        combined = [desc for key, desc in self.combined.items() if key in hits]
+        foreign = self.roles.get("foreign") in combined
+        if len(combined) >= 2:
+            return combined, foreign
+        # Distinct spec predicates can also identify classes on their own,
+        # even when both refine the same implant named by the deck.
+        return [desc for key, desc in self.spec.items() if key in hits], foreign
 
 
 def _known_tap_classes(
@@ -158,29 +182,31 @@ def _known_tap_classes(
     tie: dict[str, Any],
     tie_layers: list[dict[str, Any]],
     deck: Any,
-) -> tuple[list[tuple[dict[str, Any], Any, str]], dict[str, Any] | None]:
-    """Every tap class known for this tie's ``tap_layer``, each as
-    ``(descriptor, region, role)``, plus the deck's ``intended``/``foreign``
-    descriptors where its model applies (``None`` otherwise).
+) -> _TapClasses:
+    """Compile each marker predicate once for all the wells of this tie."""
+    spec = _spec_tap_classes(tie, tie_layers)
+    combined: _Descriptors = {}
+    roles: dict[str, Any] = {}
+    deck_layers = set()
+    for role, (marker, layer) in (_deck_tap_roles(tie, deck) or {}).items():
+        roles[role] = None
+        if layer is not None:
+            deck_layers.add(layer)
+            roles[role] = _descriptor("deck", marker, [layer])
+            combined[(frozenset([layer]), False)] = roles[role]
 
-    Where the deck applies, its two implants are the known classes and the
-    spec's own selectors are not added: the deck is the richer statement of
-    the same classes, and a selector naming an implant *plus* another marker
-    would otherwise read as a second class on every correctly marked tap.
-    Everywhere else, only what the spec marks counts.
-    """
-    roles = _deck_tap_roles(tie, deck)
-    if roles is None:
-        return _spec_tap_classes(layout, top_cell, tie, tie_layers), None
-    classes: list[tuple[dict[str, Any], Any, str]] = []
-    described: dict[str, Any] = {}
-    for role, (marker, layer) in roles.items():
-        if layer is None:
-            described[role] = None
-            continue
-        described[role] = _descriptor("deck", marker, [layer])
-        classes.append((described[role], _region(layout, top_cell, layer), role))
-    return classes, described
+    # A conjunction requiring a deck implant refines that class. A union
+    # can still identify another class through its non-deck alternatives.
+    for (layers, intersect), descriptor in spec.items():
+        independent = layers - deck_layers
+        if independent and (not intersect or independent == layers):
+            combined.setdefault((independent, intersect), descriptor)
+
+    regions = {
+        key: _selector_region(layout, top_cell, *key)
+        for key in spec.keys() | combined.keys()
+    }
+    return _TapClasses(regions, spec, combined, roles)
 
 
 def _tap_nets(
@@ -203,19 +229,6 @@ def _tap_nets(
     return nets
 
 
-def _class_hits(
-    sites: Any, classes: list[tuple[dict[str, Any], Any, str]]
-) -> list[Any]:
-    """The known classes whose region overlaps the well's tap sites with
-    positive area -- an implant that merely touches a tap site's edge is
-    not under it."""
-    return [
-        (descriptor, role)
-        for descriptor, region, role in classes
-        if (sites & region).area() > 0
-    ]
-
-
 def _reached_names(
     well_poly: Any, well: Any, tap_nets: list[tuple[set[str], Any, Any]]
 ) -> set[str]:
@@ -223,7 +236,7 @@ def _reached_names(
     with positive area."""
     names: set[str] = set()
     for reached, polygons, bbox in tap_nets:
-        if well_poly.bbox().touches(bbox) and (polygons & well).area() > 0:
+        if well_poly.bbox().touches(bbox) and not (polygons & well).is_empty():
             names |= reached
     return names
 
@@ -232,8 +245,7 @@ def _well_disclosures(
     tie: dict[str, Any],
     well_poly: Any,
     sites: Any,
-    classes: list[tuple[dict[str, Any], Any, str]],
-    roles: dict[str, Any] | None,
+    classes: _TapClasses,
     tap_nets: list[tuple[set[str], Any, Any]],
     groups: dict[str, int],
 ) -> list[dict[str, Any]]:
@@ -247,24 +259,24 @@ def _well_disclosures(
         "id": work_id("erc.missing_tie", tie["name"]),
         "well_bbox": _bbox_dict(well_poly.bbox()),
     }
-    hits = _class_hits(sites, classes)
+    evidence, foreign = classes.evidence(sites)
     names = _reached_names(well_poly, kdb.Region(well_poly), tap_nets)
     entries: list[dict[str, Any]] = []
-    if roles is not None and any(role == "foreign" for _, role in hits):
+    if foreign:
         entries.append(
             {
                 **entry,
                 "reason": REASON_FOREIGN_TAP_CLASS,
-                "intended_tap_class": roles["intended"],
-                "foreign_tap_class": roles["foreign"],
+                "intended_tap_class": classes.roles["intended"],
+                "foreign_tap_class": classes.roles["foreign"],
             }
         )
-    if len(hits) >= 2:
+    if len(evidence) >= 2:
         entries.append(
             {
                 **entry,
                 "reason": REASON_DISTINCT_TAP_CLASSES,
-                "tap_classes": [descriptor for descriptor, _ in hits],
+                "tap_classes": evidence,
             }
         )
     if len({groups[name] for name in names}) >= 2:
@@ -308,7 +320,7 @@ def _tap_class_coverage(
       present, which is what makes the reported case -- a well with only a
       foreign tap -- visible.
     - ``distinct_tap_classes`` -- the sites overlap two or more *known*
-      classes: the deck's two implants where its model applies, otherwise
+      classes: the deck's implants where its model applies, and
       every ``tap_requires``/``tap_excludes`` set a ``ties[]`` entry declares
       on the same ``tap_layer`` (:func:`_known_tap_classes`). Only layers the
       deck or the spec names as tap-class markers are ever looked at.
@@ -332,15 +344,16 @@ def _tap_class_coverage(
     for tie in tie_layers:
         if tie["name"] in degenerate_ties or not _relies_on_dedicated_tap(tie):
             continue
-        classes, roles = _known_tap_classes(layout, top_cell, tie, tie_layers, deck)
+        classes = _known_tap_classes(layout, top_cell, tie, tie_layers, deck)
         tap_nets = _tap_nets(l2n, circuit, tie, groups)
+        # A substrate box can extend across a drawn well. Only the sites
+        # registered in the tie graph belong to this tie's conductor.
+        registered_sites = l2n.polygons_by_index(tie["tap_index"])
         for well_poly in tie["well_region"].merged().each():
-            sites = tie["tap_region"] & kdb.Region(well_poly)
-            if sites.area() > 0:
+            sites = registered_sites & kdb.Region(well_poly)
+            if not sites.is_empty():
                 entries.extend(
-                    _well_disclosures(
-                        tie, well_poly, sites, classes, roles, tap_nets, groups
-                    )
+                    _well_disclosures(tie, well_poly, sites, classes, tap_nets, groups)
                 )
     return sorted(
         entries,

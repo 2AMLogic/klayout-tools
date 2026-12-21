@@ -437,3 +437,39 @@ def test_a_skipped_tie_is_not_disclosed(tmp_path):
     assert [record["reason"] for record in report["erc_coverage"]["skipped"]] == [
         "degenerate_tap_declaration"
     ]
+
+
+@pytest.mark.parametrize("overlap", ["marker", "site", "reached_net"])
+def test_half_dbu_squared_overlap_counts_as_positive_area(tmp_path, overlap):
+    stream = _Stream()
+    stream.well(0, 0, 12, 6)
+    stream.tap(1, 1, 3, 3, "VSS", implants=())
+    triangle = kdb.Polygon(
+        [kdb.Point(2000, 2000), kdb.Point(2000, 2001), kdb.Point(2001, 2000)]
+    )
+    stream.top.shapes(stream.layout.layer(*PPLUS)).insert(triangle)
+    if overlap != "marker":
+        comp = stream.top.shapes(stream.layout.layer(*COMP))
+        comp.clear()
+        comp.insert(triangle)
+    expected = []
+    if overlap == "reached_net":
+        stream.tap(8, 1, 10, 3, "VDD", implants=())
+        expected.append(_entry(WIDE_WELL, "distinct_nets", nets=["VDD", "VSS"]))
+    expected.append(_foreign(WIDE_WELL))
+
+    report = _run(tmp_path, "triangle", stream, [_tie()], deck="gf180mcu")
+    assert _disclosed(report) == expected
+
+
+def test_ineffective_exclusion_keeps_dedicated_tie_checked(tmp_path):
+    report = _run(
+        tmp_path,
+        "absent_exclusion",
+        _foreign_only(),
+        [_tie(tap_excludes=["61/0"])],
+        deck="gf180mcu",
+    )
+    assert TIE_ID in report["erc_coverage"]["checked"]
+    assert report["erc_coverage"]["skipped"] == []
+    assert _disclosed(report) == [_foreign()]
