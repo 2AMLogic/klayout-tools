@@ -151,6 +151,22 @@ _COMPLETENESS_RE = re.compile(
     r"KLT_ROUTING_COMPLETENESS signal_nets=(\d+) unrouted=(\d+)"
 )
 
+#: One multi-terminal signal net without a routed wire (issue #10154): its
+#: OpenDB id, then its name as the rest of the line -- a DEF name may hold
+#: any non-blank character.
+_WIRELESS_NET_RE = re.compile(r"KLT_WIRELESS_NET (\d+) ([^\n]*)")
+#: One terminal of such a net -- ``I<id>`` on a placed instance, ``B<id>`` a
+#: top-level pin -- followed by its placed routing-layer shapes, five tokens
+#: each: layer name, then ``x1 y1 x2 y2`` in database units.
+_WIRELESS_TERMINAL_RE = re.compile(r"KLT_WIRELESS_TERMINAL (\d+) ([IB]\d+)([^\n]*)")
+_PIN_SHAPES_UNAVAILABLE_RE = re.compile(r"KLT_PIN_SHAPES_UNAVAILABLE ([^\n]*)")
+#: ``abutted_nets`` names at most this many nets, in the engine's net order.
+ABUTTED_NETS_TOP_N = 20
+
+#: One placed routing-layer shape of a terminal: ``(layer, x1, y1, x2, y2)``
+#: in database units.
+PinShape = tuple[str, int, int, int, int]
+
 # One row of `global_route -verbose`'s "[INFO GRT-0096] Final congestion
 # report:" table (verified live, OpenROAD 26Q3-1510-g6cb3f2b704):
 #   met1   2811   695   24.72%   0 /  0 /  0
@@ -177,43 +193,201 @@ _NO_CONGESTION_REPORT = (
     "no congestion violations"
 )
 _NO_PARTIAL_ROUTE_CHECK = "Final-stream pin connectivity has not been checked."
+_NO_PIN_SHAPES = (
+    "the engine did not report the placed pin shapes of its nets without a routed wire"
+)
+
+# Helpers the completeness Tcl declares (issue #10154). Each corner of an
+# instance pin box is transformed, read and deleted in turn: in OpenROAD
+# 26Q3-1510-g6cb3f2b704 a second ``odb::Point new`` corrupts the first.
+_PIN_SHAPES_TCL = r"""
+proc klt_placed_rect {xf x1 y1 x2 y2} {
+  set p [odb::Point new $x1 $y1]
+  $xf apply $p
+  set ax [$p getX]
+  set ay [$p getY]
+  $p -delete
+  set p [odb::Point new $x2 $y2]
+  $xf apply $p
+  set bx [$p getX]
+  set by [$p getY]
+  $p -delete
+  return [list [expr {min($ax, $bx)}] [expr {min($ay, $by)}] \
+    [expr {max($ax, $bx)}] [expr {max($ay, $by)}]]
+}
+proc klt_routing_shapes {boxes xf} {
+  set shapes {}
+  foreach box $boxes {
+    set layer [$box getTechLayer]
+    if {$layer eq "NULL" || [$layer getType] ne "ROUTING"} continue
+    if {$xf eq {}} {
+      set rect [list [$box xMin] [$box yMin] [$box xMax] [$box yMax]]
+    } else {
+      set rect [klt_placed_rect $xf [$box xMin] [$box yMin] [$box xMax] [$box yMax]]
+    }
+    lappend shapes [$layer getName] {*}$rect
+  }
+  return $shapes
+}
+proc klt_wireless_shapes {net} {
+  puts "KLT_WIRELESS_NET [$net getId] [$net getName]"
+  foreach iterm [$net getITerms] {
+    set boxes {}
+    foreach mpin [[$iterm getMTerm] getMPins] { lappend boxes {*}[$mpin getGeometry] }
+    set shapes [klt_routing_shapes $boxes [[$iterm getInst] getTransform]]
+    puts "KLT_WIRELESS_TERMINAL [$net getId] I[$iterm getId] $shapes"
+  }
+  foreach bterm [$net getBTerms] {
+    set boxes {}
+    foreach bpin [$bterm getBPins] { lappend boxes {*}[$bpin getBoxes] }
+    set shapes [klt_routing_shapes $boxes {}]
+    puts "KLT_WIRELESS_TERMINAL [$net getId] B[$bterm getId] $shapes"
+  }
+}
+"""
 
 
 def routing_completeness_lines() -> list[str]:
     """Tcl run after the final ``detailed_route``: count signal nets with two
-    or more terminals and how many of them carry no routed wire at all."""
+    or more terminals and how many of them carry no routed wire at all.
+
+    Each wireless net is then listed with its terminals' placed routing-layer
+    pin shapes (issue #10154), so :func:`parse_routing_completeness` can tell
+    a net whose terminals meet by pin contact from a genuinely open one.
+    OpenDB is read directly: an instance pin's ``dbMPin`` boxes through the
+    instance transform, a top-level pin's ``dbBPin`` boxes as placed. A
+    failure to read the shapes is reported inside the block instead of
+    failing the route stage."""
     return [
         f'puts "{ROUTING_COMPLETENESS_BEGIN}"',
         "set klt_block [ord::get_db_block]",
         "set klt_total 0",
         "set klt_unrouted 0",
+        "set klt_error {}",
+        *_PIN_SHAPES_TCL.strip("\n").splitlines(),
         "foreach klt_net [$klt_block getNets] {",
         '  if {[$klt_net getSigType] ne "SIGNAL"} continue',
         "  set klt_pins [expr {[llength [$klt_net getITerms]]"
         " + [llength [$klt_net getBTerms]]}]",
         "  if {$klt_pins < 2} continue",
         "  incr klt_total",
-        '  if {[$klt_net getWire] eq "NULL"} { incr klt_unrouted }',
+        '  if {[$klt_net getWire] ne "NULL"} continue',
+        "  incr klt_unrouted",
+        "  if {$klt_error ne {}} continue",
+        "  if {[catch {klt_wireless_shapes $klt_net} klt_msg]} {",
+        "    set klt_error $klt_msg",
+        '    set klt_msg [string range [string map [list "\\n" " " "\\r" ""]'
+        " $klt_msg] 0 299]",
+        '    puts "KLT_PIN_SHAPES_UNAVAILABLE $klt_msg"',
+        "  }",
         "}",
         'puts "KLT_ROUTING_COMPLETENESS signal_nets=$klt_total unrouted=$klt_unrouted"',
         f'puts "{ROUTING_COMPLETENESS_END}"',
     ]
 
 
-def parse_routing_completeness(stdout: str) -> dict[str, int] | None:
-    """``{"signal_net_count", "unrouted_net_count"}`` from the marker-delimited
-    block, or ``None`` when it is missing (never a defensive ``0``)."""
+def _pin_contact(first: PinShape, second: PinShape) -> bool:
+    """Same routing layer with overlapping area or a shared edge. Shapes
+    meeting at a corner alone are not connected."""
+    if first[0] != second[0]:
+        return False
+    width = min(first[3], second[3]) - max(first[1], second[1])
+    height = min(first[4], second[4]) - max(first[2], second[2])
+    return width >= 0 and height >= 0 and (width > 0 or height > 0)
+
+
+def pin_contact_groups(terminals: dict[str, list[PinShape]]) -> int:
+    """Number of groups a net's terminals split into when two terminals
+    belong together as soon as any of their shapes make pin contact. Every
+    shape of one terminal is that terminal, whatever its layer."""
+    parent = {term: term for term in terminals}
+
+    def root(term: str) -> str:
+        while parent[term] != term:
+            term = parent[term]
+        return term
+
+    names = list(terminals)
+    for index, first in enumerate(names):
+        for second in names[index + 1 :]:
+            if any(
+                _pin_contact(mine, theirs)
+                for mine in terminals[first]
+                for theirs in terminals[second]
+            ):
+                parent[root(second)] = root(first)
+    return len({root(term) for term in names})
+
+
+def _wireless_terminals(block: str) -> dict[int, dict[str, list[PinShape]]] | None:
+    """Every terminal shape record in ``block``, keyed by net then terminal;
+    ``None`` when one is malformed."""
+    nets: dict[int, dict[str, list[PinShape]]] = {}
+    for match in _WIRELESS_TERMINAL_RE.finditer(block):
+        tokens = match[3].split()
+        if len(tokens) % 5:
+            return None
+        shapes: list[PinShape] = []
+        try:
+            for i in range(0, len(tokens), 5):
+                x1, y1, x2, y2 = (int(v) for v in tokens[i + 1 : i + 5])
+                shapes.append((tokens[i], x1, y1, x2, y2))
+        except ValueError:
+            return None
+        nets.setdefault(int(match[1]), {}).setdefault(match[2], []).extend(shapes)
+    return nets
+
+
+def parse_routing_completeness(stdout: str) -> dict[str, Any] | None:
+    """``{"signal_net_count", "unrouted_net_count", "abutted_net_count",
+    "abutted_nets", "abutment_reason"}`` from the marker-delimited block, or
+    ``None`` when it is missing (never a defensive ``0``).
+
+    ``unrouted_net_count`` leaves out the nets whose terminals form one
+    group through same-layer pin contact, which ``abutted_net_count`` and
+    the capped ``abutted_nets`` name instead: a router adds no wire where
+    abutting pins already connect (issue #10154). A net still counts
+    towards ``signal_net_count`` either way. Without a readable pin-shape
+    record the measurement is unavailable -- both fields ``None`` and
+    ``abutment_reason`` saying why -- and every wireless net stays unrouted."""
     try:
         start = stdout.index(ROUTING_COMPLETENESS_BEGIN)
         stop = stdout.index(ROUTING_COMPLETENESS_END, start)
     except ValueError:
         return None
-    match = _COMPLETENESS_RE.search(stdout[start:stop])
+    block = stdout[start:stop]
+    match = _COMPLETENESS_RE.search(block)
     if match is None:
         return None
+    total, wireless = int(match.group(1)), int(match.group(2))
+    names = {int(m[1]): m[2].strip() for m in _WIRELESS_NET_RE.finditer(block)}
+    terminals = _wireless_terminals(block)
+    failure = _PIN_SHAPES_UNAVAILABLE_RE.search(block)
+    reason = None
+    if failure is not None:
+        reason = (
+            f"OpenROAD could not read placed pin shapes: {failure.group(1).strip()}"
+        )
+    elif terminals is None:
+        reason = "the engine's placed pin shape records are malformed"
+    elif wireless and len(names) != wireless:
+        reason = _NO_PIN_SHAPES
+    abutted: list[str] | None = None
+    if reason is None:
+        assert terminals is not None
+        abutted = [
+            name
+            for net_id, name in names.items()
+            if pin_contact_groups(terminals.get(net_id, {})) == 1
+        ]
     return {
-        "signal_net_count": int(match.group(1)),
-        "unrouted_net_count": int(match.group(2)),
+        "signal_net_count": total,
+        "unrouted_net_count": wireless - len(abutted)
+        if abutted is not None
+        else wireless,
+        "abutted_net_count": None if abutted is None else len(abutted),
+        "abutted_nets": None if abutted is None else abutted[:ABUTTED_NETS_TOP_N],
+        "abutment_reason": reason,
     }
 
 
@@ -422,7 +596,7 @@ def _iteration_series(metrics: dict[str, Any], prefix: str) -> list[int]:
 def build_congestion(
     *,
     global_route: dict[str, Any] | None,
-    completeness: dict[str, int] | None,
+    completeness: dict[str, Any] | None,
     placement: dict[str, Any],
     detailed: dict[str, Any],
     overflow: dict[str, Any] | None = None,
@@ -435,7 +609,9 @@ def build_congestion(
     worst-N ``overflow_regions`` list, the full-population
     ``overflow_by_region`` aggregates and the ``blocked_gcell_segments``
     diagnostic (issue #10002), all ``null`` (same reason) when no report was
-    produced."""
+    produced. ``completeness.abutted_net_count``/``abutted_nets`` (issue
+    #10154) count the wireless nets whose terminals meet by pin contact and
+    are ``null`` when the engine reported no placed pin shapes."""
     reasons: dict[str, str] = {}
     gr_keys = (
         "total_overflow",
@@ -483,11 +659,19 @@ def build_congestion(
         "unrouted_net_count": None
         if completeness is None
         else completeness["unrouted_net_count"],
+        "abutted_net_count": (completeness or {}).get("abutted_net_count"),
+        "abutted_nets": (completeness or {}).get("abutted_nets"),
         "partially_routed_net_count": None,
     }
     if completeness is None:
         reasons["completeness.signal_net_count"] = _NOT_REPORTED
         reasons["completeness.unrouted_net_count"] = _NOT_REPORTED
+        reasons["completeness.abutted_net_count"] = _NOT_REPORTED
+        reasons["completeness.abutted_nets"] = _NOT_REPORTED
+    elif comp["abutted_net_count"] is None:
+        reason = completeness.get("abutment_reason") or _NO_PIN_SHAPES
+        reasons["completeness.abutted_net_count"] = reason
+        reasons["completeness.abutted_nets"] = reason
     reasons["completeness.partially_routed_net_count"] = _NO_PARTIAL_ROUTE_CHECK
 
     return {
