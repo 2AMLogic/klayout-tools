@@ -115,6 +115,15 @@ def list_fleet_jobs(
         )
     except SimError as exc:
         raise SimError(str(exc), code=exc.code or _UNREADABLE) from exc
+    return read_fleet_inventory(config, runner=runner)
+
+
+def read_fleet_inventory(
+    config: sim_batch.BatchConfig,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> dict:
+    """Read live instances using an already resolved batch destination."""
     argv = [config.provision_script, "status", "--json", "--profile", config.profile]
     if config.region:
         argv.extend(["--region", config.region])
