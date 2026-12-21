@@ -305,6 +305,7 @@ from .extract_mom_crosscheck import (
     _mom_ground_entry_for_crosscheck as _mom_ground_entry_for_crosscheck,
 )
 from .extract_mos_capacitor import _resolve_mos_capacitors
+from .extract_net_locations import extracted_netlist
 from .extract_net_renames import (
     LvsNetNames,
     apply_lvs_net_names,
@@ -2264,6 +2265,7 @@ def run_extract(
     unsupported_devices: list[dict[str, Any]] = []
     probe_results: list[dict[str, Any]] = []
     dotted_renames: list[tuple[str, str, str]] = []
+    extractors: list[kdb.LayoutToNetlist] = []
 
     (
         netlist,
@@ -2327,6 +2329,7 @@ def run_extract(
         probes=probes,
         probe_results=probe_results,
         dotted_renames_out=dotted_renames,
+        extractor_out=extractors,
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
     )
@@ -3213,6 +3216,7 @@ def extract_netlist_from_layout(
     net_locations: LayoutNetLocations | None = None,
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3237,6 +3241,10 @@ def extract_netlist_from_layout(
     for the 17-tuple slots (including ``net_label_positions`` #1540,
     ``device_instance_paths`` #1666, ``def_pin_promotion`` #2473,
     ``substrate_spreading`` #2561, and ``pin_renames`` #2854).
+
+    Pass a list via ``extractor_out`` to borrow the native netlist. Keep the
+    list alive while using the netlist or its children. Omitting the list
+    returns an independently owned netlist.
 
     ``abstract_cell_patterns``/``abstract_cell_lef_paths`` (the
     ``--abstract-cells``/``--abstract-cell-lef`` flags, issue #620): when
@@ -3617,6 +3625,7 @@ def extract_netlist_from_layout(
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
         net_locations=net_locations,
+        extractor_out=extractor_out,
         ignore_devices_in_cells=ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells_out,
     )
@@ -5108,6 +5117,7 @@ def _extract_netlist(
     net_locations: LayoutNetLocations | None = None,
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -7388,28 +7398,19 @@ def _extract_netlist(
     # API (only `layout`'s own static instance tree plus each device's own
     # `trans`), so it is computed straight from the same final top circuit,
     # read back exactly as `run_extract`'s own `_describe_devices` call will.
-    # `Device.id()` survives the `netlist.dup()` below unchanged (KLayout
-    # preserves per-device ids across a netlist duplication), so this
-    # mapping keys correctly against the devices `run_extract` later reads
-    # from the duplicated netlist.
+    # KLayout preserves device ids when a caller requests a detached copy.
     device_instance_paths = (
         _device_instance_paths(top_cell, final_circuit_for_labels)
         if final_circuit_for_labels is not None
         else {}
     )
 
-    # Issue #9502: hand `l2n` to the caller's handle before the release
-    # described below, so `klt lvs` can read net shapes back after its
-    # compare (see `LayoutNetLocations`).
+    # LVS reads shapes from this extractor after the compare (#9502).
     if net_locations is not None:
         net_locations.bind(l2n, deck)
 
-    # `l2n` (and the Region/Texts objects it owns) would otherwise be
-    # garbage-collected once this function returns, which invalidates the
-    # netlist it produced (KLayout raises on subsequent use) -- `dup()`
-    # detaches an independently-owned copy.
     return (
-        netlist.dup(),
+        extracted_netlist(l2n, extractor_out),
         warnings,
         parasitic_nets,
         black_box_regions,
@@ -7523,10 +7524,9 @@ def _device_instance_paths(
     the device-level analogue of what ``nets[].label_positions_um``/
     ``pin_index`` (issue #1540) already does for nets.
 
-    Keyed by ``device.id()`` rather than by device index/name so it survives
-    an intervening ``kdb.Netlist.dup()`` unchanged (verified: ``dup()``
-    preserves every device's ``id()``) -- the same "resolve by object id, not
-    by position or name" convention ``net_id``/``pin_index`` already follow.
+    Keyed by ``device.id()`` rather than by device index/name -- the same
+    "resolve by object id, not by position or name" convention
+    ``net_id``/``pin_index`` already follow.
     A device with an empty resolved path (see
     :func:`_instance_path_for_point`'s docstring) is simply absent from the
     returned mapping.

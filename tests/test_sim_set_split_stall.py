@@ -393,13 +393,19 @@ def test_queued_split_shard_never_submits_after_set_returns(
 def test_closure_during_upload_accounts_for_every_published_job(
     tmp_path, monkeypatch, capsys, retries, in_flight
 ):
+    """The scheduler's stall scan stays closed until one shard's upload is
+    parked at ``in_flight`` and the other shard's launch transport has recorded
+    its job id (#10094), so the member closes only after that launch is
+    admitted however slowly the runner gets there."""
     release = threading.Event()
     both_uploading = threading.Barrier(2, timeout=5)
     blocked = threading.Event()
+    launch_recorded = threading.Event()
     finished = threading.Event()
     published = []
     launches = []
     run_one = sim_set._run_one
+    scan = sim_set_runtime._ShardTracker.scan_stall
 
     def member(*args, **kwargs):
         try:
@@ -407,9 +413,14 @@ def test_closure_during_upload_accounts_for_every_published_job(
         finally:
             finished.set()
 
+    def scan_after_launch(tracker, *args):
+        return scan(tracker, *args) if launch_recorded.is_set() else None
+
     def transport(argv, timeout):
         if argv[1] == "launch":
             launches.append(argv[3])
+            assert blocked.wait(5)
+            launch_recorded.set()
             assert release.wait(5)
             return fake_completed(returncode=75, stderr="capacity refused")
         if "--only-show-errors" in argv:
@@ -423,6 +434,7 @@ def test_closure_during_upload_accounts_for_every_published_job(
             return fake_completed()
         return deck_fleet_read(argv, {})
 
+    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", scan_after_launch)
     monkeypatch.setattr(sim_set, "_run_one", member)
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.005)
     monkeypatch.setattr(sim_set_runtime, "STALL_RETRY_GRACE_S", BUDGET_S)

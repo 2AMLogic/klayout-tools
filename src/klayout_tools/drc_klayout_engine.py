@@ -32,7 +32,6 @@ from typing import Any
 from . import env_provenance, env_provenance_repo
 from ._drc_gf180_3lm import prelude_files
 from ._layout import load_layout, select_top_cells
-from ._provenance import build_provenance
 from .coverage import coverage_rollup, rollup_status
 from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
 from .drc_deck_includes import _deck_script_files as _deck_script_files
@@ -43,6 +42,7 @@ from .drc_klayout_abort import _klayout_deck_error_lines as _klayout_deck_error_
 from .drc_klayout_abort import deck_abort_info
 from .drc_klayout_app import (
     _klayout_environment,
+    _klayout_provenance,
     _preflight_klayout_version,
     _resolve_klayout_executable,
     _warn_binary_mismatch,
@@ -377,15 +377,13 @@ def run_drc_klayout_engine(
                     envelope["details"] = {**details, "deck_selection": selection}
                 raise
 
-            provenance = build_provenance(
-                deck_name=os.path.basename(deck_file),
-                deck_path=deck_file,
+            provenance = _klayout_provenance(
+                deck_file=deck_file,
                 pdk=pdk_info,
                 input_path=path,
-                deck_options=deck_vars,
-                include_klayout_version_mismatch=True,
-                klayout_version_override=klayout_app_version,
-                klayout_version_override_active=True,
+                deck_vars=deck_vars,
+                klayout_app_version=klayout_app_version,
+                klayout_binary=klayout_binary,
             )
             _with_deck_tree(provenance, deck_file, native_deck)
             _warn_binary_mismatch(provenance)

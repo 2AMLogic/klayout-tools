@@ -481,3 +481,20 @@ def without_script_lines(lines: list[str], index: int) -> list[str]:
         for line in lines
         if not line.endswith(tag) and not line.startswith("write_sdf ")
     ]
+
+
+def multicycle_session_lines(
+    block: list[str] | None, parasitics: list[str]
+) -> list[str]:
+    """``multicycle_lines``' ``measure`` ``block`` around a session's
+    ``parasitics`` (issue #10097). When they read a SPEF, the resolution and
+    tagged pairs stay ahead of ``read_spef`` -- the delay fingerprints need
+    the applied exceptions -- and the measurement (:data:`MCP_BEGIN` on)
+    follows it, so the recorded slack sees the parasitics every other report
+    does. Without a SPEF the whole block keeps its place ahead of them."""
+    block = block or []
+    if not any(line.startswith("read_spef ") for line in parasitics):
+        return [*block, *parasitics]
+    marker = f'puts "{MCP_BEGIN}"'
+    begin = block.index(marker) if marker in block else len(block)
+    return [*block[:begin], *parasitics, *block[begin:]]

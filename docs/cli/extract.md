@@ -1297,6 +1297,12 @@ two things let a caller tell a slow run from a hang and budget the step:
   `unmodeled_marker_diagnostic` (the #3858 prose-only marker scan),
   `parasitics_inject` (building the parasitics report and injecting the R/C
   elements into the netlist, issue #5716; present only with `--parasitics`),
+  `netlist_spellings` (the scratch write that reads the writer's node
+  spellings back before the deck is opened, issue #9279 -- once for a kept
+  deck and once more with `--parasitics`, to name the report's nodes; absent
+  under `--no-netlist` without `--parasitics`),
+  `netlist_copy` (only when a library caller requests an independently owned
+  netlist by omitting `extractor_out` from `extract_netlist_from_layout`),
   `netlist_write` (includes the temporary deck under `--no-netlist`),
   `netlist_hash` (raw-file SHA-256, or temporary deck cleanup), and
   `netlist_normalized_hash` (the numbering-independent

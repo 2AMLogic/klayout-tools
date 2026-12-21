@@ -374,6 +374,7 @@ def test_crosscheck_envelope_validates_with_real_reports(tmp_path, monkeypatch):
     import klayout_tools.drc_klayout_engine as engine_module
     from helpers.subprocess_fakes import fake_completed
 
+    monkeypatch.delenv("KLT_KLAYOUT_BINARY", raising=False)
     real_run = subprocess.run
 
     def fake_run(cmd, *args, **kw):
@@ -394,7 +395,12 @@ def test_crosscheck_envelope_validates_with_real_reports(tmp_path, monkeypatch):
         str(deck),
         native_kwargs={"allow_missing_host_tools": True},
     )
-    assert out["reports"]["native"]["engine"] == "klayout"
+    native = out["reports"]["native"]
+    assert native["engine"] == "klayout"
+    # Issue #8133: the embedded native verdict says which input selected the
+    # application (`path`: no flag, no variable); the curated report omits it.
+    assert native["provenance"]["klayout_binary_source"] == "path"
+    assert "klayout_binary_source" not in out["reports"]["curated"]["provenance"]
     # Real decks and no sky130 mapping group: never an agreement, and the
     # reason names the empty mapping (schema-validated below with `reason`
     # present, issue #5720).
