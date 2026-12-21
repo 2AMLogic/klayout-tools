@@ -2519,7 +2519,7 @@ Recommended workaround, each a downstream decision:
   that is congested on its legal resources. Relieving that congestion comes
   first; the blocked segments follow it.
 
-See `tests/test_place_and_route_blocked_gcell_live.py`.
+See `tests/test_place_and_route_blocked_gcell_sram_live.py`.
 
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
 
