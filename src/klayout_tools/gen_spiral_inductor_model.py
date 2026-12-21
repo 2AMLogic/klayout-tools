@@ -1,4 +1,5 @@
-"""Electrical estimates for the ``spiral_inductor`` generator (issue #10068).
+"""Electrical estimates for the ``spiral_inductor`` generator (issues #10068,
+#10069).
 
 The inductance estimate is the *modified Wheeler* expression of Mohan, del
 Mar Hershenson, Boyd and Lee, "Simple Accurate Expressions for Planar Spiral
@@ -73,6 +74,33 @@ _RESISTANCE_ASSUMPTIONS = [
     "(the most resistive reading when several tech LEFs declare it) times "
     "the winding's squares, centreline length over width",
     "the via landing's resistance, contact resistance at the terminals and "
+    "current crowding at the corners are not modelled",
+]
+
+#: The symmetric winding is estimated half by half: the halves are rectangle
+#: spirals, which the published fit does not cover, and it deliberately leaves
+#: out their mutual coupling.
+_SYMMETRIC_INDUCTANCE_ASSUMPTIONS = [
+    _INDUCTANCE_ASSUMPTIONS[0],
+    "the modified Wheeler fit approximates each rectangular half-winding "
+    "using the coefficients for the selected shape and turns per half",
+    "d_out is the mean side length of a nominal rectangle spanning one "
+    "half-winding's width and the full cell height down to the terminal edge, "
+    "including the space below the winding polygon",
+    "d_in is the mean side length after insetting that rectangle on each edge "
+    "by width_um + (turns - 1) * (width_um + spacing_um)",
+    "value_nh is twice the isolated half-winding estimate for the PLUS-to-MINUS "
+    "series path, omitting mutual coupling; half_value_nh is the isolated "
+    "PLUS-to-CT half-winding estimate with MINUS open",
+    "the inductance estimate omits the bridge, outer leads and tap lead",
+]
+
+_SYMMETRIC_RESISTANCE_ASSUMPTIONS = [
+    *_RESISTANCE_ASSUMPTIONS[:1],
+    "squares are counted along the terminal paths from landing to landing: "
+    "both half-windings on the winding metal, both outer leads and the whole "
+    "bridge on the metal below; the CT lead is reported on its own",
+    "the via landings' resistance, contact resistance at the terminals and "
     "current crowding at the corners are not modelled",
 ]
 
@@ -160,31 +188,19 @@ def inductor_report(
     libs_ref: str | None,
 ) -> dict[str, Any]:
     """The response's ``inductor`` block: geometry, the modified-Wheeler
-    inductance and the sheet-resistance estimate, with their assumptions."""
+    inductance and the sheet-resistance estimate, each with its assumptions
+    and the terminal pair it describes."""
     shape, turns = params["shape"], float(params["turns"])
     width, spacing = params["width_um"], params["spacing_um"]
     outer = params["outer_diameter_um"]
-    inner = layout["inner_diameter_um"]
     names = lef_metal_names(family)
     winding_rs = sheet_resistance_ohm_per_sq(libs_ref, names[winding - 1])
     underpass_rs = sheet_resistance_ohm_per_sq(libs_ref, names[underpass - 1])
-    length = polyline_length(layout["centreline"])
-    underpass_length = layout["via_centre"][1] - layout["minus"][1]
-    winding_r = (
-        _squares(length, width) * winding_rs["value"]
-        if winding_rs["value"] is not None
-        else None
-    )
-    underpass_r = (
-        _squares(underpass_length, width) * underpass_rs["value"]
-        if underpass_rs["value"] is not None
-        else None
-    )
-    return {
+    report: dict[str, Any] = {
+        "topology": layout.get("topology", "single"),
         "shape": shape,
         "turns": turns,
         "outer_diameter_um": outer,
-        "inner_diameter_um": inner,
         "width_um": width,
         "spacing_um": spacing,
         "corner_cut_um": layout["corner_cut_um"],
@@ -196,28 +212,15 @@ def inductor_report(
         "via_layer": _layer_ref(rules.via),
         "via_cuts_per_side": layout["via_cuts_per_side"],
         "via_cut_um": rules.via_cut_um,
-        "centreline_length_um": length,
-        "underpass_length_um": underpass_length,
-        "winding_area_um2": polygon_area(layout["winding"]),
-        "underpass_area_um2": polygon_area(layout["underpass"]),
         "inductance": {
             "method": "modified_wheeler",
-            "value_nh": modified_wheeler_nh(shape, turns, outer, inner),
             "k1": WHEELER_COEFFICIENTS[shape][0],
             "k2": WHEELER_COEFFICIENTS[shape][1],
             "reference": MOHAN_REFERENCE,
-            "assumptions": _INDUCTANCE_ASSUMPTIONS,
         },
         "series_resistance": {
             "winding_sheet_resistance_ohm_per_sq": winding_rs["value"],
             "underpass_sheet_resistance_ohm_per_sq": underpass_rs["value"],
-            "winding_ohm": winding_r,
-            "underpass_ohm": underpass_r,
-            "total_ohm": (
-                winding_r + underpass_r
-                if winding_r is not None and underpass_r is not None
-                else None
-            ),
             "sheet_resistance_sources": sorted(
                 set(winding_rs["sources"]) | set(underpass_rs["sources"])
             ),
@@ -226,6 +229,181 @@ def inductor_report(
                 underpass_rs["agrees"],
             ],
             "note": winding_rs["note"] or underpass_rs["note"],
-            "assumptions": _RESISTANCE_ASSUMPTIONS,
         },
     }
+    if report["topology"] == "symmetric_ct":
+        _describe_symmetric(
+            report,
+            layout,
+            shape,
+            turns,
+            width,
+            winding_rs["value"],
+            underpass_rs["value"],
+        )
+    else:
+        _describe_single(
+            report,
+            layout,
+            shape,
+            turns,
+            width,
+            outer,
+            winding_rs["value"],
+            underpass_rs["value"],
+        )
+    return report
+
+
+def _resistance(
+    report: dict[str, Any],
+    winding_ohm: float | None,
+    underpass_ohm: float | None,
+    **extra: Any,
+) -> float | None:
+    """Store the resistance figures; ``total_ohm`` is the PLUS-to-MINUS path."""
+    total = (
+        winding_ohm + underpass_ohm
+        if winding_ohm is not None and underpass_ohm is not None
+        else None
+    )
+    report["series_resistance"].update(
+        {
+            "winding_ohm": winding_ohm,
+            "underpass_ohm": underpass_ohm,
+            "total_ohm": total,
+            **extra,
+        }
+    )
+    return total
+
+
+def _ohm(squares: float, sheet: float | None) -> float | None:
+    return None if sheet is None else squares * sheet
+
+
+def _describe_single(
+    report: dict[str, Any],
+    layout: dict[str, Any],
+    shape: str,
+    turns: float,
+    width: float,
+    outer: float,
+    winding_sheet: float | None,
+    underpass_sheet: float | None,
+) -> None:
+    """The single-ended reading (issue #10068): one winding, PLUS to MINUS."""
+    inner = layout["inner_diameter_um"]
+    length = polyline_length(layout["centreline"])
+    underpass_length = layout["via_centre"][1] - layout["minus"][1]
+    report.update(
+        {
+            "inner_diameter_um": inner,
+            "centreline_length_um": length,
+            "underpass_length_um": underpass_length,
+            "winding_area_um2": polygon_area(layout["winding"]),
+            "underpass_area_um2": polygon_area(layout["underpass"]),
+        }
+    )
+    report["inductance"].update(
+        {
+            "describes": "PLUS terminal to MINUS terminal: the whole winding",
+            "value_nh": modified_wheeler_nh(shape, turns, outer, inner),
+            "assumptions": _INDUCTANCE_ASSUMPTIONS,
+        }
+    )
+    _resistance(
+        report,
+        _ohm(_squares(length, width), winding_sheet),
+        _ohm(_squares(underpass_length, width), underpass_sheet),
+        describes={"total_ohm": "PLUS terminal to MINUS terminal"},
+        assumptions=_RESISTANCE_ASSUMPTIONS,
+    )
+
+
+def _describe_symmetric(
+    report: dict[str, Any],
+    layout: dict[str, Any],
+    shape: str,
+    turns: float,
+    width: float,
+    winding_sheet: float | None,
+    underpass_sheet: float | None,
+) -> None:
+    """The symmetric reading (issue #10069): two equal half-windings in
+    series through the centre landing, each estimated on its nominal rectangle.
+    ``total_ohm`` is that series path; the tap lead, which only the
+    terminal-to-tap path uses, is ``tap_lead_ohm``."""
+    segments = layout["segments"]
+    half_outer = sum(layout["half_outer_um"]) / 2.0
+    half_inner = sum(layout["half_inner_um"]) / 2.0
+    half = modified_wheeler_nh(shape, turns, half_outer, half_inner)
+    half_length = layout["half_length_um"]
+    report.update(
+        {
+            "inner_diameter_um": half_inner,
+            "centreline_length_um": 2 * half_length,
+            "half_length_um": half_length,
+            "underpass_length_um": 2 * segments["outer_lead_um"]
+            + 2 * segments["bridge_um"],
+            "segments": segments,
+            "landings": {name: list(at) for name, at in layout["landings"].items()},
+            "paths": {
+                "series": {
+                    "length_um": 2 * half_length,
+                    "describes": "PLUS terminal to MINUS terminal through the "
+                    "centre landing, outer leads and the bridge included; the "
+                    "CT lead is not on this path",
+                },
+                "half": {
+                    "length_um": half_length,
+                    "describes": "PLUS terminal to the centre landing; the MINUS "
+                    "half is its mirror image, the same length. Add "
+                    "segments.tap_lead_um to reach the CT terminal",
+                },
+            },
+            "winding_area_um2": sum(polygon_area(o) for o in layout["winding_shapes"]),
+            "underpass_area_um2": sum(
+                polygon_area(o) for o in layout["underpass_shapes"]
+            ),
+        }
+    )
+    report["inductance"].update(
+        {
+            "describes": "series PLUS-to-MINUS through CT: twice one half-winding "
+            "estimated alone",
+            "value_nh": 2 * half,
+            "half_value_nh": half,
+            "turns_per_half": turns,
+            "half_outer_diameter_um": half_outer,
+            "half_inner_diameter_um": half_inner,
+            "assumptions": _SYMMETRIC_INDUCTANCE_ASSUMPTIONS,
+        }
+    )
+    winding_ohm = _ohm(_squares(2 * segments["half_winding_um"], width), winding_sheet)
+    underpass_ohm = _ohm(
+        _squares(2 * segments["outer_lead_um"] + 2 * segments["bridge_um"], width),
+        underpass_sheet,
+    )
+    tap_ohm = _ohm(_squares(segments["tap_lead_um"], width), winding_sheet)
+    total = _resistance(
+        report,
+        winding_ohm,
+        underpass_ohm,
+        tap_lead_ohm=tap_ohm,
+        describes={
+            "total_ohm": "PLUS terminal to MINUS terminal through the centre "
+            "landing, leads and bridge included; the CT lead is not on this path",
+            "half_ohm": "PLUS terminal to CT terminal (the MINUS half is equal "
+            "by symmetry): half the series path plus the CT lead",
+            "winding_ohm": "both half-windings on the winding metal, landing to "
+            "landing",
+            "underpass_ohm": "both outer leads and the whole bridge on the metal below",
+            "tap_lead_ohm": "the CT lead on the winding metal, from the centre "
+            "landing to the CT terminal",
+        },
+        assumptions=_SYMMETRIC_RESISTANCE_ASSUMPTIONS,
+    )
+    report["series_resistance"]["half_ohm"] = (
+        None if total is None else total / 2 + (tap_ohm or 0.0)
+    )

@@ -130,7 +130,9 @@ def test_undeclared_tie_net_tapping_the_shorted_body_changes_no_finding(tmp_path
     and changes nothing else: every finding is the two-tie run's byte for
     byte (``body.ties`` still names the declared pair's ties only), there is
     no ``substrate_declared_joins`` entry, and ``erc_coverage`` gains only the
-    primary step's own ``erc.missing_tie`` id for the new tie."""
+    primary step's own ``erc.missing_tie`` id for the new tie -- plus, since
+    issue #10122, the ``tap_class_coverage`` entries for the well it shares,
+    the same evidence under the new tie's own id."""
     layout, top = _two_rails()
     _rail(layout, top, 10, "MID")
     two = _run(tmp_path, layout, _spec(_three_ties()[:2]), stem="two")
@@ -144,6 +146,11 @@ def test_undeclared_tie_net_tapping_the_shorted_body_changes_no_finding(tmp_path
     coverage = copy.deepcopy(three["erc_coverage"])
     for key in ("checked", "checked_by_well_assertion"):
         coverage[key].remove('erc.missing_tie:["p3"]')
+    coverage["tap_class_coverage"] = [
+        entry
+        for entry in coverage["tap_class_coverage"]
+        if entry["id"] != 'erc.missing_tie:["p3"]'
+    ]
     assert coverage == two["erc_coverage"]
 
 

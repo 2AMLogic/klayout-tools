@@ -4,6 +4,8 @@ The graph attaches at contacts, vias, device-body cut edges and promoted pins.
 The lumped star also uses the pin-label lookup to trace poly routes.
 :class:`ResistanceGraphCollector` gathers per-net geometry for the graph,
 which reports its terminal-pair matrix and scalar-selection provenance.
+Over the terminal cap, a card terminal's one-sided contacts are counted --
+and built -- once (``extract_graph_admission``, issue #10135).
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
+from .extract_graph_admission import build_admitted_graph
 from .extract_graph_mos import (
     MOS_SD_ROLES,
     device_ports_for_role,
@@ -22,7 +25,10 @@ from .extract_graph_mos import (
     mos_sd_layers,
     shared_net_gates,
 )
-from .extract_network_mapping import _pair_ownership_mismatch
+from .extract_network_mapping import (
+    _grouped_terminal_mismatch,
+    _pair_ownership_mismatch,
+)
 from .extract_network_mapping import (
     _with_selected_resistance as _with_selected_resistance,
 )
@@ -331,6 +337,7 @@ class ResistanceGraphCollector:
             mos_roles, mos_ports = mos_graph_inputs(
                 self._l2n, net, self._sd_layers, contacts, dbu
             )
+            external_pins = net.pin_count() + net.subcircuit_pin_count()
             graph, port_owners = _resistance_graph_and_owners(
                 mos_roles + self._roles[net],
                 contacts,
@@ -343,13 +350,12 @@ class ResistanceGraphCollector:
                 gates=shared_net_gates(self._l2n, net),
                 mos_ports=mos_ports,
                 device_count=net.terminal_count(),
+                external_pins=external_pins,
                 contact_owners=partial(mos_contact_owners, self._l2n, net, dbu=dbu),
                 caps=self._caps,
             )
             entry["resistance_graph"] = graph
-            entry["_network_external_pins"] = (
-                net.pin_count() + net.subcircuit_pin_count()
-            )
+            entry["_network_external_pins"] = external_pins
             if port_owners:
                 entry["_device_port_owners"] = port_owners
 
@@ -409,14 +415,11 @@ def _resistance_graph_and_owners(
     gates: Sequence[tuple[kdb.NetTerminalRef | None, kdb.Region]] = (),
     mos_ports: Sequence[DevicePort] = (),
     device_count: int = 1,
+    external_pins: int = 0,
     contact_owners: Callable[[kdb.Region], list[PortOwner]] | None = None,
     caps: Mapping[str, int] | None = None,
 ) -> tuple[dict[str, Any], list[PortOwner]]:
-    from .extract_resistance_graph import (
-        RoleInput,
-        build_resistance_graph,
-        terminal_resistance_matrix,
-    )
+    from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
 
     resolver = cut_resistance_resolver(r_cut_ohm, deck)
     terminals = {port.name: port for port, _ in mos_ports}
@@ -434,36 +437,34 @@ def _resistance_graph_and_owners(
         for port, ref in device_ports
         if ref is not None
     ]
+    if contact_owners is not None and not metal_only_contacts.is_empty():
+        port_owners.extend(contact_owners(metal_only_contacts))
     # Two geometry ports can both be on the same card terminal. Resolve any
     # contact claims before deciding whether that pair needs a pin port.
-    two_ports = len(ports) == 2
-    if metal_only_contacts.is_empty():
-        contact_owners = None
-    if two_ports and contact_owners is not None:
-        port_owners.extend(contact_owners(metal_only_contacts))
-    pair_ownership_mismatch = two_ports and _pair_ownership_mismatch(port_owners)
+    ambiguous_pair = len(ports) == 2 and _pair_ownership_mismatch(port_owners)
     role_inputs = [
         RoleInput(name, sheet_res, tuple(region.merged().each()))
         for name, sheet_res, region, _drawn in roles
     ]
     lone_face = device_count == len(ports) == 1 and ports[0].name.startswith("device@")
     # A grouped reduction must keep the external pin independent of every card.
-    if (
-        lone_face
-        or pair_ownership_mismatch
-        or (len(ports) >= 3 and len(ports) > device_count)
-    ):
+    if lone_face or ambiguous_pair or (len(ports) >= 3 and len(ports) > device_count):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
-    graph = build_resistance_graph(role_inputs, ports, landings, dbu, **(caps or {}))
+    # Card ownership applies to both device faces and one-sided contacts.
+    graph, grouping = build_admitted_graph(
+        role_inputs, ports, landings, dbu, port_owners, caps
+    )
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
-    # Larger graphs only need contact ownership if they actually solved.
-    if (
-        not two_ports
-        and contact_owners is not None
-        and matrix.status == "ok"
-        and len(matrix.terminals) >= 3
-    ):
-        port_owners.extend(contact_owners(metal_only_contacts))
+    grouped_mismatch = False
+    if grouping is not None and grouping.owners is not None:
+        port_owners = list(grouping.owners)
+        if len(grouping.ports) < len(ports):
+            grouped_mismatch = _grouped_terminal_mismatch(
+                matrix.terminals, port_owners, device_count, external_pins
+            )
+    terminal_mismatch = grouped_mismatch or (
+        len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners)
+    )
     # An unsupported graph's matrix just repeats the graph's diagnostics.
     reported = (
         graph.diagnostics
@@ -484,5 +485,5 @@ def _resistance_graph_and_owners(
         "diagnostics": diagnostics,
     }
     return _with_selected_resistance(
-        report, pair_ownership_mismatch=pair_ownership_mismatch
+        report, terminal_mismatch=terminal_mismatch
     ), port_owners
