@@ -203,11 +203,13 @@ Match `CHANGELOG.md` format (or bootstrap Keep a Changelog if absent); iterate u
 Seam boundaries: `pre-push`, `post-push`, `pre-github-release`. After explicit yes:
 
 ```bash
-git push origin "$(git symbolic-ref --short HEAD)" --follow-tags
-if ! git ls-remote --exit-code --tags origin "refs/tags/v$NEW" >/dev/null 2>&1; then
-  git push origin "v$NEW"   # handles lightweight tags
+if ! git push --atomic origin "$(git symbolic-ref --short HEAD)" "refs/tags/v$NEW"; then
+  echo "ERROR: release push failed — the branch and tag v$NEW are one atomic push, so if either was refused neither was updated. Resolve the rejection and retry the push before creating the Release." >&2
+  exit 1
 fi
 ```
+
+The branch and the tag go out as **one atomic push**: if either ref is refused (the remote advanced, or the tag already exists there), git updates neither and the block exits non-zero — stop there, resolve the rejection and re-run the push; never go on to the Release. The explicit tag refspec carries lightweight and annotated tags alike.
 
 If `.github/workflows/release.yml` (or release workflow) exists, extract notes with portable `awk` once into `NOTES_FILE` and create the Release:
 

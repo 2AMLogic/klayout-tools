@@ -116,11 +116,59 @@ def _summarize_em_field(
     return result
 
 
-def discover_tech_lefs(libs_ref: str) -> list[dict[str, str]]:
+#: Corner name a corner-invariant tech LEF is reported under by
+#: :func:`discover_tech_lefs` (``include_lef_dir=True``): the nominal
+#: parasitic corner -- the one every caller asks for by default
+#: (:data:`klayout_tools.pdk_stackup.DEFAULT_CORNER`), so the single reading
+#: such an install publishes is what the default request finds.
+_CORNER_INVARIANT_LEF_CORNER = "nom"
+
+
+def _lef_dir_tech_lefs(libs_ref: str) -> list[dict[str, str]]:
+    """Every ``<libs_ref>/<lib>/lef/*_tech.lef`` of a library that ships no
+    ``techlef/`` directory at all -- IHP-Open-PDK's layout (verified against
+    a real ``ihp-sg13g2`` install and the pinned upstream tree: only
+    ``sg13g2_stdcell/lef/sg13g2_tech.lef`` matches; the ``io``/``sram``
+    libraries hold cell LEFs only). Same guard as
+    :func:`klayout_tools.pdk._resolve_tech_lef`: a library that *does* ship a
+    ``techlef/`` directory never falls back to guessing inside ``lef/``.
+
+    IHP stages one tech LEF for the whole PDK, not one per corner, so each is
+    reported under :data:`_CORNER_INVARIANT_LEF_CORNER`.
+    """
+    sources: list[dict[str, str]] = []
+    for name in sorted(os.listdir(libs_ref)):
+        lef_dir = os.path.join(libs_ref, name, "lef")
+        if os.path.isdir(os.path.join(libs_ref, name, "techlef")) or not os.path.isdir(
+            lef_dir
+        ):
+            continue
+        for filename in sorted(os.listdir(lef_dir)):
+            if filename.endswith("_tech.lef"):
+                sources.append(
+                    {
+                        "cell_library": name,
+                        "corner": _CORNER_INVARIANT_LEF_CORNER,
+                        "tech_lef": os.path.join(lef_dir, filename),
+                    }
+                )
+    return sources
+
+
+def discover_tech_lefs(
+    libs_ref: str, *, include_lef_dir: bool = False
+) -> list[dict[str, str]]:
     """Enumerate every tech LEF under ``libs_ref``, naming-convention-
     independently: every ``<libs_ref>/<lib>/techlef/<lib>__<corner>.tlef``
     file, for every immediate ``libs_ref`` entry that ships a ``techlef/``
     subdirectory at all.
+
+    ``include_lef_dir=True`` (``klt pdk stackup`` only, issue #10062) also
+    enumerates the corner-invariant ``<lib>/lef/*_tech.lef`` files IHP-Open-PDK
+    stages instead of a ``techlef/`` directory -- see
+    :func:`_lef_dir_tech_lefs`. It is opt-in because ``em_limits`` and
+    :func:`resolve_pdk_dbu` document an install whose libraries ship no
+    ``techlef/`` directory as an empty result, and that stays true for them.
 
     Deliberately does **not** reuse
     :func:`klayout_tools.pdk_cells._scan_cell_libraries`'s
@@ -165,7 +213,11 @@ def discover_tech_lefs(libs_ref: str) -> list[dict[str, str]]:
                     "tech_lef": os.path.join(techlef_dir, filename),
                 }
             )
-    return sources
+    if include_lef_dir:
+        sources.extend(_lef_dir_tech_lefs(libs_ref))
+    return sorted(
+        sources, key=lambda source: (source["cell_library"], source["corner"])
+    )
 
 
 def resolve_pdk_dbu(pdk_info: dict[str, Any]) -> float | None:

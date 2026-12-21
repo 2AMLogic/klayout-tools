@@ -280,11 +280,11 @@ from .functional_verification_sdf import (
     _reject_sdf_escaped_divider_interconnects,  # noqa: F401 -- tests reach it as fv._reject_sdf_escaped_divider_interconnects
     _reject_sdf_with_functional_models,
     _resolve_sdf_option,
-    _scan_sdf_diagnostics,  # noqa: F401 -- tests reach it as fv._scan_sdf_diagnostics
     _sdf_scope_reference,  # noqa: F401 -- tests reach it as fv._sdf_scope_reference
     _split_sdf_bus_port_interconnects,  # noqa: F401 -- tests reach it as fv._split_sdf_bus_port_interconnects
     _write_sdf_dut_wrapper,  # noqa: F401
 )
+from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics  # noqa: F401 -- tests reach it as fv._scan_sdf_diagnostics
 from .functional_verification_sdf_pipeline import (
     SDF_BENIGN_DIAGNOSTIC_REASONS,  # noqa: F401 -- tests reach it as fv.SDF_BENIGN_DIAGNOSTIC_REASONS
     _sdf_annotate_scope,  # noqa: F401 -- tests reach it as fv._sdf_annotate_scope

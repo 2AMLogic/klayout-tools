@@ -87,7 +87,7 @@ from typing import Any
 #: names its routing/cut layers ``Metal1``..``Metal5``/``Via1``..``Via4``
 #: (mixed case, verified against a real ``gf180mcu_fd_sc_mcu9t5v0__nom.tlef``)
 #: -- the ``lef_layer`` values below match that case exactly, since
-#: ``pdk_stackup._measure_tech_lefs`` keys on the tech LEF's own layer name
+#: ``pdk_stackup_conductors._measure_tech_lefs`` keys on the tech LEF's own layer name
 #: verbatim.
 #:
 #: **Permittivity source** -- corroborated the same way ``_SKY130_STACKUP``'s
@@ -289,8 +289,8 @@ _GF180MCU_STACKUP: dict[str, Any] = {
 #: variants). A real install also ships the OSU libraries
 #: (``gf180mcu_osu_sc_gp9t3v3``/``gp12t3v3``), whose tech LEFs state 0.54
 #: for A's ``Metal3`` and B's ``Metal4`` and 0.99 for D's ``Metal5`` (they
-#: agree with GF's on C). ``pdk_stackup._reduce`` reports the minimum across the
-#: libraries with its usual "disagree on THICKNESS" warning, so on such an
+#: agree with GF's on C). ``pdk_stackup_conductors._reduce`` reports the minimum
+#: across the libraries with its usual "disagree on THICKNESS" warning, so on such an
 #: install a top metal's ``lef_thickness_um`` is the lower of the two
 #: readings, not the foundry figure alone -- the existing cross-library
 #: rule, unchanged, and the reason the mismatch with the curated magic

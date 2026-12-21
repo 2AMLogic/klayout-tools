@@ -1192,7 +1192,11 @@ the fields and their null semantics.
 Under `options.stage_model_inputs` the worker's `pdk.stamp_*` still describes
 the image tree; `pdk.stamp_scope` (`image` / `executed`) says so, and
 `pdk_stamp_comparison` gains `basis: "staged_model_inputs"` (plus optional
-`client_stamp`, `differing`) comparing the staged file digests. `image` also
+`client_stamp`, `differing`, `worker_file_count`) comparing the staged file
+digests: the client's `staged_model_inputs` list against
+`worker_environment.model_inputs_closure`, a digest the worker computes over
+every staged file it hashed (issue #10090), so the comparison covers a
+closure as large as the stager accepts. `image` also
 arises without that option (issue #7981): on a deck-list batch job whose
 `decks[]` holds a unit whose `.include`/`.lib` closure stages one of that
 unit's declared `inputs[]`, the engine ran client-supplied bytes, so the image
@@ -1929,6 +1933,17 @@ stability statement, concrete precedents, and drift-detection guidance, and
   presence is what marks a report *binary-backed* for `--check`'s version
   advisory and `klt env-provenance check-engine`. Absent for every other
   engine, so their provenance is byte-identical to before.
+- `klayout_binary_source` (issue #8133, additive, `klt drc --engine klayout`
+  verdict reports only) — `flag`, `env` or `path`: which input selected the
+  standalone application `klayout_version` names — `--klayout-binary`
+  (request `klayout_binary`), a nonempty `$KLT_KLAYOUT_BINARY`, or `klayout`
+  on `PATH`, by that precedence. It follows the input, not the executable,
+  so it is written even when every input names one binary or the version
+  probe failed. An `--engine both` envelope carries it at
+  `reports.native.provenance.klayout_binary_source`; `--engine curated`
+  reports omit it, and `klt drc --check --rerun` excludes it from the diff,
+  so a replay that reaches the same executable through another input — or a
+  report committed before the field — still matches.
 - `klayout_version_mismatch` (issue #1490, `klt drc`/`klt lvs`/`klt extract`
   — see below) — `true` when this run's `klayout_version` differs from
   `klayout_version_expected` (`klt version --format json`, next section):

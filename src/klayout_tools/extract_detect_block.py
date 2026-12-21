@@ -254,7 +254,7 @@ def refuse_case_equivalent_nodes(circuits: Iterable[Iterable[str]]) -> None:
     node: the deck lists the port twice in its ``.SUBCKT`` header and shorts
     two nets the layout keeps apart. ``circuits`` holds, per circuit, the
     spelling every one of its nets has in the *finished* deck
-    (:func:`~klayout_tools.extract_netlist_write.written_node_spellings`):
+    (:func:`~klayout_tools.extract_netlist_spellings.written_node_spellings`):
     the writer's own ``$<n>`` suffix and ``\\xHH`` escapes, port aliases, the
     ports ``--tie-declared-pins`` adds and any ``--safe-spice-names`` rename.
     ``--hierarchical-cells`` places same-spelled nets in separate circuit

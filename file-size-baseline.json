@@ -364,10 +364,6 @@
       "lines": 1034
     },
     {
-      "path": "src/klayout_tools/pdk_stackup.py",
-      "lines": 537
-    },
-    {
       "path": "src/klayout_tools/pex.py",
       "lines": 3002
     },

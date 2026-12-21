@@ -126,6 +126,7 @@ from _canary_layout_streams import (  # noqa: E402
     run_layout,
     select_best_gds,
 )
+from _canary_manifest_prune import PruneError, prune_dropped_blocks  # noqa: E402
 from _canary_pointer import (  # noqa: E402
     components_under,
     current_run,
@@ -1013,21 +1014,9 @@ def list_public_repos(org: str = CANARY_ORG) -> list[str]:
     """Names of every public repo in `org`, via `gh repo list`. Raises
     `IngestError` on any `gh` failure (never a silently empty list, which
     would read as "every listed repo went private"). Monkeypatched by tests."""
+    flags = ["--visibility", "public", "--limit", "1000", "--json", "name"]
     result = subprocess.run(
-        [
-            "gh",
-            "repo",
-            "list",
-            org,
-            "--visibility",
-            "public",
-            "--limit",
-            "1000",
-            "--json",
-            "name",
-            "--jq",
-            ".[].name",
-        ],
+        ["gh", "repo", "list", org, *flags, "--jq", ".[].name"],
         capture_output=True,
         text=True,
     )
@@ -1127,11 +1116,17 @@ def _run_manifest_maintenance(args: argparse.Namespace) -> int:
     try:
         public = list_public_repos()
         if args.sync_manifest:
-            synced = sync_manifest(load_manifest(manifest_path), public)
-            manifest_path.write_text(
-                "[\n" + ",\n".join("  " + json.dumps(e) for e in synced) + "\n]\n"
+            previous = load_manifest(manifest_path)
+            synced = sync_manifest(previous, public)
+            prune_dropped_blocks(
+                args.blocks_dir, previous, synced, dry_run=args.dry_run
             )
-            print(f"ingest-canary: wrote {len(synced)} entries to {manifest_path}")
+            if not args.dry_run:
+                manifest_path.write_text(
+                    "[\n" + ",\n".join("  " + json.dumps(e) for e in synced) + "\n]\n"
+                )
+            verb = "would write" if args.dry_run else "wrote"
+            print(f"ingest-canary: {verb} {len(synced)} entries to {manifest_path}")
         if args.check_manifest:
             entries = load_manifest(manifest_path)
             with_layout, without_layout = layout_counts(args.blocks_dir, entries)
@@ -1145,7 +1140,7 @@ def _run_manifest_maintenance(args: argparse.Namespace) -> int:
             if problems:
                 return 1
             print(f"ingest-canary: manifest {manifest_path} matches the forge")
-    except IngestError as exc:
+    except (IngestError, PruneError) as exc:
         print(f"ingest-canary: {exc}", file=sys.stderr)
         return 1
     return 0
@@ -1209,7 +1204,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Rewrite the manifest from the forge (every public canary repo; "
-            "existing pins kept). Run with --check-manifest to verify."
+            "existing pins kept) and remove the block directory of each canary "
+            "dropped from it. Run with --check-manifest to verify."
         ),
     )
     parser.add_argument(
