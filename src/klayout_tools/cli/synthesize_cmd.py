@@ -59,8 +59,8 @@ from .output import (
     emit_success,
     render_check_text,
     render_rerun_drift,
-    render_table,
 )
+from .synthesize_text import _print_arithmetic, print_sensitivity
 
 #: Returned when a successful run's `structural.has_critical` is `true` --
 #: see this module's docstring "Exit codes" and `docs/cli/synthesize.md`.
@@ -142,6 +142,8 @@ def _run_request(args: argparse.Namespace) -> int:
             yosys_timeout_s=args.yosys_timeout_s,
             restructure_timing=args.restructure_timing,
             restructure_max_iterations=args.restructure_max_iterations,
+            order_sensitivity=args.order_sensitivity,
+            order_seed=args.order_seed,
         )
     except SynthesizeError as exc:
         return emit_error("synthesize", str(exc), args.format)
@@ -165,6 +167,13 @@ def _run_check(args: argparse.Namespace) -> int:
     hashes but never the request that produced it, so there is nothing to
     reconstruct the inputs from. See `_report_verify.py`'s module docstring.
     """
+    if args.order_sensitivity is not None:
+        return emit_error(
+            "synthesize",
+            "--order-sensitivity measures a fresh run; it is not valid with "
+            "--check (a committed sensitivity block is not compared)",
+            args.format,
+        )
     if args.skip_deck and args.rerun:
         return emit_error(
             "synthesize",
@@ -284,7 +293,7 @@ def _print_partial(report: dict) -> None:
     print("cell_counts:")
     for cell, count in sorted(partial["cell_counts"].items()):
         print(f"  {cell}: {count}")
-    for capability in ("equivalence", "restructuring"):
+    for capability in ("equivalence", "restructuring", "sensitivity"):
         if report.get(capability):
             print(f"{capability}: {report[capability]['status']}")
 
@@ -393,6 +402,8 @@ def _print_text(report: dict) -> None:
     if arithmetic is not None:
         _print_arithmetic(arithmetic)
 
+    print_sensitivity(report.get("sensitivity"))
+
 
 def _print_preplacement_repair(stage: dict | None) -> None:
     if stage is None:
@@ -438,63 +449,3 @@ def _print_cell_exclusions(report: dict) -> None:
         print(f"  {pattern}")
     if not cell_exclusions["effective"]:
         print("  (none applied -- abc -dont_use unsupported by this build)")
-
-
-def _print_arithmetic(arithmetic: dict) -> None:
-    """Render the `arithmetic` per-candidate sweep as a text table.
-
-    A courtesy rendering of the JSON contract, not part of it -- see
-    ``docs/json-contract.md``.
-    """
-    print()
-    print(
-        f"arithmetic: mode={arithmetic['mode']} "
-        f"requested={arithmetic['requested']} "
-        f"status={arithmetic['status']} "
-        f"selected={arithmetic['selected_architecture']}"
-    )
-    if arithmetic["adder_widths"]:
-        widths = ", ".join(str(width) for width in arithmetic["adder_widths"])
-        print(f"  substituted $add widths: {widths}")
-    if arithmetic["reason"]:
-        print(f"  reason: {arithmetic['reason']}")
-
-    rows = []
-    for candidate in arithmetic["candidates"]:
-        measured = candidate["measured"] or {}
-        rows.append(
-            (
-                candidate["architecture"],
-                _cell(candidate["prefix_cells"]),
-                _cell(candidate["logic_levels"]),
-                _cell(measured.get("instance_count")),
-                _cell(measured.get("area_um2")),
-                _cell(measured.get("delay_ns")),
-                _cell(measured.get("meets_constraint")),
-                _cell(measured.get("scope")),
-                candidate["disqualified_reason"] or "-",
-            )
-        )
-    render_table(
-        (
-            "architecture",
-            "cells",
-            "levels",
-            "instances",
-            "area_um2",
-            "delay_ns",
-            "meets",
-            "scope",
-            "disqualified",
-        ),
-        rows,
-        left_aligned={0, 7, 8},
-    )
-
-
-def _cell(value: object) -> str:
-    if value is None:
-        return "-"
-    if isinstance(value, float):
-        return f"{value:.4f}"
-    return str(value)
