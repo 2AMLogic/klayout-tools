@@ -70,7 +70,10 @@ def _resistance_graph_echo(
     and the per-net ``network`` blocks are derived from the extraction
     report itself (``parasitics.model.resistance_network`` is present
     exactly when the reduced-network emission ran), so the caller passes
-    no extra flag."""
+    no extra flag. Each entry also carries the graph's ``diagnostics``
+    verbatim, structured ``detail`` included (issue #10135): a
+    ``graph_too_large`` net names there the cap it hit and, for the
+    terminal cap, the raw and ownership-adjusted port counts."""
     resistance_network = bool((parasitics.get("model") or {}).get("resistance_network"))
     nets = []
     graph_derived = 0
@@ -87,6 +90,7 @@ def _resistance_graph_echo(
             "fallback_reason": _resistance_graph_fallback_reason(graph),
             "terminals": graph.get("terminals"),
             "pair_resistance_ohm": graph.get("pair_resistance_ohm"),
+            "diagnostics": list(graph.get("diagnostics") or []),
         }
         if resistance_network:
             network = graph.get("network") or {}
