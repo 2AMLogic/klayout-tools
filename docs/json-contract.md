@@ -1204,7 +1204,11 @@ the fields and their null semantics.
 Under `options.stage_model_inputs` the worker's `pdk.stamp_*` still describes
 the image tree; `pdk.stamp_scope` (`image` / `executed`) says so, and
 `pdk_stamp_comparison` gains `basis: "staged_model_inputs"` (plus optional
-`client_stamp`, `differing`) comparing the staged file digests. `image` also
+`client_stamp`, `differing`, `worker_file_count`) comparing the staged file
+digests: the client's `staged_model_inputs` list against
+`worker_environment.model_inputs_closure`, a digest the worker computes over
+every staged file it hashed (issue #10090), so the comparison covers a
+closure as large as the stager accepts. `image` also
 arises without that option (issue #7981): on a deck-list batch job whose
 `decks[]` holds a unit whose `.include`/`.lib` closure stages one of that
 unit's declared `inputs[]`, the engine ran client-supplied bytes, so the image

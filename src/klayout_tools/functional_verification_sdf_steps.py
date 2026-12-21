@@ -23,6 +23,7 @@ from .functional_verification_sdf import (
     _sdf_interconnect_is_zero_delay,
     _sdf_iopath_arc,
 )
+from .functional_verification_sdf_diagnostics import _sdf_located_first
 from .functional_verification_sdf_output_concat import (
     _apply_sdf_output_assign_rewrite,
 )
@@ -340,8 +341,8 @@ def _sdf_refusal_attribution(
 #: The actionable diagnostic this section attributes: the SDF ERROR marker,
 #: the ``<file>:<line>:`` locator, and Icarus's fixed message for a
 #: rejected interconnect modpath insertion. The companion ``VPI error:
-#: Could not insert intermodpath!`` line carries no locator and is
-#: ignored -- the SDF ERROR line already names the same rejection.
+#: Could not insert intermodpath!`` line is actionable too (issue #10067)
+#: but names bare port names and no locator, so it attributes nothing.
 _SDF_INTERMODPATH_ERROR_RE = re.compile(
     r"^SDF ERROR: (.+?):(\d+): Could not find intermodpath!$"
 )
@@ -483,7 +484,7 @@ def _sdf_refusal_error(
     merges ``details`` flat into ``error``: the path is
     ``error.sdf.dropped``.
     """
-    shown = " | ".join(diagnostics[:5])
+    shown = " | ".join(_sdf_located_first(diagnostics)[:5])
     more = f" (+{len(diagnostics) - 5} more)" if len(diagnostics) > 5 else ""
     error = FunctionalVerificationError(
         f"SDF back-annotation of '{sdf['file']}' did not fully apply: "

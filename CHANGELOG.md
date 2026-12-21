@@ -21,6 +21,26 @@ not `klt --version`, if you need to detect this kind of drift. See
   `klt drc`, `klt extract` and `klt route` now accept and ignore it, as
   `klt synthesize`, `klt place-and-route` and `klt sta` already did; every
   other unknown key is still rejected with the same error.
+- **Fixed** (#10090, additive — `klt sim` `schema_version` unchanged): under
+  `options.stage_model_inputs`, `pdk_stamp_comparison`
+  (`basis: "staged_model_inputs"`) now covers a model closure as large as the
+  stager accepts. The worker capture hashed at most 64 staged files, so
+  sky130's 319-file model library always read `not_comparable` /
+  `worker_model_inputs_truncated`; it now hashes every staged file (up to the
+  512-file cap) and reports `worker_environment.model_inputs_closure`
+  (`{count, sha256}`, a digest over the sorted `(name, sha256)` pairs) that
+  the client recomputes from `environment.staged_model_inputs`, while
+  `model_inputs` / `runner_model_inputs` keep a bounded 64-entry sample that
+  names differing files. A closure mismatch beyond the sample reports
+  `mismatch` with `worker_file_count` and no `differing`. The comparison also
+  fails closed: a `staged_model_inputs` entry without `name` or `sha256` is
+  `not_comparable` / `client_staged_inputs_incomplete` (it was dropped, so
+  `[{a, sha}, {b, null}]` against `[{a, sha}]` read `match`), and a worker
+  whose `pdk.variant` is not the request's `models.pdk` is `not_comparable` /
+  `variant_differs`, like the stamp basis. The capture program ships inside
+  the client-generated job command, so a client release reaches every runner
+  without a rebake; a capture written by an older client still reads
+  `worker_model_inputs_truncated` past 64 files.
 
 ## 0.10.9 (2026-12-20)
 
