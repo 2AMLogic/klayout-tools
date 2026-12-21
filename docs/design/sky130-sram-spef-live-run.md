@@ -66,12 +66,13 @@ venv agrees with its wheel's `_build_info` on every field.
 | after | `0.10.10.dev90+gd20773754e8b` | `d20773754e8bb772dcdb71efc6306a3a32813234`, `dirty` false | `4adff1fd2b5c55a485decbd99ae392fd57190d6de688ffb6e9087ae25e07b25b` |
 | control | `0.10.10.dev91+gcd516f7e3129` | `cd516f7e31292256101ed0d7338f17d6015e3b7a`, `dirty` false | `4ddf0d792f5a20b5195cc90a62007549b93a6dff516d2fd32ccbaa9cafed77bb` |
 
-- **after** is the commit the job was submitted with (`--commit`): `main` @
-  `ecc149b262ec` plus only files under `scripts/` and `tests/` (this PR's
-  driver, its tests, and its lines in `scripts/README.md`). `src/`,
-  `pyproject.toml`, `uv.lock` and `hatch_build.py` are byte-identical to
-  that `main`. The driver refuses a `klt` that does not report the submitted
-  commit, so the image's own baked `klt` (`0.10.0`) was never run.
+- **after** was built from the submitted commit `d20773754`.
+  It contains the driver, tests and `scripts/README.md` entry as they
+  stood for the second run. Only `scripts/` and `tests/` differ from
+  `main` at `ecc149b262ec`. `src/`, `pyproject.toml`, `uv.lock` and
+  `hatch_build.py` are byte-identical to that `main`. The driver refuses a
+  `klt` that does not report the submitted commit, so the image's own
+  baked `klt` (`0.10.0`) was never run.
 - **control** is that commit with #9491's change reversed: the diff
   `265f3e0b^1..265f3e0b` to `src/klayout_tools/extract_fragment_resistance.py`
   applied backwards and committed on top (4 insertions, 28 deletions).
@@ -283,6 +284,19 @@ after the control leg had rewritten those files in place. The per-leg hashes
 in its record were taken as each leg finished and are right; the copies were
 not. The registry now copies a file the moment it is kept (`d20773754`), and
 the second submit is the run above.
+
+Both Spot runs predate `b8f17091a`, which changed the driver to clear the
+SPEF, SDF and SPICE before each leg. The second run's saved SPEFs show that
+the control wrote its own file. Its whole-file SHA-256 starts with
+`76c24e77` and the after leg's with `a3ba8bbd`. Both files are 299,536
+bytes and have identical bodies from `*PORTS` onward. Only their
+`*VERSION` headers differ.
+
+The same commit tightened the timing verdict after both runs. It requires
+finite, positive durations and compares raw seconds before rounding the
+reported ratios. Both recorded results pass. The after leg took 391.666 s
+in the first run and 388.647 s in the second, each below half its control
+(1,830.741 s and 1,849.904 s respectively) and half the 1,690.4 s baseline.
 
 ## 8. What this record does not establish
 
