@@ -156,8 +156,8 @@ def _write_yosys_log(log_path: str, run: _YosysRunResult) -> None:
 
 
 def _engine_liberty_path(path: str) -> str:
-    """A liberty input argument for the engine (issue #10195): the resolved
-    ``os.path.realpath``, quoted as needed for the ``read_liberty`` command.
+    """A liberty input argument for the engine (issue #10195). Paths reached
+    through links use ``os.path.realpath``, quoted as needed for ``read_liberty``.
 
     A WASI-sandboxed Yosys build (e.g. ``yowasp-yosys``) preopens each
     top-level host directory separately and does not follow a link whose
@@ -172,13 +172,15 @@ def _engine_liberty_path(path: str) -> str:
     which is exactly why Verilog inputs are not resolved too.
     """
     resolved = os.path.realpath(path)
+    if resolved == path:
+        return path
+
     if re.search(r'["\r\n]', resolved):
         raise EquivError(
             f"liberty path {path!r} resolves to {resolved!r}, which contains "
             "a double quote or line break unsupported in Yosys scripts"
         )
-    # Resolving even a simple link may introduce Yosys token delimiters.
-    # Keep ordinary paths byte-identical to the original script.
+    # A link target may introduce Yosys token delimiters.
     if re.search(r"[\s;#\\]", resolved):
         return f'"{resolved}"'
     return resolved

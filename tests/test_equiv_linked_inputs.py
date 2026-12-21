@@ -168,29 +168,32 @@ def test_side_script_keeps_verilog_inputs_as_given(tmp_path):
     assert str(request_dir.parent / "real" / "pdk" / "gate.v") not in "\n".join(lines)
 
 
-def test_side_script_liberty_without_link_is_unchanged(tmp_path):
+@pytest.mark.parametrize("liberty_dir_name", ["pdk", 'pdk"v1'])
+def test_side_script_liberty_without_link_is_unchanged(tmp_path, liberty_dir_name):
     """A liberty path with no link in it produces the same ``read_liberty``
     lines as before."""
-    request_dir = tmp_path / "request"
-    request_dir.mkdir()
+    request_dir = tmp_path.resolve() / "request"
+    liberty_dir = request_dir / liberty_dir_name
+    liberty_dir.mkdir(parents=True)
     for name in ("cells.lib", "macro.lib"):
-        (request_dir / name).write_text(_MINI_LIBERTY, encoding="utf-8")
+        (liberty_dir / name).write_text(_MINI_LIBERTY, encoding="utf-8")
     (request_dir / "bb.v").write_text(_BLACKBOX, encoding="utf-8")
     (request_dir / "gate.v").write_text(_GATE_RTL, encoding="utf-8")
     spec = {
         **_SPEC,
-        "liberty_fallback": "cells.lib",
+        "liberty": f"{liberty_dir_name}/cells.lib",
+        "liberty_fallback": f"{liberty_dir_name}/cells.lib",
         "blackbox_verilog": ["bb.v"],
-        "blackbox_liberty": ["macro.lib"],
+        "blackbox_liberty": [f"{liberty_dir_name}/macro.lib"],
     }
     side = _resolve_side(spec, str(request_dir), "gate")
 
     lines = _side_prep_lines("gate", side, {})
 
     assert lines[:5] == [
-        f"read_liberty -ignore_miss_func {request_dir / 'cells.lib'}",
+        f"read_liberty -ignore_miss_func {liberty_dir / 'cells.lib'}",
         f"read_verilog {request_dir / 'gate.v'}",
-        f"read_liberty -ignore_miss_func -ignore_redef {request_dir / 'cells.lib'}",
+        f"read_liberty -ignore_miss_func -ignore_redef {liberty_dir / 'cells.lib'}",
         f"read_verilog -lib {request_dir / 'bb.v'}",
-        f"read_liberty -lib {request_dir / 'macro.lib'}",
+        f"read_liberty -lib {liberty_dir / 'macro.lib'}",
     ]
