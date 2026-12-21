@@ -324,6 +324,7 @@ def _run_job(
     }
     for name, step in {**steps, **(overrides or {})}.items():
         monkeypatch.setattr(driver, name, step)
+    monkeypatch.setattr(job, "SNAPSHOT_DIR", None)
     monkeypatch.setattr(job, "EVIDENCE", [])
     monkeypatch.setenv("RS_COMMIT", rs_commit)
     monkeypatch.setenv("RS_SRC_SHA256", "a" * 64)

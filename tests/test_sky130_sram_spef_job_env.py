@@ -77,7 +77,7 @@ def test_run_cmd_captures_output_and_kills_the_whole_group_on_a_timeout(
 
 
 def test_collect_evidence_ships_only_this_runs_files(tmp_path, monkeypatch):
-    monkeypatch.setattr(job, "EVIDENCE", [])
+    job.start_evidence(tmp_path / "snap")
     (tmp_path / "a.json").write_text("{}")
     stale = tmp_path / "out" / "evidence" / "earlier.txt"
     stale.parent.mkdir(parents=True)
@@ -90,6 +90,40 @@ def test_collect_evidence_ships_only_this_runs_files(tmp_path, monkeypatch):
     assert [entry["name"] for entry in manifest] == ["evidence/legs/after/leg.json"]
     assert manifest[0]["sha256"] == live.sha256_file(tmp_path / "a.json")
     assert not stale.exists()
+
+
+def test_a_kept_file_is_shipped_as_it_was_when_kept(tmp_path, monkeypatch):
+    """The control leg rewrites the flow's SPEF in place: the copy kept for
+    the after leg must be its own bytes, not whatever sits there later."""
+    job.start_evidence(tmp_path / "snap")
+    spef = tmp_path / "top_route.spef"
+    spef.write_text("*VERSION after\n")
+    job.keep(spef, "after/top_route.spef")
+    spef.write_text("*VERSION control\n")
+    job.keep(spef, "control/top_route.spef")
+
+    job.collect_evidence(tmp_path / "out")
+
+    assert (
+        (tmp_path / "out/evidence/after/top_route.spef")
+        .read_text()
+        .startswith("*VERSION after")
+    )
+    assert (
+        (tmp_path / "out/evidence/control/top_route.spef")
+        .read_text()
+        .startswith("*VERSION control")
+    )
+
+
+def test_nothing_is_kept_before_the_registry_starts(tmp_path, monkeypatch):
+    monkeypatch.setattr(job, "SNAPSHOT_DIR", None)
+    monkeypatch.setattr(job, "EVIDENCE", [])
+    (tmp_path / "a.json").write_text("{}")
+
+    job.keep(tmp_path / "a.json", "a.json")
+
+    assert job.EVIDENCE == []
 
 
 def _fake_package(venv: Path, **modules: str) -> None:

@@ -77,6 +77,7 @@ from _sky130_sram_spef_job import (
     klt_json,
     resolve_pdk_root,
     run_cmd,
+    start_evidence,
     wheel_diff,
 )
 from _sky130_sram_spef_verdict import compare_legs, job_verdict
@@ -316,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    start_evidence(work / "evidence")
     record: dict[str, Any] = {
         "schema": SCHEMA,
         "issue": ISSUE,

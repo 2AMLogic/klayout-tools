@@ -32,15 +32,33 @@ from _sky130_sram_spef_checks import (
     wheel_expected_klayout,
 )
 
-#: ``(file, name under evidence/)`` pairs the run produced, for
+#: ``(snapshot, name under evidence/)`` pairs the run produced, for
 #: :func:`collect_evidence`.
 EVIDENCE: list[tuple[Path, str]] = []
+#: Where :func:`keep` copies a file the moment it is kept. The driver sets it
+#: at start; ``None`` keeps nothing.
+SNAPSHOT_DIR: Path | None = None
+
+
+def start_evidence(snapshot_dir: Path) -> None:
+    """Start this run's evidence registry: where :func:`keep` copies to, and
+    nothing kept yet."""
+    global SNAPSHOT_DIR
+    SNAPSHOT_DIR = snapshot_dir
+    EVIDENCE.clear()
 
 
 def keep(path: Path | str | None, name: str) -> None:
-    """Remember ``path`` as evidence; one a step did not write is skipped."""
-    if path and Path(path).is_file():
-        EVIDENCE.append((Path(path), name))
+    """Remember ``path`` as evidence by copying it **now**. The control leg
+    rewrites the flow's own SPEF, SDF and SPICE in place, so a file kept for
+    the after leg would otherwise be read again after the control leg ran
+    and shipped under the wrong name. One a step did not write is skipped."""
+    if not path or not Path(path).is_file() or SNAPSHOT_DIR is None:
+        return
+    target = SNAPSHOT_DIR / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(path, target)
+    EVIDENCE.append((target, name))
 
 
 def collect_evidence(record_dir: Path) -> list[dict[str, Any]]:
