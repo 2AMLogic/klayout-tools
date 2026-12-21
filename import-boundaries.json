@@ -403,6 +403,7 @@
         "klayout_tools.extract_poly_endpoint_geometry",
         "klayout_tools.extract_parasitics_roles",
         "klayout_tools.extract_netlist_write",
+        "klayout_tools.extract_netlist_spellings",
         "klayout_tools.extract_detect_block",
         "klayout_tools.extract_detect_diode_near_miss",
         "klayout_tools.extract_detect_markers",

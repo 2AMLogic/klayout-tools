@@ -1360,8 +1360,15 @@ def run_lvs(
     reference_preparation = _prepare_reference_stage(reference_spec, request_dir, opts)
 
     layout_coverage: dict[str, Any] = {}
+    extractors: list[kdb.LayoutToNetlist] = []
     layout_stage = _resolve_layout_stage(
-        layout_spec, reference_spec, request_dir, opts, progress, layout_coverage
+        layout_spec,
+        reference_spec,
+        request_dir,
+        opts,
+        progress,
+        layout_coverage,
+        extractor_out=extractors,
     )
     (
         layout_netlist,
@@ -2338,6 +2345,7 @@ def _resolve_layout(
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     apply_resistor_fixed_offset: bool = True,
     deck_missing_findings_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2475,12 +2483,8 @@ def _resolve_layout(
         progress_scope.enter_context(active_timer(StageTimer(progress=progress)))
         progress_scope.enter_context(stage("extract_layout"))
         try:
-            # Inline extraction mirrors `klt extract`; LVS uses `netlist`,
-            # `top_cell_name`, `_abstracted_cells` (#2853),
-            # `_net_label_positions` (supply fragmentation), and
-            # `_pin_renames` (`pin.declared_short`, #2854). `detect_dead_metal`
-            # is disabled (#8453) and `ignored_device_cells_out` (#9874)
-            # receives dropped-device counts per matched cell.
+            # Borrow the extracted netlist for the duration of the LVS comparison
+            # when the caller supplies its extractor lifetime.
             (
                 netlist,
                 top_cell_name,
@@ -2514,15 +2518,8 @@ def _resolve_layout(
                 # Issue #2854: validated above; `False` when the field was never
                 # given, unchanged from every request that predates it.
                 rename_declared_pins=pin_options.rename_declared_pins,
-                # Issue #559: defer the resistor `fixed_offset_ohm`
-                # correction when `combine_devices` will run -- applying it
-                # here, before the fold, would have KLayout's native series
-                # combine sum each drawn primitive's already-corrected R,
-                # over-counting the fixed offset once per primitive instead
-                # of once per logical device. `run_lvs` applies it itself,
-                # once, right after combining (see the `combine_devices`
-                # block below). Issue #9923: `apply_resistor_fixed_offset: false`
-                # leaves the head term out here, and nothing adds it back later.
+                # Apply the resistance offset once per logical device, after
+                # any series combine (#559). An explicit false disables it (#9923).
                 apply_resistor_fixed_offset=(
                     not combine_devices and apply_resistor_fixed_offset
                 ),
@@ -2560,6 +2557,7 @@ def _resolve_layout(
                 def_pins=def_pins,
                 detect_dead_metal=False,
                 net_locations=net_locations,
+                extractor_out=extractor_out,
                 ignore_devices_in_cells=ignore_devices_in_cells,
                 ignored_device_cells_out=ignored_device_cells_out,
             )
