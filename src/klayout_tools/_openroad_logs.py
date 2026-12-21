@@ -17,9 +17,9 @@ from typing import Any
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._artifact_envelope import path_envelope as _log_path
 from ._openroad_input_mounts import (
-    INPUT_DIRS_ENV,
-    input_dirs_env_value,
-    script_input_directories,
+    INPUT_FILES_ENV,
+    input_files_env_value,
+    script_input_files,
 )
 
 #: Stands in for a path argument outside the request's repository: the record
@@ -32,17 +32,6 @@ def _recorded_path(value: str | os.PathLike[str], repo_root: RepoRoot) -> str:
     """``value`` as text safe to retain: repo-relative, else :data:`_EXTERNAL_PATH`."""
     envelope = _log_path(Path(value), repo_root=repo_root)
     return envelope["path"] if envelope["scope"] == "repo" else _EXTERNAL_PATH
-
-
-def _recorded_env_value(name: str, value: str, repo_root: RepoRoot) -> str:
-    """A wrapper-environment override as text safe to retain: unchanged
-    unless it is a path (the cidfile) or newline-separated paths
-    (:data:`~klayout_tools._openroad_input_mounts.INPUT_DIRS_ENV`)."""
-    if name == INPUT_DIRS_ENV:
-        return "\n".join(_recorded_path(path, repo_root) for path in value.split("\n"))
-    if name == "KLT_OPENROAD_CIDFILE":
-        return _recorded_path(value, repo_root)
-    return value
 
 
 def _captured_text(value: str | bytes | None) -> str:
@@ -191,16 +180,13 @@ class _LiveLogs:
         script_hash: str | None,
         argv: Sequence[str] | None = None,
         repo_root: RepoRoot = ANCHOR_CWD,
-        input_dirs: Sequence[str] | None = None,
+        input_files: Sequence[str] | None = None,
     ) -> None:
         self.repo_root = repo_root
-        # Issue #10205: the directories of every host file this script
-        # reads, handed to the container wrapper through INPUT_DIRS_ENV
-        # (``_openroad_input_mounts``); ``None`` reads them off the script.
-        self.input_dirs = (
-            script_input_directories(script_path)
-            if input_dirs is None
-            else tuple(input_dirs)
+        self.input_files = (
+            script_input_files(script_path)
+            if input_files is None
+            else tuple(input_files)
         )
         self.directory = (
             Path(script_path).absolute().parent / "openroad-logs" / invocation_id
@@ -252,20 +238,18 @@ class _LiveLogs:
 
     def wrapper_environment(self) -> dict[str, str]:
         overrides = {"KLT_OPENROAD_INVOCATION_ID": self.record["invocation_id"]}
+        # Normalize paths before encoding them into the retained record.
+        recorded = overrides.copy()
         if self.directory is not None:
-            overrides["KLT_OPENROAD_CIDFILE"] = str(self.directory / "container.cid")
-        # Issue #10205: replaces an inherited value, like the cidfile; a
-        # launch with no announced inputs leaves one in place for the wrapper.
-        if self.input_dirs:
-            overrides[INPUT_DIRS_ENV] = input_dirs_env_value(self.input_dirs)
-        # Only what klt itself sets is recorded -- never the inherited
-        # environment, which may hold secrets. The cidfile and each input
-        # directory are paths, so they are normalized like the argv path
-        # arguments.
-        self.record["env_overrides"] = {
-            name: _recorded_env_value(name, value, self.repo_root)
-            for name, value in overrides.items()
-        }
+            cidfile = self.directory / "container.cid"
+            overrides["KLT_OPENROAD_CIDFILE"] = str(cidfile)
+            recorded["KLT_OPENROAD_CIDFILE"] = _recorded_path(cidfile, self.repo_root)
+        if self.input_files:
+            overrides[INPUT_FILES_ENV] = input_files_env_value(self.input_files)
+            recorded[INPUT_FILES_ENV] = input_files_env_value(
+                _recorded_path(path, self.repo_root) for path in self.input_files
+            )
+        self.record["env_overrides"] = recorded
         env = dict(os.environ)
         env.pop("KLT_OPENROAD_CIDFILE", None)
         env.update(overrides)

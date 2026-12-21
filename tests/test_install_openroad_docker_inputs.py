@@ -1,13 +1,8 @@
-"""Argv tests for the request-supplied input mounts that the wrapper
-`scripts/install-openroad-docker.sh` writes adds from
-`KLT_OPENROAD_INPUT_DIRS` (issue #10205).
-
-Split from `test_install_openroad_docker.py`, which sits near its
-file-size-ratchet ceiling; the installer harness is imported from there.
-"""
+"""Check which host files the installed OpenROAD wrapper binds into Docker."""
 
 from __future__ import annotations
 
+import csv
 import os
 import shutil
 import subprocess
@@ -17,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools._openroad_input_mounts import input_files_env_value
+from klayout_tools._tcl import tcl_literal
 from test_install_openroad_docker import _install, _mounts, _wrapper_env
 
 #: Directories a scratch tree can live in that the wrapper never mounts as a
@@ -39,24 +36,8 @@ def off_tmp(request):
         except OSError:
             continue
         request.addfinalizer(lambda root=root: shutil.rmtree(root, ignore_errors=True))
-        return root
+        return root.resolve()
     pytest.skip(f"no writable scratch directory outside /tmp in {_OFF_TMP_CANDIDATES}")
-
-
-def _run_wrapper(tmp_path: Path, cwd: Path, env: dict[str, str]) -> list[str]:
-    """Run the installed wrapper from ``cwd`` and return its docker argv."""
-    log = tmp_path / "run-argv.log"
-    log.unlink(missing_ok=True)
-    completed = subprocess.run(
-        [str(tmp_path / "dest" / "openroad"), "-version"],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert completed.returncode == 0, completed.stderr
-    return log.read_text().splitlines()
 
 
 def _sibling_layout(root: Path) -> tuple[Path, Path]:
@@ -68,245 +49,176 @@ def _sibling_layout(root: Path) -> tuple[Path, Path]:
     return views, route
 
 
-def _input_env(tmp_path: Path, input_dirs: str | None, **extra: str) -> dict[str, str]:
+def _input_env(
+    tmp_path: Path, input_files: list[Path] | None, **extra: str
+) -> dict[str, str]:
     """A wrapper env whose ``$TMPDIR`` is a pytest ``tmp_path`` subdir, so the
     off-``/tmp`` tree is under none of the fixed mounts."""
     env = {"TMPDIR": str(tmp_path / "tmpdir")}
-    if input_dirs is not None:
-        env["KLT_OPENROAD_INPUT_DIRS"] = input_dirs
+    if input_files is not None:
+        env["KLT_OPENROAD_INPUT_FILES"] = input_files_env_value(map(str, input_files))
     env.update(extra)
     (tmp_path / "tmpdir").mkdir(exist_ok=True)
     return _wrapper_env(tmp_path, env)
 
 
-def test_wrapper_mounts_uncovered_input_dir_read_only(tmp_path, off_tmp):
-    """Issue #10205: launched from ``work/route``, the sibling ``work/views``
-    holding the request's macro LEF is under no fixed mount, so the wrapper
-    bind-mounts it at the identical path, read-only."""
-    views, route = _sibling_layout(off_tmp)
+def _install_wrapper(tmp_path):
     _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    argv = _run_wrapper(tmp_path, route, _input_env(tmp_path, str(views)))
-    mounts = _mounts(argv)
-    assert f"{views}:{views}:ro" in mounts
-    assert f"{route}:{route}" in mounts
-
-
-def test_wrapper_keeps_access_mode_of_input_dir_under_pwd(tmp_path, off_tmp):
-    """Launched from the common ancestor ``work``, ``work/views`` is already
-    under the read-write ``$PWD`` mount: no read-only mount is layered on it."""
-    views, route = _sibling_layout(off_tmp)
-    work = route.parent
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    argv = _run_wrapper(tmp_path, work, _input_env(tmp_path, str(views)))
-    mounts = _mounts(argv)
-    assert f"{work}:{work}" in mounts
-    assert f"{views}:{views}:ro" not in mounts
-    assert not any(m.startswith(f"{views}:") for m in mounts)
-
-
-@pytest.mark.parametrize("root", ["tmpdir", "tmp"])
-def test_wrapper_keeps_access_mode_of_input_dir_under_a_fixed_mount(
-    tmp_path, off_tmp, request, root
-):
-    """An input directory already under ``$TMPDIR`` (read-write) or ``/tmp``
-    (read-write, mounted beside a different ``$TMPDIR``) keeps that mode: the
-    covering mount is there, and no read-only one is layered on top."""
-    views, route = _sibling_layout(off_tmp)
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    tmpdir = tmp_path / "tmpdir"
-    tmpdir.mkdir()
-    if root == "tmpdir":
-        covered, covering = tmpdir, f"{tmpdir}:{tmpdir}"
-    else:  # pytest's own tmp_path need not be under /tmp; this input must be
-        covered = Path(tempfile.mkdtemp(prefix="klt-input-mounts-", dir="/tmp"))
-        request.addfinalizer(lambda: shutil.rmtree(covered, ignore_errors=True))
-        covering = "/tmp:/tmp"
-    (covered / "macro.lef").write_text("MACRO sram_8x8\nEND sram_8x8\n")
-    argv = _run_wrapper(tmp_path, route, _input_env(tmp_path, str(covered)))
-    mounts = _mounts(argv)
-    assert covering in mounts
-    assert not any(m.startswith(f"{covered}:") and m.endswith(":ro") for m in mounts)
-
-
-def test_wrapper_keeps_access_mode_of_input_dir_under_pdk_root(tmp_path, off_tmp):
-    views, route = _sibling_layout(off_tmp)
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    pdk = off_tmp / "pdk"
-    (pdk / "libs.ref").mkdir(parents=True)
-    argv = _run_wrapper(
-        tmp_path, route, _input_env(tmp_path, f"{pdk}/libs.ref", PDK_ROOT=str(pdk))
+    # Record argv with NUL delimiters so even newlines in filenames round-trip.
+    (tmp_path / "stub/docker").write_text(
+        '#!/bin/sh\nprintf "%s\\0" "$@" > "$DOCKER_ARGV_LOG"\n'
     )
-    mounts = _mounts(argv)
-    assert f"{pdk}:{pdk}:ro" in mounts
-    assert f"{pdk}/libs.ref:{pdk}/libs.ref:ro" not in mounts
 
 
-@pytest.mark.parametrize("below", ["", "liberty"])
-def test_wrapper_binds_the_cache_root_once_for_an_input_in_it(tmp_path, off_tmp, below):
-    """Docker rejects a duplicate destination before starting the engine, so
-    an input directly in the klt cache root adds no second bind, and one
-    below it keeps the root's read-only mount."""
-    views, route = _sibling_layout(off_tmp)
-    cache = off_tmp / "cache"
-    held = cache / below
-    held.mkdir(parents=True)
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    env = _input_env(tmp_path, str(held), KLT_CACHE_DIR=str(cache))
-    mounts = _mounts(_run_wrapper(tmp_path, route, env))
-    assert [m for m in mounts if m.startswith(str(cache))] == [f"{cache}:{cache}:ro"]
+def _argv(tmp_path):
+    return (tmp_path / "run-argv.log").read_bytes().decode().split("\0")[:-1]
 
 
-def test_wrapper_mounts_parent_of_pwd_read_only(tmp_path, off_tmp):
-    """An input directly under ``work`` is exposed by mounting ``work``; the
-    read-write ``$PWD`` inside it stays a mount of its own, which Docker
-    mounts after its parent."""
-    views, route = _sibling_layout(off_tmp)
-    work = route.parent
-    (work / "top.lef").write_text("MACRO top\nEND top\n")
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    mounts = _mounts(_run_wrapper(tmp_path, route, _input_env(tmp_path, str(work))))
-    assert f"{work}:{work}:ro" in mounts
-    assert f"{route}:{route}" in mounts
-
-
-def test_wrapper_mounts_each_input_dir_once(tmp_path, off_tmp):
-    """Repeated, trailing-slash and ``..`` spellings of one directory, and a
-    directory nested in another, each produce a single mount."""
-    views, route = _sibling_layout(off_tmp)
-    (views / "nested").mkdir()
-    value = "\n".join(
-        [
-            str(views),
-            f"{views}/",
-            f"{views}//",
-            f"{views}/../views",
-            str(views / "nested"),
-        ]
-    )
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    mounts = _mounts(_run_wrapper(tmp_path, route, _input_env(tmp_path, value)))
-    assert mounts.count(f"{views}:{views}:ro") == 1
-    assert not any(m.startswith(f"{views}/nested:") for m in mounts)
-
-
-def test_wrapper_ignores_missing_and_root_input_dirs(tmp_path, off_tmp):
-    """Docker creates a missing bind-mount source as root (issue #3151), so
-    a stale entry is ignored rather than materialised; the filesystem root is
-    never handed to the container; blank lines are dropped."""
-    views, route = _sibling_layout(off_tmp)
-    missing = off_tmp / "missing"
-    value = "\n".join(["", "/", str(missing), f"{missing}/"])
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    argv = _run_wrapper(tmp_path, route, _input_env(tmp_path, value))
-    assert not missing.exists()
-    assert "/:/:ro" not in _mounts(argv)
-    assert f"{missing}:{missing}:ro" not in _mounts(argv)
-    # The sibling directory is still mounted when listed beside the ignored entries.
-    argv = _run_wrapper(tmp_path, route, _input_env(tmp_path, f"{value}\n{views}"))
-    assert f"{views}:{views}:ro" in _mounts(argv)
-
-
-def test_wrapper_mounts_input_dir_with_spaces_verbatim(tmp_path, off_tmp):
-    views, route = _sibling_layout(off_tmp)
-    spaced = off_tmp / "my views"
-    spaced.mkdir()
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    mounts = _mounts(_run_wrapper(tmp_path, route, _input_env(tmp_path, str(spaced))))
-    assert f"{spaced}:{spaced}:ro" in mounts
-
-
-def test_wrapper_without_input_dirs_mounts_as_before(tmp_path, off_tmp):
-    """No variable, or an empty one: the mount list is exactly the pre-#10205
-    one, so a native caller and an older `klt` see no change."""
-    views, route = _sibling_layout(off_tmp)
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    baseline = _mounts(_run_wrapper(tmp_path, route, _input_env(tmp_path, None)))
-    assert not any(m.startswith(f"{views}:") for m in baseline)
-    assert _mounts(_run_wrapper(tmp_path, route, _input_env(tmp_path, ""))) == baseline
-
-
-def test_wrapper_does_not_forward_input_dirs_into_the_container(tmp_path, off_tmp):
-    """The variable names host directories for the wrapper itself; it is not
-    in the container's environment allowlist."""
-    views, route = _sibling_layout(off_tmp)
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    argv = _run_wrapper(tmp_path, route, _input_env(tmp_path, str(views)))
-    assert "KLT_OPENROAD_INPUT_DIRS" not in [
-        argv[i + 1] for i, a in enumerate(argv) if a == "-e"
+def _file_mounts(argv):
+    return [
+        next(csv.reader([argv[i + 1]], strict=True))
+        for i, arg in enumerate(argv)
+        if arg == "--mount"
     ]
 
 
-_SRC = Path(__file__).resolve().parent.parent / "src"
-
-_DRIVER = (
-    "from klayout_tools._openroad_engine import run_openroad; "
-    "run_openroad('stage.tcl', 'metrics.json', error_cls=RuntimeError, "
-    "container_id_wait_s=0.0)"
-)
+def _bind(file):
+    return ["type=bind", f"source={file}", f"target={file}", "readonly"]
 
 
-@pytest.mark.parametrize("launch_from", ["route", "work"])
-def test_installed_launcher_mounts_what_the_engine_launch_hands_it(
-    tmp_path, off_tmp, launch_from
-):
-    """End to end through the real driver: a script in ``work/route`` that
-    reads a LEF in the sibling ``work/views`` is handed to the wrapper with
-    that directory, and the wrapper bind-mounts it read-only when launched
-    from ``work/route`` and finds it already under ``$PWD`` from ``work``."""
-    views, route = _sibling_layout(off_tmp)
-    work = route.parent
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    (tmp_path / "tmpdir").mkdir()
-    cwd = route if launch_from == "route" else work
-    (cwd / "stage.tcl").write_text(f"read_lef {views / 'macro.lef'}\nexit\n")
-    env = _input_env(tmp_path, None)
-    env["PATH"] = f"{tmp_path / 'dest'}{os.pathsep}{env['PATH']}"
-    env["PYTHONPATH"] = str(_SRC)
-    completed = subprocess.run(
-        [sys.executable, "-c", _DRIVER],
+def _run_wrapper(tmp_path, cwd, env):
+    subprocess.run(
+        [tmp_path / "dest/openroad", "-version"],
         cwd=cwd,
         env=env,
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    return _argv(tmp_path)
+
+
+def test_wrapper_mounts_only_distinct_regular_files(tmp_path, off_tmp):
+    views, route = _sibling_layout(off_tmp)
+    # Punctuation and a literal escape sequence are part of a single filename.
+    lef = views / 'macro "%0A":1,2\n.lef'
+    lef.touch()
+    link_to_dir = views / "alias"
+    link_to_dir.symlink_to(views)
+    missing = views / "missing"
+    _install_wrapper(tmp_path)
+    baseline = _run_wrapper(tmp_path, route, _input_env(tmp_path, None))
+    env = _input_env(tmp_path, [lef, lef, views, link_to_dir, Path("/"), missing])
+    argv = _run_wrapper(tmp_path, route, env)
+    assert _mounts(argv) == _mounts(baseline)
+    assert _file_mounts(argv) == [_bind(lef)]
+    assert not missing.exists()
+    assert "KLT_OPENROAD_INPUT_FILES" not in [
+        argv[i + 1] for i, arg in enumerate(argv) if arg == "-e"
+    ]
+
+
+def test_wrapper_reports_a_path_that_csv_would_change(tmp_path, off_tmp):
+    views, route = _sibling_layout(off_tmp)
+    lef = views / "macro\r\nview.lef"
+    lef.touch()
+    _install_wrapper(tmp_path)
+    result = subprocess.run(
+        [tmp_path / "dest/openroad", "-version"],
+        cwd=route,
+        env=_input_env(tmp_path, [lef]),
         capture_output=True,
         text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "macro" in result.stderr and "remove the CRLF sequence" in result.stderr
+    assert not (tmp_path / "run-argv.log").exists()
+
+
+@pytest.mark.parametrize("mount", ["pwd", "tmpdir", "tmp", "pdk", "cache"])
+def test_input_under_a_fixed_mount_keeps_its_access_mode(tmp_path, off_tmp, mount):
+    views, route = _sibling_layout(off_tmp)
+    cache = off_tmp / "cache"
+    cache.mkdir()
+    _install_wrapper(tmp_path)
+    env = _input_env(tmp_path, None, PDK_ROOT=str(views), KLT_CACHE_DIR=str(cache))
+    roots = {
+        "pwd": route,
+        "tmpdir": Path(env["TMPDIR"]),
+        "tmp": Path("/tmp"),
+        "pdk": views,
+        "cache": cache,
+    }
+    root = roots[mount]
+    with tempfile.NamedTemporaryFile(dir=root) as f:
+        env["KLT_OPENROAD_INPUT_FILES"] = input_files_env_value([f.name])
+        argv = _run_wrapper(tmp_path, route, env)
+    mode = ":ro" if mount in {"pdk", "cache"} else ""
+    assert _mounts(argv).count(f"{root}:{root}{mode}") == 1
+    assert _file_mounts(argv) == []
+
+
+def _run_driver(tmp_path, cwd, files, **extra):
+    (cwd / "stage.tcl").write_text(
+        "".join(f"read_lef {tcl_literal(str(file))}\n" for file in files) + "exit\n"
+    )
+    env = _input_env(tmp_path, None, **extra)
+    env["PATH"] = f"{tmp_path / 'dest'}{os.pathsep}{env['PATH']}"
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from klayout_tools._openroad_engine import run_openroad; "
+            "run_openroad('stage.tcl', 'metrics.json', error_cls=RuntimeError, "
+            "container_id_wait_s=0.0)",
+        ],
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=True,
         timeout=120,
     )
-    assert completed.returncode == 0, completed.stderr
-    mounts = _mounts((tmp_path / "run-argv.log").read_text().splitlines())
-    assert f"{cwd}:{cwd}" in mounts
-    if launch_from == "route":
-        assert f"{views}:{views}:ro" in mounts
-    else:
-        assert not any(m.startswith(f"{views}:") for m in mounts)
+    return _argv(tmp_path)
 
 
 @pytest.mark.parametrize("launch_from", ["route", "work"])
-def test_installed_launcher_mounts_the_target_of_a_linked_directory(
-    tmp_path, off_tmp, launch_from
+@pytest.mark.parametrize("through_link", [False, True])
+def test_installed_launcher_mounts_uncovered_sibling_file(
+    tmp_path, off_tmp, launch_from, through_link
 ):
-    """``work/route/views -> ../views``: the path the script names is under
-    ``$PWD`` from ``work/route``, but the directory it leads to is not and is
-    mounted read-only. From ``work`` both are under the read-write ``$PWD``."""
     views, route = _sibling_layout(off_tmp)
+    lef = views / "macro.lef"
     (route / "views").symlink_to("../views")
-    _install(tmp_path, {"TMPDIR": str(tmp_path)})
-    (tmp_path / "tmpdir").mkdir()
+    _install_wrapper(tmp_path)
     cwd = route if launch_from == "route" else route.parent
-    (cwd / "stage.tcl").write_text(f"read_lef {route / 'views' / 'macro.lef'}\nexit\n")
-    env = _input_env(tmp_path, None)
-    env["PATH"] = f"{tmp_path / 'dest'}{os.pathsep}{env['PATH']}"
-    env["PYTHONPATH"] = str(_SRC)
-    completed = subprocess.run(
-        [sys.executable, "-c", _DRIVER],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
+    argv = _run_driver(
+        tmp_path, cwd, [route / "views/macro.lef" if through_link else lef]
     )
-    assert completed.returncode == 0, completed.stderr
-    mounts = _mounts((tmp_path / "run-argv.log").read_text().splitlines())
-    assert f"{cwd}:{cwd}" in mounts
-    assert not any(m.startswith(f"{route / 'views'}:") for m in mounts)
-    assert (f"{views}:{views}:ro" in mounts) == (launch_from == "route")
-    if launch_from == "work":
-        assert not any(m.startswith(f"{views}:") for m in mounts)
+    assert f"{cwd}:{cwd}" in _mounts(argv)
+    assert _file_mounts(argv) == ([_bind(lef)] if cwd == route else [])
+
+
+@pytest.mark.parametrize("layout", ["home", "link-to-home", "link-to-top-level"])
+def test_input_file_adds_no_directory_mount(tmp_path, off_tmp, layout):
+    views, route = _sibling_layout(off_tmp)
+    home = off_tmp / "home"
+    home.mkdir()
+    target = home / "macro.lef"
+    target.touch()
+    if layout == "link-to-top-level":
+        target = Path("/etc/services")
+        assert target.is_file()
+    entry = target
+    if layout.startswith("link-"):
+        entry = views / "alias.lef"
+        entry.symlink_to(target)
+    _install_wrapper(tmp_path)
+    env = _input_env(tmp_path, None, HOME=str(home))
+    baseline = _run_wrapper(tmp_path, route, env)
+    argv = _run_driver(tmp_path, route, [entry], HOME=str(home))
+    assert _mounts(argv) == _mounts(baseline)
+    # On macOS /etc is itself a symlink. The file at each spelling is needed.
+    expected = dict.fromkeys((entry, target, target.resolve()))
+    assert _file_mounts(argv) == [_bind(file) for file in expected]

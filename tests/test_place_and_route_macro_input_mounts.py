@@ -1,4 +1,4 @@
-"""``klt place-and-route`` hands a container launcher the directories of
+"""``klt place-and-route`` hands a container launcher the
 request-supplied inputs outside the working directory (issue #10205).
 
 Layout under test, the one the issue reported::
@@ -9,8 +9,8 @@ Layout under test, the one the issue reported::
       route/request.json, route/gcd_synth.v                  # the request
 
 Launched from ``work/route`` the views are under no mount a container
-wrapper has, so every OpenROAD launch must name their directory in
-``KLT_OPENROAD_INPUT_DIRS``; launched from ``work`` the launches carry the
+wrapper has, so every OpenROAD launch must name its input files in
+``KLT_OPENROAD_INPUT_FILES``; launched from ``work`` the launches carry the
 same value and the wrapper finds it already under ``$PWD``. Native OpenROAD
 reads the same paths from either directory, which the stubbed engine here
 stands in for.
@@ -76,7 +76,7 @@ def test_macro_views_in_a_sibling_directory_are_handed_to_the_launcher(
     real_popen = engine.Popen
 
     def popen(argv, **kwargs):
-        value = kwargs["env"].get(mounts.INPUT_DIRS_ENV)
+        value = kwargs["env"].get(mounts.INPUT_FILES_ENV)
         launches[Path(argv[-1]).name] = (value or "").split("\n")
         return real_popen(argv, **kwargs)
 
@@ -94,18 +94,16 @@ def test_macro_views_in_a_sibling_directory_are_handed_to_the_launcher(
         place_and_route.STAGE_ORDER
     )
 
-    # Every launch -- four stages, the corner sweep -- names the sibling
-    # directory holding the macro LEF and the corner's macro Liberty, and
-    # never the GDS directory (the DEF->GDS merge reads it on the host).
+    # Every stage and corner needs the macro Liberty. The host handles GDS.
     assert len(launches) > len(place_and_route.STAGE_ORDER)
-    for name, directories in launches.items():
-        assert str(views) in directories, name
-        assert str(layout) not in directories, name
+    for name, files in launches.items():
+        assert str(lib) in files, name
+        assert str(gds) not in files, name
     floorplan = launches["pnr_gcd_floorplan.tcl"]
-    assert str(route) in floorplan  # the netlist
-    assert str(pdk_root / "sky130A" / "libs.ref" / "sky130_fd_sc_hd" / "lef") in (
-        floorplan
-    )
+    assert str(lef) in floorplan
+    assert str(route / "gcd_synth.v") in floorplan
+    library = pdk_root / "sky130A/libs.ref/sky130_fd_sc_hd"
+    assert str(library / "lef/sky130_fd_sc_hd.lef") in floorplan
     # The Tcl names the same absolute paths the launcher is handed.
     script = (route / ".klt" / "place-and-route" / "pnr_gcd_floorplan.tcl").read_text()
     assert f"read_lef {lef}" in script.splitlines()

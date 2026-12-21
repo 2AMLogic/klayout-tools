@@ -1,4 +1,4 @@
-"""``klt sta`` hands a container launcher the directory of a request-supplied
+"""``klt sta`` hands a container launcher a request-supplied
 SPEF, with the DEF and macro LEF it already announced (issue #10205).
 
 Layout under test, a request kept apart from its inputs::
@@ -11,9 +11,9 @@ Layout under test, a request kept apart from its inputs::
 the request directory like a macro LEF does, and unlike the SPEF of
 ``klt place-and-route``'s timing session it is not beside any output. Run
 from ``work/sta`` its directory is under no mount a container wrapper has, so
-every OpenROAD launch must name it in ``KLT_OPENROAD_INPUT_DIRS`` -- the
-engine otherwise stops at ``read_spef`` with ``cannot read file``, the
-failure the DEF and LEF directories no longer have.
+every OpenROAD launch must name it in ``KLT_OPENROAD_INPUT_FILES`` -- the
+engine otherwise stops at ``read_spef`` with ``cannot read file``, even when
+the DEF and LEF are visible.
 """
 
 from __future__ import annotations
@@ -41,11 +41,11 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 _CORNERS = ("tt_025C_1v80", "ss_100C_1v60")
 
 
-def _read_spef_directory(script_path: str) -> str:
-    """The directory of the ``read_spef`` path in a generated script."""
+def _read_spef_path(script_path: str) -> str:
+    """The ``read_spef`` path in a generated script."""
     text = Path(script_path).read_text(encoding="utf-8")
     line = next(line for line in text.splitlines() if line.startswith("read_spef "))
-    return str(Path(list(mounts.tcl_words(line))[1]).parent)
+    return list(mounts.tcl_words(line))[1]
 
 
 def _sibling_layout(tmp_path, monkeypatch, spef) -> Path:
@@ -78,13 +78,13 @@ def _sibling_layout(tmp_path, monkeypatch, spef) -> Path:
 
 
 def _record_launch_inputs(monkeypatch) -> dict[str, list[str]]:
-    """Wrap the stubbed engine launch: each script path -> the directories
-    ``KLT_OPENROAD_INPUT_DIRS`` carried for it."""
+    """Wrap the stubbed engine launch: each script path -> the files
+    ``KLT_OPENROAD_INPUT_FILES`` carried for it."""
     launches: dict[str, list[str]] = {}
     stubbed = engine.Popen
 
     def popen(argv, **kwargs):
-        value = kwargs["env"].get(mounts.INPUT_DIRS_ENV)
+        value = kwargs["env"].get(mounts.INPUT_FILES_ENV)
         launches[argv[-1]] = (value or "").split("\n")
         return stubbed(argv, **kwargs)
 
@@ -97,7 +97,7 @@ def _record_launch_inputs(monkeypatch) -> dict[str, list[str]]:
     ["../ext/top.spef", {"min": "../ext_min/min.spef", "max": "../ext_max/max.spef"}],
     ids=["scalar", "per-corner-map"],
 )
-def test_sibling_spef_directory_is_handed_to_the_launcher(tmp_path, monkeypatch, spef):
+def test_sibling_spef_file_is_handed_to_the_launcher(tmp_path, monkeypatch, spef):
     work = _sibling_layout(tmp_path, monkeypatch, spef)
     _stub_openroad_matrix(monkeypatch)
     launches = _record_launch_inputs(monkeypatch)
@@ -108,15 +108,12 @@ def test_sibling_spef_directory_is_handed_to_the_launcher(tmp_path, monkeypatch,
     assert result["status"] == "ok"
     # One launch per Liberty corner (and per interconnect corner of a map).
     assert len(launches) == len(_CORNERS) * (1 if isinstance(spef, str) else len(spef))
-    for script, directories in launches.items():
-        # The DEF and macro LEF directories, as before ...
-        assert str(work / "design") in directories, script
-        assert str(work / "views") in directories, script
-        # ... and the directory of the very SPEF this launch reads.
-        assert _read_spef_directory(script) in directories, script
-    spef_directories = {
-        str(work / Path(relative).parts[1])
+    for script, files in launches.items():
+        assert str(work / "design" / "top.def") in files, script
+        assert str(work / "views" / "sram_8x8.lef") in files, script
+        assert _read_spef_path(script) in files, script
+    expected = {
+        str((work / "sta" / relative).resolve())
         for relative in ([spef] if isinstance(spef, str) else spef.values())
     }
-    # Each interconnect corner's own directory, not just any one of them.
-    assert {_read_spef_directory(script) for script in launches} == spef_directories
+    assert {_read_spef_path(script) for script in launches} == expected
