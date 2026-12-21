@@ -127,6 +127,7 @@ def test_list_generators_reports_the_request_params():
     report = list_generators()
     generator = next(g for g in report["generators"] if g["name"] == "spiral_inductor")
     assert {p["name"]: p["type"] for p in generator["params"]} == {
+        "topology": "string",
         "shape": "string",
         "outer_diameter_um": "double",
         "width_um": "double",
@@ -137,6 +138,7 @@ def test_list_generators_reports_the_request_params():
         "recognition_marker": "bool",
     }
     defaults = {p["name"]: p["default"] for p in generator["params"]}
+    assert defaults["topology"] == "single"
     assert defaults["shape"] == "square" and defaults["turns"] == 3.0
     assert defaults["winding_metal"] == 0 and defaults["recognition_marker"] is False
     assert not {p["name"] for p in generator["params"]} & {

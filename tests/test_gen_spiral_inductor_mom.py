@@ -15,6 +15,7 @@ import json
 import math
 from dataclasses import replace
 
+import klayout.db as kdb
 import pytest
 
 from helpers.drc_verdicts import assert_transcribed_rules_pass
@@ -315,3 +316,92 @@ def test_min_octagonal_width_is_the_first_width_within_tolerance():
     # Every width from sqrt(2) * grid / WIDTH_TOL up is within tolerance.
     for width in (0.72, 1.0, 5.0):
         assert min_octagonal_width_um(width, 0.005) == pytest.approx(width)
+
+
+def _isolated(tmp_path, gds, layer, at_um, name):
+    """A stream holding only the polygon on ``layer`` covering ``at_um``."""
+    from test_gen_spiral_inductor import _layout, _region
+
+    x, y = (round(value * 1000) for value in at_um)
+    near = kdb.Region(kdb.Box(x - 1, y - 1, x + 1, y + 1))
+    (polygon,) = _region(_layout(gds), layer).interacting(near).each()
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    layout.create_cell("segment").shapes(layout.layer(*layer)).insert(polygon)
+    path = str(tmp_path / f"{name}.gds")
+    layout.write(path)
+    return path
+
+
+def _symmetric(tmp_path, pdk_root, **params):
+    """A symmetric winding wide enough that both shapes' corner legs are bars."""
+    return _gen(
+        tmp_path,
+        pdk_root,
+        **{
+            "topology": "symmetric_ct",
+            "turns": 1.5,
+            "outer_diameter_um": 150.0,
+            "shape": "square",
+            **params,
+        },
+    )
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_mom_solves_each_symmetric_segment_in_isolation(tmp_path, pdk_root, shape):
+    """The symmetric winding is three winding-metal polygons, which the solver
+    refuses as one conductor; each segment alone is one series trace, and the
+    response names it and says whether it is inside the solver's range."""
+    report, gds = _symmetric(tmp_path, pdk_root, shape=shape)
+    mom = report["inductor"]["mom"]
+    assert mom["compatible"] is False
+    assert len(mom["issues"]) == 1 and "three polygons" in mom["issues"][0]
+    assert [s["name"] for s in mom["segments"]] == [
+        "plus_half",
+        "minus_half",
+        "ct_lead",
+    ]
+    assert all(s["compatible"] for s in mom["segments"])
+    assert len(report["warnings"]) == 1 and "three polygons" in report["warnings"][0]
+    assert mom["shortest_leg_um"] == min(s["shortest_leg_um"] for s in mom["segments"])
+    assert mom["max_thickness_um"] == pytest.approx(mom["shortest_leg_um"] / 3.0)
+    solved = {}
+    for segment, landing in zip(mom["segments"], ("plus", "minus", "ct"), strict=True):
+        path = _isolated(
+            tmp_path,
+            gds,
+            (72, 20),
+            report["inductor"]["landings"][landing],
+            segment["name"],
+        )
+        result = _solve(tmp_path, path, 6)
+        assert not isinstance(result, Exception), (segment["name"], result)
+        assert result["conductors"] == ["winding"]
+        inductance = result["inductance_matrix_nh"][0][0]
+        assert math.isfinite(inductance) and inductance > 0.0
+        assert result["resistance_ohm"][0] == pytest.approx(
+            0.0285 * segment["length_um"] / 5.0, rel=1e-3
+        )
+        solved[segment["name"]] = inductance
+    assert solved["plus_half"] == pytest.approx(solved["minus_half"], rel=1e-9)
+
+
+def test_symmetric_segment_outside_the_range_is_named_with_what_to_change(
+    tmp_path, pdk_root
+):
+    report, gds = _symmetric(tmp_path, pdk_root, shape="octagonal", turns=3.0)
+    mom = report["inductor"]["mom"]
+    assert [s["compatible"] for s in mom["segments"]] == [False, False, True]
+    assert "not bar-shaped" in mom["segments"][0]["issues"][0]
+    assert "use a larger outer_diameter_um" in mom["segments"][0]["issues"][0]
+    assert len(report["warnings"]) == 3
+    assert sum("plus_half segment" in w for w in report["warnings"]) == 1
+    assert sum("minus_half segment" in w for w in report["warnings"]) == 1
+    path = _isolated(
+        tmp_path, gds, (72, 20), report["inductor"]["landings"]["plus"], "plus"
+    )
+    refused = _solve(tmp_path, path, 6)
+    assert isinstance(refused, Exception) and "not a supported series winding" in str(
+        refused
+    )

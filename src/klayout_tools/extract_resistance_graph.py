@@ -2,17 +2,11 @@
 (issue #2980; Stage 3.D5 increment 1 of ``docs/design/extract-fidelity-roadmap.md``),
 plus the thin effective-resistance adapter over it (issue #2981, increment 2).
 
-Construction turns conductor-role polygons, declared ports (terminals and
-ideal nodes) and via/contact landings -- graph-level geometry in database
-units (dbu) -- into a resistor graph of nodes, edges and explicit
-diagnostics, following the Stage 3.D2 model.
-:func:`terminal_resistance_matrix` and :func:`effective_resistance` (at the end
-of the module) solve a built graph by reusing
-:func:`klayout_tools.ir_solver.solve_ir_drop`; there is no second solver.
-The module is live and wired: ``klt extract --resistance-graph`` reaches
-:func:`build_resistance_graph` and :func:`terminal_resistance_matrix` through
-:func:`klayout_tools.extract_graph_ports.resistance_graph_report`. The opt-in
-``resistance_graph`` output is additive -- no default output or JSON field changes.
+For the opt-in ``klt extract --resistance-graph`` report,
+:func:`build_resistance_graph` meshes conductor polygons, declared ports and
+via/contact landings in database units. :func:`terminal_resistance_matrix`
+and :func:`effective_resistance` solve the graph with
+:func:`klayout_tools.ir_solver.solve_ir_drop`.
 
 **Model (3.D2 steps 3-7).**
 
@@ -34,10 +28,8 @@ The module is live and wired: ``klt extract --resistance-graph`` reaches
   ``via_resistance_unknown`` diagnostic, never silently ideal. The pieces a
   landing touches are found inside the polygon(s) it lands on via
   :func:`klayout_tools.resistor_mesh.rails_under_via`.
-  A landing end whose role and box equal a declared port's patch reuses that
-  port's node instead of adding its own (issue #2983): the port *is* the via
-  endpoint, as in the 3.D4 F4/F4v realisation, rather than being joined to a
-  second node only through the strip's end piece.
+  A landing end that matches a declared port patch reuses its node (#2983).
+  The landing retains its physical piece IDs for card connectivity checks.
 * Overlap without a landing creates no edge between roles.
 
 **Determinism.** Every ordering derives from integer geometry, never from
@@ -166,6 +158,9 @@ class ResistanceGraph:
     edges: tuple[GraphEdge, ...]
     terminals: tuple[tuple[str, str], ...]
     diagnostics: tuple[GraphDiagnostic, ...]
+    # Conductor pieces physically joined by each landing that reuses a port.
+    # Admission needs these when testing connectivity without proposed card ties.
+    shared_landing_pieces: tuple[tuple[str, ...], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """A JSON-ready, deterministically ordered rendering."""
@@ -202,10 +197,7 @@ class _Piece:
 
 
 def _unsupported(diagnostics: list[GraphDiagnostic]) -> ResistanceGraph:
-    ordered = sorted(
-        diagnostics,
-        key=lambda d: (d.code, repr(sorted(d.detail.items())), d.message),
-    )
+    ordered = sorted(diagnostics, key=_diagnostic_sort_key)
     return ResistanceGraph("unsupported", (), (), (), tuple(ordered))
 
 
@@ -327,6 +319,7 @@ class _GraphBuilder:
         self.terminal_index: dict[str, int] = {}
         self.port_at: dict[tuple[str, int, int, int, int], int] = {}
         self.via_links: list[tuple[int, int, float]] = []
+        self.shared_landing_pieces: list[tuple[str, ...]] = []
         self._kdb = kdb
 
     # -- coefficients ------------------------------------------------------
@@ -501,6 +494,7 @@ class _GraphBuilder:
             self.descriptors.append(((*min(keys), 0, port.name), attached))
 
     def add_landings(self) -> None:
+        declared_ports = len(self.descriptors)
         for landing_index, landing in enumerate(self.landings):
             lower = self.attach(landing.lower_role, landing.box)
             upper = self.attach(landing.upper_role, landing.box)
@@ -531,13 +525,13 @@ class _GraphBuilder:
                 shared = self.port_at.get(_patch_key(role_name, landing.box))
                 if shared is None:
                     shared = len(self.descriptors)
-                    self.descriptors.append(
-                        (
-                            (self.role_order[role_name], *base, 1, landing_index, side),
-                            pieces,
-                        )
-                    )
+                    order = (self.role_order[role_name], *base, 1, landing_index, side)
+                    self.descriptors.append((order, pieces))
                 ends.append(shared)
+            if min(ends) < declared_ports:
+                self.shared_landing_pieces.append(
+                    tuple(node for node, _ in lower + upper)
+                )
             if ends[0] != ends[1]:
                 self.via_links.append((ends[0], ends[1], r_via))
 
@@ -553,7 +547,7 @@ class _GraphBuilder:
                 self._add_edge(port_id[index], piece_id, r, "in_plane")
         for lower, upper, r in self.via_links:
             self._add_edge(port_id[lower], port_id[upper], r, "via")
-        return self._graph(len(ranked), port_id)
+        return self._graph(port_id)
 
     def too_large(self, max_nodes: int, max_edges: int) -> ResistanceGraph | None:
         nodes = self.piece_count() + len(self.descriptors)
@@ -570,7 +564,7 @@ class _GraphBuilder:
             },
         )
 
-    def _graph(self, port_count: int, port_id: dict[int, str]) -> ResistanceGraph:
+    def _graph(self, port_id: dict[int, str]) -> ResistanceGraph:
         nodes = [
             GraphNode(
                 p.node_id,
@@ -581,9 +575,7 @@ class _GraphBuilder:
             for role in self.roles
             for p in self.pieces[role.name]
         ]
-        nodes.extend(
-            GraphNode(f"port:{rank}", "port", None) for rank in range(port_count)
-        )
+        nodes.extend(GraphNode(node, "port", None) for node in port_id.values())
         index = {node.id: i for i, node in enumerate(nodes)}
         edges = []
         for a, b, r, kind in self.edges:
@@ -594,7 +586,14 @@ class _GraphBuilder:
             sorted((name, port_id[i]) for name, i in self.terminal_index.items())
         )
         diagnostics = tuple(sorted(self.diagnostics, key=_diagnostic_sort_key))
-        return ResistanceGraph("ok", tuple(nodes), tuple(edges), terminals, diagnostics)
+        return ResistanceGraph(
+            "ok",
+            tuple(nodes),
+            tuple(edges),
+            terminals,
+            diagnostics,
+            tuple(self.shared_landing_pieces),
+        )
 
 
 def build_resistance_graph(
