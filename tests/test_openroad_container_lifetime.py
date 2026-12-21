@@ -407,13 +407,16 @@ def test_driver_killed_after_late_cid_keeps_running_snapshot(tmp_path, monkeypat
 def test_engine_run_is_isolated_in_its_own_session(tmp_path, monkeypatch):
     """The engine child runs in its own session (start_new_session), so a
     caller's process-group signal never reaches it directly (issue #5726):
-    the engine itself owns the kill."""
+    the engine itself owns the kill. The stub publishes its PID by rename,
+    so the file only exists once its contents are complete (issue #10073)."""
     stub_dir = tmp_path / "stub-bin"
     stub_dir.mkdir()
     pid_file = tmp_path / "stub.pid"
     openroad = stub_dir / "openroad"
     openroad.write_text(
-        f"#!/usr/bin/env bash\necho $$ >'{pid_file}'\necho started\nsleep 30\n",
+        f"#!/usr/bin/env bash\n"
+        f"echo $$ >'{pid_file}.tmp' && mv '{pid_file}.tmp' '{pid_file}'\n"
+        "echo started\nsleep 30\n",
         encoding="utf-8",
     )
     openroad.chmod(openroad.stat().st_mode | 0o111)
