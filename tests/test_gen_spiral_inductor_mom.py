@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
@@ -229,8 +228,9 @@ def test_collapsed_octagonal_miters_report_incompatible(
 def test_describe_failure_preserves_existing_output(
     tmp_path, pdk_root, capsys, monkeypatch, exception_type, expected_message
 ):
-    _, gds = _gen(tmp_path, pdk_root)
-    previous = Path(gds).read_bytes()
+    gds = tmp_path / "spiral.gds"
+    previous = b"sentinel-not-a-gds"
+    gds.write_bytes(previous)
 
     def broken_describe(*args):
         raise exception_type("injected description failure")
@@ -249,7 +249,7 @@ def test_describe_failure_preserves_existing_output(
                 "--pdk-root",
                 str(pdk_root),
                 "-o",
-                gds,
+                str(gds),
                 "--format",
                 "json",
             ]
@@ -262,7 +262,7 @@ def test_describe_failure_preserves_existing_output(
     assert error["schema_version"] == 1
     assert error["error"]["command"] == "gen"
     assert error["error"]["message"] == expected_message
-    assert Path(gds).read_bytes() == previous
+    assert gds.read_bytes() == previous
 
 
 def test_bar_test_uses_curated_film_when_lef_is_absent(tmp_path, pdk_root):
