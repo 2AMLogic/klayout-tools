@@ -323,6 +323,10 @@ def report_checks(
 #:   through the diffed violations.
 #: * ``provenance.klayout_module_version`` -- the pip-wheel axis, volatile like
 #:   its sibling ``provenance.klayout_version``.
+#: * ``provenance.klayout_binary_source`` (issue #8133) -- *how* the re-run
+#:   selected the executable (``flag``/``env``/``path``) is resolution chatter
+#:   like ``provenance.pdk.source``: the same binary reached through another
+#:   input, or a report committed before the field, is not a change in evidence.
 #: * ``deck_output`` -- the deck log can include per-run paths and timings.
 DRC_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_PROVENANCE_PATHS | {
     ("deck_output",),
@@ -330,6 +334,7 @@ DRC_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_PROVENANCE_PATHS 
     ("environment", "klayout_binary"),
     ("environment", "klayout_binary_sha256"),
     ("provenance", "klayout_module_version"),
+    ("provenance", "klayout_binary_source"),
     ("repeat",),
 }
 

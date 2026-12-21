@@ -30,6 +30,7 @@ __all__ = [
     "KLAYOUT_VERSION_PROBE_TIMEOUT_S",
     "REPORTED_VERSION_RE",
     "klayout_app_version",
+    "klayout_binary_source",
     "klayout_probe_timeout_s",
     "resolve_klayout_executable",
     "soft_probe_timeout_s",
@@ -75,6 +76,7 @@ def resolve_klayout_executable(
     ``error_cls`` naming its source and never falls back to PATH.
     ``override_path`` is the resolved absolute path when an override was in
     force, else ``None`` (the executable is then the bare ``klayout``).
+    Which of the three inputs won is :func:`klayout_binary_source`.
     """
     if not klayout_binary and not os.environ.get(KLAYOUT_BINARY_ENV_VAR):
         return KLAYOUT_EXECUTABLE, None
@@ -91,6 +93,23 @@ def resolve_klayout_executable(
     )
     assert resolved is not None
     return resolved, resolved
+
+
+def klayout_binary_source(klayout_binary: str | None) -> str:
+    """Which input selected the standalone KLayout application (issue #8133):
+    ``"flag"`` for ``klayout_binary`` (CLI ``--klayout-binary``), ``"env"``
+    for a nonempty ``$KLT_KLAYOUT_BINARY``, ``"path"`` for ``klayout`` on
+    ``PATH`` -- the precedence :func:`resolve_klayout_executable` applies, so
+    an empty flag or variable falls through to the next input exactly as
+    resolution does. It names the input that won, never the executable: with
+    every input naming one executable ``environment.klayout_binary`` cannot
+    tell the runs apart, and only this can.
+    """
+    if klayout_binary:
+        return "flag"
+    if os.environ.get(KLAYOUT_BINARY_ENV_VAR):
+        return "env"
+    return "path"
 
 
 def klayout_probe_timeout_s(*, error_cls: type[Exception]) -> float:
