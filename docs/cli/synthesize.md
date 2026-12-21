@@ -50,9 +50,11 @@ flag line carries cleanly — not positional RTL file args.
   `--restructure-timing` runs on any netlist it actually resizes.
 - `--equiv-engine` — `klt equiv` proof engine for the `--verify-equivalence`
   gate: `yosys` (the default, combinational only) or `yosys-sequential`
-  (register-correspondence proof, for designs with flip-flops). No effect
-  unless `--verify-equivalence` is given. The `--restructure-timing` check
-  stays combinational. Must be re-passed with `--check --rerun`.
+  (register-correspondence proof, for designs with flip-flops; a state
+  machine Yosys re-encoded is proved through the run's encoding map,
+  `fsm_encoding_path`). No effect unless `--verify-equivalence` is given.
+  The `--restructure-timing` check stays combinational. Must be re-passed
+  with `--check --rerun`.
 - `--yosys-timeout-s` — per-invocation Yosys wall-clock budget in seconds
   for this run (default `300`, cap `3600`); overrides the request
   document's `yosys_timeout_s` field, with `$KLT_YOSYS_TIMEOUT_S` between
@@ -195,7 +197,7 @@ read_verilog <source-1>        # `read_verilog -sv` for .sv/.svh sources
 read_verilog <source-2>
 ...
 hierarchy -check -top <hdl_toplevel>
-synth -top <hdl_toplevel>
+synth -top <hdl_toplevel> -encfile <fsm encoding path>
 dfflibmap -liberty <liberty path>
 tee -q -o <abc log path> abc -liberty <liberty path> -constr <constr path> [-D <picoseconds>] [-dont_use <glob> ...]
 clean
@@ -208,6 +210,16 @@ write_verilog -noattr <netlist path>
 
 The three bracketed lines are emitted together, or none of them: only when the
 resolved `pdk.cell_library` has an entry in `_TIE_CELLS` ("Constant ties").
+
+`synth` always carries `-encfile <top>_fsm.enc` (issue #10176). Yosys re-encodes
+every state machine `synth` detects (`fsm_recode`, `auto` to one-hot), and that
+option makes it record the recoding beside the netlist without changing the
+netlist: the same run without it writes byte-identical output. The file is
+Yosys's own `.fsm`/`.map` text, empty when no state machine was recoded. It is
+what lets [`klt equiv`](equiv.md) prove the RTL against this netlist (or a
+post-route netlist derived from it, which keeps the encoding): name it as that
+request's `fsm_encoding`. `synthesis.abc_timeout_s`'s staged scripts carry the
+option on their `synth -noabc` stage, so the map is written in either flow.
 
 `run_synthesize` then applies one post-`write_verilog` text rewrite to the
 emitted netlist, stripping any `signed` port/wire qualifier yosys left in
@@ -377,6 +389,7 @@ retained directory next to that request.
 | `synth_<top>.ys` | The generated Yosys script (`script_path` in the response) — the **commit-safe** form, with the liberty written as `$PDK_ROOT/…` (issue #1870). |
 | `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — on a WASI-sandboxed engine (issue #7010, #9249) the capture makes the sibling exist for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
+| `<top>_fsm.enc` | The FSM encoding map `synth -encfile` wrote (issue #10176; `fsm_encoding_path` in the response): `.fsm <module> <signal>` and one `.map <RTL bits> <netlist bits>` line per state of every state machine Yosys re-encoded. Empty — and reported as `null` — when there was none. It is an input to a later `klt equiv`, not to this run's own proof: the gate reads it from the run directory. |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
 | `<top>_abc.constr` | The generated two-line ABC constraint file (`set_driving_cell` / `set_load`) — present only for a `cell_library` with a constraint-table entry (see below). |
@@ -1686,6 +1699,20 @@ through `klt equiv`'s register-correspondence engine instead; the engine that
 ran is echoed as `equivalence.engine`. See `docs/cli/equiv.md`'s "Scope"
 section.
 
+**A re-encoded state machine passes its encoding map to the gate (issue
+#10176).** `synth` recodes every state machine it detects, so such a netlist
+has another state register than the RTL and the sequential engine, which
+pairs registers by name, cannot prove it on its own. Under
+`--equiv-engine yosys-sequential` the gate therefore names the run's
+`<top>_fsm.enc` as the request's `fsm_encoding` whenever Yosys wrote one, and
+`klt equiv` decodes the re-encoded register through it — with undef modelling
+on the proof passes, since without it a netlist that reaches a code the map
+does not list is proven wrong, and with a reset base case the run must pass
+before it reports equivalence. A design with no state machine (or one Yosys
+did not recode) produces the same request as before. The map reaches the
+`yosys` engine never: that engine rejects any design with a register anyway.
+See `docs/cli/equiv.md`, "FSM encoding map".
+
 **`equivalence.artifacts` is not normalized (known gap, issue #1844).**
 Unlike `netlist_path`/`script_path` above, `equivalence.artifacts.
 {script_path, netlist_path, log_path}` is `klt equiv`'s *own* response
@@ -1957,6 +1984,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `netlist_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `netlist_path` refers to, computed after signed-qualifier stripping (issue #2452). It is computed from the real file even when `netlist_path` is redacted as `external`, so two runs' outputs can be compared from their envelopes alone. It identifies output *bytes* only: it does not prove engine identity or semantic equivalence, and any byte difference (comments, ordering, a different Yosys/abc build) changes it. Additive field; `schema_version` stays 2. |
 | `netlist_sha256_banner_normalised` | string | Lowercase 64-character SHA-256 of the same final bytes as `netlist_sha256` with one leading line omitted: the file's first line, and only it, when it consists entirely of a single `/* Generated by Yosys … */` comment starting at byte zero (the banner `write_verilog` writes, which names the compiler that built the Yosys binary). The omitted line's LF or CRLF terminator goes with it; every remaining byte — blank lines, other comments, all line endings — is hashed verbatim. Yosys's banner varies with the build of Yosys itself even at a fixed version and git sha, so two hosts with differently-built binaries record different `netlist_sha256` for byte-identical netlist content while this digest agrees: compare it to tell "the design changed" from "the Yosys build changed". Without a matching first line the digest equals `netlist_sha256` (a banner appearing later in the file is ordinary content), and it is computed from the real file even when `netlist_path` is redacted as `external`. The emitted netlist keeps its banner, and `netlist_sha256` remains the exact-file integrity check — a banner-only edit still drifts it, including for reports that predate this field. Additive field (issue #7277); `schema_version` stays 2. |
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `fsm_encoding_path` | object \| null | The FSM encoding map `synth -encfile` wrote (issue #10176), `<top>_fsm.enc` beside the netlist, in the same `{path, scope}` shape as `netlist_path` — the recoding of every state machine Yosys detected, in Yosys's own `.fsm`/`.map` text. `null` when none was recoded (Yosys then leaves an empty file, which the response does not name). Synthesis output is unchanged by it. Name the file as a [`klt equiv`](equiv.md) request's `fsm_encoding` to prove the RTL against this netlist or a post-route netlist derived from it. Additive field, no `schema_version` bump. Run-scoped bookkeeping for `--rerun`: it lives under the run directory, so it is dropped from that diff like `netlist_path`. |
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist); mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
 | `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
@@ -2635,7 +2663,7 @@ optional flags are not echoed in the report, so re-pass them (including
 drift on `equivalence.engine`.
 
 Run-scoped bookkeeping is dropped from **both** sides before the diff:
-`run_id`, `netlist_path`, `script_path`, `run_script_path`,
+`run_id`, `netlist_path`, `script_path`, `run_script_path`, `fsm_encoding_path`,
 `restructuring.restructured_netlist_path`, `preplacement_repair.repaired_netlist_path`,
 `arithmetic.candidates[].measured.{netlist_path,script_path}`,
 `equivalence.artifacts.*`, and

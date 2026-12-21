@@ -233,9 +233,11 @@ def add_synthesize_parser(
         help=(
             "`klt equiv` proof engine for the `--verify-equivalence` gate "
             "(default: klt equiv's own default, `yosys`, combinational "
-            "only); pass `yosys-sequential` for designs with flip-flops. "
-            "Has no effect unless `--verify-equivalence` is given. Must be "
-            "re-passed with `--check --rerun`, like `--equiv-timeout-s`."
+            "only); pass `yosys-sequential` for designs with flip-flops. A "
+            "state machine Yosys re-encoded is proved through the run's "
+            "FSM encoding map (`fsm_encoding_path`). Has no effect unless "
+            "`--verify-equivalence` is given. Must be re-passed with "
+            "`--check --rerun`, like `--equiv-timeout-s`."
         ),
     )
     synthesize_parser.add_argument(

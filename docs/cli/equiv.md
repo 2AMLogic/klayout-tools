@@ -73,10 +73,14 @@ timing is out of scope for both, see "Out of scope" below.
   (registers). This is the case this repo's own `klt place-and-route`
   pipeline actually, measurably produces (buffer insertion and
   drive-strength resizing only — zero register-count change; see
-  `docs/design/sequential-equivalence-survey.md` §2.2). General sequential
-  equivalence (retiming, register cloning, FSM re-encoding, where no 1:1
-  register correspondence exists) is out of scope for this engine — see
-  that survey's §4.4 for the explicitly staged, evidence-gated follow-on.
+  `docs/design/sequential-equivalence-survey.md` §2.2). One exception to
+  the 1:1 rule: a state machine that synthesis **re-encoded** (a different
+  state register, in another code) is in scope when the request names the
+  recoding, `request.fsm_encoding` (#10176, see "FSM encoding map" below).
+  General sequential equivalence beyond that (retiming, register cloning,
+  an unmapped recoding, where no register correspondence exists) is out of
+  scope for this engine — see that survey's §4.4 for the explicitly
+  staged, evidence-gated follow-on.
 
 ## Engine
 
@@ -251,6 +255,98 @@ settling details even for a fully accurate replay.
 overrides both stage 1's `equiv_induct -seq` depth and stage 2's `sat -seq`
 bound. `4` matches `equiv_induct`'s own Yosys-internal default.
 
+### FSM encoding map (`request.fsm_encoding`, #10176)
+
+`synth` re-encodes every state machine it detects (`fsm_recode`, `auto` to
+one-hot), so a synthesized netlist's state register has another width and
+another code than the RTL's — and the 1:1-by-name register correspondence
+above never forms: `equiv_make` pairs the RTL's two `state` bits with two of
+the netlist's three, a correct synthesis run fails its own
+`--verify-equivalence` gate, and the run ends `"inconclusive"`. The same
+recoding Yosys performs is the thing that repairs it: `synth -encfile`
+records it (`.fsm <module> <signal>` then one `.map <gold bits> <gate
+bits>` per state) and `equiv_make -encfile` consumes it, replacing the
+gold's state register with a **decode** of the gate's. `klt synthesize`
+always writes the map as `<top>_fsm.enc` and reports it as
+`fsm_encoding_path`; name that file as `request.fsm_encoding` to prove the
+RTL against that netlist or anything derived from it (a post-route netlist
+keeps the synthesized encoding), and `klt synthesize --verify-equivalence
+--equiv-engine yosys-sequential` passes it through on its own. The file
+format is Yosys's own (`yosys -h fsm_recode`); klt validates it up front —
+a malformed line, a pattern of the wrong width or a file naming no state
+machine is a request error, not a Yosys abort inside stage 1.
+
+With a map, and only then, the engine changes in three ways:
+
+1. **Stage 1 decodes and models undef values.** Every refinement pass runs
+   `equiv_make [-blacklist …] -encfile <map>`, and `equiv_simple` and
+   `equiv_induct` both carry `-undef`. That flag is load-bearing: the
+   decoder turns a gate state that is *not* one of the mapped codes (two
+   bits set, or none) into an undefined value, and a solver that does not
+   model undef resolves it to some valid code — then evaluates the gate's
+   own logic on that clean re-encoding instead of on the state the gate is
+   really in, and **proves a wrong netlist**. The issue's own mutant (the
+   `and2` driving one state bit's D input swapped for an `or2`, which
+   reaches a two-hot code and diverges from the RTL on `din = 1, 1, 0`) is
+   proven by this recipe without `-undef` and left unproven with it; a
+   gate that falls to the zero-hot code is too. A mapped state register is
+   never blacklisted by cut-point refinement — dropping it would drop the
+   correspondence the map supplies.
+2. **Stage 2 rebuilds the pairing with the same map** (`equiv_make
+   -make_assert -encfile`), so both stages speak of one correspondence.
+   Its start stays the all-zero anchor, which a re-encoded register does
+   not correspond on; since this stage can only ever *find* a divergence
+   and never declare one absent, that costs evidence, not soundness.
+3. **The reset base case is proven** (below) before any map-based
+   `"equivalent"` verdict is returned.
+
+The register-transition check (issue #8185) does not read the map: for a
+re-encoded pair its name-based register map is still incomplete and it
+reports `unsupported` as before, and stage 2 decides as before. A map
+that matches no state register in the flattened pair is silently ignored
+by Yosys — which is what happens for a state machine in a **submodule**:
+`synth -encfile` names the submodule's bare signal (`state`), the
+flattened netlists carry the instance-qualified one (`u.state`), and the
+pair then stays unproven, i.e. `"inconclusive"`. Hierarchical designs need
+the map rewritten to the flattened names by hand.
+
+**Reset base case.** `equiv_induct` proves a step, not a start: the
+circuits will not diverge *after* they have compared equal for
+`induction_depth` cycles. With a recoded register the map, not the
+netlist, says which gate state corresponds to the RTL's reset state — a
+netlist resetting to a code the map does not list would step correctly
+from a state it can never reach. So every map-based `"equivalent"` verdict
+passes one more proof, `reset_check` in the response:
+
+1. *Analyze.* Both sides are prepared as for stage 1, paired with
+   `equiv_make -make_assert -encfile`, and exported as Yosys JSON. From it
+   the check reads every flip-flop's **asynchronous** reset net with its
+   active level, and the `$eqx` cells that decode a mapped register.
+2. *Prove.* After `clk2fflogic`, with every reset net held active, every
+   register undefined at the start (`-set-init-undef -enable_undef`: a
+   register neither side resets is `x` on both and `$eqx` calls that
+   equal, while the decode of an unmapped code is `x` and equals nothing)
+   and every input a defined Boolean, `sat -seq 2 -prove-asserts`: one and
+   two cycles under reset, every pair compares equal. A plain model query
+   first shows a start exists in which every mapped register is defined
+   one cycle under reset, so the proof cannot hold on `x === x` or by
+   contradiction.
+
+A proof that fails — the gate's reset state does not decode to the RTL's —
+is **never** `"equivalent"`: the run reports `"inconclusive"` with the
+`fsm_reset_mismatch` error diagnostic. When no start can be established
+this way the check is `unchecked` and the induction's verdict stands as it
+would without a map, behind the `fsm_reset_unchecked` warning that names
+why: no asynchronous reset to anchor it (a synchronous reset is folded
+into the next-state logic and cannot be identified), a reset net without a
+name, a flip-flop type whose reset is not read (separate set and reset, or
+an asynchronous load), or a map that matched no register. A timeout or a
+Yosys error in the check is `"inconclusive"` like everywhere else in this
+command (`fsm_reset_inconclusive`). A resumed run re-proves the base case
+even when it adopts a cached `all_proven` record, so a cached stage-1
+proof never yields `"equivalent"` past a reset state the map does not
+correspond on.
+
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
 An axis **orthogonal to `engine`**: `engine` selects the *proof* engine
@@ -351,19 +447,23 @@ Nothing is fabricated and nothing silently substitutes for it:
 | `port_map` | object\<string,string\> \| null | The **I/O mapping** between the two sides, `{"<gate_port_name>": "<gold_port_name>"}` — only needed when a port was renamed between the two representations (e.g. by a synthesis or netlist-rewriting step that does not preserve top-level port names). Ports not listed are assumed identically named on both sides. Omit (or `null`) when both sides already share the same port names — the common case. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
-| `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2 — so a worst-case run may take up to 3x this budget (see "Timeout and the inconclusive verdict"). |
+| `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2, and for a map-based run (issue #10176) the reset base case — so a worst-case run may take up to 3x this budget (4x with a map; see "Timeout and the inconclusive verdict"). |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
+| `fsm_encoding` | string \| omitted | #10176. Path to an FSM **encoding map** — Yosys's `.fsm`/`.map` text that `synth -encfile` writes and `klt synthesize` reports as `fsm_encoding_path` — naming the recoding of every state machine synthesis detected. **`"yosys-sequential"` only:** `equiv_make` decodes the gate's re-encoded state registers back onto the gold's code through it (see "FSM encoding map" above); ignored (no effect) for the `"yosys"` engine. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). Validated when read: a malformed line, a pattern of the wrong width or a file naming no state machine is exit `1` naming the line. Its contents are covered by `provenance.input.aux_content_hash`, the stage fingerprint and `--check`. |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
 
 **State/register mapping.** The `"yosys"` engine's `port_map` only ever
 covers I/O renaming (state mapping is out of scope — either side containing
-a register is a scope error). The `"yosys-sequential"` engine needs no
-separate register-mapping field: `equiv_make` matches state elements the
-same way it matches everything else, by **identical name** — the same
-property this repo's own real P&R output preserves (unchanged instance
-names across P&R, `docs/design/sequential-equivalence-survey.md` §2.2).
-`port_map` still covers top-level I/O renaming for this engine too, applied
-before `equiv_make` runs.
+a register is a scope error). Without `fsm_encoding` the `"yosys-sequential"`
+engine needs no separate register-mapping field: `equiv_make` matches state
+elements the same way it matches everything else, by **identical name** —
+the same property this repo's own real P&R output preserves (unchanged
+instance names across P&R, `docs/design/sequential-equivalence-survey.md`
+§2.2). A state register that synthesis **re-encoded** has no same-named
+counterpart of the same width, and `fsm_encoding` (#10176) is the one
+register mapping the engine takes: it supplies the decode of the gate's
+re-encoded register onto the gold's code. `port_map` still covers top-level
+I/O renaming for this engine too, applied before `equiv_make` runs.
 
 ## Response
 
@@ -427,13 +527,14 @@ before `equiv_make` runs.
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
 | `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
+| `fsm_encoding` | string | **Present only when the request gave `fsm_encoding`** (#10176): the resolved absolute path of the FSM encoding map the proof decoded (see "FSM encoding map" above). A request without one echoes exactly as before. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
 | `elapsed_s` | number | Wall-clock time the Yosys subprocess actually ran, in seconds. |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
 | `artifacts` | object | `{script_path, netlist_path, log_path}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty`, `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`:** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, and every `blackbox_*` entry) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, and a blackbox file decides which modules are opaque. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty`, `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
 
 ### Counterexample shape
 
@@ -460,6 +561,9 @@ stage 1, always run):
 | `artifacts.stage1_blacklist_path` | string \| null | The `equiv_make -blacklist` file stage 1's cut-point refinement loop wrote (issue #1353) — one internal wire name per line, the exact set of same-named `gold`/`gate` wires whose pairing was dropped. `null` when the run converged without refinement. Top-level ports are never listed here. |
 | `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below): `null` when it never ran, i.e. stage 1 alone reached `"equivalent"` (live or resumed). Present for every run that went on to the check, whether it proved or fell back — including after a stage-1 process timeout (issue #8204), which runs the check next on its own full `timeout_s`. |
 | `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run, or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`. |
+| `fsm_encoding` | string | **Issue #10176, present only for a map-based run** (see the main response table). |
+| `reset_check` | object \| null | **Issue #10176, present only for a map-based run:** the reset base case's record (shape below). `null` when it did not run — every run that did not reach a `"proven"` base case, i.e. anything but an `"equivalent"` verdict or one the base case itself turned `"inconclusive"`/kept with a warning. |
+| `artifacts.reset_design_path` / `artifacts.reset_script_path` / `artifacts.reset_log_path` | string \| null | **Issue #10176.** The base case's Yosys JSON export of the paired module, its `read_json` + `clk2fflogic` + two `sat` runs' `.ys` script and the raw Yosys log — each `null` when the check stopped before writing it. The analysis script and log sit beside them as `equiv_seq_reset_analysis.*`. |
 
 #### Stage 1 cut-point refinement (issue #1353)
 
@@ -542,6 +646,33 @@ The check contributes exactly one `diagnostics` entry, placed after stage
 not but stage 2 carries on; `warning` `equiv_transition_inconclusive` for a
 timeout or error. Stage 2's own diagnostics, when it runs, follow it.
 
+#### Reset base case (issue #10176)
+
+Present on every map-based run (see "FSM encoding map", "Reset base case"):
+
+```json
+"reset_check": {
+  "status": "proven",
+  "signals": ["state"],
+  "resets": {"rst_n": "0"},
+  "reason": null,
+  "elapsed_s": 0.214
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `status` | string | `"proven"` (every comparison holds one and two cycles under reset, from a start in which every mapped register is defined), `"failed"` (the solver found a reset state whose re-encoded registers do not decode to the gold's reset values — the run is `"inconclusive"`), `"unchecked"` (no start can be established this way; the induction's verdict stands behind the `fsm_reset_unchecked` warning) or `"inconclusive"` (a process or solver timeout, an unreadable analysis, a Yosys error — the run is `"inconclusive"`). |
+| `signals` | array\<string\> | The map's state registers the pairing really decodes (`<signal>_gold` against `<signal>_decoded`); `[]` when the check stopped before reading them. |
+| `resets` | object \| null | `{reset net: active level}` of every asynchronous reset the proof held active — `{"rst_n": "0"}` for an active-low reset — or `null` when the check found none to anchor with or stopped earlier. |
+| `reason` | string \| null | Every status but `proven`: the timeout, the error, or why no start could be established. `null` when proven. |
+| `elapsed_s` | number | Wall-clock seconds the check itself took, both of its Yosys runs included. The envelope's `elapsed_s` includes it; run-scoped bookkeeping, excluded from the `--rerun` diff like every `elapsed_s`. |
+
+The check contributes at most one `diagnostics` entry: none when it
+proved; `warning` `fsm_reset_unchecked` when it could not run; `error`
+`fsm_reset_mismatch` or `fsm_reset_inconclusive` when its outcome turned the
+run `"inconclusive"`.
+
 ### Sequential counterexample shape (`"yosys-sequential"` only)
 
 Present when `status == "counterexample"`, and also — exactly as the
@@ -609,7 +740,11 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     stages compute: the gold/gate source **content hashes** (path-independent,
     so a moved checkout — or an artifact set pulled back from a remote
     host — is still resumable), tops, liberty, `port_map`, `engine`,
-    `induction_depth`, `sim_backend`, `timeout_s`.
+    `induction_depth`, `sim_backend`, `timeout_s`, and — when the request
+    gives one (issue #10176) — the **content hash of the `fsm_encoding`
+    map**: the map decides the correspondence, so a record committed
+    against another map (even the same bytes plus a comment) is discarded
+    and stage 1 re-runs.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -618,7 +753,9 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     failed stage attempt leaves (see below).
 - `klt equiv <request> --resume` then re-enters from that record instead
   of restarting: an **`all_proven`** record produces the final
-  `"equivalent"` envelope **without re-running Yosys at all**; an
+  `"equivalent"` envelope **without re-running stage 1** (for a map-based
+  run, issue #10176, the reset base case is still proven again — it
+  commits no record, so a cached stage-1 proof never skips it); an
   **`unproven_cells`** record re-enters at the register-transition check
   (issue #8185), which proves the actual netlist pair again, and then at
   stage 2 (the bounded counterexample search) when the check does not
@@ -658,8 +795,9 @@ by `tests/test_equiv_resume.py`):
 **Byte-identity and its declared exceptions.** A resumed run's envelope is
 byte-identical to an uninterrupted run's except in:
 
-- `elapsed_s` — the envelope's and the `transition_check` block's alike
-  (issue #8204): wall-clock bookkeeping, never evidence;
+- `elapsed_s` — the envelope's and the `transition_check` / `reset_check`
+  blocks' alike (issues #8204, #10176): wall-clock bookkeeping, never
+  evidence;
 - the `resume` block itself — present only under `--resume`;
 - when the resume happens on a different host: `provenance.klt_version`
   and `engine_version` (install/build identity, the same fields
@@ -720,10 +858,12 @@ reproduce *from this request*".
   round-trip).
   - **A side's other input files are checked the same way** (issue
     #9665): its `liberty`, its `liberty_fallback` and its
-    `blackbox_verilog` / `blackbox_liberty` entries. A gate-level verdict
-    is a function of a liberty's `function` strings (a fallback is read as
-    logic too) and of which modules a blackbox file makes opaque, and
-    `content_hash` covers none of them, so the report also records
+    `blackbox_verilog` / `blackbox_liberty` entries, and the request's
+    `fsm_encoding` map (#10176). A gate-level verdict is a function of a
+    liberty's `function` strings (a fallback is read as logic too), of
+    which modules a blackbox file makes opaque, and of which gate state an
+    encoding map calls which RTL state, and `content_hash` covers none of
+    them, so the report also records
     `provenance.input.aux_content_hash` and `--check` compares it, as one
     more `checks[]` entry after those four: an edited file reports `status: "drifted"` naming that field in
     `checks[]`, while `content_hash` still matches. Before #9665 that
@@ -788,9 +928,13 @@ outer process-level timeout above is authoritative and is what every
 caller should rely on.
 
 Under `"yosys-sequential"` the budget is per stage — stage 1, the
-register-transition check (issue #8185), stage 2 — and the check's own is
-shared by its two Yosys runs. Which stage timed out decides what happens
-next:
+register-transition check (issue #8185), stage 2, and for a map-based run
+the reset base case (issue #10176) — and each check's own is shared by its
+two Yosys runs. Which stage timed out decides what happens next:
+
+- **The reset base case times out** (a map-based run that stage 1 already
+  proved): the run is `"inconclusive"`, never `"equivalent"`, with the
+  `error` `fsm_reset_inconclusive` diagnostic naming the timeout.
 
 - **Stage 2 times out** (or the `"yosys"` engine's single run does): the
   run ends `"inconclusive"` there, and the `error` `process_timeout`
@@ -1006,14 +1150,19 @@ real OpenROAD/sky130 pipeline — distinct from the fixture-based
   for the supported downstream recipe.
 - **General sequential equivalence.** The `"yosys-sequential"` engine
   proves *register-correspondence* equivalence only (§"Scope" above) —
-  retiming, register cloning, and FSM re-encoding (cases with no 1:1
-  register correspondence) are explicitly out of scope for it; a later,
+  retiming, register cloning, and an FSM re-encoding whose map the
+  request does not name (cases with no 1:1 register correspondence) are
+  explicitly out of scope for it; a later,
   evidence-gated phase of #707 covers bounded/k-induction model checking
   for those cases (`docs/design/sequential-equivalence-survey.md` §4.4).
 - **State mapping beyond identical naming.** `equiv_make` matches state
   elements the same way it matches everything else: by identical name.
-  There is no separate register-remapping field analogous to `port_map`
-  for a design whose register *names* differ between `gold`/`gate`.
+  The one exception is a state machine synthesis re-encoded, which
+  `fsm_encoding` maps through its recoding (#10176); there is no general
+  register-remapping field analogous to `port_map` for a design whose
+  register *names* differ between `gold`/`gate`, and no automatic rewrite
+  of a map written for a hierarchy (`synth -encfile` names a submodule's
+  bare signal; the flattened netlists carry `instance.signal`).
 - **Timing-aware equivalence.** This is a purely functional (Boolean)
   proof; timing is entirely out of scope, matching `klt synthesize`'s own
   `timing: null` posture.

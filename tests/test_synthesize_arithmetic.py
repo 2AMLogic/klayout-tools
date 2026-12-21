@@ -314,7 +314,7 @@ def test_script_is_unchanged_without_the_arithmetic_field(tmp_path):
         "read_liberty -lib /abs/lib.lib",
         "read_verilog /abs/design.v",
         "hierarchy -check -top top",
-        "synth -top top",
+        "synth -top top -encfile /abs/top_fsm.enc",
     ]
     assert not any("techmap -map" in line for line in lines)
 
@@ -334,7 +334,7 @@ def test_adder_techmap_runs_between_hierarchy_and_synth(tmp_path):
         "techmap -map /abs/add_techmap.v"
     )
     assert lines.index("techmap -map /abs/add_techmap.v") < lines.index(
-        "synth -top top"
+        "synth -top top -encfile /abs/top_fsm.enc"
     )
 
 

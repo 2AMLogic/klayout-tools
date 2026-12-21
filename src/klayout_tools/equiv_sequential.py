@@ -23,6 +23,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
     run_stage2,
 )
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import load_fsm_encoding
 from .equiv_opaque import stage1_failure_report
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
@@ -33,6 +34,7 @@ from .equiv_report import _build_report as _build_report
 from .equiv_seq_stage1 import (  # noqa: F401  (re-exported)
     _parse_unproven_equiv_signals,
     _resume_report_from_committed_stage1,
+    _run_transition_stage,
     _SequentialReportContext,
     _transition_artifacts,
     _write_equiv_blacklist,
@@ -65,7 +67,6 @@ from .equiv_stage import (
     write_stage_record,
 )
 from .equiv_stage import UNPROVEN_EQUIV_RE as UNPROVEN_EQUIV_RE
-from .equiv_transition import TransitionOutcome, run_transition_check
 from .equiv_yosys import _decode_bin as _decode_bin
 from .equiv_yosys import _run_yosys_subprocess, _write_yosys_log
 from .equiv_yosys import _side_prep_lines as _side_prep_lines
@@ -87,7 +88,10 @@ _MAX_STAGE1_REFINEMENTS = 3
 
 
 def _new_blacklist_candidates(
-    stdout: str, netlist_path: str, blacklisted: set[str]
+    stdout: str,
+    netlist_path: str,
+    blacklisted: set[str],
+    protected: frozenset[str] = frozenset(),
 ) -> set[str] | None:
     """The next ``equiv_make -blacklist`` widening for stage 1's cut-point
     refinement loop (issue #1353): the names ``equiv_status`` reported
@@ -95,61 +99,24 @@ def _new_blacklist_candidates(
     or ``None`` when the loop must stop: an unparsable netlist (no new
     candidates can be derived) or nothing new to drop (either every
     unproven obligation is a top-level port -- a real output difference,
-    stage 2's job -- or refinement has reached its fixpoint)."""
+    stage 2's job -- or refinement has reached its fixpoint).
+
+    ``protected`` (issue #10176) names the mapped state registers of an
+    FSM encoding map: dropping one would drop the very correspondence the
+    map supplies, so a retry never blacklists them."""
+
     try:
         ports = _parse_module_ports(netlist_path, "gold")
     except EquivError:
         return None
     candidates = {
-        name for name in _parse_unproven_equiv_signals(stdout) if name not in ports
+        name
+        for name in _parse_unproven_equiv_signals(stdout)
+        if name not in ports and name not in protected
     }
     if candidates <= blacklisted:
         return None
     return candidates - blacklisted
-
-
-def _run_transition_stage(
-    *,
-    report_ctx: _SequentialReportContext,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str],
-    output_dir: str,
-    effective_timeout_s: float,
-    yosys_binary: str,
-    diagnostics: list[dict[str, str]],
-    total_elapsed_s: float,
-    stage1_blacklist_path: str | None,
-) -> tuple[TransitionOutcome, float, dict[str, Any] | None]:
-    """Run the transition proof with its full budget and add its elapsed time.
-    Only a proof produces a final report. Each caller handles the fallback
-    according to whether stage 1 completed or timed out.
-    """
-
-    transition = run_transition_check(
-        gold=gold,
-        gate=gate,
-        port_map=port_map,
-        output_dir=output_dir,
-        timeout_s=effective_timeout_s,
-        yosys_binary=yosys_binary,
-        run_yosys=_run_yosys_subprocess,
-    )
-    total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
-    if transition.status != "proven":
-        return transition, total_elapsed_s, None
-    return (
-        transition,
-        total_elapsed_s,
-        report_ctx.build(
-            status="equivalent",
-            elapsed_s=total_elapsed_s,
-            counterexample=None,
-            diagnostics=diagnostics + [transition.diagnostic],
-            stage1_blacklist_path=stage1_blacklist_path,
-            transition=transition,
-        ),
-    )
 
 
 def _run_stage1_refinement(
@@ -164,13 +131,20 @@ def _run_stage1_refinement(
     induction_depth: int,
     effective_timeout_s: float,
     yosys_binary: str,
+    fsm_encoding: str | None = None,
 ) -> tuple[Any, set[str], int, str | None, float]:
     """Stage 1's bounded cut-point refinement loop (issue #1353): each pass
     drops the wrongly-paired *internal* wires the previous pass could not
     prove (never a top-level port) from ``equiv_make``'s matching. Returns
     ``(last_stage1_result, blacklisted, refinements, active_blacklist_path,
-    total_elapsed_s)``."""
+    total_elapsed_s)``. ``fsm_encoding`` (issue #10176) reaches every pass's
+    ``equiv_make -encfile``."""
     blacklisted: set[str] = set()
+    protected = (
+        frozenset(load_fsm_encoding(fsm_encoding).signals)
+        if fsm_encoding
+        else frozenset()
+    )
     refinements = 0
     total_elapsed_s = 0.0
     active_blacklist_path: str | None = None
@@ -183,6 +157,7 @@ def _run_stage1_refinement(
             netlist_path=netlist_path,
             induction_depth=induction_depth,
             blacklist_path=active_blacklist_path,
+            encfile=fsm_encoding,
         )
 
         # Every refinement pass shares the single `timeout_s` budget (the
@@ -205,7 +180,9 @@ def _run_stage1_refinement(
         ):
             break
 
-        candidates = _new_blacklist_candidates(stage1.stdout, netlist_path, blacklisted)
+        candidates = _new_blacklist_candidates(
+            stage1.stdout, netlist_path, blacklisted, protected
+        )
         if candidates is None:
             break
         blacklisted |= candidates
@@ -229,6 +206,7 @@ def _run_sequential(
     yosys_binary: str,
     request_doc: dict[str, Any],
     request_dir: str,
+    fsm_encoding: str | None = None,
 ) -> dict[str, Any]:
     """The ``"yosys-sequential"`` engine's own top-level driver, called from
     ``run_equiv`` once ``gold``/``gate``/``port_map``/``output_dir`` are
@@ -239,7 +217,13 @@ def _run_sequential(
     stage 1 (an ``all_proven`` record yields the final ``"equivalent"``
     envelope directly; an ``unproven_cells`` record re-enters at stage 2),
     and every other case re-runs stage 1, committing its own record for
-    the next resume."""
+    the next resume.
+
+    ``fsm_encoding`` (issue #10176) is the request's resolved FSM encoding
+    map, or ``None``: it reaches stage 1 (every refinement pass), stage 2
+    and the stage fingerprint, and -- through the report context -- the
+    reset base case every ``"equivalent"`` verdict of a map-based run
+    passes. A run without one is unchanged."""
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
     log1_path = os.path.join(output_dir, "equiv_seq_stage1.log")
@@ -262,6 +246,9 @@ def _run_sequential(
         stage1_log_path=log1_path,
         netlist_path=netlist_path,
         resume=resume_block,
+        fsm_encoding=fsm_encoding,
+        output_dir=output_dir,
+        run_yosys=_run_yosys_subprocess,
     )
     fingerprint = stage_fingerprint(
         gold=gold,
@@ -271,6 +258,7 @@ def _run_sequential(
         engine=engine,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
+        fsm_encoding=fsm_encoding,
     )
 
     # `resumed_stage` is upgraded to 1 inside
@@ -333,6 +321,7 @@ def _run_sequential(
             induction_depth=induction_depth,
             effective_timeout_s=effective_timeout_s,
             yosys_binary=yosys_binary,
+            fsm_encoding=fsm_encoding,
         )
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
@@ -365,12 +354,8 @@ def _run_sequential(
             ]
             transition, total_elapsed_s, proven = _run_transition_stage(
                 report_ctx=report_ctx,
-                gold=gold,
-                gate=gate,
-                port_map=port_map,
                 output_dir=output_dir,
                 effective_timeout_s=effective_timeout_s,
-                yosys_binary=yosys_binary,
                 diagnostics=diagnostics,
                 total_elapsed_s=total_elapsed_s,
                 stage1_blacklist_path=active_blacklist_path,
@@ -455,12 +440,8 @@ def _run_sequential(
     # timeout) falls through to stage 2 unchanged.
     transition, total_elapsed_s, proven = _run_transition_stage(
         report_ctx=report_ctx,
-        gold=gold,
-        gate=gate,
-        port_map=port_map,
         output_dir=output_dir,
         effective_timeout_s=effective_timeout_s,
-        yosys_binary=yosys_binary,
         diagnostics=refinement_diagnostics,
         total_elapsed_s=total_elapsed_s,
         stage1_blacklist_path=active_blacklist_path,
@@ -494,4 +475,5 @@ def _run_sequential(
         run_yosys=_run_yosys_subprocess,
         parse_module_ports=_parse_module_ports,
         confirm_counterexample=_confirm_sequential_counterexample,
+        fsm_encoding=fsm_encoding,
     )

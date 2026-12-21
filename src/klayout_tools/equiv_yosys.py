@@ -255,6 +255,22 @@ def _side_prep_lines(
     return lines
 
 
+def _equiv_make_options(
+    blacklist_path: str | None = None, encfile: str | None = None
+) -> str:
+    """The ``equiv_make`` options the ``"yosys-sequential"`` engine's script
+    writers share: ``-blacklist`` (stage 1's cut-point refinement, issue
+    #1353) and ``-encfile`` (the FSM encoding map, issue #10176). Empty for
+    the request that has neither, so that script is unchanged."""
+
+    options = ""
+    if blacklist_path:
+        options += f" -blacklist {blacklist_path}"
+    if encfile:
+        options += f" -encfile {encfile}"
+    return options
+
+
 def _write_script(
     *,
     script_path: str,

@@ -39,6 +39,12 @@ Invariants that live only in code, and must be preserved:
   ``"equivalent"``. That depends on ``equiv_sequential._parse_module_ports``
   seeing every port, including Verilog escaped identifiers (``\\q.x ;``);
   ``equiv_sequential._PORT_DECL_RE`` matches both spellings.
+- A state register that synthesis re-encoded is paired through
+  ``request.fsm_encoding`` only (issue #10176). A map-based proof models
+  undef values (a gate state that is not one of the mapped codes decodes to
+  ``x`` and equals nothing) and proves the reset base case before it
+  reports ``"equivalent"``; a map's contents are fingerprinted and hashed
+  into the report, so an edited map invalidates a cached proof.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
   nothing is ``"inconclusive"``, never ``"equivalent"``.
@@ -67,6 +73,7 @@ from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_opaque import opaque_cell_diagnostic
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
@@ -292,6 +299,7 @@ def run_equiv(
     gold = _resolve_side(request_doc.get("gold"), request_dir, "gold")
     gate = _resolve_side(request_doc.get("gate"), request_dir, "gate")
     port_map = _validate_port_map(request_doc)
+    fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
 
     output_dir = _make_output_dir(request_dir)
 
@@ -316,6 +324,7 @@ def run_equiv(
             yosys_binary=yosys_binary,
             request_doc=request_doc,
             request_dir=request_dir,
+            fsm_encoding=fsm_encoding,
         )
 
     return _run_combinational(

@@ -106,12 +106,15 @@ def _script_lines(tmp_path, **kwargs):
 def test_script_is_unchanged_without_latch_map(tmp_path):
     lines = _script_lines(tmp_path)
     assert not any("techmap" in line for line in lines)
-    assert lines[3:5] == ["synth -top top", "dfflibmap -liberty /abs/lib.lib"]
+    # Issue #10176: `synth` always records its FSM encoding map beside the
+    # netlist, so it is there whenever a later `klt equiv` needs it.
+    synth = "synth -top top -encfile /abs/top_fsm.enc"
+    assert lines[3:5] == [synth, "dfflibmap -liberty /abs/lib.lib"]
 
 
 def test_latch_techmap_runs_between_synth_and_dfflibmap(tmp_path):
     lines = _script_lines(tmp_path, latch_techmap_path="/abs/latch_map.v")
-    assert lines.index("synth -top top") + 1 == lines.index(
+    assert lines.index("synth -top top -encfile /abs/top_fsm.enc") + 1 == lines.index(
         "techmap -map /abs/latch_map.v"
     )
     assert lines.index("techmap -map /abs/latch_map.v") + 1 == lines.index(

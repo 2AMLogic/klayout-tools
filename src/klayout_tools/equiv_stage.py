@@ -61,6 +61,7 @@ def stage_fingerprint(
     engine: str,
     induction_depth: int,
     sim_backend: str,
+    fsm_encoding: str | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a
     sequential run's stages actually compute -- the basis for deciding
@@ -115,6 +116,10 @@ def stage_fingerprint(
             if side.get(key):
                 files = side[key] if isinstance(side[key], list) else [side[key]]
                 payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
+    # Issue #10176: the map's *contents* decide the correspondence, so an
+    # edited map under the same name invalidates the cached stage-1 proof.
+    if fsm_encoding is not None:
+        payload["fsm_encoding_sha256"] = content_hash(fsm_encoding)
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 

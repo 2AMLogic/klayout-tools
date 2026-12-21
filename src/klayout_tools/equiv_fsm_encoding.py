@@ -1,0 +1,156 @@
+"""``request.fsm_encoding`` of ``klt equiv``'s ``"yosys-sequential"`` engine
+(issue #10176): the FSM encoding map a synthesis step records when it
+re-encodes a state machine.
+
+``synth`` re-encodes every state machine Yosys detects (``fsm_recode``,
+``auto`` to one-hot), so the netlist's state register has another width and
+another code than the RTL's, and the engine's name-based register
+correspondence cannot form. ``synth -encfile`` (``klt synthesize`` passes it
+always) writes the recoding as Yosys's own ``.fsm``/``.map`` text::
+
+    .fsm seqdet state
+    .map 00 --1
+    .map 10 -1-
+    .map 01 1--
+
+and ``equiv_make -encfile`` consumes the same file, decoding the gate's
+state register back onto the gold's code. This module resolves and validates
+the request field; :mod:`klayout_tools.equiv_fsm_reset` proves the reset
+base case on top of it. The file format is Yosys's, not klt's: see
+``yosys -h fsm_recode``.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from .equiv_errors import EquivError
+from .request_paths import RequestPaths
+
+#: The request field, and the key the report echoes the resolved path under.
+FSM_ENCODING_FIELD = "fsm_encoding"
+
+#: The one engine that reads the field.
+FSM_ENCODING_ENGINE = "yosys-sequential"
+
+_rpath = RequestPaths(EquivError)
+
+_FSM_LINE_RE = re.compile(r"^\.fsm\s+(\S+)\s+(\S+)$")
+_MAP_LINE_RE = re.compile(r"^\.map\s+([01-]+)\s+([01-]+)$")
+
+#: A Verilog identifier, optionally a flattened hierarchy path (``u.state``):
+#: what ``equiv_make`` looks up in the prepared modules. Yosys accepts any
+#: non-blank RTLIL name here; this narrower rule is what ``synth -encfile``
+#: writes, and it keeps the diagnostic for a hand-edited file early.
+_SIGNAL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*$")
+
+
+@dataclass(frozen=True)
+class FsmEncoding:
+    """One parsed map: an entry per ``.fsm`` line, each with its
+    ``(gold pattern, gate pattern)`` recoding in file order."""
+
+    entries: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...]
+    """``((module, signal, ((gold, gate), ...)), ...)``."""
+
+    @property
+    def signals(self) -> tuple[str, ...]:
+        return tuple(signal for _, signal, _ in self.entries)
+
+
+def _entry(
+    module: str, signal: str, maps: list[tuple[str, str]]
+) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+    """One validated ``.fsm`` entry: it has at least one ``.map`` line, and
+    every gold pattern on it has one width, as has every gate pattern --
+    Yosys aborts a proof on a pattern that does not fit the register."""
+
+    if not maps:
+        raise EquivError(
+            f"request.{FSM_ENCODING_FIELD}: state machine '{signal}' has no .map line"
+        )
+    for side, label in ((0, "gold"), (1, "gate")):
+        widths = {len(pattern[side]) for pattern in maps}
+        if len(widths) != 1:
+            raise EquivError(
+                f"request.{FSM_ENCODING_FIELD}: state machine '{signal}' mixes "
+                f"{label} pattern widths ({', '.join(str(w) for w in sorted(widths))})"
+            )
+    return module, signal, tuple(maps)
+
+
+def parse_fsm_encoding(text: str) -> FsmEncoding:
+    """Validate an encoding file's text (issue #10176), raising
+    :class:`EquivError` naming the defect: Yosys itself aborts a proof on a
+    malformed line or a pattern of the wrong width, and a file naming no
+    state machine would prove nothing while appearing to.
+
+    Blank lines and ``#`` comments are skipped, as Yosys does. A ``.map``
+    line belongs to the ``.fsm`` line before it; within one entry every gold
+    pattern has one width and every gate pattern another.
+    """
+    entries: list[tuple[str, str, list[tuple[str, str]]]] = []
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        where = f"request.{FSM_ENCODING_FIELD} line {number}"
+        fsm, maps = _FSM_LINE_RE.match(line), _MAP_LINE_RE.match(line)
+        if fsm and _SIGNAL_RE.match(fsm.group(2)):
+            entries.append((fsm.group(1), fsm.group(2), []))
+        elif maps and entries:
+            entries[-1][2].append((maps.group(1), maps.group(2)))
+        elif maps:
+            raise EquivError(f"{where}: a .map line before any .fsm line")
+        else:
+            raise EquivError(
+                f"{where}: expected '.fsm <module> <signal>' or "
+                f"'.map <gold bits> <gate bits>', got {line!r}"
+            )
+    if not entries:
+        raise EquivError(f"request.{FSM_ENCODING_FIELD} names no state machine")
+    return FsmEncoding(tuple(_entry(*entry) for entry in entries))
+
+
+def load_fsm_encoding(path: str) -> FsmEncoding:
+    """Read and validate the encoding file at ``path``."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        raise EquivError(
+            f"could not read request.{FSM_ENCODING_FIELD} '{path}': {exc}"
+        ) from exc
+    return parse_fsm_encoding(text)
+
+
+def resolve_fsm_encoding(
+    request_doc: dict[str, Any], request_dir: str, engine: str
+) -> str | None:
+    """``request.fsm_encoding`` as an absolute path (issue #10176), or
+    ``None`` when the request omits it -- the pre-#10176 request, byte for
+    byte. Resolved like a side's ``liberty`` (relative to the request's own
+    directory; ``~`` and ``$VAR`` expanded) and validated up front by
+    :func:`load_fsm_encoding`, so a malformed map is a request error naming
+    the line, not a Yosys abort inside stage 1.
+
+    Like ``induction_depth``, the field is ignored (no effect) for the
+    ``"yosys"`` engine: a combinational proof has no state register to decode.
+    """
+    value = request_doc.get(FSM_ENCODING_FIELD)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise EquivError(
+            f"request.{FSM_ENCODING_FIELD} must be a non-empty string path when given"
+        )
+    if engine != FSM_ENCODING_ENGINE:
+        return None
+    path = os.path.abspath(_rpath(value, request_dir, f"request.{FSM_ENCODING_FIELD}"))
+    if not os.path.isfile(path):
+        raise EquivError(f"request.{FSM_ENCODING_FIELD} not found: {value}")
+    load_fsm_encoding(path)
+    return path

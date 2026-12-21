@@ -32,7 +32,12 @@ from .equiv_seq_trace import (
     _parse_module_ports,
     _parse_multicycle_signal_table,
 )
-from .equiv_yosys import _classify_sat_result, _side_prep_lines, _write_yosys_log
+from .equiv_yosys import (
+    _classify_sat_result,
+    _equiv_make_options,
+    _side_prep_lines,
+    _write_yosys_log,
+)
 
 if TYPE_CHECKING:
     from .equiv_seq_stage1 import _SequentialReportContext
@@ -48,6 +53,7 @@ def _write_sequential_stage2_script(
     ports: dict[str, str],
     bmc_depth: int,
     sat_timeout_s: int,
+    encfile: str | None = None,
 ) -> None:
     """Generate stage 2's ``.ys`` script: a genuinely bounded (not
     inductive) ``sat -seq <bmc_depth> -set-init-zero -prove-asserts`` search
@@ -61,6 +67,13 @@ def _write_sequential_stage2_script(
     genuine counterexample's dump is limited to the design's own actual
     interface -- :func:`_parse_module_ports` discovers ``ports`` from the
     plain netlist stage 1 already wrote.
+
+    ``encfile`` (issue #10176) rebuilds the pairing with the same FSM
+    encoding map stage 1 used, so the two stages speak of the same
+    correspondence. The start stays the all-zero anchor: a re-encoded
+    register that resets to another code simply does not correspond there,
+    and this stage can only ever *find* a divergence -- never declare one
+    absent -- so the weaker start costs evidence, not soundness.
     """
     lines: list[str] = []
     for label, side in (("gold", gold), ("gate", gate)):
@@ -68,7 +81,8 @@ def _write_sequential_stage2_script(
 
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    lines.append("equiv_make -make_assert gold gate equiv2")
+    options = _equiv_make_options(encfile=encfile)
+    lines.append(f"equiv_make -make_assert{options} gold gate equiv2")
     lines.append("hierarchy -top equiv2")
     lines.append("clk2fflogic")
     show_args = " ".join(
@@ -110,13 +124,16 @@ def run_stage2(
     run_yosys: Callable[..., Any],
     parse_module_ports: Callable[[str, str], dict[str, str]] = _parse_module_ports,
     confirm_counterexample: Callable[..., None] = _confirm_sequential_counterexample,
+    fsm_encoding: str | None = None,
 ) -> dict[str, Any]:
     """The stage-2 driver, called by :func:`equiv_sequential._run_sequential`
     once the pair is still undecided: the final ``report_ctx`` envelope. Every
     argument is the caller's own local of the same name; ``run_yosys`` is the
     caller's resolved launcher so a patched ``_run_yosys_subprocess`` is
     honored here too; ``parse_module_ports`` and ``confirm_counterexample``
-    are likewise the caller's resolved helpers."""
+    are likewise the caller's resolved helpers. ``fsm_encoding`` (issue
+    #10176) is the request's FSM encoding map, rebuilt into this stage's
+    pairing exactly as stage 1 built it."""
 
     ports = parse_module_ports(netlist_path, "gold")
 
@@ -131,6 +148,7 @@ def run_stage2(
         ports=ports,
         bmc_depth=induction_depth,
         sat_timeout_s=int_timeout,
+        encfile=fsm_encoding,
     )
 
     stage2 = run_yosys(script2_path, effective_timeout_s, yosys_binary)

@@ -137,9 +137,12 @@ def _print_text(report: dict) -> None:
     print(f"gate: top={report['gate']['top']}  sources={report['gate']['sources']}")
     if report.get("port_map"):
         print(f"port_map: {report['port_map']}")
+    if report.get("fsm_encoding") is not None:
+        print(f"fsm_encoding: {report['fsm_encoding']}")
     print(f"status: {report['status']}")
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
     _print_resume_line(report.get("resume"))
+    _print_reset_check(report.get("reset_check"))
 
     for diag in report["diagnostics"]:
         print(f"  diagnostic: {diag['code']} - {diag['message']}")
@@ -161,6 +164,20 @@ def _print_vectors(entry: dict, prefix: str = "") -> None:
             f"({gold_entry['value']})  gate={gate_entry['bin']}b "
             f"({gate_entry['value']})"
         )
+
+
+def _print_reset_check(reset: dict | None) -> None:
+    """Issue #10176: present only for a map-based run. The block's own
+    ``reason`` explains every status but ``proven``."""
+
+    if reset is None:
+        return
+    print(f"reset_check: {reset['status']}  signals={reset['signals']}", end="")
+    if reset["resets"] is not None:
+        print(f"  resets={reset['resets']}", end="")
+    print()
+    if reset["reason"] is not None:
+        print(f"  reason: {reset['reason']}")
 
 
 def _print_counterexample(counterexample: dict | None) -> None:
@@ -193,6 +210,8 @@ def _print_artifacts(artifacts: dict) -> None:
         print(f"stage2 script: {artifacts['stage2_script_path']}")
     if artifacts.get("stage2_log_path"):
         print(f"stage2 log: {artifacts['stage2_log_path']}")
+    if artifacts.get("reset_script_path"):
+        print(f"reset script: {artifacts['reset_script_path']}")
 
 
 def _print_cross_check(counterexample: dict) -> None:
