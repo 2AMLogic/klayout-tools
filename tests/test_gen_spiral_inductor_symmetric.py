@@ -21,7 +21,7 @@ import pytest
 from helpers.drc_verdicts import assert_transcribed_rules_pass
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
-from klayout_tools.gen import list_generators
+from klayout_tools.gen import _pcell_library, list_generators
 from klayout_tools.gen_spiral_inductor import (
     SHAPES,
     _closest_approach,
@@ -30,6 +30,7 @@ from klayout_tools.gen_spiral_inductor import (
 )
 from klayout_tools.gen_spiral_inductor_mom import _legs
 from klayout_tools.gen_spiral_inductor_rules import check_request
+from klayout_tools.gen_spiral_inductor_spec import spiral_inductor_layer_params
 from test_gen_spiral_inductor import (
     _FAMILIES,
     _covers,
@@ -124,6 +125,29 @@ def test_both_spellings_draw_the_same_symmetric_winding(tmp_path, pdk_root, topo
     assert kdb.LayoutDiff().compare(
         _layout(gds_a).top_cell(), _layout(gds_b).top_cell()
     )
+
+
+@pytest.mark.parametrize("topology", _TOPOLOGIES)
+def test_registered_pcell_draws_both_topology_spellings(topology):
+    params = {
+        "topology": "symmetric_ct",
+        "shape": "square",
+        "outer_diameter_um": 100.0,
+        "width_um": 5.0,
+        "spacing_um": 5.0,
+        "turns": 1.5,
+        "recognition_marker": False,
+    }
+    hidden = spiral_inductor_layer_params({"variant": "sky130A"}, params)
+    lib = _pcell_library()
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    cell = layout.create_cell(
+        "spiral_inductor", lib.name(), {**params, **hidden, "topology": topology}
+    )
+    for layer in ("winding_layer", "underpass_layer"):
+        assert cell.shapes(layout.layer(hidden[layer])).size() == 3
+    assert cell.shapes(layout.layer(hidden["via_layer"])).size() > 0
 
 
 def test_single_ended_stays_the_default_topology(tmp_path, pdk_root):
@@ -300,12 +324,16 @@ def test_symmetric_terminal_to_tap_paths_are_equal_on_the_snapped_grid(
     ) == pytest.approx(inductor["underpass_area_um2"], abs=1e-6)
 
 
-@pytest.mark.parametrize(("variant", "shape"), _CASES)
+@pytest.mark.parametrize(
+    ("variant", "shape", "width"),
+    [(variant, shape, 5.0) for variant, shape in _CASES]
+    + [("gf180mcuD", shape, 1.9) for shape in SHAPES],
+)
 def test_symmetric_via_landings_are_multi_cut_and_enclosed_by_both_metals(
-    tmp_path, pdk_root, variant, shape
+    tmp_path, pdk_root, variant, shape, width
 ):
     _, deck, top, below, via = _family(variant)
-    report, gds = _symmetric(tmp_path, pdk_root, variant, shape=shape)
+    report, gds = _symmetric(tmp_path, pdk_root, variant, shape=shape, width_um=width)
     layout = _layout(gds)
     winding, underpass, cuts = (
         _region(layout, top),
@@ -315,7 +343,7 @@ def test_symmetric_via_landings_are_multi_cut_and_enclosed_by_both_metals(
     rules, _, _ = check_request(
         deck,
         {
-            "width_um": 5.0,
+            "width_um": width,
             "spacing_um": 5.0,
             "outer_diameter_um": 100.0,
             "winding_metal": 0,
@@ -330,6 +358,11 @@ def test_symmetric_via_landings_are_multi_cut_and_enclosed_by_both_metals(
     for polygon in cuts.each():
         box = polygon.bbox()
         assert box.width() == box.height() == round(rules.via_cut_um * 1000)
+    if variant == "gf180mcuD":
+        # The curated deck only checks V4.2a. Check the GDS against V4.2b too.
+        expected_count, min_gap = (8, 0.36) if width == 5.0 else (3, 0.26)
+        assert n == expected_count
+        assert cuts.space_check(round(min_gap / layout.dbu)).is_empty()
 
 
 @pytest.mark.parametrize(

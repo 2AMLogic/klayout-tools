@@ -101,6 +101,7 @@ def _declare_hidden_params(pcell: Any, kdb: Any) -> None:
     for name, description in (
         ("via_cut_um", "Underpass via cut side (um)"),
         ("via_space_um", "Underpass via cut spacing (um)"),
+        ("via_large_array_space_um", "Via cut spacing for arrays 4x4 or larger (um)"),
         ("via_enclosure_um", "Metal enclosure of the via landing (um)"),
         ("grid_um", "Manufacturing grid (um)"),
     ):
@@ -179,6 +180,7 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
         via_layer: kdb.LayerInfo
         via_cut_um: float
         via_space_um: float
+        via_large_array_space_um: float
         via_enclosure_um: float
         grid_um: float
         recognition: bool
@@ -225,12 +227,13 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
                 via=pair(self.via_layer),
                 via_cut_um=self.via_cut_um,
                 via_space_um=self.via_space_um,
+                via_large_array_space_um=self.via_large_array_space_um,
                 via_enclosure_um=self.via_enclosure_um,
                 grid_um=self.grid_um,
             )
             layout = spiral_inductor_layout(request, rules)
             cell, klayout = self.cell, self.layout
-            symmetric = self.topology == "symmetric_ct"
+            symmetric = layout.get("topology") == "symmetric_ct"
             for outline in (
                 layout["winding_shapes"] if symmetric else [layout["winding"]]
             ):

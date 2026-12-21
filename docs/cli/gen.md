@@ -3059,6 +3059,8 @@ the only crossovers: on each metal the three shapes are separate polygons
 joined only through the five via landings, and the two terminal-to-tap paths
 are mirror images of the same length. Every landing is the same `n × n`
 array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
+On GF180MCU, arrays of 4 × 4 or larger use the foundry's 0.36 µm cut spacing
+(`Vn.2b`). Smaller arrays use the ordinary 0.26 µm cut spacing (`Vn.2a`).
 
 - `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
   multiples of `0.25`), so the series winding `PLUS`–`MINUS` has
@@ -3107,16 +3109,13 @@ symmetric winding through them plus these keys:
 
 **Estimates.** The halves are rectangle spirals, which the published fit does
 not cover, so each is estimated with `n = turns` and `d_out`/`d_in` the mean
-side lengths of its outer and inner rectangles. The series value doubles one
-half and does **not** model the mutual coupling between the halves: driven
-differentially these mirror halves couple aiding (the legs facing each other
-across the channel and the paired top and bottom legs carry current the same
-way), so `value_nh` is a lower bound and a field solve is needed for the
-coupled figure. Resistance counts squares landing to landing along the
-terminal paths; the bridge and leads are sheet resistance only, and the via
-landings' own resistance is not modelled. Measured on the real ihp-sg13g2
-install at 100 µm, 1.5 turns: series 0.559 nH, `total_ohm` 2.17 Ω and
-`half_ohm` 1.34 Ω.
+side lengths of its outer and inner rectangles. `value_nh` for the series
+path is twice the isolated half-winding estimate and omits mutual coupling.
+A field solve can include coupling between the halves. Resistance counts
+squares landing to landing along the terminal paths, including the sheet
+resistance of the bridge and leads and omitting the via landings' resistance.
+For ihp-sg13g2 at 100 µm and 1.5 turns, the report estimates 0.559 nH for
+the series path, 2.17 Ω for `total_ohm` and 1.34 Ω for `half_ohm`.
 
 **`klt mom`.** The solver reads one series trace from one polygon per
 conductor, so it refuses the device as drawn and the response says so, naming

@@ -7,19 +7,12 @@ below, which leaves straight down under the winding to the ``MINUS``
 terminal. Both terminals end on the cell's bottom edge (``y = 0``), so the
 cell's bounding box is exactly ``outer_diameter_um`` square.
 
-The centreline is an inward-wound square spiral -- nested squares inset by
-``width + spacing`` a turn -- starting at the bottom-left corner and heading
-north; the ``octagonal`` shape cuts every corner with a 45-degree leg of one
-uniform size. A cut corner fills in the inner side of its turn, so an
-octagonal winding's innermost leg is shortened just enough to keep
-``spacing`` from the enclosing turn's corner (:func:`innermost_trim`);
-otherwise the innermost end would sit closer than ``spacing`` to it. The
-winding is one closed outline, built here in micrometres with every vertex on
-the manufacturing grid and every edge on a multiple of 45 degrees, which is
-the single constant-width trace ``klt mom``'s PEEC path reads as drawn
-(``docs/cli/mom.md``, "Windings with 45-degree segments"). A 45-degree leg's
-two sides are lines ``x - y = c`` whose intercepts can only be put on grid by
-rounding, so its width differs from an axis leg's by at most one grid step.
+The centreline starts at the bottom left and heads north through nested
+squares inset by ``width + spacing`` per turn. The ``octagonal`` shape cuts
+each corner with a uniform 45-degree leg and shortens the innermost leg to
+maintain clearance from the enclosing corner (:func:`innermost_trim`). The
+closed outline snaps every vertex to the manufacturing grid. Rounding the
+intercepts of 45-degree edges can change their width by at most one grid step.
 
 Everything here is plain Python: no ``klayout`` and no ``gen`` import, so the
 PCell and the describe/validate callbacks share one implementation. Only the
@@ -65,6 +58,12 @@ class SpiralRules:
     via_space_um: float
     via_enclosure_um: float
     grid_um: float
+    via_large_array_space_um: float = 0.0
+
+    def via_spacing(self, cuts_per_side: int) -> float:
+        if cuts_per_side >= 4:
+            return max(self.via_space_um, self.via_large_array_space_um)
+        return self.via_space_um
 
 
 def _sub(a: Point, b: Point) -> Point:
@@ -196,8 +195,8 @@ def polygon_area(polygon: list[Point]) -> float:
 
 def via_array_extent(cuts_per_side: int, rules: SpiralRules) -> float:
     """Half the side of an ``n x n`` via array."""
-    count = cuts_per_side
-    return (count * rules.via_cut_um + (count - 1) * rules.via_space_um) / 2.0
+    gaps = (cuts_per_side - 1) * rules.via_spacing(cuts_per_side)
+    return (cuts_per_side * rules.via_cut_um + gaps) / 2.0
 
 
 def via_cuts_per_side(rules: SpiralRules, width_um: float, last_leg_um: float) -> int:
@@ -218,7 +217,8 @@ def via_cuts_per_side(rules: SpiralRules, width_um: float, last_leg_um: float) -
 def via_array(centre: Point, cuts_per_side: int, rules: SpiralRules) -> list[Box]:
     """``n x n`` via cuts centred on ``centre``, the lower-left cut snapped to
     the grid so every cut edge is on grid."""
-    cut, pitch = rules.via_cut_um, rules.via_cut_um + rules.via_space_um
+    cut = rules.via_cut_um
+    pitch = cut + rules.via_spacing(cuts_per_side)
     half = via_array_extent(cuts_per_side, rules)
     x0 = snap_up(centre[0] - half, rules.grid_um)
     y0 = snap_up(centre[1] - half, rules.grid_um)

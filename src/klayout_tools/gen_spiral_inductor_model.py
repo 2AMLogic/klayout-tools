@@ -84,13 +84,10 @@ _SYMMETRIC_INDUCTANCE_ASSUMPTIONS = [
     *_INDUCTANCE_ASSUMPTIONS[:2],
     "each half-winding is a rectangle spiral; the fit is applied to it with "
     "d_out and d_in the mean of the half's outer and inner side lengths",
-    "value_nh is twice one half-winding's estimate (the PLUS-to-MINUS series "
-    "winding); the mutual coupling between the halves is not modelled -- for "
-    "these mirror halves driven differentially it is aiding, so value_nh is a "
-    "lower bound -- and half_value_nh is one half alone (PLUS to CT with "
-    "MINUS open)",
-    "the bridge, the leads and the tap lead add no inductance; the bridge and "
-    "leads are counted in series resistance only",
+    "value_nh is twice the isolated half-winding estimate for the PLUS-to-MINUS "
+    "series path, omitting mutual coupling; half_value_nh is the isolated "
+    "PLUS-to-CT half-winding estimate with MINUS open",
+    "the inductance estimate omits the bridge, outer leads and tap lead",
 ]
 
 _SYMMETRIC_RESISTANCE_ASSUMPTIONS = [

@@ -1,12 +1,11 @@
 """Deck-derived rules for the ``spiral_inductor`` generator (issue #10068).
 
-Every constant a spiral is drawn with is read from the resolved family's own
-curated decks rather than restated here, so the generator and ``klt drc``
-cannot disagree: the metal and via layers come from the extraction deck's
+The spiral's metal and via layers come from the resolved family's extraction deck's
 ``metals``/``vias`` ladder (``vias[i]`` joins ``metals[i]`` to
-``metals[i + 1]``), the minima from the DRC deck's own ``width``/``space``/
+``metals[i + 1]``), the ordinary minima from the curated DRC deck's ``width``/``space``/
 ``enclosing``/``enclosing_adjacent`` rules, and the manufacturing grid from
-its ``ongrid`` rules. Pure lookups: no ``klayout`` import.
+its ``ongrid`` rules. GF180's native ``Vn.2b`` adds a spacing requirement
+for large arrays in the symmetric winding. Pure lookups: no ``klayout`` import.
 """
 
 from __future__ import annotations
@@ -23,6 +22,9 @@ Metals = tuple[tuple[int, int], ...]
 #: ``via3.5``: two adjacent edges both under the threshold) binds exactly
 #: like a plain ``enclosing`` rule of the same threshold.
 ENCLOSURE_CHECKS = ("enclosing", "enclosing_adjacent")
+
+#: GF180MCU DRM V1.2b through V4.2b (native ``rule_decks/via.rb``).
+_GF180_LARGE_VIA_SPACE_UM = 0.36
 
 
 def metal_ladder(family: str) -> tuple[Metals, Metals]:
@@ -83,7 +85,9 @@ def landing_enclosure(
     return rule_id, threshold * dbu
 
 
-def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
+def spiral_rules(
+    family: str, winding: int, underpass: int, *, symmetric: bool = False
+) -> SpiralRules:
     """Layers and via constants of a spiral winding on metal level
     ``winding`` whose underpass is the level directly below it. The via
     landing's enclosure is the largest of both metals' enclosure rules
@@ -116,6 +120,9 @@ def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
         via_space_um=(deck_rule(family, "space", via) or ("", 0))[1] * dbu,
         via_enclosure_um=enclosure + grid,
         grid_um=grid,
+        via_large_array_space_um=(
+            _GF180_LARGE_VIA_SPACE_UM if symmetric and family == "gf180mcu" else 0.0
+        ),
     )
 
 
@@ -136,12 +143,11 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
         )
     dbu = get_nominal_dbu(family)
     width, spacing = params["width_um"], params["spacing_um"]
+    symmetric = params.get("topology") in ("symmetric_ct", "differential")
     # A symmetric winding's outer leads and its bridge share the underpass
     # metal at spacing_um; the single-ended underpass meets no other shape.
     underpass_spacing = (
-        (("spacing_um", spacing, "space", underpass),)
-        if (params.get("topology") == "symmetric_ct")
-        else ()
+        (("spacing_um", spacing, "space", underpass),) if symmetric else ()
     )
     for name, value, check, level in (
         ("width_um", width, "width", winding),
@@ -157,7 +163,7 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
                 f"below the {family} minimum for metal level {level} "
                 f"({layer[0]}/{layer[1]}, rule {rule[0]}: {rule[1] * dbu:g} um)"
             )
-    rules = spiral_rules(family, winding, underpass)
+    rules = spiral_rules(family, winding, underpass, symmetric=symmetric)
     if not rules.via_cut_um:
         raise GenError(
             "generator 'spiral_inductor': the "

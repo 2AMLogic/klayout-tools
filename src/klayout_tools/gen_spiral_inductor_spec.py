@@ -180,6 +180,7 @@ def spiral_inductor_layer_params(
         "via_layer": kdb.LayerInfo(*rules.via),
         "via_cut_um": rules.via_cut_um,
         "via_space_um": rules.via_space_um,
+        "via_large_array_space_um": rules.via_large_array_space_um,
         "via_enclosure_um": rules.via_enclosure_um,
         "grid_um": rules.grid_um,
         "recognition": False,

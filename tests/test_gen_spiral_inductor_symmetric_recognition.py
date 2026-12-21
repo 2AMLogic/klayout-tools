@@ -50,7 +50,9 @@ def test_symmetric_report_estimates_are_labelled_by_terminal_pair(tmp_path, pdk_
     assert "Mohan" in estimate["reference"] and "1999" in estimate["reference"]
     assert inductor["inner_diameter_um"] == inner
     assert estimate["describes"].startswith("series")
-    assert any("mutual" in text for text in estimate["assumptions"])
+    assumptions = " ".join(estimate["assumptions"])
+    assert "mutual coupling" in assumptions
+    assert "aiding" not in assumptions and "lower bound" not in assumptions
     assert any("mean" in text for text in estimate["assumptions"])
 
 
