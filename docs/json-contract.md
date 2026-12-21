@@ -2340,9 +2340,10 @@ stability statement, concrete precedents, and drift-detection guidance, and
     this note — not a reason to add it speculatively today.
   - `aux_content_hash` (issue #9665, `klt equiv` only) — present **only**
     when a side of the request declares an input file besides `sources`
-    (a side's `liberty`, `liberty_fallback`, `blackbox_verilog` or
-    `blackbox_liberty`), and absent otherwise, so a request
-    without one keeps a byte-identical block. A `sha256:`-prefixed digest of
+    (a side's `liberty` — its own, or the file the top-level `pdk`
+    selector resolved for it, issue #10194 — its `liberty_fallback`,
+    `blackbox_verilog` or `blackbox_liberty`), and absent otherwise, so a
+    request without one keeps a byte-identical block. A `sha256:`-prefixed digest of
     those files, built the way `content_hash` is built for sources — a
     single file's own hash, several files' combined order-independent one —
     over content and never paths, so a remote-run envelope verifies from a
