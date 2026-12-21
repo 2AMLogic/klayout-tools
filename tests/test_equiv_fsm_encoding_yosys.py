@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv_fsm_reset, equiv_seq_stage1
+from klayout_tools.cli import main
 from klayout_tools.equiv import check_equiv_report, run_equiv
 from klayout_tools.equiv_verdict import require_equivalence
 from klayout_tools.equiv_yosys import _run_yosys_subprocess
@@ -233,3 +234,29 @@ def test_a_synchronous_reset_leaves_the_base_case_unchecked(tmp_path):
     assert report["reset_check"]["resets"] is None
     assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_unchecked"]
     assert "asynchronous reset" in report["diagnostics"][0]["message"]
+
+
+def test_text_output_names_the_map_and_the_base_case(tmp_path, capsys, gate):
+    assert main(["equiv", gate(_RING_RTL)]) == 0
+
+    out = capsys.readouterr().out
+    assert f"fsm_encoding: {tmp_path / 'map.enc'}\n" in out
+    assert "reset_check: proven  signals=['state']  resets={'rst': '1'}\n" in out
+    assert (
+        f"reset script: {tmp_path / '.klt' / 'equiv' / 'equiv_seq_reset.ys'}\n" in out
+    )
+    assert "reason:" not in out
+
+
+def test_text_output_explains_an_unchecked_base_case(tmp_path, capsys):
+    sync = "posedge clk or posedge rst"
+    request = _request(tmp_path, _RING_RTL.replace(sync, "posedge clk"))
+    (tmp_path / "gold.v").write_text(
+        _COUNTER_RTL.replace(sync, "posedge clk"), encoding="utf-8"
+    )
+
+    assert main(["equiv", request]) == 0
+
+    out = capsys.readouterr().out
+    assert "reset_check: unchecked  signals=[]\n" in out
+    assert "  reason: no flip-flop has an asynchronous reset" in out
