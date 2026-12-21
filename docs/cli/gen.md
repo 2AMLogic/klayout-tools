@@ -154,6 +154,7 @@ dimension is now independently checkable — see the note itself.)
 | `bond_pad` | yes | yes | no | no |
 | `bjt_array` | yes | yes | yes (HBT, PDK cell) | no |
 | `diode` | yes | yes | no | no |
+| `spiral_inductor` | yes | yes | yes | yes |
 | `pdk_cell` | yes | yes | yes | yes (family-agnostic, reads `libs.ref`) |
 
 **Vendor PCell library (`--pdk-pcell`) availability, per family (issue
@@ -2827,6 +2828,208 @@ compare with a `D` element of the matching class under `klt lvs`. On
 gf180mcu, `klt lvs` matched a reference with `ANODE`/`CATHODE` swapped, so that
 comparison checks the device class and connectivity, not polarity.
 
+### `spiral_inductor` (single-ended planar spiral inductor, issue #10068)
+
+A single-ended planar spiral on the resolved PDK's top metal: a
+constant-width winding runs from the `PLUS` terminal inward, its inner end
+lands on a multi-cut via to a `MINUS` underpass one metal below, and that
+underpass leaves straight down under the winding to the `MINUS` terminal.
+Both terminals end on the cell's bottom edge (`y = 0`) and the cell's
+bounding box is exactly `outer_diameter_um` square. **sky130, gf180mcu,
+sg13g2 and sg13cmos5l** — every layer, minimum and grid is read from the
+family's own curated decks (the extraction deck's metal/via ladder and the
+DRC deck's `width`/`space`/`enclosing`/`enclosing_adjacent`/`ongrid` rules), and the documented
+defaults pass `klt drc --deck <family>` clean on all four, in both shapes.
+
+- `shape="square"` — the winding follows nested squares, each turn inset by
+  `width_um + spacing_um` on every side; legs meet at 90° miters.
+- `shape="octagonal"` — every corner is cut by a 45° leg, the regular
+  octagon's share (`1 − 1/√2`) of the shortest leg, capped so every straight
+  leg stays at least a width long. A cut corner fills in the inner side of
+  its turn, so the **innermost leg is shortened**
+  (`inductor.innermost_trim_um`) by just what keeps `spacing_um` between its
+  end and the enclosing turn's corner. The cut is the same at every corner,
+  which keeps consecutive turns' diagonals `pitch × √2` apart.
+
+`turns` counts quarter turns (`1.0` .. `16.0`, multiples of `0.25`): one leg
+of the winding is a quarter turn, so `3.0` ends on the innermost bottom leg
+and `3.75` ends heading down the innermost right-hand side. The last leg
+carries the via landing. Generation rejects a closed inner opening, an
+innermost leg closer than `spacing_um` to the turn across the opening (the
+leg before it must be at least `width_um + spacing_um` long), a reversed leg,
+or a final leg too short to enclose a multi-cut landing.
+
+**Winding, underpass and via.** `winding_metal`/`underpass_metal` are 1-based
+levels in the family's extraction-deck metal ladder (sky130 `li1` = 1 …
+`met5` = 6; sg13g2 `Metal1` = 1 … `TopMetal2` = 7); `0`, the default, is the
+top metal and the level directly below it. The two must be adjacent: one via
+layer joins them and no via stack is drawn. The landing is the largest
+`n × n` array of the deck's fixed-size cuts (its own `space` rule, enclosed
+by the largest `enclosing` or `enclosing_adjacent` rule either metal declares
+for that via, plus one grid step) that fits inside the
+last leg, centred half a width from its end. Every landing requires at least
+2 × 2 cuts (`inductor.via_cuts_per_side`), so `width_um` must be at least
+`2 × (2 × 2 array half-side + enclosure)`; a narrower request is rejected
+before anything is written, naming the binding rule. The landing's four
+margins are equal, so a two-adjacent-edges rule binds like a plain one: on
+sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
+and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
+at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm. gf180mcu, sg13g2 and
+sg13cmos5l declare no such rule on these vias. The winding is
+**one closed outline** with every vertex on the manufacturing grid and every
+edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
+width differs from an axis leg's by at most one grid step. That is the
+single constant-width trace [`klt mom`](mom.md#windings-with-45-degree-segments-polygon-outlines)
+reads as drawn (see the worked example below). Off-grid dimensions are
+rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
+`false`.
+
+**Ports** are `PLUS` (the winding's outer end, on the winding layer) and
+`MINUS` (the underpass exit, on the underpass layer), both on `y = 0`,
+`width_um` wide, facing `270°`. To connect one in a schematic-driven flow,
+label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
+and run `klt extract`.
+
+**Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's own
+`inductor2` device shapes, every layer and label taken from the deck's
+`InductorDevice` entry (`ind_derivations.lvs`): an `IND` marker (27/0) over
+the winding, an `IND` pin (27/2) on each lead at the marker's bottom edge,
+the `LA`/`LB` pin labels (27/25) and the `inductor2` device text (63/0).
+Recognition requires a TopMetal2 winding and a TopMetal1 underpass. The
+marker starts one trace width above the cell's bottom edge. In that strip
+a second via array joins the TopMetal1 `MINUS` port to a TopMetal2 pad
+touching `LB`. The TopMetal2 `PLUS` lead touches `LA`. Routes on the two
+advertised port layers therefore reach terminals A and B after
+`klt extract --deck sg13g2` cuts the winding. The third device terminal is
+the substrate or well. Without the marker both leads form one metal net.
+
+**Estimates.** The response's additive `inductor` object reports the drawn
+geometry and two DC estimates, each carrying its assumptions inline:
+
+- `inductance.value_nh` — the *modified Wheeler* expression of S. S. Mohan,
+  M. del Mar Hershenson, S. P. Boyd and T. H. Lee, "Simple Accurate
+  Expressions for Planar Spiral Inductances", *IEEE Journal of Solid-State
+  Circuits* **34**(10), October 1999, pp. 1419–1424:
+  `L = K1 · μ0 · n² · d_avg / (1 + K2 · ρ)` with
+  `ρ = (d_out − d_in) / (d_out + d_in)` and `K1`/`K2` = 2.34/2.75 (square)
+  or 2.25/3.55 (octagonal). `d_out` is `outer_diameter_um`; `d_in` is
+  `outer_diameter_um − 2 · (n · width + (n − 1) · spacing)`. A free-space,
+  zero-loss estimate — no ground plane, substrate, parasitic capacitance or
+  self-resonance — accurate with respect to a closed-loop measurement or
+  field solve at the several-percent level. The `innermost_trim_um` of an
+  octagonal winding is not subtracted from the turn count.
+- `series_resistance` — each metal's `RESISTANCE RPERSQ`, read live from the
+  resolved install's tech LEFs (the most resistive reading when several
+  declare it; `sheet_resistance_agrees` says whether they agreed), times its
+  squares (`centreline_length_um / width_um`, then the underpass's). The via
+  landing's resistance and current crowding at the corners are not modelled.
+  Every figure is `null` with a `note` when the install ships no tech LEF
+  declaring the layer (a fabricated install, for instance).
+
+| `params` field | Type | Default | Description |
+| -------------- | ------ | ------- | ----------- |
+| `shape` | string | `"square"` | `"square"` or `"octagonal"`. |
+| `outer_diameter_um` | double | `100.0` | Outer diameter, outer edge to outer edge (µm): the bounding-box side. Must be `> 0` and a multiple of the manufacturing grid. |
+| `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
+| `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm) and a multiple of the grid. |
+| `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
+| `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
+| `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
+| `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
+
+The `inductor` object (present only for this generator):
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `shape`, `turns`, `outer_diameter_um`, `width_um`, `spacing_um` | | Echoes of the request, as drawn. |
+| `inner_diameter_um` | number | `outer_diameter_um − 2 · (turns · width + (turns − 1) · spacing)`, the modified-Wheeler `d_in`. |
+| `corner_cut_um` | number | The octagonal corner cut; `0.0` for a square winding. |
+| `innermost_trim_um` | number | How far the octagonal innermost leg was shortened to keep `spacing_um` at its end; `0.0` when not needed or square. |
+| `winding_metal_level`, `underpass_metal_level` | integer | The resolved 1-based metal levels. |
+| `winding_layer`, `underpass_layer`, `via_layer` | object | `{layer, datatype, name}` of the three drawn layers. |
+| `via_cuts_per_side`, `via_cut_um` | integer, number | The via landing: `n × n` cuts of side `via_cut_um`. |
+| `centreline_length_um` | number | Total centreline length of the winding (µm). |
+| `underpass_length_um` | number | From the `MINUS` terminal to the via centre (µm). |
+| `winding_area_um2`, `underpass_area_um2` | number | Drawn metal area of each (µm²). |
+| `inductance` | object | `method: "modified_wheeler"`, `value_nh`, `k1`, `k2`, `reference`, `assumptions[]`. |
+| `series_resistance` | object | `winding_sheet_resistance_ohm_per_sq`, `underpass_sheet_resistance_ohm_per_sq`, `winding_ohm`, `underpass_ohm`, `total_ohm`, `sheet_resistance_sources[]` (the tech LEFs read), `sheet_resistance_agrees[]`, `note`, `assumptions[]`. |
+| `mom` | object | Whether [`klt mom`](mom.md) with `compute_inductance: true` can solve this winding's L/R — see "Supported `klt mom` range" below. `compatible` (bool); `shortest_leg_um` (the shortest centreline leg, axis or 45°); `max_thickness_um` (`shortest_leg_um / 3`, the thickest film a stackup may give the winding metal); `thickness_um` (the larger of the curated stackup film thickness and any tech-LEF `THICKNESS` readings for the winding metal); `width_deviation` (the largest relative width difference the solver measures, against its `0.01`); `issues[]` (actionable explanations, empty when `compatible`). Each issue is also a top-level `warnings[]` entry. When the outline has a collapsed corner and can no longer be read as paired legs, `shortest_leg_um`, `max_thickness_um` and `width_deviation` are `null`. |
+
+#### Worked example: `klt mom` on a generated winding
+
+```bash
+$ klt gen spiral_inductor --pdk sky130A \
+    --params '{"shape": "octagonal", "turns": 2.75}' -o output/ind.gds --format json
+$ klt drc output/ind.gds --deck sky130
+
+$ cat > output/ind.mom.json <<'EOF'
+{
+  "stackup_from_pdk": { "pdk": "sky130A", "layers": ["met5"] },
+  "background_permittivity": 4.0,
+  "panel_size_um": 10.0,
+  "compute_inductance": true
+}
+EOF
+$ klt mom output/ind.gds output/ind.mom.json --format json
+```
+
+Only layers named in the stackup are meshed, so naming `met5` alone makes
+the winding the one conductor; the underpass and via stay out of the solve.
+`compute_inductance: true` needs every conductor's `conductivity_S_per_m`,
+which `stackup_from_pdk` resolves from the same tech-LEF sheet resistance
+the `inductor` estimate reads (`klt pdk stackup --pdk sky130A` lists it), and
+`background_permittivity` must be given because `met5` spans two dielectric
+slabs; `panel_size_um` is raised from the 0.5 µm default because a 100 µm
+winding's bounding box would otherwise discretise into more panels than the
+capacitance solve allows. The winding satisfies the PEEC path's
+bar-shaped-conductor restriction as one polygon with 45° legs, so
+`inductance_matrix_nh[0][0]` and `resistance_ohm[0]` are its static partial
+inductance and DC resistance. `resistance_ohm[0]` reproduces
+`winding_sheet_resistance_ohm_per_sq × centreline_length_um / width_um` to a
+few 1e-4 (the 45° legs' grid-rounded width), while the PEEC *partial*
+inductance has no current-return path and so sits below the closed-loop
+modified-Wheeler estimate: on this 100 µm, 2.75-turn octagonal winding,
+measured 0.777 nH against 0.816 nH and 4.0685 Ω against 4.0698 Ω.
+
+#### Supported `klt mom` range
+
+The PEEC path reads the winding as one constant-width trace and refuses it
+unless every leg is a bar and the width is constant. Generation applies the
+solver's own tests to the drawn outline and reports the result in
+`inductor.mom`, so a request outside the range is still drawn (it is
+DRC-clean and a valid layout) but carries a warning naming what to change:
+
+- **Bar-shaped legs.** Every centreline leg, the 45° corner legs included,
+  must be longer than `3 × max(leg width, film thickness)`. An octagonal
+  corner leg is `corner_cut_um × √2`, about 0.41 of the innermost turn's
+  shortest leg, so it is the octagon's more turns, smaller
+  `outer_diameter_um` or wider `width_um` that leave it outside: at the
+  sky130A defaults (`width_um` and `spacing_um` 5 µm) a 4-turn octagon needs
+  `outer_diameter_um ≥ 111.28` (at 100 µm its 10.35 µm corner legs are under
+  3 × 5.006 µm), while 3 turns and the 2.75-turn example above are inside.
+  Square windings only reach it through a very short innermost leg.
+- **Constant width.** Each 45° leg's sides are rounded up to the grid, which
+  widens it by up to `√2 × grid`; the solver allows 1 %. Octagonal windings
+  at least `√2 × grid / 0.01` wide always pass (0.71 µm on the 5 nm sky130
+  and gf180mcu grids, 0.15 µm on IHP's 1 nm grid); below that it depends on
+  the width (on a sky130 `met1` winding, `width_um` 0.63 µm draws 0.6364 µm
+  diagonals and fails, 0.64 µm passes),
+  and the warning names the next width that passes. Square windings have no
+  45° legs.
+- **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
+  winding metal as a second shape, which the solver refuses; solve the same
+  request without the marker.
+- **Facing sides.** A tight octagon can have a corner whose inner edge
+  collapses to a point on the grid. The cleaned polygon has an unmatched
+  outer edge, so the winding remains drawable but cannot be decomposed into
+  constant-width legs by MoM. Increase `outer_diameter_um`, reduce `turns`
+  or `width_um`, or select `shape: square`.
+
+The tests use the larger of the curated film thickness used by
+`stackup_from_pdk` and the install's tech-LEF film thickness readings; a
+caller's stackup with a thicker film than
+`inductor.mom.max_thickness_um` is refused even when `compatible` is true.
+
 ### `asap7_finfet` (ASAP7 FinFET nFET/pFET, issue #2762)
 
 A multi-fin, multi-finger FinFET on the ASAP7 grids. **ASAP7 only** — it needs
@@ -3068,6 +3271,7 @@ family/variant split the resolver doesn't have. The response's
 | `ports` | array\<object\> | Named terminals for downstream connection — see below. |
 | `drc_hints` | object | DRC-relevant metadata the generator itself already knows — see below. Advisory only; `klt drc` remains the actual authority on rule compliance. |
 | `warnings` | array\<string\> | Non-fatal generator notes (e.g. a requested dimension was snapped to the technology grid). Always present, empty when there is nothing to report. `mos_array`/`diff_pair` also warn when `w_um`/`l_um` is not a multiple of the resolved family's manufacturing grid (read from the curated deck's `ongrid` rule; none for a family without one), naming the nearest representable values -- for `diff_pair` `splits` (and parallel `mos_array` `fingers`) the total width must be a multiple of `splits x grid` (issue #2933). `res_array` snaps a poly resistor's off-grid `length_um` by default (see `drc_hints.length_snap`). With `params.snap=false`, it draws the requested length and, if that length is off-grid, reports the nearest on-grid lengths below and above it. A `length_um` that is not a multiple of the layout dbu is also reported in `drc_hints.length_drawn`, with an entry naming the requested and drawn unit lengths and, for `series: true`, the chain's requested and drawn totals (issue #9066); that entry takes the place of the generic rounded-to-grid one, which stays for a `width_um` or `spacing_um` that was rounded. On gf180mcu it also warns when `length_um` is below the deck's minimum SAB/Pplus mask width (read from the deck rule, e.g. `sab.width.1`); advisory only, the geometry is unchanged (issue #4203). `diode` warns the same way, one entry per off-grid edge, when `width_um` or `length_um` (both diffusion extents) is not a multiple of that grid -- advisory only, `klt drc` stays the authority (issue #6643). |
+| `inductor` | object | **`spiral_inductor` only** (issue #10068; absent for every other generator): the drawn winding's geometry, its modified-Wheeler inductance estimate (Mohan et al., *IEEE JSSC* 34(10), 1999) and a sheet-resistance estimate read from the install's tech LEFs, each with its assumptions -- see the [`spiral_inductor`](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068) section. Additive: no other response changes. |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A generator request involves no rule/model deck and no single input layout stream (the request is parameters, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
 
 #### `ports[]` entries

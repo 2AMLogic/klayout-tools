@@ -570,6 +570,7 @@
         "klayout_tools.gen_pcells.mos_array",
         "klayout_tools.gen_pcells.res_array",
         "klayout_tools.gen_pcells.resistor_strip",
+        "klayout_tools.gen_pcells.spiral_inductor",
         "klayout_tools.gen_pcells.well_island",
         "klayout_tools.gen_plain_rules",
         "klayout_tools.gen_ring_implant",
@@ -577,6 +578,11 @@
         "klayout_tools.gen_ring_ports",
         "klayout_tools.gen_snap",
         "klayout_tools.gen_spec",
+        "klayout_tools.gen_spiral_inductor",
+        "klayout_tools.gen_spiral_inductor_model",
+        "klayout_tools.gen_spiral_inductor_mom",
+        "klayout_tools.gen_spiral_inductor_rules",
+        "klayout_tools.gen_spiral_inductor_spec",
         "klayout_tools.gen_voltage_flavor"
       ]
     },
