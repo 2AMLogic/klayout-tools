@@ -3,6 +3,7 @@
 import json
 import threading
 from contextlib import contextmanager
+from functools import partial
 
 import pytest
 
@@ -111,18 +112,29 @@ def test_deck_launch_budget_without_retries(tmp_path, monkeypatch, count, alloca
 
 
 def _refusal_timing(monkeypatch, scheduler_first, confirming):
+    # Only the initial refusal can advance the launch budget in this test.
+    clock = _FakeClock()
+    tracker_cls = sim_set_runtime._ShardTracker
     held = _fast_scan(monkeypatch)
+    monkeypatch.setattr(
+        sim_set_runtime, "_ShardTracker", partial(tracker_cls, clock.monotonic)
+    )
     if scheduler_first:
-        return lambda: held.wait(5)
+
+        def wait_for_hold():
+            clock.now = 2 * BUDGET_S
+            return held.wait(5)
+
+        return wait_for_hold
     # Deliver the first stall scan only after the worker acts on the unit report.
-    scan = sim_set_runtime._ShardTracker.scan_stall
+    scan = tracker_cls.scan_stall
 
     def scan_after_report(tracker, *args):
         if confirming.is_set():
             return scan(tracker, *args)
         return None
 
-    monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", scan_after_report)
+    monkeypatch.setattr(tracker_cls, "scan_stall", scan_after_report)
     return lambda: not held.is_set()
 
 
@@ -259,8 +271,8 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
         assert sleeps == []
     else:
         assert cancelled == refused and sleeps == [sim_set.CAPACITY_RETRY_BACKOFF_S]
+        assert second["status"] == first["status"] == "pass", (first, second)
         assert first["capacity_retries"] == 1 and len(first["job_ids"]) == 2
-        assert second["status"] == first["status"] == "pass"
         assert submissions == refused + first["job_ids"] + second["job_ids"]
         assert events.index(("cancel", refused[-1])) < events.index(
             ("submit", first["job_ids"][0])
