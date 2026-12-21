@@ -227,3 +227,19 @@ def test_a_closure_past_the_staging_byte_cap_is_refused(tmp_path, monkeypatch):
 
     with pytest.raises(gate.GateError, match="exceeds 0 MiB"):
         closure.flatten(str(tmp_path / "body.spice"))
+
+
+def test_a_closure_exactly_at_the_staging_byte_cap_is_read(tmp_path, monkeypatch):
+    """The cap is inclusive, as the stager's: a closure of exactly
+    ``MAX_STAGED_BYTES`` is read, one byte more is refused."""
+    _entry(tmp_path, '.include "dut.spice"\n')
+    dut = _write(tmp_path, "dut.spice", DUT)
+    size = dut.stat().st_size
+
+    monkeypatch.setattr(sim_staging, "MAX_STAGED_BYTES", size)
+    text, _ = closure.flatten(str(tmp_path / "body.spice"))
+    assert "XM2 d2 g s b" in text
+
+    monkeypatch.setattr(sim_staging, "MAX_STAGED_BYTES", size - 1)
+    with pytest.raises(gate.GateError, match="exceeds 0 MiB"):
+        closure.flatten(str(tmp_path / "body.spice"))

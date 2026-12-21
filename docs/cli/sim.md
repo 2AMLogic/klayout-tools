@@ -12251,11 +12251,31 @@ names a file this host can read is spliced into the text the gate scans,
 recursively, and the same `include`/`exclude` lists apply across the body and
 its fragments. With `"instances": {"include": ["xm1"]}` on the deck above,
 `XM1` keeps ordinary mismatch and `XM2` runs inside one mismatch-off wrapper.
-Splicing is only how the gate reads: the gated copy is one file, so the
-fragment's own relative includes are pinned to the files they named (ngspice
-resolves a relative include against the working directory first, measured on
-ngspice-47, which on the user's working directory would find the *ungated*
-original fragment). What stays a directive, and outside the selection:
+Splicing is only how the gate reads: the gated copy is one file, written to a
+temporary directory, so every relative file reference the body and its
+fragments carry is pinned to the file it named beside the file that carried
+it. Left relative, a fragment's reference would name nothing in the copy's
+directory (ngspice looks a relative reference up in the working directory,
+the deck's directory and the including files' directories before the
+carrying file's own, measured on ngspice 46 and 47). The file-naming forms,
+and what the gated copy does with each (resolution measured on ngspice-46):
+
+| Form | In the gated copy |
+| --- | --- |
+| `.include`/`.inc <file>` | spliced (top level) or pinned |
+| `.lib <file> <section>`, quoted or bare, any case, with the file or section on a `+` continuation, with a trailing `;`/`$` comment | pinned |
+| `.lib <section>` … `.endl` (a section definition) | left as written: it names no file |
+| `source <file>` in `.control` | pinned (ngspice resolves it like an include); only a single bare argument |
+| `osdi`/`pre_osdi <file>`, `load <rawfile>` in `.control`; XSPICE `file=`/`input_file=` (`filesource`, `d_source`, `table2D`/`table3D`) | left as written: ngspice looks these up in the working directory (all but `load` also in the deck's directory), never beside the carrying file, so the splice does not change what they name |
+
+A target that is absolute, names an environment variable or starts with `~`
+is left as written, as is one with no file beside its carrying file. A `.lib`
+or `source` path containing whitespace is left as written too: ngspice-46
+reads neither, quoted or not, gated or not. On `remote`/`batch`, the stager
+does not ship a netlist's relative `.lib` target with or without a gate, and it
+refuses an absolute `.lib` path outside `$PDK_ROOT`, so a pinned fragment
+`.lib` is a named refusal at submit there rather than a runtime `Could not find
+library file`. What stays a directive, and outside the selection:
 
 - an include inside a `.subckt` body or a `.control` block — no instance in
   it is top-level, so a fragment's own subcircuit internals are not gated;

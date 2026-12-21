@@ -15,8 +15,14 @@
   a second time. One job and a fleet shard both keep their requested sample
   IDs and seeds, and `$KLT_SIM_BACKEND=batch` keeps such a run on `batch`.
   Instances inside `.subckt` bodies, `.control` blocks and PDK model libraries
-  stay outside the selection; a kept relative include is pinned to the file it
-  named, because ngspice resolves one against the working directory first.
+  stay outside the selection. The gated copy is written to a temporary
+  directory, so each relative file reference the body and its fragments carry
+  is pinned to the file it named beside its carrying file: `.include`/`.inc`,
+  `.lib <file> <section>` (quoted or bare, any case, across a `+`
+  continuation) and `source` in `.control`. `.lib <section>` definitions,
+  `osdi`/`pre_osdi`/`load` and XSPICE `file=` parameters are left as written:
+  they name no file, or ngspice resolves them in the working or deck
+  directory, which the splice does not change.
   The report still cites the request's own files: `environment.netlist_sha256`
   and `netlist_closure` are unchanged in meaning on every backend, and
   `environment.monte_carlo.instance_mismatch` keeps its shape. ihp-sg13g2
