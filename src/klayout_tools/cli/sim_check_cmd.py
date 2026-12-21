@@ -12,6 +12,7 @@ import re
 from ..sim_errors import SimError
 from ..sim_report_check import SimCheckUsageError, check_sim_report
 from . import sim_cmd, sim_regrade_cmd
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_check_text
 
 EXIT_MATCH = 0
@@ -60,10 +61,10 @@ def _render(result: dict) -> None:
     render_check_text(result)
     for check in result["checks"]:
         if check.get("error"):
-            print(f"      error: {check['error']}")
-    print(f"diagnosis: {result['diagnosis']}")
+            print(f"      error: {escaped(check['error'])}")
+    print(f"diagnosis: {escaped(result['diagnosis'])}")
     if result.get("note"):
-        print(f"note: {result['note']}")
+        print(f"note: {escaped(result['note'])}")
 
 
 def run(args: argparse.Namespace) -> int:

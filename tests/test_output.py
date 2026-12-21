@@ -9,7 +9,7 @@ import typing
 
 import pytest
 
-from klayout_tools.cli._stdout_encoding import encodable_on_stdout
+from klayout_tools.cli._stdout_encoding import encodable_on_stdout, escaped
 from klayout_tools.cli.output import (
     ERROR_EXIT_CODE,
     EXIT_USAGE_ERROR,
@@ -321,6 +321,24 @@ def test_encodable_on_stdout_ignores_a_stream_without_an_encoding(monkeypatch):
     monkeypatch.setattr(sys, "stdout", io.StringIO())
 
     assert encodable_on_stdout("é") == "é"
+
+
+#: Every Unicode ``Cc`` character: C0, DEL, then C1.
+_CONTROLS = "".join(map(chr, (*range(0x20), 0x7F, *range(0x80, 0xA0))))
+
+
+def test_escaped_shows_each_control_character_as_a_visible_escape():
+    """Issue #10263: a control character a report recorded prints as the escape
+    ``repr`` gives it, on any stdout; everything else is left as it is."""
+    assert (
+        escaped("a\tb\nc\r\x1b[0md\x7f\x85\x9b")
+        == "a\\tb\\nc\\r\\x1b[0md\\x7f\\x85\\x9b"
+    )
+    assert escaped(_CONTROLS) == "".join(repr(char)[1:-1] for char in _CONTROLS)
+    assert escaped(_CONTROLS).isascii()
+    assert escaped("café.gds 👩\u200d💻") == "café.gds 👩\u200d💻"
+    assert escaped("") == ""
+    assert escaped(None) == "None"
 
 
 def test_emit_error_json_shape_and_exit_code(capsys):
