@@ -1623,7 +1623,7 @@ def _probe_abstract_pin_net(
     landed: set[int] = set()
     for point, role in points:
         net, declared = _probe_single_abstract_pin_point(
-            l2n, point, role, probe_layers, joins.own.get(instance)
+            l2n, point, role, probe_layers, joins.own.get(instance), joins.probe
         )
         if net is not None:
             candidates.setdefault(net.cluster_id, net)
@@ -1790,7 +1790,7 @@ def _wire_abstract_cells(
     report: list[dict[str, Any]] = []
     warnings: list[str] = []
     unresolved: list[kdb.Net] = []
-    joins = AbstractPinJoins()
+    joins = AbstractPinJoins(l2n)
     wired: list[tuple[kdb.SubCircuit, dict[str, int]]] = []
     # Count LEF-merged substrate-role pins even when a verbose report is disabled.
     substrate_pins_by_cell: dict[str, set[str]] = {}
