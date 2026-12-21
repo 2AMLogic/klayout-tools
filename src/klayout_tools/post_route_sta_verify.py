@@ -21,7 +21,8 @@ module does not grow.
 - **Full mode** (:func:`rerun_sta_report`): re-run ``run_sta`` and diff the
   verdict-bearing fields, excluding the version echoes
   (:data:`~._report_verify.VOLATILE_FLOW_PATHS`) and the run-scoped bookkeeping
-  in :data:`RERUN_BOOKKEEPING_KEYS` / :data:`RERUN_BOOKKEEPING_PATHS`.
+  in :data:`RERUN_BOOKKEEPING_KEYS` / :data:`RERUN_BOOKKEEPING_PATHS` (plus
+  :data:`RELOCATED_OUTPUT_PATHS` for a ``--work-dir`` re-run, issue #10184).
 
 The request stays positional: a ``klt sta`` report does not echo the request
 (see ``_report_verify.py``'s module docstring).
@@ -75,12 +76,32 @@ RERUN_BOOKKEEPING_PATHS: frozenset[tuple[str, ...]] = frozenset(
 )
 
 
-def _canonicalize_sta_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
-    """``report`` with the run-scoped bookkeeping removed -- the comparison
-    view :func:`rerun_sta_report` diffs, never what it embeds as ``fresh``."""
-    return strip_path_patterns(
-        strip_keys(report, RERUN_BOOKKEEPING_KEYS), RERUN_BOOKKEEPING_PATHS
+#: Extra path-keyed exclusions of a ``--rerun --work-dir`` (issue #10184): where
+#: the files the run *wrote* ended up. The caller chose that directory for this
+#: run, so against a report committed from another one (the default
+#: ``.klt/sta/`` included) the location is bookkeeping, not evidence drift. Only
+#: ``path``/``scope`` go: whether an ``sdf`` exists at all, its ``time_unit``,
+#: and a derived LEF's ``filename``/``content_hash`` are still compared.
+RELOCATED_OUTPUT_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    (*prefix, field)
+    for prefix in (
+        ("sdf",),
+        ("corners", LIST_ITEM, "sdf"),
+        ("provenance", "derived_macro_lefs", LIST_ITEM),
     )
+    for field in ("path", "scope")
+)
+
+
+def _canonicalize_sta_report_for_rerun_diff(
+    report: dict[str, Any], *, relocated: bool = False
+) -> dict[str, Any]:
+    """``report`` with the run-scoped bookkeeping removed -- the comparison
+    view :func:`rerun_sta_report` diffs, never what it embeds as ``fresh``.
+    ``relocated`` (a ``--work-dir`` re-run) drops :data:`RELOCATED_OUTPUT_PATHS`
+    as well."""
+    paths = RERUN_BOOKKEEPING_PATHS | (RELOCATED_OUTPUT_PATHS if relocated else set())
+    return strip_path_patterns(strip_keys(report, RERUN_BOOKKEEPING_KEYS), paths)
 
 
 def _sta_provenance_hashes(
@@ -249,6 +270,7 @@ def rerun_sta_report(
     *,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
+    work_dir: str | None = None,
 ) -> dict[str, Any]:
     """``klt sta <request> --check <report> --rerun`` (full mode, issue
     #5841): re-run the analysis the request declares and diff the fresh report
@@ -261,16 +283,26 @@ def rerun_sta_report(
     (schema 2), so a committed report is compared as-is, never re-scrubbed.
 
     **Re-running rewrites** ``.klt/sta/`` next to the request, exactly as a
-    normal ``klt sta`` run does. Raises :class:`PostRouteStaError` for a
-    missing/unparseable report or any error the re-run raises.
+    normal ``klt sta`` run does -- or ``work_dir`` (``--work-dir``, issue
+    #10184) when given, leaving the request's directory untouched; the diff
+    then also ignores :data:`RELOCATED_OUTPUT_PATHS`. Raises
+    :class:`PostRouteStaError` for a missing/unparseable report or any error
+    the re-run raises.
     """
     committed = load_committed_report(report_path, PostRouteStaError)
-    fresh = run_sta(request_path, pdk_variant=pdk_variant, pdk_root=pdk_root)
+    fresh = run_sta(
+        request_path, pdk_variant=pdk_variant, pdk_root=pdk_root, work_dir=work_dir
+    )
+    relocated = work_dir is not None
     return build_rerun_result(
         report_path=report_path,
         committed=committed,
         fresh=fresh,
         exclude=VOLATILE_FLOW_PATHS,
-        committed_for_diff=_canonicalize_sta_report_for_rerun_diff(committed),
-        fresh_for_diff=_canonicalize_sta_report_for_rerun_diff(fresh),
+        committed_for_diff=_canonicalize_sta_report_for_rerun_diff(
+            committed, relocated=relocated
+        ),
+        fresh_for_diff=_canonicalize_sta_report_for_rerun_diff(
+            fresh, relocated=relocated
+        ),
     )

@@ -3462,8 +3462,18 @@ Like `coverage_assertion` it is additive and optional from a consumer's
 perspective, but unlike it the field is always present on a klayout-engine
 report that produced a verdict. It is execution evidence to cite, never a
 status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
-(exit 4), `--expect-rule-categories 0` remains rejected, and klt parses
-nothing from the log. `--rerun` excludes it from the drift diff.
+(exit 4) and `--expect-rule-categories 0` remains rejected. `--rerun`
+excludes `deck_output` from the drift diff.
+
+For the native gf180mcu runset, `provenance.deck.options_effective` records
+settings echoed at startup, even when that part of the log is outside the
+stored tail. For example, a gf180mcuD run can report
+`{"workers":1,"threads":32,"run_mode":"deep","mim_option":"B","metal_level":"5LM","metal_top":"11K"}`.
+The two counts are integers. Each setting requires an observed value, and
+the whole object is absent when none were observed. Under `--engine both`,
+`identity.native_deck` and `reports.native.provenance.deck` carry the same
+settings. Replay uses the globals in `provenance.deck.options`. A rerun
+compares effective settings when the committed report recorded them.
 
 **The klayout binary's build identity** (issue #8141): every `klt drc --engine
 klayout` report's `environment` block carries `klayout_binary_sha256` beside
