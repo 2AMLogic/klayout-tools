@@ -51,6 +51,7 @@ def test_klayout_binary_flag_used_for_probe_and_deck(tmp_path, monkeypatch):
         "klayout_binary": exe,
         "klayout_binary_sha256": _file_sha256(exe),
     }
+    assert result["provenance"]["klayout_binary_source"] == "flag"
 
 
 def test_klayout_binary_precedence_flag_env_path(tmp_path, monkeypatch):
@@ -60,12 +61,14 @@ def test_klayout_binary_precedence_flag_env_path(tmp_path, monkeypatch):
 
     calls = _stub_versioned_klayout(monkeypatch)
     monkeypatch.setenv("KLT_KLAYOUT_BINARY", env_exe)
-    run_drc_klayout_engine(gds, deck, klayout_binary=flag_exe)
+    result = run_drc_klayout_engine(gds, deck, klayout_binary=flag_exe)
     assert _deck_launches(calls)[0][0] == flag_exe
+    assert result["provenance"]["klayout_binary_source"] == "flag"
 
     calls.clear()
-    run_drc_klayout_engine(gds, deck)
+    result = run_drc_klayout_engine(gds, deck)
     assert _deck_launches(calls)[0][0] == env_exe
+    assert result["provenance"]["klayout_binary_source"] == "env"
 
     calls.clear()
     monkeypatch.setenv("KLT_KLAYOUT_BINARY", "")  # empty is ignored
@@ -76,6 +79,33 @@ def test_klayout_binary_precedence_flag_env_path(tmp_path, monkeypatch):
         "klayout_binary": "/usr/bin/klayout",
         "klayout_binary_sha256": _file_sha256("/usr/bin/klayout"),
     }
+    assert result["provenance"]["klayout_binary_source"] == "path"
+
+
+def test_binary_source_tells_apart_three_runs_of_one_executable(tmp_path, monkeypatch):
+    """Issue #8133: the maintainer's three-way test -- one executable selected
+    by the flag, the variable and then `PATH` yields identical `environment`
+    blocks; only `provenance.klayout_binary_source` tells the runs apart, and
+    it follows the input even when the version probe yields no version."""
+    gds, deck = _inputs(tmp_path)
+    exe = _fake_klayout_exe(tmp_path / "same-klayout")
+    monkeypatch.setattr("shutil.which", lambda _: exe)
+    _stub_versioned_klayout(monkeypatch, version_stdout="garbage")
+
+    def source(**kwargs):
+        report = run_drc_klayout_engine(gds, deck, **kwargs)
+        assert report["environment"] == {
+            "klayout_binary": exe,
+            "klayout_binary_sha256": _file_sha256(exe),
+        }
+        assert report["provenance"]["klayout_version"] is None
+        return report["provenance"]["klayout_binary_source"]
+
+    monkeypatch.setenv("KLT_KLAYOUT_BINARY", exe)
+    assert source(klayout_binary=exe) == "flag"  # both inputs name it
+    assert source() == "env"
+    monkeypatch.setenv("KLT_KLAYOUT_BINARY", "")
+    assert source() == "path"
 
 
 def test_klayout_binary_unrunnable_override_names_source_no_fallback(
@@ -131,10 +161,12 @@ def test_klayout_binary_cli_flag(tmp_path, monkeypatch, capsys):
 
     assert code == 4  # empty deck: no rule coverage, not a clean verdict
     assert _deck_launches(calls)[0][0] == exe
-    assert json.loads(capsys.readouterr().out)["environment"] == {
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["environment"] == {
         "klayout_binary": exe,
         "klayout_binary_sha256": _file_sha256(exe),
     }
+    assert payload["provenance"]["klayout_binary_source"] == "flag"
 
 
 def test_binary_digest_is_null_never_a_failure_when_the_file_cannot_be_read(
