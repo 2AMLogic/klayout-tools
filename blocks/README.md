@@ -349,6 +349,22 @@ repositories the check identified. A later failure reopens the same issue.
 For manifest drift, run `--sync-manifest` as shown above and submit the diff
 for review. Close the tracker once the inventory check passes.
 
+The site publishes whatever it finds under `blocks/`: both discovery paths
+list the directory tree, and neither reads `canaries.json`. A repo that went
+private therefore stays served until its directory goes, so `--sync-manifest`
+also removes `blocks/<slug>/` for every slug that was in the manifest it
+rewrote and is not in the new one. Expect **the manifest edit and those
+directory deletions in one PR**: merging it is what takes the block off the
+site. Only slugs the previous manifest listed are candidates, so the
+`sky130-ota-5t` worked example and the corpus standard cells are never
+touched, and a dropped slug with no directory is skipped. Before removing
+anything the sync checks every target: a dropped slug that is not a plain
+directory name, is hidden or reserved, or names a symlink or a non-directory
+aborts the run with nothing changed, and a failed removal leaves the manifest
+as it was so a retry still lists the dropped slugs. `--sync-manifest
+--dry-run` prints the removals and the manifest write without doing either.
+[Prune tests](../tests/test_ingest_canary_manifest_prune.py)
+
 ## Adding a canary / what the site shows
 
 [`canaries.json`](canaries.json) is the single source of truth for which
