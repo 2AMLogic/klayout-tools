@@ -788,10 +788,10 @@ draws that the spec never declared" below.
     it": `{"tap_layer": "<active>", "tap_requires": ["<nwell-ish>"],
     "tap_excludes": ["<pplus>"]}`. Composes with `tap_requires` and
     `tap_boxes`; the result is layer-derived, so a non-degenerate tie is
-    graded `checked`, not `checked_by_assertion`. An exclusion that removes
-    nothing from the drawn `tap_layer` inside the well (including an
-    excluded layer absent from the stream) is `degenerate_tap_declaration`,
-    exactly as an ineffective `tap_requires` is. Omitted -> unchanged.
+    graded `checked` on the drawn geometry. If the narrowing removes nothing
+    and tap sites remain, a tie without `tap_is_dedicated: true` can be
+    skipped as `degenerate_tap_declaration`. A checked tie with the assertion
+    remains eligible for `erc_coverage.tap_class_coverage`.
   - `tap_is_dedicated` (optional boolean, default `false`, issue #2199) —
     assert that `tap_layer` already names a **tap-only** layer (sky130's
     own `tap`, a PDK tub-contact marker), so there is nothing for
@@ -809,7 +809,10 @@ draws that the spec never declared" below.
     "A shared tap layer, two tap classes" below). Anything but a JSON boolean
     is an error rather than a coercion — a truthy `"false"` string quietly
     asserting the opposite of what it reads is the exact silent-pass shape
-    this key exists to close.
+    this key exists to close. For a checked tie that relies on this
+    assertion, `erc_coverage.tap_class_coverage` records evidence of a
+    foreign class, distinct class markers, or distinct declared nets in
+    each well (see "A dedicated tap layer shared by two tap classes" below).
   - `tap_boxes` (optional array of `[left, bottom, right, top]` micrometre
     boxes, default `[]`, issue #2234) — a caller **assertion** of exactly
     where the tap geometry is, intersected into `tap_layer` (composes with
@@ -1411,9 +1414,10 @@ sits under that polygon is never asked. The assertion therefore holds only
 when every tap the layer draws inside each checked well region is of the
 class this tie is about. A PDK that draws **one** tap layer for both
 classes and tells them apart by implant (one per class) meets "tap-only"
-but not that condition — and here the tool is silent about the narrowing
-it needs: the tie is graded `checked`, `erc_coverage` carries no note, and
-a narrowing that *is* needed but absent looks exactly like one that is not.
+but can put a foreign-class tap inside a checked well. Without class
+evidence and with only one reached net, `erc_coverage.tap_class_coverage`
+is empty. The next section shows how a deck can identify the foreign tap
+on this same geometry.
 
 Take a PDK whose taps are one layer (`1/0`) marked per class by an implant
 (`14/0` for class A, `15/0` for class B), a well on `31/0`, and a tie that
@@ -1434,10 +1438,10 @@ passes:
 The class-B polygon is `tap_layer` inside the well and it reaches `VSS`,
 so the well is reported as tied — although nothing in it ties the well to
 the rail its own class should reach. Re-declaring the same entry with
-`"net": "VDD"` reports one finding, so a negative control like that is the
-only way to see that the declaration is wrong: `erc_coverage` lists the tie
-as `checked` either way. Narrow the tap to the class the tie is about
-instead:
+`"net": "VDD"` reports one finding. In this example there is no deck or
+selector identifying the implant, so the rail change reveals the mismatch
+and the coverage list is empty on both runs. Narrow the tap to the intended
+class:
 
 ```json
 {"name": "nwell_vdd", "well_layer": "31/0", "tap_layer": "1/0",
@@ -1467,6 +1471,126 @@ the well before the per-well check (`tap_sites = tap_region ∩ well`, see
 "One well layer, two bias classes" below), so a foreign-class tap that
 merely touches the well's edge leaves no tap site inside it and the well is
 still reported.
+
+#### A dedicated tap layer shared by two tap classes (`erc_coverage.tap_class_coverage`, issue #10122)
+
+`tap_is_dedicated` says the `tap_layer` is *tap-only*. That is not the same
+as *single-class*, and for a tie that rests on the key alone the assertion
+is all the verdict has: `erc.missing_tie` passes a well as soon as *any*
+polygon of the layer inside it reaches the declared `net`, without asking
+what sits under that polygon. A PDK that draws **one** tap layer for both
+tap classes and tells them apart by implant is tap-only but not
+single-class. Take gf180mcu, whose taps are `Comp` marked per class by an
+implant (`Nplus` for an Nwell tie, `Pplus` for a substrate tie). Draw one
+Nwell holding **no** N+ tap, a P+ tap on `VSS` that *overlaps* the well —
+part of its area lies inside it, rather than merely touching its edge —
+with its own `Metal1` landing and cut, and a `VDD` rail elsewhere. Declared
+as the Nwell tie but pointed at the foreign tap's rail, the dedicated entry
+passes:
+
+```json
+{"name": "nwell_vdd", "well_layer": "21/0", "tap_layer": "22/0",
+ "connect_to": "Metal1", "through": "Contact", "net": "VSS",
+ "tap_is_dedicated": true}
+```
+
+The P+ polygon is `tap_layer` inside the well and it reaches `VSS`, so the
+well is reported as tied — although nothing in it ties the well to the rail
+its own class should reach. Re-declaring the entry with `"net": "VDD"`
+reports one `erc.missing_tie`. Without class evidence this rail change
+reveals the mismatch. With `--deck gf180mcu`, `erc_coverage.tap_class_coverage`
+identifies the P+ tap as foreign on either rail, including the `VSS` run
+that reports `erc_status: "clean"`.
+
+**What the tool discloses.** `klt erc` cannot tell a foreign tap from an
+intended one by looking at the tap layer — it is one layer — so it reports
+what it *can* see, per checked well, in the additive, non-gating
+`erc_coverage.tap_class_coverage` list. One entry per reason that holds,
+each naming the tie (`id`, its `erc.missing_tie` work identity), the merged
+well polygon (`well_bbox`) and the triggering evidence:
+
+| `reason` | The well's own tap sites … | Evidence keys |
+|---|---|---|
+| `foreign_tap_class` | overlap the implant class the extraction deck says is foreign inside a well of this kind | `intended_tap_class`, `foreign_tap_class` |
+| `distinct_tap_classes` | overlap two or more *known* tap classes | `tap_classes` |
+| `distinct_nets` | reach labels for two or more declared `nets[]` entries, excluding `extractor_global` declarations and counting each `same_net_as` group once | `nets` |
+
+A known class is named by where the tool learned it:
+`{"source": "deck", "marker": "tap_pplus", "layers": ["31/0"]}`, or
+`{"source": "spec", "marker": "tap_requires", "tie": "nwell_tied",
+"layers": ["32/0"]}` for a spec selector.
+
+**Where the class knowledge comes from.** This layout contains exactly one
+observed tap class, so counting classes or nets alone cannot see the
+defect: the well has a foreign tap and nothing else. What makes it visible
+is being told which class the well *should* carry.
+
+- *The extraction deck (`--deck`).* A deck that declares
+  `tap_nplus`/`tap_pplus` (gf180mcu, sg13g2, sg13cmos5l) states the rule:
+  n+ diffusion inside its `nwell` ties that well, and p+ outside every such
+  well ties the substrate. So on a tie about the deck's own well layer, p+
+  under a tap site is `foreign_tap_class` — an ordinary PMOS body, never a
+  well tie — and on a substrate tie declared with `well_complement_of`
+  naming that well layer the two swap. Run the layout above with
+  `--deck gf180mcu` and both declarations disclose:
+
+  ```json
+  "tap_class_coverage": [
+    {"id": "erc.missing_tie:[\"nwell_vdd\"]",
+     "well_bbox": {"left": 0, "bottom": 0, "right": 6000, "top": 6000},
+     "reason": "foreign_tap_class",
+     "intended_tap_class": {"source": "deck", "marker": "tap_nplus",
+                            "layers": ["32/0"]},
+     "foreign_tap_class": {"source": "deck", "marker": "tap_pplus",
+                           "layers": ["31/0"]}}
+  ]
+  ```
+
+  The intended class need not be present anywhere — here no N+ tap is drawn
+  at all — and the entry stands beside the `VDD` finding exactly as beside
+  the `VSS` pass.
+- *The spec's own selectors.* Every `ties[]` entry that narrows the **same**
+  `tap_layer` tells the tool which layers mark a class there: its
+  `tap_requires` set is one class (the conjunction of its layers), its
+  `tap_excludes` set the class it keeps out (the union of its layers).
+  The check uses these selectors even when a deck names only one implant.
+  If the well contains both that implant and an independent spec marker,
+  the disclosure names both. A `tap_excludes` union contributes evidence
+  from the layers that overlap the well's tap sites. Selectors supported
+  by the same observed marker set count once, including when a deck
+  names the same marker.
+
+**What is deliberately not inferred.** Nothing is read from an arbitrary
+stream layer or from a tie's *name*. With no applicable deck and no
+selector on the tap layer, a well whose only tap reaches one net yields no
+entry however foreign that tap looks: the layout above, run without
+`--deck`, reports `tap_class_coverage: []` on both rails. The `VSS`
+declaration still reports `erc_status: "clean"`. Give the run the class
+knowledge, or narrow the tie.
+
+**Narrowing is the fix; the note is how you know to.** Add `tap_requires`
+naming the intended class's implant (`"tap_requires": ["32/0"]`), or
+`tap_excludes` naming the foreign one (`"tap_excludes": ["31/0"]`). The
+foreign tap is then no longer a tap site: the same layout reports
+`erc.missing_tie` — "well/tub region has no 'nwell_vdd' tap contact drawn
+inside it" — on either rail, which is the honest answer, and the entry
+disappears with the tie's reliance on the assertion. If the exclusion
+layer is absent, the P+ site survives. With `tap_is_dedicated: true` the
+tie stays checked and the deck still reports `foreign_tap_class`. Without
+that assertion the ineffective narrowing yields `degenerate_tap_declaration`
+in this example.
+
+**The rest of the report is unchanged.** The list is reporting only, like
+`well_selection_coverage`: no finding, no skip, no effect on `erc_status`
+or `status`, and the exit code is what the findings make it. Only ties whose
+verdict rests on the key alone are examined — a skipped tie is not checked
+work, and a tie that narrows to its class is graded on the narrowing — and
+each merged well polygon is examined on its own. A correctly dedicated well
+(only its intended class, one reached net) yields no entry, as does a tap
+in a *sibling* well (including a drawn well covered by a substrate
+`well_boxes` assertion), a tap that merely touches the well's edge, an implant
+that merely touches a tap site's edge, a layer no deck or spec names, and
+two taps on `same_net_as` aliases or on two islands of one name.
 
 #### A tie with no distinguishing marker layer at all (`tap_boxes`, `ties_disclosure`, issue #2234)
 
@@ -3966,6 +4090,30 @@ any other checked, non-degenerate tie:
   `well_assertion_coverage`: no threshold, no skip, no finding, no effect on
   `erc_status`/`status`. Additive; absent from evidence produced before it
   existed. See "A two-class tub with no marker layer to separate them" above.
+- `tap_class_coverage` (array\<object\>, issue #10122) — one entry per
+  checked well of a `ties[]` entry whose verdict rests on `tap_is_dedicated`
+  alone (not skipped, and no narrowing removed anything from the drawn
+  `tap_layer` inside the well), where the well's own positive-area tap sites
+  show more than one tap class. Sorted by `(id, well_bbox, reason)`, `[]`
+  when nothing is disclosed. Each entry: `id` (the tie's `erc.missing_tie`
+  work identity), `well_bbox` (the merged well polygon, database units, a
+  finding's `bbox` shape), a stable `reason` and its evidence —
+  `foreign_tap_class` (the sites overlap the implant class the extraction
+  deck says is foreign inside a well of this kind; `intended_tap_class` and
+  `foreign_tap_class` name both, `null` where the deck declares no such
+  implant), `distinct_tap_classes` (the sites overlap
+  two or more known classes; `tap_classes` lists them) or `distinct_nets`
+  (the sites reach labels for two or more declared `nets[]` entries,
+  excluding `extractor_global` declarations and counting each
+  `same_net_as` group once; `nets`). A known class is `{"source": "deck",
+  "marker": "tap_nplus" | "tap_pplus", "layers": [...]}` or `{"source":
+  "spec", "marker": "tap_requires" | "tap_excludes", "tie": ...,
+  "layers": [...]}`. Pure disclosure, exactly like
+  `well_selection_coverage`: no threshold, no skip, no finding, no effect on
+  `erc_status`/`status`. Nothing is inferred from a layer no deck or spec
+  names, nor from a tie's name. Additive; absent from evidence produced
+  before it existed. See "A dedicated tap layer shared by two tap classes"
+  above.
 
 `status` is derived by applying the [common rollup rule](../coverage-contract.md)
 (#2109) to `coverage`, with any connectivity/antenna finding reported as

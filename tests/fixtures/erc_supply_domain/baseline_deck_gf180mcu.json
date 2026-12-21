@@ -88,7 +88,8 @@
       "22/0"
     ],
     "well_assertion_coverage": [],
-    "well_selection_coverage": []
+    "well_selection_coverage": [],
+    "tap_class_coverage": []
   },
   "ties_disclosure": null,
   "provenance": {

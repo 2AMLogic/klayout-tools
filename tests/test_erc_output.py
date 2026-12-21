@@ -10,6 +10,7 @@ import pytest
 
 from klayout_tools.cli import main
 from test_erc import _antenna_fixture, _basic_spec, _full_stack_spec
+from test_erc_tap_class_coverage import _foreign, _foreign_only, _tie, _write
 
 
 @pytest.mark.parametrize("suffix", [".json", ".json.gz"])
@@ -163,3 +164,23 @@ def test_erc_output_streams_to_existing_fifo(tmp_path, capsys, suffix):
     assert stat.S_ISFIFO(dest.stat().st_mode)
     assert dest.stat().st_ino == original_inode
     assert not list(tmp_path.glob(".klt-*.tmp"))
+
+
+@pytest.mark.parametrize(
+    ("net", "exit_code", "finding_count"), [("VSS", 4, 0), ("VDD", 3, 1)]
+)
+def test_json_report_carries_the_tap_class_disclosure(
+    tmp_path, capsys, net, exit_code, finding_count
+):
+    """Issue #10122: a checked tie resting on ``tap_is_dedicated`` whose well
+    holds only a foreign-class tap is disclosed in ``klt erc --format json``
+    whichever rail it declares, while the verdict and the exit code stay
+    what the finding alone makes them."""
+    gds, spec = _write(tmp_path, f"cli_{net}", _foreign_only(), [_tie(net)])
+    args = ["erc", str(gds), str(spec), "--deck", "gf180mcu", "--format", "json"]
+
+    assert main(args) == exit_code
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["erc_coverage"]["tap_class_coverage"] == [_foreign()]
+    assert report["erc_finding_count"] == finding_count
