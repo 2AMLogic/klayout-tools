@@ -339,8 +339,8 @@ def test_enclosing_rings_stay_out_of_their_interior_buckets(monkeypatch, gap):
     li = layout.layer(*_LI)
     core = kdb.Box(0, 0, 200_000, 200_000)
     rings = []
-    for gap in (4_000, 8_000):
-        outer = core.enlarged(gap, gap)
+    for margin in (4_000, 8_000):
+        outer = core.enlarged(margin, margin)
         ring = kdb.Region(outer) - kdb.Region(outer.enlarged(-1_000, -1_000))
         if gap:
             ring -= kdb.Region(kdb.Box(150_000, outer.top - 2_000, 160_000, outer.top))
@@ -395,6 +395,8 @@ def test_enclosing_rings_stay_out_of_their_interior_buckets(monkeypatch, gap):
         ):
             assert probe(region, point).cluster_id == net
     assert not calls
+    # Closed rings are split into boxes, so their sides need no containment test.
+    assert gap or not covering
     covering.clear()
     # Pins inside the rings resolve to their own pads, with no ring tested.
     for pad in pads:
