@@ -456,8 +456,18 @@ def library_sections(
     corner_points: list[Any], models_lib: str | None, resolve: Any
 ) -> list[tuple[str, str]]:
     """The distinct ``(library path, section)`` pairs this run's decks pull in
-    -- the same ``.lib <path> <section>`` cards ``sim_param_file`` writes."""
+    -- the same ``.lib <path> <section>`` cards ``sim_param_file`` writes.
+
+    Each distinct declared ref is resolved once, however many points name it
+    (issue #10187). A Monte Carlo request lists one point per sample, and the
+    resolver's PDK branch runs PDK discovery on every call, so resolving per
+    point made preparation grow with ``monte_carlo.n``. Keying on the ref as
+    declared keeps the pairs in first-seen order, a per-section library
+    override resolving on its own, and a ``None`` resolution (an unreadable
+    library) staying ``None`` for every point that names it.
+    """
     pairs: list[tuple[str, str]] = []
+    resolved_refs: dict[str, str | None] = {}
     for point in corner_points:
         sections = (
             point.process_sections
@@ -468,7 +478,9 @@ def library_sections(
             ref = point.section_lib(index, models_lib)
             if not ref or not section:
                 continue
-            resolved = resolve(ref)
+            if ref not in resolved_refs:
+                resolved_refs[ref] = resolve(ref)
+            resolved = resolved_refs[ref]
             if resolved and (resolved, section) not in pairs:
                 pairs.append((resolved, section))
     return pairs
