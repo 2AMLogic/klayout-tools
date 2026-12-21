@@ -33,6 +33,7 @@ import contextvars
 import copy
 import json
 import os
+import re
 import sys
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any
@@ -48,6 +49,35 @@ CHECKPOINT_ENV = "KLT_DRC_CHECKPOINT"
 CHECKPOINT_FILENAME = "drc-checkpoint.ndjson"
 CHECKPOINT_SCHEMA = "klt.drc.checkpoint/1"
 PARTIAL_SCHEMA = "klt.drc.partial/1"
+
+#: The first klt release whose runner writes the checkpoint (#9786 landed
+#: after 0.10.1 and first shipped in 0.10.2). The *runner* writes it, so a
+#: batch image pinned below this release leaves none, whatever the client's
+#: version: the runner-version gate compares major.minor only.
+CHECKPOINT_MIN_RELEASE = (0, 10, 2)
+
+_RELEASE = re.compile(r"\s*(\d+)\.(\d+)\.(\d+)")
+
+
+def runner_predates(version: object) -> bool:
+    """Whether a runner's klt ``version`` names a release older than
+    :data:`CHECKPOINT_MIN_RELEASE` -- one that writes no checkpoint. ``False``
+    for anything that does not start ``major.minor.patch``."""
+    match = _RELEASE.match(version) if isinstance(version, str) else None
+    if match is None:
+        return False
+    release = tuple(int(part) for part in match.groups())
+    return release < CHECKPOINT_MIN_RELEASE
+
+
+def predates_note(version: object) -> str:
+    """Why a stopped run left nothing to recover: the runner image is too old."""
+    first = ".".join(str(part) for part in CHECKPOINT_MIN_RELEASE)
+    return (
+        f"the batch runner (klt {version}) predates the per-rule checkpoint "
+        f"(klt {first}); update the runner image"
+    )
+
 
 #: Set while a run that is *not* the one under check is in flight: the
 #: negative control (:mod:`klayout_tools.drc_negative_control`) runs the same
