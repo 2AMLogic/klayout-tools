@@ -107,7 +107,7 @@
       "additionalProperties": true
     },
     "crosscheck_report": {
-      "description": "`--engine both` (issue #3973): the curated and native reports embedded verbatim plus a `comparison`. `status` is `violations` if either engine found some, else the first no-verdict token (`not_checked` for a native run that did not complete), else `clean_partial`/`clean`; each embedded report keeps its own status.",
+      "description": "`--engine both` (issue #3973): the curated and native reports embedded verbatim plus a `comparison`. Native run 1 supplies the comparison and any retained artifacts. With `--repeat`, `reports.native.repeat` records all native runs. `status` is `violations` if either engine found some, else the first no-verdict token (`not_checked` for a native run that did not complete), else `clean_partial`/`clean`; each embedded report keeps its own status.",
       "type": "object",
       "required": ["schema_version", "mode", "file", "status", "identity", "comparison", "reports"],
       "properties": {
@@ -454,7 +454,7 @@
       "additionalProperties": false
     },
     "deck_artifacts": {
-      "description": "Raw files from this native KLayout execution, retained on explicit request. File names are relative to dir.",
+      "description": "Raw files retained from native run 1. With `--engine both`, this manifest is under `reports.native`. File names are relative to dir.",
       "type": "object",
       "required": ["dir", "files"],
       "properties": {
@@ -484,7 +484,7 @@
       "additionalProperties": true
     },
     "repeat": {
-      "description": "`--engine klayout --repeat N` only (issue #8141): the deck was run `N` times, each in a fresh KLayout process. `stable` is `true` when every run serialized the same `rule_counts`/`violations` (`distinct_marker_sets: 1`); `runs[i]` carries run `i+1`'s `violation_count` and `marker_set_sha256` (the bare-hex SHA-256 of the canonical JSON of those two fields). The rest of the report is run 1's, unchanged, so `status` and the exit code never follow this block; an unstable set also warns on stderr. Compared fields are the serialized ones: under `--max-violations` a difference past the cap shows only through `violation_count`/`rule_counts`. Absent without the flag, and on every `--check --rerun` replay (a single run); excluded from the `--rerun` diff.",
+      "description": "With `--repeat N` on `--engine klayout` or `--engine both`, the native deck was run `N` times, each in a fresh KLayout process. `stable` is `true` when every run serialized the same `rule_counts`/`violations` (`distinct_marker_sets: 1`); `runs[i]` carries run `i+1`'s `violation_count` and `marker_set_sha256` (the bare-hex SHA-256 of the canonical JSON of those two fields). The rest of the report is run 1's, unchanged, so `status` and the exit code never follow this block; an unstable set also warns on stderr. Compared fields are the serialized ones: under `--max-violations` a difference past the cap shows only through `violation_count`/`rule_counts`. Absent without the flag, and on every `--check --rerun` replay (a single run); excluded from the `--rerun` diff.",
       "type": "object",
       "required": ["requested", "stable", "distinct_marker_sets", "runs"],
       "properties": {

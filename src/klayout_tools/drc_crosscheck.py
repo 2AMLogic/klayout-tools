@@ -27,8 +27,8 @@ from .drc import (
     DrcError,
     drc_exit_code,
     run_drc,
-    run_drc_klayout_engine,
 )
+from .drc_klayout_repeat import run_drc_klayout_engine_repeated, validated_repeat
 
 #: Comparison states, worst-to-best precedence in :func:`_overall_state`.
 STATE_AGREE_CLEAN = "agree_clean"
@@ -328,6 +328,7 @@ def run_drc_crosscheck(
     top: str | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
+    repeat: int | str | None = None,
     native_kwargs: dict[str, Any] | None = None,
     native_unavailable_reason: str | None = None,
     rule_mapping: list[dict[str, Any]] | None = None,
@@ -337,8 +338,10 @@ def run_drc_crosscheck(
     A curated-side :class:`DrcError` (bad file, unknown deck) propagates: the
     layout cannot be checked at all. A native-side failure is *reported* as
     ``comparison.state`` ``native_unavailable`` / ``engine_failed`` with the
-    native report ``null``.
+    native report ``null``. With ``repeat``, only the native deck repeats.
+    An invalid count is an input error before either engine runs.
     """
+    repeat = validated_repeat(repeat)
     curated = run_drc(
         path, deck_name, top=top, pdk_variant=pdk_variant, pdk_root=pdk_root
     )
@@ -356,13 +359,15 @@ def run_drc_crosscheck(
         failure = {"state": STATE_NATIVE_UNAVAILABLE, "message": message}
     else:
         try:
-            native = run_drc_klayout_engine(
+            native = run_drc_klayout_engine_repeated(
                 path,
                 native_deck_file,
                 top=top,
                 pdk_variant=pdk_variant,
                 pdk_root=pdk_root,
                 deck_name=deck_name,
+                repeat=repeat,
+                repeat_path="reports.native.repeat",
                 **(native_kwargs or {}),
             )
         except DrcError as exc:
