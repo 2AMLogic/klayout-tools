@@ -8,6 +8,7 @@ from unittest.mock import ANY
 
 import pytest
 
+from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from klayout_tools import sim, sim_batch_pdk
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
@@ -271,7 +272,7 @@ def _local_pdk(tmp_path, monkeypatch, text=_TREE_TEXT):
     """A local ``sky130A`` install whose ``SOURCES`` is ``text``, as
     ``$PDK_ROOT``: what the submitter's own stamp is resolved from."""
     variant = tmp_path / "pdkroot" / "sky130A"
-    variant.mkdir(parents=True)
+    (variant / "libs.tech").mkdir(parents=True)
     (variant / "SOURCES").write_text(text, encoding="utf-8")
     monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdkroot"))
 
@@ -306,7 +307,7 @@ _DEFAULT = object()
 def _run_gated(tmp_path, monkeypatch, request, capture=_DEFAULT, *, tree=None):
     """One blocking batch job whose worker wrote ``capture`` (default: the
     pinned build), against a submitter with no local PDK, or ``tree``."""
-    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "missing-install"))
+    scrub_pdk_search_space(monkeypatch)
     if tree is not None:
         _local_pdk(tmp_path, monkeypatch, tree)
     status = {"state": "done", "exit_code": "0"}
