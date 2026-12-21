@@ -206,3 +206,5 @@ def _print_crosscheck_text(report: dict) -> None:
     for engine in ("curated", "native"):
         if unmapped[engine]:
             print(f"unmapped {engine} rules: {len(unmapped[engine])}")
+    for entry in comparison.get("native_fired", []):
+        print(f"  {entry['id']}: markers={entry['markers']} curated={entry['curated']}")
