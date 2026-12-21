@@ -1821,7 +1821,8 @@
       "modules": [
         "klayout_tools.cli.yield_threshold_cmd",
         "klayout_tools.probit",
-        "klayout_tools.probit_document"
+        "klayout_tools.probit_document",
+        "klayout_tools.probit_empirical"
       ]
     }
   },
