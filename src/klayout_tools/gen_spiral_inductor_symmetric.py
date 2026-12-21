@@ -71,7 +71,7 @@ def symmetric_layout(params: dict[str, Any], rules: SpiralRules) -> dict[str, An
     three underpass-metal outlines (``PLUS`` lead, ``MINUS`` lead, bridge), the
     via cut boxes, the ``PLUS`` half's centreline, the via count a side, the
     corner cut and innermost trim, each half-winding's outer and inner
-    footprint, the five via landings, the three terminals and the path
+    nominal rectangle, the five via landings, the three terminals and the path
     lengths. Raises :class:`GenError` when the halves leave no room for the
     inner opening, the centre line falls off the grid, or a landing or an
     octagonal corner cannot fit.

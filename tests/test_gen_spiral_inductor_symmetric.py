@@ -316,6 +316,14 @@ def test_symmetric_terminal_to_tap_paths_are_equal_on_the_snapped_grid(
     plus, minus = halves[0], halves[-1]
     assert sorted(legs(plus)) == sorted(legs(minus))
     assert sum(legs(plus)) == pytest.approx(segments["half_winding_um"] + 5.0, abs=1e-6)
+    mom_segments = {s["name"]: s for s in inductor["mom"]["segments"]}
+    for name, length in (
+        ("plus_half", sum(legs(plus))),
+        ("minus_half", sum(legs(minus))),
+        ("ct_lead", halves[1].bbox().height() * layout.dbu),
+    ):
+        assert "end cap to end cap" in mom_segments[name]["describes"]
+        assert mom_segments[name]["length_um"] == pytest.approx(length, abs=1e-6)
     assert sum(p.area() * 1e-6 for p in winding.each()) == pytest.approx(
         inductor["winding_area_um2"], abs=1e-6
     )
@@ -332,7 +340,7 @@ def test_symmetric_terminal_to_tap_paths_are_equal_on_the_snapped_grid(
 def test_symmetric_via_landings_are_multi_cut_and_enclosed_by_both_metals(
     tmp_path, pdk_root, variant, shape, width
 ):
-    _, deck, top, below, via = _family(variant)
+    _, _, top, below, via = _family(variant)
     report, gds = _symmetric(tmp_path, pdk_root, variant, shape=shape, width_um=width)
     layout = _layout(gds)
     winding, underpass, cuts = (
@@ -341,8 +349,9 @@ def test_symmetric_via_landings_are_multi_cut_and_enclosed_by_both_metals(
         _region(layout, via),
     )
     rules, _, _ = check_request(
-        deck,
+        variant,
         {
+            "topology": "symmetric_ct",
             "width_um": width,
             "spacing_um": 5.0,
             "outer_diameter_um": 100.0,

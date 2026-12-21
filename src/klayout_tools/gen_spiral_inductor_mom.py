@@ -255,19 +255,19 @@ def _tapped_report(
     for name, describes, outline, length_um in (
         (
             "plus_half",
-            "the PLUS half-winding, outer-end landing to inner-end landing",
+            "the isolated PLUS half-winding polygon, end cap to end cap",
             layout["winding_shapes"][0],
             length,
         ),
         (
             "minus_half",
-            "the MINUS half-winding, the PLUS half's mirror image",
+            "the isolated MINUS half-winding polygon, end cap to end cap",
             layout["winding_shapes"][1],
             length,
         ),
         (
             "ct_lead",
-            "the CT lead, from the CT terminal to the tap landing",
+            "the isolated CT lead polygon, end cap to end cap",
             layout["winding_shapes"][2],
             layout["tap_length_um"],
         ),

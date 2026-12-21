@@ -81,9 +81,14 @@ _RESISTANCE_ASSUMPTIONS = [
 #: spirals, which the published fit does not cover, and it deliberately leaves
 #: out their mutual coupling.
 _SYMMETRIC_INDUCTANCE_ASSUMPTIONS = [
-    *_INDUCTANCE_ASSUMPTIONS[:2],
-    "each half-winding is a rectangle spiral; the fit is applied to it with "
-    "d_out and d_in the mean of the half's outer and inner side lengths",
+    _INDUCTANCE_ASSUMPTIONS[0],
+    "the modified Wheeler fit approximates each rectangular half-winding "
+    "using the coefficients for the selected shape and turns per half",
+    "d_out is the mean side length of a nominal rectangle spanning one "
+    "half-winding's width and the full cell height down to the terminal edge, "
+    "including the space below the winding polygon",
+    "d_in is the mean side length after insetting that rectangle on each edge "
+    "by width_um + (turns - 1) * (width_um + spacing_um)",
     "value_nh is twice the isolated half-winding estimate for the PLUS-to-MINUS "
     "series path, omitting mutual coupling; half_value_nh is the isolated "
     "PLUS-to-CT half-winding estimate with MINUS open",
@@ -326,7 +331,7 @@ def _describe_symmetric(
     underpass_sheet: float | None,
 ) -> None:
     """The symmetric reading (issue #10069): two equal half-windings in
-    series through the centre landing, each estimated on its own footprint.
+    series through the centre landing, each estimated on its nominal rectangle.
     ``total_ohm`` is that series path; the tap lead, which only the
     terminal-to-tap path uses, is ``tap_lead_ohm``."""
     segments = layout["segments"]

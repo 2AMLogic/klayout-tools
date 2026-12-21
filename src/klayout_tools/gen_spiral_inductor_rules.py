@@ -4,8 +4,8 @@ The spiral's metal and via layers come from the resolved family's extraction dec
 ``metals``/``vias`` ladder (``vias[i]`` joins ``metals[i]`` to
 ``metals[i + 1]``), the ordinary minima from the curated DRC deck's ``width``/``space``/
 ``enclosing``/``enclosing_adjacent`` rules, and the manufacturing grid from
-its ``ongrid`` rules. GF180's native ``Vn.2b`` adds a spacing requirement
-for large arrays in the symmetric winding. Pure lookups: no ``klayout`` import.
+its ``ongrid`` rules. Symmetric GF180 routing also checks the native
+``MT.2a`` spacing floor and the large via-array rule ``Vn.2b``.
 """
 
 from __future__ import annotations
@@ -13,6 +13,10 @@ from __future__ import annotations
 from typing import Any
 
 from .gen_spiral_inductor import SpiralRules, on_grid, snap_up, via_array_extent
+from .pdk_top_metal_floors import (
+    TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID,
+    TOP_METAL_LANDING_SPACE_FLOOR_UM,
+)
 
 Metals = tuple[tuple[int, int], ...]
 
@@ -126,12 +130,14 @@ def spiral_rules(
     )
 
 
-def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int, int]:
-    """Validate ``params`` against ``family``'s decks and return the
+def check_request(variant: str, params: dict[str, Any]) -> tuple[SpiralRules, int, int]:
+    """Validate ``params`` against ``variant``'s rules and return the
     :class:`SpiralRules` to draw with and the resolved metal levels."""
     from .decks import get_nominal_dbu
     from .gen_base import GenError
+    from .gen_layer_params import pdk_family
 
+    family = pdk_family(variant)
     metals, _ = metal_ladder(family)
     winding, underpass = levels(params, metals)
     if winding - underpass != 1 or underpass < 1 or winding > len(metals):
@@ -164,6 +170,8 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
                 f"({layer[0]}/{layer[1]}, rule {rule[0]}: {rule[1] * dbu:g} um)"
             )
     rules = spiral_rules(family, winding, underpass, symmetric=symmetric)
+    if symmetric:
+        _check_top_metal_spacing(variant, spacing, (rules.winding, rules.underpass))
     if not rules.via_cut_um:
         raise GenError(
             "generator 'spiral_inductor': the "
@@ -188,6 +196,20 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
             )
     _check_landing_width(family, rules, width)
     return rules, winding, underpass
+
+
+def _check_top_metal_spacing(variant: str, spacing: float, layers: Metals) -> None:
+    """Both routing layers carry separate traces in a symmetric winding."""
+    from .gen_base import GenError
+
+    for layer in layers:
+        floor = TOP_METAL_LANDING_SPACE_FLOOR_UM.get((variant, layer), 0.0)
+        if spacing < floor:
+            raise GenError(
+                f"generator 'spiral_inductor': params.spacing_um {spacing:g} um is "
+                f"below the {variant} minimum on layer {layer[0]}/{layer[1]} "
+                f"(rule {TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID}: {floor:g} um)"
+            )
 
 
 def _check_landing_width(family: str, rules: SpiralRules, width: float) -> None:

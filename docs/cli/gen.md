@@ -3061,6 +3061,8 @@ are mirror images of the same length. Every landing is the same `n × n`
 array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
 On GF180MCU, arrays of 4 × 4 or larger use the foundry's 0.36 µm cut spacing
 (`Vn.2b`). Smaller arrays use the ordinary 0.26 µm cut spacing (`Vn.2a`).
+On gf180mcuC and gf180mcuD, a symmetric winding on Metal5 requires at
+least 0.46 µm between traces under the native top-metal rule `MT.2a`.
 
 - `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
   multiples of `0.25`), so the series winding `PLUS`–`MINUS` has
@@ -3095,7 +3097,7 @@ symmetric winding through them plus these keys:
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `turns` | number | Quarter turns of one half-winding. |
-| `inner_diameter_um` | number | The half-winding's inner opening, the mean of its side lengths: the modified-Wheeler `d_in` of the half estimate. |
+| `inner_diameter_um` | number | Mean side length of the nominal inner rectangle used for the half-winding's modified-Wheeler `d_in`. |
 | `centreline_length_um` | number | `PLUS` terminal to `MINUS` terminal through the centre landing: both outer leads, both half-windings and the bridge, landing to landing. The `CT` lead is not on this path. |
 | `half_length_um` | number | Half of it: `PLUS` terminal to the centre landing. The `MINUS` half is its mirror image, the same length on the snapped grid. |
 | `underpass_length_um` | number | Both outer leads and the whole bridge. |
@@ -3108,8 +3110,13 @@ symmetric winding through them plus these keys:
 | `mom` | object | `compatible` is always `false`: the winding is three polygons on the winding metal. `segments[]` reports `plus_half`, `minus_half` and `ct_lead` each with the single-ended margins and `issues`, plus `length_um` (the centreline the solver integrates, end cap to end cap), `area_um2` and `bbox_um`. The scalar margins are the narrowest over the segments. |
 
 **Estimates.** The halves are rectangle spirals, which the published fit does
-not cover, so each is estimated with `n = turns` and `d_out`/`d_in` the mean
-side lengths of its outer and inner rectangles. `value_nh` for the series
+not cover. The fit uses `n = turns` per half. For `d_out`, it averages the
+half-winding's width and the full cell height to the terminal edge at `y = 0`.
+In the 100 µm square example below, the PLUS polygon measures 42.5 × 92.5 µm.
+Its outer lead extends to the terminal edge, giving a nominal rectangle of
+42.5 × 100 µm and `d_out = 71.25 µm`. For `d_in`, the fit insets that rectangle
+on every edge by `width_um + (turns − 1) × (width_um + spacing_um)` and
+averages the two inner side lengths. `value_nh` for the series
 path is twice the isolated half-winding estimate and omits mutual coupling.
 A field solve can include coupling between the halves. Resistance counts
 squares landing to landing along the terminal paths, including the sheet

@@ -30,15 +30,23 @@ pytestmark = pytest.mark.usefixtures("pdk_isolation")
 # --------------------------------------------------------------------------- #
 
 
-def test_symmetric_report_estimates_are_labelled_by_terminal_pair(tmp_path, pdk_root):
-    report, _ = _symmetric(tmp_path, pdk_root, shape="octagonal")
+@pytest.mark.parametrize("shape", SHAPES)
+def test_symmetric_report_estimates_are_labelled_by_terminal_pair(
+    tmp_path, pdk_root, shape
+):
+    report, gds = _symmetric(tmp_path, pdk_root, "ihp-sg13g2", shape=shape)
     inductor = report["inductor"]
     estimate = inductor["inductance"]
-    k1, k2 = WHEELER_COEFFICIENTS["octagonal"]
-    outer, inner = (
-        estimate["half_outer_diameter_um"],
-        estimate["half_inner_diameter_um"],
-    )
+    k1, k2 = WHEELER_COEFFICIENTS[shape]
+    layout = _layout(gds)
+    plus = min(_region(layout, (134, 0)).each(), key=lambda p: p.bbox().left).bbox()
+    lead = min(_region(layout, (126, 0)).each(), key=lambda p: p.bbox().left).bbox()
+    assert plus.bottom > lead.bottom
+    outer = (plus.width() + plus.top - lead.bottom) * layout.dbu / 2
+    # Each nominal side shrinks by the build on both sides at 1.5 turns.
+    inner = outer - 2 * (5.0 + 0.5 * (5.0 + 5.0))
+    assert estimate["half_outer_diameter_um"] == pytest.approx(outer)
+    assert estimate["half_inner_diameter_um"] == pytest.approx(inner)
     average = (outer + inner) / 2 * 1e-6
     fill = (outer - inner) / (outer + inner)
     half = k1 * 4e-7 * math.pi * 1.5**2 * average / (1 + k2 * fill) * 1e9
@@ -53,7 +61,7 @@ def test_symmetric_report_estimates_are_labelled_by_terminal_pair(tmp_path, pdk_
     assumptions = " ".join(estimate["assumptions"])
     assert "mutual coupling" in assumptions
     assert "aiding" not in assumptions and "lower bound" not in assumptions
-    assert any("mean" in text for text in estimate["assumptions"])
+    assert "nominal" in assumptions and "terminal" in assumptions
 
 
 def test_symmetric_series_resistance_counts_each_metal_once(tmp_path, pdk_root):
@@ -247,3 +255,20 @@ def test_symmetric_underpass_spacing_rule_is_enforced(tmp_path, pdk_root, monkey
     # The single-ended underpass is one shape: its own spacing rule never binds.
     _, gds = _gen(tmp_path, pdk_root, name="single")
     assert not _region(_layout(gds), (71, 20)).is_empty()
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_symmetric_gf180_top_metal_spacing_boundary(tmp_path, pdk_root, shape):
+    for spacing in (0.40, 0.455):  # Reproducer and last grid step below MT.2a.
+        with pytest.raises(GenError, match=r"spacing_um.*MT\.2a.*0\.46"):
+            _symmetric(tmp_path, pdk_root, "gf180mcuD", shape=shape, spacing_um=spacing)
+        assert not (tmp_path / "symmetric.gds").exists()
+    _, gds = _symmetric(tmp_path, pdk_root, "gf180mcuD", shape=shape, spacing_um=0.46)
+    layout = _layout(gds)
+    metal = _region(layout, (81, 0))
+    assert metal.count() == 3 and metal.space_check(round(0.46 / layout.dbu)).is_empty()
+    # The same variant permits the narrower spacing on Metal4.
+    _, gds = _symmetric(
+        tmp_path, pdk_root, "gf180mcuD", shape=shape, spacing_um=0.4, winding_metal=4
+    )
+    assert _region(_layout(gds), (46, 0)).count() == 3

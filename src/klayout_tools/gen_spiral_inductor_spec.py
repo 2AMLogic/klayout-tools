@@ -171,7 +171,7 @@ def spiral_inductor_layer_params(
     from .gen_layer_params import pdk_family
 
     family = pdk_family(pdk_info["variant"])
-    rules, _, _ = check_request(family, params)
+    rules, _, _ = check_request(pdk_info["variant"], params)
     # KLayout logs errors raised inside produce_impl and can write an empty cell.
     spiral_inductor_layout(params, rules)
     hidden: dict[str, Any] = {
@@ -245,7 +245,7 @@ def spiral_inductor_describe(
     from .gen_layer_params import pdk_family
 
     family = pdk_family(pdk_info["variant"])
-    rules, winding, underpass = check_request(family, params)
+    rules, winding, underpass = check_request(pdk_info["variant"], params)
     layout = spiral_inductor_layout(params, rules)
     width = params["width_um"]
     symmetric = is_symmetric(params)
