@@ -1334,6 +1334,7 @@
         "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
+        "klayout_tools.signoff_coverage_ratchet",
         "klayout_tools.signoff_deck_drift",
         "klayout_tools.signoff_derived_bounds",
         "klayout_tools.signoff_derived_rows",
