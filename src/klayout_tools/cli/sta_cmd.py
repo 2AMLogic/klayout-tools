@@ -22,6 +22,10 @@ still reproduces from the request given positionally -- see
 request's geometry source and liberty(ies) and compare against the report's
 recorded ``provenance`` digests, no OpenROAD run. Full mode (``--check
 <report> --rerun``): re-run the analysis and diff verdict-bearing fields.
+
+``--work-dir DIR`` (issue #10184) moves everything a run writes out of the
+default ``.klt/sta/`` next to the request -- see ``docs/cli/sta.md``,
+"Scratch directory".
 """
 
 import argparse
@@ -41,8 +45,26 @@ EXIT_DRIFTED = 3
 def configure(
     sta_parser: argparse.ArgumentParser, add_format_arg, add_verify_args
 ) -> None:
-    """Attach ``--format`` and the shared ``--check``/``--rerun`` flags (issue
-    #5841), and bind :func:`run`. Called from ``parser._add_sta_parser``."""
+    """Attach ``--work-dir`` (issue #10184), ``--format`` and the shared
+    ``--check``/``--rerun`` flags (issue #5841), and bind :func:`run`. Called
+    from ``parser._add_sta_parser``."""
+    sta_parser.add_argument(
+        "--work-dir",
+        dest="work_dir",
+        metavar="DIR",
+        type=_work_dir,
+        default=None,
+        help=(
+            "directory for everything the run writes: the generated Tcl, the "
+            "OpenROAD metrics, the per-invocation logs under "
+            "DIR/openroad-logs/ and any `sdf` (default: .klt/sta/ next to the "
+            "request file). DIR itself is used, and created if missing; a "
+            "relative DIR resolves from the current directory. The request's "
+            "def/verilog/spef still resolve from the request file's own "
+            "directory. Also where `--check --rerun` runs; a plain `--check` "
+            "writes nothing -- see docs/cli/sta.md, 'Scratch directory'"
+        ),
+    )
     add_format_arg(sta_parser)
     add_verify_args(
         sta_parser,
@@ -54,6 +76,14 @@ def configure(
     sta_parser.set_defaults(func=run)
 
 
+def _work_dir(value: str) -> str:
+    """``--work-dir``'s value, refusing an empty one: an unset shell variable
+    would otherwise resolve to the caller's cwd and scatter scratch files there."""
+    if not value:
+        raise argparse.ArgumentTypeError("DIR must not be empty")
+    return value
+
+
 def run(args: argparse.Namespace) -> int:
     if args.check is not None:
         return _run_check(args)
@@ -61,7 +91,12 @@ def run(args: argparse.Namespace) -> int:
         return emit_error("sta", "--rerun requires --check <report>", args.format)
 
     try:
-        report = run_sta(args.request, pdk_variant=args.pdk, pdk_root=args.pdk_root)
+        report = run_sta(
+            args.request,
+            pdk_variant=args.pdk,
+            pdk_root=args.pdk_root,
+            work_dir=args.work_dir,
+        )
     except PostRouteStaError as exc:
         return emit_error("sta", str(exc), args.format)
 
@@ -78,7 +113,11 @@ def _run_check(args: argparse.Namespace) -> int:
     try:
         if args.rerun:
             result = rerun_sta_report(
-                args.check, args.request, pdk_variant=args.pdk, pdk_root=args.pdk_root
+                args.check,
+                args.request,
+                pdk_variant=args.pdk,
+                pdk_root=args.pdk_root,
+                work_dir=args.work_dir,
             )
         else:
             result = check_sta_report(

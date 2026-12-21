@@ -170,11 +170,18 @@ def test_routing_completeness_roundtrip():
             reports.ROUTING_COMPLETENESS_END,
         ]
     )
+    # No placed pin shapes named: the abutment measurement is unavailable
+    # and every wireless net stays unrouted.
     assert reports.parse_routing_completeness(stdout) == {
         "signal_net_count": 486,
         "unrouted_net_count": 3,
+        "abutted_net_count": None,
+        "abutted_nets": None,
+        "abutment_reason": reports._NO_PIN_SHAPES,
     }
     assert reports.parse_routing_completeness("") is None
+    empty = reports.ROUTING_COMPLETENESS_BEGIN + reports.ROUTING_COMPLETENESS_END
+    assert reports.parse_routing_completeness(empty) is None
 
 
 def test_build_congestion_names_every_null_field():
@@ -396,8 +403,14 @@ def test_route_script_runs_verbose_global_route_and_completeness_check(
     assert "global_route -verbose" in lines
     raw = open(_stage_script(request, "route"), encoding="utf-8").read()
     assert "global_route -verbose -congestion_report_file " in raw
-    begin = lines.index(reports.ROUTING_COMPLETENESS_BEGIN.join(['puts "', '"']))
+    begin = lines.index(f'puts "{reports.ROUTING_COMPLETENESS_BEGIN}"')
     last_detailed = max(
         i for i, x in enumerate(lines) if x.startswith("detailed_route")
     )
     assert begin > last_detailed
+    # Issue #10154: the block reads each wireless net's placed pin shapes.
+    end = lines.index(f'puts "{reports.ROUTING_COMPLETENESS_END}"')
+    block = "\n".join(lines[begin:end])
+    assert "proc klt_wireless_shapes {net} {" in block
+    assert "KLT_PIN_SHAPES_UNAVAILABLE $klt_msg" in block
+    assert "[catch {klt_wireless_shapes $klt_net} klt_msg]" in block

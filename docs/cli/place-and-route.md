@@ -2301,7 +2301,24 @@ the engine's raw values:
   `unrouted_net_count` for multi-terminal signal nets, including those with
   no routed wire. Any positive `unrouted_net_count` yields a full route report
   with `status: "failed"` and exit 1, even if every wired net passes the pin
-  check. After the DEF-to-GDS merge, `pin_connectivity` compares every
+  check. A net without a routed wire is not necessarily open (issue #10154):
+  where the pins of abutting hard macros already meet, the router adds no
+  wire. `abutted_net_count` counts the wireless nets whose terminals form one
+  connected group through same-layer pin contact, and `abutted_nets` names the
+  first 20 of them in engine net order. Two shapes make contact when they lie
+  on one routing layer and overlap or share an edge; contact at a corner
+  alone, shapes on different layers, shapes on cut layers and shapes without
+  area (zero width or height) do not connect, and every terminal of the net
+  must be in the group. Instance pins are the
+  LEF `PIN` shapes placed through their instance's orientation and location,
+  top-level pins their DEF `PINS` shapes, both read from OpenDB after the
+  final `detailed_route`. An abutted net leaves `unrouted_net_count` but
+  stays in `signal_net_count`: `signal_net_count` = wired nets +
+  `abutted_net_count` + `unrouted_net_count`, and the pin check's
+  `def_wired_signal_net_count` comparison expects the wired nets alone.
+  Without the measurement both fields are `null`, with the reason in
+  `null_reasons`, and every wireless net stays in `unrouted_net_count`.
+  After the DEF-to-GDS merge, `pin_connectivity` compares every
   intended terminal on each wired, multi-terminal signal or clock net against
   the metal and via islands in the final stream. Top-level ports count as
   peers. Intentionally unused single-terminal outputs are excluded.
@@ -2327,7 +2344,8 @@ the engine's raw values:
     and `reason` explains the gap. `unresolved_nets` names terminals when pin
     geometry could not be identified. The check also compares
     `def_wired_signal_net_count`, the number of wired multi-terminal DEF
-    signal nets, with the OpenDB counters. Confirmed
+    signal nets, with the OpenDB counters, counting an abutted net as
+    unwired on both sides. Confirmed
     opens on other nets still fail the run.
   - On the archived GF180 `ext_mem_instr` stream, the `I` labels on
     `_10285_`, `clkload1`, `clkload2` and `clkload3` lie on pads with no
@@ -2446,6 +2464,80 @@ the checked detour and use the pinned OpenROAD build above, the oldest
 verified for this path. Each chip has one retry.
 [sky130-riscv-soc #37](https://github.com/2AMLogic/sky130-riscv-soc/issues/37),
 [sky130-npu #43](https://github.com/2AMLogic/sky130-npu/issues/43).
+
+##### Why zero-capacity GCells survive the detour (issue #10149)
+
+The checked detour adds a diagnostic and a second router; it does not change
+what FastRoute pays for a blocked edge. On sky130-npu#43 and
+sky130-riscv-soc#37 it therefore changes nothing. On klt 0.10.8 with
+OpenROAD `26Q3-1510-g6cb3f2b704` and sky130A, FastRoute reproduces each
+design's own congestion report byte for byte, `route_blocked_gcell_overflow`
+fires (3,161 edges on 56 nets; 85 edges on 14 nets) and the CUGR retry is
+rejected for fractional overflow (1,538.08 wire and 83.98 via; 1,719.10).
+
+`tests/fixtures/place_and_route/blocked_gcell_sram_stack.lef` reduces the
+shared cause. It keeps the sky130 OpenRAM SRAM's routing geometry, 699.89 ×
+677.565 µm with `met1`-`met4` obstructed over the interior, **no `met5`
+obstruction** and 0.38 µm `met4` pins on the north and south edges. Two
+copies stacked at sky130-npu's bank 0 and bank 1 coordinates leave a 15.4 µm
+(two GCell) channel that holds bank 0's north pins and bank 1's south pins
+and opens only at its east end. With 64 standard cells and 32 nets per bus,
+measured on the pinned engine and sky130A:
+
+- Every interior GCell has zero capacity on all five signal layers. The LEF
+  removes `met1`-`met4`. The engine removes `met5` as well: it blocks the
+  top signal layer wherever the layer below it is obstructed, one GCell
+  beyond the footprint. Strip the `met4` obstruction from the same LEF and
+  `met4` and `met5` carry tracks everywhere. A sky130 macro obstructed
+  through `met4` therefore has no over-the-top layer, whatever
+  `set_routing_layers -signal` names.
+- The channel's mouth holds 63 tracks (`met1` 41, `met3` 20, `met5` 2). Its
+  lower row lies outside both footprints and still has no `met5` track.
+- At 32 nets per bus FastRoute sends pin nets through the interiors:
+  `route_blocked_gcell_overflow`, 189 blocked edges on 8 named nets, every
+  record `capacity:0 usage:1`. The CUGR retry stays off the blocked GCells
+  and ends with 347.91 fractional overflow on legal resources, worst on
+  `met2` in the GCell row that holds bank 1's south pins; 200 iterations
+  leave 521.20. FastRoute with 200 iterations reports 877 blocked edges
+  instead of 189. Neither router's budget is the limit.
+- At 24 nets per bus the same stack routes with FastRoute alone: zero
+  overflow and zero route DRC violations.
+
+This is insufficient capacity under competing demand. A net on a stacked
+SRAM's channel-side pin has two ways out: the channel, or the interior. Once
+the pin nets that need the channel outnumber its tracks, the interior's
+finite price wins, and no retry creates tracks. `macros[].keepout` is a
+placement blockage and adds none either. sky130-npu's channel carries 110
+such pins against the same 63 tracks.
+
+What the reduced case does not establish: the exact threshold of either
+block, since placement decides which nets share a channel, and anything
+about designs whose macros are obstructed below the top signal layer, where
+that layer stays available over the interior. It also does not show that
+either block routes once its channels are relieved of that demand.
+
+The limit is documented rather than fixed. klt cannot make FastRoute treat a
+zero-capacity edge as impassable, and the CUGR retry starts every net over,
+so it inherits the whole design's congestion rather than relieving it. When
+`blocked_gcell_segments` names nets inside a macro footprint, count that
+macro's channel-side pins against the channel they face.
+
+Recommended workaround, each a downstream decision:
+
+- **sky130-npu#43**: banks 0 and 1 are stacked 15.4 µm apart with 110 pins
+  facing the channel between them. Give those pins more than one open side,
+  or widen the channel. Each GCell row of channel adds about 32 tracks
+  (`met1` 20, `met3` 10, `met5` 2), so a gap of five rows or more roughly
+  doubles what the two-row channel offers. The same applies to any further
+  stacked pair.
+- **sky130-riscv-soc#37**: the 73-80 µm gaps already hold far more tracks
+  than their 144 facing pins need. There the 85 blocked edges on 14 nets sit
+  beside 75 units of ordinary overflow outside the footprints, so the
+  zero-capacity segments are where FastRoute gave up on nets in a design
+  that is congested on its legal resources. Relieving that congestion comes
+  first; the blocked segments follow it.
+
+See `tests/test_place_and_route_blocked_gcell_sram_live.py`.
 
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
 
@@ -4082,7 +4174,7 @@ uncapped.
 | `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, and `null` when `pdk.sweep_corners` explicitly sweeps zero corners. Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |
 | `library_limit_report_path` | string \| null | Per-pin slew and capacitance rows from the combined library-only route sweep. Also available on the route stage and for each swept corner. The path is null before route, with no library violations, or if report retention failed. |
 | `max_transition_violation_count_vs_library` / `max_capacitance_violation_count_vs_library` | integer \| null | Additive fields (issue #2357). The **library-only** counterpart of the pair above — the same check, run a second time in the same invocation *before* any caller-stated `constraints.max_transition_ns`/`.max_capacitance_pf` override is applied, so it reflects only what the loaded liberty decks themselves declare. Same `null`-before-`"route"`/present-but-zero-when-clean gating as the pair above. Lets a caller tell a guard-band overrun (this pair `0`, the effective pair above nonzero) apart from a genuine library violation (both pairs nonzero) directly from the report — see "Library-only counterpart" below. Identical to the pair above whenever the caller sets neither constraint field. |
-| `congestion` | object \| null | Additive field (issue #2994). Route-stage routability figures, restated at top level; `null` before the `"route"` stage. Sections: `global_route` (`total_overflow`, `max_horizontal_overflow`, `max_vertical_overflow`, `usage_pct`, `max_layer_usage_pct`, `overflow_per_layer`, `routed_net_count`, `max_gcell_usage_pct`, `overflow_regions`, `overflow_by_region`, `blocked_gcell_segments` (issue #10002)), `detailed_route` (`first_iteration_drc_violation_count`, `iteration_count`, `drc_violations_per_iteration`, `converged`), `completeness` (`signal_net_count`, `unrouted_net_count`, `partially_routed_net_count`, `pin_connectivity`) and `placement` (`total_routing_overflow`, `overflowed_tile_count`, `final_weighted_congestion`). A figure the engine could not produce is `null` and named, with the reason, in `null_reasons` (keyed `section.field`) — never omitted or `0`. See "Congestion and routability" below. |
+| `congestion` | object \| null | Additive field (issue #2994). Route-stage routability figures, restated at top level; `null` before the `"route"` stage. Sections: `global_route` (`total_overflow`, `max_horizontal_overflow`, `max_vertical_overflow`, `usage_pct`, `max_layer_usage_pct`, `overflow_per_layer`, `routed_net_count`, `max_gcell_usage_pct`, `overflow_regions`, `overflow_by_region`, `blocked_gcell_segments` (issue #10002)), `detailed_route` (`first_iteration_drc_violation_count`, `iteration_count`, `drc_violations_per_iteration`, `converged`), `completeness` (`signal_net_count`, `unrouted_net_count`, `abutted_net_count`, `abutted_nets` (issue #10154), `partially_routed_net_count`, `pin_connectivity`) and `placement` (`total_routing_overflow`, `overflowed_tile_count`, `final_weighted_congestion`). A figure the engine could not produce is `null` and named, with the reason, in `null_reasons` (keyed `section.field`) — never omitted or `0`. See "Congestion and routability" below. |
 | `corners` | array\<object\> \| null | Additive field (issue #1092). `library_limit_report_path` identifies the per-corner violating pins. Per-corner breakdown of the sweep behind `worst_setup_slack_ns`/`worst_hold_slack_ns` — one entry per corner actually swept (every shipped corner, or the `request.pdk.sweep_corners`-named subset when given), each `{"name": ..., "setup_slack_ns": ..., "hold_slack_ns": ..., "total_negative_setup_slack_ns": ..., "total_negative_hold_slack_ns": ..., "timing_status": ..., "max_transition_violation_count": ..., "max_capacitance_violation_count": ..., "max_transition_violation_count_vs_library": ..., "max_capacitance_violation_count_vs_library": ...}` (the two effective `max_*_violation_count` fields added by issue #1709 and their two library-only `..._vs_library` counterparts added by issue #2357; the two `total_negative_*_slack_ns` fields added by issue #1866; `timing_status` added by issue #1865 — computed from that corner's own two slack values, so a corner OpenSTA could not time is never mistaken for a clean one). Names which corner decided each aggregate: the entry with the lowest `setup_slack_ns` is the one `worst_setup_slack_ns` came from, and likewise the lowest `hold_slack_ns` for `worst_hold_slack_ns`, and the per-corner violation counts name which deck's limits a pin actually breaks. The two `total_negative_*_slack_ns` fields report that corner's own total negative slack (TNS) — how much of the design fails at that corner, distinct from the worst-single-path `setup_slack_ns`/`hold_slack_ns` — see "Per-corner total negative slack" below. `null` before the `"route"` stage (mirroring the two aggregates above); `[]` when `sweep_corners` explicitly names zero corners. See "Multi-corner setup/hold sweep" below. |
 | `estimated_power_mw` | number \| null | `null` before placement. |
 | `power_basis` | object | Additive field (issue #4914). What `estimated_power_mw` was computed under, same shape as `klt sta`'s (see [`sta.md`](sta.md)): `activity_source` (`"global"` when `constraints.power_activity` was given, else `"engine_default"`), `activity` and `duty` (`null` when not given), `parasitics` (`"estimate_only"`). |

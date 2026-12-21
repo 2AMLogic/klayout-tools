@@ -3703,7 +3703,9 @@ only when **both** of these hold:
    reference does carry is a signal pin.
 2. **Every library cell the reference instantiates declares that pin name.**
    A genuine supply is declared by every standard cell in the library's logic
-   set; a signal pin is declared by only some of them.
+   set; a signal pin is declared by only some of them. The fillers and tap
+   cells the reference instantiates count as one cell between them (issue
+   #10160, see "Fillers and tap cells are counted together" below).
 
 Condition 2 is what issue #2076 added, and condition 1 alone is not enough.
 An ordinary `place-and-route` output breaks it: CTS hangs clock-load cells
@@ -3788,6 +3790,75 @@ reference not instantiated that cell. When *every* instantiated library cell
 declares zero pins the result is the same "no evidence" as a reference that
 instantiates no library cell at all — an empty universe, `masters: []`, and
 `power_connectivity.status: "unchecked"`, never a `match`.
+
+**Fillers and tap cells are counted together, not one by one** (issue
+#10160). A tap cell can declare fewer supplies than the rest of its library.
+gf180mcu's `filltie` declares `VDD VSS`, while `fill_*`, `endcap` and every
+logic cell declare `VDD VNW VPW VSS`. sky130's `tapvpwrvgnd_1` declares `VGND
+VPWR`, while `fill_*` and `decap_*` also declare the two well ties. A
+DEF-derived reference instantiates the tap cell and the fillers together, and
+intersecting each one separately cut the universe to the tap cell's two pins.
+The filler then no longer counted as power-only on the reference side. A
+layout whose abstract cells declare only the pins they carry (`VDD VSS`)
+still pruned it, and the compare reported one `topology` error per filler and
+endcap master plus one per instance.
+
+Condition 2 therefore sorts the instantiated masters into two kinds:
+
+- A **supply-only candidate** is a master none of whose declared pins the
+  reference carries on any circuit. Every filler, tap, endcap and decap a
+  reference instantiates as `cell X ();` is one.
+- Every other master is **signal-bearing**. That includes a cell instantiated
+  without connections when another circuit carries one of its pin names, such
+  as a spare inverter or an antenna diode whose `I` pin an inverter connects.
+
+A pin passes condition 2 when every signal-bearing master declares it and at
+least one supply-only candidate declares it. When the reference instantiates
+no candidate, or no signal-bearing master, condition 2 is the plain
+intersection over every master, as before.
+
+For a reference that instantiates `inv_1` and `nand2_1` from the gf180mcu
+9-track library, plus the cells in the first column:
+
+| Also instantiated | Universe before #10160 | Universe now |
+| --- | --- | --- |
+| `fill_1` | `VDD VNW VPW VSS` | `VDD VNW VPW VSS` |
+| `filltie` | `VDD VSS` | `VDD VSS` |
+| `fill_1`, `filltie` | `VDD VSS` | `VDD VNW VPW VSS` |
+| `fill_1`, `endcap`, `filltie` | `VDD VSS` | `VDD VNW VPW VSS` |
+
+The last two rows are the only kind of reference whose universe changed: one
+with a signal-bearing master and two or more candidates that declare
+different pin sets. `power_pins` lists the pins observed on layout instances,
+so it gains `VNW`/`VPW` for such a reference only when the layout's abstract
+cells carry them. `power_pins_derivation` is otherwise unchanged. `masters`
+and `master_count` still list every instantiated master that declares a pin,
+candidates included and each by its own name. `corroborated` and `rule` are
+computed as before.
+
+The candidates still guard against a dangling signal pin. If the reference's
+only signal-bearing master is `inv_1` with `ZN` unconnected, nothing in the
+reference carries `ZN`, and a filler that does not declare `ZN` is what keeps
+it out of the universe. That holds with or without a tap cell beside the
+filler.
+
+Three limits remain:
+
+- **A tap cell that is the only candidate still narrows the universe to its
+  own pins** (the `filltie` row above). The pin lists cannot separate "the
+  tap cell omits the well ties" from "the filler omits `ZN`", so the well
+  ties are not checked for that reference, and a layout-side filler whose
+  abstract carries them is not pruned.
+- **Without a signal-bearing master the candidates are intersected one by
+  one.** Their union alone would admit every pin any connectionless cell
+  declares, including an antenna diode's `I`.
+- **The joint count admits one kind of pin the one-by-one intersection
+  rejected:** a pin that every signal-bearing master declares, that none of
+  them connects anywhere, and that some but not all candidates declare. Take
+  a reference whose only signal-bearing master is `inv_1` with `ZN`
+  unconnected on every instance. If it also instantiates a filler and,
+  without connections, a second cell that declares `ZN` but no pin the
+  reference carries, `ZN` is admitted.
 
 Narrowing further — requiring a supply to be declared by every cell in the
 *whole* library, not just the instantiated ones — was measured against both
@@ -3900,7 +3971,7 @@ would silently exempt them.
 | `status` | `"match"` \| `"mismatch"` \| `"unchecked"` | The power/ground verdict, **independent of the report's top-level `status`** (which stays exactly `NetlistComparer.compare()`'s own signal-connectivity result). `"match"` when the check ran and found nothing; `"mismatch"` when it produced findings; `"unchecked"` when it did not run — never a clean verdict on absent evidence. |
 | `reason` | string \| `null` | Why the check did not run, for `status: "unchecked"`; the derivation note on the FinFET `gate-level-verilog` route's derived `"match"` (issue #5757 — the expanded-cell compare matched and a requested supply net (`options.supply_nets`) paired in `net_correspondence`, the reason naming which); `null` otherwise. The `unchecked` reasons, one of: a `reference.form` other than `"gate-level-verilog"` (that form's reference carries its own power pins and nets, which the ordinary compare already checks; when the layout instantiates pin-only black-box cells (issue #2853), the reason also names them and says their pins, power/ground included, were compared by name as ordinary subcircuit-pin connectivity); `options.power_connectivity: false`; a `gate-level-verilog` reference on a FinFET deck whose compare did not match, which ran with `options.power_connectivity: false`, or whose requested supply nets (`options.supply_nets`, an empty list included) did not pair in `net_correspondence` (issue #5757 — the route grades a matched compare with at least one proven requested supply as a derived `"match"` and leaves this stub reason only when one of those inputs does not hold); no power-pin universe derivable from the reference library's pin-order data; or a layout netlist whose instances declare none of those pins (e.g. an `--abstract-cell-lef` that never declared PG pins). |
 | `power_pins` | array\<string\> | The power/ground pin names actually found on layout-side instances, upper-cased and sorted — what was checked, not what the library declares. `[]` when `status` is `"unchecked"`. |
-| `power_pins_derivation` | object \| `null` | Issue #2076. Where `power_pins` came from: `rule` (a stable identifier for the derivation — `"declared-by-every-instantiated-master"` for a single-library reference, or — issue #2707 — `"declared-by-every-instantiated-master-per-library"` when the masters span several pin-order libraries; a future rule would be a new value, never a silent change of meaning for an existing one), `masters` (the library cells the reference instantiates, upper-cased and sorted — the evidence the rule was applied to; a library cell declaring zero pins is no evidence, is skipped, and is absent — issue #8297, see "How the power-pin universe is derived" above), `master_count`, `corroborated` (`true` only when the instantiated masters include at least two genuinely distinct declared-pin shapes — not merely more than one master *name*; two drive-strength variants of one logical cell declare the same shape and corroborate nothing), and `reason` (`null` when corroborated; otherwise what the evidence could not establish, including a same-shape-only multi-master case). Populated — never `null` — whenever `reference.form` is `"gate-level-verilog"` and `power_connectivity` was not disabled, even when the reference instantiates no cell of the resolved library at all (`masters: []`, `reason` naming that). `null` only when the check never attempted a derivation: a non-gate-level `reference.form`, or the `power_connectivity: false` opt-out. Under the per-library rule the object additionally carries `libraries` (additive; absent under the original rule): one `{library, masters, master_count, corroborated, power_pins}` record per library, `library` being `null` for cells from `reference.pin_order_files`. **Read `corroborated` before quoting `power_pins` as a coverage claim**: a `false` means this design gave the derivation nothing to cross-check against (see "How the power-pin universe is derived" above). |
+| `power_pins_derivation` | object \| `null` | Issue #2076. Where `power_pins` came from: `rule` (a stable identifier for the derivation — `"declared-by-every-instantiated-master"` for a single-library reference, or — issue #2707 — `"declared-by-every-instantiated-master-per-library"` when the masters span several pin-order libraries; a future rule would be a new value, never a silent change of meaning for an existing one; issue #10160 changed how these two rules count fillers and tap cells without adding a value, and "Fillers and tap cells are counted together" above names the one kind of reference whose result changed), `masters` (the library cells the reference instantiates, upper-cased and sorted — the evidence the rule was applied to; a library cell declaring zero pins is no evidence, is skipped, and is absent — issue #8297, see "How the power-pin universe is derived" above; fillers and tap cells are listed one by one although the rule counts them together — issue #10160), `master_count`, `corroborated` (`true` only when the instantiated masters include at least two genuinely distinct declared-pin shapes — not merely more than one master *name*; two drive-strength variants of one logical cell declare the same shape and corroborate nothing), and `reason` (`null` when corroborated; otherwise what the evidence could not establish, including a same-shape-only multi-master case). Populated — never `null` — whenever `reference.form` is `"gate-level-verilog"` and `power_connectivity` was not disabled, even when the reference instantiates no cell of the resolved library at all (`masters: []`, `reason` naming that). `null` only when the check never attempted a derivation: a non-gate-level `reference.form`, or the `power_connectivity: false` opt-out. Under the per-library rule the object additionally carries `libraries` (additive; absent under the original rule): one `{library, masters, master_count, corroborated, power_pins}` record per library, `library` being `null` for cells from `reference.pin_order_files`. **Read `corroborated` before quoting `power_pins` as a coverage claim**: a `false` means this design gave the derivation nothing to cross-check against (see "How the power-pin universe is derived" above). |
 | `instance_count` | integer | How many distinct layout-side instances carried at least one of those pins. `0` when `status` is `"unchecked"`. |
 | `expected_nets` | object\<string, string\> \| `null` | The resolved `options.power_connectivity.expected_nets` mapping (upper-cased, key-sorted), or `null` when none was declared. |
 | `unchecked_expected_pins` | array\<string\> | Issue #1978. `expected_nets` keys that named a power/ground pin no layout-side instance was actually observed to carry — a typo, or a PDK standard cell whose tie pin has no in-cell label/LEF port at all. Such a pin matches zero rows in `_power_pin_connections` and so produces zero findings, which reads identically to "checked and found correct" unless this field is consulted; a non-empty list means at least one declared expectation was never exercised by this run. Keyed by pin name, not by master: a key is listed only when no checked instance carried it, so a key checked on at least one master is omitted even when other masters' instances of the same pin were excluded (issue #8437 — an n-well pin the extraction bound on some masters only, see `well_pin_method`); read `excluded_pins[].cells` / `instance_count` for that uncovered part. A key excluded on every master is checked nowhere and is listed here like any other unobserved pin. `[]` on a clean check, and always `[]` when `status` is `"unchecked"`. |
@@ -7625,6 +7696,18 @@ reference-side check instead looks up the *library's* full declared pin
 order for the matching cell name and asks whether that (non-empty) set is
 entirely power/ground pins — independent of what the reference itself
 happened to connect for that particular instance.
+
+**A tap cell that declares fewer supply pins does not keep the fillers in the
+reference** (issue #10160). gf180mcu's `filltie` declares `VDD VSS` and its
+`fill_*` and `endcap` cells declare `VDD VNW VPW VSS`; sky130's
+`tapvpwrvgnd_1` and `fill_*`/`decap_*` differ the same way. A reference that
+instantiates the tap cell beside the fillers used to derive only the tap
+cell's two pins as power/ground. The four-pin masters were then kept on the
+reference side. A layout whose abstract cells declare only `VDD VSS` still
+pruned them, and each surfaced as a `topology` error. The fillers and tap
+cells a reference instantiates now count as one cell when the power-pin set
+is derived, so all of them are pruned from the reference. See "How the
+power-pin universe is derived" above for the rule and its limits.
 
 **Scope and limits.** The pruning also covers, deliberately, other purely
 physical cells a P&R flow inserts without the logic netlist knowing —

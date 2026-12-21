@@ -6,8 +6,8 @@ report violations as structured data.
 ```
 klt drc <file> --deck sky130|gf180mcu|sg13g2|sg13cmos5l [--top <cell>] [--rules '<id|glob>,...'] [--expect-deck-hash <hash>] [--pdk <variant> [--pdk-root <path>]] [--negative-control <layout> [--negative-control-categories <A,B>]] [--format text|json]
 klt drc --deck sky130|gf180mcu|sg13g2|sg13cmos5l --list-rules [--format text|json]
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--format text|json]
-klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
+klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
 klt drc <file> --deck <name> --waivers <waivers.json> [--format text|json]
 klt drc <file> --deck <name> -o <report.json[.gz]> [--format text|json]
 klt drc <request.json>|-|'{...}' [--format text|json]
@@ -137,15 +137,14 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   named but non-runnable binary is an error naming its source, never a
   silent fallback to `PATH`. See "Engine" → `"klayout"` → "Pinning the
   KLayout application".
-- `--repeat N` — run the native deck `N` times (`--engine klayout` only;
-  `N` an integer 1–50; issue #8141), each in a fresh `klayout` subprocess,
-  and add a top-level `repeat` block to the report saying whether the marker
-  set was stable: `requested`, `stable`, `distinct_marker_sets`, and per run
-  its `violation_count` and `marker_set_sha256`. Everything else in the
-  report — `status`, `violations`, the exit code — is run 1's, exactly as a
-  single run would produce it; an unstable set also prints one warning to
-  stderr. Without the flag the report has no `repeat` key. Refused for
-  `--engine curated`/`both`, and for `N` outside 1–50 or not an integer.
+- `--repeat N` — run the native deck `N` times with `--engine klayout` or
+  `--engine both`. Each run starts a fresh `klayout` subprocess. The native
+  report gains a `repeat` block with `requested`, `stable`,
+  `distinct_marker_sets`, and each run's `violation_count` and
+  `marker_set_sha256`. Run 1 supplies the native verdict and findings. A
+  cross-check runs the curated deck once and embeds the block at
+  `reports.native.repeat`. An unstable set prints one warning to stderr.
+  The flag requires an integer from 1 to 50 and is refused for `--engine curated`.
   Request field: `repeat`. See "Engine" → `"klayout"` → "Pinning the KLayout
   application" → "Reproducibility".
 - `--negative-control LAYOUT` — run the same deck first against a
@@ -252,9 +251,9 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
-| `keep_deck_artifacts` | string | `--keep-deck-artifacts DIR` (native KLayout only). A relative directory resolves against the request document’s directory. |
+| `keep_deck_artifacts` | string | `--keep-deck-artifacts DIR` (`klayout` or `both`). A relative directory resolves against the request document’s directory. |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
-| `repeat` | integer | `--repeat` (1–50, `--engine klayout` only; a non-integer, `0`, a negative or an over-limit value is an application error, exit `1`, the same as the flag) |
+| `repeat` | integer | Number of native deck runs for `klayout` or `both` (1–50). An invalid count is an application error (exit `1`) before either engine runs, as with `--repeat`. |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
 | `negative_control_categories` | string | `--negative-control-categories` (comma-separated) |
 | `expect_rule_categories` | positive integer | `--expect-rule-categories` (booleans, floats, strings, `0` and negatives are rejected) |
@@ -1694,10 +1693,11 @@ real open_pdks install never pays for the extra probe.
   as evidence only. They have no effect on coverage, `coverage_unknown`,
   or the meaning of `--expect-rule-categories`.
 - **Keep the raw native deck artifacts.** Pass `--keep-deck-artifacts DIR`
-  with `--engine klayout` to keep the exact `report.lyrdb` that supplied
-  the violations and both full byte streams, `deck-stdout.log` and
-  `deck-stderr.log`. The JSON report records the directory, SHA-256 and
-  byte count for each file in `deck_artifacts`. For example,
+  with `--engine klayout` or `--engine both` to keep the `report.lyrdb`
+  that supplied the violations and both full byte streams, `deck-stdout.log`
+  and `deck-stderr.log`. The JSON report records the directory, SHA-256 and
+  byte count for each file in `deck_artifacts` (under `reports.native` in
+  a cross-check). For example,
   `klt drc chip.gds --engine klayout --pdk sky130A --keep-deck-artifacts evidence`.
   The run owns the directory through the `-o/--output` verdict write. An
   overlapping run targeting the same directory fails with `outdir_locked`.
@@ -1716,12 +1716,17 @@ real open_pdks install never pays for the extra probe.
   `line_count - 500` lines were dropped). The run's temporary work
   directory is scrubbed to `<klt-drc-klayout-workdir>` so otherwise
   identical runs store identical text. **It never changes the verdict**:
-  klt parses nothing out of the log, a zero-finding, zero-category run is
-  still `coverage_unknown` (exit 4), and `--expect-rule-categories 0`
+  a zero-finding, zero-category run is still `coverage_unknown` (exit 4),
+  and `--expect-rule-categories 0`
   stays rejected (a count of zero certifies nothing -- see the coverage
   contract). `--rerun` excludes the field from its diff, since a deck may
   legitimately echo timings or per-run paths; treat the log as evidence a
   human or downstream consumer cites, not a status upgrade.
+- **Effective gf180mcu settings.** The runset echoes its worker and thread
+  counts, run mode, MIM option, metal level and top metal at startup.
+  The native report records these in `provenance.deck.options_effective`,
+  even without `--keep-deck-artifacts`. Replay reads the globals passed to
+  the deck from `provenance.deck.options`.
 - **Opt-in rule-category assertion (issue #2697).** The conservative default
   above means a layout that is genuinely clean under its PDK's own deck can
   never earn `clean` on its own. A caller who knows how many unique rule
@@ -2804,7 +2809,7 @@ single-layer kind.
 ### `"both"` — cross-check the two engines (issue #3973)
 
 ```
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
 ```
 
 Runs the curated deck (`--deck`) and the PDK-native deck on the **same
@@ -2822,6 +2827,14 @@ rather than comparing them. `--rules` and `--waivers` are refused (the
 cross-check compares whole-deck reports); the native-engine flags
 (`--deck-var`, `--timeout-s`, `--allow-deck-errors`, ...) pass through. The
 request document accepts `"engine": "both"`.
+
+To retain the evidence behind a cross-check, pass `--repeat N` and
+`--keep-deck-artifacts DIR` together. The curated deck runs once.
+Native run 1 supplies the comparison, the native contribution to the status
+and exit code, and the files listed in `reports.native.deck_artifacts`.
+`reports.native.repeat.runs` records all `N` native runs. If any native run
+times out or raises a deck error, the cross-check reports the native failure
+with `reports.native: null` and preserves the curated report.
 
 Comparison is by **region, not by rule id or count**: zero vs non-zero plus
 bbox overlap (the precedent is `docs/design/magic-oracle.md`), so 1 vs 2
@@ -2845,6 +2858,26 @@ a group is `unmapped`, and an unmapped rule can never produce `agree_*` — so a
 real gf180mcu run still reports `not_comparable` (with the contact-enclosure
 group's own verdict under `groups`), and the per-engine reports remain the
 complete picture.
+
+`comparison.native_fired` lists the native categories outside all mapping groups
+that produced at least one marker, sorted by `id`. Each entry gives the native
+`id`, its `markers` total from `reports.native.rule_counts`, and the curated
+deck's disposition. Text output prints one line per entry. An empty array means
+the native run completed with no findings outside the mapping. The field is
+absent when `reports.native` is `null`.
+
+| `curated` | Meaning |
+|---|---|
+| `transcribed` | One or more curated rules cite the native id in `provenance.rule_id`. The entry lists them in `curated_rules`, sorted by `rule`. Each rule's `checked` flag records membership in `reports.curated.coverage.rules_checked`. |
+| `unmodeled` | The curated coverage lists the id in `unmodeled_rules` or as the `rule` of an `unchecked_rules` entry. |
+| `undisclosed` | No citation or disclosure matches, and every rule in the curated deck has a citation. |
+| `unknown` | No citation or disclosure matches, and the curated rule table is unavailable or has uncited rules. |
+
+An exact citation takes precedence over a disclosure. If neither matches,
+gf180mcu also recognizes layer-specific metal and via spellings and three
+low-voltage (`_LV`) spellings. For example, `M1.1` resolves to the
+`Mn.1` citation of `metal1.width.1` alone. A `transcribed` entry records a
+citation. Only a verified mapping group can produce an `agree_*` state.
 
 When `comparison.state` is `not_comparable`, `comparison.reason` (issue #5720,
 optional, absent on every other state) names which of three causes applied,
@@ -5540,7 +5573,7 @@ On a run with findings:
 | `rule_counts`     | object\<string, int\>    | Per-rule-id violation counts; keys sorted for determinism.               |
 | `metrics`         | object                   | Declared-namespace re-keying of `violation_count` (issue #1847). See below. |
 | `violations_truncated`, `violations_serialized` | boolean, integer | Present only on a `--max-violations N` run (either engine: issue #4464 for `--engine klayout`, #8215 for `--engine curated`) where more than `N` violations were found — after waivers, on the curated engine: `violations` holds the first `N` in the report's sort order, `violations_serialized` is its length. Absent otherwise. |
-| `repeat` | object | Present only on an `--engine klayout --repeat N` run (issue #8141): `{"requested": N, "stable": <bool>, "distinct_marker_sets": <int>, "runs": [{"violation_count", "marker_set_sha256"}, …]}` — whether the deck's marker set was the same in every one of the `N` fresh KLayout processes (`stable` is `distinct_marker_sets == 1`). Everything else in the report is run 1's, unchanged, so `status` and the exit code never follow this block. Absent without the flag. See "Engine" → `"klayout"` → "Pinning the KLayout application" → "Reproducibility". |
+| `repeat` | object | Native stability for `--repeat N` (under `reports.native` with `--engine both`, issues #8141 and #10170): `{"requested": N, "stable": <bool>, "distinct_marker_sets": <int>, "runs": [{"violation_count", "marker_set_sha256"}, …]}` — whether the deck's marker set was the same in every one of the `N` fresh KLayout processes (`stable` is `distinct_marker_sets == 1`). Everything else in the report is run 1's, unchanged, so `status` and the exit code never follow this block. Absent without the flag. See "Engine" → `"klayout"` → "Pinning the KLayout application" → "Reproducibility". |
 | `violations`      | array\<object\>          | One entry per violating geometry, see below.                             |
 | `coverage`        | object                   | What was actually checked vs. what's present in the input stream, see below. |
 | `waived_count`, `waived_rule_counts`, `waived`, `unused_waivers` | integer, object\<string, int\>, array\<object\>, array\<object\> | Present only on a `--waivers` run (issue #3483): the markers a reviewed waiver file moved out of `violations`, with their justification; see "Waivers". Absent otherwise, so a default run's report is byte-identical. |
