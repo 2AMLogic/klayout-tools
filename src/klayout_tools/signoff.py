@@ -275,7 +275,16 @@ from .signoff_na import (
 
 # The cited `klt pex` envelope's extraction disclosures (issues #1983/#6559)
 # and its item-7 parasitics gate (#6606), split out for the size-ratchet ceiling.
-from .signoff_pex_disclosure import _pex_body_bias_disclosure, _pex_engine_disclosure
+from .signoff_pex_disclosure import (
+    DIGITAL_IN_PLACE_OPTION,
+    HINT_DIGITAL_IN_PLACE,
+    REASON_DIGITAL_NOT_IN_PLACE,
+    _pex_body_bias_disclosure,
+    _pex_digital_in_place_disclosure,
+    _pex_engine_disclosure,
+    _pex_schematic_inputs,
+    digital_in_place_refusal,
+)
 from .signoff_pex_disclosure import parasitic_free_refusal as _parasitic_free
 
 # Item 7's declared row set -- a gap beside its `pex` citations (issue
@@ -316,6 +325,7 @@ from .signoff_runset import (
 # ceiling beside the #9512 rule; re-imported by name so `signoff.<name>` resolves.
 from .signoff_sdf_delay import (
     SDF_DELAY_COMPLETE_OPTION,
+    _is_post_layout_evidence,
     _is_sdf_annotated,
     _sdf_metadata,
     sdf_delay_refusal,
@@ -1670,27 +1680,6 @@ def _sta_worst_corner(envelope: dict[str, Any]) -> dict[str, Any]:
     return min(entries, key=sort_key)
 
 
-def _is_post_layout_evidence(kind: str, envelope: dict[str, Any]) -> bool:
-    """Whether a passing, accepted-kind citation actually proves a
-    **post-layout** run, for the items that require one
-    (:data:`_ITEMS_REQUIRING_POST_LAYOUT_EVIDENCE`, issue #1959).
-
-    - ``"functional-verification"``: only when the regression ran with
-      back-annotated SDF timing (:func:`_is_sdf_annotated`) -- an
-      unannotated run is the pre-layout zero-delay simulation item 7
-      excludes. Whether the annotation *dropped* SDF delay is graded only by
-      the entry-level ``require_sdf_delay_complete`` opt-in (issue #9512).
-    - Every other kind: ``True``. ``"pex"`` re-simulates an extracted
-      netlist by construction, so a passing `klt pex` report is post-layout
-      evidence definitionally; kinds an item does not accept at all never
-      reach this check (see :func:`_grade_evidence`), so they are not this
-      function's problem to reject.
-    """
-    if kind == "functional-verification":
-        return _is_sdf_annotated(envelope)
-    return True
-
-
 def _functional_verification_passed(envelope: _FunctionalVerificationEnvelope) -> bool:
     """Require executed, consistent evidence even from old/external producers.
 
@@ -2271,6 +2260,8 @@ def _kind_gated_check(
 
     - :data:`_REASON_NOTHING_CHECKED` for vacuous coverage (issue #1996).
     - Item 7 refuses a pex leg that carried no parasitics.
+    - Item 7 refuses, under the ``require_digital_in_place`` opt-in, a pex
+      leg that makes no digital-in-place statement (issue #10244).
     - :func:`check_runset` -- the pinned-runset check for LVS evidence.
     - :data:`_REASON_NOT_POST_LAYOUT` when the item requires a post-layout run.
     - :data:`_REASON_CHECK_FAILED` under the ``require_sdf_delay_complete`` opt-in
@@ -2289,6 +2280,12 @@ def _kind_gated_check(
     if refusal is not None:
         return refusal, False
     if item_id == 7 and check_kind == "pex" and (refusal := _parasitic_free(envelope)):
+        return refusal, False
+    if (
+        item_id == 7
+        and check_kind == "pex"
+        and (refusal := digital_in_place_refusal(spec, envelope)) is not None
+    ):
         return refusal, False
     rehash_unverifiable = False
     if check_kind == "lvs":
@@ -2464,6 +2461,11 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
         # Issue #6559: which extractor built the leg -- a runset leg has no
         # parasitics. Reported, never graded on; absent for a curated run.
         detail.update(_pex_engine_disclosure(kind, envelope) or {})
+        # Issue #10244: the run's own digital-in-place statement -- which
+        # digital cell was placed, what switched it, and which boundary
+        # paths the model covered. Reported; graded only by the entry-level
+        # `require_digital_in_place` opt-in.
+        detail.update(_pex_digital_in_place_disclosure(kind, envelope))
     elif kind == "power":
         em_verdict = envelope.get("em_verdict") or {}
         detail = {
@@ -3652,8 +3654,9 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     silently reading as "off" -- an opt-in requirement must never fail open.
 
     The ``sta`` booleans (:data:`.signoff_sta_geometry.STA_BOOL_OPTIONS`; issues
-    #3258/#5234/#7711/#9742) and ``require_sdf_delay_complete`` (#9512) are
-    boolean-only; ``foundry_cell_exceptions`` (disclosed foundry-cell DRC exceptions
+    #3258/#5234/#7711/#9742), ``require_sdf_delay_complete`` (#9512) and
+    ``require_digital_in_place`` (#10244) are boolean-only;
+    ``foundry_cell_exceptions`` (disclosed foundry-cell DRC exceptions
     for item 3) is issue #4530.
     ``coverage_disclosed`` (issue #5789) is validated lazily by
     :mod:`.signoff_coverage_disclosure`, so it is read only when the
@@ -3661,7 +3664,7 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     name the committed store manifest and optional member for a yield samples
     pin. Both must be strings when present, and the manifest path must be non-empty.
     """
-    keys = (*STA_BOOL_OPTIONS, SDF_DELAY_COMPLETE_OPTION)
+    keys = (*STA_BOOL_OPTIONS, SDF_DELAY_COMPLETE_OPTION, DIGITAL_IN_PLACE_OPTION)
     flags = {key: raw.get(key, False) for key in keys}
     if not all(isinstance(value, bool) for value in flags.values()):
         return None
@@ -3956,35 +3959,6 @@ def _verify_input_artifact(
         if f"sha256:{digest}" == recorded_hash:
             return True
     return False if read_any else None
-
-
-def _pex_schematic_inputs(envelope: Mapping[str, Any]) -> list[tuple[str, Any, Any]]:
-    """``(role, path_value, recorded_digest)`` for every schematic-side
-    content identity a ``klt pex`` envelope records (issue #2875): per
-    testbench the request JSON, its simulation body and the schematic DUT,
-    plus the run's ``reference_netlist``. A digest the envelope does not
-    carry (every pre-#2875 envelope) yields no entry -- legacy envelopes keep
-    their layout-only verification, visibly lacking this one."""
-    found: list[tuple[str, Any, Any]] = []
-    testbenches = envelope.get("testbenches")
-    if isinstance(testbenches, list):
-        for index, entry in enumerate(testbenches):
-            if not isinstance(entry, Mapping):
-                continue
-            for role, path_key in (
-                ("request", "request"),
-                ("netlist", "netlist"),
-                ("schematic_netlist", "schematic_netlist"),
-            ):
-                digest = entry.get(f"{path_key}_sha256")
-                if isinstance(digest, str) and digest:
-                    found.append(
-                        (f"testbenches[{index}].{role}", entry.get(path_key), digest)
-                    )
-    digest = envelope.get("reference_netlist_sha256")
-    if isinstance(digest, str) and digest:
-        found.append(("reference_netlist", envelope.get("reference_netlist"), digest))
-    return found
 
 
 def _verify_pex_schematic_inputs(
@@ -4346,11 +4320,14 @@ def _kind_gated_failure_detail(
     Malformed coverage also names the cited artifact and the validator's error (#5643).
 
     Issue #9512: the ``check_failed`` of the ``require_sdf_delay_complete`` opt-in
-    carries :mod:`.signoff_sdf_delay`'s own detail.
+    carries :mod:`.signoff_sdf_delay`'s own detail. Issue #10244: the
+    ``digital_not_in_place`` refusal carries the remedy as ``detail.hint``.
     """
     if kind_gated == _REASON_CHECK_FAILED:
         refusal = sdf_delay_refusal(check_kind, spec, envelope)
         return refusal[3] if refusal is not None else {}
+    if kind_gated == REASON_DIGITAL_NOT_IN_PLACE:
+        return {"hint": HINT_DIGITAL_IN_PLACE}
     if kind_gated == _REASON_NOTHING_CHECKED:
         return vacuous.nothing_checked_item_detail(
             envelope, _citation(dict(resolution))
@@ -5126,6 +5103,15 @@ def _citation(
     # only, like `body_bias` above; present only for a runset-engine run.
     citation.update(
         _pex_engine_disclosure(resolution["kind"], resolution["envelope"]) or {}
+    )
+    # Issue #10244: and the run's own digital-in-place statement -- the
+    # placed cell, the switching cards, the legs, and the modelled /
+    # not-modelled boundary paths -- so an item-7 `met` never reads as the
+    # coupled claim without saying what the coupling covered. Present only
+    # for a run that declared it; the entry-level opt-in is what refuses an
+    # item-7 citation without it.
+    citation.update(
+        _pex_digital_in_place_disclosure(resolution["kind"], resolution["envelope"])
     )
     # Issue #2109: a citation whose cited run's common coverage reports
     # skipped *requested* work carries that statement, so an item graded

@@ -1,0 +1,367 @@
+"""``klt pex --digital-in-place``: the coupled post-layout run a
+``mixed-signal`` block's T1 item 7 claim needs (issue #10244).
+
+For a ``mixed-signal`` block the checklist reads the analog partition's item 7
+"with the digital block in place": the analog spec suite re-run on parasitics
+extracted with the routed digital partition placed, while the digital logic
+switches. Before this module no ``klt`` verb produced that evidence, so a
+manifest could only record the shortfall as a declared gap (#9559).
+
+This is the enclosing-top route, and it adds no extraction engine:
+
+- **Geometry.** The caller extracts one ``--top`` that contains both blocks
+  (``klt pex`` suggests exactly that when inter-cell interconnect matters --
+  ``docs/cli/pex.md``, "Several drawn cells in one testbench"). Nothing is
+  added to the extraction; a repeated ``--top`` is refused, since nothing is
+  modelled between tops.
+- **Declaration.** ``--digital-in-place CELL`` names the routed digital cell
+  and ``--digital-switch-source NAME`` (repeatable) the testbench sources that
+  switch it. :func:`placement_count` checks the cell is instantiated under the
+  extracted top, and :func:`switching_sources` that every testbench drives
+  every named source with a time-varying card. Either failing is a
+  :class:`~klayout_tools.pex_errors.PexError` before anything simulates.
+- **Stimulus.** The same testbench runs on both legs -- the schematic DUT
+  declares the enclosing top's pins and contains both blocks -- so the
+  exactly-one-``.include`` rule is untouched and nothing is injected into the
+  extracted leg alone. The report says which legs the stimulus applied to.
+- **Disclosure.** :func:`report_block` writes the additive ``digital_in_place``
+  block: the cell and its instance count, the source cards verbatim, and a
+  modelled / not-modelled entry for each boundary path, quoted from the
+  parasitic model's own scope statement (``PARASITIC_MODEL_SCOPE``) rather than
+  restated.
+
+**What the check proves.** A time-varying source on a digital input is a
+declaration with a static check. It does not prove the logic toggled, and
+``stimulus.verification`` says so in every report. ``klt signoff`` quotes the
+block on an item-7 ``pex`` citation and, under the entry-level
+``require_digital_in_place`` opt-in, refuses a report without one
+(:mod:`klayout_tools.signoff_pex_disclosure`).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from ._layout import load_layout, resolve_top_cell
+from .extract_base import PARASITIC_MODEL_SCOPE
+from .extract_subcircuit import cell_placement_count
+from .pex_errors import PexError
+
+__all__ = [
+    "DigitalInPlace",
+    "STIMULUS_VERIFICATION",
+    "TIME_VARYING_SOURCE_FUNCTIONS",
+    "boundary_paths",
+    "placement_count",
+    "report_block",
+    "switching_sources",
+    "validate_declaration",
+]
+
+#: The source functions a declared switching source may carry. ``PULSE`` and
+#: ``PWL`` are the two SPICE independent-source functions that describe a
+#: digital waveform; a ``DC``/``AC``/``SIN`` card does not, and is refused.
+TIME_VARYING_SOURCE_FUNCTIONS: tuple[str, ...] = ("PULSE", "PWL")
+
+#: What ``stimulus`` in the report establishes: every named source is a
+#: time-varying card in every testbench. Whether the digital logic actually
+#: toggled is not measured -- this value is in every report so a reader of a
+#: committed record cannot mistake the one for the other.
+STIMULUS_VERIFICATION = "source_cards_only"
+
+_FUNCTION_RE = re.compile(
+    r"\b(" + "|".join(TIME_VARYING_SOURCE_FUNCTIONS) + r")\s*\(", re.IGNORECASE
+)
+
+_INLINE_COMMENT_RE = re.compile(r"\s[;$]|\s//")
+
+_NOT_A_GRID_SOLVE = (
+    " -- a per-net first-order R on a supply or ground net both blocks "
+    "share, not a power-grid solve"
+)
+
+_SUBSTRATE_SCOPE = (
+    "one synthesized substrate net with a DC tie per extraction; no substrate "
+    "network between the blocks' taps"
+)
+
+
+@dataclass(frozen=True)
+class DigitalInPlace:
+    """A validated ``--digital-in-place`` declaration: the placed digital
+    cell and the testbench sources declared to switch it, in ``--top``-free,
+    declaration order."""
+
+    cell: str
+    sources: tuple[str, ...]
+
+
+def validate_declaration(
+    cell: str | None,
+    sources: Sequence[str] | None,
+    *,
+    multi_top: bool,
+    measure_command: Sequence[str] | None,
+    extract_only: bool,
+) -> DigitalInPlace | None:
+    """Normalise the declaration, refusing what cannot carry it, or ``None``
+    when nothing was declared.
+
+    Refused before any I/O, so a caller never pays for an extraction the
+    declaration then invalidates:
+
+    - one flag without the other (a placed cell nobody switches, or a
+      switching source with no placed cell to switch);
+    - a blank cell or source name;
+    - two or more ``--top`` values: each top is extracted independently and
+      nothing is modelled between them, so no boundary path exists to
+      disclose (``docs/cli/pex.md``, "What it does *not* do");
+    - ``--measure-command`` (no testbench carries the stimulus) and
+      ``--extract-only`` (no leg runs at all).
+    """
+    if cell is None and not sources:
+        return None
+    if cell is None or not cell.strip():
+        raise PexError(
+            "--digital-switch-source requires --digital-in-place CELL: name "
+            "the digital cell the declared sources switch"
+        )
+    if not sources:
+        raise PexError(
+            f"--digital-in-place {cell!r} requires --digital-switch-source "
+            "NAME: name the testbench source that switches it"
+        )
+    if multi_top:
+        raise PexError(
+            "--digital-in-place needs exactly one --top: the enclosing cell "
+            "that contains both blocks. Two or more --top values are each "
+            "extracted independently, with nothing modelled between them"
+        )
+    if measure_command:
+        raise PexError(
+            "--digital-in-place cannot be combined with --measure-command: "
+            "the switching stimulus is checked on the testbench cards, and "
+            "that mode has no testbench"
+        )
+    if extract_only:
+        raise PexError(
+            "--digital-in-place cannot be combined with --extract-only: the "
+            "digital block switches during the analog suite, and that mode "
+            "runs no measurement leg"
+        )
+    named = tuple(dict.fromkeys(source.strip() for source in sources))
+    if any(not name for name in named):
+        raise PexError(
+            "--digital-switch-source was given an empty source name: name the "
+            "testbench's V-source card, e.g. --digital-switch-source Vclk"
+        )
+    return DigitalInPlace(cell=cell.strip(), sources=named)
+
+
+def placement_count(
+    layout_path: str, top: str | None, declaration: DigitalInPlace | None
+) -> int:
+    """How many times the declared digital cell is placed under the top this
+    run extracts -- ``0`` when nothing was declared.
+
+    Read off the layout hierarchy itself (``cell_placement_count``, every
+    element of every array instance counted), since the extraction is flat and
+    its netlist names no cell. Refuses a cell the top does not instantiate,
+    and one naming the top itself: the digital block has to be *placed in*
+    the extracted layout, which is the first thing the claim asserts.
+    """
+    if declaration is None:
+        return 0
+    layout = load_layout(layout_path, PexError)
+    top_cell = resolve_top_cell(layout, top, PexError, path=layout_path)
+    cell = declaration.cell
+    if cell == top_cell.name:
+        raise PexError(
+            f"--digital-in-place {cell!r} names the extracted top itself -- "
+            "name the digital cell placed under --top, not the enclosing top"
+        )
+    count = cell_placement_count(layout, top_cell, cell)
+    if count == 0:
+        raise PexError(
+            f"--digital-in-place {cell!r} is not instantiated under top cell "
+            f"'{top_cell.name}' in '{layout_path}' -- the cell is absent from "
+            "the stream or not reachable from that top"
+        )
+    return count
+
+
+def _cards(text: str) -> list[str]:
+    """The SPICE cards of a testbench body: blank lines and ``*`` comments
+    dropped, ``+`` continuation lines joined to the card they continue, and
+    ``;`` / ``$`` / ``//`` inline comments removed."""
+    cards: list[str] = []
+    current: str | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("*"):
+            continue
+        if line.startswith("+"):
+            if current is not None:
+                current += " " + line[1:].strip()
+            continue
+        if current is not None:
+            cards.append(current)
+        current = _INLINE_COMMENT_RE.split(line, maxsplit=1)[0].strip()
+    if current:
+        cards.append(current)
+    return cards
+
+
+def _source_card(cards: Sequence[str], name: str) -> str | None:
+    """The ``V``-source card named ``name`` (SPICE names are
+    case-insensitive, and the leading ``V`` may be given or omitted), or
+    ``None`` when the testbench has none."""
+    stem = name[1:] if name[:1].lower() == "v" else name
+    for card in cards:
+        first = card.split()[0]
+        if len(first) > 1 and first[0] in "vV" and first[1:].lower() == stem.lower():
+            return card
+    return None
+
+
+def _stimulus_spec(card: str) -> str:
+    """The first token of a ``V``-source card's stimulus -- what follows its
+    two nodes -- so a refusal can name ``DC``, ``SIN(`` or a bare value."""
+    tokens = card.split(maxsplit=3)
+    return tokens[3].split()[0] if len(tokens) > 3 else ""
+
+
+def switching_sources(
+    declaration: DigitalInPlace | None,
+    bodies: Sequence[tuple[str, str]],
+) -> list[dict[str, Any]] | None:
+    """``[{testbench, source, card}]`` for every declared source in every
+    testbench -- ``bodies`` is ``(request path, body path)`` in argument
+    order -- or ``None`` when nothing was declared.
+
+    Each ``(testbench, source)`` pair is one entry, and ``testbench`` is the
+    0-based index into the report's ``testbenches[]``, so the cards read in
+    the same order as the benches. A source missing from any one testbench,
+    or carried there without a time-varying function, is a
+    :class:`~klayout_tools.pex_errors.PexError` naming the bench and the
+    card: the claim covers the whole analog suite, so one bench that left
+    the digital block quiescent would make the report overstate it.
+    """
+    if declaration is None:
+        return None
+    found: list[dict[str, Any]] = []
+    for index, (request_path, body_path) in enumerate(bodies):
+        with open(body_path, encoding="utf-8") as handle:
+            cards = _cards(handle.read())
+        for name in declaration.sources:
+            card = _source_card(cards, name)
+            if card is None:
+                raise PexError(
+                    f"--digital-switch-source {name!r}: testbench "
+                    f"'{request_path}' has no V-source by that name"
+                )
+            if _FUNCTION_RE.search(card) is None:
+                raise PexError(
+                    f"--digital-switch-source {name!r}: testbench "
+                    f"'{request_path}' drives it with '{_stimulus_spec(card)}', "
+                    f"not a {' or '.join(TIME_VARYING_SOURCE_FUNCTIONS)} card "
+                    "-- a switching source must be time-varying"
+                )
+            found.append({"testbench": index, "source": name, "card": card})
+    return found
+
+
+def boundary_paths(
+    *,
+    lateral_coupling: bool,
+    distributed_rc: bool,
+    substrate_dc_tie: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """A modelled / not-modelled entry for each path that crosses the block
+    boundary, as the current parasitic model has it.
+
+    Reported, never re-derived: the two modelled paths quote
+    :data:`~klayout_tools.extract_base.PARASITIC_MODEL_SCOPE`, the one
+    statement of the model's limits that ``extraction.model`` and the written
+    netlist's header already carry, so this block cannot describe a different
+    model than the extraction it rode in on.
+
+    - ``inter_block_coupling`` -- modelled, because one extraction holds both
+      blocks' nets: vertical-overlap coupling between any two of them is
+      computed unconditionally, and ``lateral`` says whether the lateral pass
+      was in scope at all (``true`` only when a ``--critical-net`` selector
+      resolved to a net).
+    - ``shared_supply_ground`` -- modelled as every net's own first-order
+      series R, ``distributed_rc`` saying whether a ``--distributed-rc``
+      ladder was in scope; not a power-grid solve.
+    - ``substrate`` -- **not modelled**: one synthesized net with a DC tie,
+      whose ``substrate_dc_tie`` is quoted so a reader sees the tie the
+      blocks do share. A substrate network is its own capability.
+    """
+    return {
+        "inter_block_coupling": {
+            "modelled": True,
+            "lateral": lateral_coupling,
+            "scope": PARASITIC_MODEL_SCOPE["coupling"],
+        },
+        "shared_supply_ground": {
+            "modelled": True,
+            "distributed_rc": distributed_rc,
+            "scope": PARASITIC_MODEL_SCOPE["resistance"] + _NOT_A_GRID_SOLVE,
+        },
+        "substrate": {
+            "modelled": False,
+            "scope": _SUBSTRATE_SCOPE,
+            "dc_tie": dict(substrate_dc_tie) if substrate_dc_tie else None,
+        },
+    }
+
+
+def report_block(
+    declaration: DigitalInPlace | None,
+    *,
+    top: str,
+    instance_count: int,
+    cards: Sequence[Mapping[str, Any]] | None,
+    device_only_leg: bool,
+    lateral_coupling: bool,
+    distributed_rc: bool,
+    substrate_dc_tie: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """The report's ``digital_in_place`` block, or ``None`` when the run
+    declared nothing (every other field then byte-identical to before this
+    option existed).
+
+    ``lateral_coupling`` and ``distributed_rc`` are the extraction's own
+    ``parasitics.critical_nets`` / ``parasitics.distributed_rc`` reduced to
+    booleans, so a ``--critical-net-pattern`` resolution counts exactly as a
+    plain ``--critical-net`` does.
+
+    ``stimulus.legs`` names every leg, the schematic leg included: the same
+    testbench runs on each, so the digital inputs switch on the schematic
+    leg too, which has no placed digital neighbour to compare against. The
+    report says what each leg was given rather than leaving it to be
+    inferred.
+    """
+    if declaration is None:
+        return None
+    return {
+        "top": top,
+        "cell": declaration.cell,
+        "instance_count": instance_count,
+        "stimulus": {
+            "sources": list(declaration.sources),
+            "cards": [dict(card) for card in cards or []],
+            "legs": ["schematic", "extracted"]
+            + (["device-only"] if device_only_leg else []),
+            "verification": STIMULUS_VERIFICATION,
+        },
+        "boundary_paths": boundary_paths(
+            lateral_coupling=lateral_coupling,
+            distributed_rc=distributed_rc,
+            substrate_dc_tie=substrate_dc_tie,
+        ),
+    }

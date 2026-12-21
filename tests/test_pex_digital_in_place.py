@@ -1,0 +1,301 @@
+"""`klt pex --digital-in-place`: the coupled post-layout run a `mixed-signal`
+block's T1 item 7 analog claim needs (issue #10244).
+
+Unit tests, no ngspice needed: the declaration refusals, the placement
+check, the switching-source check and the report block. Through the entry
+points and the committed example:
+`tests/test_pex_digital_in_place_example.py`. The signoff side of the opt-in
+is `tests/test_signoff_digital_in_place.py`.
+"""
+
+from __future__ import annotations
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools.extract_base import PARASITIC_MODEL_SCOPE
+from klayout_tools.pex import PexError
+from klayout_tools.pex_digital_in_place import (
+    STIMULUS_VERIFICATION,
+    DigitalInPlace,
+    boundary_paths,
+    placement_count,
+    report_block,
+    switching_sources,
+    validate_declaration,
+)
+from klayout_tools.pex_runset import PexRunset, refuse_unsupported
+
+_DECL = DigitalInPlace(cell="DIGI", sources=("Vclk", "Vdata"))
+_PULSE_CARD = "Vsw A 0 PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)"
+
+
+def _declaration(cell="DIGI", sources=("Vclk",), **overrides):
+    kwargs = {
+        "multi_top": False,
+        "measure_command": None,
+        "extract_only": False,
+        **overrides,
+    }
+    return validate_declaration(cell, sources, **kwargs)
+
+
+# --- The declaration ------------------------------------------------------- #
+
+
+def test_no_declaration_is_none_and_the_report_block_is_null():
+    assert _declaration(cell=None, sources=None) is None
+    assert (
+        report_block(
+            None,
+            top="T",
+            instance_count=0,
+            cards=None,
+            device_only_leg=False,
+            lateral_coupling=False,
+            distributed_rc=False,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell", "sources", "message"),
+    [
+        (None, ["Vclk"], "requires --digital-in-place"),
+        ("DIGI", None, "requires --digital-switch-source"),
+        ("DIGI", [], "requires --digital-switch-source"),
+        ("  ", ["Vclk"], "requires --digital-in-place"),
+        ("DIGI", ["Vclk", "  "], "empty source name"),
+    ],
+)
+def test_half_a_declaration_is_refused(cell, sources, message):
+    with pytest.raises(PexError, match=message):
+        _declaration(cell=cell, sources=sources)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"multi_top": True}, "exactly one --top"),
+        ({"measure_command": ["harness"]}, "--measure-command"),
+        ({"extract_only": True}, "--extract-only"),
+    ],
+)
+def test_modes_that_cannot_carry_the_run_are_refused(overrides, message):
+    with pytest.raises(PexError, match=message):
+        _declaration(**overrides)
+
+
+def test_declaration_is_normalised_and_deduplicated_in_declaration_order():
+    assert _declaration(sources=[" Vclk ", "vdata", "Vclk"]) == DigitalInPlace(
+        cell="DIGI", sources=("Vclk", "vdata")
+    )
+
+
+def test_runset_engine_refuses_the_declaration_by_name():
+    with pytest.raises(PexError, match="--digital-in-place"):
+        refuse_unsupported(
+            object.__new__(PexRunset),
+            device_only_leg=False,
+            tie_nets=None,
+            digital_in_place=True,
+        )
+
+
+# --- Placement: the cell must be under the extracted top ------------------- #
+
+
+def _two_cell_layout(top_instances=1, *, reach_digi=True) -> kdb.Layout:
+    layout = kdb.Layout()
+    digi = layout.create_cell("DIGI")
+    digi.shapes(layout.layer(67, 20)).insert(kdb.Box(0, 0, 100, 100))
+    top = layout.create_cell("TOP")
+    if reach_digi:
+        top.insert(
+            kdb.CellInstArray(
+                digi.cell_index(),
+                kdb.Trans(0, 0),
+                kdb.Vector(200, 0),
+                kdb.Vector(0, 0),
+                top_instances,
+                1,
+            )
+        )
+    else:
+        layout.create_cell("ORPHAN").insert(
+            kdb.CellInstArray(digi.cell_index(), kdb.Trans(0, 0))
+        )
+    top.shapes(layout.layer(67, 20)).insert(kdb.Box(0, 0, 10, 10))
+    return layout
+
+
+@pytest.fixture
+def two_cell_gds(tmp_path):
+    def write(name, **kwargs):
+        path = tmp_path / name
+        _two_cell_layout(**kwargs).write(str(path))
+        return str(path)
+
+    return write
+
+
+def test_placement_counts_every_array_element_under_the_top(two_cell_gds):
+    assert placement_count(two_cell_gds("one.gds"), "TOP", _DECL) == 1
+    assert placement_count(two_cell_gds("four.gds", top_instances=4), "TOP", _DECL) == 4
+    assert placement_count(two_cell_gds("sole.gds"), None, _DECL) == 1
+
+
+def test_placement_refuses_a_cell_the_top_does_not_instantiate(two_cell_gds):
+    with pytest.raises(
+        PexError, match="'DIGI' is not instantiated under top cell 'TOP'"
+    ):
+        placement_count(two_cell_gds("orphan.gds", reach_digi=False), "TOP", _DECL)
+
+
+def test_placement_refuses_the_top_itself_and_an_absent_cell(two_cell_gds):
+    path = two_cell_gds("c.gds")
+    with pytest.raises(PexError, match="names the extracted top itself"):
+        placement_count(path, "TOP", DigitalInPlace("TOP", ("Vclk",)))
+    with pytest.raises(PexError, match="'NOWHERE' is not instantiated"):
+        placement_count(path, "TOP", DigitalInPlace("NOWHERE", ("Vclk",)))
+
+
+def test_placement_is_a_no_op_without_a_declaration(tmp_path):
+    assert placement_count(str(tmp_path / "absent.gds"), None, None) == 0
+
+
+# --- Switching sources: every bench, every source, time-varying ------------ #
+
+
+def _bodies(tmp_path, *texts):
+    paths = []
+    for index, text in enumerate(texts):
+        path = tmp_path / f"tb{index}.spice"
+        path.write_text(text)
+        paths.append((f"tb{index}.json", str(path)))
+    return paths
+
+
+_PULSE = "Vclk A 0 PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)\n"
+_PWL = "Vclk A 0 PWL(0 0 10n 1.8 20n 0)\n"
+
+
+def test_switching_sources_quotes_each_card_in_testbench_order(tmp_path):
+    bodies = _bodies(tmp_path, f"* title\n{_PULSE}Vdata B 0 DC 0\n", _PWL)
+
+    found = switching_sources(DigitalInPlace("DIGI", ("Vclk",)), bodies)
+
+    assert [(entry["testbench"], entry["source"]) for entry in found] == [
+        (0, "Vclk"),
+        (1, "Vclk"),
+    ]
+    assert [entry["card"] for entry in found] == [_PULSE.strip(), _PWL.strip()]
+
+
+def test_switching_source_name_is_case_insensitive_and_may_omit_the_v(tmp_path):
+    bodies = _bodies(tmp_path, _PULSE)
+    assert (
+        switching_sources(DigitalInPlace("D", ("clk",)), bodies)[0]["source"] == "clk"
+    )
+    assert (
+        switching_sources(DigitalInPlace("D", ("VCLK",)), bodies)[0]["source"] == "VCLK"
+    )
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        "Vclk A 0 DC 1.8",
+        "Vclk A 0 1.8",
+        "Vclk A 0 SIN(0 1 1meg)",
+        "Vclk A 0 AC 1",
+        "Vclk A 0 DC 1.8 $ a PULSE( in a comment does not count",
+        "Vclk A 0 DC 1.8 ; PWL( likewise",
+        "Vclk A 0 DC {pulse_level}",
+    ],
+)
+def test_a_source_that_is_not_time_varying_is_refused(tmp_path, card):
+    with pytest.raises(PexError, match="not a PULSE or PWL card -- a switching source"):
+        switching_sources(
+            DigitalInPlace("D", ("Vclk",)), _bodies(tmp_path, card + "\n")
+        )
+
+
+def test_the_refusal_names_what_the_card_carries(tmp_path):
+    with pytest.raises(PexError, match="'tb0.json' drives it with 'DC'"):
+        switching_sources(
+            DigitalInPlace("D", ("Vclk",)), _bodies(tmp_path, "Vclk A 0 DC 1.8\n")
+        )
+
+
+def test_a_source_missing_from_any_testbench_is_refused(tmp_path):
+    with pytest.raises(PexError, match="'tb1.json' has no V-source by that name"):
+        switching_sources(
+            DigitalInPlace("D", ("Vclk",)),
+            _bodies(tmp_path, _PULSE, "Vdd VPWR 0 DC 1.8\n"),
+        )
+
+
+def test_continuation_lines_join_the_card_and_a_dut_is_not_a_source(tmp_path):
+    bodies = _bodies(tmp_path, '.include "dut.spice"\nVclk A 0 PWL(\n+ 0 0 10n 1.8)\n')
+    assert switching_sources(DigitalInPlace("D", ("Vclk",)), bodies)[0]["card"] == (
+        "Vclk A 0 PWL( 0 0 10n 1.8)"
+    )
+    with pytest.raises(PexError, match="has no V-source"):
+        switching_sources(DigitalInPlace("D", ("Vdd",)), bodies)
+
+
+def test_switching_sources_is_a_no_op_without_a_declaration():
+    assert switching_sources(None, [("x", "/nonexistent")]) is None
+
+
+# --- The report block ------------------------------------------------------ #
+
+
+def test_report_block_states_placement_stimulus_and_boundary_paths():
+    block = report_block(
+        _DECL,
+        top="MIXED_TOP",
+        instance_count=2,
+        cards=[{"testbench": 0, "source": "Vclk", "card": _PULSE.strip()}],
+        device_only_leg=True,
+        lateral_coupling=True,
+        distributed_rc=True,
+        substrate_dc_tie={"resistance_ohm": 1e12, "mode": "shunt"},
+    )
+
+    assert (block["top"], block["cell"], block["instance_count"]) == (
+        "MIXED_TOP",
+        "DIGI",
+        2,
+    )
+    assert block["stimulus"] == {
+        "sources": ["Vclk", "Vdata"],
+        "cards": [{"testbench": 0, "source": "Vclk", "card": _PULSE.strip()}],
+        "legs": ["schematic", "extracted", "device-only"],
+        "verification": STIMULUS_VERIFICATION,
+    }
+    paths = block["boundary_paths"]
+    assert {name: entry["modelled"] for name, entry in paths.items()} == {
+        "inter_block_coupling": True,
+        "shared_supply_ground": True,
+        "substrate": False,
+    }
+    assert paths["inter_block_coupling"]["lateral"] is True
+    assert paths["shared_supply_ground"]["distributed_rc"] is True
+    assert paths["substrate"]["dc_tie"] == {"resistance_ohm": 1e12, "mode": "shunt"}
+
+
+def test_boundary_paths_quote_the_models_own_scope_statement():
+    paths = boundary_paths(
+        lateral_coupling=False, distributed_rc=False, substrate_dc_tie=None
+    )
+
+    assert paths["inter_block_coupling"]["scope"] == PARASITIC_MODEL_SCOPE["coupling"]
+    assert paths["shared_supply_ground"]["scope"].startswith(
+        PARASITIC_MODEL_SCOPE["resistance"]
+    )
+    assert paths["shared_supply_ground"]["scope"].endswith("not a power-grid solve")
+    assert paths["substrate"]["dc_tie"] is None
+    assert "no substrate network" in paths["substrate"]["scope"]

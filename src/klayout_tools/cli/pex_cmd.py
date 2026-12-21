@@ -382,6 +382,11 @@ def run(args: argparse.Namespace) -> int:
             # `--submit-only` / `--attach` (issue #4619): async batch runs.
             submit_only=args.submit_only,
             attach=args.attach_manifest,
+            # `--digital-in-place` / `--digital-switch-source` (issue #10244):
+            # the coupled-run declaration. `None` when never given, which is
+            # the exact `run_pex` call every site that predates them makes.
+            digital_in_place_cell=args.digital_in_place_cell,
+            digital_switch_sources=args.digital_switch_sources,
         )
         if dry_run:
             # Issue #5464: a separate entry point, not a `dry_run=` parameter

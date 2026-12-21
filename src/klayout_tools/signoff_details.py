@@ -224,6 +224,32 @@ def _format_body_bias(body_bias: dict) -> str:
     )
 
 
+def _format_digital_in_place(block: dict) -> str:
+    """One line quoting a `pex` citation's `digital_in_place` statement
+    (issue #10244): the placed digital cell, what switched it, the legs the
+    stimulus ran on, and each boundary path as modelled or not.
+
+    The substrate path is always named, modelled or not -- it is the one
+    path this extraction never covers, and a `met` item 7 that left it out
+    would read as the full coupled claim. The closing parenthetical is the
+    block's own ``stimulus.verification``: the source cards were checked,
+    the logic was not observed to toggle.
+    """
+    stimulus = block.get("stimulus") or {}
+    sources = ", ".join(str(name) for name in stimulus.get("sources") or [])
+    legs = ", ".join(str(leg) for leg in stimulus.get("legs") or [])
+    paths = "  ".join(
+        f"{name}={'modelled' if (entry or {}).get('modelled') else 'not_modelled'}"
+        for name, entry in (block.get("boundary_paths") or {}).items()
+    )
+    return (
+        f"cell={block.get('cell')} x{block.get('instance_count')}  "
+        f"switched_by={sources or 'unknown'}  legs={legs or 'unknown'}  "
+        f"({stimulus.get('verification') or 'unverified'})  "
+        f"boundary_paths: {paths or 'unknown'}"
+    )
+
+
 def _format_pex_extraction(pex_extraction: dict) -> str:
     """One line quoting a `pex` citation's `pex_extraction` disclosure (issue
     #6559): which extractor built the leg, whether it carried parasitics, and
@@ -266,8 +292,8 @@ def _format_pex_extraction(pex_extraction: dict) -> str:
 
 def _pex_citation_lines(citation: dict) -> list[str]:
     """The text lines a `pex` citation's extraction disclosures render as
-    (issues #1983, #6559), in print order; empty for any other kind and for
-    evidence committed before either block existed.
+    (issues #1983, #6559, #10244), in print order; empty for any other kind
+    and for evidence committed before every block existed.
 
     Returned rather than printed so the call site in ``cli/signoff_cmd.py`` --
     which sits exactly at its file-size ceiling -- stays a two-line loop
@@ -279,4 +305,7 @@ def _pex_citation_lines(citation: dict) -> list[str]:
     body_bias = citation.get("body_bias")
     if body_bias:
         lines.append(f"body bias: {_format_body_bias(body_bias)}")
+    digital_in_place = citation.get("digital_in_place")
+    if digital_in_place:
+        lines.append(f"digital in place: {_format_digital_in_place(digital_in_place)}")
     return lines

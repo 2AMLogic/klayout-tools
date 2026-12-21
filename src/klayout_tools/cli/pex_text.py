@@ -121,6 +121,31 @@ def _print_device_only_leg(report: dict) -> None:
     )
 
 
+def _print_digital_in_place(block: dict | None) -> None:
+    """The ``digital_in_place:`` lines (issue #10244), or nothing when the
+    run declared no placed digital block.
+
+    The second line names each boundary path as modelled or not, so the
+    courtesy output cannot be read as the coupled claim while the substrate
+    path -- never modelled by this extraction -- stays out of sight."""
+    if block is None:
+        return
+    stimulus = block["stimulus"]
+    print(
+        f"digital_in_place: cell={block['cell']}  "
+        f"instances={block['instance_count']}  "
+        f"switched_by={','.join(stimulus['sources'])}  "
+        f"legs={','.join(stimulus['legs'])}  ({stimulus['verification']})"
+    )
+    print(
+        "  boundary_paths: "
+        + "  ".join(
+            f"{name}={'modelled' if entry['modelled'] else 'not_modelled'}"
+            for name, entry in block["boundary_paths"].items()
+        )
+    )
+
+
 def _device_only_desc(row: dict) -> str:
     """The ``--device-only-leg`` split of one delta row (issue #3298), or
     nothing for a row that carries none."""
@@ -239,6 +264,8 @@ def _print_text(report: dict) -> None:
     _print_schematic_flatten(report.get("schematic_flatten"))
     # Additive (issue #3298): only printed when --device-only-leg was given.
     _print_device_only_leg(report)
+    # Additive (issue #10244): only printed when --digital-in-place was given.
+    _print_digital_in_place(report.get("digital_in_place"))
     print(f"status: {report['status']}")
     print(
         f"corners: {report['corner_count']}  "
