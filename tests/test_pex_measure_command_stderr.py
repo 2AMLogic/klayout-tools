@@ -402,16 +402,16 @@ print(peak if sys.platform == "darwin" else peak * 1024)
 sys.exit(code)
 """
 
-#: Both run until the cap ends them: one says a line and waits, the other
-#: writes stderr nonstop.
-_ONE_LINE = "import os, time\nos.write(2, b'one line\\n')\ntime.sleep(60)\n"
-_NONSTOP = "import os\nwhile True:\n    os.write(2, b'burst ' + b'x' * 190 + b'\\n')\n"
 
-
-def _pex_under_harness(tmp_path, resistor_layout, name: str, body: str) -> list[str]:
-    """`klt pex` run with ``body`` as its measure command until the cap ends it."""
+def _pex_under_harness(tmp_path, resistor_layout, name: str, lines: int) -> list[str]:
+    """Run a measurement that writes a fixed number of 1 KiB stderr lines."""
     script = tmp_path / f"{name}.py"
-    script.write_text(body)
+    script.write_text(
+        "import json, sys\n"
+        "line = b'x' * 1023 + b'\\n'\n"
+        f"for _ in range({lines}):\n"
+        "    sys.stderr.buffer.write(line)\n" + _DOCUMENT + _PRINT
+    )
     return [
         *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
         *("--deck", "sky130", "-o", str(tmp_path / f"{name}.spice")),
@@ -422,7 +422,7 @@ def _pex_under_harness(tmp_path, resistor_layout, name: str, body: str) -> list[
             shlex.join([sys.executable, str(script)]),
         ),
         *("--reference-netlist", str(_write_schematic_dut(tmp_path / "d.spice"))),
-        *("--measure-timeout-s", "2", "--format", "json"),
+        *("--measure-timeout-s", "120", "--format", "json"),
     ]
 
 
@@ -433,27 +433,22 @@ def _peak_rss_bytes(argv: list[str]) -> int:
         text=True,
         timeout=300,
     )
-    assert proc.returncode == 1, proc.stderr[-4000:]
+    assert proc.returncode == 0, proc.stderr[-4000:]
     return int(proc.stdout)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="resource.getrusage is POSIX")
-def test_chatty_command_does_not_grow_klt_memory_before_it_times_out(
-    tmp_path, resistor_layout
-):
-    """klt keeps only the end of a command's stderr in memory (issue #10150):
-    a harness writing nonstop until the cap leaves klt's peak resident size no
-    larger than a harness that said one line and waited. Both runs end at the
-    cap, with exit 1; a harness that exited early would pass with exit 0."""
-    quiet = _pex_under_harness(tmp_path, resistor_layout, "quiet", _ONE_LINE)
-    chatty = _pex_under_harness(tmp_path, resistor_layout, "chatty", _NONSTOP)
+def test_chatty_command_does_not_grow_klt_memory(tmp_path, resistor_layout):
+    """Compare peak RSS at two known volumes, independent of CI throughput."""
+    quiet = _pex_under_harness(tmp_path, resistor_layout, "quiet", lines=1)
+    chatty = _pex_under_harness(tmp_path, resistor_layout, "chatty", lines=64 * 1024)
     quiet_rss = _peak_rss_bytes(quiet)
     chatty_rss = _peak_rss_bytes(chatty)
 
     quiet_log = tmp_path / "quiet" / "measure" / "schematic" / STDERR_LOG_NAME
-    assert quiet_log.read_bytes() == b"one line\n"
+    assert quiet_log.stat().st_size == 1024
     written = (
         (tmp_path / "chatty" / "measure" / "schematic" / STDERR_LOG_NAME).stat().st_size
     )
-    assert written >= 64 * 1024 * 1024, "the harness wrote too little to tell"
+    assert written == 64 * 1024 * 1024
     assert chatty_rss - quiet_rss < written / 2, (quiet_rss, chatty_rss, written)
