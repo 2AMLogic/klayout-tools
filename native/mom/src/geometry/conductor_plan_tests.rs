@@ -4,7 +4,9 @@ use super::oriented_path::{
     classify_conductor_topology,
     tests::{bx, conductor, u_path},
 };
-use super::{classify_bars, classify_full_wave_bars, discretize_bars, plan_conductor, Plan};
+use super::{
+    classify_bars, classify_full_wave_bars, discretize_bars, plan_conductor, ConductorTopology,
+};
 use crate::contract::PolygonRequest;
 
 fn rejection<T>(result: Result<T, String>) -> String {
@@ -12,12 +14,43 @@ fn rejection<T>(result: Result<T, String>) -> String {
 }
 
 #[test]
+fn bundle_span_tolerance_is_inclusive_at_both_endpoints() {
+    // Put the endpoint being compared at zero so EPS_UM is represented exactly.
+    for (lo, hi) in [(0.0, 100.0), (-100.0, 0.0)] {
+        let walls = |delta| {
+            let (lo2, hi2) = if lo == 0.0 { (delta, hi) } else { (lo, delta) };
+            conductor(vec![bx(lo, 8.0, hi, 9.0), bx(lo2, -9.0, hi2, -8.0)])
+        };
+        assert!(matches!(
+            plan_conductor(0, &walls(super::EPS_UM)),
+            Ok(ConductorTopology::ParallelBundle(_))
+        ));
+        let err = rejection(plan_conductor(0, &walls(2.0 * super::EPS_UM)));
+        assert!(err.contains("same length and axial alignment"), "{err}");
+    }
+}
+
+#[test]
+fn a_later_invalid_box_is_reported_before_an_earlier_span_mismatch() {
+    let pad = bx(0.0, 40.0, 4.0, 43.0);
+    let c = conductor(vec![
+        bx(0.0, 8.0, 100.0, 9.0),
+        bx(1.0, -9.0, 100.0, -8.0),
+        pad,
+    ]);
+    let invalid_box = rejection(super::classify_bar(&c.name, &pad));
+    let path_err = rejection(classify_conductor_topology(3, &c));
+    assert_eq!(
+        rejection(plan_conductor(3, &c)),
+        format!("{invalid_box} (it is not a supported series winding either: {path_err})")
+    );
+}
+
+#[test]
 fn plan_conductor_tags_a_bundles_boxes_with_its_request_index_in_box_order() {
-    // A two-wall coax shield placed at request index 4. `classify_bars`
-    // validates it on its own (index 0), so the adapter is what attributes
-    // its boxes back to the conductor's request position.
+    // A two-wall coax shield placed at request index 4.
     let walls = conductor(vec![bx(0.0, 8.0, 100.0, 9.0), bx(0.0, -9.0, 100.0, -8.0)]);
-    let Plan::Bundle(bars) = plan_conductor(4, &walls).unwrap() else {
+    let ConductorTopology::ParallelBundle(bars) = plan_conductor(4, &walls).unwrap() else {
         panic!("expected a parallel bundle");
     };
     assert_eq!(bars.len(), 2);
@@ -28,7 +61,8 @@ fn plan_conductor_tags_a_bundles_boxes_with_its_request_index_in_box_order() {
     assert_eq!(bars[0].2.transverse_um[0], (8.0, 9.0));
     assert_eq!(bars[1].2.transverse_um[0], (-9.0, -8.0));
     // A winding comes back as its path, carrying the same index.
-    let Plan::Path(path) = plan_conductor(4, &conductor(u_path())).unwrap() else {
+    let ConductorTopology::OrientedPath(path) = plan_conductor(4, &conductor(u_path())).unwrap()
+    else {
         panic!("expected an oriented path");
     };
     assert_eq!(path.conductor_index, 4);
@@ -37,7 +71,7 @@ fn plan_conductor_tags_a_bundles_boxes_with_its_request_index_in_box_order() {
 #[test]
 fn a_mixed_request_keeps_request_order_and_index_attribution_through_both_meshers() {
     // [winding, bundle, winding, two-wall bundle]: every bundle sits at a
-    // request index other than the one `classify_bars` would give it.
+    // nonzero request index.
     let bundle = || conductor(vec![bx(0.0, -30.0, 200.0, -28.0)]);
     let shield = || conductor(vec![bx(0.0, 30.0, 200.0, 32.0), bx(0.0, 34.0, 200.0, 36.0)]);
     let conductors = [conductor(u_path()), bundle(), conductor(u_path()), shield()];
@@ -102,7 +136,7 @@ fn a_conductor_that_is_neither_keeps_the_legacy_rejection_extended_for_both_mesh
     // the reason it is not a winding -- from the adapter and, through it,
     // from both meshers, at any request position.
     let pad = || conductor(vec![bx(0.0, 0.0, 4.0, 3.0)]);
-    let legacy = rejection(classify_bars(std::slice::from_ref(&pad())));
+    let legacy = rejection(classify_bars(0, &pad()));
     let path_err = rejection(classify_conductor_topology(0, &pad()));
     assert!(legacy.contains("bar-shaped"), "{legacy}");
     assert!(path_err.contains("oriented-path segment"), "{path_err}");
@@ -139,7 +173,7 @@ fn a_failed_polygon_classification_is_reported_alone_by_both_meshers() {
         z0_um: c.boxes[0].z0_um,
         z1_um: c.boxes[0].z1_um,
     });
-    assert!(classify_bars(std::slice::from_ref(&c)).is_ok());
+    assert!(classify_bars(0, &c).is_ok());
     let expected = rejection(classify_conductor_topology(0, &c));
     assert!(expected.contains("1 hole(s)"), "{expected}");
     assert_eq!(rejection(plan_conductor(0, &c)), expected);
