@@ -9,7 +9,7 @@ not available. `generate_gf180_dense_routed.py` is that fixture's generator.
 | Acceptance criterion of #9785 | Status |
 |---|---|
 | Deterministic, configurable fixture generator; invocation, parameters, output hash, top cell and DBU recorded; the GDS stays out of the repo | Met: see below |
-| Paired live run: baseline reaches the 3600 s whole-job cap on the two Metal1 rules, optimized full deck returns a complete report within it | **Not met.** This fixture family costs the plain primitive about 5 us per cut, 25x less than `die_top`; a layout large enough to exhaust the cap cannot be checked by the optimized deck in an hour either. The paired-run harness is in place and validated on the batch runner (below); the fixture does not yet reproduce the slow case |
+| Paired live run: baseline reaches the 3600 s whole-job cap on the two Metal1 rules, optimized full deck returns a complete report within it | **Not met.** This fixture family costs the plain primitive about 5 us per cut, 25x less than `die_top`; a layout large enough to exhaust the cap cannot be checked by the optimized deck in an hour either. The paired-run harness is in place and validated on the batch runner (below; a 10 x 10 pair finished in 96 s and 87 s); the fixture does not yet reproduce the slow case |
 
 ## Generator
 
@@ -119,9 +119,9 @@ still names the rule it was in. The log's first lines record which
 `klayout_tools` package ran and the job's `RS_COMMIT` and `RS_SRC_SHA256`.
 
 Both variants of a pair are shards of one `repo-script` group, so they share
-the tarball, image and cap. The submit below is the smoke pair that validated
-the path (a 2 x 3 array, cap 900 s); the acceptance run changes the fixture
-parameters and `--timeout 3600`, and omits `--rules`:
+the tarball, image and cap. The submit below is the shape both recorded pairs
+took; the acceptance run changes the fixture parameters and `--timeout 3600`,
+and omits `--rules`:
 
 ```
 infra/aws/repo-script-submit.py --source-dir <checkout> --commit <sha> \
@@ -133,6 +133,36 @@ infra/aws/repo-script-submit.py --source-dir <checkout> --commit <sha> \
   --repo 2AMLogic/klayout-tools --issue 9785 --requirements '' \
   --image-profile heavy --timeout 3600 --wait-for-capacity 600 --no-wait --out ./run
 ```
+
+### Pair at scale
+
+A 10 x 10 array (1,985,200 contacts, 1,210,000 vias), cap 1200 s, tree
+`f1d578293abd47c417939eb0257f5b80d37a0acf`, tarball sha256
+`5a2d432ea44a11d5a4f8d962357627d7a8af11d83d13e7f2095f7cbe06c59561`,
+fixture sha256
+`4a1318e76dd13fe4ca2cbba85f1c84f9d493509343efb614d9aa18616560b733`, deck
+content hash
+`sha256:7c0dac6079468624089ff27ed55de0b45b9718653d7798c26fff1833df1f848c`,
+heavy image `ami-0acb2e711dd62cf72`, KLayout 0.30.14.
+
+| | baseline | optimized |
+|---|---|---|
+| Job | `rs-20261221T195708Z-f1d57829-s00` | `rs-20261221T195936Z-f1d57829-s00` |
+| Instance | Spot `m7i.4xlarge`, `us-east-1a`, `i-00fb0f433773dc29d` | Spot `m7i.4xlarge`, `us-east-1c`, `i-0263f8620538dfbb5` |
+| Terminal state | `done`, exit 0, 0 retries | `done`, exit 0, 0 retries |
+| Whole job / `klt drc` | 96 s / 76.7 s | 87 s / 67.6 s |
+| `metal1.enclosing.contact.1` | 16.9 s (plain primitive) | 10.9 s |
+| `metal1.enclosing.via1.1` | 9.2 s (plain primitive) | 7.9 s |
+| `contact.space.1`, `metal2.enclosing.via1.1` | 11.1 s, 9.7 s | 10.5 s, 9.3 s |
+| `contact.width.1`, `via1.space.1`, `contact.ongrid.1` | 6.9 s, 6.0 s, 5.1 s | 6.7 s, 5.6 s, 5.0 s |
+| Report | `clean`, 0 violations, 15 rules checked, 113 skipped | the same; `rule_counts`, `violations` and `rules_checked` equal |
+
+Both legs finish far under the cap. The optimized rules keep most of their
+time because on this family a rule's cost is its own region build and merge:
+the profile above shows the reduced check at 0.0 s beside a 5.7 s contact
+merge. The optimized leg is its own one-shard group: the fleet's vCPU budget
+refused the baseline group's second shard, so it was submitted separately
+with the same tree, image, cap and parameters.
 
 ### Smoke pair
 
@@ -157,8 +187,7 @@ identity of the code under test is the trace log's `RS_COMMIT` and
 `RS_SRC_SHA256`, not those two fields. A first group,
 `rs-20261221T193327Z-7f5eaf41`, failed in 12 s because its shard arguments
 lacked the `run` verb. The pair ran the harness as it stood at `7f5eaf418`;
-the harness in this tree was reworked afterwards and reproduces the same
-stream hash and the same two clean reports locally.
+the pair at scale above ran the harness in this tree.
 
 ## Next step
 
