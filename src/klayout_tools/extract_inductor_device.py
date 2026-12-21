@@ -96,11 +96,9 @@ def build_inductor_extractor(
             pins = layer_geometry[1 : 1 + len(ports)]
             subs = layer_geometry[1 + len(ports) :]
             component = marker.merged()
-            counts = [pin.count() for pin in pins]
-            if counts != [1] * len(ports):
+            if component.count() != 1 or any(pin.is_empty() for pin in pins):
                 self.error(
-                    f"{name}: expected exactly one pin per port under its "
-                    f"marker, found {', '.join(str(c) for c in counts)}. "
+                    f"{name}: expected one marker with geometry for every terminal. "
                     "The device is not extracted.",
                     kdb.Polygon(component.bbox()),
                 )
@@ -124,6 +122,8 @@ def build_inductor_extractor(
             for index, (terminal, pin) in enumerate(
                 zip(self._terminals[:-1], pins, strict=True)
             ):
+                # Clipping a single physical pin can leave several pieces.
+                # All of them connect to the same conductor in the netlist.
                 self.define_terminal(device, terminal, 1 + index, next(pin.each()))
             polygons = sorted(
                 sub[1].each(),

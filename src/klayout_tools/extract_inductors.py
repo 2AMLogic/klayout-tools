@@ -43,15 +43,15 @@ if TYPE_CHECKING:
 class InductorRecognition:
     """What one :class:`~klayout_tools.decks.InductorDevice` entry recognised
     on one layout: the marker polygons that became devices, their winding
-    metal and the labelled port regions, one per signal terminal in
-    :attr:`InductorDevice.terminals` order (all empty when nothing was
-    recognised), plus the diagnostics for the inductor-labelled markers this
-    entry was the right one to explain (see :func:`cut_inductor_windings`)."""
+    metal, whole conductive ports and marker-local terminal shapes, both in
+    :attr:`InductorDevice.terminals` order, plus diagnostics for the markers
+    this entry was the right one to explain (see :func:`cut_inductor_windings`)."""
 
     entry: InductorDevice
     markers: kdb.Region
     core: kdb.Region
     ports: tuple[kdb.Region, ...]
+    terminals: tuple[kdb.Region, ...]
     shrink_dbu: int
     warnings: tuple[str, ...] = ()
 
@@ -86,16 +86,14 @@ def _check_entry(deck: ExtractionDeck, entry: InductorDevice) -> None:
 class _Found(NamedTuple):
     """What the label and pin tests found on the whole layout for one entry:
     ``labelled`` the marker polygons over winding metal carrying any family's
-    inductor label,
-    ``core_all`` the winding metal under them, ``text`` the device-text labels
-    matching the entry's own glob, ``ports`` each signal label's pin polygons
-    on their required metal, ``drawn`` the same before that restriction,
+    inductor label, ``text`` the device-text labels matching the entry's own
+    glob, ``ports`` each signal label's pin polygons on their required metal,
+    ``drawn`` the same before that restriction,
     ``pin_shapes`` the physical pin polygons before clipping to the winding,
     ``tap`` the centre-tap pins and ``core`` the winding components touching
     every port."""
 
     labelled: kdb.Region
-    core_all: kdb.Region
     text: kdb.Texts
     ports: tuple[kdb.Region, ...]
     drawn: tuple[kdb.Region, ...]
@@ -148,7 +146,6 @@ def _find(
         labelled=marker.interacting(
             _labelled(device_texts, entry.any_family_text_glob)
         ).overlapping(core_all),
-        core_all=core_all,
         text=_labelled(device_texts, entry.device_text_glob),
         ports=ports,
         drawn=drawn,
@@ -217,24 +214,22 @@ def _reject_reason(
 
 def _judge(
     deck: ExtractionDeck,
-    found: Sequence[_Found | None],
+    candidates: Sequence[tuple[int, _Found]],
     marker: kdb.Region,
 ) -> int | tuple[int, str]:
     """The index of the entry that recognises the ``marker`` polygon (a
     single-polygon ``Region``), else ``(index, reason)`` of the entry that
     explains why none does: the family whose text the label claims, or the
     first entry that saw the marker when no family's text does."""
-    globs = tuple(entry.device_text_glob for entry in deck.inductors)
+    globs = tuple(deck.inductors[index].device_text_glob for index, _ in candidates)
     reasons: list[tuple[int, str]] = []
     claimed: list[tuple[int, str]] = []
-    for index, (entry, other) in enumerate(zip(deck.inductors, found, strict=True)):
-        if other is None or (marker & other.core_all).is_empty():
-            continue
-        reason = _reject_reason(entry, marker, other, globs)
+    for index, item in candidates:
+        reason = _reject_reason(deck.inductors[index], marker, item, globs)
         if reason is None:
             return index
         reasons.append((index, reason))
-        if not marker.interacting(other.text).is_empty():
+        if not marker.interacting(item.text).is_empty():
             claimed.append((index, reason))
     return (claimed or reasons)[0]
 
@@ -268,7 +263,9 @@ def _recognitions(
     ):
         if item is None or good.is_empty():
             recognitions.append(
-                InductorRecognition(entry, empty, empty, (), shrink, tuple(messages))
+                InductorRecognition(
+                    entry, empty, empty, (), (), shrink, tuple(messages)
+                )
             )
             continue
         recognitions.append(
@@ -277,6 +274,7 @@ def _recognitions(
                 good,
                 item.core.interacting(good),
                 tuple(item.physical_pins(drawn, good) for drawn in item.drawn),
+                tuple(drawn & good for drawn in item.drawn),
                 shrink,
                 tuple(messages),
             )
@@ -298,7 +296,7 @@ def cut_inductor_windings(
     :class:`InductorRecognition` per entry, for :func:`connect_inductors`.
 
     Every inductor-labelled marker over winding metal is offered to the
-    entries in turn until one recognises it, so only a family's own rule
+    entries that found it until one recognises it, so only a family's own rule
     explains a marker its label claims: a recognised ``inductor3`` earns no
     "different family" diagnostic from the ``inductor2`` entry, and a
     malformed marker is reported once, by :func:`_judge`. Only *recognised*
@@ -314,23 +312,23 @@ def cut_inductor_windings(
     found = [_find(layout, top_cell, deck, entry, metals) for entry in deck.inductors]
     valid = [kdb.Region() for _ in deck.inductors]
     warnings: list[list[str]] = [[] for _ in deck.inductors]
-    decided = kdb.Region()
-    for item in found:
+    candidates: dict[tuple[tuple[int, int], kdb.Polygon], list[tuple[int, _Found]]] = {}
+    for index, item in enumerate(found):
         if item is None:
             continue
-        for polygon in item.labelled.each():
-            marker = kdb.Region(polygon)
-            if not marker.interacting(decided).is_empty():
-                continue
-            decided += marker
-            verdict = _judge(deck, found, marker)
-            if isinstance(verdict, int):
-                valid[verdict] += marker
-            else:
-                index, reason = verdict
-                warnings[index].append(
-                    _warning(layout, deck.inductors[index], polygon, reason)
-                )
+        for drawn_marker in item.labelled.each():
+            key = (deck.inductors[index].marker, kdb.Polygon(drawn_marker))
+            candidates.setdefault(key, []).append((index, item))
+    for (_, polygon), entries in candidates.items():
+        marker = kdb.Region(polygon)
+        verdict = _judge(deck, entries, marker)
+        if isinstance(verdict, int):
+            valid[verdict] += marker
+        else:
+            index, reason = verdict
+            warnings[index].append(
+                _warning(layout, deck.inductors[index], polygon, reason)
+            )
     recognitions = _recognitions(
         deck, found, valid, warnings, max(1, round(0.001 / layout.dbu))
     )
@@ -423,11 +421,19 @@ def connect_inductors(
         regions: dict[str, kdb.ShapeCollection] = {"marker": recognition.markers}
         l2n.register(recognition.markers, f"{entry.name}_marker")
         ports = zip(
-            port_layers(entry), recognition.ports, entry.port_metals, strict=True
+            port_layers(entry),
+            recognition.ports,
+            recognition.terminals,
+            entry.port_metals,
+            strict=True,
         )
-        for layer, port, metal in ports:
-            l2n.register(port, f"{entry.name}_{layer}")
-            regions[layer] = port
+        for layer, port, terminal, metal in ports:
+            l2n.register(port, f"{entry.name}_{layer}_pin")
+            l2n.register(terminal, f"{entry.name}_{layer}")
+            # The extractor groups devices using the local terminal shape.
+            # The whole pin can carry a net beyond the marker boundary.
+            regions[layer] = terminal
+            l2n.connect(terminal, port)
             levels = [port_metal]
             if metal is not None and metal != entry.port_metal:
                 levels.append(deck.metals.index(metal))
