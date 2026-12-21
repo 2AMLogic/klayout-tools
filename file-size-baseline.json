@@ -365,7 +365,7 @@
     },
     {
       "path": "src/klayout_tools/pdk_stackup.py",
-      "lines": 819
+      "lines": 537
     },
     {
       "path": "src/klayout_tools/pex.py",
@@ -805,7 +805,7 @@
     },
     {
       "path": "tests/test_pdk_stackup.py",
-      "lines": 881
+      "lines": 771
     },
     {
       "path": "tests/test_pex.py",

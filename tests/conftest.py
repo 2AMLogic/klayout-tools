@@ -38,6 +38,10 @@ from klayout_tools import (
 )
 from klayout_tools import _paths as paths_module
 
+# Rewrite asserts in this support module like a test module's, so a failed
+# `assert` in its helpers keeps the introspected values (issue #10063 split).
+pytest.register_assert_rewrite("_pdk_stackup_support")
+
 
 @pytest.fixture(scope="session")
 def built_wheel(tmp_path_factory):
