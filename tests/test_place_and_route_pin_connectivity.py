@@ -120,6 +120,85 @@ def _audit(tmp, definition, **stream_args):
     return audit_pin_connectivity(str(d), str(g), "gcd", "sky130", str(lef))
 
 
+# ``(terminal records, connect, status, abutted, partial)`` for one wireless
+# net ``abut_n1`` beside the wired ``sig`` net (issue #10154). The shapes are
+# controlled: no router runs, so nothing closes an open net's gap.
+_WIRELESS_VERDICTS = {
+    "shared_edge": (
+        ["I1 met1 0 100 200 200", "I2 met1 200 100 400 200"],
+        True,
+        "ok",
+        1,
+        0,
+    ),
+    "gap": (["I1 met1 0 100 200 200", "I2 met1 201 100 400 200"], True, "failed", 0, 0),
+    "projection_across_layers": (
+        ["I1 met1 0 100 200 200", "I2 met2 200 100 400 200"],
+        True,
+        "failed",
+        0,
+        0,
+    ),
+    "shared_edge_confirmed_open": (
+        ["I1 met1 0 100 200 200", "I2 met1 200 100 400 200"],
+        False,
+        "failed",
+        1,
+        1,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "terminals,connect,status,abutted,partial",
+    list(_WIRELESS_VERDICTS.values()),
+    ids=_WIRELESS_VERDICTS.keys(),
+)
+def test_public_route_verdict_counts_abutted_nets_as_connected(
+    tmp_path, monkeypatch, capsys, terminals, connect, status, abutted, partial
+):
+    """Issue #10154: a wireless net whose pins meet by contact passes with its
+    own count, the wired DEF count still agrees, and an open stays a failure
+    whether it is the wireless net or a confirmed physical open on ``sig``."""
+    request = _setup_success_env(tmp_path, monkeypatch)
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+    _wrap_route_stdout(
+        monkeypatch,
+        "\n".join(
+            [
+                reports.ROUTING_COMPLETENESS_BEGIN,
+                "KLT_WIRELESS_NET 7 abut_n1",
+                *[f"KLT_WIRELESS_TERMINAL 7 {record}" for record in terminals],
+                "KLT_ROUTING_COMPLETENESS signal_nets=2 unrouted=1",
+                reports.ROUTING_COMPLETENESS_END,
+            ]
+        ),
+        {},
+    )
+    stub = flow._merge_def_to_gds
+
+    def merge(**kwargs):
+        info = stub(**kwargs)
+        Path(kwargs["def_path"]).write_text(DEFC)
+        _stream(kwargs["out_path"], connect=connect)
+        return info
+
+    monkeypatch.setattr(flow, "_merge_def_to_gds", merge)
+    assert main(["place-and-route", request, "--format", "json"]) == (
+        0 if status == "ok" else 1
+    )
+    report = json.loads(capsys.readouterr().out)
+    comp = report["congestion"]["completeness"]
+    assert report["stages"][-1]["congestion"] == report["congestion"]
+    assert comp["signal_net_count"] == 2
+    assert comp["abutted_net_count"] == abutted
+    assert comp["unrouted_net_count"] == 1 - abutted
+    assert comp["partially_routed_net_count"] == partial
+    assert comp["pin_connectivity"]["status"] == ("open" if partial else "checked")
+    assert report["status"] == status
+
+
 @pytest.mark.parametrize("change", ["missing_via", "extra_label"])
 def test_inconsistent_extraction_stack_is_unchecked(tmp_path, monkeypatch, change):
     deck = connectivity.get_extraction_deck("sky130")
@@ -256,6 +335,31 @@ def test_def_and_router_count_disagreement_stays_unchecked(tmp_path):
     assert comp["pin_connectivity"]["status"] == "unchecked"
     assert "OpenDB counted 2" in comp["pin_connectivity"]["reason"]
     assert comp["partially_routed_net_count"] is None
+
+
+def test_def_wired_count_agrees_once_abutted_nets_are_left_out(tmp_path):
+    """Issue #10154: an abutted net has no wire in the DEF either, so the
+    one wired ``sig`` net matches ``2 - 0 - 1``; counting it as wired does
+    not."""
+    check = _audit(tmp_path, DEFC, connect=True)
+    assert check["def_wired_signal_net_count"] == 1
+    completeness = {
+        "signal_net_count": 2,
+        "unrouted_net_count": 0,
+        "abutted_net_count": 1,
+        "abutted_nets": ["abut_n1"],
+    }
+    stage = {"congestion": {"completeness": completeness, "null_reasons": {}}}
+    assert not apply_pin_connectivity(stage, check)
+    comp = stage["congestion"]["completeness"]
+    assert comp["pin_connectivity"]["status"] == "checked"
+    assert comp["partially_routed_net_count"] == 0
+    completeness["abutted_net_count"] = 0
+    stage = {"congestion": {"completeness": completeness, "null_reasons": {}}}
+    apply_pin_connectivity(stage, _audit(tmp_path, DEFC, connect=True))
+    comp = stage["congestion"]["completeness"]
+    assert comp["pin_connectivity"]["status"] == "unchecked"
+    assert "OpenDB counted 2" in comp["pin_connectivity"]["reason"]
 
 
 @pytest.mark.parametrize(
