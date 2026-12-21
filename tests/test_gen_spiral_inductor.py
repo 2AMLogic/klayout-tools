@@ -428,45 +428,6 @@ def test_without_the_marker_nothing_is_recognised_and_other_families_refuse_it(
         _gen(tmp_path, pdk_root, "sky130A", recognition_marker=True)
 
 
-@pytest.mark.parametrize("shape", SHAPES)
-def test_mom_solves_the_generated_winding_as_one_trace(tmp_path, pdk_root, shape):
-    pytest.importorskip(
-        "klt_mom_native",
-        reason="klt_mom_native is not built -- run `uv sync --extra dev --group mom`",
-    )
-    from klayout_tools.mom import run_mom
-
-    report, gds = _gen(tmp_path, pdk_root, shape=shape)
-    inductor = report["inductor"]
-    spec = tmp_path / f"{shape}.mom.json"
-    spec.write_text(
-        json.dumps(
-            {
-                "background_permittivity": 4.0,
-                "panel_size_um": 10.0,
-                "compute_inductance": True,
-                "stackup": [
-                    {
-                        "layer": "72/20",
-                        "conductor": "winding",
-                        "z0_um": 11.0,
-                        "z1_um": 12.26,
-                        "conductivity_S_per_m": 1.0 / (0.0285 * 1.26e-6),
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    result = run_mom(gds, str(spec))
-    assert result["conductors"] == ["winding"]
-    assert math.isfinite(result["inductance_matrix_nh"][0][0])
-    assert result["inductance_matrix_nh"][0][0] > 0.0
-    assert result["resistance_ohm"][0] == pytest.approx(
-        0.0285 * inductor["centreline_length_um"] / 5.0, rel=1e-3
-    )
-
-
 @pytest.mark.parametrize(
     ("params", "message"),
     [
@@ -482,8 +443,12 @@ def test_mom_solves_the_generated_winding_as_one_trace(tmp_path, pdk_root, shape
         ({"spacing_um": 5.001}, "manufacturing grid"),
         ({"winding_metal": 3, "underpass_metal": 1}, "two adjacent metal levels"),
         ({"winding_metal": 7}, "two adjacent metal levels"),
-        ({"turns": 5.0}, "too short for the underpass via"),
-        ({"shape": "octagonal", "turns": 5.0}, "no room for 45-degree corners"),
+        ({"turns": 4.75}, "too short for the underpass via"),
+        (
+            {"shape": "octagonal", "turns": 3.25, "outer_diameter_um": 65.005},
+            "no room for 45-degree corners",
+        ),
+        ({"turns": 5.0}, "across the opening"),
     ],
 )
 def test_invalid_requests_are_rejected_with_actionable_errors(

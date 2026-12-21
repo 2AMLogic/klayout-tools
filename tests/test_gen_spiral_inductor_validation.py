@@ -77,7 +77,7 @@ def test_invalid_geometry_preserves_previous_gds(tmp_path, pdk_root):
     _, gds = _gen(tmp_path, pdk_root)
     previous = Path(gds).read_bytes()
     with pytest.raises(GenError, match="underpass via"):
-        _gen(tmp_path, pdk_root, turns=5.0)
+        _gen(tmp_path, pdk_root, turns=4.75)
     assert Path(gds).read_bytes() == previous
 
 
@@ -96,9 +96,9 @@ def test_width_must_fit_multiple_via_cuts(tmp_path, pdk_root, variant, width):
 
 
 def test_final_leg_must_fit_multiple_via_cuts(tmp_path, pdk_root):
-    # A 6 um final leg fits one cut longitudinally, but cannot fit a 2x2 array.
-    with pytest.raises(GenError, match="innermost leg.*2x2"):
-        _gen(tmp_path, pdk_root, outer_diameter_um=61)
+    # A 5 um final leg fits one cut longitudinally, but cannot fit a 2x2 array.
+    with pytest.raises(GenError, match="innermost leg 5 um.*2x2"):
+        _gen(tmp_path, pdk_root, outer_diameter_um=70, turns=3.25)
 
 
 @pytest.mark.parametrize(
@@ -113,3 +113,63 @@ def test_topmetal1_spacing_limit_in_database_units(tmp_path, pdk_root, variant, 
     for key, value in (("spacing_um", 1.639), ("width_um", 1.639)):
         with pytest.raises(GenError, match=f"{key}.*below the .* minimum"):
             _gen(tmp_path, pdk_root, variant, winding_metal=level, **{key: value})
+
+
+#: (winding level, width the adjacent-edge rules make too narrow, width that
+#: drew a 3x3 array on the plain rule alone, the binding rule) per sky130 pair.
+_ADJACENT_PAIRS = [
+    (3, 0.63, 0.92, "met2.enclosing_adjacent.via.1"),
+    (4, 0.74, 1.14, "met2.enclosing_adjacent.via2.1"),
+    (5, 0.74, 1.14, "met3.enclosing_adjacent.via3.1"),
+]
+
+
+@pytest.mark.parametrize(("level", "narrow", "_", "rule"), _ADJACENT_PAIRS)
+def test_landing_too_narrow_for_adjacent_edge_enclosure_is_rejected(
+    tmp_path, pdk_root, level, narrow, _, rule
+):
+    with pytest.raises(GenError, match=f"width_um {narrow:g} cannot enclose.*{rule}"):
+        _gen(tmp_path, pdk_root, winding_metal=level, width_um=narrow)
+    assert not (tmp_path / "spiral.gds").exists()
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize(("level", "_", "width", "rule"), _ADJACENT_PAIRS)
+def test_via_landing_meets_adjacent_edge_enclosure(
+    tmp_path, pdk_root, shape, level, _, width, rule
+):
+    report, gds = _gen(
+        tmp_path, pdk_root, shape=shape, winding_metal=level, width_um=width
+    )
+    verdict = run_drc(gds, "sky130")
+    assert not [v["rule"] for v in verdict["violations"] if "enclosing" in v["rule"]]
+    assert_transcribed_rules_pass(verdict)
+    assert report["inductor"]["via_cuts_per_side"] == 2
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_innermost_leg_keeps_spacing_across_the_opening(tmp_path, pdk_root, shape):
+    params = {"width_um": 6.93, "spacing_um": 2.412, "turns": 1.0}
+    with pytest.raises(GenError, match="across the opening"):
+        _gen(tmp_path, pdk_root, "ihp-sg13cmos5l", outer_diameter_um=24.635, **params)
+    _, gds = _gen(
+        tmp_path, pdk_root, "ihp-sg13cmos5l", outer_diameter_um=25.614, **params
+    )
+    assert_transcribed_rules_pass(run_drc(gds, "sg13cmos5l"))
+
+
+def test_octagonal_innermost_end_never_touches_an_enclosing_corner(tmp_path, pdk_root):
+    # The innermost end met an enclosing 45-degree leg edge-on, a zero gap the
+    # trim search skipped, so the winding touched itself (met1.space.1 and
+    # met1.width.1); the end is now trimmed until it keeps spacing_um.
+    _, gds = _gen(
+        tmp_path,
+        pdk_root,
+        shape="octagonal",
+        winding_metal=2,
+        width_um=0.62,
+        spacing_um=0.295,
+        outer_diameter_um=67.905,
+        turns=9.75,
+    )
+    assert_transcribed_rules_pass(run_drc(gds, "sky130"))

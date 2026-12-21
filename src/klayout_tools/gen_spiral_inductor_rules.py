@@ -5,17 +5,24 @@ curated decks rather than restated here, so the generator and ``klt drc``
 cannot disagree: the metal and via layers come from the extraction deck's
 ``metals``/``vias`` ladder (``vias[i]`` joins ``metals[i]`` to
 ``metals[i + 1]``), the minima from the DRC deck's own ``width``/``space``/
-``enclosing`` rules, and the manufacturing grid from its ``ongrid`` rules.
-Pure lookups: no ``klayout`` import.
+``enclosing``/``enclosing_adjacent`` rules, and the manufacturing grid from
+its ``ongrid`` rules. Pure lookups: no ``klayout`` import.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .gen_spiral_inductor import SpiralRules, on_grid
+from .gen_spiral_inductor import SpiralRules, on_grid, snap_up, via_array_extent
 
 Metals = tuple[tuple[int, int], ...]
+
+#: Every check kind that bounds how far a metal must enclose a via cut. The
+#: landing is a centred square array, so its four margins are equal and an
+#: ``enclosing_adjacent`` rule (sky130's ``via.5a``/``m2.5``/``via2.5``/
+#: ``via3.5``: two adjacent edges both under the threshold) binds exactly
+#: like a plain ``enclosing`` rule of the same threshold.
+ENCLOSURE_CHECKS = ("enclosing", "enclosing_adjacent")
 
 
 def metal_ladder(family: str) -> tuple[Metals, Metals]:
@@ -57,11 +64,31 @@ def deck_rule(
     return max(matches, key=lambda match: match[1]) if matches else None
 
 
+def landing_enclosure(
+    family: str, layers: tuple[tuple[int, int], ...], via: tuple[int, int]
+) -> tuple[str, float]:
+    """``(rule id, um)`` of the largest enclosure any :data:`ENCLOSURE_CHECKS`
+    rule of ``family``'s DRC deck demands of ``via`` on any of ``layers``;
+    ``("", 0.0)`` when the deck declares none."""
+    from .decks import get_nominal_dbu
+
+    dbu = get_nominal_dbu(family)
+    found = [
+        rule
+        for layer in layers
+        for check in ENCLOSURE_CHECKS
+        if (rule := deck_rule(family, check, layer, via)) is not None
+    ]
+    rule_id, threshold = max(found, key=lambda rule: rule[1], default=("", 0))
+    return rule_id, threshold * dbu
+
+
 def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
     """Layers and via constants of a spiral winding on metal level
     ``winding`` whose underpass is the level directly below it. The via
-    landing's enclosure is the tighter of the two metals' own rules plus one
-    grid step, so a cut edge snapped to grid never dips under the rule."""
+    landing's enclosure is the largest of both metals' enclosure rules
+    (:func:`landing_enclosure`) plus one grid step, so a cut edge snapped to
+    grid never dips under the rule."""
     from .decks import get_nominal_dbu
     from .gen_layer_params import cut_fixed_size_um, mfg_grid_um
 
@@ -80,10 +107,7 @@ def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
         )
         or dbu
     )
-    enclosure = max(
-        (deck_rule(family, "enclosing", layer, via) or ("", 0))[1] * dbu
-        for layer in (winding_layer, underpass_layer)
-    )
+    _, enclosure = landing_enclosure(family, (winding_layer, underpass_layer), via)
     return SpiralRules(
         winding=winding_layer,
         underpass=underpass_layer,
@@ -148,4 +172,26 @@ def check_request(family: str, params: dict[str, Any]) -> tuple[SpiralRules, int
                 f"generator 'spiral_inductor': params.{name} {value:g} um must be "
                 f"a multiple of the {family} manufacturing grid, {grid:g} um"
             )
+    _check_landing_width(family, rules, width)
     return rules, winding, underpass
+
+
+def _check_landing_width(family: str, rules: SpiralRules, width: float) -> None:
+    """Refuse a ``width_um`` too narrow to enclose a 2x2 underpass via by the
+    binding enclosure rule on both metals, naming that rule."""
+    from .gen_base import GenError
+
+    rule_id, enclosure = landing_enclosure(
+        family, (rules.winding, rules.underpass), rules.via
+    )
+    needed = 2 * (via_array_extent(2, rules) + rules.via_enclosure_um)
+    if width + 1e-9 < needed:
+        binding = f", rule {rule_id}: {enclosure:g} um" if rule_id else ""
+        raise GenError(
+            f"generator 'spiral_inductor': params.width_um {width:g} cannot "
+            "enclose a 2x2 underpass via on both metals (cut "
+            f"{rules.via_cut_um:g} um, space {rules.via_space_um:g} um, "
+            f"enclosure {rules.via_enclosure_um:g} um including one grid step"
+            f"{binding}); use a width of at least "
+            f"{snap_up(needed, 2 * rules.grid_um):g} um"
+        )

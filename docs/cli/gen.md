@@ -2838,7 +2838,7 @@ Both terminals end on the cell's bottom edge (`y = 0`) and the cell's
 bounding box is exactly `outer_diameter_um` square. **sky130, gf180mcu,
 sg13g2 and sg13cmos5l** — every layer, minimum and grid is read from the
 family's own curated decks (the extraction deck's metal/via ladder and the
-DRC deck's `width`/`space`/`enclosing`/`ongrid` rules), and the documented
+DRC deck's `width`/`space`/`enclosing`/`enclosing_adjacent`/`ongrid` rules), and the documented
 defaults pass `klt drc --deck <family>` clean on all four, in both shapes.
 
 - `shape="square"` — the winding follows nested squares, each turn inset by
@@ -2854,8 +2854,10 @@ defaults pass `klt drc --deck <family>` clean on all four, in both shapes.
 `turns` counts quarter turns (`1.0` .. `16.0`, multiples of `0.25`): one leg
 of the winding is a quarter turn, so `3.0` ends on the innermost bottom leg
 and `3.75` ends heading down the innermost right-hand side. The last leg
-carries the via landing. Generation rejects a closed inner opening, a reversed
-leg, or a final leg too short to enclose a multi-cut landing.
+carries the via landing. Generation rejects a closed inner opening, an
+innermost leg closer than `spacing_um` to the turn across the opening (the
+leg before it must be at least `width_um + spacing_um` long), a reversed leg,
+or a final leg too short to enclose a multi-cut landing.
 
 **Winding, underpass and via.** `winding_metal`/`underpass_metal` are 1-based
 levels in the family's extraction-deck metal ladder (sky130 `li1` = 1 …
@@ -2863,9 +2865,17 @@ levels in the family's extraction-deck metal ladder (sky130 `li1` = 1 …
 top metal and the level directly below it. The two must be adjacent: one via
 layer joins them and no via stack is drawn. The landing is the largest
 `n × n` array of the deck's fixed-size cuts (its own `space` rule, enclosed
-by both metals' `enclosing` minimum plus one grid step) that fits inside the
+by the largest `enclosing` or `enclosing_adjacent` rule either metal declares
+for that via, plus one grid step) that fits inside the
 last leg, centred half a width from its end. Every landing requires at least
-2 × 2 cuts (`inductor.via_cuts_per_side`). The winding is
+2 × 2 cuts (`inductor.via_cuts_per_side`), so `width_um` must be at least
+`2 × (2 × 2 array half-side + enclosure)`; a narrower request is rejected
+before anything is written, naming the binding rule. The landing's four
+margins are equal, so a two-adjacent-edges rule binds like a plain one: on
+sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
+and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
+at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm. gf180mcu, sg13g2 and
+sg13cmos5l declare no such rule on these vias. The winding is
 **one closed outline** with every vertex on the manufacturing grid and every
 edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
 width differs from an axis leg's by at most one grid step. That is the
@@ -2922,7 +2932,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `outer_diameter_um` | double | `100.0` | Outer diameter, outer edge to outer edge (µm): the bounding-box side. Must be `> 0` and a multiple of the manufacturing grid. |
 | `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
 | `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm) and a multiple of the grid. |
-| `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`. Rejected when the innermost leg would be too short for the via landing. |
+| `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
@@ -2943,6 +2953,7 @@ The `inductor` object (present only for this generator):
 | `winding_area_um2`, `underpass_area_um2` | number | Drawn metal area of each (µm²). |
 | `inductance` | object | `method: "modified_wheeler"`, `value_nh`, `k1`, `k2`, `reference`, `assumptions[]`. |
 | `series_resistance` | object | `winding_sheet_resistance_ohm_per_sq`, `underpass_sheet_resistance_ohm_per_sq`, `winding_ohm`, `underpass_ohm`, `total_ohm`, `sheet_resistance_sources[]` (the tech LEFs read), `sheet_resistance_agrees[]`, `note`, `assumptions[]`. |
+| `mom` | object | Whether [`klt mom`](mom.md) with `compute_inductance: true` can solve this winding's L/R — see "Supported `klt mom` range" below. `compatible` (bool); `shortest_leg_um` (the shortest centreline leg, axis or 45°); `max_thickness_um` (`shortest_leg_um / 3`, the thickest film a stackup may give the winding metal); `thickness_um` (the winding metal's tech-LEF `THICKNESS`, the thickest reading, or `null` when the install declares none, in which case only the width enters the bar test); `width_deviation` (the largest relative width difference the solver measures, against its `0.01`); `issues[]` (one actionable sentence per failed test, empty when `compatible`). Each issue is also a top-level `warnings[]` entry. |
 
 #### Worked example: `klt mom` on a generated winding
 
@@ -2979,6 +2990,39 @@ few 1e-4 (the 45° legs' grid-rounded width), while the PEEC *partial*
 inductance has no current-return path and so sits below the closed-loop
 modified-Wheeler estimate: on this 100 µm, 2.75-turn octagonal winding,
 measured 0.777 nH against 0.816 nH and 4.0685 Ω against 4.0698 Ω.
+
+#### Supported `klt mom` range
+
+The PEEC path reads the winding as one constant-width trace and refuses it
+unless every leg is a bar and the width is constant. Generation applies the
+solver's own tests to the drawn outline and reports the result in
+`inductor.mom`, so a request outside the range is still drawn (it is
+DRC-clean and a valid layout) but carries a warning naming what to change:
+
+- **Bar-shaped legs.** Every centreline leg, the 45° corner legs included,
+  must be longer than `3 × max(leg width, film thickness)`. An octagonal
+  corner leg is `corner_cut_um × √2`, about 0.41 of the innermost turn's
+  shortest leg, so it is the octagon's more turns, smaller
+  `outer_diameter_um` or wider `width_um` that leave it outside: at the
+  sky130A defaults (`width_um` and `spacing_um` 5 µm) a 4-turn octagon needs
+  `outer_diameter_um ≥ 111.28` (at 100 µm its 10.35 µm corner legs are under
+  3 × 5.006 µm), while 3 turns and the 2.75-turn example above are inside.
+  Square windings only reach it through a very short innermost leg.
+- **Constant width.** Each 45° leg's sides are rounded up to the grid, which
+  widens it by up to `√2 × grid`; the solver allows 1 %. Octagonal windings
+  at least `√2 × grid / 0.01` wide always pass (0.71 µm on the 5 nm sky130
+  and gf180mcu grids, 0.15 µm on IHP's 1 nm grid); below that it depends on
+  the width (on a sky130 `met1` winding, `width_um` 0.63 µm draws 0.6364 µm
+  diagonals and fails, 0.64 µm passes),
+  and the warning names the next width that passes. Square windings have no
+  45° legs.
+- **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
+  winding metal as a second shape, which the solver refuses; solve the same
+  request without the marker.
+
+The tests are applied with the tech LEF's film thickness when the install
+declares one; a caller's stackup with a thicker film than
+`inductor.mom.max_thickness_um` is refused even when `compatible` is true.
 
 ### `asap7_finfet` (ASAP7 FinFET nFET/pFET, issue #2762)
 

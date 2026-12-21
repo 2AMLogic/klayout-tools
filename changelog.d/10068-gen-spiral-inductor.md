@@ -13,5 +13,10 @@
   `recognition_marker: true` draws sg13g2's `inductor2` marker, pins and
   device text from the deck, and `klt extract` then extracts the winding as a
   two-terminal `inductor`. DRC-clean under the curated `sky130`, `gf180mcu`,
-  `sg13g2` and `sg13cmos5l` decks in both shapes. See
-  `docs/cli/gen.md`.
+  `sg13g2` and `sg13cmos5l` decks in both shapes: the via landing is sized
+  against both metals' `enclosing` and `enclosing_adjacent` rules, and a width
+  too narrow for a 2x2 landing is rejected naming the binding rule. The
+  additive `inductor.mom` object says whether `klt mom`'s PEEC path can solve
+  the winding (bar-shaped legs, constant 45-degree width, one polygon), and a
+  winding outside that range carries a `warnings` entry saying what to
+  change. See `docs/cli/gen.md`.

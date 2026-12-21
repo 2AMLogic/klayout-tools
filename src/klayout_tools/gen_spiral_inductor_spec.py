@@ -27,7 +27,8 @@ from .gen_spiral_inductor import (
     TURNS_STEP,
     spiral_inductor_layout,
 )
-from .gen_spiral_inductor_model import inductor_report
+from .gen_spiral_inductor_model import inductor_report, lef_metal_names
+from .gen_spiral_inductor_mom import film_thickness_um, mom_report, mom_warnings
 from .gen_spiral_inductor_rules import check_request
 
 
@@ -192,6 +193,12 @@ def spiral_inductor_describe(
         )
     if params["recognition_marker"]:
         notes.append(_recognition_params(family)["note"])
+    libs_ref = pdk_info["assets"].get("libs_ref")
+    inductor = inductor_report(
+        params, layout, rules, family, winding, underpass, libs_ref
+    )
+    thickness = film_thickness_um(libs_ref, lef_metal_names(family)[winding - 1])
+    inductor["mom"] = mom_report(params, layout, rules.grid_um, thickness)
     return {
         "device_count": 1,
         "ports": [
@@ -204,16 +211,8 @@ def spiral_inductor_describe(
             "snapped_to_grid": False,
             "notes": notes,
         },
-        "warnings": [],
-        "inductor": inductor_report(
-            params,
-            layout,
-            rules,
-            family,
-            winding,
-            underpass,
-            pdk_info["assets"].get("libs_ref"),
-        ),
+        "warnings": mom_warnings(inductor["mom"]),
+        "inductor": inductor,
     }
 
 

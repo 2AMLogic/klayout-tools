@@ -270,7 +270,7 @@ def _inside(point: Point, polygon: list[Point]) -> bool:
 def min_facing_gap(polygon: list[Point], only: tuple[int, ...] | None = None) -> float:
     """Narrowest gap of empty space between two non-adjacent edges of a
     closed outline -- what a same-layer spacing check measures across a notch
-    -- or ``-1.0`` if two edges cross. Edges whose closest approach runs
+    -- or ``-1.0`` if two edges cross or touch. Edges whose closest approach runs
     through the outline itself (across a convex corner) do not face. ``only``
     restricts the first edge of each pair to those indices."""
     n = len(polygon)
@@ -297,6 +297,8 @@ def min_facing_gap(polygon: list[Point], only: tuple[int, ...] | None = None) ->
             ):
                 return -1.0
             p, q = _closest_approach(a, b, c, d)
+            if math.dist(p, q) <= 1e-9 and not {a, b} & {c, d}:
+                return -1.0  # edges that share no vertex touch
             mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
             if (
                 math.dist(p, q) < best
@@ -375,11 +377,14 @@ def spiral_inductor_layout(
     inner = diameter - 2 * (width_steps + (turns - 1) * pitch)
     legs = round(turns * 4)
     lengths = [(side - pitch * (i // 2)) * grid for i in range(legs)]
-    if inner <= 0 or lengths[-1] <= 0:
+    # lengths[-2] is the centreline gap between the last leg and the turn
+    # across the opening, which must be a full pitch to keep spacing_um.
+    if inner <= 0 or lengths[-1] <= 0 or lengths[-2] < pitch * grid - 1e-9:
         raise GenError(
             f"generator 'spiral_inductor': params.turns {turns:g} leaves no room "
-            "for the inner opening or final leg; use fewer turns or a larger "
-            "outer_diameter_um"
+            "for the inner opening or final leg (the innermost leg must keep "
+            "spacing_um from the turn across the opening); use fewer turns or a "
+            "larger outer_diameter_um"
         )
     lead = width / 2.0
     lengths[0] += lead

@@ -577,6 +577,7 @@
         "klayout_tools.gen_spec",
         "klayout_tools.gen_spiral_inductor",
         "klayout_tools.gen_spiral_inductor_model",
+        "klayout_tools.gen_spiral_inductor_mom",
         "klayout_tools.gen_spiral_inductor_rules",
         "klayout_tools.gen_spiral_inductor_spec",
         "klayout_tools.gen_voltage_flavor"

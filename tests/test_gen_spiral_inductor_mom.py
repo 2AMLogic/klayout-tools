@@ -1,0 +1,188 @@
+"""``klt mom`` on generated spiral windings (issue #10068).
+
+The response's ``inductor.mom`` block says at generation time whether the
+native PEEC path can solve the winding's L/R; these tests hold it to the
+solver itself at both edges of the supported range -- the bar-shaped-leg
+limit and the 45-degree width tolerance -- so a winding reported compatible
+solves and one reported outside the range is refused, with a warning that
+says what to change. The end-to-end tests need ``klt_mom_native``
+(``uv sync --extra dev --group mom``); CI's native-engine leg runs them.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+import pytest
+
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools.gen_spiral_inductor import SHAPES
+from klayout_tools.gen_spiral_inductor_mom import (
+    MIN_BAR_ASPECT_RATIO,
+    WIDTH_TOL,
+    diagonal_width_um,
+    min_octagonal_width_um,
+)
+from test_gen_spiral_inductor import _gen, _write_tech_lef
+from test_gen_spiral_inductor import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
+
+#: Octagonal 4-turn windings either side of the bar limit: the documented
+#: default (100 um, whose 45-degree corner legs are 10.35 um for a 5.006 um
+#: width) and one grid step on each side of where they reach 3x the width.
+_BAR_EDGE = [(111.275, False), (111.28, True)]
+
+#: Octagonal met1 windings either side of the 45-degree width tolerance.
+_WIDTH_EDGE = [(0.63, False), (0.64, True)]
+
+#: The winding layer and a representative film thickness (um) per level.
+_FILMS = {6: ("72/20", 1.26), 2: ("68/20", 0.36)}
+
+
+def _solve(tmp_path, gds, level):
+    pytest.importorskip(
+        "klt_mom_native",
+        reason="klt_mom_native is not built -- run `uv sync --extra dev --group mom`",
+    )
+    from klayout_tools.mom import MomError, run_mom
+
+    layer, thickness = _FILMS[level]
+    spec = tmp_path / "winding.mom.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "background_permittivity": 4.0,
+                "panel_size_um": 10.0,
+                "compute_inductance": True,
+                "stackup": [
+                    {
+                        "layer": layer,
+                        "conductor": "winding",
+                        "z0_um": 11.0,
+                        "z1_um": 11.0 + thickness,
+                        "conductivity_S_per_m": 1.0 / (0.0285 * thickness * 1e-6),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        return run_mom(gds, str(spec))
+    except MomError as error:
+        return error
+
+
+def _assert_agrees(report, result):
+    mom = report["inductor"]["mom"]
+    if mom["compatible"]:
+        assert report["warnings"] == [] and mom["issues"] == []
+        assert not isinstance(result, Exception), result
+        assert result["inductance_matrix_nh"][0][0] > 0.0
+    else:
+        assert isinstance(result, Exception)
+        assert "not a supported series winding" in str(result)
+        assert len(report["warnings"]) == len(mom["issues"]) >= 1
+        assert all("klt mom cannot solve" in w for w in report["warnings"])
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_mom_solves_the_generated_winding_as_one_trace(tmp_path, pdk_root, shape):
+    report, gds = _gen(tmp_path, pdk_root, shape=shape)
+    inductor = report["inductor"]
+    assert inductor["mom"]["compatible"] is True
+    result = _solve(tmp_path, gds, 6)
+    _assert_agrees(report, result)
+    assert result["conductors"] == ["winding"]
+    assert math.isfinite(result["inductance_matrix_nh"][0][0])
+    assert result["resistance_ohm"][0] == pytest.approx(
+        0.0285 * inductor["centreline_length_um"] / 5.0, rel=1e-3
+    )
+
+
+@pytest.mark.parametrize(("diameter", "compatible"), _BAR_EDGE)
+def test_bar_limit_boundary_matches_the_solver(
+    tmp_path, pdk_root, diameter, compatible
+):
+    report, gds = _gen(
+        tmp_path, pdk_root, shape="octagonal", turns=4.0, outer_diameter_um=diameter
+    )
+    mom = report["inductor"]["mom"]
+    assert mom["compatible"] is compatible
+    limit = MIN_BAR_ASPECT_RATIO * diagonal_width_um(5.0, 0.005)
+    assert (mom["shortest_leg_um"] > limit + 1e-6) is compatible
+    _assert_agrees(report, _solve(tmp_path, gds, 6))
+
+
+@pytest.mark.parametrize(("width", "compatible"), _WIDTH_EDGE)
+def test_width_tolerance_boundary_matches_the_solver(
+    tmp_path, pdk_root, width, compatible
+):
+    report, gds = _gen(
+        tmp_path, pdk_root, shape="octagonal", winding_metal=2, width_um=width
+    )
+    mom = report["inductor"]["mom"]
+    assert mom["compatible"] is compatible
+    assert (mom["width_deviation"] < WIDTH_TOL) is compatible
+    _assert_agrees(report, _solve(tmp_path, gds, 2))
+
+
+@pytest.mark.parametrize(
+    ("params", "advice"),
+    [
+        ({"shape": "octagonal", "turns": 4.0}, "not bar-shaped; use a larger"),
+        (
+            {"shape": "octagonal", "winding_metal": 2, "width_um": 0.63},
+            "1% constant-width tolerance; use width_um >= 0.64 um",
+        ),
+    ],
+)
+def test_outside_the_range_warns_with_what_to_change(
+    tmp_path, pdk_root, params, advice
+):
+    report, _ = _gen(tmp_path, pdk_root, **params)
+    assert report["inductor"]["mom"]["compatible"] is False
+    assert len(report["warnings"]) == 1 and advice in report["warnings"][0]
+
+
+def test_recognition_marker_is_outside_the_range(tmp_path, pdk_root):
+    report, _ = _gen(tmp_path, pdk_root, "ihp-sg13g2", recognition_marker=True)
+    assert report["inductor"]["mom"]["compatible"] is False
+    assert "recognition_marker false" in report["warnings"][0]
+
+
+def test_bar_test_reads_the_winding_film_thickness(tmp_path, pdk_root):
+    report, _ = _gen(tmp_path, pdk_root, shape="octagonal", turns=2.75)
+    mom = report["inductor"]["mom"]
+    assert mom["thickness_um"] is None
+    assert mom["max_thickness_um"] == pytest.approx(
+        mom["shortest_leg_um"] / MIN_BAR_ASPECT_RATIO
+    )
+    film = math.floor(mom["max_thickness_um"]) + 1.0
+    _write_tech_lef(
+        pdk_root,
+        "sky130A/libs.ref/sky130_fd_sc_hd/techlef/a__nom.tlef",
+        [("met5", 0.0285)],
+    )
+    lef = pdk_root / "sky130A/libs.ref/sky130_fd_sc_hd/techlef/a__nom.tlef"
+    lef.write_text(
+        lef.read_text().replace("THICKNESS 1.0", f"THICKNESS {film}"), "utf-8"
+    )
+    thick, _ = _gen(tmp_path, pdk_root, shape="octagonal", turns=2.75)
+    assert thick["inductor"]["mom"]["thickness_um"] == film
+    assert thick["inductor"]["mom"]["compatible"] is False
+    assert f"film thickness {film:g} um" in thick["warnings"][0]
+
+
+def test_min_octagonal_width_is_the_first_width_within_tolerance():
+    assert min_octagonal_width_um(0.63, 0.005) == pytest.approx(0.64)
+    for steps in range(14, 200):
+        width = steps * 0.01
+        found = min_octagonal_width_um(width, 0.005)
+        assert found >= width - 1e-9
+        assert diagonal_width_um(found, 0.005) - found < WIDTH_TOL * found
+    # Every width from sqrt(2) * grid / WIDTH_TOL up is within tolerance.
+    for width in (0.72, 1.0, 5.0):
+        assert min_octagonal_width_um(width, 0.005) == pytest.approx(width)
