@@ -30,10 +30,12 @@ HEARTBEAT_INTERVAL_S = 30.0
 
 _active: StageTimer | None = None
 
-# What opening a stage displaces and closing it restores: the enclosing
-# stage's name and start, the child credit it has accumulated so far, and
-# its ``stage_count`` reading.
-_Saved = tuple[str | None, float, float, tuple[int, int, str] | None]
+# Publish the stage name, start and count as one immutable snapshot so the
+# heartbeat can read them together while the extraction thread advances.
+_Count = tuple[int, int, str]
+_Stage = tuple[str, float, _Count | None]
+# Opening a stage saves the enclosing snapshot and its accumulated child time.
+_Saved = tuple[_Stage | None, float]
 
 
 class StageTimer:
@@ -55,13 +57,11 @@ class StageTimer:
         self._heartbeat_s = heartbeat_s
         self._t0 = time.monotonic()
         self._stages: dict[str, float] = {}
-        self._current: str | None = None
-        self._current_t0 = 0.0
+        self._current: _Stage | None = None
         # Wall seconds already credited to stages nested inside the open one;
         # subtracted on close so a parent reports exclusive time (issue #5716).
         self._child_seconds = 0.0
-        self._count: tuple[int, int, str] | None = None
-        self._cursor: tuple[str, _Saved] | None = None
+        self._cursor: _Saved | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -77,20 +77,23 @@ class StageTimer:
     def _elapsed(self) -> float:
         return time.monotonic() - self._t0
 
-    def _count_suffix(self) -> str:
-        if self._count is None:
+    @staticmethod
+    def _count_suffix(count: _Count | None) -> str:
+        if count is None:
             return ""
-        done, total, unit = self._count
+        done, total, unit = count
         return f" -- {done}/{total} {unit}"
 
     def _heartbeat(self) -> None:
         while not self._stop.wait(self._heartbeat_s):
-            name = self._current
-            if name is not None:
+            current = self._current
+            if current is not None:
+                name, started, count = current
+                now = time.monotonic()
                 self._emit(
                     f"{name} still running "
-                    f"({time.monotonic() - self._current_t0:.0f}s in stage, "
-                    f"{self._elapsed():.0f}s total){self._count_suffix()}"
+                    f"({now - started:.0f}s in stage, "
+                    f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
                 )
 
     def start(self) -> None:
@@ -106,27 +109,23 @@ class StageTimer:
             self._thread.join(timeout=1.0)
             self._thread = None
         if self._cursor is not None:
-            self._close(*self._cursor)
+            self._close(self._cursor)
             self._cursor = None
 
-    def _open(self, name: str, note: str | None) -> _Saved:
-        saved: _Saved = (
-            self._current,
-            self._current_t0,
-            self._child_seconds,
-            self._count,
-        )
-        self._current, self._current_t0 = name, time.monotonic()
+    def _open(self, name: str, note: str | None, count: _Count | None) -> _Saved:
+        saved = (self._current, self._child_seconds)
+        self._current = (name, time.monotonic(), count)
         self._child_seconds = 0.0
-        self._count = None
         if self._narrate_stages:
             suffix = f" -- {note}" if note else ""
             self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
         return saved
 
-    def _close(self, name: str, saved: _Saved) -> None:
-        previous, previous_t0, previous_child, previous_count = saved
-        took = time.monotonic() - self._current_t0
+    def _close(self, saved: _Saved) -> None:
+        previous, previous_child = saved
+        assert self._current is not None
+        name, started, count = self._current
+        took = time.monotonic() - started
         # Exclusive time: a nested stage's seconds belong to the nested
         # stage alone, so sum(stages) never exceeds the wall total.
         exclusive = max(took - self._child_seconds, 0.0)
@@ -134,36 +133,41 @@ class StageTimer:
         if self._narrate_stages:
             self._emit(
                 f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
-                f"{self._count_suffix()}"
+                f"{self._count_suffix(count)}"
             )
-        self._count = previous_count
-        self._current, self._current_t0 = previous, previous_t0
+        self._current = previous
         self._child_seconds = previous_child + took
 
     @contextlib.contextmanager
-    def stage(self, name: str, *, note: str | None = None) -> Iterator[None]:
+    def stage(
+        self, name: str, *, note: str | None = None, count: _Count | None = None
+    ) -> Iterator[None]:
+        """Open a nested stage, optionally with an initial progress count."""
+        # Each context owns its own cursor. An advance inside this context
+        # cannot close an enclosing advanced stage, even with the same name.
         cursor_at_entry = self._cursor
-        saved = self._open(name, note)
+        self._cursor = None
+        saved = self._open(name, note, count)
         try:
             yield
         finally:
-            if self._cursor is not None and self._cursor is not cursor_at_entry:
-                self._close(*self._cursor)
+            if self._cursor is not None:
+                self._close(self._cursor)
             self._cursor = cursor_at_entry
-            self._close(name, saved)
+            self._close(saved)
 
     def advance(self, name: str, *, note: str | None = None) -> None:
         """Make ``name`` the current stage without a ``with`` block.
 
-        The stage an earlier :meth:`advance` opened closes first, provided it
-        is still the current one. The new stage then runs until the next
+        The stage an earlier :meth:`advance` opened in this context closes
+        first. The new stage then runs until the next
         :meth:`advance` or, failing that, until the ``stage()`` block it was
         opened inside exits, which closes it; :meth:`close` closes one left
         open at the top level. Timed like any nested stage (issue #10075).
         """
-        if self._cursor is not None and self._cursor[0] == self._current:
-            self._close(*self._cursor)
-        self._cursor = (name, self._open(name, note))
+        if self._cursor is not None:
+            self._close(self._cursor)
+        self._cursor = self._open(name, note, None)
 
     def stage_count(self, done: int, total: int, *, unit: str) -> None:
         """Record ``done`` of ``total`` ``unit`` for the open stage.
@@ -172,7 +176,9 @@ class StageTimer:
         with ``-- done/total unit``. Prints nothing itself, so a loop can call
         it once per item without a line per item (issue #10075).
         """
-        self._count = (done, total, unit)
+        if self._current is not None:
+            name, started, _ = self._current
+            self._current = (name, started, (done, total, unit))
 
     def report(self) -> dict[str, Any]:
         """The envelope's ``timing`` object.
@@ -231,19 +237,22 @@ def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]
 
 
 @contextlib.contextmanager
-def stage(name: str, *, note: str | None = None) -> Iterator[None]:
+def stage(
+    name: str, *, note: str | None = None, count: _Count | None = None
+) -> Iterator[None]:
     """Open stage ``name`` on the active timer; a no-op without one.
 
     ``note`` is appended to the narrated ``started`` line only (issue #8469):
     for a stage that holds the interpreter lock until it returns, so the
     heartbeat thread cannot print meanwhile, it tells the caller the silence
     is expected rather than a hang. Silent in ``"heartbeat"`` mode.
+    ``count`` supplies the initial (done, total, unit) reading on entry.
     """
     timer = _active
     if timer is None:
         yield
         return
-    with timer.stage(name, note=note):
+    with timer.stage(name, note=note, count=count):
         yield
 
 

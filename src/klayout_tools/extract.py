@@ -6746,13 +6746,11 @@ def _extract_netlist(
         )
     )
 
-    # `--abstract-cells` (issue #620): wire every abstracted instance in as a
-    # black-box `kdb.SubCircuit` while `l2n`/`netlist` are still the *live*
-    # objects `l2n.probe_net()` and `Circuit.create_subcircuit()` need, and
-    # *before* `make_top_level_pins()`/the purge passes below -- connecting a
-    # subcircuit pin to a net is what keeps an abstracted cell's own routing
-    # stub from being purged as floating. See `_wire_abstract_cells`'s
-    # docstring for the full contract.
+    # `--abstract-cells` (issue #620): wire instances as black-box
+    # `kdb.SubCircuit`s while `l2n` and `netlist` are live for `l2n.probe_net()`
+    # and `Circuit.create_subcircuit()`, before `make_top_level_pins()`/purge.
+    # Binding a subcircuit pin prevents its routing stub from being purged
+    # as floating. See the `_wire_abstract_cells` docstring.
     abstracted_cells: list[dict[str, Any]] = []
     open_abstract_nets: list[kdb.Net] = []
     if abstract_instances:
@@ -6765,7 +6763,9 @@ def _extract_netlist(
             (f"metal{index}", region) for index, region in enumerate(metals)
         ] + [("poly", poly), ("nwell", nwell), ("tap", tap)]
         probe_layers.extend(poly_probes)
-        with stage("abstract_cell_wiring"):
+        with stage(
+            "abstract_cell_wiring", count=(0, len(abstract_instances), "instances")
+        ):
             abstracted_cells, abstract_cell_warnings, open_abstract_nets = (
                 _wire_abstract_cells(
                     layout,

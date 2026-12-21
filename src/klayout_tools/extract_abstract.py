@@ -1784,7 +1784,6 @@ def _wire_abstract_cells(
     for cell_index, trans in instances:
         grouped.setdefault(cell_index, []).append(trans)
 
-    stage_count(0, len(instances), unit="instances")
     report: list[dict[str, Any]] = []
     warnings: list[str] = []
     unresolved: list[kdb.Net] = []

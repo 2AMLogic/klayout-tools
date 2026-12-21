@@ -10,10 +10,13 @@ A stage opened with `advance` has no `with` block: it runs until the next
 from __future__ import annotations
 
 import io
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
+import klayout_tools.extract_progress as progress_module
 from klayout_tools.extract_progress import (
     StageTimer,
     active_timer,
@@ -87,6 +90,27 @@ def test_with_stage_nested_inside_an_advanced_stage_leaves_it_current():
     assert _reconciles(timer)
 
 
+def test_advance_inside_same_named_context_preserves_enclosing_advanced_stage(
+    monkeypatch,
+):
+    now = 1000.0
+    monkeypatch.setattr(progress_module, "time", SimpleNamespace(monotonic=lambda: now))
+    timer = StageTimer()
+    with active_timer(timer):
+        advance("scan")
+        now += 1
+        with stage("scan"):
+            now += 1
+            advance("detail")
+            now += 1
+        now += 1
+    assert timer.report() == {
+        "stages": {"scan": 3.0, "detail": 1.0},
+        "total_seconds": 4.0,
+        "unattributed_seconds": 0.0,
+    }
+
+
 def test_advanced_stage_closes_cleanly_when_the_enclosing_stage_raises():
     stream = io.StringIO()
     timer = StageTimer(progress=True, stream=stream)
@@ -139,6 +163,54 @@ def test_heartbeat_and_finished_line_carry_the_open_stage_count():
     assert lines[-1].endswith(" -- 3/3 instances")
     beats = lines[1:-1]
     assert beats and all(line.endswith(" -- 0/3 instances") for line in beats)
+
+
+def test_heartbeat_uses_one_stage_snapshot_across_a_transition(monkeypatch):
+    now = 1000.0
+    paused = threading.Event()
+    resume = threading.Event()
+    emitted = threading.Event()
+
+    def monotonic():
+        sampled = now
+        if (
+            threading.current_thread().name == "klt-extract-heartbeat"
+            and not paused.is_set()
+        ):
+            paused.set()
+            assert resume.wait(timeout=5)
+        return sampled
+
+    monkeypatch.setattr(progress_module, "time", SimpleNamespace(monotonic=monotonic))
+    stream = io.StringIO()
+    timer = StageTimer(progress="heartbeat", stream=stream, heartbeat_s=0.01)
+    real_emit = timer._emit
+
+    def emit(message):
+        real_emit(message)
+        emitted.set()
+
+    monkeypatch.setattr(timer, "_emit", emit)
+    try:
+        with timer.stage("netlist_postprocess"):
+            timer.stage_count(2, 3, unit="regions")
+            now += 1
+            timer.start()
+            assert paused.wait(timeout=5)
+            # The heartbeat has read the stage and is paused in its clock
+            # read. Change both the stage start and the count before it emits.
+            now += 4
+            with timer.stage("abstract_cell_wiring"):
+                timer.stage_count(0, 5, unit="instances")
+                resume.set()
+                assert emitted.wait(timeout=5)
+    finally:
+        resume.set()
+        timer.close()
+    assert stream.getvalue().splitlines()[0] == (
+        "klt extract: netlist_postprocess still running "
+        "(1s in stage, 1s total) -- 2/3 regions"
+    )
 
 
 def test_heartbeat_only_mode_carries_counts_and_a_fast_run_stays_quiet():

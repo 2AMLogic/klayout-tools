@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 import klayout.db as kdb
 import pytest
 
+import klayout_tools.extract as extract_module
 import klayout_tools.extract_abstract as abstract_module
 import klayout_tools.extract_progress as progress_module
 from klayout_tools.cli import main
@@ -86,13 +88,13 @@ def _only(lines: list[str], fragment: str) -> tuple[int, str]:
 
 def _counts(stderr: str) -> list[tuple[int, int]]:
     """``(done, total)`` of every ``abstract_cell_wiring`` heartbeat."""
-    return [
-        (int(done), int(total))
-        for done, total in re.findall(
-            r"abstract_cell_wiring still running .* -- (\d+)/(\d+) instances",
-            stderr,
-        )
-    ]
+    counts = []
+    for line in stderr.splitlines():
+        if "abstract_cell_wiring still running" in line:
+            match = re.search(r" -- (\d+)/(\d+) instances$", line)
+            assert match is not None, line
+            counts.append((int(match[1]), int(match[2])))
+    return counts
 
 
 def _reconciles(timing: dict) -> bool:
@@ -153,8 +155,43 @@ def test_sub_stages_without_abstract_cells_carry_no_wiring_stage(tmp_path):
 def test_wiring_heartbeat_reports_monotonic_counts_across_cell_types(
     tmp_path, monkeypatch, capsys
 ):
+    grouping_started = threading.Event()
+    grouping_heartbeat = threading.Event()
+
+    class GroupingHeartbeat(_FastHeartbeat):
+        def _emit(self, message):
+            super()._emit(message)
+            if (
+                grouping_started.is_set()
+                and "abstract_cell_wiring still running" in message
+            ):
+                grouping_heartbeat.set()
+
+    class PausedPlacements(list):
+        def __iter__(self):
+            # The helper's first iteration groups placements by cell type.
+            # Hold it there until a heartbeat has actually been printed.
+            grouping_started.set()
+            assert grouping_heartbeat.wait(timeout=5)
+            return super().__iter__()
+
+    real_wire = extract_module._wire_abstract_cells
+
+    def wire(layout, deck, l2n, netlist, top_circuit, instances, *args, **kwargs):
+        return real_wire(
+            layout,
+            deck,
+            l2n,
+            netlist,
+            top_circuit,
+            PausedPlacements(instances),
+            *args,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(extract_module, "_wire_abstract_cells", wire)
     monkeypatch.setattr(abstract_module, "_probe_abstract_pin_net", _slow_probe(0.03))
-    monkeypatch.setattr(progress_module, "StageTimer", _FastHeartbeat)
+    monkeypatch.setattr(progress_module, "StageTimer", GroupingHeartbeat)
     path = _write_abstract_fixture(tmp_path)
     result = run_extract(
         path, "sky130", abstract_cell_patterns=_PATTERNS, progress="heartbeat"
