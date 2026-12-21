@@ -6,7 +6,7 @@ Epic #153, following the layout-vs-schematic pattern
 [`klt extract`](extract.md) established for extraction.
 
 ```
-klt lvs <request> [--expect-deck-hash <hash>] [-o <report.json[.gz]>] [--markers <markers.lyrdb>] [--format text|json]
+klt lvs <request> [--expect-deck-hash <hash>] [-o <report.json[.gz]>] [--markers <markers.lyrdb>] [--backend local|batch] [--batch-timeout-s <s>] [--wait-for-capacity <s>] [--batch-root <dir>] [--batch-include <glob>] [--batch-exclude <glob>] [--format text|json]
 klt lvs --check <report.json> [--layout <path>] [--reference <path>] [--pin-order-file <INDEX=PATH>] [--skip-external-pin-order] [--rerun] [--format text|json]
 ```
 
@@ -85,6 +85,14 @@ cleanly.
   `layout.netlist` compare. An unwritable `PATH` is a clean error (exit 1).
   Rejected with `--check`. Off by default — see "`net.merged` / `net.split`:
   layout locations and `--markers`" below.
+- `--backend` — `local` (default) or `batch` (issue #10076): send a fresh
+  `layout.file` compare to the batch runner instead of extracting here, for
+  the inline extraction that outlives a session. With `--batch-timeout-s`,
+  `--wait-for-capacity`, `--batch-root`, `--batch-include` and
+  `--batch-exclude`, and refused with `--check`. The collected report binds
+  `provenance.input.content_hash` to the original stream, so
+  `klt lvs --check` and `klt signoff` verify it with no intermediate SPICE
+  to commit — see "Batch backend" below.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -4812,6 +4820,187 @@ klt lvs request.json \
 - Rejected with `--check`, which re-verifies the committed report's own
   recorded deck hash instead.
 
+## Batch backend
+
+`--backend batch` runs one `layout.file` compare on the batch runner (issue
+#10076) through the same S3 job contract and transport as
+[`klt drc --backend batch`](drc.md#batch-backend) and `klt extract
+--backend batch`: the same `KLT_BATCH_PROVISION_SCRIPT` /
+`KLT_BATCH_JOB_BUCKET` / `KLT_BATCH_REGION` / `KLT_BATCH_PROFILE` /
+`batch-fleet.env` resolution and the same runner-version preflight. It is
+for the compare whose inline extraction outlives a session: a routed block
+abstracted against its gate-level netlist, the shape
+[`layout.abstract_cells`](#mixed-level-lvs-a-transistor-level-region-plus-black-box-cells-layoutabstract_cells-issue-2853)
+and ["Digital gate-level LVS"](#digital-gate-level-lvs-referenceform--gate-level-verilog-issue-1336)
+describe.
+
+```bash
+klt lvs lvs.json --backend batch --format json -o lvs-report.json
+klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
+```
+
+- **Host default.** `--backend` > `$KLT_LVS_BACKEND` > `local`. A dedicated
+  variable, not `$KLT_SIM_BACKEND`. `--backend local`, or no backend set, is
+  byte-identical to a run before this flag existed.
+- **The shape it carries.** The inline-extraction `layout.file` form — with
+  or without `layout.abstract_cells`, `layout.abstract_cell_lef` and
+  `layout.abstract_cell_pins` — against a `reference.form:
+  "gate-level-verilog"` reference, on engine `"klayout"`. `layout.netlist`,
+  `engine: "netgen"` / `"klayout-runset"` (with `--deck-file` /
+  `--deck-var`), and every other `reference.form` are refused before any S3
+  write, naming the field: their compare is short, or writes its own
+  scratch files. Run those with `--backend local`.
+- **One compare per job.** `--check` (with or without `--rerun`), `--layout`
+  and `--reference` run on this host; with an explicit `--backend batch`,
+  `--check` is refused (exit `1`).
+- **What is uploaded.** The git-tracked files under the layout's checkout
+  (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`, as for
+  `klt extract`; capped at 64 MiB uncompressed) plus a generated
+  `request.json`: the caller's [request](#request) field for field, every
+  input path made root-relative, executed on the runner as
+  `klt lvs request.json` with `KLT_LVS_BACKEND=local` (no recursion).
+  `layout.file`, `layout.def_pins`, `layout.abstract_cell_lef`,
+  `reference.netlist` and `reference.pin_order_files` must be tracked files
+  under the root, so the runner has them where the request says. So must
+  every file a pin-order library pulls in through `.include` / `.inc`
+  (resolved as a local run resolves them, nested ones too): one that is
+  untracked, outside the root or left out by `--batch-exclude` is refused
+  before any S3 write, since the runner would pin a smaller closure than a
+  local run does. A `$VAR` or missing include is recorded unhashed on both
+  routes. `--deck` and `--omit-mismatches` travel as `layout.deck` /
+  `omit_mismatches`.
+  `--expect-deck-hash` is asserted on this host, against the collected
+  report's own `provenance.deck.content_hash`.
+- **Request errors are the local ones.** `request.reference` must be an
+  object, `request.reference.netlist` and `request.layout.deck` are
+  required, and `reference.pin_order_files` is a non-empty list of path
+  strings (a bare string is an error there, though not for
+  `layout.abstract_cell_lef`): each is exit `1` with the message a local run
+  gives, before any S3 write. So is every option the local request parser
+  refuses for this request shape, because that parser runs on this host
+  first: `reference.source_cards` on a `gate-level-verilog` reference,
+  `options.compare_mos_flavour` without a `subckt-call` reference,
+  `options.normalize_stacks` or `options.finfet_bulk` without a FinFET
+  `layout.deck`, and `layout.abstract_cell_lef` with no
+  `layout.abstract_cells` to use it. None of them uploads a tree or starts a
+  worker. An explicit `--progress` / `--no-progress` is
+  passed to the runner's `klt lvs`, so its stage lines reach
+  `environment.remote.stderr_tail`; without either, the runner's default
+  applies.
+- **Refused before any S3 write.** `reference.pdk_root` (the runner resolves
+  its own PDK install; name `reference.pdk` to pick its variant) and
+  `options.keep_extracted` (its netlist would be written under the runner's
+  scratch tree, and the report binds the original stream, so no intermediate
+  SPICE is needed). `reference.library` needs `reference.pdk` on the batch
+  path — it selects the runner image's PDK variant, whose own install
+  resolves the library — while a pin-order library tracked in the checkout
+  goes through `reference.pin_order_files` and needs no PDK at all.
+  Supply at least one of those pin-order sources. Batch also checks the
+  engine-specific options before upload and rejects `options.runset_timeout_s`,
+  `options.klayout_binary` and `options.abstract_cell_name_binding`. A field
+  the collected report would not echo as requested is refused too, since the
+  report could not be bound to it (see "The input chain is checked at
+  collection"): `hints.constant_nets` and `hints.equivalent_pins` (echoed only
+  as applied), `hints.same_nets` (echoed as resolved net names),
+  `hints.short_nets`, `hints.layout_short_nets`, `deck_file` and `deck_vars`
+  (not echoed). `layout.top` and `reference.top` are required: a report
+  records the resolved top, not whether it was named.
+- **What comes back.** The runner's report becomes this run's report, with
+  its provenance bound to your checkout. The runner extracts the tree into a
+  git-less scratch directory, so its own `layout` / `reference` envelopes
+  and pin-order paths would name nowhere a verifying host can resolve; they
+  are rebuilt here, from the very files that were staged, into the
+  `{path, scope}` forms a local run writes. The collected report therefore
+  equals a local run's field for field, plus `environment.remote` (`job_id`,
+  `state`, instance, `timeout_s`, `capacity_wait_s`, `job_ceiling`,
+  `stderr_tail`). In particular `provenance.input.content_hash` is the digest
+  of the stream that was uploaded, with role `layout`, beside the
+  `environment.reference_sha256` and `provenance.deck` bindings. `-o` writes
+  the collected report on this host, and the exit code is recomputed from
+  the report: `0` / `3` / `4` mean what they mean locally (the runner treats
+  `3` and `4` as finished verdicts). `power_connectivity` is the runner's
+  own verdict block, findings and all, and still never moves the exit code.
+- **The input chain is checked at collection.** The digests of the uploaded
+  bytes — read back from the archive, not from the checkout — must be the
+  report's `provenance.input.content_hash` (role `layout`),
+  `environment.layout_sha256`, `environment.reference_sha256` and the
+  `sha256` of every staged pin-order source, and each staged include of a
+  pin-order library must appear in that source's `includes` with its staged
+  digest. Each requested PDK library must have a named source record with a
+  `$PDK_ROOT/` file path and SHA-256 digest, including when the request also
+  supplies tracked pin-order files. `provenance.deck` must name the requested
+  `layout.deck` and carry a `content_hash` that `--check` can verify, so a
+  report without it is not evidence. The report's whole request-side echo
+  must also be the staged request's: the `options` block key for key,
+  `top` (exact) and `reference_top` (case-insensitive, as the comparer looks
+  circuits up), `reference_conversion`, `parameter_tolerance`,
+  `mismatches_omitted`, `engine`, the `layout` echoes (`abstract_cells`,
+  `abstract_cell_lef`, `abstract_cell_pins`, `def_pins`, `def_net_names`,
+  `label_layers`, `join_same_named_nets`, `ignore_devices_in_cells`,
+  `layout_conversion` and the pin options `top_cell_pins`, `declared_pins`,
+  `pin_source_cells`, `rename_declared_pins`, `label_scope`) and the passed
+  `provenance.deck` options. The expected values are built from the staged
+  request with the local option parser and the report writer's own echo
+  builders, so they are what a genuine report carries; the LEF, DEF and
+  pin-order files are the root-relative paths that were uploaded, and an echo
+  the request did not give must be absent. The digests cannot tell two
+  requests over the same bytes apart: the same stream compares `match` plain
+  and `mismatch` under `options.flatten_layout`, and a power finding becomes
+  `unchecked` under `options.power_connectivity: false`. A report that
+  disagrees is exit `1`
+  with `error.code: batch_report_input_mismatch` and
+  `error.input_mismatches[]`, never a verdict. A layout edited on this host
+  after the upload changes neither the report nor that check: that is drift,
+  and `--check` reports it.
+- **Verifying afterwards.** `klt lvs --check <report>` re-hashes the stream,
+  the reference, the pin-order library and the deck against the report on
+  this host: exit `0` while they match, `3` once any of them changed — the
+  committed stream is the input, not an extracted SPICE. `klt signoff`
+  verifies `provenance.input.content_hash` against `layout.path` the same
+  way (`citation.input_verified`, issue #9705). A library the runner read
+  from its own PDK (`reference.library`) is recorded as a `$PDK_ROOT/`
+  token and verifies on a host whose `$PDK_ROOT` carries that variant, as
+  for any committed report; `--pin-order-file` and
+  `--skip-external-pin-order` apply. `--check --rerun` replays the compare
+  locally; `environment.remote` (where it ran, never what it compared) is not
+  part of that comparison, nor of the view `klt evidence canonicalize --kind
+  lvs` writes, so an unchanged batch report replays `match`. The request's
+  relative paths resolve from the working directory, as for any replay.
+- **`portable_paths` is applied on this host**, not by the runner (as for
+  `klt drc --backend batch`, issue #9007). The field never reaches
+  `request.json`: the collected report is rewritten here, by the same walk
+  as a local `portable_paths: true` run, once its provenance is rebound — so
+  `environment.remote.batch_root` is the `{path, scope}` envelope of the
+  uploaded checkout and a LEF's `abstracted_cells[].lef_path` is
+  repo-relative. Without the field, those two are the absolute host paths a
+  local run and `environment.remote` write.
+- **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
+  document's `batch.capacity_wait_s` (the flag wins), waits through a
+  `batch_no_capacity` / `batch_concurrency_cap` launch refusal exactly as
+  `klt sim` does, using the same launch loop. `batch` is accepted only on
+  the batch path; a local run refuses it as an unknown field, and
+  batch-only flags given to a local run are refused.
+- **Timeout and ceiling.** `--batch-timeout-s` (default 3000 s) bounds the
+  runner's `klt lvs`; the job's `timeout_seconds` is that plus the batch
+  overhead (120 s). The fleet kills a job still running at its whole-job
+  ceiling, `max_job_seconds`: 3600 s by default, so the largest admissible
+  runner timeout with those defaults is 3480 s. The effective limit follows
+  the fleet's configuration (`$KLT_BATCH_MAX_JOB_SECONDS` / the fleet env),
+  not this repo. A bound above the resolved ceiling is refused before any S3
+  write: exit `1` with `error.code: batch_job_ceiling_exceeded`, naming the
+  ceiling, its source and the largest admissible `--batch-timeout-s`; a
+  bound equal to it is submitted, and the report's `job_ceiling.check` reads
+  `enforce`. `options.compare_timeout_s` keeps its meaning on the runner.
+- **No fallback, ever.** Every batch failure is exit `1` with a `batch_*`
+  `error.code` where the transport assigns one — `batch_job_failed` (a
+  non-verdict exit on the runner, including its own `timeout`, exit 124, or
+  the runner's `klt lvs` error, which the message carries), `batch_job_timeout`
+  (the fleet stopped it), `batch_no_capacity`, `batch_poll_timeout`, ... —
+  or the runner's own uncoded error, and names the job id (`error.job_id`);
+  the compare is never run on this host instead. `provenance.klt_version`
+  and `provenance.klayout_version` are the runner's own: a `--check` on a
+  different build reports the difference as an advisory, never as drift.
+
 ## Request
 
 Accepted as a file path, `-` (stdin), or an inline JSON object string on the
@@ -8994,6 +9183,11 @@ pin-order digests are checked (see "Cheap mode" above); an invalid
 `0`/`1`/`2`/`3` are `klt lvs`'s direct analogue of `klt drc`'s split — LVS is
 a clean/dirty verdict like DRC, so a normal run has the same two success
 outcomes DRC has, and `3` is DRC's "ran clean but found findings".
+
+The table is the same under [`--backend batch`](#batch-backend): the exit
+code is recomputed on this host from the collected report's `status`, and
+every batch failure — the job, the transport, a report whose input digests
+disagree with the uploaded bytes, a refused request field — is `1`.
 
 `4` (issue #1370) is `klt equiv`'s `EXIT_INCONCLUSIVE` reused verbatim — the
 same numeric value, for the same reason: a run that could not reach a verdict

@@ -1,0 +1,218 @@
+"""``klt lvs --backend batch``: a collected report must echo the whole request
+it answers (issue #10076, review of PR #10080 at ``d2f1feaf6``).
+
+The digests bind the bytes; two requests over the same bytes differ only in
+what the report echoes of the request. Before this, only the abstraction and
+DEF echoes were compared, so the reviewer's two substitutions were written as
+verdicts and passed a cheap ``--check``:
+
+* ``pads`` with ``options.flatten_layout: true`` (local ``mismatch``, exit 3)
+  answered with the plain request's ``match`` report;
+* ``pads-cut-vpb2`` (local power ``mismatch``) answered with the report of the
+  same request under ``options.power_connectivity: false`` (power
+  ``unchecked``).
+
+Shares the executing ``repo`` / ``fake`` fixtures of ``tests/test_lvs_batch.py``.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from klayout_tools import lvs_batch as lb
+from test_lvs_batch import _batch, _run, _without_remote
+from test_lvs_batch import fake as fake
+from test_lvs_batch import repo as repo
+from test_lvs_batch_binding import _answer_with
+from test_lvs_batch_inputs import _tamper
+from test_lvs_batch_refusals import _batch_inline, _doc_with, _variant
+
+
+def _genuine_report_of(repo, fake, capsys, doc: str) -> str:
+    """The runner's own report text for the request document ``doc``."""
+    rc, _ = _run(capsys, _batch_inline(doc))
+    assert rc in (0, 3), rc
+    return fake.outputs["report.json"]
+
+
+def _assert_refused(capsys, repo, doc: str, problem: str) -> None:
+    """The batch route refuses the substituted report, writes nothing, and so
+    leaves no report for ``--check`` to pass."""
+    out = repo / "lvs-report.json"
+    rc, error = _run(capsys, _batch_inline(doc, "-o", str(out)))
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert problem in error["error"]["input_mismatches"]
+    assert "no local fallback" in error["error"]["message"]
+    assert not out.exists()
+    check_rc = _run(capsys, ["lvs", "--check", str(out), "--format", "json"])[0]
+    assert check_rc != 0
+
+
+def test_report_of_the_unflattened_request_is_refused(repo, fake, capsys) -> None:
+    """Row 1 of the review: a local ``mismatch`` must not become a ``match``."""
+    plain = _genuine_report_of(repo, fake, capsys, str(repo / "lvs-pads.json"))
+
+    flattened = _variant(repo, options={"flatten_layout": True})
+    local_rc, local = _run(capsys, ["lvs", flattened, "--format", "json"])
+    assert local_rc == 3 and local["status"] == "mismatch"
+
+    _answer_with(fake, plain)
+    _assert_refused(
+        capsys,
+        repo,
+        flattened,
+        "options.flatten_layout is False, not the staged request's True",
+    )
+
+
+def test_report_without_the_power_check_is_refused(repo, fake, capsys) -> None:
+    """Row 2 of the review: a power finding must not become ``unchecked``."""
+    cut = repo / "lvs-pads-cut-vpb2.json"
+    local_rc, local = _run(capsys, ["lvs", str(cut), "--format", "json"])
+    assert local_rc == 0
+    assert local["power_connectivity"]["status"] == "mismatch"
+
+    no_power = repo / "lvs-no-power.json"
+    no_power.write_text(
+        _doc_with(
+            repo,
+            layout={"file": "layout/pads-cut-vpb2.gds"},
+            options={"power_connectivity": False},
+        )
+    )
+    unchecked = _genuine_report_of(repo, fake, capsys, str(no_power))
+    assert '"unchecked"' in unchecked
+
+    _answer_with(fake, unchecked)
+    _assert_refused(
+        capsys,
+        repo,
+        str(cut),
+        "options.power_connectivity is False, not the staged request's None",
+    )
+
+
+#: A request setting several options, none of them their default.
+_SEVERAL = {
+    "flatten_layout": True,
+    "combine_devices": True,
+    "strict_top_level_pin_count": True,
+    "parameter_tolerance": 0.05,
+    "power_connectivity": False,
+    "supply_nets": ["VPWR", "VGND"],
+}
+
+
+def test_genuine_report_of_a_several_option_request_collects(
+    repo, fake, capsys
+) -> None:
+    """The control: the expected echo is the one a genuine report carries, so
+    the report collects, equals the local one and passes ``--check``."""
+    doc = _variant(repo, options=_SEVERAL, layout={"deck_options": {}})
+    local_rc, local = _run(capsys, ["lvs", doc, "--format", "json"])
+    assert local_rc in (0, 3), local
+
+    out = repo / "lvs-report.json"
+    rc, batch = _run(capsys, _batch_inline(doc, "-o", str(out)))
+
+    assert rc == local_rc, batch
+    assert _without_remote(batch) == local
+    assert _run(capsys, ["lvs", "--check", str(out), "--format", "json"])[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("edit", "problem"),
+    [
+        (
+            lambda r: r["options"].update(flatten_reference=True),
+            "options.flatten_reference is True, not the staged request's False",
+        ),
+        (
+            lambda r: r["options"].update(combine_devices_max_attempts=3),
+            "options.combine_devices_max_attempts is 3, not the staged request's 25",
+        ),
+        (
+            lambda r: r["options"].update(unknown_option=1),
+            "options.unknown_option is 1, not the staged request's None",
+        ),
+        (
+            lambda r: r.update(parameter_tolerance=0.1),
+            "parameter_tolerance is 0.1, not the staged request's None",
+        ),
+        (
+            lambda r: r.update(top="mylib__pad"),
+            "top is 'mylib__pad', not the staged request's 'top'",
+        ),
+        (
+            lambda r: r.update(reference_top="OTHER"),
+            "reference_top is 'OTHER', not the staged request's 'top'",
+        ),
+        (
+            lambda r: r["reference_conversion"].update(library="other_lib"),
+            "reference_conversion.library is 'other_lib', not the staged "
+            "request's None",
+        ),
+        (
+            lambda r: r.update(mismatches_omitted=True),
+            "mismatches_omitted is True, not the staged request's False",
+        ),
+        (
+            lambda r: r.update(declared_pins=["a0"]),
+            "declared_pins is ['a0'], not the staged request's None",
+        ),
+        (
+            lambda r: r["provenance"]["deck"].update(
+                options={"x": "1"}, options_explicit={"x": True}
+            ),
+            "provenance.deck.options (as passed) is {'x': '1'}, not the staged "
+            "request's None",
+        ),
+    ],
+    ids=[
+        "flatten-reference",
+        "retry-budget",
+        "unrequested-option",
+        "tolerance",
+        "top",
+        "reference-top",
+        "library",
+        "omit-mismatches",
+        "declared-pins",
+        "deck-options",
+    ],
+)
+def test_any_request_echo_of_another_request_is_refused(
+    repo, fake, capsys, edit, problem
+) -> None:
+    """Every request-side echo is bound, not a chosen subset."""
+    out = repo / "lvs-report.json"
+    _tamper(fake, edit)
+    rc, error = _run(capsys, _batch(repo, "-o", str(out)))
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert error["error"]["input_mismatches"] == [problem]
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("changes", "named"),
+    [
+        ({"hints": {"same_nets": [["a0", "a0"]]}}, "hints.same_nets"),
+        ({"hints": {"constant_nets": {"__CONST0__": "VGND"}}}, "hints.constant_nets"),
+        ({"layout": {"top": None}}, "a missing layout.top"),
+        ({"reference": {"top": None}}, "a missing reference.top"),
+    ],
+    ids=["same-nets", "constant-nets", "no-layout-top", "no-reference-top"],
+)
+def test_request_a_report_cannot_be_bound_to_is_refused_before_submission(
+    repo, fake, capsys, changes, named
+) -> None:
+    """A field the report does not echo as requested is refused on this host,
+    before any upload or worker launch."""
+    rc, error = _run(capsys, _batch_inline(_variant(repo, **changes)))
+    assert rc == 1, error
+    assert named in error["error"]["message"]
+    assert "cannot apply to --backend batch" in error["error"]["message"]
+    assert fake.calls == []
+    assert fake.uploads == {}

@@ -738,10 +738,15 @@
       "kind": "verb",
       "description": "`klt lvs` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools.cli._lvs_batch_cmd",
         "klayout_tools.cli._lvs_parser_args",
         "klayout_tools.cli.lvs_cmd",
         "klayout_tools.lvs",
         "klayout_tools.lvs_abstract_cells",
+        "klayout_tools.lvs_batch",
+        "klayout_tools.lvs_batch_echo",
+        "klayout_tools.lvs_batch_job",
+        "klayout_tools.lvs_batch_report",
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_body",
         "klayout_tools.lvs_ignore_devices",
@@ -789,6 +794,7 @@
         "klayout_tools.lvs_netgen_includes",
         "klayout_tools.lvs_netgen_pins",
         "klayout_tools.lvs_netgen_sources",
+        "klayout_tools.lvs_options_echo",
         "klayout_tools.lvs_pin_order_check",
         "klayout_tools.lvs_passive_pairing",
         "klayout_tools.lvs_placeholder_values",
@@ -2189,7 +2195,7 @@
     {
       "consumer": "lvs",
       "exporter": "sim",
-      "reason": "Issue #8424: klt lvs records a pre-extracted layout netlist's .include closure with sim_staging.netlist_closure and re-hashes it on --check with sim_report_check.entry_path (lvs_include_closure), so lvs and sim pin one include closure by one resolver."
+      "reason": "Issue #8424: klt lvs records a pre-extracted layout netlist's .include closure with sim_staging.netlist_closure and re-hashes it on --check with sim_report_check.entry_path (lvs_include_closure), so lvs and sim pin one include closure by one resolver. Issue #10076: `klt lvs --backend batch` reuses the sim/extract/drc batch backends' S3 job transport, job-contract helpers and single-unit job-ceiling check as they are (lvs_batch: one transport, one config, one contract; it owns no transport of its own)."
     },
     {
       "consumer": "lvs",
