@@ -971,6 +971,7 @@
         "klayout_tools.pdk_sweep_corners",
         "klayout_tools.pdk_compat",
         "klayout_tools.pdk_corner_skew",
+        "klayout_tools.pdk_corners_sg13g2",
         "klayout_tools.pdk_decks",
         "klayout_tools.pdk_descriptor",
         "klayout_tools._pdk_descriptor_reader",
