@@ -2201,10 +2201,15 @@ klt pex 06-layout.gds --deck sky130 \
   |---|---|
   | `KLT_PEX_SIDE` | `schematic` or `extracted`; `device-only` for the third run `--device-only-leg` adds (issue #4293) |
   | `KLT_PEX_NETLIST` | the same path passed as the final argument |
-  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), created before the command runs — for whatever decks/logs/raw files the harness wants to keep |
+  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), created before the command runs — for whatever decks/logs/raw files the harness wants to keep. `klt pex` keeps the command's own stderr there too, as `stderr.log` (issue #10124) |
   | `KLT_PEX_BACKEND` | the `--backend` value (`local`/`batch`/…), set **only** when `klt pex` was given `--backend`; the same value is also exported as `KLT_SIM_BACKEND` so a child `klt sim` obeys it. Absent otherwise — the host's inherited `$KLT_SIM_BACKEND` default applies unchanged |
   | `KLT_OUTDIR_LOCK_INHERIT` | the canonical path of `$KLT_PEX_ARTIFACTS_DIR`; a nested `klt` (e.g. `klt sim` on a request under that directory, default `-o`) treats that directory and its descendants as already owned by this run instead of failing with `outdir_locked` (additive, #3291) |
 
+- **The command's stderr is passed through** (issue #10124): each line
+  appears on `klt pex`'s own stderr as `[<side>] <line>` while the command is
+  still running, so a long run shows its progress, and all of it is kept as
+  `$KLT_PEX_ARTIFACTS_DIR/stderr.log` whether the command succeeded or not.
+  Stdout is untouched — it carries the measurement document alone.
 - **A non-zero exit, an unrunnable command, a timeout, or stdout that is not
   valid JSON is a hard error** (exit `1`), with a bounded tail of the
   command's own stderr in the message. An unmeasured leg is never quietly

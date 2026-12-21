@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
 import shlex
 import subprocess
+import sys
+import threading
+import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, BinaryIO, TextIO
 
 from . import output_lock
 from ._jsonnum import is_number
 from .pex_errors import PexError
 
 _MEASUREMENT_STATUSES = ("pass", "fail", "error")
+
+#: Where a measure command's stderr is kept, inside its ``$KLT_PEX_ARTIFACTS_DIR``
+#: (issue #10124).
+STDERR_LOG_NAME = "stderr.log"
 
 
 def _measurement_number(raw: Any) -> float | None:
@@ -146,7 +154,13 @@ def run_measure_command(
     timeout_s: float,
     backend: str | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Run one netlist and return its normalized measurements and exit status."""
+    """Run one netlist and return its normalized measurements and exit status.
+
+    The command's stderr reaches this process's own stderr as it is written,
+    one ``[<side>] <line>`` per line, and is kept in full as
+    ``<artifacts_dir>/stderr.log``; only a tail of it goes into an error
+    message (issue #10124).
+    """
     argv = [*command, netlist_path]
     command_label = shlex.join(command)
     os.makedirs(artifacts_dir, exist_ok=True)
@@ -163,46 +177,152 @@ def run_measure_command(
     env[output_lock.INHERIT_ENV] = output_lock.canonical_dir(artifacts_dir)
 
     try:
-        completed = subprocess.run(
+        proc = subprocess.Popen(
             argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=env,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) did not "
-            f"finish within {timeout_s:g}s -- raise the cap with "
-            "`--measure-timeout-s` if the harness is genuinely this slow"
-        ) from exc
     except OSError as exc:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) could not be "
             f"executed: {exc}"
         ) from exc
 
-    if completed.returncode != 0:
+    stdout: list[bytes] = []
+    stderr_lines: list[str] = []
+    readers = [
+        threading.Thread(target=_read_all, args=(proc.stdout, stdout), daemon=True),
+        threading.Thread(
+            target=_tee_stderr,
+            args=(
+                proc.stderr,
+                side,
+                os.path.join(artifacts_dir, STDERR_LOG_NAME),
+                stderr_lines,
+            ),
+            daemon=True,
+        ),
+    ]
+    for reader in readers:
+        reader.start()
+
+    try:
+        _wait_for(proc, readers, timeout_s=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        proc.wait()
+        raise PexError(
+            f"--measure-command `{command_label}` ({side} side) did not "
+            f"finish within {timeout_s:g}s -- raise the cap with "
+            "`--measure-timeout-s` if the harness is genuinely this slow"
+        ) from exc
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+
+    stderr = "".join(stderr_lines)
+    if proc.returncode != 0:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) exited "
-            f"{completed.returncode}{_stderr_tail(completed.stderr)}"
+            f"{proc.returncode}{_stderr_tail(stderr)}"
         )
 
     try:
-        document = json.loads(completed.stdout)
+        document = json.loads(_as_text(b"".join(stdout)))
     except ValueError as exc:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) exited 0 but "
             f"its stdout is not valid JSON: {exc}"
-            f"{_stderr_tail(completed.stderr)}"
+            f"{_stderr_tail(stderr)}"
         ) from exc
 
     return (
         _normalize_measurement_document(
             document, side=side, command_label=command_label
         ),
-        completed.returncode,
+        proc.returncode,
     )
+
+
+def _wait_for(
+    proc: subprocess.Popen[bytes],
+    readers: list[threading.Thread],
+    *,
+    timeout_s: float,
+) -> None:
+    """Block until ``proc`` has exited and both of its pipes have closed.
+
+    The pipes are drained by ``readers``, so neither stream can stall the
+    child behind a full pipe buffer. As with ``subprocess.run``, the cap
+    covers the pipes closing as well as the exit: a grandchild that keeps
+    one open past ``timeout_s`` is a timeout too.
+    """
+    deadline = time.monotonic() + timeout_s
+    proc.wait(timeout=timeout_s)
+    for reader in readers:
+        reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        if reader.is_alive():
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+
+
+def _read_all(stream: BinaryIO, chunks: list[bytes]) -> None:
+    """Collect the whole of ``stream`` (a reader thread's target)."""
+    try:
+        chunks.append(stream.read())
+    finally:
+        stream.close()
+
+
+def _tee_stderr(stream: BinaryIO, side: str, log_path: str, lines: list[str]) -> None:
+    """Forward the command's stderr as it arrives and keep a copy (a reader
+    thread's target).
+
+    Each line goes to :data:`sys.stderr` as ``[<side>] <line>`` and, as
+    written, to ``log_path``. A failing sink is dropped rather than allowed
+    to stop the draining, since a pipe nobody reads would block the command.
+    """
+    text = io.TextIOWrapper(stream, encoding="utf-8", errors="replace")
+    try:
+        log: TextIO | None = open(log_path, "w", encoding="utf-8")
+    except OSError as exc:
+        log = None
+        _append(
+            sys.stderr,
+            f"[{side}] klt pex: could not save this command's stderr to "
+            f"{log_path}: {exc}\n",
+        )
+    sink: TextIO | None = sys.stderr
+    try:
+        for line in text:
+            lines.append(line)
+            log = _append(log, line)
+            sink = _append(
+                sink,
+                f"[{side}] {line}" if line.endswith("\n") else f"[{side}] {line}\n",
+            )
+    finally:
+        text.close()
+        if log is not None:
+            log.close()
+
+
+def _append(sink: TextIO | None, chunk: str) -> TextIO | None:
+    """Write ``chunk`` straight through to ``sink``; ``None`` once it failed."""
+    if sink is None:
+        return None
+    try:
+        sink.write(chunk)
+        sink.flush()
+    except (OSError, ValueError):
+        return None
+    return sink
+
+
+def _as_text(raw: bytes) -> str:
+    """Decode the command's stdout as ``text=True`` would have."""
+    return io.TextIOWrapper(io.BytesIO(raw)).read()
 
 
 def _stderr_tail(stderr: str | None, *, lines: int = 10) -> str:

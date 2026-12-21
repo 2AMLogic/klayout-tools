@@ -3682,7 +3682,12 @@ curated `klt drc` engine's slow-rule progress lines (issue #8307, see
 [`klt drc`](cli/drc.md) → "Large layouts") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
 and so do the `--resume` recovery hints (`_warn_unlaunched`,
-`apply_unrun_signal`). One residual: a resume-path
+`apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
+stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)):
+`klt pex` forwards each line to its stderr as `[<side>] <line>` while the
+command runs and keeps all of it as `$KLT_PEX_ARTIFACTS_DIR/stderr.log`, so
+a command that fails leaves those lines ahead of the envelope; stdout is
+untouched and no report field changes. One residual: a resume-path
 hint can fire just before an error envelope while an exception propagates;
 it stays direct on purpose, because dropping it would lose the only pointer
 to the resume path for a sweep whose process died mid-submit. A consumer
