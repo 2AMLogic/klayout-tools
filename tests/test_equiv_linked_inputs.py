@@ -19,6 +19,9 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
+from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_report import _resolve_side
 from klayout_tools.equiv_yosys import _side_prep_lines
 
@@ -55,13 +58,13 @@ _SPEC = {
 }
 
 
-def _stage_linked_request(tmp_path) -> tuple:
+def _stage_linked_request(tmp_path, target_dir="real") -> tuple:
     """``(request_dir, real_pdk)``: the real files under ``real_pdk``, and
     ``request_dir`` naming them through a file link (``cells.lib``,
     ``gate.v``) and a directory link (``pdk``), both with absolute targets.
     ``real_pdk`` is returned link-free (``resolve()``), so it is the path
     ``os.path.realpath`` of each link names whatever the host temp dir."""
-    real_pdk = tmp_path / "real" / "pdk"
+    real_pdk = tmp_path / target_dir / "pdk"
     real_pdk.mkdir(parents=True)
     (real_pdk / "cells.lib").write_text(_MINI_LIBERTY, encoding="utf-8")
     (real_pdk / "macro.lib").write_text(_MINI_LIBERTY, encoding="utf-8")
@@ -118,6 +121,38 @@ def test_side_script_names_link_free_path_for_liberty_inputs(tmp_path):
         real_pdk / "macro.lib"
     )
     assert side["liberty"] != str(real_pdk / "cells.lib")
+
+
+@pytest.mark.parametrize(
+    "target_dir", ["real sp", "real\tsp", "real;sp", "real#sp", "real\\sp"]
+)
+def test_side_script_quotes_linked_liberty_target(tmp_path, target_dir):
+    request_dir, real_pdk = _stage_linked_request(tmp_path, target_dir)
+    side = _resolve_side(_SPEC, str(request_dir), "gate")
+
+    lines = _side_prep_lines("gate", side, {})
+
+    assert lines[:6] == [
+        f'read_liberty -ignore_miss_func "{real_pdk / "cells.lib"}"',
+        f"read_verilog {request_dir / 'gate.v'}",
+        f'read_liberty -ignore_miss_func -ignore_redef "{real_pdk / "cells.lib"}"',
+        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f'read_liberty -lib "{real_pdk / "cells.lib"}"',
+        f'read_liberty -lib "{real_pdk / "macro.lib"}"',
+    ]
+
+
+@pytest.mark.parametrize("target_dir", ['real"sp', "real\nsp", "real\rsp"])
+@pytest.mark.parametrize("field", ["liberty", "liberty_fallback", "blackbox_liberty"])
+def test_side_script_rejects_unsupported_liberty_target(tmp_path, target_dir, field):
+    request_dir, _ = _stage_linked_request(tmp_path, target_dir)
+    spec = {
+        key: value for key, value in _SPEC.items() if key in ("sources", "top", field)
+    }
+    side = _resolve_side(spec, str(request_dir), "gate")
+
+    with pytest.raises(EquivError, match="liberty path.*double quote or line break"):
+        _side_prep_lines("gate", side, {})
 
 
 def test_side_script_keeps_verilog_inputs_as_given(tmp_path):

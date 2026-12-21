@@ -136,8 +136,10 @@ readable on the host — request validation read it one step earlier — and
 the same request passes under a native build. `klt equiv` therefore hands
 the engine the **liberty** inputs (`liberty`, `liberty_fallback` and every
 `blackbox_liberty` entry) with every symbolic link resolved
-(`os.path.realpath`); that cannot change what is read, because Yosys does
-not follow a liberty `include_file(...)`. The report's `gold` / `gate` path
+(`os.path.realpath`). Paths containing spaces are quoted for Yosys. A resolved
+liberty path containing a double quote or a line break raises a request error.
+Yosys ignores liberty `include_file(...)`, so the link and its resolved path
+read the same file. The report's `gold` / `gate` path
 fields are unchanged and still echo the path as given. **Verilog** inputs
 (`sources`, `blackbox_verilog`) are *not* resolved: a source's
 `` `include `` lookup follows the file it is named by, so handing the
@@ -146,8 +148,9 @@ link. A linked Verilog input therefore still fails under a sandboxed build,
 and that error appends a hint naming the path. To make it work, replace the
 link with a copy of the file, or point `request.yosys_binary` /
 `$KLT_YOSYS_BINARY` at a native build. A link with a *relative* target is
-followed only while its target stays inside the same top-level directory,
-so it is not a general workaround.
+followed only while its target stays inside the same top-level directory.
+If the sandbox mounts its own private `/tmp` directory, place any copy
+outside `/tmp` so the engine can read it.
 
 ### `"yosys"` (default) — combinational
 
