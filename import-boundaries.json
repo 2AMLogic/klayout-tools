@@ -971,6 +971,9 @@
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
+        "klayout_tools.pdk_stackup_asap7",
+        "klayout_tools.pdk_stackup_ihp",
+        "klayout_tools.pdk_stackup_open_pdks",
         "klayout_tools.pdk_store",
         "klayout_tools.pdk_top_metal_floors"
       ]

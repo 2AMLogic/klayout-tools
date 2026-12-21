@@ -336,6 +336,16 @@ def _print_stackup_text(report: dict) -> None:
         f" {_num(substrate['permittivity'])}, resistivity ="
         f" {_num(substrate['resistivity_ohm_cm'])} ohm*cm"
     )
+    # A layered wafer (IHP's epi on its bulk, issue #10062) is spelled out one
+    # layer per line; a uniform bulk is fully described by the line above.
+    layers = report["substrate_layers"]
+    for layer in layers if len(layers) > 1 else []:
+        print(
+            f"  substrate layer {layer['name']} ({layer['material']}): z ="
+            f" {_num(layer['z0_um'])} .. {_num(layer['z1_um'])} um, epsilon_r ="
+            f" {_num(layer['permittivity'])}, resistivity ="
+            f" {_num(layer['resistivity_ohm_cm'])} ohm*cm"
+        )
 
     print()
     print("curated fields (elevation, permittivity) transcribed from:")

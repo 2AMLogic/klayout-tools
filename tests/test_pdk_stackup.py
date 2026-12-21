@@ -302,10 +302,6 @@ def test_curated_entries_without_a_published_value_are_null_not_guessed():
     assert passivation[5]  # ... but the reason is documented as a note
 
 
-def test_supported_families_lists_sky130_and_gf180mcu():
-    assert pdk_stackup.supported_families() == ["gf180mcu", "sky130"]
-
-
 # --------------------------------------------------------------------------- #
 # 1b. The curated gf180mcu table, checked against its own cited sources
 # (issue #1616).
@@ -686,13 +682,13 @@ def test_unknown_thickness_source_raises(tmp_path):
 
 def test_uncurated_variant_raises_rather_than_emitting_a_partial_stack(tmp_path):
     root = tmp_path / "install"
-    _make_install(root, "ihp-sg13g2")
+    _make_install(root, "ihp130")
 
     with pytest.raises(pdk_stackup.PdkStackupError) as excinfo:
         pdk_stackup.stackup(root=str(root))
 
     message = str(excinfo.value)
-    assert "ihp-sg13g2" in message
+    assert "ihp130" in message
     assert "gf180mcu" in message  # names what *is* curated
     assert "sky130" in message  # names what *is* curated
 
@@ -822,7 +818,7 @@ def test_cli_text_renders_both_tables(tmp_path, capsys):
 
 def test_cli_uncurated_variant_emits_the_error_envelope(tmp_path, capsys):
     root = tmp_path / "install"
-    _make_install(root, "ihp-sg13g2")
+    _make_install(root, "ihp130")
 
     exit_code = main(["pdk", "stackup", "--pdk-root", str(root), "--format", "json"])
 

@@ -334,14 +334,18 @@ caller to transcribe elevations and conductivities into JSON by hand:
   here, so a `stackup_from_pdk` spec has exactly one way to name a PDK
   install, not two.
 - `layers` (required, non-empty array of strings) — the PDK's own conductor
-  names to include (e.g. `"met4"`, `"li1"` for sky130), each expanded into
-  a `stackup[]` entry with that conductor's `gds_layer`, `z0_um`, `z1_um`,
-  and (when the PDK reports one) `conductivity_S_per_m`. A name absent from
-  the resolved PDK's stackup is a clear error, not a silently dropped entry.
+  names to include (e.g. `"met4"`, `"li1"` for sky130; `"Metal1"`,
+  `"TopMetal1"`, `"TopVia1"` for IHP; `"M7"`, `"V8"` for asap7), each expanded
+  into a `stackup[]` entry with that conductor's `gds_layer`, `z0_um`,
+  `z1_um`, and (when the PDK reports one) `conductivity_S_per_m`. A name
+  absent from the resolved PDK's stackup is a clear error, not a silently
+  dropped entry.
 - `corner` (optional, string, default `"nom"`) — the parasitic corner to
   resolve `conductivity_S_per_m` against, matching `klt pdk stackup
   --corner`'s own default. Recorded in the run's output (see below) so a
-  re-run against a different corner is distinguishable.
+  re-run against a different corner is distinguishable. IHP stages one
+  corner-invariant tech LEF, so an IHP install reports `available_corners:
+  ["nom"]` and any other corner falls back to the curated resistance.
 
 Thickness mode is always the curated (gap-free) one — `klt mom`'s panel
 discretisation cannot represent the ~10 nm gaps `klt pdk stackup`'s
@@ -351,19 +355,36 @@ mode is never exposed through this path at all.
 `background_permittivity` is derived from this too, when the spec omits it:
 `klt mom`'s MVP solves a **single homogeneous medium**, so the resolved
 dielectric slab every named conductor's z-extent sits inside must agree on
-permittivity across every named conductor. sky130 and gf180mcu each report
-one uniform ε_r across every interlayer dielectric, so this derivation
-always succeeds for them today; a PDK curated with per-slab ε_r that
-differs across the named conductors' slabs raises a clear error instead of
-averaging or picking one — set an explicit `background_permittivity` in
-that case. An explicit `background_permittivity` in the spec is always
-honored over the derived value.
+permittivity across every named conductor. Every curated family — sky130 and
+gf180mcu (3.9 and 4.0), IHP `sg13g2`/`sg13cmos5l` (4.1) and asap7 (2.9), all
+curated by [`klt pdk stackup`](pdk.md#klt-pdk-stackup) since issues #1616 and
+#10062 — reports one uniform ε_r across every interlayer dielectric a
+conductor sits in, so this derivation succeeds for every one of them today; a
+PDK curated with per-slab ε_r that differs across the named conductors' slabs
+raises a clear error instead of averaging or picking one — set an explicit
+`background_permittivity` in that case. An explicit `background_permittivity`
+in the spec is always honored over the derived value.
+
+Where a family's tech LEF declares no resistance, `conductivity_S_per_m` comes
+from the PDK's published table instead (asap7's 1× tech LEF is pure geometry,
+so every asap7 conductor resolves this way), exactly as
+[`klt pdk stackup`](pdk.md#klt-pdk-stackup) reports it under
+`conductors[].resistance_source = "curated"`.
 
 The resolved request is echoed back under a top-level `stackup_from_pdk`
 object in the output (present only when it was actually used — an explicit
 `stackup[]` always wins, per above) for reproducibility, since a re-run
 against a different PDK release could resolve differently — see the JSON
 schema below.
+
+**The substrate is not part of this path yet.** `klt pdk stackup` reports the
+wafer — the legacy homogeneous `substrate` block and, since issue #10062, the
+additive bottom-to-top `substrate_layers` array, which is how IHP's 3.75 µm,
+20 Ω·cm epitaxial layer on its 750 µm, 50 Ω·cm bulk is stated — but `klt mom`'s
+MVP solves conductors in one homogeneous dielectric and reads neither key. The
+layered lossy-substrate solver that will consume `substrate_layers` is tracked
+in #10058; until it lands, `stackup_from_pdk` is the conductor mapping and
+`background_permittivity` derivation only.
 
 ## JSON schema (the contract)
 
