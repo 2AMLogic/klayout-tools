@@ -1198,6 +1198,7 @@
         "klayout_tools._netlist_purge",
         "klayout_tools._openroad_engine",
         "klayout_tools._openroad_io",
+        "klayout_tools._openroad_io_delay",
         "klayout_tools._openroad_logs",
         "klayout_tools._openroad_mount_hint",
         "klayout_tools._openroad_process",
