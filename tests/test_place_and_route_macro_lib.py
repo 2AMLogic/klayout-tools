@@ -1,24 +1,7 @@
-"""The macro-Liberty pre-flight of `klt place-and-route`: a `macros[].lib`
-output arc that states a delay table and no matching transition table is a
-request error naming the file, cell, pin, related pin and missing table(s),
-raised before any OpenROAD stage starts (issue #10204).
+"""Macro Liberty preflight tests for issue #10204.
 
-Such an arc reads without complaint and floorplan passes; the `place` stage
-then ends in OpenROAD exit 139 (timing-driven placement asks the arc for a
-drive resistance), whose only hint is `sta::GateTableModel::driveResistance`
-in a stack trace.
-
-Two tiers:
-
-- **Direct tests** on `check_output_transition_tables`: which arcs are
-  refused, what the error names, and what is left alone (complete arcs,
-  input-pin arcs, files the shared reader cannot parse, repeated paths).
-- **Stubbed-engine runs** through `run_place_and_route` and the CLI: the
-  refusal arrives before any stage script reaches the engine, at every
-  `target_stage`, for the run's corner and for every swept corner; a
-  complete arc runs as before.
-
-The engine is stubbed exactly as in `tests/test_place_and_route.py`.
+Direct tests check the timing-arc diagnostics. Stubbed-engine and CLI runs
+verify that invalid arcs are reported before OpenROAD starts.
 """
 
 from __future__ import annotations
