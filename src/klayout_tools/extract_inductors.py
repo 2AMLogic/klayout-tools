@@ -85,7 +85,8 @@ def _check_entry(deck: ExtractionDeck, entry: InductorDevice) -> None:
 
 class _Found(NamedTuple):
     """What the label and pin tests found on the whole layout for one entry:
-    ``labelled`` the marker polygons carrying any family's inductor label,
+    ``labelled`` the marker polygons over winding metal carrying any family's
+    inductor label,
     ``core_all`` the winding metal under them, ``text`` the device-text labels
     matching the entry's own glob, ``ports`` each signal label's pin polygons
     on their required metal, ``drawn`` the same before that restriction,
@@ -129,7 +130,7 @@ def _find(
         pins.interacting(_labelled(labels, label)) for label in entry.port_labels
     )
     ports = tuple(
-        pin if metal is None else pin.interacting(metals[deck.metals.index(metal)])
+        pin if metal is None else pin & metals[deck.metals.index(metal)]
         for pin, metal in zip(drawn, entry.port_metals, strict=True)
     )
     core = core_all
@@ -139,7 +140,7 @@ def _find(
     return _Found(
         labelled=marker.interacting(
             _labelled(device_texts, entry.any_family_text_glob)
-        ),
+        ).overlapping(core_all),
         core_all=core_all,
         text=_labelled(device_texts, entry.device_text_glob),
         ports=ports,
@@ -180,17 +181,15 @@ def _reject_reason(
         entry.port_labels, found.ports, found.drawn, entry.port_metals, strict=True
     )
     for label, port, drawn, metal in ports:
-        if port.interacting(polygon).count() == 1:
-            continue
         drawn_count = drawn.interacting(polygon).count()
-        if drawn_count == 1 and metal is not None:
-            problems.append(f"its '{label}' pin is not on {metal[0]}/{metal[1]}")
-        else:
+        if drawn_count != 1:
             problems.append(
                 f"no '{label}' pin"
                 if drawn_count == 0
                 else f"{drawn_count} '{label}' pins"
             )
+        elif metal is not None and port.interacting(polygon).count() != 1:
+            problems.append(f"its '{label}' pin is not on {metal[0]}/{metal[1]}")
     if problems:
         wanted = [f"one '{label}'" for label in entry.port_labels]
         return (

@@ -78,11 +78,11 @@ class InductorDevice:
     port_a_label: str = "LA"
     port_b_label: str = "LB"
     centre_tap_label: str = "LC"
+    provenance: RuleProvenance | None = None
     centre_tap: bool = False
     port_a_metal: tuple[int, int] | None = None
     port_b_metal: tuple[int, int] | None = None
     centre_tap_metal: tuple[int, int] | None = None
-    provenance: RuleProvenance | None = None
 
     @property
     def terminals(self) -> tuple[str, ...]:

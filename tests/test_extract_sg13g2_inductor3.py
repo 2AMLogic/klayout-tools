@@ -23,7 +23,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.decks import get_extraction_deck
+from klayout_tools.decks import InductorDevice, get_extraction_deck
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_inductor_device import inductor_device_class
 from test_extract_sg13g2_inductor import (
@@ -259,8 +259,18 @@ def test_mixed_families_extract_both_devices_without_any_diagnostic(tmp_path):
         ({"tap": False}, "no 'LC' pin", {"a", "b"}),
         ({"extra_tap": True}, "2 'LC' pins", {"a", "b", "tap"}),
         ({"tap_metal": TOPMETAL1}, "its 'LC' pin is not on 134/0", {"a", "b", "tap"}),
+        (
+            {"tap_metal": TOPMETAL1, "tap_lead": TOPMETAL2},
+            "its 'LC' pin is not on 134/0",
+            {"a", "b"},
+        ),
     ],
-    ids=["missing-tap", "duplicate-tap", "tap-on-the-winding-metal"],
+    ids=[
+        "missing-tap",
+        "duplicate-tap",
+        "tap-on-the-winding-metal",
+        "tap-touching-topmetal2-lead",
+    ],
 )
 def test_malformed_inductor3_is_rejected_once_with_its_own_reason(
     tmp_path, kwargs, reason, joined
@@ -275,6 +285,24 @@ def test_malformed_inductor3_is_rejected_once_with_its_own_reason(
     assert "joins the winding's terminals into one net" in warning
     # The winding stays plain wire, so its labelled leads merge through it.
     assert _leads_joined_through_wire(report) == joined
+
+
+def test_duplicate_tap_on_the_wrong_metal_is_rejected(tmp_path):
+    def build(top: kdb.Cell) -> None:
+        _tapped(top)
+        layout = top.layout()
+        top.shapes(layout.layer(*IND_PIN)).insert(kdb.Box(5000, 0, 6000, 2000))
+        top.shapes(layout.layer(*IND_TEXT)).insert(
+            kdb.Text("LC", kdb.Trans(5500, 1000))
+        )
+
+    report = _extract(tmp_path, build)
+
+    assert report["device_counts"] == {}
+    (warning,) = _label_warnings(report)
+    assert "'inductor3'" in warning
+    assert "2 'LC' pins" in warning
+    assert _leads_joined_through_wire(report) == {"a", "b", "tap"}
 
 
 def test_label_naming_no_recognised_family_is_rejected_once(tmp_path):
@@ -327,6 +355,40 @@ def test_isolated_inductor3_label_is_silent(tmp_path):
 
     assert report["device_counts"] == {}
     assert not [w for w in report["warnings"] if "inductor" in w.lower()]
+
+
+def test_winding_free_marker_beside_valid_inductor_is_silent(tmp_path):
+    def build(top: kdb.Cell) -> None:
+        _add_winding(top, 0, ("a2", "b2"))
+        _add_tapped(top, 50 * UM, winding=False)
+
+    report = _extract(tmp_path, build)
+
+    assert report["device_counts"] == {"inductor": 1}
+    assert _merged(report) == ["c|d"]
+    assert not _label_warnings(report)
+
+
+def test_legacy_positional_inductor_constructor_preserves_provenance():
+    two_terminal = get_extraction_deck("sg13g2").inductors[0]
+    rebuilt = InductorDevice(
+        two_terminal.name,
+        two_terminal.marker,
+        two_terminal.pin,
+        two_terminal.pin_label,
+        two_terminal.device_text,
+        two_terminal.windings,
+        two_terminal.port_metal,
+        two_terminal.device_text_glob,
+        two_terminal.any_family_text_glob,
+        two_terminal.port_a_label,
+        two_terminal.port_b_label,
+        two_terminal.centre_tap_label,
+        two_terminal.provenance,
+    )
+
+    assert rebuilt == two_terminal
+    assert rebuilt.terminals == ("A", "B", "SUB")
 
 
 def test_deck_declares_both_families_with_their_own_shape():
