@@ -263,6 +263,7 @@ from typing import Any
 
 from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenance
 from . import _macros_blackbox as macro_blackbox
+from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
@@ -665,11 +666,9 @@ def run_sta(
     clock_extras = _validate_clock_extras(request["constraints"])
     check_period_maps(clock_period_ns, clock_extras, clock_port, requested_corners)
     # Issue #7399: an entry-level `clock` may name any declared clock -- the
-    # primary plus every secondary `constraints.clocks` port.
-    declared_clocks = {clock_port}
-    declared_clocks.update(
-        clock["port"] for clock in (clock_extras or {}).get("clocks", [])
-    )
+    # primary plus every secondary `constraints.clocks` port and (issue
+    # #10192) every `constraints.virtual_clocks` name.
+    declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
         request["constraints"], clock_port, declared_clocks
     )
@@ -1968,48 +1967,22 @@ def _validate_clock_extras(constraints: dict[str, Any]) -> dict[str, Any] | None
         {c["port"] for c in clocks} if clocks else {constraints.get("clock_port")}
     )
     generated = _generated.validate(constraints, declared)
+    virtual = _domains.validate_virtual_clocks(constraints, declared, generated)
+    declared |= {c["name"] for c in virtual}
     groups_raw = constraints.get("clock_groups")
     groups = (
-        _validate_clock_groups(groups_raw, declared) if groups_raw is not None else []
+        _domains.validate_clock_groups(groups_raw, declared)
+        if groups_raw is not None
+        else []
     )
-    if len(clocks) <= 1 and not groups and not generated:
+    if len(clocks) <= 1 and not groups and not generated and not virtual:
         return None
     extras = {"clocks": clocks[1:], "groups": groups}
     if generated:
         extras["generated_clocks"] = generated
+    if virtual:
+        extras["virtual_clocks"] = virtual
     return extras
-
-
-def _validate_clock_groups(groups_raw: Any, declared: set[Any]) -> list[list[str]]:
-    """``constraints.clock_groups`` (issue #4241) as de-duplicated port lists,
-    each naming only ``declared`` clocks; at least two groups are required."""
-    if not isinstance(groups_raw, list) or not groups_raw:
-        raise PostRouteStaError(
-            "request.constraints.clock_groups must be a non-empty array "
-            "of non-empty port-name arrays"
-        )
-    groups: list[list[str]] = []
-    for index, group in enumerate(groups_raw):
-        where = f"request.constraints.clock_groups[{index}]"
-        if not isinstance(group, list) or not group:
-            raise PostRouteStaError(f"{where} must be a non-empty array")
-        ports: list[str] = []
-        for port in group:
-            if not isinstance(port, str) or not port:
-                raise PostRouteStaError(f"{where} entries must be port names")
-            if port not in declared:
-                raise PostRouteStaError(
-                    f"{where} names '{port}', which is not a declared clock"
-                )
-            if port not in ports:
-                ports.append(port)
-        groups.append(ports)
-    if len(groups) < 2:
-        raise PostRouteStaError(
-            "request.constraints.clock_groups needs at least two groups "
-            "for an asynchronous relationship"
-        )
-    return groups
 
 
 def _validate_io_delay(value: Any, which: str) -> float | None:
@@ -2539,6 +2512,7 @@ def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
         f"[get_ports {_tcl_literal(c['port'])}]"
         for c in clock_extras["clocks"]
     ]
+    lines += _domains.virtual_clock_lines(clock_extras.get("virtual_clocks", []))
     groups = clock_extras["groups"]
     if groups:
         lines.append(

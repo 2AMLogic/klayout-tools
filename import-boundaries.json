@@ -1650,7 +1650,8 @@
       "description": "`klt sta` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.sta_cmd",
-        "klayout_tools._sta_clock_transition",
+        "klayout_tools._sta_clock_domains",
+      "klayout_tools._sta_clock_transition",
         "klayout_tools._sta_clock_uncertainty",
         "klayout_tools._sta_false_paths",
         "klayout_tools._sta_generated_clocks",

@@ -15,6 +15,10 @@ LEAVES = {
 
 # None marks leaves with no validation call in this guard.
 CASES = {
+    "_sta_clock_domains": (
+        "validate_virtual_clocks",
+        [{"virtual_clocks": [{"name": "ext", "period_ns": 0}]}, ["clk"], []],
+    ),
     "_sta_clock_transition": (
         "validate_clock_transition",
         [{"clock_transition_ns": -1}],
