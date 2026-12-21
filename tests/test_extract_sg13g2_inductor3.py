@@ -493,3 +493,5 @@ def test_ihp_reference_layout_extracts_every_centre_tapped_winding(tmp_path):
     assert len(inductors) == 9
     assert not _label_warnings(report)
     assert all(len(set(d["nets"].values())) == 4 for d in inductors)
+    # Each winding's own TopVia2 array is not dead metal (issue #10235).
+    assert report["dead_metal"] == []
