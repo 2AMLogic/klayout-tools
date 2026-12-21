@@ -5600,8 +5600,8 @@ def test_stubbed_design_rule_constraints_reach_spef_sta_script(tmp_path, monkeyp
 #: The exact three lines `_io_delay_lines` emits for `input_delay_ns: 0.2`
 #: with `clock_port: "clk"`, and the single line it emits for
 #: `output_delay_ns: 0.3` -- spelled out here so every call-site test below
-#: asserts the *same* strings, and a drift in either module's copy of the
-#: helper fails loudly rather than silently diverging.
+#: asserts the *same* strings, and a drift in the shared emitter
+#: (`_openroad_io_delay`, issue #10055) fails loudly rather than silently.
 _IO_INPUT_DELAY_LINES = [
     "set klt_clock_port [get_ports clk]",
     "set klt_non_clock_inputs "

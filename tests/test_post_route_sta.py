@@ -2390,11 +2390,11 @@ def _sta_script_text(tmp_path, name: str = "sta_top.tcl") -> str:
 
 
 def test_io_delay_lines_match_place_and_route_byte_for_byte():
-    """`klt sta` keeps its own copy of `_io_delay_lines` (it validates and
-    emits `constraints` independently of `klt place-and-route`, which it can
-    run with no upstream request at all) -- this asserts the two copies
-    cannot drift, so a caller correlating the two commands' generated Tcl
-    never sees two different spellings of the same constraint (#1865)."""
+    """Both verbs emit the scalar I/O delays through the shared
+    `_openroad_io_delay.io_delay_lines` (issue #10055), each rendering its own
+    clock lookup -- for `clk` the two renderings coincide, so this asserts the
+    parity a caller correlating the two commands' generated Tcl relies on
+    (#1865). `tests/test_openroad_io_delay.py` covers the other names."""
     from klayout_tools import place_and_route
 
     for args in (
