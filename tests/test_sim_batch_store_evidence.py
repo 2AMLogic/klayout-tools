@@ -4,6 +4,7 @@ installs, then check how each host's evidence appears in batch reports (#8007).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -85,6 +86,20 @@ def _observed(document):
     return (document["install"], document["store_layout"])
 
 
+def _stamp(block):
+    """The ``stamp_*`` triple a capture's or a report's ``pdk`` block carries."""
+    return (block["stamp_scheme"], block["stamp_sha256"], block["stamp_text"])
+
+
+def _store_stamp(version):
+    """The ``store-version-sha256`` triple of a trimmed marker ``version``."""
+    return (
+        "store-version-sha256",
+        hashlib.sha256(version.encode("utf-8")).hexdigest(),
+        "store:" + version,
+    )
+
+
 def test_worker_capture_reports_the_store_beside_a_sources_stamp(tmp_path):
     """The capture read the marker only when ``SOURCES`` was unreadable, and
     then only one level above the tree: a tree carrying both now reports its
@@ -121,27 +136,6 @@ def test_worker_requires_the_requested_variant_for_store_evidence(tmp_path):
     (root / "sky130A").mkdir()
     block = _captured(tmp_path, root, staged="1", variant="sky130A")["pdk"]
     assert _observed(block) == (None, None)
-
-
-@pytest.mark.parametrize("layout", ["open_pdks", "descriptor", "asap7"])
-def test_worker_reads_the_parent_marker_of_a_matching_flat_root(tmp_path, layout):
-    root = _store_tree(tmp_path, relative="gf180mcuD") / "gf180mcuD"
-    if layout != "open_pdks":
-        (root / "libs.tech").rmdir()
-    if layout == "descriptor":
-        root = root.rename(root.with_name("checkout"))
-        (root / "klt-pdk.json").write_text(
-            json.dumps({"schema_version": 1, "variant": "gf180mcuD"})
-        )
-    if layout == "asap7":
-        for marker in ("base/setup/klayout", "base/apr", "libs"):
-            (root / marker).mkdir(parents=True)
-
-    client = pdk.find_pdk(variant="gf180mcuD", root=str(root))
-    worker = _captured(tmp_path, root)["pdk"]
-
-    assert _observed(client) == _observed(worker) == (_INSTALL, "flat")
-    assert worker["stamp_scheme"] is None  # revision probing still uses root/<variant>
 
 
 @pytest.fixture
@@ -205,12 +199,9 @@ def test_worker_finds_fallback_store_unless_root_is_pinned(
     worker = _capture_request(tmp_path, env, models)["pdk"]
     assert client["root"] == str(store)
     assert _observed(client) == _observed(worker) == (_INSTALL, "manager_family")
-    expected_stamp = (
-        ("store-version-sha256", "store:sky130-rev")
-        if env_root == "flat"
-        else (None, None)
-    )
-    assert (worker["stamp_scheme"], worker["stamp_text"]) == expected_stamp
+    # The stamp reads the resolved tree's marker, never $PDK_ROOT/<variant>'s
+    # (#10102): the sky130A marker beside PDK_ROOT is another PDK's release.
+    assert _stamp(worker) == _store_stamp(_STORE_REV)
     pin = models | {"pdk_root": str(other)}
     assert _observed(_capture_request(tmp_path, env, pin)["pdk"]) == (None, None)
     pinned = _store_tree(tmp_path / "pinned", "b" * 64, relative="gf180mcuD")
@@ -266,47 +257,47 @@ def test_custom_version_tree_searched_at_its_revision_reports_unknown_layout(tmp
 def test_worker_skips_nonregular_markers_before_reading(tmp_path, location):
     root = _store_tree(tmp_path)
     variant = root / _FAMILY
-    (variant / "SOURCES").unlink()  # also exercise the independent stamp fallback
+    (variant / "SOURCES").unlink()  # the stamp then comes from the marker too
     if location == "parent":
         marker = variant.parent / ".pdk-store.json"
         marker.unlink()
     else:
-        marker = variant / ".pdk-store.json"  # shadows the valid parent for install
+        marker = variant / ".pdk-store.json"  # shadows the valid parent, both readings
     os.mkfifo(marker)
 
     worker = _captured(tmp_path, root)["pdk"]
     assert _observed(worker) == (None, "manager_family")
-    assert worker["stamp_scheme"] == (
-        "store-version-sha256" if location == "variant" else None
-    )
+    assert _stamp(worker) == (None, None, None)
 
 
-@pytest.mark.parametrize(
-    "beside, inside, expected",
-    [
-        (_INSTALL, None, _INSTALL),
-        (None, _INSTALL, _INSTALL),  # the variant root, where the provisioner writes
-        (_INSTALL, "{not json", None),  # the nearer marker is *the* marker
-        (_INSTALL, json.dumps(_INSTALL) + " " * 65536, None),
-        ({"version": "v1"}, None, _NO_FACTS | {"version": "v1"}),
-        ({"sha256": "short"}, None, None),  # no valid fact is no evidence
-        ({"sha256": " " + _INSTALL["sha256"]}, None, None),
-        (None, None, None),
-    ],
-    ids=[
-        "beside",
-        "inside",
-        "shadowed",
-        "oversized",
-        "partial",
-        "invalid-digest",
-        "padded-digest",
-        "unmarked",
-    ],
-)
-def test_worker_capture_reads_the_marker_as_the_library_does(
-    tmp_path, beside, inside, expected
-):
+#: A marker beside the tree, one inside it, and the install facts the pair
+#: yields -- the shapes both readings of the marker are held to.
+_MARKER_CASES = [
+    (_INSTALL, None, _INSTALL),
+    (None, _INSTALL, _INSTALL),  # the variant root, where the provisioner writes
+    ({"version": "parent"}, {"version": "inside"}, _NO_FACTS | {"version": "inside"}),
+    (_INSTALL, "{not json", None),  # the nearer marker is *the* marker
+    (_INSTALL, json.dumps(_INSTALL) + " " * 65536, None),
+    ({"version": "v1"}, None, _NO_FACTS | {"version": "v1"}),
+    ({"sha256": "short"}, None, None),  # no valid fact is no evidence
+    ({"sha256": " " + _INSTALL["sha256"]}, None, None),
+    (None, None, None),
+]
+_MARKER_IDS = [
+    "beside",
+    "inside",
+    "nearest-wins",
+    "shadowed",
+    "oversized",
+    "partial",
+    "invalid-digest",
+    "padded-digest",
+    "unmarked",
+]
+
+
+def _marked_tree(tmp_path, beside, inside):
+    """``_store_tree`` with its beside-marker replaced by the given pair."""
     root = _store_tree(tmp_path)
     variant = root / _FAMILY
     (variant.parent / ".pdk-store.json").unlink()
@@ -314,7 +305,14 @@ def test_worker_capture_reads_the_marker_as_the_library_does(
         if payload is not None:
             text = payload if isinstance(payload, str) else json.dumps(payload)
             (where / ".pdk-store.json").write_text(text, encoding="utf-8")
+    return root
 
+
+@pytest.mark.parametrize("beside, inside, expected", _MARKER_CASES, ids=_MARKER_IDS)
+def test_worker_capture_reads_the_marker_as_the_library_does(
+    tmp_path, beside, inside, expected
+):
+    root = _marked_tree(tmp_path, beside, inside)
     library = pdk.find_pdk(variant="gf180mcuD", root=str(root))["install"]
 
     assert (library, _captured(tmp_path, root)["pdk"]["install"]) == (

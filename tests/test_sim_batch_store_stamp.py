@@ -26,12 +26,16 @@ def _store_pdk_root(tmp_path, version):
 
 
 def test_store_only_client_and_worker_stamps_match_and_mismatch(tmp_path):
+    """The #5318 shape: a nested bundle link with no discoverable variant tree
+    anywhere, so the stamp falls back to ``$PDK_ROOT/<variant>``'s real parent."""
     root = _store_pdk_root(tmp_path, "2026.08.03")
     request = {"models": {"pdk": "sky130A", "pdk_root": str(root)}}
     client = sb._client_pdk_stamp(request)
     assert client["stamp_scheme"] == "store-version-sha256"
     doc = _run_capture_program(
-        tmp_path, ngspice_script=None, env={"PDK_ROOT": str(root)}
+        tmp_path,
+        ngspice_script=None,
+        env={"PDK_ROOT": str(root), "HOME": str(tmp_path)},
     )
     assert doc["pdk"]["stamp_scheme"] == "store-version-sha256"
     assert sb._compare_pdk_stamps(doc["pdk"], client) == {"status": "match"}
@@ -39,6 +43,22 @@ def test_store_only_client_and_worker_stamps_match_and_mismatch(tmp_path):
     assert sb._compare_pdk_stamps(doc["pdk"], other)["status"] == "mismatch"
     sources = {**client, "stamp_scheme": "sources-sha256"}
     assert sb._compare_pdk_stamps(doc["pdk"], sources)["reason"] == "scheme_differs"
+
+
+def test_capture_program_missing_simulator_pdk_and_omp_are_null_with_diagnostics(
+    tmp_path,
+):
+    """Moved from ``test_sim_batch`` with its isolated ``HOME`` (#10102): the
+    stamp fallback now reaches installs under ``~/.ciel``, so "no PDK on the
+    worker" must not see the host's."""
+    doc = _run_capture_program(
+        tmp_path, ngspice_script=None, env={"HOME": str(tmp_path)}
+    )
+    assert doc["simulator"]["selected_path"] is None
+    assert doc["simulator"]["version_banner"] is None
+    assert doc["pdk"]["stamp_sha256"] is None
+    assert doc["omp_num_threads"] is None
+    assert doc["diagnostics"]
 
 
 # --------------------------------------------------------------------------- #
@@ -266,7 +286,7 @@ def test_pinned_root_layout_stamp_comparison(
         tmp_path,
         ngspice_script=None,
         args=("", "gf180mcuD", "0"),
-        env={"PDK_ROOT": str(root)},
+        env={"PDK_ROOT": str(root), "HOME": str(tmp_path)},
     )
     worker = doc["pdk"]
 

@@ -5013,17 +5013,6 @@ def test_capture_program_honors_requested_binary_override(tmp_path):
     assert doc["pdk"]["models_staged"] is True
 
 
-def test_capture_program_missing_simulator_pdk_and_omp_are_null_with_diagnostics(
-    tmp_path,
-):
-    doc = _run_capture_program(tmp_path, ngspice_script=None)
-    assert doc["simulator"]["selected_path"] is None
-    assert doc["simulator"]["version_banner"] is None
-    assert doc["pdk"]["stamp_sha256"] is None
-    assert doc["omp_num_threads"] is None
-    assert doc["diagnostics"]
-
-
 def test_capture_program_bounds_oversized_banner(tmp_path):
     doc = _run_capture_program(
         tmp_path, ngspice_script="#!/bin/sh\nyes x | head -c 500000\n"
