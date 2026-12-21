@@ -25,6 +25,7 @@ from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path
 from .env_provenance_repo import find_checkout_root
 from .env_provenance_walk import common_repo_root
+from .lvs_batch_echo import echo_problems
 from .lvs_batch_job import _NO_FALLBACK, LvsBatchError
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .pdk_root_token import PDK_ROOT_TOKEN
@@ -161,23 +162,18 @@ def _input_problems(
     return problems
 
 
-def _request_problems(report: dict[str, Any], pinned: dict[str, Any]) -> list[str]:
+def _request_problems(
+    report: dict[str, Any], pinned: dict[str, Any], root: str
+) -> list[str]:
     """The request fields the report echoes against the staged request.
 
     The digests above bind the bytes; these bind the choices made over them.
     The same stream, reference and deck compare ``match`` under one
     ``abstract_cells`` pattern and ``mismatch`` under another, so a report of
-    a different request is otherwise indistinguishable by digest. A local
-    report omits an echo the request did not give, so absent, ``null`` and
-    empty all mean "not requested"."""
-    problems: list[str] = []
-    for key, expected in pinned["request_echo"].items():
-        recorded = report.get(key) or None
-        if recorded != expected:
-            problems.append(
-                f"{key} is {recorded!r}, not the staged request's {expected!r}"
-            )
-    return problems
+    a different request is otherwise indistinguishable by digest. The whole
+    request-side echo is compared, ``options`` block included
+    (:func:`klayout_tools.lvs_batch_echo.echo_problems`)."""
+    return echo_problems(report, pinned["request_echo"], root)
 
 
 def _deck_problems(report: dict[str, Any], pinned: dict[str, Any]) -> list[str]:
@@ -282,10 +278,12 @@ def verify_staged_inputs(
 ) -> None:
     """Refuse a collected report that does not describe the staged inputs.
 
-    Checked, against the staged request: the ``abstract_cells`` /
-    ``abstract_cell_lef`` / ``abstract_cell_pins`` / ``def_pins`` echoes
-    (``pinned["request_echo"]``), so a report of another request over the
-    same bytes is refused, not written as this request's verdict.
+    Checked, against the staged request: every request-side echo -- the
+    ``options`` block, ``top`` / ``reference_top``, ``reference_conversion``,
+    ``parameter_tolerance``, the ``layout`` echoes and the passed deck
+    options (``pinned["request_echo"]``, see
+    :mod:`klayout_tools.lvs_batch_echo`), so a report of another request
+    over the same bytes is refused, not written as this request's verdict.
 
     Checked, against the bytes uploaded: ``provenance.input`` (role
     ``layout`` and ``content_hash``), ``environment.layout_sha256`` and
@@ -303,7 +301,7 @@ def verify_staged_inputs(
     problems = [
         *_input_problems(report, pinned, staged),
         *_deck_problems(report, pinned),
-        *_request_problems(report, pinned),
+        *_request_problems(report, pinned, root),
         *_pin_order_problems(report, pinned, staged, root),
     ]
     if problems:

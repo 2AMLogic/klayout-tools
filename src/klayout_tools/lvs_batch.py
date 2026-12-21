@@ -35,12 +35,13 @@ all :mod:`klayout_tools.sim_batch`'s, and the git-tracked input tree is
    (``provenance.input.content_hash``, role ``layout``) and ``klt signoff``
    verifies it, with no intermediate SPICE to commit. Before that, the
    report's input digests (the layout, the reference, each pin-order library
-   and the files it ``.include``s), its deck binding and its
-   ``abstract_cells`` / ``abstract_cell_lef`` / ``abstract_cell_pins`` /
-   ``def_pins`` echoes are checked against the staged bytes and the staged
-   request: a report that does not describe the uploaded inputs or the
-   submitted request is refused (``batch_report_input_mismatch``), never
-   returned as a verdict -- :mod:`klayout_tools.lvs_batch_report`.
+   and the files it ``.include``s), its deck binding and its whole
+   request-side echo (the ``options`` block, the tops, the layout and
+   reference echoes -- :mod:`klayout_tools.lvs_batch_echo`) are checked
+   against the staged bytes and the staged request: a report that does not
+   describe the uploaded inputs or the submitted request is refused
+   (``batch_report_input_mismatch``), never returned as a verdict --
+   :mod:`klayout_tools.lvs_batch_report`.
    ``environment.remote`` is added; it is transport metadata, so ``klt lvs
    --check --rerun`` leaves it out of the comparison.
 4. **No fallback, ever.** Every batch failure is an :class:`LvsBatchError`

@@ -22,6 +22,7 @@ from ._paths import resolve_relative
 from .lvs import _requested_pin_order_libraries, _resolve_reference_pin_order_files
 from .lvs_abstract_cells import layout_str_list
 from .lvs_base import LvsError
+from .lvs_batch_echo import expected_echo, unbound_fields
 from .lvs_netgen_includes import library_includes
 from .lvs_run_options import _parse_lvs_run_options
 
@@ -97,6 +98,19 @@ def _section(request: dict[str, Any], name: str) -> dict[str, Any]:
     return value
 
 
+def _refuse_unbound(request: dict[str, Any]) -> None:
+    """Refuse what a collected report could not be bound to
+    (:func:`klayout_tools.lvs_batch_echo.unbound_fields`)."""
+    unbound = unbound_fields(request)
+    if unbound:
+        raise LvsBatchError(
+            f"{', '.join(unbound)} cannot apply to --backend batch: the "
+            "collected report must echo the whole request it answers, and it "
+            "would not echo these as requested. Omit or name them as listed, "
+            "or use --backend local"
+        )
+
+
 def _check_shape(request: dict[str, Any]) -> None:
     """Refuse what the route cannot reproduce, naming the field."""
     engine = request.get("engine", SUPPORTED_ENGINE)
@@ -143,6 +157,7 @@ def _check_shape(request: dict[str, Any]) -> None:
             "names something on this host the runner cannot see or return. "
             "Omit the listed fields or use --backend local"
         )
+    _refuse_unbound(request)
     if reference.get("library") and not reference.get("pdk"):
         raise LvsBatchError(
             "reference.library needs reference.pdk on --backend batch: it "
@@ -300,11 +315,12 @@ def stage(
         # it refuses (an option the deck or reference form cannot take, a LEF
         # without a cell pattern, ...) must not upload a tree or consume a
         # worker just to fail there with `batch_job_failed`.
-        opts = _parse_lvs_run_options(
+        _parse_lvs_run_options(
             request, base_dir, SUPPORTED_ENGINE, request["layout"], request["reference"]
         )
         spellings, includes = _stage_inputs(request, runner_request, inputs)
-        pinned = pinned_inputs(runner_request, includes, opts.layout_abstraction.echo)
+        echo = expected_echo(runner_request, root)
+        pinned = pinned_inputs(runner_request, includes, echo)
     except LvsBatchError:
         raise
     except LvsError as exc:
@@ -320,37 +336,20 @@ def stage(
     return Staged(tree, runner_request, spellings, pinned)
 
 
-def request_echo(
-    runner_request: dict[str, Any], abstraction: Mapping[str, Any] | None = None
-) -> dict[str, Any]:
-    """The ``layout`` fields a report echoes back that shape what is compared,
-    as the runner receives them: ``{report key: expected value}``, ``None``
-    for a field the request leaves out (a local report omits it). Paths are
-    the staged root-relative spellings the runner echoes, not the caller's
-    (those are restored afterwards). ``abstraction`` is the caller-side parse's
-    ``abstract_cell_pins`` echo, which has no path in it."""
-    layout = runner_request["layout"]
-    return {
-        "abstract_cells": layout_str_list(layout, "abstract_cells") or None,
-        "abstract_cell_lef": layout_str_list(layout, "abstract_cell_lef") or None,
-        "abstract_cell_pins": (abstraction or {}).get("abstract_cell_pins"),
-        "def_pins": layout.get("def_pins"),
-    }
-
-
 def pinned_inputs(
     runner_request: dict[str, Any],
     includes: Mapping[str, Sequence[str]] | None = None,
-    abstraction: Mapping[str, Any] | None = None,
+    echo: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The staged inputs a report pins, by the field that pins them, and the
     deck it is bound to. ``pin_order_includes`` is each pin-order library's
     include closure as :func:`stage` resolved it; ``request_echo`` is what
-    the report must echo of the request (:func:`request_echo`)."""
+    the report must echo of the request
+    (:func:`klayout_tools.lvs_batch_echo.expected_echo`)."""
     reference = runner_request["reference"]
     files = list(reference.get("pin_order_files") or ())
     return {
-        "request_echo": request_echo(runner_request, abstraction),
+        "request_echo": echo,
         "layout": runner_request["layout"]["file"],
         "deck": runner_request["layout"]["deck"],
         "reference": reference["netlist"],
@@ -430,6 +429,5 @@ __all__ = [
     "build_tarball",
     "package",
     "pinned_inputs",
-    "request_echo",
     "stage",
 ]

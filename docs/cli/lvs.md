@@ -4893,7 +4893,14 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   goes through `reference.pin_order_files` and needs no PDK at all.
   Supply at least one of those pin-order sources. Batch also checks the
   engine-specific options before upload and rejects `options.runset_timeout_s`,
-  `options.klayout_binary` and `options.abstract_cell_name_binding`.
+  `options.klayout_binary` and `options.abstract_cell_name_binding`. A field
+  the collected report would not echo as requested is refused too, since the
+  report could not be bound to it (see "The input chain is checked at
+  collection"): `hints.constant_nets` and `hints.equivalent_pins` (echoed only
+  as applied), `hints.same_nets` (echoed as resolved net names),
+  `hints.short_nets`, `hints.layout_short_nets`, `deck_file` and `deck_vars`
+  (not echoed). `layout.top` and `reference.top` are required: a report
+  records the resolved top, not whether it was named.
 - **What comes back.** The runner's report becomes this run's report, with
   its provenance bound to your checkout. The runner extracts the tree into a
   git-less scratch directory, so its own `layout` / `reference` envelopes
@@ -4919,13 +4926,24 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `$PDK_ROOT/` file path and SHA-256 digest, including when the request also
   supplies tracked pin-order files. `provenance.deck` must name the requested
   `layout.deck` and carry a `content_hash` that `--check` can verify, so a
-  report without it is not evidence. The report's `abstract_cells`,
-  `abstract_cell_lef`, `abstract_cell_pins` and `def_pins` echoes must also be
-  the staged request's (the LEF and DEF as the root-relative paths that were
-  uploaded, and an echo the request did not give must be absent): the digests
-  cannot tell two requests over the same bytes apart, and the same stream
-  compares `match` under one `abstract_cells` pattern and `mismatch` under
-  another. A report that disagrees is exit `1`
+  report without it is not evidence. The report's whole request-side echo
+  must also be the staged request's: the `options` block key for key,
+  `top` (exact) and `reference_top` (case-insensitive, as the comparer looks
+  circuits up), `reference_conversion`, `parameter_tolerance`,
+  `mismatches_omitted`, `engine`, the `layout` echoes (`abstract_cells`,
+  `abstract_cell_lef`, `abstract_cell_pins`, `def_pins`, `def_net_names`,
+  `label_layers`, `join_same_named_nets`, `ignore_devices_in_cells`,
+  `layout_conversion` and the pin options `top_cell_pins`, `declared_pins`,
+  `pin_source_cells`, `rename_declared_pins`, `label_scope`) and the passed
+  `provenance.deck` options. The expected values are built from the staged
+  request with the local option parser and the report writer's own echo
+  builders, so they are what a genuine report carries; the LEF, DEF and
+  pin-order files are the root-relative paths that were uploaded, and an echo
+  the request did not give must be absent. The digests cannot tell two
+  requests over the same bytes apart: the same stream compares `match` plain
+  and `mismatch` under `options.flatten_layout`, and a power finding becomes
+  `unchecked` under `options.power_connectivity: false`. A report that
+  disagrees is exit `1`
   with `error.code: batch_report_input_mismatch` and
   `error.input_mismatches[]`, never a verdict. A layout edited on this host
   after the upload changes neither the report nor that check: that is drift,
