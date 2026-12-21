@@ -426,20 +426,18 @@ class BatchError(Exception):
     holds no readable report, or ``status.json`` reports a state outside the
     documented set.
 
-    Mirrors ``remote_transport.RemoteTransportError``'s role for the SSH
-    transport -- :func:`_run_batch` re-raises it as
-    :class:`klayout_tools.sim.SimError` (no corner ever ran: the same
-    "sweep never started" class as an unresolvable netlist).
-
-    ``code`` is an optional machine-readable classification (issue #2721),
-    carried through to that ``SimError`` and from there to the error
-    envelope's ``error.code``. ``None`` -- the common case -- means
-    "unclassified"; today :data:`BATCH_NO_CAPACITY_CODE` and
-    :data:`BATCH_CONCURRENCY_CAP_CODE` are set.
+    :func:`_run_batch` carries the optional machine-readable ``code`` into
+    :class:`klayout_tools.sim.SimError` and its error envelope. The displayed
+    message includes any manual recovery hint. Automatic recovery reports
+    the underlying failure via ``detail``.
     """
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
-        super().__init__(message)
+    def __init__(
+        self, message: str, *, code: str | None = None, recovery_hint: str | None = None
+    ) -> None:
+        super().__init__(f"{message} {recovery_hint}" if recovery_hint else message)
+        self.detail = message
+        self.recovery_hint = recovery_hint
         self.code = code
 
 

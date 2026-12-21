@@ -56,6 +56,7 @@ def _submitted_deck_ids(config: sim_batch.BatchConfig, job_id: str) -> list[str]
         ),
         sim_batch._BATCH_AWS_TIMEOUT_S,
         "aws s3 cp (submitted request.json)",
+        aws_transfer=True,
         redact=config.bucket,
     )
     try:
