@@ -2,6 +2,27 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-21
+
+- **PR #4030**: feat(drc): flag isolation-only ASAP7 rules in coverage
+- **Issue #4029** (closed): drc asap7: standalone single-pitch cell flagged by width/gate-spacing rules that are clean when abutted; no abutment-context mode
+- **PR #4027**: Bump Repo Skills 0.24.3 -> 0.24.7
+- **PR #4026**: chore(loom): resync installed Loom to v0.19.1201
+- **PR #4025**: feat: add klt interface-check for cell-to-cell pin/pad alignment
+- **Issue #4024** (closed): Friction: no cell-to-cell pin/pad alignment check before assembly
+- **PR #4023**: fix(sim): surface preflight evidence when a deck-list batch job fails
+- **Issue #4022** (closed): klt sim batch: opaque 'job command exited 87' with no runner stderr surfaced
+- **PR #4021**: feat(sim): compare staged model digests for pdk_stamp_comparison
+- **Issue #4020** (closed): sim batch: report the PDK revision actually used when stage_model_inputs ships client models
+- **PR #4019**: feat(sim): share one capacity-wait budget across batch shards, keep partial reports on interrupt
+- **Issue #4018** (closed): klt sim batch: sharded run starves on shared fleet caps; lost_shard is terminal and --wait-for-capacity stalls without a report
+- **PR #4016**: feat(sim): add analysis.linearize for scalar tran analyses
+- **Issue #4014** (closed): klt sim: support ngspice 'let'/'linearize' control steps (derived quantities) in batch requests
+- **PR #4013**: test: cover --batch-set --resume at the set level
+- **Issue #4009** (closed): test(sim): set-level --batch-set --resume test re-attaching finished shards
+- **PR #3270**: gen: warn when mos_array/diff_pair w_um/l_um is off the PDK manufacturing grid
+- **Issue #2933** (closed): gen: mos_array/diff_pair silently accept a w_um that is not representable on the PDK manufacturing grid
+
 ### 2026-10-20
 
 - **PR #4017**: feat(signoff): grade klt synthesize responses as T1 item 1 digital evidence
