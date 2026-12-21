@@ -2846,6 +2846,26 @@ real gf180mcu run still reports `not_comparable` (with the contact-enclosure
 group's own verdict under `groups`), and the per-engine reports remain the
 complete picture.
 
+`comparison.native_fired` lists the native categories outside all mapping groups
+that produced at least one marker, sorted by `id`. Each entry gives the native
+`id`, its `markers` total from `reports.native.rule_counts`, and the curated
+deck's disposition. Text output prints one line per entry. An empty array means
+the native run completed with no findings outside the mapping. The field is
+absent when `reports.native` is `null`.
+
+| `curated` | Meaning |
+|---|---|
+| `transcribed` | One or more curated rules cite the native id in `provenance.rule_id`. The entry lists them in `curated_rules`, sorted by `rule`. Each rule's `checked` flag records membership in `reports.curated.coverage.rules_checked`. |
+| `unmodeled` | The curated coverage lists the id in `unmodeled_rules` or as the `rule` of an `unchecked_rules` entry. |
+| `undisclosed` | No citation or disclosure matches, and every rule in the curated deck has a citation. |
+| `unknown` | No citation or disclosure matches, and the curated rule table is unavailable or has uncited rules. |
+
+An exact citation takes precedence over a disclosure. If neither matches,
+gf180mcu also recognizes layer-specific metal and via spellings and three
+low-voltage (`_LV`) spellings. For example, `M1.1` resolves to the
+`Mn.1` citation of `metal1.width.1` alone. A `transcribed` entry records a
+citation. Only a verified mapping group can produce an `agree_*` state.
+
 When `comparison.state` is `not_comparable`, `comparison.reason` (issue #5720,
 optional, absent on every other state) names which of three causes applied,
 most-fundamental first:
