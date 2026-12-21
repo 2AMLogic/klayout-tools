@@ -64,6 +64,20 @@ def test_flat_stages_are_unchanged_by_exclusive_accounting():
     assert all(seconds == pytest.approx(0.03, abs=0.02) for seconds in stages.values())
 
 
+def test_nested_timer_restores_outer_timer_after_extraction_error():
+    outer = StageTimer()
+    inner = StageTimer()
+    with active_timer(outer):
+        with pytest.raises(RuntimeError, match="read failed"):
+            with active_timer(inner), stage("read_layout"):
+                raise RuntimeError("read failed")
+        with stage("after_extract"):
+            pass
+
+    assert set(inner.report()["stages"]) == {"read_layout"}
+    assert set(outer.report()["stages"]) == {"after_extract"}
+
+
 def test_repeated_nested_stage_accumulates_and_parent_stays_exclusive():
     timer = StageTimer()
     with active_timer(timer):

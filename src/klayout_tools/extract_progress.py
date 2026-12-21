@@ -23,12 +23,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from typing import Any, TextIO
 
 # Seconds between "still running" lines while one stage is open.
 HEARTBEAT_INTERVAL_S = 30.0
 
-_active: StageTimer | None = None
+_active: ContextVar[StageTimer | None] = ContextVar("klt_extract_timer", default=None)
 
 # Publish the stage name, start and count as one immutable snapshot so the
 # heartbeat can read them together while the extraction thread advances.
@@ -234,16 +235,16 @@ class StageTimer:
 
 @contextlib.contextmanager
 def active_timer(timer: StageTimer) -> Iterator[StageTimer]:
-    """Install ``timer`` as the process-wide active timer for the block."""
-    global _active
-    previous = _active
-    _active = timer
-    timer.start()
+    """Install ``timer`` in the calling context for the duration of the block."""
+    token = _active.set(timer)
     try:
-        yield timer
+        timer.start()
+        try:
+            yield timer
+        finally:
+            timer.close()
     finally:
-        timer.close()
-        _active = previous
+        _active.reset(token)
 
 
 def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
@@ -281,7 +282,7 @@ def stage(
     is expected rather than a hang. Silent in ``"heartbeat"`` mode.
     ``count`` supplies the initial (done, total, unit) reading on entry.
     """
-    timer = _active
+    timer = _active.get()
     if timer is None:
         yield
         return
@@ -296,7 +297,7 @@ def advance(name: str, *, note: str | None = None) -> None:
     re-indent into ``with stage(...)``: it runs until the next
     :func:`advance` call or until the enclosing ``stage()`` block exits.
     """
-    timer = _active
+    timer = _active.get()
     if timer is not None:
         timer.advance(name, note=note)
 
@@ -308,7 +309,7 @@ def stage_count(done: int, total: int, *, unit: str) -> None:
     reading as ``-- done/total unit``; nothing else is printed, so a loop may
     call it per item (issue #10075). A no-op without an active timer.
     """
-    timer = _active
+    timer = _active.get()
     if timer is not None:
         timer.stage_count(done, total, unit=unit)
 

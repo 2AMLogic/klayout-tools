@@ -18,12 +18,14 @@ import json
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import klayout.db as kdb
 import pytest
 
 import klayout_tools.extract as extract_module
 import klayout_tools.extract_abstract as abstract_module
+import klayout_tools.extract_preflight as preflight_module
 import klayout_tools.extract_progress as progress_module
 from klayout_tools.cli import main
 from klayout_tools.extract import run_extract
@@ -150,6 +152,49 @@ def test_sub_stages_without_abstract_cells_carry_no_wiring_stage(tmp_path):
     stages = run_extract(path, "sky130")["timing"]["stages"]
     assert set(_NESTED) <= set(stages)
     assert "abstract_cell_wiring" not in stages
+
+
+def test_overlapping_extractions_report_their_own_stages(tmp_path, monkeypatch):
+    abstract_path = _write_abstract_fixture(tmp_path)
+    plain_path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
+    read_layout = preflight_module.read_layout
+    abstract_read = threading.Event()
+    plain_read = threading.Event()
+    release_plain = threading.Event()
+
+    def overlap_reads(layout, path):
+        read_layout(layout, path)
+        # Both read_layout stages are open. Let the abstract run finish all
+        # its work while the plain run is still inside its read stage.
+        if path == abstract_path:
+            abstract_read.set()
+            assert plain_read.wait(timeout=10)
+        else:
+            plain_read.set()
+            assert release_plain.wait(timeout=10)
+
+    monkeypatch.setattr(preflight_module, "read_layout", overlap_reads)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        abstract_run = pool.submit(
+            run_extract, abstract_path, "sky130", abstract_cell_patterns=_PATTERNS
+        )
+        assert abstract_read.wait(timeout=10)
+        plain_run = pool.submit(run_extract, plain_path, "sky130")
+        try:
+            abstract = abstract_run.result(timeout=10)
+        finally:
+            release_plain.set()
+        plain = plain_run.result(timeout=10)
+
+    assert [cell["instance_count"] for cell in abstract["abstracted_cells"]] == [3, 2]
+    assert plain["abstracted_cells"] == []
+    assert "abstract_cell_wiring" in abstract["timing"]["stages"]
+    assert "abstract_cell_wiring" not in plain["timing"]["stages"]
+    for report in (abstract, plain):
+        assert {"read_layout", "device_extraction", *_NESTED} <= set(
+            report["timing"]["stages"]
+        )
+        assert _reconciles(report["timing"])
 
 
 def test_wiring_heartbeat_reports_monotonic_counts_across_cell_types(
