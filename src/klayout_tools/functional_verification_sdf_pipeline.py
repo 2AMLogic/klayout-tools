@@ -48,7 +48,6 @@ from .functional_verification_sdf import (
     _parse_toplevel_ports,
     _reject_sdf_escaped_divider_interconnects,
     _reject_sdf_mis_scoped_top_cell,
-    _scan_sdf_diagnostics,
     _sdf_scope_reference,
     _split_sdf_bus_port_interconnects,
     _write_sdf_annotate_shim,
@@ -58,6 +57,7 @@ from .functional_verification_sdf_cond_twin import (
     SDF_COND_UNSUPPORTED_REASONS,
     _reject_twinless_cond_arcs,
 )
+from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics
 from .functional_verification_sdf_instance import (
     _reject_sdf_unresolvable_scopes,
     _sdf_scope_and_ports,

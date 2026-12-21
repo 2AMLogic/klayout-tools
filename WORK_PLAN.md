@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-20T23:44:59Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T03:00:55Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#10066**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -29,7 +29,6 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#10008**: place-and-route: no global-route layer adjustment or clock range; signal range above the pin layer fails DRT-0218
 - **#10058**: klt mom: layered-media Green's function and stackup permittivity/conductivity (#10057 phase 1)
 
 ## Issues with Open PRs (Not Dispatchable)
@@ -46,18 +45,34 @@ Issues currently being built (`loom:building`).
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs
 - **#10062**: klt pdk stackup: curate IHP sg13g2, sg13cmos5l, and asap7 BEOL and multi-layer substrate stackups
+- **#10067**: functional-verification options.sdf: Icarus's runtime "VPI error: Could not insert intermodpath!" is not gated, and a ~310k-entry INTERCONNECT annotation on a ~123k-cell netlist does not finish a 200-clock run
+- **#10068**: klt gen: single-ended square and octagonal spiral_inductor PCell
+- **#10071**: klt extract: SG13G2 inductor3 center-tap recognition and LVS
+- **#10075**: extract/lvs: report abstract-cell extraction sub-stages and instance counts
+- **#10076**: lvs: run layout-form gate-level LVS on batch with stream-bound signoff provenance
+- **#10077**: extract: profile and reduce abstract-instance pin wiring cost for power-only cells
+- **#10084**: extract: Netlist.dup() dominates abstract-cell extraction of a large flat block and grows faster than the design
+- **#10090**: sim(batch): staged_model_inputs comparison cannot cover sky130's model closure (319 files > 64-entry worker capture); fail closed on incomplete digests and bind to the variant
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
+- **#10079**: feat(extract): report abstract-cell sub-stages and wiring counts
+- **#10080**: feat(lvs): run layout-form gate-level LVS on the batch backend
+- **#10085**: perf: answer recurring abstract pin probes from net polygons
+- **#10086**: feat(extract): recognise the sg13g2 centre-tapped inductor3 winding
+- **#10088**: perf(extract): stop copying the extracted netlist
+- **#10089**: feat: add square and octagonal spiral_inductor generator
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#9994**: fix: re-submit stalled batch-set members under --capacity-retries
+- **#10066**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
+- **#10087**: feat: curate IHP and asap7 stackups with layered substrate report — closes #10062
 
 ## Proposed
 
@@ -72,7 +87,6 @@ Issues carrying `loom:curated`.
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting *(curated)*
 - **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI *(curated)* *(held)*
 - **#6898**: place-and-route: no thread-count control, so OpenROAD's detailed route runs on one core whatever the host has and a large block cannot finish inside any executor cap *(curated)* *(held)*
-- **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check *(curated)* *(held)*
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push *(curated)*
 - **#9061**: Observe the paginated release-PR lookup live on the next Release run with a release PR open *(curated)* *(held)*
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN *(curated)* *(held)*
@@ -87,14 +101,21 @@ Issues carrying `loom:curated`.
 - **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs *(curated)*
 - **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(curated)* *(held)*
-- **#10008**: place-and-route: no global-route layer adjustment or clock range; signal range above the pin layer fails DRT-0218 *(curated)*
+- **#10008**: place-and-route: no global-route layer adjustment or clock range; signal range above the pin layer fails DRT-0218 *(curated)* *(held)*
 - **#10058**: klt mom: layered-media Green's function and stackup permittivity/conductivity (#10057 phase 1) *(curated)*
 - **#10062**: klt pdk stackup: curate IHP sg13g2, sg13cmos5l, and asap7 BEOL and multi-layer substrate stackups *(curated)*
+- **#10067**: functional-verification options.sdf: Icarus's runtime "VPI error: Could not insert intermodpath!" is not gated, and a ~310k-entry INTERCONNECT annotation on a ~123k-cell netlist does not finish a 200-clock run *(curated)*
+- **#10068**: klt gen: single-ended square and octagonal spiral_inductor PCell *(curated)*
+- **#10071**: klt extract: SG13G2 inductor3 center-tap recognition and LVS *(curated)*
+- **#10075**: extract/lvs: report abstract-cell extraction sub-stages and instance counts *(curated)*
+- **#10076**: lvs: run layout-form gate-level LVS on batch with stream-bound signoff provenance *(curated)*
+- **#10077**: extract: profile and reduce abstract-instance pin wiring cost for power-only cells *(curated)*
+- **#10084**: extract: Netlist.dup() dominates abstract-cell extraction of a large flat block and grows faster than the design *(curated)*
+- **#10090**: sim(batch): staged_model_inputs comparison cannot cover sky130's model closure (319 files > 64-entry worker capture); fail closed on incomplete digests and bind to the variant *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
-- **#10055**: Share scalar I/O-delay Tcl emission between STA and place-and-route *(hermit)*
 
 ## Epics
 
@@ -105,15 +126,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 4 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 28 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 27 |
-| Architect / Hermit proposals | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 11 |
+| Held, no other bucket | 32 |
+| PRs awaiting review | 7 |
+| Approved PRs awaiting merge | 3 |
+| Curated | 34 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->

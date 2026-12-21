@@ -194,8 +194,8 @@ Emit the resolved variant's process stack-up as structured data -- the z-axis
 information a GDSII/OASIS file does not carry and an external E&M/field solver
 requires. Per conductor/via layer: elevation (z0/z1), thickness, sheet
 resistance (or per-cut resistance) and derived conductivity; per dielectric:
-z-range and relative permittivity. Thickness and resistance are parsed live
-out of the install's own tech LEFs at the selected parasitic corner; elevation
+z-range and relative permittivity. Thickness and resistance are read from the
+install's tech LEFs when available, with curated fallback values. Elevation
 and permittivity are not stated in any tech LEF and come from a curated per-
 variant table (the family default for a variant without one of its own) whose
 published, open sources each entry cites (see `curated_source.references`). A
