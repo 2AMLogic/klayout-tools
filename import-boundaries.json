@@ -1607,6 +1607,7 @@
         "klayout_tools.sim_transfer_meas",
         "klayout_tools.sim_transient_noise",
         "klayout_tools.sim_transient_startup",
+        "klayout_tools.sim_transition",
         "klayout_tools.sim_twoport",
         "klayout_tools.sim_validate",
         "klayout_tools.sim_waveform_artifact",
