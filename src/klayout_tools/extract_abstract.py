@@ -53,6 +53,7 @@ from .extract_abstract_pin_join import (
     tied_instances,
 )
 from .extract_abstract_pin_source import CellLabels, FileLabels, resolution_source
+from .extract_progress import stage_count
 from .extract_spef import ExtractError
 from .extract_warnings import (
     _collapsed_abstract_pin_warning as _collapsed_abstract_pin_warning,
@@ -1699,15 +1700,14 @@ def _wire_abstract_cells(
 
     For each *distinct* matched cell type (grouped from ``instances``, first-
     seen order): resolves its pins once (:func:`_resolve_abstract_cell_pins`,
-    raising :class:`ExtractError` if neither source resolves any pin -- the
-    acceptance criterion that a matched-but-unresolvable cell type must fail
-    loudly, not silently drop pins or emit an unconnected instance), then
-    creates one pin-only ``kdb.Circuit`` for that cell type (no devices --
-    exactly the shell ``NetlistSpiceWriter`` already emits as an empty
-    ``.SUBCKT ... .ENDS`` block for a *device-free* circuit; verified
-    directly against ``klayout.db``). Every occurrence of that cell type then
-    becomes one ``kdb.SubCircuit`` in ``top_circuit``, with each pin
-    connected to the net probed at its instance-transformed access point
+    raising :class:`ExtractError` if neither source resolves any pin: a
+    matched-but-unresolvable cell type must fail loudly, not silently drop
+    pins or emit an unconnected instance), then creates one pin-only
+    ``kdb.Circuit`` for that cell type -- the empty ``.SUBCKT ... .ENDS`` shell
+    ``NetlistSpiceWriter`` emits for a device-free circuit, verified against
+    ``klayout.db``. Every occurrence of that cell type then becomes one
+    ``kdb.SubCircuit`` in ``top_circuit``, with each pin connected to the net
+    probed at its instance-transformed access point
     (:func:`_probe_abstract_pin_net`) -- the same net object the flat,
     un-abstracted portion of the layout already resolved via ordinary
     ``l2n.connect()`` wiring (this cell's own conductor/contact geometry was
@@ -1717,38 +1717,34 @@ def _wire_abstract_cells(
     Must run on the *live* ``netlist``/``l2n`` pair, before
     ``Netlist.make_top_level_pins()``/``purge()`` -- connecting a
     ``SubCircuit`` pin to a net gives that net a non-zero
-    ``subcircuit_pin_count()``, which is what keeps an otherwise-bare routing
-    stub (the abstracted cell's own metal, touching no device outside it)
-    from being purged as floating before this pass has a chance to use it.
+    ``subcircuit_pin_count()``, which keeps an otherwise-bare routing stub
+    (the abstracted cell's own metal, touching no device outside it) from
+    being purged as floating before this pass has a chance to use it.
 
     A pin whose resolved access point lands on no conductor at all (e.g. an
     unrouted design, or a LEF-fallback coordinate that does not land inside
     the drawn footprint) does not fail the whole run: a fresh, otherwise
     disconnected net is created for it instead, and a ``warnings[]`` entry
-    names the instance/pin -- mirroring every other per-instance geometric-
-    miss diagnostic this module already reports (e.g.
-    ``unbiased_pmos_body_nets``) rather than a hard error for a single
-    instance's placement issue.
+    names the instance/pin -- like every other per-instance geometric miss
+    this module reports (e.g. ``unbiased_pmos_body_nets``), not a hard error
+    for one instance's placement.
 
     One further ``warnings[]`` entry (issue #1366) aggregates every instance
     that ended up with two or more of its *separately declared* pins on one
     net -- see :func:`_tied_abstract_pin_warning` for why that is a warning
-    rather than an error, and why it is the one observable signature both of
-    that issue's reported impossible bindings collapse to. A second,
-    deliberately louder entry (issue #2695) escalates the subset of those
-    ties where one net carries a *majority* of the instance's declared pins,
-    naming the ratio and the dominant net -- see
-    :func:`_collapsed_abstract_pin_warning`, including why that too stays a
-    warning rather than becoming a gated error.
+    rather than an error, and the one observable signature both of that
+    issue's reported impossible bindings collapse to. A second, louder entry
+    (issue #2695) escalates the ties where one net carries a *majority* of
+    the instance's declared pins, naming the ratio and the dominant net (see
+    :func:`_collapsed_abstract_pin_warning`, which likewise stays a warning).
 
     A LEF-fallback pin the ``--abstract-cell-lef`` parser could not resolve
     any ``PORT`` geometry for (issue #624 -- see
     :func:`_resolve_abstract_cell_pins`'s own ``warnings`` docs) is dropped
     from the black-box ``.SUBCKT`` entirely rather than wired in; its own
     ``warnings[]`` entry (one per macro/pin, not per instance -- pin
-    resolution happens once per cell *type*) is folded into this function's
-    returned ``warnings`` alongside the per-instance geometric-miss entries
-    above.
+    resolution happens once per cell *type*) joins the per-instance
+    geometric-miss entries in the returned ``warnings``.
 
     Instance names follow the deterministic placement order in ``instances``.
     The third result identifies generated open nets by identity, so top-pin
@@ -1766,12 +1762,11 @@ def _wire_abstract_cells(
     that resolves *only* through the deck's synthesized ``substrate_net``
     global (an untapped device body with no drawn substrate tie), which
     neither pin source can name -- so it is dropped from the black box's
-    ``.SUBCKT`` pin list. Until this issue that drop was completely silent;
-    it now produces one ``warnings[]`` entry per affected cell type naming
-    the cell, the unresolved port count, and the resolved pin count. Purely
-    additive: ``None`` (the default) or a zero entry warns about nothing,
-    and the dropped port's *effect* on net naming elsewhere in the design is
-    fixed separately, in :func:`_abstract_cell_body_identity_cover`.
+    ``.SUBCKT`` pin list, with one ``warnings[]`` entry per affected cell
+    type naming the cell, the unresolved port count and the resolved pin
+    count. ``None`` (the default) or a zero entry warns about nothing; the
+    dropped port's *effect* on net naming elsewhere is fixed separately, in
+    :func:`_abstract_cell_body_identity_cover`.
 
     ``lef_layer_roles`` (issue #2658) is :func:`lef_layer_probe_roles`'s
     result for the active PDK, passed straight through to
@@ -1780,6 +1775,8 @@ def _wire_abstract_cells(
     bottom-up fallback. ``None`` (the default) or an empty dict is this
     function's pre-#2658 behaviour exactly. ``file_labels_by_cell`` (issue
     #9929) is each type's labels as the file carried them, for the pin source.
+
+    Progress (issue #10075): the active stage reports ``done/total instances``.
     """
     import klayout.db as kdb
 
@@ -1787,6 +1784,7 @@ def _wire_abstract_cells(
     for cell_index, trans in instances:
         grouped.setdefault(cell_index, []).append(trans)
 
+    stage_count(0, len(instances), unit="instances")
     report: list[dict[str, Any]] = []
     warnings: list[str] = []
     unresolved: list[kdb.Net] = []
@@ -1863,7 +1861,6 @@ def _wire_abstract_cells(
             instance_name = _sanitize_instance_name(f"{cell.name}_{index}")
             joins.own[instance_name] = own_conductors.at(trans)
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
-            wired.append((subcircuit, pin_ids))
             for pin_name, points in pins:
                 global_points = [(trans * point, role) for point, role in points]
                 # A LEF-merged substrate pin is the cell's body, not a point
@@ -1889,6 +1886,8 @@ def _wire_abstract_cells(
                         "any parent net"
                     )
                 subcircuit.connect_pin(pin_ids[pin_name], resolved)
+            wired.append((subcircuit, pin_ids))
+            stage_count(len(wired), len(instances), unit="instances")
 
         entry: dict[str, Any] = {
             "cell": cell.name,

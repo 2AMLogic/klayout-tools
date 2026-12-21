@@ -11,6 +11,11 @@ Also covers the `l2n_extract_netlist` stage (issue #8469): KLayout's C++
 the heartbeat cannot print during it; its entry is narrated with a `note`
 instead, so the silence is distinguishable from a hang.
 
+The `advance`/`stage_count` timer primitives (issue #10075) are covered in
+`test_extract_progress_cursor.py`, and the abstract-cell sub-stages they
+report in `test_extract_abstract_progress.py` -- sibling files for the same
+reason as this one's split.
+
 Split out of `test_extract.py` (the per-file size ratchet forbids growing it).
 """
 

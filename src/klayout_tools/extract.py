@@ -134,7 +134,6 @@ exercised by ``tests/test_extract.py``.
 
 from __future__ import annotations
 
-import functools
 import os
 import shutil
 import tempfile
@@ -369,8 +368,8 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
-from .extract_progress import StageTimer, active_timer, stage
 from .extract_progress import _staged as _staged
+from .extract_progress import _timed, advance, stage
 
 # The netlist-report-description subsystem lives in its own module (issue
 # #2070, the fourth split of this one after `extract_abstract.py`,
@@ -691,29 +690,6 @@ def _label_layers_from_report(
         ):
             overrides[role] = (value[0], value[1])
     return overrides or None
-
-
-def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
-    """Wrap :func:`run_extract` with the issue #3181 stage timer.
-
-    Adds the additive ``timing`` object to the report and, when the caller
-    passes ``progress=True``, narrates stage starts/finishes and a heartbeat
-    to stderr (never stdout); ``progress="heartbeat"`` emits the heartbeat
-    alone. ``progress`` is consumed here, so the wrapped function's own
-    signature is unchanged.
-    """
-
-    @functools.wraps(func)
-    def wrapper(
-        *args: Any, progress: bool | str = False, **kwargs: Any
-    ) -> dict[str, Any]:
-        timer = StageTimer(progress=progress)
-        with active_timer(timer):
-            result = func(*args, **kwargs)
-        result["timing"] = timer.report()
-        return result
-
-    return wrapper
 
 
 @_timed
@@ -5349,6 +5325,7 @@ def _extract_netlist(
     """
     import klayout.db as kdb
 
+    advance("region_preparation")
     active = _region(layout, top_cell, deck.active)
     poly = _region(layout, top_cell, deck.poly)
     nwell = _region(layout, top_cell, deck.nwell)
@@ -6681,6 +6658,7 @@ def _extract_netlist(
             "device's other terminal(s)"
         ) from exc
     netlist = l2n.netlist()
+    advance("netlist_postprocess")
 
     # Asymmetric-MOS orientation (issue #4570): KLayout's MOS4 extractor orders
     # S/D by geometry and ignores `tS`/`tD` (as the PDK's own `gf180mcu.lvs`
@@ -6787,23 +6765,24 @@ def _extract_netlist(
             (f"metal{index}", region) for index, region in enumerate(metals)
         ] + [("poly", poly), ("nwell", nwell), ("tap", tap)]
         probe_layers.extend(poly_probes)
-        abstracted_cells, abstract_cell_warnings, open_abstract_nets = (
-            _wire_abstract_cells(
-                layout,
-                deck,
-                l2n,
-                netlist,
-                top_circuit,
-                abstract_instances,
-                lef_macros or {},
-                probe_layers,
-                abstract_cell_local_candidates,
-                abstract_cell_global_net_ports,
-                abstract_cell_lef_layer_roles,
-                abstract_cell_file_labels,
-                def_net_name_probes,
+        with stage("abstract_cell_wiring"):
+            abstracted_cells, abstract_cell_warnings, open_abstract_nets = (
+                _wire_abstract_cells(
+                    layout,
+                    deck,
+                    l2n,
+                    netlist,
+                    top_circuit,
+                    abstract_instances,
+                    lef_macros or {},
+                    probe_layers,
+                    abstract_cell_local_candidates,
+                    abstract_cell_global_net_ports,
+                    abstract_cell_lef_layer_roles,
+                    abstract_cell_file_labels,
+                    def_net_name_probes,
+                )
             )
-        )
         warnings = warnings + abstract_cell_warnings
 
     # Flat extraction (`begin_shapes_rec`) means `make_top_level_pins()` would

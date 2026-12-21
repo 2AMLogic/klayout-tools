@@ -6,14 +6,19 @@ monotonic wall seconds per named stage (the additive ``timing`` object on the
 response envelope) and, when enabled, writes stage start/finish lines plus a
 periodic heartbeat to **stderr** -- stdout stays the pure envelope.
 
-``run_extract`` installs a timer with :func:`active_timer`; code deeper in the
-call stack opens stages through :func:`stage`, which is a no-op when no timer is
-installed so library callers that never ask for timing pay nothing.
+``run_extract`` is wrapped by :func:`_timed`, which installs a timer with
+:func:`active_timer`; code deeper in the call stack opens stages through
+:func:`stage`, or through :func:`advance` for a phase of a function too long
+to wrap in a ``with`` block. Either is a no-op when no timer is installed, so
+library callers that never ask for timing pay nothing. A loop inside a stage
+reports its position with :func:`stage_count`, which the heartbeat and the
+narrated ``finished`` line carry (issue #10075).
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import sys
 import threading
 import time
@@ -24,6 +29,11 @@ from typing import Any, TextIO
 HEARTBEAT_INTERVAL_S = 30.0
 
 _active: StageTimer | None = None
+
+# What opening a stage displaces and closing it restores: the enclosing
+# stage's name and start, the child credit it has accumulated so far, and
+# its ``stage_count`` reading.
+_Saved = tuple[str | None, float, float, tuple[int, int, str] | None]
 
 
 class StageTimer:
@@ -50,6 +60,8 @@ class StageTimer:
         # Wall seconds already credited to stages nested inside the open one;
         # subtracted on close so a parent reports exclusive time (issue #5716).
         self._child_seconds = 0.0
+        self._count: tuple[int, int, str] | None = None
+        self._cursor: tuple[str, _Saved] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -65,6 +77,12 @@ class StageTimer:
     def _elapsed(self) -> float:
         return time.monotonic() - self._t0
 
+    def _count_suffix(self) -> str:
+        if self._count is None:
+            return ""
+        done, total, unit = self._count
+        return f" -- {done}/{total} {unit}"
+
     def _heartbeat(self) -> None:
         while not self._stop.wait(self._heartbeat_s):
             name = self._current
@@ -72,7 +90,7 @@ class StageTimer:
                 self._emit(
                     f"{name} still running "
                     f"({time.monotonic() - self._current_t0:.0f}s in stage, "
-                    f"{self._elapsed():.0f}s total)"
+                    f"{self._elapsed():.0f}s total){self._count_suffix()}"
                 )
 
     def start(self) -> None:
@@ -87,30 +105,74 @@ class StageTimer:
         if self._thread is not None:
             self._thread.join(timeout=1.0)
             self._thread = None
+        if self._cursor is not None:
+            self._close(*self._cursor)
+            self._cursor = None
 
-    @contextlib.contextmanager
-    def stage(self, name: str, *, note: str | None = None) -> Iterator[None]:
-        previous, previous_t0 = self._current, self._current_t0
-        previous_child = self._child_seconds
+    def _open(self, name: str, note: str | None) -> _Saved:
+        saved: _Saved = (
+            self._current,
+            self._current_t0,
+            self._child_seconds,
+            self._count,
+        )
         self._current, self._current_t0 = name, time.monotonic()
         self._child_seconds = 0.0
+        self._count = None
         if self._narrate_stages:
             suffix = f" -- {note}" if note else ""
             self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
+        return saved
+
+    def _close(self, name: str, saved: _Saved) -> None:
+        previous, previous_t0, previous_child, previous_count = saved
+        took = time.monotonic() - self._current_t0
+        # Exclusive time: a nested stage's seconds belong to the nested
+        # stage alone, so sum(stages) never exceeds the wall total.
+        exclusive = max(took - self._child_seconds, 0.0)
+        self._stages[name] = self._stages.get(name, 0.0) + exclusive
+        if self._narrate_stages:
+            self._emit(
+                f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
+                f"{self._count_suffix()}"
+            )
+        self._count = previous_count
+        self._current, self._current_t0 = previous, previous_t0
+        self._child_seconds = previous_child + took
+
+    @contextlib.contextmanager
+    def stage(self, name: str, *, note: str | None = None) -> Iterator[None]:
+        cursor_at_entry = self._cursor
+        saved = self._open(name, note)
         try:
             yield
         finally:
-            took = time.monotonic() - self._current_t0
-            # Exclusive time: a nested stage's seconds belong to the nested
-            # stage alone, so sum(stages) never exceeds the wall total.
-            exclusive = max(took - self._child_seconds, 0.0)
-            self._stages[name] = self._stages.get(name, 0.0) + exclusive
-            if self._narrate_stages:
-                self._emit(
-                    f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
-                )
-            self._current, self._current_t0 = previous, previous_t0
-            self._child_seconds = previous_child + took
+            if self._cursor is not None and self._cursor is not cursor_at_entry:
+                self._close(*self._cursor)
+            self._cursor = cursor_at_entry
+            self._close(name, saved)
+
+    def advance(self, name: str, *, note: str | None = None) -> None:
+        """Make ``name`` the current stage without a ``with`` block.
+
+        The stage an earlier :meth:`advance` opened closes first, provided it
+        is still the current one. The new stage then runs until the next
+        :meth:`advance` or, failing that, until the ``stage()`` block it was
+        opened inside exits, which closes it; :meth:`close` closes one left
+        open at the top level. Timed like any nested stage (issue #10075).
+        """
+        if self._cursor is not None and self._cursor[0] == self._current:
+            self._close(*self._cursor)
+        self._cursor = (name, self._open(name, note))
+
+    def stage_count(self, done: int, total: int, *, unit: str) -> None:
+        """Record ``done`` of ``total`` ``unit`` for the open stage.
+
+        The stage's next heartbeat line and its narrated ``finished`` line end
+        with ``-- done/total unit``. Prints nothing itself, so a loop can call
+        it once per item without a line per item (issue #10075).
+        """
+        self._count = (done, total, unit)
 
     def report(self) -> dict[str, Any]:
         """The envelope's ``timing`` object.
@@ -145,6 +207,29 @@ def active_timer(timer: StageTimer) -> Iterator[StageTimer]:
         _active = previous
 
 
+def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Wrap :func:`~klayout_tools.extract.run_extract` with the stage timer.
+
+    Adds the additive ``timing`` object to the report and, when the caller
+    passes ``progress=True``, narrates stage starts/finishes and a heartbeat
+    to stderr (never stdout); ``progress="heartbeat"`` emits the heartbeat
+    alone. ``progress`` is consumed here, so the wrapped function's own
+    signature is unchanged.
+    """
+
+    @functools.wraps(func)
+    def wrapper(
+        *args: Any, progress: bool | str = False, **kwargs: Any
+    ) -> dict[str, Any]:
+        timer = StageTimer(progress=progress)
+        with active_timer(timer):
+            result = func(*args, **kwargs)
+        result["timing"] = timer.report()
+        return result
+
+    return wrapper
+
+
 @contextlib.contextmanager
 def stage(name: str, *, note: str | None = None) -> Iterator[None]:
     """Open stage ``name`` on the active timer; a no-op without one.
@@ -160,6 +245,30 @@ def stage(name: str, *, note: str | None = None) -> Iterator[None]:
         return
     with timer.stage(name, note=note):
         yield
+
+
+def advance(name: str, *, note: str | None = None) -> None:
+    """Make ``name`` the active timer's current stage; a no-op without one.
+
+    :meth:`StageTimer.advance` for a phase of a function too long to
+    re-indent into ``with stage(...)``: it runs until the next
+    :func:`advance` call or until the enclosing ``stage()`` block exits.
+    """
+    timer = _active
+    if timer is not None:
+        timer.advance(name, note=note)
+
+
+def stage_count(done: int, total: int, *, unit: str) -> None:
+    """Record ``done`` of ``total`` ``unit`` for the active timer's open stage.
+
+    The stage's heartbeat and narrated ``finished`` lines carry the latest
+    reading as ``-- done/total unit``; nothing else is printed, so a loop may
+    call it per item (issue #10075). A no-op without an active timer.
+    """
+    timer = _active
+    if timer is not None:
+        timer.stage_count(done, total, unit=unit)
 
 
 def _staged(name: str, func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:

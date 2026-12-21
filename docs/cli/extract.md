@@ -110,7 +110,9 @@ two disagree, this document (and the code) win.
   #3181). `--progress` writes a `klt extract: <stage> started|finished …`
   line per stage and a `<stage> still running (…)` heartbeat every 30 s; a
   stage that holds the interpreter lock until it returns says so on its
-  `started` line (issue #8469); `--no-progress` writes nothing. Unset (the
+  `started` line (issue #8469), and the `--abstract-cells` wiring stage
+  carries `-- done/total instances` on its heartbeat and `finished` line
+  (issue #10075); `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
   log still shows life on a long one. stdout is never touched. See "Progress
@@ -1284,11 +1286,20 @@ two things let a caller tell a slow run from a hang and budget the step:
   `device_extraction` with `--parasitics`, whose `parasitics_compute` runs
   inside it). Use the stderr line to see how long a stage has been open, and
   `timing.stages` to see where the time went. Stages, in order:
-  `read_layout`, `device_extraction` (device recognition and connectivity
-  setup plus dead-metal and passive-region work; **excludes** the nested
-  `l2n_extract_netlist` stage and the `--parasitics` compute),
+  `read_layout`, `device_extraction` (the planar extractor's own remainder once
+  every stage nested inside it is credited where it belongs; **excludes** the
+  `region_preparation`, `l2n_extract_netlist`, `netlist_postprocess` and
+  `abstract_cell_wiring` stages below and the `--parasitics` compute),
+  `region_preparation` (flattened `Region`/`Texts` derivation, device
+  recognition and the `LayoutToNetlist` layer/extractor registration and
+  `connect` declarations, up to the native call; issue #10075),
   `l2n_extract_netlist` (KLayout's own C++ `LayoutToNetlist.extract_netlist()`
   call, opened inside `device_extraction`; issue #8469, see below),
+  `netlist_postprocess` (everything after the native call on the live netlist:
+  terminal orientation, top-level pin promotion and reconciliation, dead-metal
+  and passive-region work; issue #10075) with `abstract_cell_wiring` inside it
+  (probing and binding every `--abstract-cells` instance's pins; present only
+  when cells were abstracted; issue #10075, see below), and also inside it
   `parasitics_compute` (the per-net R/C accumulation and coupling-pair search,
   run while the `LayoutToNetlist` is still live; issue #5716; present only with
   `--parasitics`), `diagnostics` (voltage-domain and flavour-marker checks),
@@ -1325,6 +1336,37 @@ default heartbeat-only mode and `--no-progress` emit nothing new, and stdout
 is untouched. The planar and FinFET (`asap7`) extractors share the stage, and
 so does `klt lvs`'s inline extraction (it runs `klt extract`'s extractor under
 its own `extract_layout` stage).
+
+**Abstract-cell sub-stages and the wiring count** (issue #10075). A
+`--abstract-cells` run on a 470k-instance flat block spent 91 minutes inside
+`device_extraction` with only the generic heartbeat to show for it: the wiring
+loop probes and binds each matched instance's pins one instance at a time, and
+nothing said so. The planar stage now opens `region_preparation` before the
+native call and `netlist_postprocess` after it, and the wiring gets its own
+stage inside the latter, carrying a count:
+
+```
+klt extract: netlist_postprocess started (791s total)
+klt extract: abstract_cell_wiring started (791s total)
+klt extract: abstract_cell_wiring still running (30s in stage, 821s total) -- 123456/470000 instances
+klt extract: abstract_cell_wiring finished in 5460.0s (6251s total) -- 470000/470000 instances
+```
+
+The count is one across every matched cell type, each repeated placement
+counted, and monotonic from `0/total` the moment the stage opens. It advances
+per instance but is printed only on the heartbeat and on the `finished` line --
+never once per instance -- so the narrated `finished` line shows the final
+`total/total` even when the wiring ended before the first heartbeat. In the
+default heartbeat-only mode the count rides the heartbeat and a run that
+finishes before the first heartbeat prints nothing; `--no-progress` prints
+nothing. `region_preparation` and `netlist_postprocess` appear whether or not
+`--abstract-cells` was given (the work around the native call is the same code
+either way); `abstract_cell_wiring` only when cells were abstracted. Under
+exclusive accounting the planar `device_extraction` value is now the remainder
+outside these stages, so the scaling table below predates the split. `klt
+lvs`'s inline extraction narrates the same lines under its own `extract_layout`
+stage; the FinFET (`asap7`) extractor keeps the single `device_extraction`
+stage.
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -1364,9 +1406,14 @@ earlier `device_extraction`-dominated numbers).
 
 On this sky130 corpus, `device_extraction` took under 50 % of a default run
 and grew close to linearly, so those measurements did not warrant splitting
-the stage further. On a 1,600-cell gf180mcu flat array, the unsupported-device
-diagnostic alone accounted for 123 s of `unattributed_seconds` before #5807
-rewrote the recogniser walks and timed the diagnostic as `unsupported_devices`.
+the stage further at the time. The `l2n_extract_netlist` split (issue #8469)
+and the #10075 sub-stages both postdate the table: on a current run its
+`device_extraction` column corresponds to `device_extraction` +
+`region_preparation` + `l2n_extract_netlist` + `netlist_postprocess` (+
+`abstract_cell_wiring` under `--abstract-cells`). On a 1,600-cell gf180mcu
+flat array, the unsupported-device diagnostic alone accounted for 123 s of
+`unattributed_seconds` before #5807 rewrote the recogniser walks and timed the
+diagnostic as `unsupported_devices`.
 
 **gf180mcu flavour/marker decks** (issue #5893, measured 2026-11-17 on the
 shared 8-vCPU dispatch host, one serial run per row): the Python-level
