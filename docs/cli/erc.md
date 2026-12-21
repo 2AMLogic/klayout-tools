@@ -3092,15 +3092,21 @@ level's own role `name`:
 
 - **`verdict: "pass"`** — `antenna_ratio <= antenna_ratio_max`.
 - **`verdict: "violate"`** — `antenna_ratio > antenna_ratio_max`.
-- **`verdict: "unchecked"`** — no PDK limit was available for this level,
-  either because `--pdk` was omitted (every level comes back `"unchecked"`
-  in that case — `antenna_ratio` is still reported, just with nothing to
-  compare it against) or because this role's `name` does not match any
-  role the selected PDK's table defines (see "Sky130 antenna-ratio
-  limits" below for the exact names it recognises). A `--findings-only`
-  run (issue #2219) is likewise `"unchecked"` everywhere, and there
-  `antenna_ratio` is `null` as well — the accumulation it would be derived
-  from was never performed. See "Findings-only runs" below.
+- **`verdict: "unchecked"`** — no limit was available for this level, so
+  `antenna_ratio` is still reported, just with nothing to compare it
+  against. The limit comes from the spec's `antenna_limits` entry for
+  this level's layer (issue #4090, see "Caller-supplied antenna limits"
+  below), else from the `--pdk` table, so the level is `"unchecked"` when
+  neither supplies one: `--pdk` omitted leaves every level `"unchecked"`
+  only when the spec carries no `antenna_limits` entry (a spec entry
+  grades its layer with no `--pdk` at all), and a role whose `name`
+  matches nothing the selected PDK's table defines (see "Sky130
+  antenna-ratio limits" below for the exact names it recognises) stays
+  `"unchecked"` unless a spec entry supplies its limit. A
+  `--findings-only` run (issue #2219) is `"unchecked"` everywhere
+  whatever limits exist, and there `antenna_ratio` is `null` as well —
+  the accumulation it would be derived from was never performed. See
+  "Findings-only runs" below.
 
 **The gate role itself (`stackup[0]`) is always `"unchecked"`.** Without
 `active_layer`, its `antenna_ratio` is trivially `1.0`
@@ -3136,11 +3142,14 @@ here):
   against a limit, and none violated. Reserved for a spec whose `stackup`
   declares only roles the selected PDK's table covers (or when every
   declared role's antenna ratio is otherwise fully graded).
-- **`antenna_verdict: "unchecked"`** — no graded level was ever compared
-  against a limit at all (e.g. `--pdk` was omitted, so every level
-  including the graded ones comes back `"unchecked"`, or `--findings-only`
-  skipped the accumulation outright). Also the verdict of an exempt
-  declared-supply gate — see below.
+- **`antenna_verdict: "unchecked"`** — no non-gate level of this gate was
+  ever compared against a limit at all: neither a `--pdk` table nor a
+  spec `antenna_limits` entry (issue #4090) gives any of its roles a
+  limit — e.g. `--pdk` omitted *and* no applicable spec entry, when
+  every level comes back `"unchecked"` (a spec entry alone is enough to
+  grade its level and move the verdict to `pass`, `pass_partial` or
+  `violate`) — or `--findings-only` skipped the accumulation outright.
+  Also the verdict of an exempt declared-supply gate — see below.
 
 ### Declared-supply gate nets are exempt (issue #9453)
 
