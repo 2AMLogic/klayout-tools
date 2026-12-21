@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from .lvs_net_identity import _name_or_none
@@ -63,6 +63,47 @@ def _reference_signal_pin_names(netlist: Any | None) -> frozenset[str] | None:
     return frozenset(names)
 
 
+def _pins_declared_by_every_master(
+    declared_sets: Sequence[set[str]], signal_pin_names: frozenset[str]
+) -> set[str]:
+    """Condition 2 of :func:`_gate_level_power_pin_evidence` over one
+    library's instantiated masters: the pin names every one of them declares,
+    with the *supply-only candidates* counted as one master (issue #10160).
+
+    ``declared_sets`` holds each master's library-declared pin set (non-empty,
+    upper-cased). A master is a **supply-only candidate** when the reference
+    carries none of its declared pins on any circuit -- every filler, tap,
+    endcap and decap a DEF-derived reference instantiates as ``cell X ();``.
+    Every other master is signal-bearing.
+
+    **Why the candidates are not intersected one by one.** A tap cell may
+    declare fewer supplies than the rest of its library: gf180mcu's
+    ``filltie`` declares ``VDD VSS`` beside four-pin ``fill_*``/``endcap``,
+    sky130's ``tapvpwrvgnd_1`` ``VGND VPWR`` beside four-pin
+    ``fill_*``/``decap_*``. Intersected on its own it cut the universe to its
+    two pins, so the filler stopped being a subset of it and stayed on the
+    reference side while the layout side still pruned it. The candidates
+    contribute the **union** of their declared pins instead: a pin survives
+    when every signal-bearing master declares it and at least one candidate
+    does. A candidate still narrows the signal-bearing intersection, which
+    keeps the #2076 guard for a reference with one signal-bearing shape.
+
+    **Where it stops.** The union only ever narrows the signal-bearing
+    intersection. With no signal-bearing master there is nothing to narrow --
+    a union alone would admit every pin any connectionless cell declares -- so
+    the plain intersection applies, as it does with no candidate. A tap cell
+    that is the *only* candidate still narrows the universe to its own pins:
+    the pin lists cannot separate "the tap cell omits the well ties" from "the
+    filler omits ``ZN``".
+    """
+    signal_bearing = [pins for pins in declared_sets if pins & signal_pin_names]
+    candidates = [pins for pins in declared_sets if not pins & signal_pin_names]
+    if not signal_bearing or not candidates:
+        return set.intersection(*declared_sets)
+    joint: set[str] = set().union(*candidates)
+    return set.intersection(*signal_bearing) & joint
+
+
 def _gate_level_power_pin_evidence(
     reference_netlist: Any | None,
     library_pin_orders: Mapping[str, list[str]] | None,
@@ -100,7 +141,9 @@ def _gate_level_power_pin_evidence(
        the intersection. A signal pin is declared by only some of them. A
        library cell that declares **zero** pins at all is no evidence and is
        skipped rather than intersected (issue #8297 -- see
-       :func:`_gate_level_power_pin_evidence_detail`).
+       :func:`_gate_level_power_pin_evidence_detail`). The fillers and tap
+       cells the reference instantiates count as **one** cell between them
+       (issue #10160 -- see :func:`_pins_declared_by_every_master`).
 
     Condition 1 alone is the pre-#2076 rule, and it does not hold when the
     design's **only carrier of a pin name leaves that pin dangling**: CTS
@@ -198,6 +241,11 @@ def _gate_level_power_pin_evidence_detail(
     library (issue #8297). Intersecting with an empty set would erase the supply
     evidence from every other cell. If all masters are pinless, the check
     reports that it has no evidence.
+
+    Condition 2 is :func:`_pins_declared_by_every_master`, per library (issue
+    #10160). It changes which pins are admitted, never ``masters`` or
+    ``corroborated``: every master with a declared pin is still listed, and a
+    supply-only candidate's pin set always differs from a signal-bearing one.
     """
     if not library_pin_orders or reference_netlist is None:
         return None, [], False, None
@@ -231,7 +279,9 @@ def _gate_level_power_pin_evidence_detail(
         return frozenset(), [], False, None
 
     if len(groups) <= 1:
-        corroborated_pins = set.intersection(*declared_per_master)
+        corroborated_pins = _pins_declared_by_every_master(
+            declared_per_master, signal_pin_names
+        )
         # Genuine corroboration requires at least two distinct declared-pin
         # *shapes* -- not just two master names -- see the docstring above.
         distinct_shapes = {frozenset(pins) for pins in declared_per_master}
@@ -249,7 +299,10 @@ def _gate_level_power_pin_evidence_detail(
     for library in sorted(groups, key=lambda value: (value is None, value or "")):
         members = groups[library]
         declared_sets = [declared for _, declared in members]
-        library_pins = set.intersection(*declared_sets) - signal_pin_names
+        library_pins = (
+            _pins_declared_by_every_master(declared_sets, signal_pin_names)
+            - signal_pin_names
+        )
         universe |= library_pins
         library_corroborated = len({frozenset(d) for d in declared_sets}) > 1
         all_corroborated = all_corroborated and library_corroborated
