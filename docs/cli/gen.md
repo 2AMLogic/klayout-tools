@@ -2892,6 +2892,19 @@ reads as drawn (see the worked example below). Off-grid dimensions are
 rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
 `false`.
 
+**GF180MCU rules (both topologies).** Two native rules the curated `gf180mcu`
+deck only approximates apply to every winding, single-ended or symmetric. A
+via landing of 4 × 4 cuts or larger spaces its cuts 0.36 µm apart, the
+foundry's large-array rule `Vn.2b`; smaller landings keep the ordinary
+0.26 µm (`Vn.2a`). `klt drc --deck gf180mcu` checks only the 0.26 µm pitch,
+so a clean run does not prove the wider one. The wider pitch holds fewer
+cuts in a narrow `width_um` -- at 1.9 µm the single-ended landing drops
+from 4 × 4 to 3 × 3 -- while the default 5 µm width still draws 8 × 8. On
+gf180mcuC and gf180mcuD the default winding sits on Metal5, the top metal,
+where the native `MT.2a` asks 0.46 µm between traces: a `spacing_um` below
+it is rejected naming `MT.2a`, because the winding's own turns are separate
+traces.
+
 **Ports** are `PLUS` (the winding's outer end, on the winding layer) and
 `MINUS` (the underpass exit, on the underpass layer), both on `y = 0`,
 `width_um` wide, facing `270°`. To connect one in a schematic-driven flow,
@@ -2940,7 +2953,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `shape` | string | `"square"` | `"square"` or `"octagonal"`. |
 | `outer_diameter_um` | double | `100.0` | Outer diameter, outer edge to outer edge (µm): the bounding-box side. Must be `> 0` and a multiple of the manufacturing grid. |
 | `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
-| `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm) and a multiple of the grid. |
+| `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm; on gf180mcuC and gf180mcuD also the native Metal5 `MT.2a`, 0.46 µm) and a multiple of the grid. |
 | `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`: the whole single-ended winding, or one half-winding for `symmetric_ct`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
@@ -3059,10 +3072,9 @@ the only crossovers: on each metal the three shapes are separate polygons
 joined only through the five via landings, and the two terminal-to-tap paths
 are mirror images of the same length. Every landing is the same `n × n`
 array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
-On GF180MCU, arrays of 4 × 4 or larger use the foundry's 0.36 µm cut spacing
-(`Vn.2b`). Smaller arrays use the ordinary 0.26 µm cut spacing (`Vn.2a`).
-On gf180mcuC and gf180mcuD, a symmetric winding on Metal5 requires at
-least 0.46 µm between traces under the native top-metal rule `MT.2a`.
+The GF180MCU large-array cut spacing (`Vn.2b`) and the `MT.2a` top-metal
+spacing of the [single-ended section](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068)
+apply to the symmetric winding as they do to the single-ended one.
 
 - `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
   multiples of `0.25`), so the series winding `PLUS`–`MINUS` has
