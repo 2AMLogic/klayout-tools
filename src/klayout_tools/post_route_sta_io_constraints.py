@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._openroad_io_delay import io_delay_lines
 from ._sta_false_paths import _false_path_edge_lines, _false_path_lines
 from ._sta_io_delay_clock import IoDelayMap
 from ._sta_io_delay_clock import entry_clock as _entry_clock
@@ -38,33 +39,20 @@ def _io_delay_lines(
     """``set_input_delay``/``set_output_delay`` -- issue #1865's
     ``request.constraints.input_delay_ns``/``.output_delay_ns``.
 
-    Byte-identical output to ``place_and_route.py``'s own
-    ``_io_delay_lines`` (asserted by the test suite), and kept as a separate
-    copy for the same reason as ``post_route_sta._clock_lines``: this command accepts
-    and emits its ``constraints`` block independently, with no import
-    dependency on ``place_and_route.py``. See that copy's docstring for why
-    the non-clock input set is computed with a plain-Tcl ``lsearch`` rather
-    than ``remove_from_collection``, and for what the sentinel-reporting
-    failure looks like without these lines.
+    The commands come from the shared ``_openroad_io_delay.io_delay_lines``
+    (issue #10055, in place of this verb's own copy); what stays here is this
+    verb's clock lookup, the bare Tcl literal -- where ``klt
+    place-and-route`` wraps a Tcl-special name in a list -- so a name such as
+    ``ref clk`` still renders ``[get_ports ref\\ clk]``. This command still
+    accepts and emits its ``constraints`` block independently, with no import
+    dependency on ``klt place-and-route``.
 
     With neither field set this emits nothing at all, reproducing this
     command's generated Tcl byte-for-byte as it was before issue #1865.
     """
-    lines: list[str] = []
-    if input_delay_ns is not None:
-        lines += [
-            f"set klt_clock_port [get_ports {_tcl_literal(clock_port)}]",
-            "set klt_non_clock_inputs "
-            "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
-            f"set_input_delay {input_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} $klt_non_clock_inputs",
-        ]
-    if output_delay_ns is not None:
-        lines.append(
-            f"set_output_delay {output_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} [all_outputs]"
-        )
-    return lines
+    return io_delay_lines(
+        clock_port, _tcl_literal(clock_port), input_delay_ns, output_delay_ns
+    )
 
 
 def _request_io_delay_lines(
