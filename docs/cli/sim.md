@@ -8229,6 +8229,47 @@ the numeric bounds used for that corner. Aggregate `measurements[].limits`
 retains the request declaration. Off-host jobs require a runner that supports
 supply-relative limits. Older runners cannot grade an object-valued bound.
 
+### Continuous swept parameters: `klt sim` is sampling-only
+
+Issue [#10125](https://github.com/2AMLogic/klayout-tools/issues/10125). `klt
+sim` evaluates a measurement at discrete points: the expanded corner points,
+their Monte Carlo samples and, inside one solve, the times, frequencies or DC
+sweep values the engine itself steps through. When a `.meas` is swept over a
+continuous parameter (a voltage, a temperature), the report carries the value
+at each sampled point and nothing about the response between adjacent
+samples. No request field and no report field returns an interval enclosure
+of a `.meas` over a parameter rectangle, a Lipschitz or `|dy/dx|` bound with
+a validity range, or a validated numerical error allowance.
+
+- **A "holds throughout the span" claim cannot be derived from `klt sim`
+  output alone.** Every sampled vertex passing, the largest observed secant,
+  a smooth plot or a passing midpoint does not bound an unseen interior peak:
+  between two adjacent samples the measurement can leave its limit however
+  fine the grid. A qualification plan that must hold over a continuous range
+  sources the enclosure — a bound on how far the measurement can move between
+  adjacent samples — from another tool, before the campaign runs, instead of
+  discovering the gap after the measurement budget is spent.
+- **[`measurements[].slope_band`](#local-slope-band-run-measurementsslope_band)
+  is not that enclosure.** It differentiates the solver's DC sweep by central
+  finite differences (one-sided at the endpoints) and takes the outermost
+  in-band **sample points** as the run's edges, with no edge interpolation.
+  The span it reports is a statement about the sampled grid: it neither
+  certifies the continuous in-band region between adjacent samples nor bounds
+  an interior slope excursion that no sample landed on.
+- **Tolerance refinement is empirical evidence, not an error bound.**
+  [`corners.options`](#corner-axes) sweeps an explicitly requested tolerance
+  ladder (including `reltol` and `abstol`) as a corner axis and echoes the
+  swept options on each corner; the separately invoked
+  [`--regrade`](#tightened-re-run-of-check-failing-points---regrade-issue-6778)
+  re-runs the selected check-failing units at the declared
+  `options.tightened_rerun` settings and records the effective settings and
+  both attempts. A difference between two such observations shows how far
+  that measurement moved under that one refinement. It is not a validated
+  bound on a measurement's numerical error, which remains unavailable here.
+  Print precision is a separate matter again: `measureprec` / `numdgt` change
+  only the digits ngspice prints, never solver accuracy — see
+  [Measurement output precision](#measurement-output-precision-measureprec--numdgt).
+
 ## Optional measurements (`measurements[].optional`)
 
 By default a `spice`/`expr` measurement that produces no value grades its
@@ -9005,9 +9046,14 @@ post-processing:
     anchor point whose slope is inside the closed band `[min_slope,
     max_slope]`. A second in-band region that does not contain the anchor is
     ignored.
-  - **Edges are the outermost in-band sample points — there is no
-    interpolation**, so the reported span never exceeds the true one by
-    construction. A finer sweep, not a second convention, buys resolution.
+  - **Edges are the outermost in-band sample points — there is no edge
+    interpolation**, so the span never reaches past a point the solver
+    actually sampled. That is a statement about the sampled grid, not a
+    certificate for the curve between samples: the slope is evaluated only at
+    the samples, so the reported span neither certifies the continuous
+    in-band region nor bounds an interior excursion that no sample landed on
+    (see [Continuous swept parameters](#continuous-swept-parameters-klt-sim-is-sampling-only)).
+    A finer sweep, not a second convention, buys resolution.
   - `*_lo` / `*_hi` are the smaller / larger of the two edge values, and
     `*_span = *_hi - *_lo`.
 - **Value.** `value` is the single scalar `report` names, graded against
