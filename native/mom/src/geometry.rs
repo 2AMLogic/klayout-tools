@@ -618,6 +618,51 @@ fn to_xyz_on_axis(axis: usize, axial: f64, u: f64, v: f64) -> [f64; 3] {
     out
 }
 
+/// How one conductor is handed to its mesher: the shared result of the
+/// topology routing every consumer runs on every conductor. Private to this
+/// module -- the static PEEC discretisation (`discretize_bars`) generates
+/// filaments from it, and the full-wave classification
+/// (`classify_full_wave_bars`) builds its equivalent wire or keeps the path
+/// to mesh leg by leg.
+enum Plan<'a> {
+    /// A parallel bundle: one entry per box, in box order, every entry tagged
+    /// with the conductor's request-level index.
+    Bundle(Vec<(usize, &'a str, Bar)>),
+    /// A series winding.
+    Path(oriented_path::OrientedPath),
+}
+
+/// Route one conductor to its mesher: decide its topology first (parallel
+/// bundle vs series winding, issue #2729), then validate the outcome. This
+/// is the one place both solves agree on request-index attribution and on
+/// rejection text.
+///
+/// A conductor that is neither keeps the legacy `classify_bars` rejection
+/// message (so existing diagnostics and tests are unchanged), extended with
+/// the reason it is not a winding either. A conductor whose boxes are a
+/// valid bundle but whose polygon classification fails (issue #9434: the
+/// outline is read first, never its bbox) reports that failure alone.
+fn plan_conductor<'a>(conductor_index: usize, c: &'a ConductorRequest) -> Result<Plan<'a>, String> {
+    match oriented_path::classify_conductor_topology(conductor_index, c) {
+        Ok(oriented_path::ConductorTopology::ParallelBundle) => {
+            let mut bars = classify_bars(std::slice::from_ref(c))?;
+            // `classify_bars` sees one conductor at a time, so its own index
+            // is always 0: re-tag every box with the request-level index.
+            for entry in &mut bars {
+                entry.0 = conductor_index;
+            }
+            Ok(Plan::Bundle(bars))
+        }
+        Ok(oriented_path::ConductorTopology::OrientedPath(path)) => Ok(Plan::Path(path)),
+        Err(path_err) => Err(match classify_bars(std::slice::from_ref(c)) {
+            Err(legacy) => {
+                format!("{legacy} (it is not a supported series winding either: {path_err})")
+            }
+            Ok(_) => path_err,
+        }),
+    }
+}
+
 /// Discretise every conductor's box(es) into bar/filament layouts, target
 /// filament edge length `filament_size_um`. Every box, of every conductor,
 /// must be individually bar-shaped (see `MIN_BAR_ASPECT_RATIO`), and a
@@ -643,35 +688,12 @@ pub fn discretize_bars(
     }
 
     // Decide each conductor's topology first (parallel bundle vs series
-    // winding, issue #2729). A conductor that is neither keeps the legacy
-    // `classify_bars` rejection message (so existing diagnostics and tests
-    // are unchanged), extended with the reason it is not a winding either.
-    enum Plan<'a> {
-        Bundle(Vec<(usize, &'a str, Bar)>),
-        Path(oriented_path::OrientedPath),
-    }
+    // winding, issue #2729) through the adapter the full-wave classification
+    // shares, so request order, index attribution and diagnostics have one
+    // owner. One plan per conductor, in request order.
     let mut plans: Vec<Plan> = Vec::with_capacity(conductors.len());
     for (conductor_index, c) in conductors.iter().enumerate() {
-        match oriented_path::classify_conductor_topology(conductor_index, c) {
-            Ok(oriented_path::ConductorTopology::ParallelBundle) => {
-                let mut bars = classify_bars(std::slice::from_ref(c))?;
-                for entry in &mut bars {
-                    entry.0 = conductor_index;
-                }
-                plans.push(Plan::Bundle(bars));
-            }
-            Ok(oriented_path::ConductorTopology::OrientedPath(path)) => {
-                plans.push(Plan::Path(path));
-            }
-            Err(path_err) => {
-                return Err(match classify_bars(std::slice::from_ref(c)) {
-                    Err(legacy) => format!(
-                        "{legacy} (it is not a supported series winding either: {path_err})"
-                    ),
-                    Ok(_) => path_err,
-                });
-            }
-        }
+        plans.push(plan_conductor(conductor_index, c)?);
     }
 
     // Pre-count bundle filaments before generating any of them, mirroring
@@ -955,9 +977,10 @@ pub struct FullWaveBarLayout {
 }
 
 /// Classify every conductor's box(es) into the bar geometry the full-wave
-/// retarded solve needs. Each conductor is first routed by
-/// [`oriented_path::classify_conductor_topology`], exactly as the static PEEC
-/// solve does (`discretize_bars`): a parallel bundle goes through
+/// retarded solve needs. Each conductor is routed by [`plan_conductor`] --
+/// the same adapter the static PEEC solve (`discretize_bars`) uses, so the
+/// two meshers cannot drift on topology routing, index attribution or
+/// rejection text: a parallel bundle goes through
 /// `classify_bars` (every box individually bar-shaped; a multi-box
 /// conductor's own boxes co-axis and co-spanning) and is combined into the
 /// single equivalent thin wire this module's docs describe -- total
@@ -977,34 +1000,21 @@ pub fn classify_full_wave_bars(
         return Err("at least one conductor is required".to_string());
     }
 
-    // Per-conductor routing. `bars` collects the bundle conductors' per-box
-    // bars with `Bar` entries re-tagged by their request-level conductor
-    // index (`classify_bars` sees one conductor at a time here, so its own
-    // index is always 0).
+    // Per-conductor routing through the same adapter the static PEEC
+    // discretisation (`discretize_bars`) uses, so a request classifies the
+    // same way for both solves. `bars` collects the bundle conductors' per-box
+    // bars (request-index tagged, box order) and `windings` keeps one slot
+    // per conductor, both in request order.
     let mut bars: Vec<(usize, &str, Bar)> = Vec::new();
     let mut windings: Vec<Option<oriented_path::OrientedPath>> =
         Vec::with_capacity(conductors.len());
     for (conductor_index, c) in conductors.iter().enumerate() {
-        match oriented_path::classify_conductor_topology(conductor_index, c) {
-            Ok(oriented_path::ConductorTopology::ParallelBundle) => {
-                let mut one = classify_bars(std::slice::from_ref(c))?;
-                for entry in &mut one {
-                    entry.0 = conductor_index;
-                }
+        match plan_conductor(conductor_index, c)? {
+            Plan::Bundle(one) => {
                 bars.extend(one);
                 windings.push(None);
             }
-            Ok(oriented_path::ConductorTopology::OrientedPath(path)) => {
-                windings.push(Some(path));
-            }
-            Err(path_err) => {
-                return Err(match classify_bars(std::slice::from_ref(c)) {
-                    Err(legacy) => format!(
-                        "{legacy} (it is not a supported series winding either: {path_err})"
-                    ),
-                    Ok(_) => path_err,
-                });
-            }
+            Plan::Path(path) => windings.push(Some(path)),
         }
     }
     let any_winding = windings.iter().any(Option::is_some);
