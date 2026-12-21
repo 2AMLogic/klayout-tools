@@ -5,9 +5,13 @@
   pin-wiring pass spent most of its time re-probing the same two rails for
   every power-only placement. A net that has resolved eight times on one
   probe layer is now read back once and answered from its merged polygons;
-  every other point, and any point on a polygon edge, is probed as before. On
-  the synthetic 102,400-instance block of `scripts/abstract_cells_bench.py`
+  the cache bounds containment work per point, including on rails with tap
+  stubs. Every point outside the indexed pieces or on their edges is probed
+  as before. On the original synthetic 102,400-instance rectangular-rail
+  block of `scripts/abstract_cells_bench.py`
   the probe count fell from 307,220 to 102,436 and the wiring phase from
-  5.77 s to 4.04 s with an identical netlist. The same benchmark records that
+  5.77 s to 4.04 s with an identical netlist. With the bounded cache, a
+  25,600-instance block with tap stubs reduces wiring from 2.31 s to 1.74 s
+  with an identical netlist. The same benchmark records that
   `Netlist.dup`, not the wiring, dominates that extraction: 79 % of the run at
   102,400 instances and growing faster than the design.

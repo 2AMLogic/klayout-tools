@@ -274,6 +274,72 @@ def test_a_point_on_a_polygon_edge_is_left_to_the_probe():
         assert len(calls) == 5
 
 
+@pytest.mark.parametrize("complex_rail", [False, True])
+def test_non_box_rail_keeps_notch_and_edge_probes(monkeypatch, complex_rail):
+    """Cover both cached containment of a small polygon and decomposition
+    of a large rail, with a distinct net inside the rail's bounding box."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    li = layout.layer(*_LI)
+    rail = kdb.Region(kdb.Box(-1000, 0, 100_000, 170))
+    for x in range(0, 100_000 if complex_rail else 1000, 1000):
+        rail.insert(kdb.Box(x + 150, 170, x + 310, 500))
+    rail.merge()
+    (polygon,) = list(rail.each())
+    assert not polygon.is_box()
+    assert (polygon.num_points() > pin_join._MAX_PROBE_POLYGON_POINTS) == complex_rail
+    top.shapes(li).insert(rail)
+    # This island is in a notch between the teeth, inside the rail's bbox.
+    top.shapes(li).insert(kdb.Box(600, 300, 800, 500))
+    l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, top, [li]))
+    region = kdb.Region(top.begin_shapes_rec(li))
+    l2n.register(region, "li1")
+    l2n.connect(region)
+    l2n.extract_netlist()
+    real = kdb.LayoutToNetlist.probe_net
+    calls = []
+    monkeypatch.setattr(pin_join, "_POPULAR_NET_PROBES", 1)
+    monkeypatch.setattr(pin_join, "_MAX_PROBE_BUCKET_ENTRIES", 1)
+    monkeypatch.setattr(
+        kdb.LayoutToNetlist,
+        "probe_net",
+        lambda l2n, region, point: _counted(calls, real, l2n, region, point),
+    )
+    probe = pin_join.NetPolygons(l2n, layout.dbu)
+    net = probe(region, kdb.Point(500, 85))
+    assert net is not None and len(calls) == 1
+    for point in (kdb.Point(-1, 85), kdb.Point(32_000, 85), kdb.Point(95_000, 85)):
+        assert probe(region, point).cluster_id == net.cluster_id
+    assert len(calls) == 1
+
+    # The small polygon covers the stub. For a complex rail the narrow
+    # rectangle is deliberately omitted and is answered by the direct probe.
+    assert probe(region, kdb.Point(200, 300)).cluster_id == net.cluster_id
+    assert len(calls) == 1 + int(complex_rail)
+    for point in (kdb.Point(500, 0), kdb.Point(150, 300)):
+        assert probe(region, point).cluster_id == net.cluster_id
+        assert calls[-1] == point
+    # A bbox-only test would return the supply net for both these points.
+    island = probe(region, kdb.Point(700, 400))
+    assert island is not None and island.cluster_id != net.cluster_id
+    assert calls[-1] == kdb.Point(700, 400)
+    # The bucket is full, so the island remains on the direct probe path.
+    before = len(calls)
+    assert probe(region, kdb.Point(700, 400)).cluster_id == island.cluster_id
+    assert len(calls) == before + 1
+    assert probe(region, kdb.Point(500, 400)) is None
+    assert calls[-1] == kdb.Point(500, 400)
+
+
+def test_complex_angled_polygon_is_left_to_the_probe():
+    # Trapezoid decomposition can round angled edges in integer dbu.
+    polygon = kdb.Polygon.ellipse(kdb.Box(0, 0, 100_000, 10_000), 32)
+    assert polygon.num_points() > pin_join._MAX_PROBE_POLYGON_POINTS
+    assert not polygon.is_rectilinear()
+    assert not pin_join._probe_pieces(polygon, 32_000)
+
+
 def _lvs(tmp_path, strips=_STRIPS, **options):
     tmp_path = Path(tmp_path)
     tmp_path.mkdir(parents=True, exist_ok=True)

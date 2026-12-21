@@ -9,11 +9,14 @@ over the same stream: ``shipped`` is the extraction as it is, and
 ``direct_probes`` asks ``LayoutToNetlist.probe_net`` for every pin access
 point, the way the pin-wiring pass worked before ``NetPolygons``. Each pass
 writes a netlist; a differing digest between them is a wiring change, not a
-timing one. Recorded results: ``benchmarks/abstract-cells/README.md``.
+timing one. The optional ``--rail-stubs`` variant adds non-box li1 supply
+rails with a tap stub in every cell. Recorded results:
+``benchmarks/abstract-cells/README.md``.
 
 Usage::
 
-    uv run python scripts/abstract_cells_bench.py [--rows 160] [--cols 160] [--json]
+    uv run python scripts/abstract_cells_bench.py [--rows 160] [--cols 160]
+        [--rail-stubs] [--json]
 
 Every timing is one full pass with the stream read afresh. The synthetic
 stream is written to a temporary directory and discarded afterwards.
@@ -79,7 +82,7 @@ def _pad(layout, cell, via_cell, name, box, *, metal=True):
             )
 
 
-def _cell(layout, name, width, extra_pins, via_cell):
+def _cell(layout, name, width, extra_pins, via_cell, *, rail_stubs=False):
     """A cell of ``width`` dbu: the ``VPWR``/``VGND`` rails every standard
     cell draws, one more pad per ``(pin name, box, metal)`` in
     ``extra_pins``, and the device layers the abstraction erases."""
@@ -97,10 +100,15 @@ def _cell(layout, name, width, extra_pins, via_cell):
         *extra_pins,
     ):
         _pad(layout, cell, via_cell, pin, box, metal=metal)
+    if rail_stubs:
+        # Abutting rails with a local diffusion/tap stub in every cell.
+        li = layout.layer(*_LI)
+        cell.shapes(li).insert(kdb.Box(150, 170, 310, 500))
+        cell.shapes(li).insert(kdb.Box(150, _HEIGHT - 500, 310, _HEIGHT - 170))
     return cell
 
 
-def block(rows: int, cols: int, path: str) -> dict[str, int]:
+def block(rows: int, cols: int, path: str, *, rail_stubs=False) -> dict[str, int]:
     """Write the ``rows`` x ``cols`` block and return its instance counts.
 
     Every row holds ``cols`` cells of a fill, fill, tap, inverter cycle --
@@ -116,8 +124,10 @@ def block(rows: int, cols: int, path: str) -> dict[str, int]:
     via_cell.shapes(layout.layer(*_MCON)).insert(kdb.Box(0, 0, 170, 170))
     via2_cell = layout.create_cell("mylib__via_m1m2")
     via2_cell.shapes(layout.layer(*_VIA)).insert(kdb.Box(0, 0, 150, 150))
-    fill = _cell(layout, "mylib__fill_1", 2 * _SITE, (), via_cell)
-    tap = _cell(layout, "mylib__tap_1", 2 * _SITE, (), via_cell)
+    fill = _cell(
+        layout, "mylib__fill_1", 2 * _SITE, (), via_cell, rail_stubs=rail_stubs
+    )
+    tap = _cell(layout, "mylib__tap_1", 2 * _SITE, (), via_cell, rail_stubs=rail_stubs)
     width = 3 * _SITE
     inv = _cell(
         layout,
@@ -130,6 +140,7 @@ def block(rows: int, cols: int, path: str) -> dict[str, int]:
             ("VNB", kdb.Box(100, _HEIGHT - 500, 500, _HEIGHT - 300), False),
         ),
         via_cell,
+        rail_stubs=rail_stubs,
     )
     kinds = ((fill, 2 * _SITE), (fill, 2 * _SITE), (tap, 2 * _SITE), (inv, width))
     li, met1, met2 = (layout.layer(*pair) for pair in (_LI, _MET1, _MET2))
@@ -256,18 +267,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--rows", type=int, default=160)
     parser.add_argument("--cols", type=int, default=160)
+    parser.add_argument(
+        "--rail-stubs",
+        action="store_true",
+        help="add li1 tap stubs to each supply rail",
+    )
     parser.add_argument("--json", action="store_true", help="print one JSON object")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="klt-abstract-bench-") as folder:
         gds = str(Path(folder) / "block.gds")
         started = time.perf_counter()
-        counts = block(args.rows, args.cols, gds)
+        counts = block(args.rows, args.cols, gds, rail_stubs=args.rail_stubs)
         build_seconds = time.perf_counter() - started
         result = {
             "python": platform.python_version(),
             "klayout": klayout.__version__,
             "rows": args.rows,
             "cols": args.cols,
+            "rail_stubs": args.rail_stubs,
             "instances": counts,
             "stream_bytes": Path(gds).stat().st_size,
             "build_seconds": round(build_seconds, 3),
@@ -283,14 +300,14 @@ def main() -> None:
     )
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
-        return
-    print(f"instances {sum(counts.values())} in {result['stream_bytes']} bytes")
-    for name, measured in result["passes"].items():
-        calls = measured["probe_net_calls"]
-        print(f"{name}: {measured['wall_seconds']} s, {calls} probe_net calls")
-        for phase, seconds in measured["phases"].items():
-            print(f"  {seconds:9.3f} s  {phase}")
-    print("same netlist:", result["same_netlist"])
+    else:
+        print(f"instances {sum(counts.values())} in {result['stream_bytes']} bytes")
+        for name, measured in result["passes"].items():
+            calls = measured["probe_net_calls"]
+            print(f"{name}: {measured['wall_seconds']} s, {calls} probe_net calls")
+            for phase, seconds in measured["phases"].items():
+                print(f"  {seconds:9.3f} s  {phase}")
+        print("same netlist:", result["same_netlist"])
     if not result["same_netlist"]:
         raise SystemExit("the two passes wrote different netlists")
 

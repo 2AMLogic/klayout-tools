@@ -1,0 +1,82 @@
+{
+  "build_seconds": 0.247,
+  "cols": 160,
+  "instances": {
+    "mylib__fill_1": 12800,
+    "mylib__inv_1": 6400,
+    "mylib__tap_1": 6400,
+    "mylib__via_m1m2": 1600
+  },
+  "klayout": "0.30.14",
+  "passes": {
+    "direct_probes": {
+      "netlist_sha256": "f98e22ef574f5775085efd557bae5357c171ac7c87836d4eabee93be20876add",
+      "phases": {
+        "body_identity_cover": 0.171,
+        "capacitor_top_via_exclusions": 0.0,
+        "collect_abstract_instances": 0.22,
+        "detect_dead_metal": 2.453,
+        "erase": 0.007,
+        "l2n_extract_netlist": 1.952,
+        "local_pin_candidates": 0.002,
+        "netlist_dup": 9.739,
+        "reconcile_top_pins": 0.0,
+        "terminal_poly": 0.0,
+        "well_tie_cover": 0.184,
+        "wire_abstract_cells": 2.31
+      },
+      "probe_net_calls": 83220,
+      "probe_net_seconds": 1.538,
+      "stages": {
+        "device_extraction": 10.676,
+        "diagnostics": 0.0,
+        "l2n_extract_netlist": 1.952,
+        "netlist_hash": 0.005,
+        "netlist_normalized_hash": 0.086,
+        "netlist_write": 0.082,
+        "read_layout": 0.009,
+        "unmodeled_marker_diagnostic": 0.0,
+        "unsupported_devices": 0.0
+      },
+      "wall_seconds": 18.49,
+      "warnings": 1
+    },
+    "shipped": {
+      "netlist_sha256": "f98e22ef574f5775085efd557bae5357c171ac7c87836d4eabee93be20876add",
+      "phases": {
+        "body_identity_cover": 0.163,
+        "capacitor_top_via_exclusions": 0.0,
+        "collect_abstract_instances": 0.248,
+        "detect_dead_metal": 2.065,
+        "erase": 0.007,
+        "l2n_extract_netlist": 1.851,
+        "local_pin_candidates": 0.002,
+        "netlist_dup": 6.528,
+        "reconcile_top_pins": 0.0,
+        "terminal_poly": 0.0,
+        "well_tie_cover": 0.168,
+        "wire_abstract_cells": 1.735
+      },
+      "probe_net_calls": 26114,
+      "probe_net_seconds": 0.476,
+      "stages": {
+        "device_extraction": 8.629,
+        "diagnostics": 0.0,
+        "l2n_extract_netlist": 1.851,
+        "netlist_hash": 0.003,
+        "netlist_normalized_hash": 0.05,
+        "netlist_write": 0.057,
+        "read_layout": 0.009,
+        "unmodeled_marker_diagnostic": 0.0,
+        "unsupported_devices": 0.0
+      },
+      "wall_seconds": 13.956,
+      "warnings": 1
+    }
+  },
+  "python": "3.12.3",
+  "rail_stubs": true,
+  "rows": 160,
+  "same_netlist": true,
+  "stream_bytes": 1896464
+}

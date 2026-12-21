@@ -24,6 +24,12 @@ it; nothing here needs a PDK install.
 The default block is 160 x 160: 25,600 abstracted instances, 19,200 of them
 power-only, plus 1,600 via-definition instances. The large block is
 320 x 320: 102,400 abstracted instances, 76,800 power-only, 5,760 vias.
+The original fixture has rectangular supply rails. The `--rail-stubs`
+variant adds two local li1 tap stubs to every cell, so the merged supply
+polygons have teeth along the rails. In the inverter the lower and upper
+stubs use the same coordinates as in the fill and tap cells, so the upper
+stub also joins `VNB` to `VGND`. Both passes report the tied-pin warning
+on this variant.
 
 ## Run it
 
@@ -31,20 +37,33 @@ From the repository root. Two passes run over the same stream: `shipped`
 is the extraction as it is, `direct_probes` asks `LayoutToNetlist.probe_net`
 for every access point, as the wiring pass did before issue #10077. The
 script stops if the two write different netlists.
-[Published results](results.json) (160 x 160) and
-[the large block](results-large.json) (320 x 320).
+The original rectangular-rail measurements are in
+[results.json](results.json) (160 x 160) and
+[results-large.json](results-large.json) (320 x 320).
+The review recheck on the bounded cache is in
+[results-box-recheck.json](results-box-recheck.json) (160 x 160),
+[results-stubs.json](results-stubs.json) (80 x 80) and
+[results-stubs-large.json](results-stubs-large.json) (160 x 160).
 
 ```sh
 uv run python scripts/abstract_cells_bench.py --json \
     > benchmarks/abstract-cells/results.json
 uv run python scripts/abstract_cells_bench.py --rows 320 --cols 320 --json \
     > benchmarks/abstract-cells/results-large.json
+uv run python scripts/abstract_cells_bench.py --json \
+    > benchmarks/abstract-cells/results-box-recheck.json
+uv run python scripts/abstract_cells_bench.py --rows 80 --cols 80 --rail-stubs --json \
+    > benchmarks/abstract-cells/results-stubs.json
+uv run python scripts/abstract_cells_bench.py --rail-stubs --json \
+    > benchmarks/abstract-cells/results-stubs-large.json
 ```
 
 ## What was measured
 
-Seconds per phase, one pass on the written stream, read afresh. Measured
-2026-12-21 on an AWS dispatch worker, KLayout 0.30.14, Python 3.13.17.
+Original rectangular-rail measurements, before the review fix described
+below. Seconds per phase, one pass on the written stream, read afresh.
+Measured 2026-12-21 on an AWS dispatch worker, KLayout 0.30.14, Python
+3.13.17. The rectangular fixture exercised the box-only fast path.
 
 | Abstracted instances | Pass | Wall | `Netlist.dup` | `extract_netlist` | Dead metal | Pin wiring | `probe_net` calls | Probe seconds |
 |---------------------:|------|-----:|--------------:|-----------------:|-----------:|-----------:|------------------:|--------------:|
@@ -56,7 +75,7 @@ Seconds per phase, one pass on the written stream, read afresh. Measured
 | 102,400 | `shipped` | 84.57 | 66.756 | 3.904 | 4.992 | 4.036 | 102,436 | 1.495 |
 
 Every phase but `Netlist.dup` grows roughly linearly with the instance
-count, and none of them is the pin-wiring loop:
+count:
 
 - **`Netlist.dup` dominates and grows faster than the design.** Two calls
   copy the extracted netlist: the one that detaches it from the
@@ -95,16 +114,42 @@ Every fill and tap placement paid a full probe to be told it sits on the
 same two rails as its neighbours. `NetPolygons`
 (`extract_abstract_pin_join.py`) now answers a net that has already resolved
 eight times on one probe layer from that net's own merged polygons, read
-back once with `shapes_of_net`, and leaves everything else to `probe_net`.
-A point a whole database unit inside one of those polygons has that net's
-shape under it and no other, so the answer is the one the probe gives; a
-point on or near an edge is still probed.
+back once with `shapes_of_net`. A point a whole database unit inside one
+of the indexed pieces has that net's shape under it and no other, so the
+answer is the one the probe gives.
 
-Under the same conditions, the large block's `probe_net` calls fell from
-307,220 to 102,436 and pin wiring from 5.77 s to 4.04 s; on the default
-block from 76,820 to 25,636 and from 1.12 s to 0.80 s. The remaining probes
-are the unrouted `A`, `Y`, `VPB` and `VNB` stubs, which belong to a net of
-their own and are probed once each. Both passes write the same netlist.
+The original implementation tested an entire merged non-box polygon for
+every cached point. With one tap stub per cell, the cost of that test grew
+with the rail length. The review fix bounds the amount of geometry tested
+per point. It retains at most 16 vertices per polygon, decomposes more
+complex rectilinear polygons into boxes once, and indexes the strips at
+least one grid cell (32 µm) long. A small non-box region is constructed
+once during indexing. Each grid cell holds at most 32 candidate pieces.
+Points outside the indexed pieces, at their edges, and on omitted geometry
+still use the original probe. Complex angled polygons use direct probes
+to avoid rounding at trapezoid boundaries.
+
+### Recheck with non-box rails
+
+Measured 2026-12-21 on a dispatch worker, KLayout 0.30.14, Python 3.12.3.
+Each row is one pass on the same fixture as its paired row.
+
+| Rail geometry | Abstracted instances | Pass | Wall (s) | Pin wiring (s) | `probe_net` calls | Probe seconds |
+|---|---:|---|---:|---:|---:|---:|
+| Rectangular | 25,600 | `direct_probes` | 16.304 | 2.052 | 76,820 | 1.336 |
+| Rectangular | 25,600 | `shipped` | 12.731 | 1.548 | 25,636 | 0.540 |
+| With stubs | 6,400 | `direct_probes` | 1.942 | 0.422 | 20,820 | 0.248 |
+| With stubs | 6,400 | `shipped` | 2.119 | 0.377 | 6,674 | 0.095 |
+| With stubs | 25,600 | `direct_probes` | 18.490 | 2.310 | 83,220 | 1.538 |
+| With stubs | 25,600 | `shipped` | 13.956 | 1.735 | 26,114 | 0.476 |
+
+The bounded cache reduces pin wiring by 11% at 6,400 and 25% at 25,600
+instances on the stubbed rails, with equal netlist digests and warning
+counts in both passes. The smaller block's overall wall time varies
+between passes even though pin wiring is faster. The rectangular recheck
+preserves the original probe count reduction, with 25% less wiring time.
+The original 102,400-instance rectangular data above still records the
+scaling of the dominant netlist-copy phase.
 
 ## What keeps it
 
@@ -116,4 +161,7 @@ of the open pads, and the `klt lvs` power findings read from them. The same
 file checks that the recurring rails are answered without a probe while the
 pads that never recur keep theirs, that the direct probes write the same
 netlist byte for byte, and that a point on a polygon edge is left to the
-probe.
+probe. The non-box regression exercises cached containment and decomposed
+rail strips with a distinct net in the notch. It also covers an unfilled
+notch, omitted stub geometry, grid boundaries and fallback when a bucket
+is full. A complex angled polygon is excluded from the cache.

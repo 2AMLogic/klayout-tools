@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -29,6 +29,13 @@ _POPULAR_NET_PROBES = 8
 
 #: Side of one :class:`NetPolygons` grid cell, in micrometres.
 _PROBE_GRID_UM = 32.0
+
+#: Bound the cost of covering a non-rectilinear polygon. Rectilinear nets
+#: can be decomposed exactly into rectangles regardless of vertex count.
+_MAX_PROBE_POLYGON_POINTS = 16
+
+#: Bound the number of candidate pieces examined in even a dense grid cell.
+_MAX_PROBE_BUCKET_ENTRIES = 32
 
 
 #: The :func:`_wire_abstract_cells` ``probe_layers`` roles that are **body
@@ -129,17 +136,23 @@ class NetPolygons:
     hundred thousand instances those probes are the bulk of the pin-wiring
     pass. Once one net has answered :data:`_POPULAR_NET_PROBES` times on one
     probe layer, its merged polygons on that layer are read back once
-    (:meth:`kdb.LayoutToNetlist.shapes_of_net`) and bucketed by bounding box.
-    A later point strictly inside one of them is that net without a probe.
+    (:meth:`kdb.LayoutToNetlist.shapes_of_net`). Rectilinear polygons are
+    indexed as boxes or decomposed into long rectangles. Small polygons of
+    any shape are retained. The resulting pieces are bucketed by bounding
+    box, with a limit on entries per grid cell, so a lookup never tests the
+    full geometry of a large notched rail. Short pieces of complex rails,
+    complex angled polygons and extra bucket entries are left to the
+    direct probe. A point a dbu inside an indexed piece is that net
+    without a probe.
 
     **The answer is the one ``probe_net`` gives.** The polygons are the
     net's own shapes on the same registered layer, in the initial cell's
     frame. A point a whole database unit inside such a polygon has that
     net's shape under it, and every probe layer ``extract.py`` registers is
     connected to itself, so no shape of another net can overlap it there.
-    A point on or within one database unit of the polygon's edge is left to
-    ``probe_net``: there a neighbouring shape could also answer, and the
-    choice between them is the probe's to make.
+    A point less than one database unit inside an indexed piece is left to
+    ``probe_net``: the margin also excludes the original polygon's edge,
+    where a neighbouring shape could also answer.
 
     Nothing is inferred from a cell type or a pin name. An island, an open
     supply or a miswired rail resolves through its own net's polygons, or
@@ -148,29 +161,30 @@ class NetPolygons:
     """
 
     def __init__(self, l2n: kdb.LayoutToNetlist, dbu: float) -> None:
+        import klayout.db as kdb
+
+        self._kdb = kdb
         self._l2n = l2n
         self._cell = max(1, round(_PROBE_GRID_UM / dbu))
         #: ``(layer, cluster id)`` -> probes answered so far.
         self._counts: dict[tuple[kdb.Region, int], int] = {}
         self._nets: dict[int, kdb.Net] = {}
-        #: ``(layer, grid x, grid y)`` -> ``(cluster id, box..., polygon)``.
+        #: ``(layer, grid x, grid y)`` -> ``(cluster id, box..., region or None)``.
         self._grid: dict[
             tuple[kdb.Region, int, int],
-            list[tuple[int, int, int, int, int, kdb.Polygon | None]],
+            list[tuple[int, int, int, int, int, kdb.Region | None]],
         ] = {}
 
     def __call__(self, region: kdb.Region, point: kdb.Point) -> kdb.Net | None:
-        import klayout.db as kdb
-
         x, y = point.x - 1, point.y - 1
-        for owner, left, bottom, right, top, polygon in self._grid.get(
+        for owner, left, bottom, right, top, shape in self._grid.get(
             (region, x // self._cell, y // self._cell), ()
         ):
             if left <= x and right >= x + 2 and bottom <= y and top >= y + 2:
-                if polygon is None:
+                if shape is None:
                     return self._nets[owner]
-                box = kdb.Region(kdb.Box(x, y, x + 2, y + 2))
-                if not kdb.Region(polygon).covering(box).is_empty():
+                box = self._kdb.Region(self._kdb.Box(x, y, x + 2, y + 2))
+                if not shape.covering(box).is_empty():
                     return self._nets[owner]
 
         net = self._l2n.probe_net(region, point)
@@ -184,24 +198,56 @@ class NetPolygons:
         return net
 
     def _index(self, region: kdb.Region, net: kdb.Net) -> None:
-        import klayout.db as kdb
-
+        kdb = self._kdb
         shapes = kdb.Shapes()
         self._l2n.shapes_of_net(net, region, True, shapes)
         self._nets[net.cluster_id] = net
         for polygon in kdb.Region(shapes).merged().each():
-            box = polygon.bbox()
-            entry = (
-                net.cluster_id,
-                box.left,
-                box.bottom,
-                box.right,
-                box.top,
-                None if polygon.is_box() else polygon,
-            )
-            for cx in range(box.left // self._cell, box.right // self._cell + 1):
-                for cy in range(box.bottom // self._cell, box.top // self._cell + 1):
-                    self._grid.setdefault((region, cx, cy), []).append(entry)
+            for piece in _probe_pieces(polygon, self._cell):
+                box = piece.bbox()
+                entry = (
+                    net.cluster_id,
+                    box.left,
+                    box.bottom,
+                    box.right,
+                    box.top,
+                    None if piece.is_box() else kdb.Region(piece),
+                )
+                for cx in range(box.left // self._cell, box.right // self._cell + 1):
+                    for cy in range(
+                        box.bottom // self._cell, box.top // self._cell + 1
+                    ):
+                        bucket = self._grid.setdefault((region, cx, cy), [])
+                        if len(bucket) < _MAX_PROBE_BUCKET_ENTRIES:
+                            bucket.append(entry)
+
+
+def _probe_pieces(
+    polygon: kdb.Polygon, cell: int
+) -> Sequence[kdb.Polygon | kdb.SimplePolygon]:
+    """Return pieces with a bounded vertex count for cached containment.
+
+    A rectilinear rail with tap stubs decomposes exactly into boxes. Cache
+    the long strips that many pins can land on. Omitting pieces shorter than
+    a grid cell keeps the stubs from filling every bucket with tiny boxes.
+    Angled polygons can have rounding at trapezoid edges, so only small
+    original polygons are indexed in that case.
+    """
+    if polygon.num_points() <= _MAX_PROBE_POLYGON_POINTS:
+        return [polygon]
+    if not polygon.is_rectilinear():
+        return []
+    box = polygon.bbox()
+    mode = (
+        polygon.TD_htrapezoids
+        if box.width() >= box.height()
+        else polygon.TD_vtrapezoids
+    )
+    return [
+        piece
+        for piece in polygon.decompose_trapezoids(mode)
+        if max(piece.bbox().width(), piece.bbox().height()) >= cell
+    ]
 
 
 def _probe_single_abstract_pin_point(
@@ -274,15 +320,15 @@ class AbstractPinJoins:
     sides. A cross-layer probe can hit an unrelated wire over the pad.
     """
 
-    def __init__(
-        self, l2n: kdb.LayoutToNetlist | None = None, dbu: float = 0.001
-    ) -> None:
+    def __init__(self, l2n: kdb.LayoutToNetlist | None = None) -> None:
         #: Per instance name, the :class:`OwnConductors` test for its probes.
         self.own: dict[str, OwnConductor] = {}
         #: The :data:`PinProbe` every pin point is asked through: a
         #: class:`NetPolygons` on ``l2n`` (#10077), or ``None`` for
         #: ``l2n.probe_net`` itself.
-        self.probe: PinProbe | None = NetPolygons(l2n, dbu) if l2n is not None else None
+        self.probe: PinProbe | None = (
+            NetPolygons(l2n, l2n.internal_layout().dbu) if l2n is not None else None
+        )
         self.groups: list[tuple[str, str, list[int], frozenset[int]]] = []
         self.nets: dict[int, kdb.Net] = {}
         self.parents: dict[int, int] = {}

@@ -1790,7 +1790,7 @@ def _wire_abstract_cells(
     report: list[dict[str, Any]] = []
     warnings: list[str] = []
     unresolved: list[kdb.Net] = []
-    joins = AbstractPinJoins(l2n, layout.dbu)
+    joins = AbstractPinJoins(l2n)
     wired: list[tuple[kdb.SubCircuit, dict[str, int]]] = []
     # Count LEF-merged substrate-role pins even when a verbose report is disabled.
     substrate_pins_by_cell: dict[str, set[str]] = {}
