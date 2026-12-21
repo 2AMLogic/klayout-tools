@@ -113,6 +113,7 @@ from .gen_res_serpentine import (
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
+from .gen_tap_pads import _tap_pad_ports, _tap_pad_um
 from .gen_voltage_flavor import _voltage_flavor_hints
 
 
@@ -624,6 +625,7 @@ def _mos_array_describe(
         top_endcap_um=_gate_top_endcap_um(family),
         well_enclosure_um=_device_well_enclosure_um(family, params),
         tap_reach_um=_tap_reach_um(family),
+        tap_pad_um=_tap_pad_um(family),
         share_sd=params["share_sd"],
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
@@ -1227,44 +1229,6 @@ def _tap_reach_um(family: str) -> float:
     tap-distance reach for a family whose deck enforces one, else ``0.0``
     (the layout itself drops the pads when a ring is drawn)."""
     return TAP_PAD_REACH_UM if _tap_pads_wanted(family) else 0.0
-
-
-def _tap_pad_ports(
-    tap_pads: dict[str, Any] | None, layer: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """Reported ``TAP_PAD<k>`` ports for the contacted tap pads a ring-less
-    gf180mcu ``mos_array``/``diff_pair`` draws (issue #4143), in drawn order.
-
-    Like ring tap ports they carry ``net: null``; ``x_um``/``y_um`` is the pad
-    centre, ``width_um`` its side and ``direction_deg`` the outward normal of
-    the footprint side it sits on. Empty when no pads are drawn."""
-    if tap_pads is None:
-        return []
-    ox0, oy0, ox1, oy1 = tap_pads["outer_box_um"]
-    tol = 0.02  # pad origins are snapped to 0.01um
-    ports = []
-    for k, pad in enumerate(tap_pads["pads"]):
-        x0, y0, x1, y1 = pad["box_um"]
-        if abs(y0 - oy0) <= tol:
-            direction = 270
-        elif abs(y1 - oy1) <= tol:
-            direction = 90
-        elif abs(x0 - ox0) <= tol:
-            direction = 180
-        else:
-            direction = 0
-        ports.append(
-            {
-                "name": f"TAP_PAD{k}",
-                "net": None,
-                "layer": layer,
-                "x_um": (x0 + x1) / 2.0,
-                "y_um": (y0 + y1) / 2.0,
-                "width_um": x1 - x0,
-                "direction_deg": direction,
-            }
-        )
-    return ports
 
 
 def _ring_gap_notes(ring: dict[str, Any] | None, ring_gap_side: str) -> list[str]:

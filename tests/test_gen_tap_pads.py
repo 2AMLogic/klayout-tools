@@ -17,9 +17,22 @@ from klayout_tools import gen, gen_layer_params
 from klayout_tools.decks import gf180mcu
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
+from klayout_tools.gen_tap_pads import _tap_pad_um
 from klayout_tools.tap_distance import run_tap_distance
 
 COMP, POLY, PPLUS, NPLUS, NWELL = "22/0", "30/0", "31/0", "32/0", "21/0"
+
+#: gf180mcu's minimum COMP area (um2): ``DF.9`` in the PDK's own runset
+#: (``comp.not(otp_mk).with_area(nil, 0.2025.um)``, DRM 7.5 -- issue #10166).
+COMP_MIN_AREA_UM2 = 0.2025
+
+#: Every ring-less gf180mcu cell that draws tap pads (issue #10166).
+RING_LESS_CELLS = [
+    ("mos_array", {"flavor": "nfet"}),
+    ("mos_array", {"flavor": "pfet"}),
+    ("diff_pair", {"flavor": "nfet", "add_guard_ring": False}),
+    ("diff_pair", {"flavor": "pfet", "add_guard_ring": False}),
+]
 
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
@@ -236,3 +249,121 @@ def test_no_pad_ports_with_ring_or_on_sky130(root, tmp_path, generator):
         variant="sky130A",
     )
     assert not _tap_pad_ports(sky)
+
+
+def test_gf180mcu_tap_pad_side_clears_the_minimum_comp_area():
+    """The pad has its own size, apart from the ring width (issue #10166):
+    0.45um is the smallest 0.005um-grid square at or above ``DF.9``'s
+    0.2025um2, and every family that draws no tap pad keeps the default."""
+    side = _tap_pad_um("gf180mcu")
+    assert side == 0.45
+    assert side**2 == pytest.approx(COMP_MIN_AREA_UM2)
+    assert (side - 0.005) ** 2 < COMP_MIN_AREA_UM2
+    assert gen.GUARD_RING_DEFAULT_WIDTH_UM**2 < COMP_MIN_AREA_UM2
+    assert _tap_pad_um("sky130") == gen.GUARD_RING_DEFAULT_WIDTH_UM
+
+
+def _tap_pad_polygons(layout):
+    """The merged COMP polygons no gate crosses: the tap pads."""
+    comp, poly = _region(layout, COMP), _region(layout, POLY)
+    return comp - comp.interacting(poly)
+
+
+def _pad_centres_um(layout):
+    """``(x, y)`` centre of every tap pad, in um, sorted."""
+    dbu = layout.dbu
+    return sorted(
+        ((b.left + b.right) / 2 * dbu, (b.bottom + b.top) / 2 * dbu)
+        for b in (p.bbox() for p in _tap_pad_polygons(layout).each_merged())
+    )
+
+
+@pytest.mark.parametrize(("generator", "params"), RING_LESS_CELLS)
+def test_tap_pads_meet_the_minimum_comp_area(root, tmp_path, generator, params):
+    """Every tap pad a ring-less gf180mcu cell draws clears ``DF.9``."""
+    import klayout.db as kdb
+
+    output, _ = _gen(root, tmp_path, generator, params, "area")
+    layout = kdb.Layout()
+    layout.read(str(output))
+    pads = _tap_pad_polygons(layout)
+    assert pads.count() == 4
+    side = _tap_pad_um("gf180mcu")
+    # The deck measures in integer dbu, where exactly the minimum passes.
+    min_area_dbu = round(COMP_MIN_AREA_UM2 / layout.dbu**2)
+    for pad in pads.each_merged():
+        box = pad.bbox()
+        assert (box.width() * layout.dbu, box.height() * layout.dbu) == pytest.approx(
+            (side, side)
+        )
+        assert pad.area() >= min_area_dbu
+
+
+@pytest.mark.parametrize("generator", ["mos_array", "diff_pair"])
+@pytest.mark.parametrize("flavor", ["nfet", "pfet"])
+def test_implant_well_ports_and_bbox_follow_the_pad_box(
+    root, tmp_path, generator, flavor
+):
+    """The pad box drives everything drawn or reported around it (issue #10166):
+    the tie implant, the pfet well, the ``TAP_PAD<k>`` ports and ``bbox_um``."""
+    import klayout.db as kdb
+
+    output, report = _gen(
+        root, tmp_path, generator, {"flavor": flavor, "add_guard_ring": False}, "box"
+    )
+    layout = kdb.Layout()
+    layout.read(str(output))
+    dbu = layout.dbu
+    side = _tap_pad_um("gf180mcu")
+    span = _tap_pad_polygons(layout).bbox()
+
+    ports = sorted(_tap_pad_ports(report), key=lambda p: (p["x_um"], p["y_um"]))
+    assert [p["width_um"] for p in ports] == pytest.approx([side] * 4)
+    centres = _pad_centres_um(layout)
+    assert [p["x_um"] for p in ports] == pytest.approx([c[0] for c in centres])
+    assert [p["y_um"] for p in ports] == pytest.approx([c[1] for c in centres])
+
+    implant = _region(layout, NPLUS if flavor == "pfet" else PPLUS)
+    assert (_tap_pad_polygons(layout) - implant).is_empty()
+    margin = round(gen_layer_params._ring_implant_margin_um("gf180mcu") / dbu)
+    assert implant.bbox() == span.enlarged(margin, margin)
+
+    outer = implant.bbox()
+    if flavor == "pfet":
+        well = _region(layout, NWELL).bbox()
+        assert (_tap_pad_polygons(layout) - _region(layout, NWELL)).is_empty()
+        margin = round(gen_layer_params._ring_well_margin_um("gf180mcu") / dbu)
+        # The well encloses the ring box: the pad band, plus half a pad either
+        # side of the corner pads' outer edges.
+        grown = (well.width() - span.width() - 2 * margin) * dbu
+        assert grown == pytest.approx(side, abs=0.015)
+        grown = (well.height() - span.height() - 2 * margin) * dbu
+        assert grown == pytest.approx(0.0, abs=0.015)
+        outer = outer + well
+
+    bbox = report["bbox_um"]
+    assert (bbox["x0"], bbox["y0"], bbox["x1"], bbox["y1"]) == pytest.approx(
+        (outer.left * dbu, outer.bottom * dbu, outer.right * dbu, outer.top * dbu)
+    )
+
+
+def test_pads_on_every_side_report_that_sides_normal():
+    """A footprint taller than the reach gets left and right pads too, and each
+    reported port faces out of the side its pad sits on."""
+    from klayout_tools import gen_tap_pads
+
+    layout = gen._tap_pad_layout((0.0, 0.0, 3.0, 45.0), 0.45, 20.0)
+    ports = gen_tap_pads._tap_pad_ports(layout, {"layer": 34, "datatype": 0})
+    assert len(ports) == len(layout["pads"]) == 8
+    assert sorted(p["direction_deg"] for p in ports) == [
+        0,
+        0,
+        90,
+        90,
+        180,
+        180,
+        270,
+        270,
+    ]
+    assert [p["width_um"] for p in ports] == pytest.approx([0.45] * 8)
+    assert gen_tap_pads._tap_pad_ports(None, {}) == []

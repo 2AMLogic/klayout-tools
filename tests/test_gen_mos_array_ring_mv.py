@@ -196,9 +196,11 @@ def test_mos_array_gf180_ringless_tap_well_margin_and_core_anchored_marker(
     nwell = kdb.Region(top.begin_shapes_rec(layout.layer(21, 0))).merged()
     margin = int(round((0.16 if medium_voltage else 0.15) / layout.dbu))
     # The pad well retains the ring-sized box: the north/south pads meet
-    # its nominal edge; east/west pad edges sit half a tap width inside.
+    # its nominal edge; east/west pad edges sit half a tap width inside
+    # (the well box grown by ring_padding_um 0.5, the 0.45um tap-pad side of
+    # #10166 and the 0.15um LV ring well margin).
     expected_well = kdb.Box(
-        *(int(round(edge / layout.dbu)) for edge in (-1.22, -1.22, 2.77, 3.06))
+        *(int(round(edge / layout.dbu)) for edge in (-1.25, -1.25, 2.80, 3.09))
     )
     if medium_voltage:
         expected_well = expected_well.enlarged(int(round(0.01 / layout.dbu)))

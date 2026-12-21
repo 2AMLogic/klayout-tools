@@ -568,6 +568,7 @@
         "klayout_tools.gen_pcells._res_array_attrs",
         "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
+        "klayout_tools.gen_pcells._tap_pad_params",
         "klayout_tools.gen_pcells.mos_array",
         "klayout_tools.gen_pcells.res_array",
         "klayout_tools.gen_pcells.resistor_strip",
@@ -584,6 +585,7 @@
         "klayout_tools.gen_spiral_inductor_mom",
         "klayout_tools.gen_spiral_inductor_rules",
         "klayout_tools.gen_spiral_inductor_spec",
+        "klayout_tools.gen_tap_pads",
         "klayout_tools.gen_voltage_flavor"
       ]
     },

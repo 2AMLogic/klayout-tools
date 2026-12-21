@@ -38,6 +38,7 @@ from ._mos_array_shapes import (
     _mos_cap_enabled,
 )
 from ._ring_frame_params import declare_ring_gap_params
+from ._tap_pad_params import declare_tap_pad_param
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -59,6 +60,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     from klayout_tools.gen import (
         GATE_LENGTH_SAFE_MIN_UM,
         GUARD_RING_DEFAULT_PADDING_UM,
+        GUARD_RING_DEFAULT_WIDTH_UM,
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
         _draw_pcell_tap_pads,
@@ -270,6 +272,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_ring_implant_params(self, kdb)
+            declare_tap_pad_param(self, GUARD_RING_DEFAULT_WIDTH_UM)
             self.param(
                 "interior_channel_um",
                 self.TypeDouble,
@@ -380,6 +383,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 top_endcap_um=self.top_endcap_um,
                 well_enclosure_um=self.device_well_enclosure_um,
                 tap_reach_um=_pcell_tap_reach_um(self),
+                tap_pad_um=self.tap_pad_um,
                 share_sd=self.share_sd,
                 mirror=self.mirror,
                 dogbone_terminals=self.dogbone_terminals,
