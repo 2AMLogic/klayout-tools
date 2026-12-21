@@ -82,6 +82,7 @@ _RECORD_RUN_EXCLUSIVE_FLAGS = (
     ("--artifact-manifest", "artifact_manifest"),
     ("--allow-generator-exec", "allow_generator_exec"),
     ("--generator-approvals", "generator_approvals"),
+    ("--reproducible", "reproducible"),
     ("--update-tool-pin", "update_tool_pin"),
     ("--require-build-match", "require_build_match"),
     ("--skip-local-only", "skip_local_only"),

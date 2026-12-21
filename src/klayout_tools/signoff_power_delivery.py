@@ -65,7 +65,7 @@ from .signoff_power_delivery_tie_coverage import (
     _erc_ties_checked_by_well_assertion,
 )
 from .signoff_reference_drift import power_delivery_part_refusal
-from .signoff_runset import check_runset, runset_disclosure
+from .signoff_runset import check_runset, runset_refusal_detail
 from .signoff_store_pin import _companion_candidates
 from .signoff_unmet_reasons import (
     _REASON_CHECK_ERRORED,
@@ -1002,7 +1002,7 @@ def _lvs_half_verdict(
         return ("unmet", reason, None, detail), False
     runset_reason, rehash_unverifiable = check_runset(envelope)
     if runset_reason is not None:
-        return ("unmet", runset_reason, None, runset_disclosure(envelope) or {}), False
+        return ("unmet", runset_reason, None, runset_refusal_detail(envelope)), False
     return None, rehash_unverifiable
 
 

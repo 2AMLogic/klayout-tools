@@ -9,15 +9,21 @@ that dispatcher under the complexity ratchet and lets
 instead of restating its wording.
 
 Each function returns the one-line refusal message, or ``None`` when the
-invocation is fine; the caller owns the envelope and the exit code.
+invocation is fine; the caller owns the envelope and the exit code. The one
+exception is :func:`grading_scopes`: not a check but the per-run context the
+report modes grade inside, entered as those flags ask for it (issue #10106).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
+from collections.abc import Iterator
 
+from ..signoff_artifact import artifact_resolution
 from ..signoff_require_build import require_grading_ruleset_problem
+from ..signoff_runset import reproducible_rendering
 
 
 def repo_root_problem(repo_root: str | None) -> str | None:
@@ -91,13 +97,48 @@ def describe_grader_problem(
     return None
 
 
+def reproducible_problem(
+    args: argparse.Namespace, manifest_source: str | None, fleet_source: str | None
+) -> str | None:
+    """Issue #10106: ``--reproducible`` changes how the report modes render a
+    cited runset's re-hash, so it is refused wherever it would be silently
+    ignored -- the same "only applies to" guard ``--repo-root`` uses."""
+    if getattr(args, "reproducible", False) and not (manifest_source or fleet_source):
+        return (
+            "--reproducible only applies to --manifest/--fleet (only a "
+            "tier or fleet report cites a runset whose re-hash it could "
+            "render without)"
+        )
+    return None
+
+
 def pre_dispatch_problem(
     args: argparse.Namespace, manifest_source: str | None, fleet_source: str | None
 ) -> str | None:
-    """Validate the grading pin and artifact manifest before any mode reads inputs."""
-    return require_grading_ruleset_problem(
-        getattr(args, "require_grading_ruleset", None), manifest_source, fleet_source
-    ) or artifact_manifest_problem(args, manifest_source, fleet_source)
+    """Validate the grading pin, the artifact manifest and ``--reproducible``
+    before any mode reads inputs."""
+    return (
+        require_grading_ruleset_problem(
+            getattr(args, "require_grading_ruleset", None),
+            manifest_source,
+            fleet_source,
+        )
+        or artifact_manifest_problem(args, manifest_source, fleet_source)
+        or reproducible_problem(args, manifest_source, fleet_source)
+    )
+
+
+@contextlib.contextmanager
+def grading_scopes(args: argparse.Namespace) -> Iterator[None]:
+    """The context the ``--manifest``/``--fleet`` report modes grade in, as
+    their flags ask for it: artifact resolution for ``--artifact-manifest``
+    (issue #4063), and the host-independent runset rendering for
+    ``--reproducible`` (issue #10106), off unless asked for."""
+    with (
+        artifact_resolution(getattr(args, "artifact_manifest", None)),
+        reproducible_rendering(getattr(args, "reproducible", False)),
+    ):
+        yield
 
 
 def artifact_manifest_problem(
