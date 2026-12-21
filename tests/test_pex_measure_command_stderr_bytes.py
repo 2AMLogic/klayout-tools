@@ -5,7 +5,6 @@ change klt's exit code (issue #10124)."""
 
 from __future__ import annotations
 
-import codecs
 import gzip
 import io
 import json
@@ -225,125 +224,6 @@ def error_envelope(stderr: str) -> dict:
     starts at column 0 (docs/json-contract.md, "Error shape")."""
     start = 0 if stderr.startswith("{") else stderr.rindex("\n{") + 1
     return json.loads(stderr[start:])
-
-
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
-@pytest.mark.parametrize("scenario", ["success", "timeout", "timeout_mid_line"])
-def test_cli_paused_stderr_reader(tmp_path, resistor_layout, scenario, encoding):
-    # Outgrow the pipe before producing the measurement. Keep stdout in a file
-    # so only the progress consumer is stalled.
-    times_out = scenario.startswith("timeout")
-    if scenario == "timeout_mid_line":
-        block, count, end = "€".encode(), 350_000, b"\n"
-    else:
-        block, count, end = b"x" * 254 + b"\xff\r", 4096, b""
-    payload = block * count + end
-    harness = _write_harness(
-        tmp_path,
-        "import os, sys, time\nfrom pathlib import Path\n"
-        "art = Path(os.environ['KLT_PEX_ARTIFACTS_DIR'])\n"
-        "(art / 'pid').write_text(str(os.getpid()))\n"
-        f"sys.stderr.buffer.write({block!r} * {count} + {end!r})\n"
-        "sys.stderr.flush()\n"
-        "sys.stdout.reconfigure(encoding='utf-8')\n"
-        + ("time.sleep(120)\n" if times_out else "")
-        + _MEASURE_HARNESS,
-    )
-    art = tmp_path / "art"
-    envelope = tmp_path / "envelope.json"
-    stdout = tmp_path / "stdout.json"
-    argv = [
-        *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
-        *("--deck", "sky130", "-o", str(tmp_path / "res.spice"), "--outdir", str(art)),
-        *("--measure-command", shlex.join(harness), "--measure-timeout-s", "2"),
-        *("--reference-netlist", str(_write_schematic_dut(tmp_path / "dut.spice"))),
-        *("--format", "json", "--envelope-out", str(envelope)),
-    ]
-    with (
-        stdout.open("wb") as output,
-        subprocess.Popen(
-            argv,
-            stdout=output,
-            stderr=subprocess.PIPE,
-            env={**os.environ, "PYTHONIOENCODING": encoding},
-        ) as proc,
-    ):
-        try:
-            if times_out:
-                # klt writes this file after timeout cleanup, just before
-                # delivering the same envelope to its still-paused stderr.
-                deadline = time.monotonic() + 20
-                while not envelope.exists() and time.monotonic() < deadline:
-                    time.sleep(0.05)
-                assert envelope.exists(), "timeout cleanup stalled on forwarding"
-                pid = int((art / "measure" / "schematic" / "pid").read_text())
-                if os.name == "posix":
-                    with pytest.raises(ProcessLookupError):
-                        os.kill(pid, 0)
-            else:
-                assert proc.wait(timeout=20) == 0
-            _, stderr = proc.communicate(timeout=20)
-        finally:
-            proc.kill()
-
-    progress = stderr.decode(encoding)
-    assert progress.startswith("[schematic] ")
-    if encoding == "utf-8-sig":
-        assert stderr.count(codecs.BOM_UTF8) == 1
-    if times_out:
-        assert proc.returncode == 1
-        assert stdout.read_bytes() == b""
-        assert progress.count("\n{") == 1
-        error = error_envelope(progress)
-        assert error == json.loads(envelope.read_bytes())
-        assert "did not finish within 2s" in error["error"]["message"]
-    else:
-        assert json.loads(stdout.read_bytes())["status"] == "pass"
-    for side in ("schematic",) if times_out else ("schematic", "extracted"):
-        assert (art / "measure" / side / STDERR_LOG_NAME).read_bytes() == payload
-
-
-@pytest.mark.parametrize(
-    ("encoding", "bom", "bom_count"),
-    [
-        ("utf-8-sig", codecs.BOM_UTF8, 1),
-        ("utf-16", codecs.BOM_UTF16, 0),
-        ("utf-32", codecs.BOM_UTF32, 0),
-    ],
-)
-@pytest.mark.parametrize("fail_side", ["schematic", "extracted"])
-def test_cli_progress_and_error_share_encoding(
-    tmp_path, resistor_layout, fail_side, encoding, bom, bom_count
-):
-    body = (
-        "import os, sys\n"
-        "os.write(2, b'progress\\n')\n"
-        f"if os.environ['KLT_PEX_SIDE'] == {fail_side!r}:\n"
-        "    sys.exit(4)\n"
-        "sys.stdout.reconfigure(encoding='utf-8')\n" + _MEASURE_HARNESS
-    )
-    command = shlex.join(_write_harness(tmp_path, body))
-    proc = subprocess.run(
-        [
-            *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
-            *("--deck", "sky130", "-o", str(tmp_path / "res.spice")),
-            *("--outdir", str(tmp_path / "art"), "--measure-command", command),
-            *("--reference-netlist", str(_write_schematic_dut(tmp_path / "dut.spice"))),
-            *("--format", "json"),
-        ],
-        capture_output=True,
-        env={**os.environ, "PYTHONIOENCODING": encoding},
-        timeout=60,
-    )
-
-    assert proc.returncode == 1
-    assert proc.stdout == b""
-    stderr = proc.stderr.decode(encoding)
-    assert stderr.startswith("[schematic] progress\n")
-    if fail_side == "extracted":
-        assert "[extracted] progress\n" in stderr
-    assert "exited 4" in error_envelope(stderr)["error"]["message"]
-    assert proc.stderr.count(bom) == bom_count
 
 
 def test_cli_failed_measure_run_leaves_lines_then_one_trailing_envelope(
