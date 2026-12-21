@@ -11,6 +11,11 @@ Also covers the `l2n_extract_netlist` stage (issue #8469): KLayout's C++
 the heartbeat cannot print during it; its entry is narrated with a `note`
 instead, so the silence is distinguishable from a hang.
 
+The `advance`/`stage_count` timer primitives (issue #10075) are covered in
+`test_extract_progress_cursor.py`, and the abstract-cell sub-stages they
+report in `test_extract_abstract_progress.py` -- sibling files for the same
+reason as this one's split.
+
 Split out of `test_extract.py` (the per-file size ratchet forbids growing it).
 """
 
@@ -57,6 +62,20 @@ def test_flat_stages_are_unchanged_by_exclusive_accounting():
     stages = timer.report()["stages"]
     assert set(stages) == {"a", "b"}
     assert all(seconds == pytest.approx(0.03, abs=0.02) for seconds in stages.values())
+
+
+def test_nested_timer_restores_outer_timer_after_extraction_error():
+    outer = StageTimer()
+    inner = StageTimer()
+    with active_timer(outer):
+        with pytest.raises(RuntimeError, match="read failed"):
+            with active_timer(inner), stage("read_layout"):
+                raise RuntimeError("read failed")
+        with stage("after_extract"):
+            pass
+
+    assert set(inner.report()["stages"]) == {"read_layout"}
+    assert set(outer.report()["stages"]) == {"after_extract"}
 
 
 def test_repeated_nested_stage_accumulates_and_parent_stays_exclusive():

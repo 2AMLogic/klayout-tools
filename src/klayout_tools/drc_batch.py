@@ -316,10 +316,11 @@ def _with_partial(
     job_id: str,
 ) -> DrcBatchError:
     """``exc`` with the run's completed-rule findings attached, or ``exc``
-    itself when there is nothing to recover: no checkpoint came back, no rule
-    had completed, or the engine is not the curated one (``klayout`` / ``both``
-    do not checkpoint). The artifact (:func:`drc_checkpoint.read_partial`) is
-    written to :func:`_partial_path`; its path and a rule-count summary join
+    itself when there is nothing to recover: no rule had completed, or the
+    engine is not the curated one (``klayout`` / ``both`` do not checkpoint).
+    A timeout without a checkpoint may get :func:`_predating_runner`'s note. The
+    artifact (:func:`drc_checkpoint.read_partial`) is written to
+    :func:`_partial_path`; its path and a rule-count summary join
     ``error.details`` (``partial_report``, ``partial_rules``). A failure to
     write it is reported there too, never raised over the original error."""
     if request.get("engine") not in (None, "curated"):
@@ -334,7 +335,7 @@ def _with_partial(
         job_id=job_id,
     )
     if artifact is None:
-        return exc
+        return _predating_runner(exc, collected, job_id)
     rules = artifact["rules"]
     details = {
         **exc.details,
@@ -361,6 +362,23 @@ def _with_partial(
         )
     return DrcBatchError(
         f"{exc}\n{note}", code=exc.code, job_id=job_id, details=details
+    )
+
+
+def _predating_runner(exc: DrcBatchError, collected: str, job_id: str) -> DrcBatchError:
+    """Add the missing-checkpoint explanation only to a timeout from a runner
+    known to predate the checkpoint. Return the original error otherwise."""
+    if exc.code != _batch_common.BATCH_JOB_TIMEOUT_CODE:
+        return exc
+    runner = sim_batch.read_runner_identity(collected).get("runner_klt_version")
+    if not drc_checkpoint.runner_predates(runner):
+        return exc
+    why = drc_checkpoint.predates_note(runner)
+    return DrcBatchError(
+        f"{exc}\nno partial results: {why}",
+        code=exc.code,
+        job_id=job_id,
+        details={**exc.details, "partial_report_error": why},
     )
 
 

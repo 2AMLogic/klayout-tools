@@ -162,6 +162,15 @@ application error (exit 1) and writes no file.
   to a known routing LEF layer gets `"none"` (no `PORT` at all) and a
   `warnings[]` entry.
 
+  A `PORT` carries each distinct `RECT` statement once (issue #10113). The
+  sibling search above can match one box once per datatype it is drawn on,
+  and two shapes whose coordinates differ in the database can still agree
+  at the writer's four-decimal precision; the first occurrence is written,
+  in first-occurrence order, and the repeats are not. An equal rectangle in
+  another `PORT` or on another layer is that port's or layer's own and is
+  kept. The entry's `rects_um` lists the retained rectangles; the report's
+  `duplicate_shapes_dropped` counts the repeats that were not written.
+
   A `geometry_source: "none"` pin is not itself an error here — this
   command still writes a structurally valid LEF — but if that pin is later
   wired into a real net and placed via `klt place-and-route`'s
@@ -186,7 +195,12 @@ as one `RECT` per resulting axis-aligned box, or `POLYGON` for anything
 else (e.g. an L-shaped region left after subtracting a pin's port —
 KLayout's own hole-resolution via `to_simple_polygon()` keeps this a single,
 self-touching point list, an acceptable simplification for an abstract
-view rather than a hole-aware multi-`RECT` decomposition).
+view rather than a hole-aware multi-`RECT` decomposition). Within one `OBS`
+layer each distinct `RECT`/`POLYGON` statement is written once (issue
+#10113): the union above already combines overlapping shapes, and of what
+it leaves, two statements are the same when they are the same kind with
+equal coordinates at the writer's four-decimal precision -- the first
+occurrence is kept. The same statement on another layer is kept there.
 
 ### Routing-resource figure
 
@@ -248,6 +262,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
   "unroutable_pins": [],
   "obs": [{ "layer": "met1", "shape_count": 1 }],
   "obs_shape_count": 1,
+  "duplicate_shapes_dropped": 0,
   "routing_resource": [
     { "layer": "li1", "direction": "VERTICAL", "pitch_um": 0.46, "obstructed_fraction": 0.0, "free_tracks": 11 },
     { "layer": "met1", "direction": "HORIZONTAL", "pitch_um": 0.34, "obstructed_fraction": 0.06, "free_tracks": 13 }
@@ -283,12 +298,13 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `frame_shift_um` | object | Issue #9153 (additive): `{x, y}` — the outline's lower-left corner snapped to the database unit. It is the shift every emitted `PIN`/`OBS` coordinate received (`(-x, -y)` into the macro-local frame) and the point written to the LEF's `FOREIGN` statement — rounded like `size_um`. `{x: 0.0, y: 0.0}` for an outline at the origin. See "GDS frame alignment" below. |
 | `cell_library` | string | Echo of `--cell-library`. |
 | `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
-| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). |
+| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). |
 | `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
 | `obs_mode` | string | `"detailed"` or `"coarse"` — echo of `--obs-mode` (issue #4283, additive). |
-| `obs` | array\<object\> | `{layer, shape_count}` per LEF layer with obstruction geometry, layer-name sorted. |
-| `obs_shape_count` | integer | Sum of every `obs[].shape_count`. |
+| `obs` | array\<object\> | `{layer, shape_count}` per LEF layer with obstruction geometry, layer-name sorted. `shape_count` is the number of `RECT`/`POLYGON` statements the layer's `OBS` block carries -- repeated statements are dropped before writing (issue #10113). |
+| `obs_shape_count` | integer | Sum of every `obs[].shape_count`: the obstruction statements actually written. |
+| `duplicate_shapes_dropped` | integer | Issue #10113 (additive): the number of repeated `PIN` and `OBS` statements that were not written, so that each `PORT` and each `OBS` layer carries a statement once. Two shapes are the same statement when they are the same kind (`RECT` or `POLYGON`) with equal coordinates at the LEF's four-decimal precision -- the first occurrence is kept. An equal statement in another `PORT` or on another layer is not a repeat. `0` when nothing was dropped. Shapes the per-layer `OBS` union already combined are never counted here. |
 | `routing_resource` | array\<object\> | Issue #5677 (additive): one entry per routing layer of the tech LEF — layers with OBS geometry and fully free layers alike — layer-name sorted: `{layer, direction, pitch_um, obstructed_fraction, free_tracks}`. See "Routing-resource figure" below. |
 | `warnings` | array\<string\> | Non-fatal notes: a pin fell back to synthesized geometry, a pin's layer did not resolve to a known routing LEF layer, or a routing layer's `routing_resource` entry could not enumerate a track grid (no usable `DIRECTION`/`PITCH`/`WIDTH` — that layer reports `free_tracks: null` instead of a guess). `[]` on a run with no such notes. |
 | `self_check` | object | Structural self-check of the LEF file **read back from disk** after writing (issue #2769) — see "Structural self-check" below. `{status, findings, missing_macros, unexpected_macros}`; `status` is `"pass"` or `"fail"` and is the verdict of record for whether `output` may be consumed. |

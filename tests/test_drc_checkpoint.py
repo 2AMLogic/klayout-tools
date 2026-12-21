@@ -45,6 +45,28 @@ def _records(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+@pytest.mark.parametrize(
+    ("version", "predates"),
+    [
+        ("0.10.0", True),
+        ("0.9.2", True),
+        ("0.10.1", True),
+        ("0.10.2", False),
+        ("0.10.2.dev1", False),
+        ("0.10.3", False),
+        ("0.10.10.dev67+g7d8ee69283f6", False),
+        ("1.0.0", False),
+        ("0.10", False),
+        ("v0.10.0", False),
+        ("", False),
+        (None, False),
+        (0, False),
+    ],
+)
+def test_runner_predates_reads_release_strings_only(version, predates) -> None:
+    assert drc_checkpoint.runner_predates(version) is predates
+
+
 @pytest.mark.parametrize("tile", [None, "3x3"])
 def test_complete_checkpoint_accounts_for_the_report(checkpoint_path, tile) -> None:
     """Every rule's record, read back, is the report's own outcome: same

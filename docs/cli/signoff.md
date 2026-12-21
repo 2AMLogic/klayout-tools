@@ -182,6 +182,17 @@ klt signoff --diff-reports <old-report> <new-report> [--format text|json] [--col
   `klt version --format json`. Refused with `--attest`,
   `--describe-grader` and plain envelope aggregation. See "Pinning the
   grading build" below.
+- `--reproducible` — with `--manifest`/`--fleet` (render or `--check`; issue
+  #10106): render the report without the one citation field that depends on
+  the grading *host* — whether the runset file a cited PDK-runset LVS report
+  names can be read here. A met citation records
+  `runset_rehash_status: "not_recorded"` instead of omitting it (file
+  present, matching its pin) or recording `"unverifiable"` (file absent), so
+  the same manifest and evidence render the same bytes on a provisioned
+  workstation and in PDK-free CI. Grading is unchanged: a readable runset is
+  still hashed, so a drifted one still yields `runset_hash_mismatch`.
+  Refused (exit `1`) without `--manifest`/`--fleet`, and by every mode that
+  grades no citation. See "Reproducible records: `--reproducible`" below.
 - `--format` — `text` (default, a human-readable pass/fail summary) or
   `json` (this command's own JSON envelope, see below).
 - `--color` — when to colour `--format text` output: `auto` (default),
@@ -5007,6 +5018,13 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   `graded_by_build`, and `source_doc` (*where* the doc came from — grading
   against a `--tiers-doc` override instead of the bundled copy is a
   different grading run, not a reworded one).
+- **A runset citation's `runset_rehash_status` is compared too**, and that
+  field is the one thing in a report that depends on the grading *host*
+  rather than on the evidence: without `--reproducible` it is absent where
+  the pinned runset is installed and `"unverifiable"` where it is not (issue
+  #6452). A record that cites a PDK-runset LVS report therefore verifies
+  across hosts only under `--reproducible` — see "Reproducible records:
+  `--reproducible`" below.
 - **A report predating the `build` block verifies normally.** An excluded
   path is skipped whether or not either side carries it, so a report
   committed before issue #2176 still verifies on its graded content instead
@@ -5100,6 +5118,93 @@ Note that this is a separate question from drift: a version pin alone does
 not pin the grading build (that is what `grading_ruleset_id` is for, below),
 and `--check` excludes the whole `build` block from its verdict precisely
 because two legitimate installs of the same commit disagree about it.
+
+### Reproducible records: `--reproducible` (issue #10106)
+
+A tier report cites evidence; for a PDK-runset LVS report
+(`"engine": "klayout-runset"`, item 4 and item 11's LVS half) a met citation
+also says how the **live re-hash** of the runset went on the host that graded
+it. That one field depends on the *host*, not on the evidence:
+
+| Can this host read the cited `deck_file`? | `citation.runset_rehash_status` (default) |
+| --- | --- |
+| Yes, and it hashes to the pinned `provenance.runset.content_hash` | *(absent)* |
+| No — missing, non-string, unreadable, or a relative path that does not resolve from this working directory | `"unverifiable"` |
+
+Both renders return the same grade and exit code, but their bytes differ. So
+a record committed on a provisioned workstation (the runset installed under
+`$PDK_ROOT`) could not be reproduced — byte-for-byte, or under `--check`,
+which compares citations — by a PDK-free CI job grading the identical
+manifest and evidence: `--check` reported `drifted` on
+`items[N].citation.runset_rehash_status` with no verdict having moved.
+
+`--reproducible` opts the report modes into a rendering that does not record
+the live re-hash outcome:
+
+```bash
+# Render on the workstation that has the PDK.
+klt signoff --manifest manifest.json --reproducible --format json \
+  -o reports/block.signoff.json
+
+# Re-verify in PDK-free CI: 0 = the committed report still reproduces.
+klt signoff --manifest manifest.json --reproducible \
+  --check reports/block.signoff.json
+```
+
+Under the flag a met citation of a runset report records
+`runset_rehash_status: "not_recorded"` whether the runset matched its pin or
+could not be read, so the two renders are byte-identical. Nothing else in the
+report changes: the same manifest and evidence render the same `status`,
+`reason` and every other citation field as without the flag, and a report
+that cites no runset report is byte-identical with or without it.
+
+**What the mode verifies, and what it gives up.** The flag changes what the
+record *says* about the re-hash, never what is *checked*:
+
+- **The pin is still enforced.** A report whose
+  `provenance.runset.content_hash` is not in `signoff_runset.PINNED_RUNSETS`
+  is refused with `runset_not_pinned` under the flag exactly as without it.
+- **The live re-hash is still attempted.** A readable runset file is still
+  hashed, once per citing item, and one that no longer matches its pin still
+  refuses the item with `runset_hash_mismatch`; a refusal's own `detail`
+  carries the provenance only and never says `not_recorded`. The mode hides
+  an *unavailable* re-hash, never a failed one: a host that has a drifted
+  runset installed renders the refusal, a host without the runset renders
+  `met` with `not_recorded`. That difference is a finding about the runset,
+  not noise about the host.
+- **What it gives up is the positive statement.** `"not_recorded"` means
+  *this record does not say whether the live re-hash was verified or could
+  not be attempted*. It is deliberately distinct from `"unverifiable"`,
+  which means the re-hash *was attempted and could not be completed*. A
+  reader who needs the live statement for its own sake renders without the
+  flag on a host that has the PDK.
+
+**The contract for committed records.** Render and verify a record in the
+same mode on every host:
+
+- A record rendered with `--reproducible` is host-independent, and is
+  verified with `--check --reproducible`. Checking it without the flag on a
+  host that cannot read the runset reports `drifted` on
+  `runset_rehash_status` (`not_recorded` against `unverifiable`) —
+  correctly, since the two renders say different things; add the flag rather
+  than reading past the drift.
+- A record rendered without the flag is not host-independent when it cites a
+  runset report. Verify it without the flag on a host with the PDK
+  installed, or re-render it with `--reproducible`.
+- The flag is refused by every other mode — envelope aggregation,
+  `--describe-grader`, `--attest`, `--repin`, `--diff-reports` and
+  `--record-run` — none of which grades a runset citation. `--fleet` accepts
+  it; a roll-up's reduced item views carry no runset citation, so the
+  roll-up renders as it does without it.
+
+For Python callers the same scope is
+`klayout_tools.signoff_runset.reproducible_rendering()`, a context manager
+around `build_tier_report`/`check_tier_report`; nested gradings (a roll-up's
+blocks, a composed manifest's sub-blocks) inherit it.
+
+`runset_rehash_status` takes one more value under the flag and no field is
+added: additive, no `schema_version` bump, per
+[`../json-contract.md`](../json-contract.md).
 
 ### Comparing two saved reports: `--diff-reports` (issue #6850)
 
@@ -8032,7 +8137,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `check_status`  | string \| null  | The resolved envelope's own `status` field.                                           |
 | `content_hash`  | string \| null  | The resolved envelope's `provenance.input.content_hash`, when populated; for a `yield` envelope (which populates no `provenance` block), the hash of the samples document it names instead — see "`klt yield` evidence and content hashing" above. |
 | `input_verified`| boolean \| null | Whether that `content_hash` was itself checked against the **input artifact the envelope names**, or only against the envelope's own claim about it (issue #2196): `true` — re-hashed and matched; `false` — re-hashed and disagreed; `null` — nothing was re-hashed (no recorded hash, no resolvable input path for this kind, or a path that does not resolve to a readable file from the grading context — including one inside the graded checkout whose index does not track it, the index being the grading basis since issue #5857: an untracked input grades `null` by design, including a local yield samples file since #6139; a path outside the graded checkout is asked of no index and is `true`/`false` when it exists, issues #9292 and #9327). **Always present**, `null` included: an omitted key would leave the unverified case exactly as silent as it was before this field existed. Never consulted by any grading rule — see "A pinned hash is checked against the artifact, not only against the envelope" above. |
-| `runset_rehash_status` | string | `"unverifiable"` appears on a pinned PDK-runset LVS citation when signoff cannot hash the report's top-level `deck_file` (issue #6452). Look for it in item 4's `citation` or in the LVS entry in item 11's `citation.parts`. Signoff resolves relative deck paths from its own working directory. A missing, non-string, or unreadable path allows an otherwise valid item to remain `met` with this disclosure. |
+| `runset_rehash_status` | string | **PDK-runset LVS citations only** (items 4 and 11). `"unverifiable"` appears on a pinned PDK-runset LVS citation when signoff cannot hash the report's top-level `deck_file` (issue #6452). Look for it in item 4's `citation` or in the LVS entry in item 11's `citation.parts`. Signoff resolves relative deck paths from its own working directory. A missing, non-string, or unreadable path allows an otherwise valid item to remain `met` with this disclosure. `"not_recorded"` appears instead under `--reproducible` (issue #10106), whether the runset matched its pin or could not be read, so the record does not depend on the grading host; the live re-hash is still attempted, and a drifted runset still yields `runset_hash_mismatch`. See "Reproducible records: `--reproducible`" above. On a `met` citation it is absent otherwise: the file was re-hashed and matched its pin. |
 | `content_hash_unresolved` | object | Present when a `yield` report names a samples document and signoff cannot resolve its hash (issues #2197 and #5963). `samples` is the report's reference and `searched` lists the disk paths tried, in order. Paths excluded by the git index are omitted, so the list can be empty (#6139). If a declared store manifest also fails to supply the digest, `artifact_manifest` names its path and `reason` is one of `manifest_unreadable`, `manifest_invalid`, `member_missing`, `duplicate_member`, or `ambiguous_member`. A passing unpinned entry carries the object on its citation. For a pinned unmet item it appears in `detail.content_hash_unresolved`. The field is absent when a digest resolves or the report names no samples document — an absent key never means "the input was verified", only that this particular failure mode did not occur; the byte-verification verdict lives in `input_verified`. Quoted, never graded on — a manifest that pins `content_hash` for this item still renders `unmet`/`unverifiable_provenance` on its own when no digest resolves, independent of this field. |
 | `exit_status`   | integer         | `0`, *inferred*, for a file-backed entry (a readable, passing envelope implies its producing command exited zero); the subprocess's *actually observed* return code, for a command-backed entry. |
 | `body_bias`     | object          | **`pex` citations only**, and only when the cited envelope carries a `body_bias` block (issue #1983): `{"status", "unbiased_device_count", "unbiased_nets"}`, reduced from it — whether the extracted netlist these post-layout numbers were measured on had a DC bias path for every device body. `status: "not_assessed"` (issue #6559: a `klt pex --engine klayout-runset` leg, which never runs the check) carries `null` for both `unbiased_device_count` and `unbiased_nets` — not `0` / `[]` — and the text rendering prints no count for it; the same citation then also carries `pex_extraction` (`{"engine", "parasitics_carried", "params_not_carried"}` plus `substrate_return` when present, quoted from the cited envelope's `extraction`; absent for a curated-deck run), rendered as a `pex extraction:` text line beside `body bias:`. **Absent** for any other kind, and for `pex` evidence committed before `klt pex` reported it — an absent `body_bias` means "this artifact made no body-bias statement", never "every device body was biased". See "Device-body bias is reported, not graded" above. |

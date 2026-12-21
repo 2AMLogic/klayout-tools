@@ -30,6 +30,16 @@ engine's own envelope cannot assert about itself, all decided here:
   real block instantiates every class a PDK runset declares -- but stay in
   the report as disclosure (``coverage.declared_not_recognized``).
 
+That re-hash outcome is the one part of a citation that depends on the
+grading *host*: the same manifest renders ``runset_rehash_status:
+"unverifiable"`` where the runset is not installed and omits the field
+where it is, so a committed record could not be re-graded byte-for-byte
+across hosts (issue #10106). A grading run scoped by
+:func:`reproducible_rendering` -- ``klt signoff --reproducible`` -- records
+:data:`REHASH_NOT_RECORDED` on a met citation either way. The mode changes
+what a record says about the re-hash, never what is checked: a readable
+runset is still hashed, and a drifted one still refuses the item.
+
 An entry is only added after someone has fetched the PDK's published runset
 at a named commit and recorded its digest here (one entry, one reviewed
 commit; the procedure is in ``docs/design-evidence-tiers.md`` item 4). A
@@ -41,6 +51,9 @@ entry to a full tree.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import Any
 
 from ._jsonnum import is_int
@@ -55,6 +68,13 @@ REASON_RUNSET_UNRECOGNISED_DEVICE = "runset_unrecognised_device"
 #: Issue #6903: the cited `klayout-runset` LVS report failed with the
 #: pinned IHP runset's mirrored-``inductor2`` terminal-order limitation.
 REASON_RUNSET_INDUCTOR_TERMINAL_ORDER = "runset_inductor_terminal_order"
+
+#: ``citation.runset_rehash_status`` when the live re-hash was attempted and
+#: no digest could be read (issue #6452).
+REHASH_UNVERIFIABLE = "unverifiable"
+#: ``citation.runset_rehash_status`` under :func:`reproducible_rendering`
+#: (issue #10106): the re-hash outcome is deliberately absent from the record.
+REHASH_NOT_RECORDED = "not_recorded"
 
 #: Issue #6903: the ``topology.known_limitation`` token the lvs engine
 #: writes for the mirrored-``inductor2`` terminal-order limit
@@ -282,7 +302,8 @@ def check_runset(envelope: dict[str, Any]) -> tuple[str | None, bool]:
     The flag is true only when the recorded hash is pinned and no live
     digest is available. Curated-deck reports need neither check. A
     ``$PDK_ROOT/`` ``deck_file`` token (issue #8493) is placed on this host
-    first, like ``klt lvs --check`` does.
+    first, like ``klt lvs --check`` does. :func:`reproducible_rendering`
+    changes how the outcome is recorded, never whether it is checked.
     """
     if not is_runset_report(envelope):
         return None, False
@@ -301,19 +322,79 @@ def check_runset(envelope: dict[str, Any]) -> tuple[str | None, bool]:
     return None, False
 
 
-def runset_disclosure(
-    envelope: dict[str, Any], *, rehash_unverifiable: bool = False
-) -> dict[str, Any] | None:
-    """Render runset provenance and any unavailable re-hash from grading."""
-    if not is_runset_report(envelope):
-        return None
+#: Whether the grading run in scope renders reproducibly (issue #10106).
+#: ``False`` everywhere outside :func:`reproducible_rendering`.
+_REPRODUCIBLE: ContextVar[bool] = ContextVar(
+    "signoff_runset_reproducible", default=False
+)
+
+
+@contextlib.contextmanager
+def reproducible_rendering(enabled: bool = True) -> Iterator[None]:
+    """Scope a grading run whose record must not depend on the grading host
+    (issue #10106) -- ``klt signoff --reproducible``, for the tier and fleet
+    report modes.
+
+    Inside the scope every :func:`runset_disclosure` of a met citation
+    records :data:`REHASH_NOT_RECORDED` in place of the live re-hash outcome,
+    so the same manifest and evidence render the same bytes where the pinned
+    runset is installed and where it is not.
+
+    Grading is unchanged. :func:`check_runset` still reads and hashes the
+    runset, so a readable file that no longer matches its pin still refuses
+    the item with :data:`REASON_RUNSET_HASH_MISMATCH` and an unpinned digest
+    still refuses with :data:`REASON_RUNSET_NOT_PINNED`: the mode hides an
+    *unavailable* re-hash, never a failed one. A refusal's own ``detail``
+    (:func:`runset_refusal_detail`) therefore stays provenance only.
+
+    A nested grading -- a fleet roll-up's blocks, a composed manifest's
+    sub-blocks -- inherits the scope, so one report never mixes the two
+    renderings.
+    """
+    token = _REPRODUCIBLE.set(enabled)
+    try:
+        yield
+    finally:
+        _REPRODUCIBLE.reset(token)
+
+
+def _provenance(envelope: dict[str, Any]) -> dict[str, Any]:
     block = runset_block(envelope)
     recorded = block.get("content_hash")
-    disclosure = {
+    return {
         "engine": RUNSET_ENGINE,
         "runset_content_hash": recorded,
         "pdk_pin": PINNED_RUNSETS.get(recorded) if isinstance(recorded, str) else None,
     }
-    if rehash_unverifiable:
-        disclosure["runset_rehash_status"] = "unverifiable"
+
+
+def runset_disclosure(
+    envelope: dict[str, Any], *, rehash_unverifiable: bool = False
+) -> dict[str, Any] | None:
+    """Render runset provenance and any unavailable re-hash from grading.
+
+    A met citation states how the live re-hash went:
+    :data:`REHASH_UNVERIFIABLE` when no digest was available, no
+    ``runset_rehash_status`` at all when the file matched its pin. Under
+    :func:`reproducible_rendering` that statement is
+    :data:`REHASH_NOT_RECORDED` either way.
+    """
+    if not is_runset_report(envelope):
+        return None
+    disclosure = _provenance(envelope)
+    if _REPRODUCIBLE.get():
+        disclosure["runset_rehash_status"] = REHASH_NOT_RECORDED
+    elif rehash_unverifiable:
+        disclosure["runset_rehash_status"] = REHASH_UNVERIFIABLE
     return disclosure
+
+
+def runset_refusal_detail(envelope: dict[str, Any]) -> dict[str, Any]:
+    """The ``detail`` of an item :func:`check_runset` refused: the runset's
+    provenance, never a re-hash outcome, in every rendering mode.
+
+    A refusal reports what the grader found, and a
+    :data:`REASON_RUNSET_HASH_MISMATCH` beside ``"not_recorded"`` would
+    contradict itself.
+    """
+    return _provenance(envelope)

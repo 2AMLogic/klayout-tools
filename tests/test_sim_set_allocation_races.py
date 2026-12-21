@@ -8,8 +8,8 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch, sim_batch_shard_map, sim_set
-from klayout_tools.sim_batch_observer import current_job_observer
-from test_sim_batch import _CAPACITY_REFUSAL, _FakeClock
+from klayout_tools.sim_batch_observer import FleetAllocations, current_job_observer
+from test_sim_batch import _CAPACITY_REFUSAL, _config, _FakeClock
 from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_set_withdrawal import _NoStatusFleet
 from test_sim_set_withdrawal_races import _clocked_polls, _ResumedBootFleet, _setup
@@ -74,6 +74,29 @@ def test_sighting_after_owner_returns_survives_another_invocation(
     resumed = sim_set.run_sim_set([str(first)], resume=True, **options)
     assert resumed["requests"][0]["job_ids"] == [receipt["job_id"]]
     assert not fleet.cancelled and fleet.argvs_matching("launch", "--apply") == launches
+
+
+def test_callback_registered_before_the_sighting_waits_and_runs_once(tmp_path):
+    config = _config(tmp_path)
+    allocations = FleetAllocations()
+    delivered = []
+    allocations.when_listed(config, "booting", lambda: delivered.append("booting"))
+    assert delivered == []
+    assert allocations.observe(config, {"booting"}) == frozenset({"booting"})
+    assert delivered == ["booting"]
+    allocations.observe(config, {"booting", "peer"})
+    assert delivered == ["booting"]
+
+
+def test_callback_registered_after_the_sighting_runs_immediately(tmp_path):
+    config = _config(tmp_path)
+    allocations = FleetAllocations()
+    assert allocations.observe(config, {"booting"}) == frozenset({"booting"})
+    delivered = []
+    allocations.when_listed(config, "booting", lambda: delivered.append("booting"))
+    assert delivered == ["booting"]
+    allocations.observe(config, {"booting", "peer"})
+    assert delivered == ["booting"]
 
 
 def test_inner_retry_attaches_to_a_listed_shard_without_a_paid_launch(
