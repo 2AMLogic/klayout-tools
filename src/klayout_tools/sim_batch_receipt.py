@@ -9,7 +9,8 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
-from typing import Any, NamedTuple
+from functools import partial
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import sim_staging
 from ._digest import normalize_sha256
@@ -18,6 +19,9 @@ from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_contract_worker import _bounded_str
 from .sim_errors import SimError
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
+
+if TYPE_CHECKING:
+    from .sim_batch import BatchConfig, _ShardManifest
 
 COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
 
@@ -146,12 +150,18 @@ def corner_receipt_identity(
     request: dict[str, Any],
     netlist_sha256: str | None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
+    *,
+    corner_points: list[Any] | None = None,
 ) -> dict[str, Any]:
     identity: dict[str, Any] = {"request_sha256": receipt_request_sha256(request)}
     if netlist_sha256 is not None:
         identity["netlist_sha256"] = netlist_sha256
     if netlist_closure is not None:
         identity["netlist_closure"] = list(netlist_closure)
+    if corner_points is not None:
+        identity["unit_count"] = len(corner_points)
+        if (digest := units_digest(corner_points)) is not None:
+            identity["units_sha256"] = digest
     return identity
 
 
@@ -187,6 +197,95 @@ def receipt_records_failure(path: str, job_id: str) -> bool:
         and receipt.get("job_id") == job_id
         and receipt.get("state") == "failed"
     )
+
+
+def receipt_confirms_allocation(path: str, job_id: str) -> bool:
+    """Whether the receipt recorded a confirmed instance for this exact job."""
+    receipt = _read_receipt_file(path)
+    return (
+        receipt is not None
+        and receipt.get("job_id") == job_id
+        and receipt.get("allocation_confirmed") is True
+    )
+
+
+def shard_confirms_allocation(
+    shard: tuple[_ShardManifest, int] | None, job_id: str
+) -> bool:
+    """Read the allocation flag for this job, including a shard retried in this run."""
+    if shard is None:
+        return False
+    manifest, index = shard
+    key = str(index)
+    with manifest._lock:
+        entry = manifest._entries.get(key, manifest.prior.get(key, {}))
+        return (
+            entry.get("job_id") == job_id and entry.get("allocation_confirmed") is True
+        )
+
+
+def attached_allocation_confirmed(
+    config: BatchConfig,
+    job_id: str,
+    path: str,
+    shard: tuple[_ShardManifest, int] | None,
+) -> bool:
+    """Replay sightings received during the attachment's final status read."""
+    from .sim_batch_observer import current_job_observer
+
+    observer = current_job_observer()
+    if observer and observer.was_listed and observer.was_listed(config, job_id):
+        return True
+    return shard_confirms_allocation(shard, job_id) or receipt_confirms_allocation(
+        path, job_id
+    )
+
+
+def _confirm_receipt(path: str, job_id: str) -> None:
+    from . import sim_batch
+
+    receipt = _read_receipt_file(path)
+    if receipt is not None and receipt.get("job_id") == job_id:
+        sim_batch._write_batch_receipt(path, {**receipt, "allocation_confirmed": True})
+
+
+def bind_allocation_record(
+    config: BatchConfig,
+    job_id: str,
+    path: str,
+    shard: tuple[_ShardManifest, int] | None,
+) -> None:
+    """Keep a writer for this job while a batch set may still probe its inventory."""
+    from .sim_batch_observer import AllocationRecord, current_job_observer
+    from .sim_batch_shard_map import confirm_finished_allocation
+
+    observer = current_job_observer()
+    if observer is None or observer.on_allocation_record is None:
+        return
+    if shard is None:
+        persist = partial(_confirm_receipt, path, job_id)
+    else:
+        manifest, index = shard
+        persist = partial(manifest.mark, index, "allocated", job_id=job_id)
+    record_path = shard[0].path if shard is not None else path
+    after_run = partial(
+        confirm_finished_allocation, record_path, job_id, sharded=shard is not None
+    )
+    observer.on_allocation_record(config, job_id, AllocationRecord(persist, after_run))
+
+
+def update_poll_receipt(
+    path: str | None, original: dict[str, Any] | None, **fields: Any
+) -> None:
+    """Complete a submit receipt, preserving any evidence recorded during the poll."""
+    from . import sim_batch
+
+    if path is None or original is None:
+        return
+    current = _read_receipt_file(path)
+    if current is not None and current.get("job_id") != original["job_id"]:
+        return
+    sim_batch._write_batch_receipt(path, {**original, **(current or {}), **fields})
 
 
 def _records_closure(
@@ -295,6 +394,7 @@ def new_receipt(
     corner_points: list[Any],
     netlist_sha256: str | None = None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
+    allocation_confirmed: bool = False,
 ) -> dict[str, Any]:
     """The submit receipt a fresh launch writes. ``getattr``: it is
     best-effort and must never break a run; no bucket (its name carries the
@@ -303,17 +403,19 @@ def new_receipt(
     about to dispatch. The digest distinguishes equal-sized subsets.
     ``netlist_closure`` (issue #8400) is the include-closure key the job was
     submitted with, so a later ``--attach``/``--resume`` can tell whether an
-    included file changed since."""
-    digest = units_digest(corner_points)
+    included file changed since. ``allocation_confirmed`` (issue #9993) is
+    set only when the launch summary confirmed an instance, so a resumed
+    batch-set member does not withdraw a job that is merely still booting."""
     return {
         "job_id": job_id,
         "jobs_prefix": getattr(config, "jobs_prefix", None),
         "region": getattr(config, "region", None),
         "profile": getattr(config, "profile", None),
         "launched_at": datetime.now(timezone.utc).isoformat(),
-        **corner_receipt_identity(request, netlist_sha256, netlist_closure),
-        "unit_count": len(corner_points),
-        **({"units_sha256": digest} if digest is not None else {}),
+        **({"allocation_confirmed": True} if allocation_confirmed else {}),
+        **corner_receipt_identity(
+            request, netlist_sha256, netlist_closure, corner_points=corner_points
+        ),
         "state": None,
     }
 
@@ -341,13 +443,15 @@ def resumable_job(
     mismatch -> ``None`` (submit afresh; never attach stale results). A
     recorded ``netlist_closure`` (issue #8400) that differs from the supplied
     key is such a mismatch; a receipt without the field is an older one."""
-    if not resume:
+    from .sim_batch_observer import capacity_retry_report, is_retired_job
+
+    if not resume or capacity_retry_report() is not None:
         return None
     receipt = _read_receipt(artifacts_dir)
     if receipt is None:
         return None
     job_id = receipt.get("job_id")
-    if not isinstance(job_id, str) or not job_id:
+    if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):
         return None
     if receipt.get("netlist_sha256", netlist_sha256) != netlist_sha256:
         return None

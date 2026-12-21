@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import sim_batch_pdk
+from . import _digest, sim_batch_observer, sim_batch_pdk, sim_batch_shards
 from .sim_errors import SimError
 
 
@@ -24,7 +24,7 @@ def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
     combined with a required PDK revision match (issue #9399) -- a completion
     record does not say which PDK revision its worker used, so a skipped unit
     could not be graded."""
-    if not resume:
+    if not resume or sim_batch_observer.capacity_retry_report() is not None:
         return
     if backend == "remote":
         raise SimError(
@@ -39,6 +39,34 @@ def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
             "request -- a completion record does not say which PDK revision "
             "its worker used"
         )
+
+
+def _retry_identity(
+    request: dict[str, Any], units: list[dict[str, Any]]
+) -> tuple[str, dict[str, str]]:
+    """Identify the request and every distinct source staged by the submitter."""
+    sources = {
+        ref["staged"]
+        for unit in units
+        for ref in (unit["deck"], *unit["inputs"], *unit["includes"])
+    }
+    return sim_batch_shards.request_sha256(request), {
+        path: _digest.sha256_file_required(path) for path in sources
+    }
+
+
+def tracked_source_digests() -> dict[str, str]:
+    """Source path -> digest the member's first attempt verified, or ``{}``
+    when no capacity retry is tracked. The staged copy of each is checked
+    against it (:mod:`sim_batch_verified_input`), so the bytes uploaded are the
+    bytes the identity covered, not whatever the path holds by then."""
+    observer = sim_batch_observer.current_job_observer()
+    identity = (
+        observer.retry_inputs.identity if observer and observer.retry_inputs else None
+    )
+    if isinstance(identity, tuple) and isinstance(identity[1], dict):
+        return identity[1]
+    return {}
 
 
 def _find_resumable(
@@ -93,7 +121,50 @@ def _apply_resume(
         "resumed_units": len(resumed),
         "resumed_ids": [units[index]["id"] for index in sorted(resumed)],
     }
+    if shards := retry_shards():
+        _merge_retry_shards(report, shards, resumed)
     return report
+
+
+def retry_shards() -> list[dict[str, Any]]:
+    """Only a previously split submission has a shard map to continue."""
+    previous = sim_batch_observer.capacity_retry_report()
+    if previous is None:
+        return []
+    return previous["environment"]["remote"].get("shards", [])
+
+
+def retry_slices(
+    shards: list[dict[str, Any]], pending: list[dict[str, Any]]
+) -> list[list[dict[str, Any]]]:
+    """Retain the original partition for withdrawn deck shards."""
+    by_id = {unit["id"]: unit for unit in pending}
+    slices = [
+        [by_id[unit] for unit in row["unit_ids"]]
+        for row in shards
+        if set(row["unit_ids"]) <= by_id.keys()
+    ]
+    if {unit["id"] for chunk in slices for unit in chunk} != by_id.keys():
+        raise SimError(
+            "capacity retry could not identify the original unfinished deck shards"
+        )
+    return slices
+
+
+def _merge_retry_shards(
+    report: dict[str, Any],
+    previous_shards: list[dict[str, Any]],
+    resumed: dict[int, dict[str, Any]],
+) -> None:
+    """Keep the collected shards' job identities and worker provenance."""
+    retained = {unit["id"] for unit in resumed.values()}
+    remote = report["environment"]["remote"]
+    shards = [
+        row for row in previous_shards if set(row["unit_ids"]) <= retained
+    ] + remote["shards"]
+    remote.update(
+        shards=sorted(shards, key=lambda row: row["index"]), shard_count=len(shards)
+    )
 
 
 def _recount(report: dict[str, Any]) -> None:
@@ -121,9 +192,11 @@ def _recount(report: dict[str, Any]) -> None:
     )
 
 
-def _resolve_resumed(
+def resolve_resumed(
+    request: dict[str, Any],
     units: list[dict[str, Any]],
     *,
+    resume: bool,
     backend: str,
     request_dir: str,
     outdir: str,
@@ -133,6 +206,22 @@ def _resolve_resumed(
     index -> completion record for every unit that can be skipped."""
     from .sim import _probe_engine_version
 
+    if backend == "batch":
+        sim_batch_observer.check_capacity_retry_inputs(
+            lambda: _retry_identity(request, units)
+        )
+    if not resume:
+        return {}
+    if (previous := sim_batch_observer.capacity_retry_report()) is not None:
+        retained = {
+            unit["id"]: unit
+            for unit in sim_batch_observer.retained_retry_units(previous, "units")
+        }
+        return {
+            index: {**retained[unit["id"]], "resumed": True}
+            for index, unit in enumerate(units)
+            if unit["id"] in retained
+        }
     if backend == "remote":
         raise SimError(
             "options.resume is not yet supported for backend 'remote' -- "

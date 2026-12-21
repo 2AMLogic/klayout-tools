@@ -46,7 +46,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch, sim_batch_resume
+from . import sim_batch, sim_batch_observer, sim_batch_resume
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -305,6 +305,29 @@ def reuse_or_harvest(
     stale record before it dispatches. ``--attach`` and ``--dry-run`` leave
     the record alone."""
     if backend == "batch" and attach_job_id is None and not dry_run:
+        previous = sim_batch_observer.capacity_retry_report()
+        if previous is not None and checkpoint is not None:
+            # The previous attempt already collected these results under the
+            # same output lock. Do not depend on a second read of fleet outputs.
+            units = sim_batch_observer.retained_retry_units(previous, "corners")
+            pre_completed.clear()
+            pre_completed.update((unit["corner_id"], unit) for unit in units)
+            checkpoint.completed.clear()
+            env = previous["environment"]
+            version = env.get("engine_version")
+            checkpoint.engine_version = version
+            sim_batch_resume._record_batch_checkpoint(
+                checkpoint, backend, units, version
+            )
+            remote = env.get("remote") or {}
+            fleet = [
+                row
+                for row in remote.get("fleet", [remote])
+                if row
+                and row.get("job_id")
+                and not sim_batch_observer.is_retired_job(row["job_id"])
+            ]
+            return version, {"fleet": fleet} if fleet else None, None
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
             loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)

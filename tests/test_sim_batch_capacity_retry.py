@@ -50,6 +50,11 @@ class _LaunchAwareRunner(_FakeRunner):
 
     def __call__(self, argv, timeout_s):
         joined = " ".join(argv)
+        if argv[1:3] == ["status", "--json"]:
+            from test_sim_batch_fleet_status import inventory
+
+            self.calls.append(list(argv))
+            return fake_completed(json.dumps(inventory()))
         if "status.json" in joined and "cp" in argv:
             job = next(p for p in joined.split("/") if p.startswith("klt-sim-"))
             if job not in self.launched:
