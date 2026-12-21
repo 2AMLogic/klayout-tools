@@ -15,6 +15,21 @@ if TYPE_CHECKING:
 #: instance itself draw conductor on that probe layer under that point?
 OwnConductor = Callable[[str, "kdb.Point"], bool]
 
+#: ``probe(<probe layer region>, <top-cell dbu point>)``: the net under that
+#: point on that layer, or ``None`` -- :meth:`kdb.LayoutToNetlist.probe_net`'s
+#: contract, which every pin access point is resolved through.
+PinProbe = Callable[["kdb.Region", "kdb.Point"], "kdb.Net | None"]
+
+#: How many times :class:`NetPolygons` must have answered for one net on one
+#: probe layer before it reads that net's polygons back (issue #10077). A rail
+#: is probed once per placement of every fill, tap and signal cell on it, so a
+#: supply net clears this within its first few instances; a signal net that
+#: two or three pins share never does and keeps its plain probes.
+_POPULAR_NET_PROBES = 8
+
+#: Side of one :class:`NetPolygons` grid cell, in micrometres.
+_PROBE_GRID_UM = 32.0
+
 
 #: The :func:`_wire_abstract_cells` ``probe_layers`` roles that are **body
 #: identity** rather than signal interconnect -- issue #2142.
@@ -103,12 +118,99 @@ class OwnConductors:
         return covers
 
 
+class NetPolygons:
+    """A :data:`PinProbe` that answers a recurring net from its own polygons.
+
+    ``LayoutToNetlist.probe_net`` costs time in proportion to the extracted
+    netlist's size, not to the point asked of it (measured in
+    ``benchmarks/abstract-cells/README.md``, issue #10077). Every placement
+    of a fill or tap cell therefore paid a full probe to be told it sits on
+    the same two rails as its neighbours -- and on a flat block of several
+    hundred thousand instances those probes are the bulk of the pin-wiring
+    pass. Once one net has answered :data:`_POPULAR_NET_PROBES` times on one
+    probe layer, its merged polygons on that layer are read back once
+    (:meth:`kdb.LayoutToNetlist.shapes_of_net`) and bucketed by bounding box.
+    A later point strictly inside one of them is that net without a probe.
+
+    **The answer is the one ``probe_net`` gives.** The polygons are the
+    net's own shapes on the same registered layer, in the initial cell's
+    frame. A point a whole database unit inside such a polygon has that
+    net's shape under it, and every probe layer ``extract.py`` registers is
+    connected to itself, so no shape of another net can overlap it there.
+    A point on or within one database unit of the polygon's edge is left to
+    ``probe_net``: there a neighbouring shape could also answer, and the
+    choice between them is the probe's to make.
+
+    Nothing is inferred from a cell type or a pin name. An island, an open
+    supply or a miswired rail resolves through its own net's polygons, or
+    misses them and is probed, exactly as before; the polygons of two
+    distinct nets never both cover a point.
+    """
+
+    def __init__(self, l2n: kdb.LayoutToNetlist, dbu: float) -> None:
+        self._l2n = l2n
+        self._cell = max(1, round(_PROBE_GRID_UM / dbu))
+        #: ``(layer, cluster id)`` -> probes answered so far.
+        self._counts: dict[tuple[kdb.Region, int], int] = {}
+        self._nets: dict[int, kdb.Net] = {}
+        #: ``(layer, grid x, grid y)`` -> ``(cluster id, box..., polygon)``.
+        self._grid: dict[
+            tuple[kdb.Region, int, int],
+            list[tuple[int, int, int, int, int, kdb.Polygon | None]],
+        ] = {}
+
+    def __call__(self, region: kdb.Region, point: kdb.Point) -> kdb.Net | None:
+        import klayout.db as kdb
+
+        x, y = point.x - 1, point.y - 1
+        for owner, left, bottom, right, top, polygon in self._grid.get(
+            (region, x // self._cell, y // self._cell), ()
+        ):
+            if left <= x and right >= x + 2 and bottom <= y and top >= y + 2:
+                if polygon is None:
+                    return self._nets[owner]
+                box = kdb.Region(kdb.Box(x, y, x + 2, y + 2))
+                if not kdb.Region(polygon).covering(box).is_empty():
+                    return self._nets[owner]
+
+        net = self._l2n.probe_net(region, point)
+        if net is None:
+            return None
+        key = (region, net.cluster_id)
+        count = self._counts.get(key, 0) + 1
+        self._counts[key] = count
+        if count == _POPULAR_NET_PROBES:
+            self._index(region, net)
+        return net
+
+    def _index(self, region: kdb.Region, net: kdb.Net) -> None:
+        import klayout.db as kdb
+
+        shapes = kdb.Shapes()
+        self._l2n.shapes_of_net(net, region, True, shapes)
+        self._nets[net.cluster_id] = net
+        for polygon in kdb.Region(shapes).merged().each():
+            box = polygon.bbox()
+            entry = (
+                net.cluster_id,
+                box.left,
+                box.bottom,
+                box.right,
+                box.top,
+                None if polygon.is_box() else polygon,
+            )
+            for cx in range(box.left // self._cell, box.right // self._cell + 1):
+                for cy in range(box.bottom // self._cell, box.top // self._cell + 1):
+                    self._grid.setdefault((region, cx, cy), []).append(entry)
+
+
 def _probe_single_abstract_pin_point(
     l2n: kdb.LayoutToNetlist,
     point: kdb.Point,
     role: str | None,
     probe_layers: list[tuple[str, kdb.Region]],
     own: OwnConductor | None = None,
+    probe: PinProbe | None = None,
 ) -> tuple[kdb.Net | None, bool]:
     """Probe one access point and return its net and landing flag.
 
@@ -120,6 +222,11 @@ def _probe_single_abstract_pin_point(
     conductor the bottom-up scan finds lands only where ``own`` reports the
     instance's own conductor on that layer (:class:`OwnConductors`, #9968).
     Otherwise a cross-layer hit returns ``(net, False)``.
+
+    ``probe`` is the :data:`PinProbe` every layer is asked through --
+    :class:`NetPolygons` under :func:`_wire_abstract_cells` (#10077), which
+    answers a recurring net from its polygons and otherwise ``probe_net``.
+    ``None`` asks ``l2n.probe_net`` directly.
 
     **The cross-layer fallback never reaches ``nwell``/``tap``** unless one
     of them *is* this point's own ``role`` (a ``deck.well_label`` pin) --
@@ -140,11 +247,12 @@ def _probe_single_abstract_pin_point(
     If every eligible layer misses, return ``(None, False)``.
     :func:`_probe_abstract_pin_net` ranks hits across the pin's points (#1181).
     """
+    probe = probe or l2n.probe_net
     declared_role = "nwell" if role == LEF_NWELL_BODY_ROLE else role
     if declared_role is not None:
         for name, region in probe_layers:
             if name == declared_role:
-                net = l2n.probe_net(region, point)
+                net = probe(region, point)
                 if net is not None:
                     return net, True
     if role == LEF_NWELL_BODY_ROLE:
@@ -152,7 +260,7 @@ def _probe_single_abstract_pin_point(
     for name, region in probe_layers:
         if name in _BODY_IDENTITY_PROBE_ROLES and name != role:
             continue
-        net = l2n.probe_net(region, point)
+        net = probe(region, point)
         if net is not None:
             return net, role is None and own is not None and own(name, point)
     return None, False
@@ -166,9 +274,15 @@ class AbstractPinJoins:
     sides. A cross-layer probe can hit an unrelated wire over the pad.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, l2n: kdb.LayoutToNetlist | None = None, dbu: float = 0.001
+    ) -> None:
         #: Per instance name, the :class:`OwnConductors` test for its probes.
         self.own: dict[str, OwnConductor] = {}
+        #: The :data:`PinProbe` every pin point is asked through: a
+        #: class:`NetPolygons` on ``l2n`` (#10077), or ``None`` for
+        #: ``l2n.probe_net`` itself.
+        self.probe: PinProbe | None = NetPolygons(l2n, dbu) if l2n is not None else None
         self.groups: list[tuple[str, str, list[int], frozenset[int]]] = []
         self.nets: dict[int, kdb.Net] = {}
         self.parents: dict[int, int] = {}
