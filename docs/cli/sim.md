@@ -4355,12 +4355,22 @@ A third sibling covers the OSDI objects the runner loaded (issue #5562):
 the submitter resolves locally and reports a `mismatch` only when both sides
 give the **same variant under the same stamp scheme**; a missing stamp or an
 unlike scheme is `not_comparable`, never a proven mismatch. The submitter's
-side is stamped from `models.pdk_root` when the request pins one, else
-`$PDK_ROOT`, else -- since issue #5474 -- the install the PDK search order
-resolves, i.e. the very one `provenance.pdk` names. A batch run therefore gets
-a comparison without pinning anything, which matters because `models.pdk_root`
-is *refused* for `batch` (`models_pdk_root_host_path`, it is a submitting-host
-path) and a host whose PDK lives under `~/.ciel` pins nothing.
+side is stamped from `models.pdk_root` when the request pins one, else --
+since issue #5474 -- from the install the PDK search order resolves, i.e. the
+very one `provenance.pdk` names and a PDK-relative `models.lib` resolves under.
+A batch run therefore gets a comparison without pinning anything, which
+matters because `models.pdk_root` is *refused* for `batch`
+(`models_pdk_root_host_path`, it is a submitting-host path) and a host whose
+PDK lives under `~/.ciel` pins nothing.
+`$PDK_ROOT` is that search order's first candidate, not a separate pin (issue
+#10163): a `$PDK_ROOT` that discovery does not take for `models.pdk` -- a flat
+root with no descriptor whose directory is not named for the variant, or a
+root that does not hold the variant -- is skipped for the stamp exactly as it
+is for the model library, so the stamp and `models_lib` always describe one
+install. To pin an exact variant directory, point `$PDK_ROOT` at a root that
+holds it as `<variant>/`, or at a flat root that names the variant (its
+directory name, or its `klt-pdk.json` descriptor). `$PDK_ROOT` is read
+directly only when the search resolves no install at all.
 The `reason` says which: `client_stamp_unavailable` means no install on the
 submitting host holds `models.pdk`, or the one that does has neither a readable
 `SOURCES` nor a bundle `.pdk-store.json` (set `models.pdk`, and on a host with
@@ -4370,8 +4380,10 @@ reported no stamp (older worker or absent capture); `variant_differs` /
 (`SOURCES` wins when present, so a `SOURCES` side against a store-only side is
 `scheme_differs`).
 
-**Pinned-root layout caveat:** the client resolves the variant directory via
-`pdk.variant_dir_of`, with a legacy `root/<variant>` stamp-source fallback
+**Pinned-root layout caveat:** for a root it reads directly (`models.pdk_root`,
+or a `$PDK_ROOT` when the search resolved nothing) the client resolves the
+variant directory via `pdk.variant_dir_of`, with a legacy `root/<variant>`
+stamp-source fallback
 when the resolved directory has no readable stamp. The standalone worker
 reads `root/<variant>/SOURCES`. A flat worker root with only `root/SOURCES`
 normally yields `not_comparable` / `worker_stamp_unavailable` unless the
