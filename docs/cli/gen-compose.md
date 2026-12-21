@@ -2870,6 +2870,7 @@ exit codes).
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `schema` | string | Contract identifier and major version. |
+| `_comment` | any | Optional annotation (issue #10096), accepted at the top level and ignored: any JSON value, never read, validated or echoed, so a generated request can carry its own re-run instruction. `gen-compose` has no top-level unknown-key check; inside the objects it does check (`pdk`, `connectivity[]`, `pins[].request`, …) `_comment` is an unknown key like any other. |
 | `pdk.variant`/`pdk.root` | string \| null | The exact fields `klt pdk find --pdk`/`--pdk-root` accept ([`docs/cli/pdk.md`](pdk.md)) — resolved through that one resolver, never a private lookup. `pdk` accepts **only** these two keys — an unrecognised key (e.g. `name`, a plausible typo for `variant`) is an application error (exit 1) naming the offending key(s), not a silent fallback to `$PDK`/the default search order. |
 | `blocks[]` | array\<object\> | Each already-generated primitive to place — see below. |
 | `blocks[].id` | string | Caller-chosen label used to address the block's ports elsewhere in this request (`placement.order`, `connectivity[].pins[].block`). Must be unique within `blocks[]`. |
