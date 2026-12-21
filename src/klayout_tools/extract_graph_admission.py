@@ -1,0 +1,262 @@
+"""Ownership-grouped admission of a net's ports to the resistance-graph
+builder (issue #10135).
+
+:func:`klayout_tools.extract_resistance_graph.build_resistance_graph` refuses
+a net with more terminals than ``max_terminals``, counting every port. On a
+deck without curated diffusion contacts (sky130) a MOS source or drain is not
+a graph conductor, so each of its one-sided contacts is a port of its own: a
+contacted parallel-finger net is refused before the card-terminal grouping
+that ``klt pex --resistance-network`` applies at emission (issue #9965) can
+reduce it.
+
+Over the cap, :func:`group_owned_ports` builds the contacts and faces owned
+by one extracted card terminal as one port, the way a deck with
+diffusion contacts builds a device face: an equipotential reaching the
+conductor through several patches. Unowned landings and pins keep counting
+individually. A contested port prevents grouping. A card whose ports
+reach separate conductors retains those individual ports.
+:func:`build_admitted_graph` runs the whole admission and names both counts
+on a terminal-cap refusal.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+from ._unionfind import UnionFind
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from .extract_network_mapping import PortOwner
+    from .extract_resistance_graph import (
+        GraphDiagnostic,
+        LandingInput,
+        PortInput,
+        ResistanceGraph,
+        RoleInput,
+    )
+
+_Card = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class PortGrouping:
+    """One net's ports with each card terminal's contacts counted once.
+
+    ``owners`` is the card ownership of every owned port, or ``None`` when a
+    safe grouping cannot be verified. ``cards`` maps each merged port to
+    its original contacts and faces."""
+
+    ports: tuple[PortInput, ...]
+    owners: tuple[PortOwner, ...] | None
+    raw_terminals: int
+    cards: tuple[tuple[str, tuple[PortInput, ...]], ...]
+
+    @property
+    def adjusted_terminals(self) -> int | None:
+        return None if self.owners is None else len(self.ports)
+
+
+def _single_owners(owners: Sequence[PortOwner]) -> dict[str, _Card] | None:
+    """Port name -> the one card terminal claiming it, or ``None`` when a
+    port has several owners."""
+    claimed: dict[str, set[_Card]] = {}
+    for device, terminal, name in owners:
+        claimed.setdefault(name, set()).add((device, terminal))
+    if any(len(cards) > 1 for cards in claimed.values()):
+        return None
+    return {name: next(iter(cards)) for name, cards in claimed.items()}
+
+
+def _card_port(members: Sequence[PortInput]) -> PortInput:
+    """The card's port: every contact patch of ``members``, named after the
+    first contact in the device-terminal vocabulary."""
+    from .extract_resistance_graph import PortInput
+
+    first = min(members, key=lambda port: port.name)
+    patches = sorted(
+        (patch for port in members for patch in port.patches),
+        key=lambda patch: (
+            patch[1].bottom,
+            patch[1].left,
+            patch[1].top,
+            patch[1].right,
+        ),
+    )
+    return PortInput(first.name.replace("via@", "device@", 1), tuple(patches))
+
+
+def group_owned_ports(
+    ports: Sequence[PortInput], owners: Sequence[PortOwner]
+) -> PortGrouping:
+    """Combine contacts and faces owned by the same card terminal.
+
+    A port with several owners leaves every port ungrouped. A card whose
+    port name an existing port (a device-body edge) already has keeps its
+    contacts as individually owned ports."""
+    claimed = _single_owners(owners)
+    if claimed is None:
+        return PortGrouping(tuple(ports), None, len(ports), ())
+    by_name = {port.name: port for port in ports}
+    by_card: dict[_Card, list[PortInput]] = {}
+    for name, card in sorted(claimed.items()):
+        if name in by_name:
+            by_card.setdefault(card, []).append(by_name[name])
+    merged: list[tuple[PortInput, tuple[PortInput, ...]]] = []
+    card_owners: list[PortOwner] = []
+    for card, members in sorted(by_card.items()):
+        port = _card_port(members)
+        if port.name in by_name and claimed.get(port.name) != card:
+            card_owners.extend((*card, member.name) for member in members)
+            continue
+        merged.append((port, tuple(members)))
+        card_owners.append((*card, port.name))
+    grouped = {member.name for _port, members in merged for member in members}
+    return PortGrouping(
+        tuple(
+            sorted(
+                (
+                    *(port for port in ports if port.name not in grouped),
+                    *(port for port, _members in merged),
+                ),
+                key=lambda port: port.name,
+            )
+        ),
+        tuple(card_owners),
+        len(ports),
+        tuple((port.name, members) for port, members in merged if len(members) > 1),
+    )
+
+
+def _reached_roots(graph: ResistanceGraph, joined: set[str]) -> dict[str, set[str]]:
+    """Merged node -> the conductor components its own attachments reach,
+    with every merged node removed from the graph's connectivity."""
+    components = UnionFind()
+    for edge in graph.edges:
+        if edge.a not in joined and edge.b not in joined:
+            components.union(edge.a, edge.b)
+    # Removing a card node also removes any physical via edges that reused
+    # it. Restore connectivity only among pieces touched by the same cut.
+    for pieces in graph.shared_landing_pieces:
+        for piece in pieces[1:]:
+            components.union(pieces[0], piece)
+    reached: dict[str, set[str]] = {node: set() for node in joined}
+    for edge in graph.edges:
+        if edge.kind == "in_plane":
+            for port, piece in ((edge.a, edge.b), (edge.b, edge.a)):
+                if port in joined:
+                    reached[port].add(components.find(piece))
+    return reached
+
+
+def split_card_ports(graph: ResistanceGraph, grouping: PortGrouping) -> PortGrouping:
+    """``grouping`` with every merged port whose patches reach more than one
+    conductor component -- the merged port nodes aside -- replaced by its
+    contacts. The raw graph reports such a card ``terminals_disconnected``
+    and emission keeps the legacy star; merged, the port would tie the
+    conductors through the card."""
+    cards = dict(grouping.cards)
+    if not cards:
+        return grouping
+    node_of = dict(graph.terminals)
+    reached = _reached_roots(graph, {node_of[name] for name in cards})
+    split = {
+        name
+        for name, node in node_of.items()
+        if name in cards and len(reached[node]) > 1
+    }
+    # A merged node with one unattached patch can otherwise hide an isolated port.
+    split.update(
+        d.detail["port"]
+        for d in graph.diagnostics
+        if d.code == "unattached_port" and d.detail.get("port") in cards
+    )
+    if not split:
+        return grouping
+    owners: list[PortOwner] = []
+    for device, terminal, name in grouping.owners or ():
+        owned = [member.name for member in cards[name]] if name in split else [name]
+        owners.extend((device, terminal, port) for port in owned)
+    return PortGrouping(
+        tuple(
+            sorted(
+                (
+                    *(port for port in grouping.ports if port.name not in split),
+                    *(member for name in split for member in cards[name]),
+                ),
+                key=lambda port: port.name,
+            )
+        ),
+        tuple(owners),
+        grouping.raw_terminals,
+        tuple((name, members) for name, members in grouping.cards if name not in split),
+    )
+
+
+def _with_counts(
+    diagnostic: GraphDiagnostic, grouping: PortGrouping
+) -> GraphDiagnostic:
+    """The terminal-cap diagnostic with the raw and the ownership-adjusted
+    port count beside the count the cap compared."""
+    if diagnostic.code != "graph_too_large" or "max_terminals" not in diagnostic.detail:
+        return diagnostic
+    return replace(
+        diagnostic,
+        detail={
+            **diagnostic.detail,
+            "raw_terminals": grouping.raw_terminals,
+            "adjusted_terminals": grouping.adjusted_terminals,
+        },
+    )
+
+
+def build_admitted_graph(
+    roles: Sequence[RoleInput],
+    ports: Sequence[PortInput],
+    landings: Sequence[LandingInput],
+    dbu: float,
+    owners: Sequence[PortOwner],
+    caps: Mapping[str, int] | None,
+) -> tuple[ResistanceGraph, PortGrouping | None]:
+    """One net's graph, built from the ownership-grouped ports when the raw
+    port count is over the terminal cap and a card owns a contact or face.
+
+    Returns the graph and the grouping it was built from, or ``None`` for
+    the grouping when the raw ports were admitted unexamined."""
+    from .extract_resistance_graph import MAX_GRAPH_TERMINALS, build_resistance_graph
+
+    def build(candidates: Sequence[PortInput]) -> ResistanceGraph:
+        return build_resistance_graph(
+            list(roles), list(candidates), list(landings), dbu, **(caps or {})
+        )
+
+    max_terminals = (caps or {}).get("max_terminals", MAX_GRAPH_TERMINALS)
+    if not owners or len(ports) <= max_terminals:
+        return build(ports), None
+    grouping = group_owned_ports(ports, owners)
+    if grouping.cards and len(grouping.ports) > max_terminals:
+        # Only the proposed ties need named terminals for the connectivity
+        # check. Keep every other port as an internal node, with its patches
+        # intact. All four caps apply and this graph never reaches the solver.
+        tied = {name for name, _ in grouping.cards}
+        probe = build([replace(p, terminal=p.name in tied) for p in grouping.ports])
+        if probe.status == "ok":
+            grouping = split_card_ports(probe, grouping)
+        else:
+            grouping = PortGrouping(tuple(ports), None, len(ports), ())
+        graph = build(grouping.ports)
+    else:
+        graph = build(grouping.ports)
+        if graph.status == "ok":
+            verified = split_card_ports(graph, grouping)
+            if verified is not grouping:
+                grouping = verified
+                graph = build(grouping.ports)
+    if graph.status != "ok":
+        graph = replace(
+            graph,
+            diagnostics=tuple(_with_counts(d, grouping) for d in graph.diagnostics),
+        )
+    return graph, grouping
