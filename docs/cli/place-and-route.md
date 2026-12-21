@@ -715,7 +715,11 @@ target. Later resumes can reuse those successful checkpoints.
 The input hash covers the previous stage's hash (so a change invalidates all
 later stages), the request document except `target_stage`, `threads` and
 `stage_timeout_s`, the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
-LEF, liberty, and any macro LEF/liberty. A stage killed mid-run has no record
+LEF, liberty, and any macro LEF/liberty. For the `floorplan` stage of a
+`def`-method floorplan it also covers the DEF at `floorplan.def_path`
+(issue #10279): the request and the Tcl name only its pathname, so without
+the content hash a DEF edited in place kept the old floorplan and every
+stage after it. A stage killed mid-run has no record
 (it is written last, and any stale one is deleted before the stage re-runs),
 so a partial `.odb` is never reused. A reused stage retains the thread count
 that produced it. See [OpenROAD threads](#openroad-threads).

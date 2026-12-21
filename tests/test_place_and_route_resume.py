@@ -20,6 +20,7 @@ from test_place_and_route import (
     _setup_success_env,
     _stub_merge_with_pdk_layer_map,
     _stub_openroad_success,
+    _write,
 )
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -268,3 +269,142 @@ def test_resume_refused_with_rebuild_corners(tmp_path, monkeypatch):
 
     with pytest.raises(PlaceAndRouteError, match="rebuild_corners"):
         run_place_and_route(request_path, resume=True)
+
+
+# --------------------------------------------------------------------------- #
+# A `def`-method floorplan's DEF is a hashed stage input (issue #10279).
+# --------------------------------------------------------------------------- #
+
+#: The issue's own reproduction in miniature: the die widens while the
+#: request and the DEF's pathname stay identical. Each DEF pairs with the
+#: `design__die__area` the engine's `-metrics` dump reports for it.
+_NARROW_DEF = (
+    "VERSION 5.8 ;\nDESIGN gcd ;\nDIEAREA ( 0 0 ) ( 1747200 1747200 ) ;\nEND DESIGN\n"
+)
+_WIDE_DEF = (
+    "VERSION 5.8 ;\nDESIGN gcd ;\nDIEAREA ( 0 0 ) ( 1780800 1747200 ) ;\nEND DESIGN\n"
+)
+_NARROW_DIE_AREA = 3052710.0
+_WIDE_DIE_AREA = 3111410.0
+
+
+def _def_request(root, monkeypatch, *, relative):
+    """A full-flow ``floorplan: {"method": "def"}`` request in ``root``,
+    naming ``inverter.def`` beside it request-relatively or absolutely.
+    Returns the request path and that DEF's path."""
+    root.mkdir(exist_ok=True)
+    def_path = "inverter.def" if relative else str(root / "inverter.def")
+    request_path = _env(
+        root, monkeypatch, floorplan={"method": "def", "def_path": def_path}
+    )
+    return request_path, root / "inverter.def"
+
+
+def _stub_die_area(monkeypatch, area):
+    """The engine's per-stage metrics once the DEF with this die is the
+    floorplan's input, for every stage a run of it reaches."""
+    _stub_openroad_success(
+        monkeypatch,
+        stage_metrics={
+            stage: {**metrics, "design__die__area": area}
+            for stage, metrics in _STAGE_METRICS.items()
+        },
+    )
+
+
+def _die_areas(report):
+    return [stage["die_area_um2"] for stage in report["stages"]]
+
+
+def test_input_files_take_the_floorplan_def_only_when_one_is_read():
+    """A stage that reads no DEF keeps its pre-#10279 list exactly: an empty
+    slot would re-key every `utilization`/`explicit` checkpoint on upgrade."""
+    base = ["gcd.v", "tech.lef", "cells.lef", "sky130.lib"]
+    macros = [{"lef": "macro.lef"}]
+
+    assert resume.input_files(base, ["macro.lib"], macros) == [
+        *base,
+        "macro.lib",
+        "macro.lef",
+    ]
+    assert resume.input_files(base, [], [], floorplan_def_path="floorplan.def") == [
+        *base,
+        "floorplan.def",
+    ]
+
+
+def test_floorplan_def_path_is_only_the_def_method_floorplan_stage():
+    read = {"method": "def", "def_path": "/req/floorplan.def"}
+
+    assert resume.floorplan_def_path("floorplan", read) == "/req/floorplan.def"
+    assert resume.floorplan_def_path("place", read) is None
+    assert resume.floorplan_def_path("floorplan", {"method": "utilization"}) is None
+    assert (
+        resume.floorplan_def_path("floorplan", {"method": "def", "def_path": 7}) is None
+    )
+
+
+@pytest.mark.parametrize(
+    "relative", [True, False], ids=["request-relative", "absolute"]
+)
+def test_same_path_def_edit_invalidates_floorplan_and_later_stages(
+    tmp_path, monkeypatch, relative
+):
+    """Issue #10279: the floorplan key carried the DEF's pathname (through the
+    request and the Tcl) but never its bytes, so ``--resume`` after a same-path
+    edit handed back the stale floorplan and every stage chained to it."""
+    request_path, def_path = _def_request(tmp_path, monkeypatch, relative=relative)
+    _write(def_path, _NARROW_DEF)
+    _stub_die_area(monkeypatch, _NARROW_DIE_AREA)
+    first = run_place_and_route(request_path)
+    assert _die_areas(first) == [_NARROW_DIE_AREA] * len(STAGES)
+    commit = tmp_path / "artifacts" / "gcd_floorplan.commit.json"
+    key = json.loads(commit.read_text())["input_hash"]
+
+    ran = _record_stage_runs(monkeypatch)
+    unchanged = run_place_and_route(request_path, resume=True)
+    assert unchanged["resume"] == {"resumed_stages": STAGES}
+    assert not ran
+    assert json.loads(commit.read_text())["input_hash"] == key
+
+    _write(def_path, _WIDE_DEF)
+    _stub_die_area(monkeypatch, _WIDE_DIE_AREA)
+    ran = _record_stage_runs(monkeypatch)
+    resumed = run_place_and_route(request_path, resume=True)
+
+    assert resumed["resume"]["resumed_stages"] == []
+    assert ran == STAGES
+    assert json.loads(commit.read_text())["input_hash"] != key
+
+    fresh_request, fresh_def = _def_request(
+        tmp_path / "fresh", monkeypatch, relative=relative
+    )
+    _write(fresh_def, _WIDE_DEF)
+    _stub_die_area(monkeypatch, _WIDE_DIE_AREA)
+    fresh = run_place_and_route(fresh_request)
+    assert _die_areas(resumed) == _die_areas(fresh) == [_WIDE_DIE_AREA] * len(STAGES)
+
+
+def test_request_relative_def_is_tracked_from_the_request_directory(
+    tmp_path, monkeypatch
+):
+    """Invoked from elsewhere, the key follows the DEF the floorplan Tcl
+    reads -- the one beside the request -- never a same-named DEF in the cwd."""
+    request_path, def_path = _def_request(tmp_path / "req", monkeypatch, relative=True)
+    _write(def_path, _NARROW_DEF)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _write(elsewhere / "inverter.def", _NARROW_DEF)
+    monkeypatch.chdir(elsewhere)
+    run_place_and_route(request_path)
+
+    _write(elsewhere / "inverter.def", _WIDE_DEF)
+    ran = _record_stage_runs(monkeypatch)
+    cwd_edit = run_place_and_route(request_path, resume=True)
+    assert cwd_edit["resume"] == {"resumed_stages": STAGES}
+    assert not ran
+
+    _write(def_path, _WIDE_DEF)
+    request_edit = run_place_and_route(request_path, resume=True)
+    assert request_edit["resume"]["resumed_stages"] == []
+    assert ran == STAGES
