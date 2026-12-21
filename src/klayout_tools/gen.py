@@ -216,6 +216,9 @@ from .gen_layer_params import (
     _gate_top_endcap_um as _gate_top_endcap_um,
 )
 from .gen_layer_params import (
+    _res_width_default as _res_width_default,
+)
+from .gen_layer_params import (
     _ring_implant_margin_um as _ring_implant_margin_um,
 )
 from .gen_layer_params import (
@@ -3255,6 +3258,7 @@ def _resolve_params(
         _esd_device_resolve_total_width(raw_params, resolved)
     if spec.name == "res_array":
         _res_runs_defaults(raw_params, resolved)  # issue #8605
+        _res_width_default(raw_params, resolved, pdk_info)  # issue #10168
     if spec.name == "cap_array":
         cap_sites_default_num(raw_params, resolved)  # issue #8882
     if spec.name in ("guard_ring", "well_island"):

@@ -93,6 +93,7 @@ from .gen_layer_params import (
     _reject_deferred_family,
     _res_body_masks,
     _res_flavor_min_width_um_floor,
+    _res_narrow_width_warnings,
     _res_sab_geometry_um,
     _ring_implant_margin_um,
     _ring_well_margin_um,
@@ -1164,6 +1165,7 @@ def _res_array_describe(
                 "res_array", family, params, checks=(("length_um", "poly"),)
             )
             + _res_short_length_warnings(family, params)
+            + _res_narrow_width_warnings(family, params)
         ),
     }
 
