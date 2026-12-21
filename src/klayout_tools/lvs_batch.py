@@ -32,10 +32,13 @@ all :mod:`klayout_tools.sim_batch`'s, and the git-tracked input tree is
    ``klt lvs --check`` re-hashes the original stream
    (``provenance.input.content_hash``, role ``layout``) and ``klt signoff``
    verifies it, with no intermediate SPICE to commit. Before that, the
-   report's input digests are checked against the staged bytes: a report
-   that does not describe the uploaded inputs is refused
-   (``batch_report_input_mismatch``), never returned as a verdict
-   -- :mod:`klayout_tools.lvs_batch_report`. ``environment.remote`` is added.
+   report's input digests (the layout, the reference, each pin-order library
+   and the files it ``.include``s) and its deck binding are checked against
+   the staged bytes and the requested deck: a report that does not describe
+   the uploaded inputs is refused (``batch_report_input_mismatch``), never
+   returned as a verdict -- :mod:`klayout_tools.lvs_batch_report`.
+   ``environment.remote`` is added; it is transport metadata, so ``klt lvs
+   --check --rerun`` leaves it out of the comparison.
 4. **No fallback, ever.** Every batch failure is an :class:`LvsBatchError`
    (exit 1, a ``batch_*`` code where the transport assigns one) naming the
    job id; nothing here runs the compare on this host.
@@ -152,6 +155,7 @@ def run_lvs_batch(
     batch_exclude: Sequence[str] = (),
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    progress: bool | None = None,
 ) -> dict[str, Any]:
     """Run the LVS ``request`` describes on the batch runner; the same report
     a local ``klt lvs`` writes -- provenance bound to the caller's checkout
@@ -159,17 +163,19 @@ def run_lvs_batch(
     caller-side ``portable_paths`` and ``batch`` fields; both stay here
     (``batch.capacity_wait_s`` is the caller's ``capacity_wait_s``). A
     request naming no ``reference.pdk`` -- a pin-order library tracked in the
-    checkout resolves none -- selects no runner PDK."""
+    checkout resolves none -- selects no runner PDK. An explicit ``progress``
+    (``--progress`` / ``--no-progress``) is forwarded to the runner's ``klt
+    lvs``."""
     if timeout_s <= 0:
         raise LvsBatchError(f"--batch-timeout-s must be positive (got {timeout_s})")
-    pdk = (request.get("reference") or {}).get("pdk")
-    tree, runner_request, spellings = stage(
+    tree, runner_request, spellings, includes = stage(
         request,
         base_dir,
         batch_root=batch_root,
         include=batch_include,
         exclude=batch_exclude,
     )
+    pdk = runner_request["reference"].get("pdk")
     config = _batch_common.resolve_batch_config(
         pdk or "", timeout_s, LvsBatchError, _NO_FALLBACK
     )
@@ -184,14 +190,19 @@ def run_lvs_batch(
         enforce=True,
     )
     job_id = _batch_common.make_job_id("lvs")
-    pinned = pinned_inputs(runner_request)
+    pinned = pinned_inputs(runner_request, includes)
 
     with tempfile.TemporaryDirectory(prefix="klt-lvs-batch-") as scratch:
         tarball = os.path.join(scratch, BATCH_TREE_FILENAME)
         build_tarball(tree, runner_request, tarball)
         staged = staged_digests(
             tarball,
-            [pinned["layout"], pinned["reference"], *pinned["pin_order_files"]],
+            [
+                pinned["layout"],
+                pinned["reference"],
+                *pinned["pin_order_files"],
+                *(m for members in includes.values() for m in members),
+            ],
             err_cls=LvsBatchError,
         )
         spec = build_job_spec(
@@ -199,6 +210,7 @@ def run_lvs_batch(
             pdk=pdk,
             timeout_s=timeout_s,
             version_check=config.runner_version_check,
+            progress=progress,
         )
         try:
             sim_batch.submit_job(config, job_id, spec, runner=runner, progress=False)

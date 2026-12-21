@@ -14,11 +14,12 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, NamedTuple
 
 from . import _batch_common, _batch_tree, sim_batch
 from .lvs_base import LvsError
+from .lvs_netgen_includes import library_includes
 
 BACKEND_ENV = "KLT_LVS_BACKEND"
 
@@ -48,6 +49,21 @@ INPUT_FILE_LIST_FIELDS = (
     ("layout", "abstract_cell_lef"),
     ("reference", "pin_order_files"),
 )
+#: List-shaped fields the local parser reads *only* as a non-empty list of
+#: paths (a bare string or an empty list is a request error there, so it is
+#: one here, before any S3 write), with the local parser's own message. The
+#: other list fields (``abstract_cell_lef``) also take a bare string.
+LIST_ONLY_FIELDS = {
+    ("reference", "pin_order_files"): (
+        "request.reference.pin_order_files must be a non-empty list of "
+        ".spice/.cdl path strings -- omit the key entirely to resolve pin "
+        "orders from request.reference.library alone"
+    ),
+}
+#: List fields naming a SPICE library the compare reads through its
+#: ``.include`` directives: each included file is an input too, so it must be
+#: uploaded for the runner to pin the same closure a local run does.
+LIBRARY_FIELDS = (("reference", "pin_order_files"),)
 #: ``(section, key)`` request fields the runner cannot honour, with why.
 REFUSED_FIELDS = {
     ("reference", "pdk_root"): (
@@ -117,6 +133,11 @@ def _check_shape(request: dict[str, Any]) -> None:
         )
     if not isinstance(layout.get("file"), str) or not layout["file"]:
         raise LvsBatchError("--backend batch requires a layout.file request")
+    if not layout.get("deck"):
+        # The collected report's deck binding is checked against this name.
+        raise LvsBatchError("request.layout.deck is required when layout.file is given")
+    if reference.get("netlist") is None:
+        raise LvsBatchError("request.reference.netlist is required")
     form = reference.get("form", "plain-element")
     if form != SUPPORTED_REFERENCE_FORM:
         raise LvsBatchError(
@@ -171,6 +192,18 @@ def package(
     )[:2]
 
 
+class Staged(NamedTuple):
+    """What :func:`stage` selected: the input ``tree``, the ``request`` the
+    runner receives, the caller's ``spellings`` of its input paths and, per
+    library in :data:`LIBRARY_FIELDS`, the root-relative ``includes`` its
+    ``.include`` closure pulls in."""
+
+    tree: _batch_tree.TrackedTree
+    request: dict[str, Any]
+    spellings: dict[str, str]
+    includes: dict[str, tuple[str, ...]]
+
+
 def stage(
     request: dict[str, Any],
     base_dir: str,
@@ -179,12 +212,15 @@ def stage(
     include: Sequence[str],
     exclude: Sequence[str],
     max_bytes: int | None = None,
-) -> tuple[_batch_tree.TrackedTree, dict[str, Any], dict[str, str]]:
+) -> Staged:
     """:func:`package`, plus ``{root-relative: as the caller spelled it}`` for
-    every list-shaped input field -- the spelling the report's request echoes
-    are restored to (:func:`klayout_tools.lvs_batch_report.bind_to_caller`).
-    A bare string in a list-shaped field names one file, as the local parser
-    reads it; the runner always receives the list form."""
+    every input path field -- the spelling the report's request echoes are
+    restored to (:func:`klayout_tools.lvs_batch_report.bind_to_caller`) -- and
+    each pin-order library's include closure (:data:`LIBRARY_FIELDS`), which
+    must be uploaded for the runner to read what a local run reads. A bare
+    string in a list-shaped field names one file, as the local parser reads
+    it (except where :data:`LIST_ONLY_FIELDS` says it does not); the runner
+    always receives the list form."""
     _check_shape(request)
     layout = _abs(request["layout"]["file"], base_dir)
     if not os.path.isfile(layout):
@@ -202,6 +238,7 @@ def stage(
         if key not in CALLER_SIDE_FIELDS
     }
     spellings: dict[str, str] = {}
+    includes: dict[str, tuple[str, ...]] = {}
 
     def _input(path: str, what: str) -> str:
         if not isinstance(path, str) or not path:
@@ -217,14 +254,40 @@ def stage(
         _batch_tree.require_selected(rel, chosen, what=what, err_cls=LvsBatchError)
         return rel
 
+    def _library_includes(rel: str) -> tuple[str, ...]:
+        """The files ``rel``'s ``.include`` directives pull in, resolved as a
+        local run resolves them: each must be tracked under the root and
+        selected, or the runner would read a different closure."""
+        path = os.path.join(root, rel)
+        try:
+            with open(path, "rb") as handle:
+                text = handle.read()
+        except OSError as exc:
+            raise LvsBatchError(
+                f"could not read pin-order library {path}: {exc}"
+            ) from exc
+        found: list[str] = []
+        for record in library_includes(path, text):
+            if record.get("sha256") is None:
+                continue  # `$VAR`, not found, unreadable: no file to upload
+            member = _input(record["path"], f"pin-order include of {rel}")
+            if member not in found:
+                found.append(member)
+        return tuple(found)
+
     for section, key in INPUT_FILE_FIELDS:
         value = (request.get(section) or {}).get(key)
         if value is not None:
-            runner_request[section][key] = _input(value, f"request.{section}.{key}")
+            rel = _input(value, f"request.{section}.{key}")
+            runner_request[section][key] = rel
+            spellings[rel] = value
     for section, key in INPUT_FILE_LIST_FIELDS:
         given = (request.get(section) or {}).get(key)
-        if not given:
+        only = LIST_ONLY_FIELDS.get((section, key))
+        if given is None or (not given and only is None):
             continue
+        if only is not None and (not isinstance(given, list) or not given):
+            raise LvsBatchError(only)
         value = [given] if isinstance(given, str) else given
         if not isinstance(value, list):
             raise LvsBatchError(
@@ -234,25 +297,36 @@ def stage(
         rels = [_input(item, f"request.{section}.{key}") for item in value]
         runner_request[section][key] = rels
         spellings.update(zip(rels, value, strict=True))
+        if (section, key) in LIBRARY_FIELDS:
+            includes.update({rel: _library_includes(rel) for rel in rels})
 
     tree = _batch_tree.measure_tree_within_cap(
         root,
         selected,
         err_cls=LvsBatchError,
         max_bytes=max_bytes,
-        select_hint="the layout, the reference, the pin-order library and the "
-        "abstraction LEF",
+        select_hint="the layout, the reference, the pin-order library and its "
+        "includes, and the abstraction LEF",
     )
-    return tree, runner_request, spellings
+    return Staged(tree, runner_request, spellings, includes)
 
 
-def pinned_inputs(runner_request: dict[str, Any]) -> dict[str, Any]:
-    """The staged inputs a report pins, by the field that pins them."""
+def pinned_inputs(
+    runner_request: dict[str, Any],
+    includes: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, Any]:
+    """The staged inputs a report pins, by the field that pins them, and the
+    deck it is bound to. ``pin_order_includes`` is each pin-order library's
+    include closure as :func:`stage` resolved it (:attr:`Staged.includes`)."""
     reference = runner_request["reference"]
     return {
         "layout": runner_request["layout"]["file"],
+        "deck": runner_request["layout"]["deck"],
         "reference": reference["netlist"],
         "pin_order_files": list(reference.get("pin_order_files") or ()),
+        "pin_order_includes": {
+            library: tuple(members) for library, members in (includes or {}).items()
+        },
     }
 
 
@@ -272,17 +346,22 @@ def build_job_spec(
     timeout_s: float,
     client_version: str | None = None,
     version_check: str = "enforce",
+    progress: bool | None = None,
 ) -> sim_batch.BatchJobSpec:
     """The LVS job: runner-version preflight, extract the tree, run ``klt lvs
     request.json`` there under ``timeout`` (report to ``report.json``, stderr
     teed to ``stderr.log``). Exit 3/4 are verdicts carried by the report, so
-    they finish the job ``done``; any other non-zero exit fails it."""
+    they finish the job ``done``; any other non-zero exit fails it. An
+    explicit ``--progress`` / ``--no-progress`` (``progress`` ``True`` /
+    ``False``) is forwarded to the runner's ``klt lvs``; ``None`` leaves its
+    default (heartbeat lines on a non-TTY stderr)."""
+    switch = {True: " --progress", False: " --no-progress", None: ""}[progress]
     command = _batch_common.build_job_command(
         tree_member=BATCH_TREE_FILENAME,
         run=(
             f"{BACKEND_ENV}=local timeout --kill-after=30 "
             f"{int(math.ceil(timeout_s))} "
-            f"klt lvs {BATCH_REQUEST_FILENAME} --format json"
+            f"klt lvs {BATCH_REQUEST_FILENAME} --format json{switch}"
         ),
         err_cls=LvsBatchError,
         stdout_target=sim_batch.BATCH_REPORT_FILENAME,
@@ -311,10 +390,13 @@ __all__ = [
     "DEFAULT_TIMEOUT_S",
     "INPUT_FILE_FIELDS",
     "INPUT_FILE_LIST_FIELDS",
+    "LIBRARY_FIELDS",
+    "LIST_ONLY_FIELDS",
     "LvsBatchError",
     "REFUSED_FIELDS",
     "SUPPORTED_ENGINE",
     "SUPPORTED_REFERENCE_FORM",
+    "Staged",
     "build_job_spec",
     "build_tarball",
     "package",

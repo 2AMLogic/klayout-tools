@@ -384,8 +384,14 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
 
     Within each affected category, order disclosures by reference device
     and remaining content. The raw report keeps the writer's handle-based order
-    and its diagnostic names. Reapplying the view gives the same result.
+    and its diagnostic names. ``environment.remote`` (issue #10076, ``--backend
+    batch``) is dropped: where the compare ran is not what it compared, and a
+    local replay never produces it. Reapplying the view gives the same result.
     """
+    environment = report.get("environment")
+    if isinstance(environment, dict) and "remote" in environment:
+        environment = {k: v for k, v in environment.items() if k != "remote"}
+        report = {**report, "environment": environment}
     # A SPICE instance such as R$17 has the same reported name as an extraction counter.
     if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
         return report

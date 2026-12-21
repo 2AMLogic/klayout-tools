@@ -80,6 +80,54 @@ def _source_path(echoed: Any, root: str) -> str | None:
     return None
 
 
+def _member(echoed: Any, root: str) -> str | None:
+    """The root-relative POSIX name of the staged file a recorded ``path``
+    names, else nothing (a path outside ``root``, or a non-path)."""
+    path = _source_path(echoed, root)
+    if path is None:
+        return None
+    rel = os.path.relpath(path, os.path.realpath(root))
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return None
+    return rel.replace(os.sep, "/")
+
+
+def _include_problems(
+    source: dict[str, Any],
+    index: int,
+    expected: Sequence[str],
+    staged: Mapping[str, str],
+    root: str,
+) -> list[str]:
+    """What is wrong with one ``provenance.pin_order_sources[index].includes``
+    list: a hashed record must name one of the ``expected`` staged includes
+    with that file's staged digest, and every expected include must have its
+    record. An unhashed record (``$VAR``, not found) pins nothing and is left
+    to ``--check``."""
+    records = source.get("includes")
+    records = records if isinstance(records, list) else []
+    problems: list[str] = []
+    recorded: set[str] = set()
+    for position, record in enumerate(records):
+        if not isinstance(record, dict) or record.get("sha256") is None:
+            continue
+        where = f"provenance.pin_order_sources[{index}].includes[{position}]"
+        member = _member(record.get("path"), root)
+        if member is None or member not in expected:
+            problems.append(f"{where} names no include the staged library pulls in")
+            continue
+        recorded.add(member)
+        if record["sha256"] != staged[member]:
+            problems.append(f"{where}.sha256 is not the digest of the staged {member}")
+    problems.extend(
+        f"provenance.pin_order_sources[{index}].includes has no record of the "
+        f"staged include {member}"
+        for member in expected
+        if member not in recorded
+    )
+    return problems
+
+
 def verify_staged_inputs(
     report: dict[str, Any],
     pinned: dict[str, Any],
@@ -93,8 +141,13 @@ def verify_staged_inputs(
     Checked, against the bytes uploaded: ``provenance.input`` (role
     ``layout`` and ``content_hash``), ``environment.layout_sha256`` and
     ``environment.reference_sha256`` (so ``klt lvs --check`` re-hashes the
-    very bytes the runner compared), and every ``provenance.pin_order_sources
-    []`` entry naming a staged pin-order file. The report's paths are read
+    very bytes the runner compared), every ``provenance.pin_order_sources
+    []`` entry naming a staged pin-order file together with the includes
+    that library pulls in (``pinned["pin_order_includes"]``), and
+    ``provenance.deck``, which must name the requested deck
+    (``pinned["deck"]``) and carry its ``content_hash``: ``klt lvs --check``
+    re-hashes the deck only from that block, so a report without it would be
+    graded with the deck unverified. The report's paths are read
     after :func:`klayout_tools._batch_common.rewrite_runner_paths`, so a
     staged file appears under ``root``. Runner-side PDK libraries are not
     staged and are left to ``--check``."""
@@ -121,6 +174,15 @@ def verify_staged_inputs(
             problems.append(
                 f"environment.{field} is not the digest of the staged {what}"
             )
+    deck = get_path(report, ("provenance", "deck"))
+    deck = deck if isinstance(deck, dict) else {}
+    if deck.get("name") != pinned["deck"]:
+        problems.append(
+            f"provenance.deck.name is {deck.get('name')!r}, not the requested "
+            f"deck {pinned['deck']!r}"
+        )
+    if not (isinstance(deck.get("content_hash"), str) and deck["content_hash"]):
+        problems.append("provenance.deck.content_hash is absent")
     sources = get_path(report, ("provenance", "pin_order_sources"))
     sources = sources if isinstance(sources, list) else []
     for rel in pinned["pin_order_files"]:
@@ -139,6 +201,15 @@ def verify_staged_inputs(
                     f"provenance.pin_order_sources[{index}].sha256 is not the "
                     f"digest of the staged {rel}"
                 )
+            problems.extend(
+                _include_problems(
+                    source,
+                    index,
+                    pinned["pin_order_includes"].get(rel, ()),
+                    staged,
+                    root,
+                )
+            )
     if problems:
         raise LvsBatchError(
             f"batch job {job_id}: the collected report does not describe the "

@@ -4857,10 +4857,25 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `klt lvs request.json` with `KLT_LVS_BACKEND=local` (no recursion).
   `layout.file`, `layout.def_pins`, `layout.abstract_cell_lef`,
   `reference.netlist` and `reference.pin_order_files` must be tracked files
-  under the root, so the runner has them where the request says. `--deck`
-  and `--omit-mismatches` travel as `layout.deck` / `omit_mismatches`.
+  under the root, so the runner has them where the request says. So must
+  every file a pin-order library pulls in through `.include` / `.inc`
+  (resolved as a local run resolves them, nested ones too): one that is
+  untracked, outside the root or left out by `--batch-exclude` is refused
+  before any S3 write, since the runner would pin a smaller closure than a
+  local run does. A `$VAR` or missing include is recorded unhashed on both
+  routes. `--deck` and `--omit-mismatches` travel as `layout.deck` /
+  `omit_mismatches`.
   `--expect-deck-hash` is asserted on this host, against the collected
   report's own `provenance.deck.content_hash`.
+- **Request errors are the local ones.** `request.reference` must be an
+  object, `request.reference.netlist` and `request.layout.deck` are
+  required, and `reference.pin_order_files` is a non-empty list of path
+  strings (a bare string is an error there, though not for
+  `layout.abstract_cell_lef`): each is exit `1` with the message a local run
+  gives, before any S3 write. An explicit `--progress` / `--no-progress` is
+  passed to the runner's `klt lvs`, so its stage lines reach
+  `environment.remote.stderr_tail`; without either, the runner's default
+  applies.
 - **Refused before any S3 write.** `reference.pdk_root` (the runner resolves
   its own PDK install; name `reference.pdk` to pick its variant) and
   `options.keep_extracted` (its netlist would be written under the runner's
@@ -4888,8 +4903,12 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   bytes — read back from the archive, not from the checkout — must be the
   report's `provenance.input.content_hash` (role `layout`),
   `environment.layout_sha256`, `environment.reference_sha256` and the
-  `sha256` of every staged pin-order source. A report that disagrees is exit
-  `1` with `error.code: batch_report_input_mismatch` and
+  `sha256` of every staged pin-order source, and each staged include of a
+  pin-order library must appear in that source's `includes` with its staged
+  digest. `provenance.deck` must name the requested `layout.deck` and carry
+  a `content_hash`: `--check` re-hashes the deck only from that block, so a
+  report without it is not evidence. A report that disagrees is exit `1`
+  with `error.code: batch_report_input_mismatch` and
   `error.input_mismatches[]`, never a verdict. A layout edited on this host
   after the upload changes neither the report nor that check: that is drift,
   and `--check` reports it.
@@ -4903,7 +4922,10 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   token and verifies on a host whose `$PDK_ROOT` carries that variant, as
   for any committed report; `--pin-order-file` and
   `--skip-external-pin-order` apply. `--check --rerun` replays the compare
-  locally.
+  locally; `environment.remote` (where it ran, never what it compared) is not
+  part of that comparison, nor of the view `klt evidence canonicalize --kind
+  lvs` writes, so an unchanged batch report replays `match`. The request's
+  relative paths resolve from the working directory, as for any replay.
 - **`portable_paths` is applied on this host**, not by the runner (as for
   `klt drc --backend batch`, issue #9007). The field never reaches
   `request.json`: the collected report is rewritten here, by the same walk

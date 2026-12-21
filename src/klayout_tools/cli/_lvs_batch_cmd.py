@@ -108,6 +108,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         batch_root=args.batch_root,
         batch_include=args.batch_include or (),
         batch_exclude=args.batch_exclude or (),
+        progress=args.progress,
     )
     try:
         assert_deck_hash(report, args.expect_deck_hash, lvs_batch.LvsBatchError)
