@@ -294,15 +294,13 @@ from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
 from .synthesize_constrained_timing import (
-    _period_to_ps as _period_to_ps,
-)
-from .synthesize_constrained_timing import (
-    _resolve_clocks as _resolve_clocks,
-)
-from .synthesize_constrained_timing import (
+    _period_to_ps,
     constrained_timing_fields,
     mapped_sta_constraints,
     mapped_sta_macros,
+)
+from .synthesize_constrained_timing import (
+    _resolve_clocks as _resolve_clocks,
 )
 from .synthesize_driving_cell import (
     ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,
@@ -2110,11 +2108,8 @@ def _resolve_delay_target_ps(constraints: dict[str, Any] | None) -> int | None:
     exactly as they did before issue #807. Only the *target* is caller-
     supplied.
 
-    Raises :class:`SynthesizeError` for a non-numeric, non-finite or
-    non-positive value, or one too large to express as picoseconds -- a
-    request that means to constrain the run but expresses it wrongly must
-    not be silently downgraded to "unconstrained". A listed clock's period
-    was already checked by :func:`_resolve_clocks`.
+    Raises :class:`SynthesizeError` for a non-numeric, non-finite, non-positive
+    or picosecond-overflowing period: never silently downgraded to unconstrained.
     """
     if not constraints:
         return None
