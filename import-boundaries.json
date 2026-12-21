@@ -549,6 +549,7 @@
         "klayout_tools.gen_res_rounding",
         "klayout_tools.gen_res_sab",
         "klayout_tools.gen_res_serpentine",
+        "klayout_tools.gen_res_width",
         "klayout_tools.gen_pcells",
         "klayout_tools.gen_pcells.asap7_finfet",
         "klayout_tools.gen_pcells.asap7_tap",
