@@ -26,6 +26,20 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 #: list under selective saving (lower-cased, as ngspice spells them).
 BRACKETED = [
     pytest.param(
+        "transition",
+        {
+            "signal": "v(Q[0])",
+            "edge": "rise",
+            "from": "2n",
+            "to": "8n",
+            "start_level": {"from": 0, "to": "2n"},
+            "end_level": {"from": "8n", "to": "10n"},
+        },
+        ['let __klt_transition_0 = v("Q[0]")'],
+        ["v(q[0])"],
+        id="transition",
+    ),
+    pytest.param(
         "step_resolution",
         {"signal": "v(Q[0])", "level": 0.5, "window": "200p"},
         ['let __klt_stepres_0 = v("Q[0]")'],

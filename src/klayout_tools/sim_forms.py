@@ -45,6 +45,7 @@ EXCLUSIVE_FORMS = (
     "slope_band",
     "windowed",
     "derive",
+    "transition",
 )
 
 #: Every measurement form, in declaration order.

@@ -3965,7 +3965,7 @@ Submission prints the warning before upload and proceeds under either
 `enforce` or `warn`. The worker can then refuse an unsupported request after
 the instance launches.
 
-**Mandatory features (`transfer`, [#2924](https://github.com/2AMLogic/klayout-tools/issues/2924); `stimulus`, [#2977](https://github.com/2AMLogic/klayout-tools/issues/2977); `dual_injection`, [#3161](https://github.com/2AMLogic/klayout-tools/issues/3161); `complex_vectors`, [#3337](https://github.com/2AMLogic/klayout-tools/issues/3337); `twoport`, [#3338](https://github.com/2AMLogic/klayout-tools/issues/3338); `snm`, [#3895](https://github.com/2AMLogic/klayout-tools/issues/3895); `search`, [#4121](https://github.com/2AMLogic/klayout-tools/issues/4121); `eye`, [#4292](https://github.com/2AMLogic/klayout-tools/issues/4292); `step_resolution`, [#4773](https://github.com/2AMLogic/klayout-tools/issues/4773); `settled`, [#4780](https://github.com/2AMLogic/klayout-tools/issues/4780); `stress`, [#4592](https://github.com/2AMLogic/klayout-tools/issues/4592)/[#4858](https://github.com/2AMLogic/klayout-tools/issues/4858); `slope_band`, [#5518](https://github.com/2AMLogic/klayout-tools/issues/5518), `exclusive_bounds`, [#7645](https://github.com/2AMLogic/klayout-tools/issues/7645)).**
+**Mandatory features (`transition`, [#10206](https://github.com/2AMLogic/klayout-tools/issues/10206); `transfer`, [#2924](https://github.com/2AMLogic/klayout-tools/issues/2924); `stimulus`, [#2977](https://github.com/2AMLogic/klayout-tools/issues/2977); `dual_injection`, [#3161](https://github.com/2AMLogic/klayout-tools/issues/3161); `complex_vectors`, [#3337](https://github.com/2AMLogic/klayout-tools/issues/3337); `twoport`, [#3338](https://github.com/2AMLogic/klayout-tools/issues/3338); `snm`, [#3895](https://github.com/2AMLogic/klayout-tools/issues/3895); `search`, [#4121](https://github.com/2AMLogic/klayout-tools/issues/4121); `eye`, [#4292](https://github.com/2AMLogic/klayout-tools/issues/4292); `step_resolution`, [#4773](https://github.com/2AMLogic/klayout-tools/issues/4773); `settled`, [#4780](https://github.com/2AMLogic/klayout-tools/issues/4780); `stress`, [#4592](https://github.com/2AMLogic/klayout-tools/issues/4592)/[#4858](https://github.com/2AMLogic/klayout-tools/issues/4858); `slope_band`, [#5518](https://github.com/2AMLogic/klayout-tools/issues/5518), `exclusive_bounds`, [#7645](https://github.com/2AMLogic/klayout-tools/issues/7645)).**
 A runner that predates `measurements[].transfer` would drop the metric (and one
 that predates `stimulus` would simulate with the digital control lines
 undriven), so
@@ -6742,7 +6742,7 @@ conditions, so a large transient keeps only the signals you named resident
 klt always adds every `v(x)`/`i(x)` (and derivative forms such as `vdb(x)`,
 `vm(a,b)`) referenced by a declared measurement, so measurements stay
 correct. Covered (issue #5559): the `measurements[].spice` and
-`measurements[].expr` text, `crossings.signal`, `step_resolution.signal`,
+`measurements[].expr` text, `crossings.signal`, `transition.signal`, `step_resolution.signal`,
 the `settled` clock and `settled.mean.signal`/`settled.peak.signal`,
 `cycle_mean.signal` and `cycle_mean.align`, `energy.voltage` plus the
 implied `i(<energy.source>)`, `stress.a`/`stress.b` (bare node names, saved
@@ -8412,7 +8412,7 @@ again. Only `v(...)` references are quoted (derivative suffixes such as
 diagnostics and the report all keep your spelling. The same holds for the
 sibling forms that dump a request-supplied signal through a `let` (issue
 [#9243](https://github.com/2AMLogic/klayout-tools/issues/9243)):
-`step_resolution.signal`, the `settled` clock and `settled.mean.signal` /
+`step_resolution.signal`, `transition.signal`, the `settled` clock and `settled.mean.signal` /
 `settled.peak.signal`, `cycle_mean.signal` / `cycle_mean.align` and
 `eye.signal` all quote the same way on their `let`, and all keep your
 spelling everywhere else.
@@ -9294,6 +9294,75 @@ measurement, replacing a hand-built chain of ~40 `expr` entries (a windowed
   (release segment `0.9.3`). The worker preflight exercises its installed CLI
   on a small request to distinguish development builds.
 - **Out of scope.** RJ/DJ jitter decomposition and bathtub curves.
+
+## Transition time between measured levels (`measurements[].transition`)
+
+Measure how long a signal takes to travel between two fractions of its own swing.
+Each corner measures the levels before and after the edge, so changes in supply
+voltage or loading also change the thresholds. This example grades a 10–90% rise
+time against a 3 µs limit.
+
+```json
+{"analysis": {"kind": "tran", "args": "10n 45u"},
+ "measurements": [{
+   "name": "t_rise_out", "unit": "s", "limits": {"max": 3e-6},
+   "transition": {
+     "signal": "v(out)", "edge": "rise", "from": "9u", "to": "40u",
+     "start_level": {"from": "5u", "to": "9u"},
+     "end_level": {"from": "40u", "to": "45u"}
+   }
+ }]}
+```
+
+- `signal` is a single-line ngspice vector expression such as `v(outp) - v(outn)`.
+  Set `edge` to `"rise"` or `"fall"`. All three windows require `from < to`
+  in seconds or SPICE time literals. The start-level window must precede the
+  edge window, and the end-level window must follow it. Adjacent windows may
+  share an endpoint.
+- Each level is the trapezoidal time average over its window, with linear
+  interpolation at the endpoints. The excursion is the maximum minus the
+  minimum over that same interval. Optional `level_tol` is a finite nonnegative
+  number, default `0.01`. Each excursion may be at most `level_tol × |end − start|`.
+- Optional `fractions` defaults to `[0.1, 0.9]` and requires two numbers
+  satisfying `0 < first < second < 1`. The threshold for each fraction `f` is
+  `start + f × (end − start)`. Each threshold must have exactly one crossing
+  inside the inclusive edge window, in the requested direction. Its time is
+  linearly interpolated between bracketing samples. A sample exactly on the
+  threshold counts on the segment arriving at it.
+- The scalar `value` is the second crossing time minus the first, in seconds,
+  positive for either direction. The ordinary scalar grading rules apply.
+  The additive `transition` object records `start_level`, `end_level`,
+  `start_excursion`, `end_excursion`, and two arrays in fraction order,
+  `thresholds` (in signal units) and `crossing_times` (in seconds).
+
+For example, a linear fall from 1 V to 0 V over 10 ns starting at 10 ns gives
+this measurement with the default fractions and a 10 ns maximum limit:
+
+```json
+{"name":"t_fall","unit":"s","value":8e-9,"status":"pass","margin":2e-9,
+ "transition":{"start_level":1,"end_level":0,"start_excursion":0,"end_excursion":0,
+               "thresholds":[0.9,0.1],"crossing_times":[11e-9,19e-9]}}
+```
+
+A failed measurement has `status: "error"`, `value: null` and a `measurement`
+diagnostic beginning with one of these tokens.
+
+| Diagnostic token | Cause |
+|---|---|
+| `[transition_vector_missing]` | The signal did not resolve, its rawfile could not be read, or a required sample is invalid. |
+| `[transition_window_outside]` | The saved time span does not cover a requested window. |
+| `[transition_level_unsettled]` | A level window's excursion exceeds the allowed fraction of the swing. |
+| `[transition_no_swing]` | The levels are equal, their difference is unusable, or their order disagrees with the requested edge. |
+| `[transition_threshold_not_reached]` | A threshold has no crossing in the edge window. |
+| `[transition_threshold_ambiguous]` | A threshold has multiple crossings counting both directions, its crossing is against the requested edge, or the second crossing does not follow the first. |
+
+Validation, including `--dry-run`, requires a single ngspice transient analysis.
+Unknown keys, malformed requests, another form in the same entry, `optional: true`,
+`engine: "xyce"` and `analysis_steps[]` are refused before a corner starts.
+Local, remote and batch runs reduce the corner's ASCII signal rawfile in Python.
+Successful extraction removes that intermediate file. Remote and batch require
+runner feature `transition` at release segment **0.10.11** or later. The worker
+also dry-runs a small request to check its installed parser.
 
 ## Edge-window step report (`measurements[].step_resolution`)
 

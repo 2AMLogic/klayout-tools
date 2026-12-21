@@ -173,8 +173,7 @@ _ARG_REF_RE = re.compile(r"\$\{([^{}]*)\}")
 #: ``optional`` flag); otherwise any non-``None`` value is refused. Order is the
 #: order refusals are checked in, so it is part of the error contract.
 #: - crossings (#2868), energy (#3033), stress (#4592), cycle_mean (#2947),
-#:   step_resolution (#4773), settled (#4780): each reads one
-#:   transient plot's rawfile; no per-step equivalent.
+#:   step_resolution, settled, transition: each reads one transient plot's rawfile.
 #: - search (#4121): bisection loop is scalar-deck only.
 #: - optional (#2925): scalar analysis only; a step's no-value paths also carry
 #:   ``step_failed`` / ``derived_input_unavailable`` causes that must stay errors.
@@ -188,6 +187,7 @@ _UNSUPPORTED_IN_STEPS: tuple[tuple[str, str, bool], ...] = (
     ("cycle_mean", '(kind "tran") for a cycle-aligned mean', False),
     ("step_resolution", '(kind "tran") for a step-resolution report', False),
     ("settled", '(kind "tran") for a settled-window verdict', False),
+    ("transition", '(kind "tran") for a measured-level transition time', False),
     ("slope_band", '(kind "dc") for a local-slope-band run', False),
 )
 
