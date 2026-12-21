@@ -77,12 +77,7 @@ from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
 from .coverage_work import coverage_work_count
-from .decks import (
-    ExtractionDeck,
-    UnknownExtractionDeckError,
-    deck_content_hash,
-)
-from .decks import get_extraction_deck as _get_extraction_deck
+from .decks import ExtractionDeck, deck_content_hash
 from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason imports
     REASON_FINDINGS_ONLY,
     REASON_MISSING_ANTENNA_PDK,
@@ -99,7 +94,7 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
 )
 from .erc_antenna_names import match_antenna_layers as match_antenna_layers
 from .erc_antenna_supply import _supply_net_exemption, _supply_nets
-from .erc_deck_devices import _deck_device_cuts
+from .erc_deck_devices import _deck_device_cuts, _resolve_deck
 from .erc_disclosure import (
     FLOATING_GATE_ALLOWED_KEY,
     _disclosed_undeclared_classes,
@@ -133,6 +128,7 @@ from .erc_supply_domain import (
     parse_rail_bindings,
     run_supply_domain,
 )
+from .erc_tap_classes import _tap_class_coverage
 from .erc_tie_anchor import _resolve_anchor_nets
 from .erc_ties import (
     _asserted_ties,
@@ -345,6 +341,11 @@ from .evidence_canonicalize import rerun_result_for
 #: Issue #9357 adds one reporting-only ``erc_coverage`` key,
 #: ``well_selection_coverage`` (see ``_well_selection_coverage``), and makes
 #: a non-string ``ties[].net`` a spec error. No bump.
+#: Issue #10122 adds one reporting-only ``erc_coverage`` key,
+#: ``tap_class_coverage`` (see ``erc_tap_classes._tap_class_coverage``): per
+#: checked well of a tie whose verdict rests on ``tap_is_dedicated`` alone,
+#: the evidence that its own tap sites carry more than one tap class. No
+#: finding, no skip, no effect on ``erc_status``. No bump.
 #:
 #: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
 #: absolute) path string to the ``{path, scope}`` shape
@@ -529,6 +530,7 @@ def _connectivity_coverage(
     substrate: SubstrateOutcome | None = None,
     keepouts: KeepoutOutcome | None = None,
     supply: SupplyDomainOutcome | None = None,
+    tap_class_coverage: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The *second* checked-work scope this envelope carries (issue #2179):
     the connectivity/geometry rules behind ``erc_findings``.
@@ -668,7 +670,9 @@ def _connectivity_coverage(
     here because it describes the same thing every other key here does:
     what this run's connectivity model actually covered. Reporting only --
     it feeds no roll-up and moves no verdict, as does ``well_selection_coverage``
-    (issue #9357; see ``erc_well_regions._well_selection_coverage``).
+    (issue #9357; see ``erc_well_regions._well_selection_coverage``) and
+    ``tap_class_coverage`` (issue #10122; see
+    ``erc_tap_classes._tap_class_coverage``).
     """
     degenerate = degenerate_ties or {}
     asserted = asserted_ties or set()
@@ -747,44 +751,8 @@ def _connectivity_coverage(
         # Issue #2427: reported, never graded -- see `_well_assertion_coverage`.
         "well_assertion_coverage": list(well_assertion_coverage or []),
         "well_selection_coverage": list(well_selection_coverage or []),
+        "tap_class_coverage": list(tap_class_coverage or []),
     }
-
-
-def _resolve_deck(deck: str | None) -> ExtractionDeck | None:
-    """Resolve ``--deck`` to its curated :class:`~klayout_tools.decks.ExtractionDeck`
-    (issue #2204) -- the deck-driven device-marker auto-detection this
-    module's own ``devices[]`` carve-out (#2183) otherwise requires a caller
-    to hand-transcribe.
-
-    Deliberately the *same* curated, name-keyed registry lookup ``klt
-    extract --deck``/``klt lvs --deck`` use
-    (:func:`~klayout_tools.decks.get_extraction_deck`), not an installed PDK
-    resolved via ``--pdk-root`` -- see this module's own docstring
-    ("Device bodies", "Deck-driven device-marker auto-detection") for why
-    that is enough: the curated deck already names every device-recognition
-    marker layer a spec author would otherwise transcribe by hand, and
-    needs no filesystem PDK install to read. Deliberately a *separate* flag
-    from ``--pdk`` (which selects only the built-in antenna-ratio limit
-    table, see :func:`_resolve_antenna_limits`) -- the two answer unrelated
-    questions: ``--pdk gf180mcu`` and ``--deck gf180mcu`` are independent.
-
-    Returns ``None`` when ``deck`` is ``None`` -- no auto-detection is
-    attempted, and every device-related output (``gates[]``, every antenna
-    ratio, every finding, ``provenance.deck``, ``provenance.devices``) is
-    byte-identical to a run before this feature existed (issue #2204's own
-    acceptance criteria).
-
-    Raises :class:`ErcError` for an unrecognised deck name, matching
-    :func:`_resolve_antenna_limits`'s own convention for an unrecognised
-    ``--pdk``: a clean exit-1 error, not an argparse usage error, checked
-    eagerly before any layout is even loaded.
-    """
-    if deck is None:
-        return None
-    try:
-        return _get_extraction_deck(deck)
-    except UnknownExtractionDeckError as exc:
-        raise ErcError(str(exc)) from exc
 
 
 def _bbox_dict(box: Any) -> dict[str, int]:
@@ -2120,25 +2088,34 @@ def _run_tie_substrate_step(
     ties: list[dict[str, Any]],
     nets_decl: list[dict[str, Any]],
     erc_findings: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, str], SubstrateOutcome]:
+) -> tuple[
+    list[dict[str, Any]], dict[str, str], SubstrateOutcome, list[dict[str, Any]]
+]:
     """The tie/substrate stage: extract the tap conductors in their own graph
     (issue #2169), add the ``erc.missing_tie`` findings, and run the substrate
     pass over that graph. Extends ``erc_findings`` in place -- the substrate
     pass may also drop the ``erc.expected_short_missing`` findings its own
     measurement supersedes -- and returns ``(tie_layers, degenerate_ties,
-    substrate_outcome)``: the tie graph's layer records, which of its ties are
-    degenerate, and what the substrate pass measured (the no-tie defaults when
-    the spec declares no ``ties``).
+    substrate_outcome, tap_class_coverage)``: the tie graph's layer records,
+    which of its ties are degenerate, what the substrate pass measured (the
+    no-tie defaults when the spec declares no ``ties``), and the
+    ``erc_coverage.tap_class_coverage`` disclosure (issue #10122; ``[]``
+    without ``ties``).
     """
     tie_layers: list[dict[str, Any]] = []
     degenerate_ties: dict[str, str] = {}
     substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
+    tap_class_coverage: list[dict[str, Any]] = []
     if ties:
         tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
             layout, top_cell, stackup, vias, ties, device_cuts, verb=None
         )
         erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
         degenerate_ties = _degenerate_tie_reasons(tie_layers)
+        tap_class_coverage = _tap_class_coverage(
+            layout, top_cell, tie_l2n, tie_circuit, tie_layers, nets_decl,
+            degenerate_ties, deck_obj,
+        )  # fmt: skip
         substrate_outcome = run_substrate_pass(
             layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
             common_native_substrate=spec.get("common_native_substrate", False),
@@ -2146,7 +2123,7 @@ def _run_tie_substrate_step(
             tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
             degenerate_ties=degenerate_ties, erc_findings=erc_findings,
         )  # fmt: skip
-    return tie_layers, degenerate_ties, substrate_outcome
+    return tie_layers, degenerate_ties, substrate_outcome, tap_class_coverage
 
 
 def _status_from_coverage(coverage: dict[str, Any], *, failed: bool) -> str:
@@ -2516,18 +2493,20 @@ def run_erc(
 
     # Extract the tap conductors in a separate graph (#2169) so ties cannot
     # affect gates, antenna ratios or the net findings already computed.
-    tie_layers, degenerate_ties, substrate_outcome = _run_tie_substrate_step(
-        layout,
-        top_cell,
-        stackup,
-        vias,
-        device_cuts,
-        deck=deck,
-        deck_obj=deck_obj,
-        spec=spec,
-        ties=ties,
-        nets_decl=nets_decl,
-        erc_findings=erc_findings,
+    tie_layers, degenerate_ties, substrate_outcome, tap_class_coverage = (
+        _run_tie_substrate_step(
+            layout,
+            top_cell,
+            stackup,
+            vias,
+            device_cuts,
+            deck=deck,
+            deck_obj=deck_obj,
+            spec=spec,
+            ties=ties,
+            nets_decl=nets_decl,
+            erc_findings=erc_findings,
+        )
     )
     # (issue #8931) gf180mcu DF.15a/DF.15b deep-well supply assignments,
     # opt-in through the spec's `rail_bindings`; an empty outcome, touching
@@ -2661,6 +2640,7 @@ def run_erc(
         substrate_outcome,
         keepout_outcome,
         supply_outcome,
+        tap_class_coverage,
     )
     erc_status = _status_from_coverage(erc_coverage, failed=bool(erc_finding_count))
 
