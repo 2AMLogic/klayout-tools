@@ -37,8 +37,10 @@ Deploy the docs site: `gh workflow run deploy-site.yml`.
 
 ## seam: pre-push (replace)
 
-`git -c user.name="release-bot" push origin "$(git symbolic-ref --short HEAD)" --follow-tags`
+`git -c user.name="release-bot" push --atomic origin "$(git symbolic-ref --short HEAD)" "refs/tags/v$NEW"`
 ```
+
+A `pre-push (replace)` policy performs the whole push, since the default one is skipped: keep the branch and the tag in one `--atomic` push.
 
 ### Unknown seams & `/loom:release` migration
 
@@ -87,6 +89,8 @@ Matches `FILTER='^(feat|fix|security)(\(|:)'` so `docs: update WORK_LOG` or `bui
 
 ### Phase 6 tag push & retry
 
-- `git push --follow-tags` pushes **annotated** tags (`git tag -a`) only; self-committing tools may create lightweight tags, so always verify with `git ls-remote --exit-code --tags origin "refs/tags/v$NEW"` and push explicitly if missing.
+- Phase 6 publishes the release branch and the tag in **one atomic push**: `git push --atomic origin "$(git symbolic-ref --short HEAD)" "refs/tags/v$NEW"`. Either ref is updated or neither is. The explicit tag refspec carries lightweight and annotated tags alike, so there is no `--follow-tags` (annotated tags only) and no `ls-remote` probe followed by a second push: run as two pushes, a rejected branch push (`! [rejected] main -> main (fetch first)`) did not stop the tag from landing on a commit the release branch never accepted, and the block still exited 0.
+- A refused ref leaves the remote unchanged — a diverged branch keeps the tag unpublished, a tag that already exists on the remote keeps the branch unpublished — and the block exits non-zero, so the Release is never created for a push that did not land. Resolve the rejection and re-run the push.
+- `--atomic` needs the remote's `atomic` capability (GitHub advertises it). A remote without it fails the push outright rather than falling back to two pushes. `commands/repo/tests/test-release-push-atomic.sh` runs the published block against a local bare remote.
 - `extract_release_notes` uses portable `awk` (not GNU `sed \?` which fails on BSD/macOS) into `NOTES_FILE`, guards `[ ! -s "$NOTES_FILE" ]`, and passes `--notes-file "$NOTES_FILE"` to both initial and retry `gh release create` calls.
 - On Antigravity CLI (10s synchronous `run_command` ceiling), use `NotificationTimeoutSeconds` for long CI/publish workflow waits (`gh run watch`) and rely on reactive background task wakeup rather than multi-turn `sleep` polling.
