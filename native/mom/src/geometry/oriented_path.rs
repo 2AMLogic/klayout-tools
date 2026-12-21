@@ -798,16 +798,14 @@ fn push_filament_grid(
 
 #[cfg(test)]
 pub(in crate::geometry) mod tests {
-    use super::super::{
-        classify_bars, classify_full_wave_bars, discretize_bars, plan_conductor, Plan,
-    };
+    use super::super::{classify_bars, classify_full_wave_bars, discretize_bars};
     use super::*;
     use crate::contract::BoxRequest;
 
     const Z0: f64 = 0.0;
     const Z1: f64 = 2.0;
 
-    fn bx(x0: f64, y0: f64, x1: f64, y1: f64) -> BoxRequest {
+    pub(in crate::geometry) fn bx(x0: f64, y0: f64, x1: f64, y1: f64) -> BoxRequest {
         BoxRequest {
             x0_um: x0,
             y0_um: y0,
@@ -818,15 +816,8 @@ pub(in crate::geometry) mod tests {
         }
     }
 
-    fn conductor(boxes: Vec<BoxRequest>) -> ConductorRequest {
+    pub(in crate::geometry) fn conductor(boxes: Vec<BoxRequest>) -> ConductorRequest {
         ConductorRequest::from_boxes("winding", boxes, None)
-    }
-
-    /// The rejection text of `r`, whatever its success type: the consumers'
-    /// layouts and [`Plan`] carry a `Bar`, which is not `Debug`, so
-    /// `unwrap_err` does not apply to them.
-    pub(in crate::geometry) fn rejection<T>(r: Result<T, String>) -> String {
-        r.err().expect("expected an explicit rejection")
     }
 
     fn classify(boxes: Vec<BoxRequest>) -> Result<OrientedPath, String> {
@@ -1001,7 +992,7 @@ pub(in crate::geometry) mod tests {
     }
 
     /// Vertices (0,40) -> (0,0) -> (50,0) -> (50,40), arriving-leg corners.
-    fn u_path() -> Vec<BoxRequest> {
+    pub(in crate::geometry) fn u_path() -> Vec<BoxRequest> {
         vec![
             bx(-1.0, -1.0, 1.0, 40.0),
             bx(1.0, -1.0, 51.0, 1.0),
@@ -1373,121 +1364,6 @@ pub(in crate::geometry) mod tests {
         let fw = classify_full_wave_bars(&conductors).unwrap();
         assert_eq!(fw.windings[0].as_ref().unwrap().segments.len(), 8);
         assert!(fw.shared_axial_span.is_none());
-    }
-
-    #[test]
-    fn plan_conductor_tags_a_bundles_boxes_with_its_request_index_in_box_order() {
-        // A two-wall coax shield placed at request index 4. `classify_bars`
-        // validates it on its own (index 0), so the adapter is what attributes
-        // its boxes back to the conductor's request position.
-        let walls = conductor(vec![bx(0.0, 8.0, 100.0, 9.0), bx(0.0, -9.0, 100.0, -8.0)]);
-        let Plan::Bundle(bars) = plan_conductor(4, &walls).unwrap() else {
-            panic!("expected a parallel bundle");
-        };
-        assert_eq!(bars.len(), 2);
-        let indices: Vec<usize> = bars.iter().map(|(index, _, _)| *index).collect();
-        assert_eq!(indices, [4, 4]);
-        assert!(bars.iter().all(|(_, name, _)| *name == "winding"));
-        // Request box order: the +y wall first, then the -y wall.
-        assert_eq!(bars[0].2.transverse_um[0], (8.0, 9.0));
-        assert_eq!(bars[1].2.transverse_um[0], (-9.0, -8.0));
-        // A winding comes back as its path, carrying the same index.
-        let Plan::Path(path) = plan_conductor(4, &conductor(u_path())).unwrap() else {
-            panic!("expected an oriented path");
-        };
-        assert_eq!(path.conductor_index, 4);
-    }
-
-    #[test]
-    fn a_mixed_request_keeps_request_order_and_index_attribution_through_both_meshers() {
-        // [winding, bundle, winding, two-wall bundle]: every bundle sits at a
-        // request index other than the one `classify_bars` would give it.
-        let bundle = || conductor(vec![bx(0.0, -30.0, 200.0, -28.0)]);
-        let shield = || conductor(vec![bx(0.0, 30.0, 200.0, 32.0), bx(0.0, 34.0, 200.0, 36.0)]);
-        let conductors = [conductor(u_path()), bundle(), conductor(u_path()), shield()];
-
-        // 2x2 um cross-sections at 1 um: 4 filaments per box, each attributed
-        // to its conductor's request index and sitting on that conductor.
-        let layout = discretize_bars(&conductors, 1.0).unwrap();
-        assert_eq!(layout.conductor_length_um.len(), 4);
-        assert_eq!(layout.conductor_length_um[1], 200.0);
-        assert_eq!(layout.conductor_length_um[3], 200.0);
-        let on = |index: usize, y: std::ops::RangeInclusive<f64>| {
-            layout
-                .filaments
-                .iter()
-                .filter(|f| f.conductor_index == index)
-                .inspect(|f| {
-                    assert!(
-                        y.contains(&f.start_um[1]) && y.contains(&f.end_um[1]),
-                        "{f:?}"
-                    );
-                })
-                .count()
-        };
-        assert_eq!(on(1, -30.0..=-28.0), 4);
-        assert_eq!(on(3, 30.0..=36.0), 8);
-        assert_eq!(
-            on(0, -1.0..=40.0) + on(2, -1.0..=40.0),
-            layout.filaments.len() - 12
-        );
-        let winding_legs: Vec<usize> = layout
-            .series_segments
-            .iter()
-            .map(|s| s.conductor_index)
-            .collect();
-        assert_eq!(winding_legs, [0, 0, 0, 2, 2, 2]);
-
-        let fw = classify_full_wave_bars(&conductors).unwrap();
-        let is_winding: Vec<bool> = fw.windings.iter().map(Option::is_some).collect();
-        assert_eq!(is_winding, [true, false, true, false]);
-        let winding_indices: Vec<usize> = fw
-            .windings
-            .iter()
-            .flatten()
-            .map(|p| p.conductor_index)
-            .collect();
-        assert_eq!(winding_indices, [0, 2]);
-        // Each equivalent wire sits on its own conductor: the lone bundle's
-        // centroid and area, and the shield's area-weighted centroid
-        // (walls at y in [30, 32] and [34, 36] give y = 33).
-        assert_eq!(fw.conductors.len(), 4);
-        assert_eq!(fw.conductors[1].start_um[1], -29.0);
-        assert_eq!(fw.conductors[1].area_um2, 4.0);
-        assert_eq!(fw.conductors[3].start_um[1], 33.0);
-        assert_eq!(fw.conductors[3].area_um2, 8.0);
-        assert!(fw.shared_axial_span.is_none());
-    }
-
-    #[test]
-    fn a_conductor_that_is_neither_keeps_the_legacy_rejection_extended_for_both_meshers() {
-        // A near-cubic pad: not a bar (the legacy `classify_bars` rejection)
-        // and not a winding either. The legacy message leads, extended with
-        // the reason it is not a winding -- from the adapter and, through it,
-        // from both meshers, at any request position.
-        let pad = || conductor(vec![bx(0.0, 0.0, 4.0, 3.0)]);
-        let legacy = rejection(classify_bars(std::slice::from_ref(&pad())));
-        let path_err = rejection(classify_conductor_topology(0, &pad()));
-        assert!(legacy.contains("bar-shaped"), "{legacy}");
-        assert!(path_err.contains("oriented-path segment"), "{path_err}");
-        let expected =
-            format!("{legacy} (it is not a supported series winding either: {path_err})");
-        assert_eq!(rejection(plan_conductor(0, &pad())), expected);
-        assert_eq!(
-            rejection(discretize_bars(std::slice::from_ref(&pad()), 1.0)),
-            expected
-        );
-        assert_eq!(
-            rejection(classify_full_wave_bars(std::slice::from_ref(&pad()))),
-            expected
-        );
-        // Behind a valid conductor, so the pad's request index is not 0.
-        let bar = || conductor(vec![bx(0.0, -1.0, 100.0, 1.0)]);
-        assert_eq!(rejection(discretize_bars(&[bar(), pad()], 1.0)), expected);
-        assert_eq!(
-            rejection(classify_full_wave_bars(&[bar(), pad()])),
-            expected
-        );
     }
 
     #[test]

@@ -14,6 +14,9 @@ pub(crate) mod oriented_path;
 pub(crate) mod polygon_path;
 pub(crate) mod solid;
 
+#[cfg(test)]
+mod conductor_plan_tests;
+
 /// One flat rectangular panel: a constant-charge-density collocation point
 /// (`center`) with an `area` (um^2), tagged with the index of the conductor
 /// it belongs to (an index into the caller's conductor-name list).
@@ -618,12 +621,7 @@ fn to_xyz_on_axis(axis: usize, axial: f64, u: f64, v: f64) -> [f64; 3] {
     out
 }
 
-/// How one conductor is handed to its mesher: the shared result of the
-/// topology routing every consumer runs on every conductor. Private to this
-/// module -- the static PEEC discretisation (`discretize_bars`) generates
-/// filaments from it, and the full-wave classification
-/// (`classify_full_wave_bars`) builds its equivalent wire or keeps the path
-/// to mesh leg by leg.
+/// A classified conductor ready for the static or full-wave mesher.
 enum Plan<'a> {
     /// A parallel bundle: one entry per box, in box order, every entry tagged
     /// with the conductor's request-level index.
@@ -632,16 +630,12 @@ enum Plan<'a> {
     Path(oriented_path::OrientedPath),
 }
 
-/// Route one conductor to its mesher: decide its topology first (parallel
-/// bundle vs series winding, issue #2729), then validate the outcome. This
-/// is the one place both solves agree on request-index attribution and on
-/// rejection text.
+/// Classify the conductor's topology and tag each box or path with its request index.
 ///
-/// A conductor that is neither keeps the legacy `classify_bars` rejection
-/// message (so existing diagnostics and tests are unchanged), extended with
-/// the reason it is not a winding either. A conductor whose boxes are a
-/// valid bundle but whose polygon classification fails (issue #9434: the
-/// outline is read first, never its bbox) reports that failure alone.
+/// Topology checks the polygon outline first (#9434). If the outline is
+/// rejected and the boxes form a valid bundle, report the outline error alone.
+/// If both classifiers reject the conductor, append the topology error to
+/// the legacy `classify_bars` error.
 fn plan_conductor<'a>(conductor_index: usize, c: &'a ConductorRequest) -> Result<Plan<'a>, String> {
     match oriented_path::classify_conductor_topology(conductor_index, c) {
         Ok(oriented_path::ConductorTopology::ParallelBundle) => {
@@ -687,10 +681,7 @@ pub fn discretize_bars(
         return Err("at least one conductor is required".to_string());
     }
 
-    // Decide each conductor's topology first (parallel bundle vs series
-    // winding, issue #2729) through the adapter the full-wave classification
-    // shares, so request order, index attribution and diagnostics have one
-    // owner. One plan per conductor, in request order.
+    // Keep one plan per conductor, in request order.
     let mut plans: Vec<Plan> = Vec::with_capacity(conductors.len());
     for (conductor_index, c) in conductors.iter().enumerate() {
         plans.push(plan_conductor(conductor_index, c)?);
@@ -1000,11 +991,7 @@ pub fn classify_full_wave_bars(
         return Err("at least one conductor is required".to_string());
     }
 
-    // Per-conductor routing through the same adapter the static PEEC
-    // discretisation (`discretize_bars`) uses, so a request classifies the
-    // same way for both solves. `bars` collects the bundle conductors' per-box
-    // bars (request-index tagged, box order) and `windings` keeps one slot
-    // per conductor, both in request order.
+    // Keep per-box bars in request and box order, and one winding slot per conductor.
     let mut bars: Vec<(usize, &str, Bar)> = Vec::new();
     let mut windings: Vec<Option<oriented_path::OrientedPath>> =
         Vec::with_capacity(conductors.len());

@@ -3,11 +3,11 @@
 
 use super::super::oriented_path::{
     classify_conductor_topology, classify_oriented_path, discretize_oriented_path,
-    tests::rejection, tests::spiral_boxes_and_signs, tests::spiral_vertices, ConductorTopology,
-    OrientedPath, PathOrientation,
+    tests::spiral_boxes_and_signs, tests::spiral_vertices, ConductorTopology, OrientedPath,
+    PathOrientation,
 };
 use super::super::solid::CONTACT_TOL_UM;
-use super::super::{classify_bars, classify_full_wave_bars, discretize_bars, plan_conductor};
+use super::super::{classify_full_wave_bars, discretize_bars};
 use super::*;
 use crate::contract::BoxRequest;
 use crate::peec::resistance_ohm;
@@ -427,30 +427,6 @@ fn a_bar_shaped_bbox_does_not_hide_a_jog() {
         .iter()
         .any(|s| s.axis.is_none()));
     assert!(fw.shared_axial_span.is_none());
-}
-
-#[test]
-fn a_failed_polygon_classification_is_reported_alone_by_both_meshers() {
-    // A bar-shaped bbox whose outline is a ring. The boxes alone are a valid
-    // bundle, but the outline is what is read -- never the bbox -- and a ring
-    // is not an open trace. The rejection is the polygon classifier's alone
-    // (no legacy `classify_bars` message leads it, since the boxes are valid),
-    // and the adapter hands the same text to both meshers.
-    let mut ring = outline(&[[0.0, 0.0], [100.0, 0.0], [100.0, 20.0], [0.0, 20.0]]);
-    ring.holes_um = vec![vec![[10.0, 5.0], [90.0, 5.0], [90.0, 15.0], [10.0, 15.0]]];
-    let c = conductor(vec![ring]);
-    assert!(classify_bars(std::slice::from_ref(&c)).is_ok());
-    let expected = rejection(classify_conductor_topology(0, &c));
-    assert!(expected.contains("1 hole(s)"), "{expected}");
-    assert_eq!(rejection(plan_conductor(0, &c)), expected);
-    assert_eq!(
-        rejection(discretize_bars(std::slice::from_ref(&c), 1.0)),
-        expected
-    );
-    assert_eq!(
-        rejection(classify_full_wave_bars(std::slice::from_ref(&c))),
-        expected
-    );
 }
 
 // --- what a layout round trip does to an outline ---------------------------
