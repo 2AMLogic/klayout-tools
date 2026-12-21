@@ -434,13 +434,11 @@ def collect(
     ``{}`` when no ``instance_param`` mode is in play (the wrapper mode needs
     no definitions, and must keep costing nothing extra).
 
-    Two sources, matching what ngspice is handed: the request netlist with its
-    ``.include`` closure, and -- for each ``(library, section)`` pair the
-    corner points' ``.lib`` cards name (:meth:`CornerPoint.section_lib`) --
-    only that section's content. ``resolve`` maps a declared library ref to an
-    absolute path (or ``None`` when it does not resolve: an unreadable library
-    contributes no declarations, which refuses the affected instance
-    downstream rather than turning a gating request into a different error).
+    Scan the netlist, its ``.include`` closure, and only the ``.lib`` sections
+    named by the corner points (:meth:`CornerPoint.section_lib`), as ngspice
+    does. ``resolve`` returns an absolute path or ``None`` for an unreadable library.
+    An unreadable library contributes no declarations, refusing the affected
+    instance downstream without raising a model-resolution error.
     """
     declared: dict[str, set[str]] = {}
     if instance_param is None:
@@ -455,17 +453,7 @@ def collect(
 def library_sections(
     corner_points: list[Any], models_lib: str | None, resolve: Any
 ) -> list[tuple[str, str]]:
-    """The distinct ``(library path, section)`` pairs this run's decks pull in
-    -- the same ``.lib <path> <section>`` cards ``sim_param_file`` writes.
-
-    Each distinct declared ref is resolved once, however many points name it
-    (issue #10187). A Monte Carlo request lists one point per sample, and the
-    resolver's PDK branch runs PDK discovery on every call, so resolving per
-    point made preparation grow with ``monte_carlo.n``. Keying on the ref as
-    declared keeps the pairs in first-seen order, a per-section library
-    override resolving on its own, and a ``None`` resolution (an unreadable
-    library) staying ``None`` for every point that names it.
-    """
+    """Distinct deck ``(path, section)`` pairs, resolving refs once (#10187)."""
     pairs: list[tuple[str, str]] = []
     resolved_refs: dict[str, str | None] = {}
     for point in corner_points:
