@@ -9,8 +9,58 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-21
+
+- **PR #10093**: fix(ingest-canary): remove dropped canary block directories on sync
+- **PR #10087**: feat: curate IHP and asap7 stackups with layered substrate report
+- **PR #10092**: fix: digest every staged model file in the batch stamp comparison
+- **PR #10083**: fix: fail an SDF-annotated run on Icarus's VPI intermodpath rejection
+- **PR #10066**: Bump Repo Skills 0.29.20 -> 0.29.29
+- **PR #9994**: fix: re-submit stalled batch-set members under --capacity-retries
+- **PR #10081**: fix(pdk): report each PDK variant's own BEOL stackup
+- **PR #10082**: refactor: share scalar I/O-delay Tcl between sta and place-and-route
+- **PR #10078**: test(openroad): publish the stub PID atomically in the session test
+- **Issue #4075** (closed): test flake: Install the klayout binary fails on ASAP7 DRC deck fixtures (PR #4074, recurrence of #4059)
+- **Issue #7883** (closed): Site keeps serving blocks/<slug>/ after its canary repo goes private and is dropped from the manifest
+- **Issue #10062** (closed): klt pdk stackup: curate IHP sg13g2, sg13cmos5l, and asap7 BEOL and multi-layer substrate stackups
+- **Issue #9388** (closed): Automated release blocked: "Publish version bump (re-checks the gate on the current tip)" failed
+- **Issue #10090** (closed): sim(batch): staged_model_inputs comparison cannot cover sky130's model closure (319 files > 64-entry worker capture); fail closed on incomplete digests and bind to the variant
+- **Issue #9202** (closed): Live-verify on gf180mcu: a routed block with single-pin net markers composes after #9197
+- **Issue #10067** (closed): functional-verification options.sdf: Icarus's runtime "VPI error: Could not insert intermodpath!" is not gated, and a ~310k-entry INTERCONNECT annotation on a ~123k-cell netlist does not finish a 200-clock run
+- **Issue #9904** (closed): Split deck lists have no async submit, and shards waiting on slice capacity log nothing
+- **Issue #9061** (closed): Observe the paginated release-PR lookup live on the next Release run with a release PR open
+- **Issue #10002** (closed): place-and-route: global router routes nets through zero-capacity macro interiors instead of around them
+- **Issue #6542** (closed): gen-compose: own-block escape check rejects a waypointed leg at a blocks[].cell port whose drawn path clears every route-layer shape
+- **Issue #5005** (closed): Release on the Loom model: cadence-gated 0.9.x patch bump via the fleet publisher, tag + PyPI on green main
+- **Issue #10063** (closed): klt pdk stackup: distinguish sky130B ReRAM (+0.295 um via1) and gf180mcuA/B/C/D BEOL metal-stack variants
+- **Issue #10055** (closed): Share scalar I/O-delay Tcl emission between STA and place-and-route
+- **Issue #7882** (closed): CI: nothing surfaces a failure of the daily canary-inventory check
+- **Issue #10073** (closed): Test flake: OpenROAD session-isolation test reads an empty PID file on Python 3.14
+
 ### 2026-12-20
 
+- **PR #10056**: fix(sta): reject torn electrical rows, report readable partials
+- **PR #10052**: docs(extract): clarify temporary SPICE writes in census mode
+- **PR #10049**: refactor: share the macro-packing rectangle predicates
+- **PR #10048**: fix(sta): keep sdc_check delay lines with -min and -max unchecked
+- **PR #10045**: feat: set sta generated-clock source latency and surface STA-1062
+- **PR #10043**: feat: qualify sta timing exceptions by port and edge
+- **PR #10040**: fix(drc): report sky130 thick-oxide and MiM runs as clean_partial
+- **PR #10042**: feat: accept generated clocks in place-and-route for CTS and timing
+- **PR #10041**: feat: route macro-packing candidates through the project checks
+- **PR #10038**: fix: parse bus-bit getters in sta sdc_check, count unchecked lines
+- **PR #10039**: fix(ci): register sixteen public canaries missing from the manifest
+- **Issue #10054** (closed): klt sta: corrupted report_check_types violator rows abort the run (0.9.2) or leave the electrical checks unsupported (0.10.0)
+- **Issue #10051** (closed): extract: --no-netlist still renders the full SPICE deck into a private temp dir, so a report-only run does not avoid the write
+- **Issue #10047** (closed): Consolidate macro-packing rectangle overlap and containment checks
+- **Issue #10044** (closed): sta sdc_check: set_input_delay/set_output_delay with both -min and -max reads as -min only
+- **Issue #10035** (closed): sta: a generated clock on a divider register's output has no source latency (STA-1062) and the request cannot supply one
+- **Issue #10036** (closed): sta: no edge-specific multicycle or false path, and exception selectors cannot name top-level ports, so a clock-as-data sampler cannot be constrained
+- **Issue #10032** (closed): Sky130 curated DRC can report clean with applicable thick-oxide or MiM checks unmodeled
+- **Issue #8890** (closed): Hierarchical analog floorplanning with shape alternatives and route-aware refinement
+- **Issue #10034** (closed): place-and-route: no way to declare a generated clock, so a divider-derived clock domain gets no CTS and no timing repair
+- **Issue #10005** (closed): [Epic #8890] Phase 4: validate candidate floorplans through real routing
+- **Issue #10037** (closed): sta sdc_check: bus-bit ports in [get_ports X[N]] are silently unchecked while status still reports match
 - **PR #10018**: feat: model routing space and pin access in the macro-packing search
 - **PR #10030**: fix(netlist): add xschem's stock devices library to the search path
 - **PR #10025**: fix: verify global routing detours around blocked macro interiors
