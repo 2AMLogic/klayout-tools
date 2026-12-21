@@ -4388,7 +4388,11 @@ for tens of minutes with no output, which looks identical to a hang.
   `LayoutToNetlist.extract_netlist()` call is announced on entry by an
   `l2n_extract_netlist started (…s total) -- no further output until it
   returns` line (issue #8469), so its silence is not mistaken for a hang;
-  see `docs/cli/extract.md`'s "Progress and timing".
+  see `docs/cli/extract.md`'s "Progress and timing". With
+  `layout.abstract_cells` the extraction's sub-stages are narrated too:
+  `region_preparation`, `netlist_postprocess` and, inside it,
+  `abstract_cell_wiring`, whose heartbeat and `finished` line carry
+  `-- done/total instances` across every matched cell type (issue #10075).
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it
