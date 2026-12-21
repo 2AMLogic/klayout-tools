@@ -972,6 +972,7 @@
         "klayout_tools.pdk_sweep_corners",
         "klayout_tools.pdk_compat",
         "klayout_tools.pdk_corner_skew",
+        "klayout_tools.pdk_corners_sg13g2",
         "klayout_tools.pdk_decks",
         "klayout_tools.pdk_descriptor",
         "klayout_tools._pdk_descriptor_reader",
@@ -1659,6 +1660,7 @@
       "description": "`klt sta` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.sta_cmd",
+        "klayout_tools._sta_artifact_inputs",
         "klayout_tools._sta_clock_transition",
         "klayout_tools._sta_clock_uncertainty",
         "klayout_tools._sta_false_paths",
@@ -2459,6 +2461,11 @@
       "consumer": "socket_check",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "sta",
+      "exporter": "artifact",
+      "reason": "Issue #10185: a klt sta request may name its def/verilog/spef by `artifact:<key>` URI; _sta_artifact_inputs fetches it through the artifact client's own verified route (target_for_uri + fetch_to + resolve_broker), the one `klt artifact get` uses, so the two cannot disagree about what a verified object is. Function-level imports only: a request with no stored input never loads the client."
     },
     {
       "consumer": "sta",
