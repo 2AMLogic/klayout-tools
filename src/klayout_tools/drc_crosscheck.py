@@ -18,15 +18,17 @@ a pass.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
+from . import decks
 from .drc import (
     CODE_KLAYOUT_UNAVAILABLE,
     DrcError,
     drc_exit_code,
     run_drc,
-    run_drc_klayout_engine,
 )
+from .drc_klayout_repeat import run_drc_klayout_engine_repeated, validated_repeat
 
 #: Comparison states, worst-to-best precedence in :func:`_overall_state`.
 STATE_AGREE_CLEAN = "agree_clean"
@@ -89,6 +91,20 @@ RULE_MAPPING: dict[str, list[dict[str, Any]]] = {
             "native_categories": ["CO.4"],
         }
     ],
+}
+
+
+# Native category -> curated rule citing the DRM's family or LV spelling.
+# metal.rb and via.rb index the individual layers; the top metal has separate
+# checks. These citations describe findings outside the comparison groups.
+GF180MCU_NATIVE_SPELLINGS = {
+    **{f"M{i}.1": f"metal{i}.width.1" for i in range(1, 6)},
+    **{f"M{i}.2a": f"metal{i}.space.1" for i in range(1, 6)},
+    **{f"V{i}.1": f"via{i}.width.1" for i in range(1, 5)},
+    **{f"V{i}.2a": f"via{i}.space.1" for i in range(1, 5)},
+    "DF.4d_LV": "nwell.enclosing.comp.1",
+    "NW.2a_LV": "nwell.space.1",
+    "PL.1_LV": "poly2.width.1",
 }
 
 
@@ -208,10 +224,58 @@ def _not_comparable_reason(groups: list[dict[str, Any]]) -> str:
     return REASON_UNMAPPED_RULES_RAN
 
 
+def _native_fired(
+    curated: dict[str, Any],
+    counts: dict[str, int],
+    mapped_native: set[str],
+    deck_rules: list[decks.DrcRule] | None,
+) -> list[dict[str, Any]]:
+    """Annotate unmapped positive totals using the curated deck's citations."""
+    cited = {r.id: r.provenance.rule_id for r in deck_rules or [] if r.provenance}
+    exact: dict[str, list[str]] = defaultdict(list)
+    for rule_id, citation in cited.items():
+        exact[citation].append(rule_id)
+
+    coverage = curated.get("coverage") or {}
+    disclosed = _ids(curated, "unmodeled_rules")
+    disclosed.update(row["rule"] for row in coverage.get("unchecked_rules", []))
+    checked = _ids(curated, "rules_checked")
+    complete = deck_rules is not None and len(cited) == len(deck_rules)
+    spellings = GF180MCU_NATIVE_SPELLINGS if curated.get("deck") == "gf180mcu" else {}
+    # Exact citations win even over a disclosure. Spelling matches only fill
+    # gaps where the deck hasn't already disclosed the native id.
+    matches = {
+        category: [rule]
+        for category, rule in spellings.items()
+        if rule in cited and category not in disclosed
+    }
+    matches.update(exact)
+
+    fired = []
+    for category, count in sorted(counts.items()):
+        if count < 1 or category in mapped_native:
+            continue
+        entry: dict[str, Any] = {"id": category, "markers": count}
+        if category in matches:
+            entry["curated"] = "transcribed"
+            entry["curated_rules"] = [
+                {"rule": rule, "checked": rule in checked}
+                for rule in sorted(matches[category])
+            ]
+        elif category in disclosed:
+            entry["curated"] = "unmodeled"
+        else:
+            entry["curated"] = "undisclosed" if complete else "unknown"
+        fired.append(entry)
+    return fired
+
+
 def compare_reports(
     curated: dict[str, Any],
     native: dict[str, Any],
     rule_mapping: list[dict[str, Any]],
+    *,
+    deck_rules: list[decks.DrcRule] | None = None,
 ) -> dict[str, Any]:
     """The ``comparison`` block for two finished reports on the same layout."""
     groups = [_compare_group(g, curated, native) for g in rule_mapping]
@@ -233,6 +297,9 @@ def compare_reports(
         ),
         "groups": groups,
         "unmapped": unmapped,
+        "native_fired": _native_fired(
+            curated, native.get("rule_counts", {}), mapped_native, deck_rules
+        ),
     }
     if state == STATE_NOT_COMPARABLE:
         # Issue #5720: say *which* not_comparable cause applies. Absent on
@@ -261,6 +328,7 @@ def run_drc_crosscheck(
     top: str | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
+    repeat: int | str | None = None,
     native_kwargs: dict[str, Any] | None = None,
     native_unavailable_reason: str | None = None,
     rule_mapping: list[dict[str, Any]] | None = None,
@@ -270,8 +338,10 @@ def run_drc_crosscheck(
     A curated-side :class:`DrcError` (bad file, unknown deck) propagates: the
     layout cannot be checked at all. A native-side failure is *reported* as
     ``comparison.state`` ``native_unavailable`` / ``engine_failed`` with the
-    native report ``null``.
+    native report ``null``. With ``repeat``, only the native deck repeats.
+    An invalid count is an input error before either engine runs.
     """
+    repeat = validated_repeat(repeat)
     curated = run_drc(
         path, deck_name, top=top, pdk_variant=pdk_variant, pdk_root=pdk_root
     )
@@ -289,13 +359,15 @@ def run_drc_crosscheck(
         failure = {"state": STATE_NATIVE_UNAVAILABLE, "message": message}
     else:
         try:
-            native = run_drc_klayout_engine(
+            native = run_drc_klayout_engine_repeated(
                 path,
                 native_deck_file,
                 top=top,
                 pdk_variant=pdk_variant,
                 pdk_root=pdk_root,
                 deck_name=deck_name,
+                repeat=repeat,
+                repeat_path="reports.native.repeat",
                 **(native_kwargs or {}),
             )
         except DrcError as exc:
@@ -312,7 +384,9 @@ def run_drc_crosscheck(
         identity = None
     else:
         identity = _check_identity(curated, native)
-        comparison = compare_reports(curated, native, mapping)
+        comparison = compare_reports(
+            curated, native, mapping, deck_rules=decks.get_deck(deck_name)
+        )
 
     return {
         "schema_version": 2,

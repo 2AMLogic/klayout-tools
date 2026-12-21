@@ -76,9 +76,11 @@ def _run(monkeypatch, curated, native, mapping=MAPPING, deck="sky130"):
         def boom(*a, **k):
             raise native
 
-        monkeypatch.setattr(cc, "run_drc_klayout_engine", boom)
+        monkeypatch.setattr(cc, "run_drc_klayout_engine_repeated", boom)
     else:
-        monkeypatch.setattr(cc, "run_drc_klayout_engine", lambda *a, **k: native)
+        monkeypatch.setattr(
+            cc, "run_drc_klayout_engine_repeated", lambda *a, **k: native
+        )
     return cc.run_drc_crosscheck("x.gds", deck, "native.drc", rule_mapping=mapping)
 
 
