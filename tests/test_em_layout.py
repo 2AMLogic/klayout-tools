@@ -154,6 +154,54 @@ def test_clipped_layers_and_labels_follow_stackup(request_file, monkeypatch):
     assert "passivation" in prepared.diagnostics[0]
 
 
+def test_layout_levels_follow_the_resolved_variants_metal_inventory(
+    tmp_path, monkeypatch
+):
+    """A three-metal `gf180mcuA` stackup has no `met4` level, so a labelled
+    Metal4 shape is not a conductor at all -- not a terminal, not in the
+    document -- where the family's five-metal table would have picked it up
+    (issue #10063). The real resolver runs here; nothing is monkeypatched."""
+    from klayout_tools import _em_layout
+
+    install = tmp_path / "pdks" / "gf180mcuA"
+    (install / "libs.tech").mkdir(parents=True)
+    (install / "libs.ref").mkdir()
+    monkeypatch.setenv("PDK_ROOT", str(install.parent))
+    monkeypatch.delenv("PDK", raising=False)
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    metal1, metal1_label = layout.layer(34, 0), layout.layer(34, 10)
+    for y, label in [(0, "BUS[0]"), (1000, "REF")]:
+        top.shapes(metal1).insert(kdb.Box(0, y, 2000, y + 400))
+        top.shapes(metal1_label).insert(kdb.Text(label, 1800, y + 200))
+    # Metal4, which gf180mcuA does not have: labelled, so it would surface
+    # as a third terminal "STRAY" if the stack still listed met4.
+    top.shapes(layout.layer(46, 0)).insert(kdb.Box(0, 3000, 2000, 3400))
+    top.shapes(layout.layer(46, 10)).insert(kdb.Text("STRAY", 1800, 3200))
+    layout.write(str(tmp_path / "stack.gds"))
+    request = {
+        "layout": "stack.gds",
+        "region": {"cell": "TOP"},
+        "stackup": "gf180mcuA",
+        "ground": ["REF"],
+    }
+    prepared = _em_layout.prepare_layout(request, str(tmp_path))
+
+    assert [terminal["name"] for terminal in prepared.terminals] == ["BUS[0]"]
+    names = {conductor["name"] for conductor in prepared.document["conductors"]}
+    assert names == {"met1"}
+    assert prepared.environment["stackup"] == "gf180mcuA"
+    stack = pdk_stackup.stackup("gf180mcuA")
+    assert [c["name"] for c in stack["conductors"]] == [
+        "met1",
+        "via1",
+        "met2",
+        "via2",
+        "met3",
+    ]
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
