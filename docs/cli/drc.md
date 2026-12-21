@@ -778,16 +778,25 @@ checkpoint becomes a `klt.drc.partial/1` artifact:
 - **Where.** Beside `-o`/`--output` as `<stem>.partial.json` (`-o r.json` →
   `r.partial.json`), else `klt-<job id>.partial.json` in the temp directory.
 - **How it is exposed.** The error is the one the job always raised -- same
-  message, `error.code` (`batch_job_failed` for the runner's own `timeout`,
-  exit 124; `batch_job_timeout` when the fleet stopped it) and exit `1` --
-  with a line naming the file appended to `error.message`, and, in the JSON
-  envelope, `error.partial_report` (the path) and `error.partial_rules`
-  (`completed`, `skipped`, `pending` counts and the `interrupted` rule id).
-  If the artifact cannot be written, `error.partial_report_error` says why;
-  the timeout is still reported.
-- **No rule finished yet** (the first rule is the slow one), no checkpoint
-  came back, or the engine is not `curated` (`klayout` and `both` write no
-  checkpoint): nothing is recovered and the error is the plain timeout.
+  message, `error.code` and exit `1` -- with a line naming the file appended
+  to `error.message`, and, in the JSON envelope, `error.partial_report` (the
+  path) and `error.partial_rules` (`completed`, `skipped`, `pending` counts
+  and the `interrupted` rule id). A stopped run reports `batch_job_timeout`
+  (`remote_state: timeout`, `remote_exit_code: 124`) whichever timer ended
+  it: the fleet harness files the runner's exit 124 under its own `timeout`
+  state. `error.partial_report_error` says why no artifact exists when one
+  was recovered but could not be written, or when the runner image predates
+  the checkpoint (below); the timeout is still reported.
+- **No rule finished yet** (the first rule is the slow one), or the engine is
+  not `curated` (`klayout` and `both` write no checkpoint): nothing is
+  recovered and the error is the plain timeout.
+- **The runner image predates the checkpoint.** The *runner* writes it, so a
+  batch image whose klt is older than 0.10.3 leaves none whatever the
+  client's version (the runner-version gate compares major.minor only; the
+  fleet's sim image was pinned at 0.10.0 on 2026-12-21). The error keeps the
+  timeout and appends `no partial results: the batch runner (klt <version>)
+  predates the per-rule checkpoint (klt 0.10.3); update the runner image`,
+  with the same text in `error.partial_report_error`.
 
 | Field | Meaning |
 |-------|---------|
@@ -823,11 +832,12 @@ runtime stays pending until it fits `--batch-timeout-s` (the
 which rules were slow).
 
 The artifact is rebuilt from the job's collected `outputs/`, nothing else. The
-runner's own `timeout` ends the job with a non-zero exit, and `outputs/` is
-collected from a failed job the same way its `stderr.log` already is. Whether
-a job the fleet itself terminated (`batch_job_timeout`) uploads `outputs/`
-first is the fleet harness's behaviour, not this verb's; a job that uploaded
-nothing has nothing to recover and reports the plain error.
+runner's own `timeout` ends the job with a non-zero exit, and the fleet
+harness uploads `outputs/` on every exit path through its exit trap -- after
+the runner's `timeout` and after the harness's own cap alike
+(`batch-fleet-harness.sh`, read 2026-12-21; two live jobs that day returned
+`report.json` and `stderr.log` from each stop). A job that uploaded nothing
+has nothing to recover and reports the plain error.
 
 ## Engine
 

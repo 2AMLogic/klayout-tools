@@ -3,8 +3,8 @@
 Runs the real runner-side `klt drc request.json` in-process through
 `test_drc_batch._ExecutingRunner`, with the runner's `timeout` simulated by an
 exception raised from inside the rule loop: nothing after it runs, so the job
-fails exit 124 with no `report.json` -- exactly what the fleet collects. The
-live fleet-watchdog run is a separate, operator-gated step.
+ends exit 124 -- which the fleet harness reports as its own `timeout` state --
+with no `report.json`. The live fleet-watchdog run is a separate step.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import drc, drc_batch, drc_checkpoint
+from klayout_tools import drc, drc_batch, drc_checkpoint, sim_batch
 from klayout_tools.cli import main
 from klayout_tools.decks import get_deck
 from test_drc_batch import _argv, _run
@@ -30,6 +30,9 @@ FINDING_RULE = DECK_ORDER.index("met1.width.1")
 AFTER_FINDING = FINDING_RULE + 1
 #: ... or in it (the interrupted rule is the one that carries the finding).
 IN_FINDING = FINDING_RULE
+#: A batch image pinned below the first release whose runner checkpoints.
+OLD_RUNNER = "0.10.0"
+CURRENT_RUNNER = ".".join(str(part) for part in drc_checkpoint.CHECKPOINT_MIN_RELEASE)
 
 
 class Killed(BaseException):
@@ -74,9 +77,11 @@ def test_timeout_after_a_rule_returns_a_readable_partial(
         _kill_after(patch, AFTER_FINDING)
         rc, error = _run(capsys, _batch(neg, "-o", str(out)))
 
-    # The command verdict is the job failure it always was.
+    # The command verdict is the job failure it always was: the fleet harness
+    # files the runner's exit 124 under its own `timeout` state.
     assert rc == 1
-    assert error["error"]["code"] == "batch_job_failed"
+    assert error["error"]["code"] == "batch_job_timeout"
+    assert error["error"]["remote_state"] == "timeout"
     assert error["error"]["remote_exit_code"] == 124
     assert error["error"]["message"].startswith("batch job klt-drc-")
     assert "no local fallback" in error["error"]["message"]
@@ -163,16 +168,41 @@ def test_continuation_covers_the_pending_rules_and_nothing_else(
 def test_timeout_before_any_rule_finishes_is_the_plain_timeout(
     repo, neg, killed_runner, capsys, monkeypatch
 ) -> None:
+    killed_runner.runner_version = CURRENT_RUNNER
     with monkeypatch.context() as patch:
         _kill_after(patch, 0)
         rc, error = _run(capsys, _batch(neg, "-o", str(repo / "report.json")))
 
     assert rc == 1
-    assert error["error"]["code"] == "batch_job_failed"
+    assert error["error"]["code"] == "batch_job_timeout"
+    assert error["error"]["remote_state"] == "timeout"
     assert error["error"]["remote_exit_code"] == 124
     assert not (repo / "report.partial.json").exists()
     assert not {"partial_report", "partial_rules"} & set(error["error"])
+    assert "partial_report_error" not in error["error"]
     assert "partial results" not in error["error"]["message"]
+
+
+@pytest.mark.parametrize("finished", [0, AFTER_FINDING])
+def test_a_runner_too_old_for_the_checkpoint_is_named(
+    repo, neg, killed_runner, capsys, monkeypatch, finished
+) -> None:
+    """The fleet's image predates the checkpoint: whatever finished, nothing
+    comes back, and the error says why instead of letting a current client
+    look broken."""
+    killed_runner.runner_version, killed_runner.checkpoint = OLD_RUNNER, False
+    with monkeypatch.context() as patch:
+        _kill_after(patch, finished)
+        rc, error = _run(capsys, _batch(neg, "-o", str(repo / "report.json")))
+
+    assert rc == 1 and error["error"]["code"] == "batch_job_timeout"
+    assert error["error"]["remote_exit_code"] == 124
+    assert not (repo / "report.partial.json").exists()
+    assert not {"partial_report", "partial_rules"} & set(error["error"])
+    why = error["error"]["partial_report_error"]
+    assert why == drc_checkpoint.predates_note(OLD_RUNNER)
+    assert f"klt {OLD_RUNNER}" in why and "update the runner image" in why
+    assert error["error"]["message"].endswith(f"no partial results: {why}")
 
 
 def test_without_output_the_partial_lands_in_the_temp_dir(
@@ -210,7 +240,7 @@ def test_unwritable_partial_path_reports_it_and_keeps_the_timeout(
     with monkeypatch.context() as patch:
         _kill_after(patch, AFTER_FINDING)
         rc, error = _run(capsys, _batch(neg, "-o", str(out)))
-    assert rc == 1 and error["error"]["code"] == "batch_job_failed"
+    assert rc == 1 and error["error"]["code"] == "batch_job_timeout"
     assert "partial_report" not in error["error"]
     assert "cannot write" in error["error"]["partial_report_error"]
 
@@ -235,6 +265,45 @@ def test_only_the_curated_engine_is_recovered(tmp_path, engine) -> None:
     enriched = recover(exc, str(collected), request, str(tmp_path), "j")
     assert enriched is not exc and enriched.code == "batch_job_failed"
     assert os.path.exists(enriched.details["partial_report"])
+
+
+@pytest.mark.parametrize("version", [OLD_RUNNER, "0.9.2"])
+def test_no_checkpoint_from_an_older_runner_is_explained(tmp_path, version) -> None:
+    """The runner writes no checkpoint before klt 0.10.3: its collected
+    identity is what tells that apart from a first rule still running."""
+    collected = tmp_path / "outputs"
+    collected.mkdir()
+    (collected / sim_batch.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
+        json.dumps({"runner_klt_version": version})
+    )
+    exc = drc_batch.DrcBatchError("boom", code="batch_job_timeout", job_id="j")
+    enriched = drc_batch._with_partial(
+        exc, str(collected), {"file": "x.gds"}, str(tmp_path), "j"
+    )
+    assert enriched is not exc and enriched.code == "batch_job_timeout"
+    assert enriched.details["partial_report_error"] == drc_checkpoint.predates_note(
+        version
+    )
+    assert str(enriched).startswith("boom\nno partial results: the batch runner")
+
+
+@pytest.mark.parametrize("identity", [None, CURRENT_RUNNER, "not-a-version"])
+def test_no_checkpoint_from_a_current_or_unknown_runner_is_unexplained(
+    tmp_path, identity
+) -> None:
+    collected = tmp_path / "outputs"
+    collected.mkdir()
+    if identity is not None:
+        (collected / sim_batch.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
+            json.dumps({"runner_klt_version": identity})
+        )
+    exc = drc_batch.DrcBatchError("boom", code="batch_job_failed", job_id="j")
+    assert (
+        drc_batch._with_partial(
+            exc, str(collected), {"file": "x.gds"}, str(tmp_path), "j"
+        )
+        is exc
+    )
 
 
 def test_job_command_exports_the_checkpoint_path(repo, fake, capsys) -> None:
