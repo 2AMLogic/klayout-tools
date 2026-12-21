@@ -235,3 +235,12 @@ def test_cli_no_layout_json(tmp_path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["file"] == {"path": None, "scope": "absent"}
     assert payload["obs_mode"] == "detailed"
+
+
+def test_no_layout_reports_zero_duplicate_shapes(tmp_path, monkeypatch):
+    """Issue #10113: the layout-free abstract synthesizes one port per
+    socket entry and merges each layer's OBS, so nothing is ever a repeated
+    statement -- the counter is present and ``0``."""
+    report, _lef, _ = _run_no_layout(tmp_path, monkeypatch)
+    assert report["duplicate_shapes_dropped"] == 0
+    assert report["obs_shape_count"] == sum(o["shape_count"] for o in report["obs"])

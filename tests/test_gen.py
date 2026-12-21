@@ -686,8 +686,7 @@ _SG13G2_DUMMY_LAYER = (99, 50)
 
 
 def test_list_generators_includes_all_four_phase2_families():
-    """`klt gen --list` must show every registered generator family (incl.
-    `pdk_cell`, #5290): the analog primitives, `bond_pad`, `esd_device`, ASAP7."""
+    """`klt gen --list` must show every registered generator family."""
     report = list_generators()
     names = {g["name"] for g in report["generators"]}
     assert names == {
@@ -706,6 +705,7 @@ def test_list_generators_includes_all_four_phase2_families():
         "well_island",
         "asap7_finfet",
         "asap7_tap",
+        "spiral_inductor",
     }
 
 

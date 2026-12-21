@@ -2168,7 +2168,7 @@ comparison was measured by `klt sim`"*.
 testbench set you supply **one command**, and `klt pex` runs it **twice**:
 
 ```sh
-klt pex 06-layout.gds --deck sky130 \
+klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
   --measure-command 'uv run python3 threshold_crossing_probe.py' \
   --reference-netlist 07-reference.spice \
   --format json
@@ -2201,10 +2201,38 @@ klt pex 06-layout.gds --deck sky130 \
   |---|---|
   | `KLT_PEX_SIDE` | `schematic` or `extracted`; `device-only` for the third run `--device-only-leg` adds (issue #4293) |
   | `KLT_PEX_NETLIST` | the same path passed as the final argument |
-  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), created before the command runs — for whatever decks/logs/raw files the harness wants to keep |
+  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), created before the command runs — for whatever decks/logs/raw files the harness wants to keep. `klt pex` keeps the command's own stderr there too, as `klt-measure-stderr.log`, a name klt reserves in this directory (issue #10124) |
   | `KLT_PEX_BACKEND` | the `--backend` value (`local`/`batch`/…), set **only** when `klt pex` was given `--backend`; the same value is also exported as `KLT_SIM_BACKEND` so a child `klt sim` obeys it. Absent otherwise — the host's inherited `$KLT_SIM_BACKEND` default applies unchanged |
   | `KLT_OUTDIR_LOCK_INHERIT` | the canonical path of `$KLT_PEX_ARTIFACTS_DIR`; a nested `klt` (e.g. `klt sim` on a request under that directory, default `-o`) treats that directory and its descendants as already owned by this run instead of failing with `outdir_locked` (additive, #3291) |
 
+- **The command's stderr is passed through and kept** (issue #10124):
+  - *Forwarded live.* Each line appears on `klt pex`'s own stderr as
+    `[<side>] <line>` while the command is still running, so a long run shows
+    its progress. A line ends at `\n`, `\r\n` or a lone `\r` (so `\r`
+    progress shows as it happens), and bytes that are not UTF-8 are shown as
+    U+FFFD. This copy is a courtesy rendering. If writing it fails (for
+    example, whatever reads `klt pex`'s stderr has gone away), forwarding
+    stops for the rest of that command, the log below is still written, and
+    the exit code is unaffected: a successful run still exits `0`.
+    On timeout, forwarding stops before klt reports the error, even if a
+    descendant of the command still has its stderr pipe open.
+  - *Kept verbatim.* The exact bytes the command wrote to stderr, with no
+    decoding or newline translation, are saved as
+    `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log` whether the command
+    succeeded or not. klt reserves that filename in the directory; a harness
+    keeps its own logs under other names. Each invocation rewrites the file,
+    so after a retry it holds the latest attempt's stderr only; a harness that
+    wants earlier attempts' output keeps its own copy. The file is a verbatim
+    capture: anything the harness prints (environment dumps, licence banners,
+    credentials) is written to disk under `--outdir`, so check it before
+    attaching that directory to a public issue. The error envelope carries no
+    more of it than the bounded tail below.
+  - *Stdout is untouched* — it carries the measurement document alone.
+  - *Under `--format json`, a failed run's stderr is the forwarded lines
+    followed by the error envelope*, not the envelope alone. Every forwarded
+    line starts with `[`, so the envelope is the trailing JSON object that
+    starts at column 0 (see [JSON contract → Error
+    shape](../json-contract.md#error-shape)).
 - **A non-zero exit, an unrunnable command, a timeout, or stdout that is not
   valid JSON is a hard error** (exit `1`), with a bounded tail of the
   command's own stderr in the message. An unmeasured leg is never quietly
@@ -2310,9 +2338,63 @@ differently can read `$KLT_PEX_BACKEND`.
 
 - The two legs run **sequentially**, so batch wall time is two grid
   submissions back to back.
-- Pass `klt sim -o` a path **outside** `$KLT_PEX_ARTIFACTS_DIR`: a child
-  `klt sim` writing under that tree hits `outdir_locked`
-  ([#3291](https://github.com/2AMLogic/klayout-tools/issues/3291)).
+- A child `klt sim` can write under `$KLT_PEX_ARTIFACTS_DIR` using the
+  inherited output-directory lock. Give each request its own directory
+  there to keep its simulator output separate.
+
+### Retrying an interrupted measurement grid
+
+Repeat the same `klt pex` command with the same `--outdir`. In the example
+above, run it again from the same working directory so `runs/threshold-grid`
+resolves to the same absolute path. Without `--outdir`, the root is
+`.klt/pex/` beside the layout. Give unrelated runs separate output roots,
+especially when several layouts share a directory.
+
+PEX starts the harness again for each leg it reaches. Each invocation gets
+the same absolute `KLT_PEX_ARTIFACTS_DIR` for that leg, including any files
+the harness saved before a failure. The directories are
+`<outdir>/measure/schematic/`, `<outdir>/measure/extracted/`, and, with
+`--device-only-leg`, `<outdir>/measure/device-only/`. The harness decides
+which requests it can reuse. `klt pex` rewrites its own
+`klt-measure-stderr.log` there on each invocation, so a failed attempt's
+stderr is replaced by the retry's. The native batch flags `--resume`,
+`--submit-only`, and `--attach` manage PEX's own testbench submissions.
+
+A Python harness can use the netlist contents and request inputs to name
+each checkpoint.
+
+```python
+import hashlib
+import json
+import os
+from pathlib import Path
+
+directory = Path(os.environ["KLT_PEX_ARTIFACTS_DIR"])
+netlist = Path(os.environ["KLT_PEX_NETLIST"])
+netlist_digest = hashlib.sha256(netlist.read_bytes()).hexdigest()
+
+
+def checkpoint_for(request, config):
+    inputs = [os.environ["KLT_PEX_SIDE"], netlist_digest, request, config]
+    encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return directory / (hashlib.sha256(encoded.encode()).hexdigest() + ".json")
+```
+
+1. Include the full request in the key (corner, stimulus, limits) and all
+   other inputs that affect the result in `config`, such as the harness and
+   simulator versions, seed, and content digests of included decks and model
+   files. A change to any of these gives that request a new filename.
+2. Load the checkpoint for the current key. Reuse it only if it parses and
+   contains a complete, valid result for the expected corner and measurement
+   names. Treat a missing, truncated, or invalid record as a request to run.
+3. After the request completes and its result validates, write the record to
+   a temporary file in the same directory, close it, then publish it with
+   `os.replace(temp_path, checkpoint)`. An interruption before the rename
+   leaves no partial result at the checkpoint filename.
+4. On success, print **one complete measurement document** for the leg,
+   combining reused and fresh results. This also applies when every request
+   was a cache hit. If a request cannot finish, exit nonzero. PEX reports
+   the command failure, and the completed checkpoints are ready for retry.
 
 ### Portability note: `.include`d files travel off-host
 

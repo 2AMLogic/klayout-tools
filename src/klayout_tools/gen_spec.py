@@ -10,6 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .gen_base import GenError
+
 
 @dataclass(frozen=True)
 class _GeneratorSpec:
@@ -36,3 +38,16 @@ class _GeneratorSpec:
     #: Flatten the PCell variant into the top cell (``asap7_finfet``: ``klt
     #: extract``'s FinFET path finds no devices in a hierarchical stream).
     flatten_output: bool = False
+
+    def describe_checked(
+        self, params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Report failures through the generator's public error contract."""
+        try:
+            return self.describe(params, dbu, pdk_info)
+        except GenError:
+            raise
+        except Exception as exc:
+            raise GenError(
+                f"generator '{self.name}': could not describe layout: {exc}"
+            ) from exc

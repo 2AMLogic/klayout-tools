@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
 import shlex
 import subprocess
+import threading
+import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, BinaryIO
 
 from . import output_lock
 from ._jsonnum import is_number
 from .pex_errors import PexError
+from .pex_measure_stderr import STDERR_LOG_NAME, StderrForwarder, tee_stderr
 
 _MEASUREMENT_STATUSES = ("pass", "fail", "error")
 
@@ -146,7 +150,13 @@ def run_measure_command(
     timeout_s: float,
     backend: str | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Run one netlist and return its normalized measurements and exit status."""
+    """Run one netlist and return its normalized measurements and exit status.
+
+    The command's stderr reaches this process's own stderr as it is written,
+    one ``[<side>] <line>`` per line, and is kept byte for byte as
+    ``<artifacts_dir>/klt-measure-stderr.log``; only a tail of it goes into an
+    error message (issue #10124, see :mod:`.pex_measure_stderr`).
+    """
     argv = [*command, netlist_path]
     command_label = shlex.join(command)
     os.makedirs(artifacts_dir, exist_ok=True)
@@ -163,46 +173,127 @@ def run_measure_command(
     env[output_lock.INHERIT_ENV] = output_lock.canonical_dir(artifacts_dir)
 
     try:
-        completed = subprocess.run(
+        proc = subprocess.Popen(
             argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=env,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) did not "
-            f"finish within {timeout_s:g}s -- raise the cap with "
-            "`--measure-timeout-s` if the harness is genuinely this slow"
-        ) from exc
     except OSError as exc:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) could not be "
             f"executed: {exc}"
         ) from exc
 
-    if completed.returncode != 0:
+    stdout: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    forward = StderrForwarder(side)
+    readers = [
+        threading.Thread(target=_read_all, args=(proc.stdout, stdout), daemon=True),
+        threading.Thread(
+            target=tee_stderr,
+            args=(
+                proc.stderr,
+                forward,
+                os.path.join(artifacts_dir, STDERR_LOG_NAME),
+                stderr_chunks,
+            ),
+            daemon=True,
+        ),
+    ]
+    for reader in readers:
+        reader.start()
+
+    try:
+        _wait_for(proc, readers, timeout_s=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        _stop_command(proc, readers[1], forward)
+        raise PexError(
+            f"--measure-command `{command_label}` ({side} side) did not "
+            f"finish within {timeout_s:g}s -- raise the cap with "
+            "`--measure-timeout-s` if the harness is genuinely this slow"
+        ) from exc
+    except BaseException:
+        _stop_command(proc, readers[1], forward)
+        raise
+
+    stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    if proc.returncode != 0:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) exited "
-            f"{completed.returncode}{_stderr_tail(completed.stderr)}"
+            f"{proc.returncode}{_stderr_tail(stderr)}"
         )
 
     try:
-        document = json.loads(completed.stdout)
+        document = json.loads(_as_text(b"".join(stdout)))
     except ValueError as exc:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) exited 0 but "
             f"its stdout is not valid JSON: {exc}"
-            f"{_stderr_tail(completed.stderr)}"
+            f"{_stderr_tail(stderr)}"
         ) from exc
 
     return (
         _normalize_measurement_document(
             document, side=side, command_label=command_label
         ),
-        completed.returncode,
+        proc.returncode,
     )
+
+
+def _stop_command(
+    proc: subprocess.Popen[bytes],
+    stderr_reader: threading.Thread,
+    forward: StderrForwarder,
+) -> None:
+    """Reap the command and finish forwarding before the caller emits an error.
+
+    Give the reader a short grace period to drain the killed child's pipe.
+    A descendant may still hold it open, so never wait for EOF indefinitely.
+    Even in that case, stop synchronizes with the last stderr write before
+    returning, so no reader can interleave progress with the error envelope
+    or be writing to sys.stderr at interpreter shutdown.
+    """
+    try:
+        proc.kill()
+        proc.wait()
+        stderr_reader.join(timeout=0.25)
+    finally:
+        forward.stop()
+
+
+def _wait_for(
+    proc: subprocess.Popen[bytes],
+    readers: list[threading.Thread],
+    *,
+    timeout_s: float,
+) -> None:
+    """Block until ``proc`` has exited and both of its pipes have closed.
+
+    The pipes are drained by ``readers``, so neither stream can stall the
+    child behind a full pipe buffer. As with ``subprocess.run``, the cap
+    covers the pipes closing as well as the exit: a grandchild that keeps
+    one open past ``timeout_s`` is a timeout too.
+    """
+    deadline = time.monotonic() + timeout_s
+    proc.wait(timeout=timeout_s)
+    for reader in readers:
+        reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        if reader.is_alive():
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+
+
+def _read_all(stream: BinaryIO, chunks: list[bytes]) -> None:
+    """Collect the whole of ``stream`` (a reader thread's target)."""
+    try:
+        chunks.append(stream.read())
+    finally:
+        stream.close()
+
+
+def _as_text(raw: bytes) -> str:
+    """Decode the command's stdout as ``text=True`` would have."""
+    return io.TextIOWrapper(io.BytesIO(raw)).read()
 
 
 def _stderr_tail(stderr: str | None, *, lines: int = 10) -> str:

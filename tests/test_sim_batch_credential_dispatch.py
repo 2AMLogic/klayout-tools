@@ -1,4 +1,4 @@
-"""Regressions for credential handling in sharded Batch dispatch."""
+"""Regressions for credential handling in Batch dispatch and collection."""
 
 from __future__ import annotations
 
@@ -9,14 +9,234 @@ from unittest.mock import Mock
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_resume, sim_batch_transport, sim_decks_split
-from test_sim_batch import _shard_resume_fixture, _unlaunch, _write_body, _write_request
+from klayout_tools import (
+    sim,
+    sim_batch_observer,
+    sim_batch_reattach,
+    sim_batch_resume,
+    sim_batch_transport,
+    sim_decks_split,
+)
+from klayout_tools import sim_batch as sb
+from test_sim_batch import (
+    _batch_request,
+    _FakeRunner,
+    _receipt_job_kwargs,
+    _shard_resume_fixture,
+    _sim_report,
+    _status,
+    _unlaunch,
+    _write_body,
+    _write_request,
+)
 from test_sim_batch_launch_credentials import (
     _install_recording_subprocess,
     _sharded_request,
 )
 from test_sim_decks_batch_split import _request as _deck_request
 from test_sim_decks_batch_split import _run as _run_decks
+
+_IMDS_STDERR = (
+    "aws: [ERROR]: Error when retrieving credentials from Ec2InstanceMetadata: "
+    "No credentials found in credential_source referenced in profile "
+    "batch-runner-submit"
+)
+
+
+def _fail_retrieval(runner, operation, count=1):
+    for _ in range(count):
+        runner.queue(operation, fake_completed(returncode=255, stderr=_IMDS_STDERR))
+
+
+@pytest.fixture
+def runner(monkeypatch):
+    fake = _FakeRunner()
+    monkeypatch.setattr(sb, "_run_subprocess", fake)
+    monkeypatch.setattr(sim_batch_transport, "sleep", fake.sleep)
+    return fake
+
+
+@pytest.mark.parametrize("operation", ["/inputs", "/job.json", "/outputs/"])
+def test_single_job_retries_only_the_failed_transfer(tmp_path, runner, operation):
+    runner.default = fake_completed(_status("done"))
+    runner.outputs = {"report.json": _sim_report()}
+    _fail_retrieval(runner, operation)
+    registered = []
+    observer = sim_batch_observer.JobObserver(
+        label=None, on_job=lambda job: registered.append((job, len(runner.calls)))
+    )
+    with sim_batch_observer.observe_batch_jobs(observer):
+        corners, _, remote = sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
+
+    assert corners[0]["status"] == "pass" and remote["state"] == "done"
+    first, second = runner.argvs_matching(operation)
+    assert first == second
+    assert first[1:5] == [
+        "--region",
+        "us-east-1",
+        "--profile",
+        sb.DEFAULT_BATCH_PROFILE,
+    ]
+    assert runner.sleeps == [1]
+    (launch,) = runner.argvs_matching("launch", "--apply")
+    assert launch[launch.index("--job") + 1] == "job-1"
+    launch_index = runner.calls.index(launch)
+    assert registered == [("job-1", launch_index)]
+    assert runner.calls[launch_index - 1] == runner.argvs_matching("/job.json")[-1]
+    assert launch_index < runner.calls.index(runner.argvs_matching("/outputs/")[0])
+
+
+@pytest.mark.parametrize("operation", ["/inputs", "/job.json"])
+def test_exhausted_upload_never_publishes_or_launches(tmp_path, runner, operation):
+    _fail_retrieval(runner, operation, 3)
+    registered = []
+    observer = sim_batch_observer.JobObserver(label=None, on_job=registered.append)
+    with (
+        sim_batch_observer.observe_batch_jobs(observer),
+        pytest.raises(sb.BatchError) as error,
+    ):
+        sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
+
+    assert error.value.code == sb.BATCH_LAUNCH_CREDENTIALS_CODE
+    assert len(runner.argvs_matching(operation)) == 3 and runner.sleeps == [1, 2]
+    assert not registered and not runner.argvs_matching("launch")
+    if operation == "/inputs":
+        assert not runner.argvs_matching("/job.json")
+    assert not (tmp_path / "artifacts" / sb.BATCH_RECEIPT_FILENAME).exists()
+
+
+@pytest.mark.parametrize(
+    "operation, code",
+    [
+        ("head-object", "batch_launch_credentials"),
+        ("/status.json", "batch_launch_credentials"),
+        ("/outputs/", "batch_collect_credentials"),
+    ],
+)
+def test_failed_reattach_cannot_authorize_a_replacement(
+    tmp_path, runner, operation, code
+):
+    runner.default = fake_completed(_status("done"))
+    _fail_retrieval(runner, operation, 3)
+    kwargs = _receipt_job_kwargs(
+        tmp_path, runner, attach=True, launch_if_unlaunched=True
+    )
+    with pytest.raises(sb.BatchError) as error:
+        sim_batch_reattach._try_reattach_job(
+            lambda: sb._run_batch_job(**kwargs), job_id="job-1"
+        )
+    assert error.value.code == code
+    assert not runner.argvs_matching("--apply") and not runner.argvs_matching("/inputs")
+
+
+def test_reattach_resubmission_notice_reports_the_download_failure(
+    tmp_path, runner, capsys
+):
+    runner.default = fake_completed(_status("done"))
+    runner.queue(
+        "/outputs/", fake_completed(returncode=1, stderr="NoSuchKey: lost outputs")
+    )
+    kwargs = _receipt_job_kwargs(tmp_path, runner, attach=True)
+    result = sim_batch_reattach._try_reattach_job(
+        lambda: sb._run_batch_job(**kwargs), job_id="job-1"
+    )
+    assert result is None
+    notice = capsys.readouterr().err.split("cannot re-attach batch job")[-1]
+    assert "job-1" in notice and "NoSuchKey: lost outputs" in notice
+    assert "submitting the request again" in notice and "--attach" not in notice
+
+
+@pytest.mark.parametrize("deck_list", [False, True], ids=["corners", "decks"])
+def test_failed_download_identifies_completed_job(
+    tmp_path, monkeypatch, runner, deck_list
+):
+    runner.default = fake_completed(_status("done"))
+    _fail_retrieval(runner, "/outputs/", 3)
+    monkeypatch.setattr(sb, "new_job_id", lambda: "job-1")
+    if deck_list:
+        request = _deck_request(tmp_path, count=1)
+    else:
+        _write_body(tmp_path)
+        request = _batch_request(tmp_path)
+    path = str(_write_request(tmp_path, request))
+    outdir = str(tmp_path / "out")
+    with pytest.raises(sim.SimError) as error:
+        sim.run_sim(path, artifacts_dir=outdir)
+    assert error.value.code == "batch_collect_credentials"
+    message = str(error.value)
+    assert (
+        "done" in message
+        and "klt sim <request> --backend batch --attach job-1" in message
+    )
+    assert "batch-runner-submit" not in message
+    assert len(runner.argvs_matching("--apply")) == 1
+    assert len(runner.argvs_matching("/outputs/")) == 3 and runner.sleeps == [1, 2]
+    runner.calls.clear()
+    if deck_list:
+        runner.queue("/inputs/request.json", fake_completed(json.dumps(request)))
+        report = json.dumps(
+            {"mode": "decks", "units": [{"id": "d0", "status": "pass"}]}
+        )
+    else:
+        report = _sim_report()
+    runner.outputs = {"report.json": report}
+    _fail_retrieval(runner, "/outputs/")
+    collected = sim.run_sim(path, attach_job_id="job-1", artifacts_dir=outdir)
+    units = collected["units"] if deck_list else collected["corners"]
+    assert [unit["status"] for unit in units] == ["pass"]
+    assert not runner.argvs_matching("--apply")
+    assert not runner.argvs_matching("/inputs", "--recursive")
+    first, second = runner.argvs_matching("/outputs/")
+    assert first == second
+
+
+@pytest.mark.parametrize(
+    "stderr, code",
+    [
+        ("The config profile (invalid) could not be found", "batch_launch_credentials"),
+        (
+            "CredentialRetrievalError: An error occurred (AccessDenied) when calling "
+            "the AssumeRole operation: Access Denied",
+            "batch_launch_credentials",
+        ),
+        ("An error occurred (AccessDenied) when calling the PutObject operation", None),
+        (
+            "CredentialRetrievalError: Error when retrieving credentials from "
+            "custom-process: /bin/sh: helper: command not found",
+            "batch_launch_credentials",
+        ),
+        (
+            "CredentialRetrievalError: An error occurred (UnauthorizedException) "
+            "when calling the GetRoleCredentials operation: Session is invalid",
+            "batch_launch_credentials",
+        ),
+    ],
+)
+def test_permanent_upload_failure_stops_immediately(tmp_path, runner, stderr, code):
+    runner.default = fake_completed(returncode=255, stderr=stderr)
+    with pytest.raises(sb.BatchError) as error:
+        sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
+    assert error.value.code == code
+    assert len(runner.calls) == 1 and runner.sleeps == []
+
+
+@pytest.mark.parametrize("operation", ["/inputs", "/job.json"])
+def test_upload_rechecks_admission_after_backoff(tmp_path, runner, operation):
+    from klayout_tools.sim_errors import ShardDispatchClosed
+
+    def admit():
+        if runner.sleeps:
+            raise ShardDispatchClosed("dispatch closed during backoff")
+
+    _fail_retrieval(runner, operation)
+    observer = sim_batch_observer.JobObserver(label=None, admit_dispatch=admit)
+    with (
+        sim_batch_observer.observe_batch_jobs(observer),
+        pytest.raises(ShardDispatchClosed),
+    ):
+        sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
+    assert len(runner.argvs_matching(operation)) == 1
+    assert not runner.argvs_matching("--apply")
 
 
 def test_resume_credential_failure_launches_only_the_recorded_job(
@@ -126,7 +346,7 @@ def test_metadata_operation_failures_keep_the_imds_diagnostic(stderr):
 )
 def test_resource_names_do_not_make_access_denied_a_credential_failure(uri):
     stderr = f"An error occurred (AccessDenied) when calling PutObject on {uri}"
-    assert sim_batch_transport._classify_upload_failure(stderr, 1) is None
+    assert sim_batch_transport._classify_credential_reason(stderr) is None
     assert sim_batch_transport._classify_launch_failure(stderr, 1) is None
 
 
@@ -160,7 +380,6 @@ def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
     )
     assert sim_batch_transport._classify_credential_reason(stderr) == expected
     code = "batch_launch_credentials" if expected else None
-    assert sim_batch_transport._classify_upload_failure(stderr, 1) == code
     assert sim_batch_transport._classify_launch_failure(stderr, 1) == code
 
 
@@ -168,6 +387,19 @@ def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
     ("stderr", "expected"),
     [
         ("fatal error: Unable to locate credentials", "unresolvable"),
+        (
+            "botocore.exceptions.CredentialRetrievalError: provider timed out",
+            "retrieval",
+        ),
+        (
+            "No credentials found in credential_source referenced in profile test",
+            "retrieval",
+        ),
+        (
+            "download failed: s3://example/job/report file to ./out/report file "
+            + _IMDS_STDERR,
+            "imds",
+        ),
         ("launch: botocore.exceptions.ProfileNotFound: staging", "profile"),
         ("aws: [ERROR]: The provided token has expired", "expired_or_invalid"),
         (
@@ -182,9 +414,15 @@ def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
         (
             "botocore.exceptions.CredentialRetrievalError: Error when retrieving "
             "credentials from custom-process: An error occurred (ExpiredToken)",
-            "unresolvable",
+            "expired_or_invalid",
         ),
         ("launch: cannot open /tmp/NoCredentialsError", None),
+        (
+            "An error occurred (UnauthorizedException) when calling "
+            "the GetObject operation",
+            None,
+        ),
+        ("helper: command not found", None),
     ],
 )
 def test_wrapped_aws_diagnostics(stderr, expected):

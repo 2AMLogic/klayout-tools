@@ -52,6 +52,7 @@ from .mos_array import _build_mos_array_pcell
 from .pdk_cell import _build_pdk_cell_pcell
 from .res_array import _build_res_array_pcell
 from .resistor_strip import _build_resistor_strip_pcell
+from .spiral_inductor import _build_spiral_inductor_pcell
 from .well_island import _build_well_island_pcell
 
 __all__ = [
@@ -70,5 +71,6 @@ __all__ = [
     "_build_pdk_cell_pcell",
     "_build_res_array_pcell",
     "_build_resistor_strip_pcell",
+    "_build_spiral_inductor_pcell",
     "_build_well_island_pcell",
 ]

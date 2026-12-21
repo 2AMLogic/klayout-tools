@@ -361,6 +361,10 @@ jobs:
             tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
             tests/test_mom_pypeec_cross_validation.py tests/test_mom_polygon_winding.py
+            tests/test_gen_spiral_inductor_mom.py tests/test_gen_spiral_inductor.py
+            src/klayout_tools/gen_spiral_inductor.py src/klayout_tools/gen_spiral_inductor_mom.py
+            src/klayout_tools/gen_spiral_inductor_model.py src/klayout_tools/gen_spiral_inductor_rules.py
+            src/klayout_tools/gen_spiral_inductor_spec.py src/klayout_tools/gen_pcells/spiral_inductor.py
             tests/test_sta.py tests/test_sta_corpus.py
             tests/test_yield.py tests/test_yield_campaign.py tests/test_yield_sensitivity.py
             tests/test_yield_sigma_scope.py tests/test_yield_sample_corners.py
@@ -438,6 +442,7 @@ jobs:
               tests/test_mom_peec_validation.py
               tests/test_mom_fullwave_validation.py
               tests/test_mom_polygon_winding.py
+              tests/test_gen_spiral_inductor_mom.py
             extension_module: klt_mom_native
             no_skip_message: "klt_mom_native did not install -- tests/test_mom.py would have skipped"
           - crate: yield

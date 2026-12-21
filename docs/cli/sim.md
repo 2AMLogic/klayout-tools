@@ -2161,6 +2161,22 @@ explicitly when you want a tighter bound. On overrun every unit is reported
 with a `batch_poll_timeout` diagnostic and `environment.remote.job_id`
 names the job, which may still be running on the fleet.
 
+When AWS reports a transient credential lookup or EC2 metadata failure, the
+batch client retries the same input upload, `job.json` upload, or output
+download up to twice. It waits 1 second before the second attempt and 2 seconds
+before the third. This applies to single jobs and deck lists even when
+`--wait-for-capacity` is unset. Launch requires both uploads to succeed.
+If a status read fails because of credentials, polling checks again at the next
+interval. The poll timeout and interrupted-job grace period continue to run.
+A credential failure from the provisioner itself stops the launch attempt
+because the fleet may have accepted it.
+
+If the fleet reports `done` and the download still fails, the error names the
+completed job. A credential failure at this stage has code
+`batch_collect_credentials`. Run `klt sim <request> --backend batch --attach
+<job_id>` with the original request to collect its outputs. For a split request,
+use its `batch-shards.json` path as the attach argument.
+
 While it waits, `klt sim` writes progress to **stderr only** (so
 `--format json` stdout is unchanged):
 
@@ -5766,9 +5782,9 @@ not just equivalent.
   subprocesses whenever those variables are unset or blank. Explicit caller
   values for either variable take precedence. Both commands pass an explicit
   `--profile` selected by the [`batch.profile` precedence rules](#batch-configuration-fields).
-  An identifiable AWS credential-resolution or IMDS failure during upload or launch
-  ends that shard's dispatch, including when `--resume` launches a previously
-  submitted corner shard. Each affected unit receives a
+  An AWS credential failure that persists through the upload retries, or
+  occurs during provisioner launch, ends that shard's dispatch.
+  Each affected unit receives a
   `batch_launch_credentials` diagnostic with a credential-free message
   (`status: "error"`, `engine_exit_code: null`, `runtime_s: 0.0`). The affected
   units remain outstanding for `--resume` while healthy siblings continue. Any
@@ -8229,6 +8245,55 @@ the numeric bounds used for that corner. Aggregate `measurements[].limits`
 retains the request declaration. Off-host jobs require a runner that supports
 supply-relative limits. Older runners cannot grade an object-valued bound.
 
+### Continuous swept parameters: `klt sim` is sampling-only
+
+Issue [#10125](https://github.com/2AMLogic/klayout-tools/issues/10125). For
+qualification over continuous corner or step parameters (a voltage, a
+temperature), `klt sim` is sampling-only. A swept `.meas` is reported at the
+sampled corner and step points and their Monte Carlo samples, with no
+interpolation across those axes. No request field and no report field returns
+an interval enclosure of a `.meas` over a parameter rectangle, a Lipschitz or
+`|dy/dx|` bound with a validity range, or a validated numerical error allowance.
+
+Within a single solve, reductions such as `crossings` and `.meas` cards using
+`AT=` or `WHEN` can linearly interpolate between the engine's own points.
+These estimates assume a linear response between the bracketing samples and
+provide no enclosure or bound on an unseen excursion between them. The
+[`measurements[].search`](#bisection--threshold-search-measurementssearch)
+form adaptively bisects a source or `.param` to a `tol` bracket, reporting
+`lo`, `hi` and `converged`. Locating a unique threshold assumes that the
+predicate is monotone, which `klt sim` does not verify. The bracket supplies
+no enclosure of the response over the parameter span.
+
+- **A "holds throughout the span" claim cannot be derived from `klt sim`
+  output alone.** Every sampled vertex passing, the largest observed secant,
+  a smooth plot or a passing midpoint does not bound an unseen interior peak:
+  between two adjacent samples the measurement can leave its limit however
+  fine the grid. A qualification plan that must hold over a continuous range
+  sources the enclosure — a bound on how far the measurement can move between
+  adjacent samples — from another tool, before the campaign runs, instead of
+  discovering the gap after the measurement budget is spent.
+- **[`measurements[].slope_band`](#local-slope-band-run-measurementsslope_band)
+  is not that enclosure.** It differentiates the solver's DC sweep by central
+  finite differences (one-sided at the endpoints) and takes the outermost
+  in-band **sample points** as the run's edges, with no edge interpolation.
+  The span it reports is a statement about the sampled grid: it neither
+  certifies the continuous in-band region between adjacent samples nor bounds
+  an interior slope excursion that no sample landed on.
+- **Tolerance refinement is empirical evidence, not an error bound.**
+  [`corners.options`](#corner-axes) sweeps an explicitly requested tolerance
+  ladder (including `reltol` and `abstol`) as a corner axis and echoes the
+  swept options on each corner; the separately invoked
+  [`--regrade`](#tightened-re-run-of-check-failing-points---regrade-issue-6778)
+  re-runs the selected check-failing units at the declared
+  `options.tightened_rerun` settings and records the effective settings and
+  both attempts. A difference between two such observations shows how far
+  that measurement moved under that one refinement. It is not a validated
+  bound on a measurement's numerical error, which remains unavailable here.
+  Print precision is a separate matter again: `measureprec` / `numdgt` change
+  only the digits ngspice prints, never solver accuracy — see
+  [Measurement output precision](#measurement-output-precision-measureprec--numdgt).
+
 ## Optional measurements (`measurements[].optional`)
 
 By default a `spice`/`expr` measurement that produces no value grades its
@@ -9005,9 +9070,14 @@ post-processing:
     anchor point whose slope is inside the closed band `[min_slope,
     max_slope]`. A second in-band region that does not contain the anchor is
     ignored.
-  - **Edges are the outermost in-band sample points — there is no
-    interpolation**, so the reported span never exceeds the true one by
-    construction. A finer sweep, not a second convention, buys resolution.
+  - **Edges are the outermost in-band sample points — there is no edge
+    interpolation**, so the span never reaches past a point the solver
+    actually sampled. That is a statement about the sampled grid, not a
+    certificate for the curve between samples: the slope is evaluated only at
+    the samples, so the reported span neither certifies the continuous
+    in-band region nor bounds an interior excursion that no sample landed on
+    (see [Continuous swept parameters](#continuous-swept-parameters-klt-sim-is-sampling-only)).
+    A finer sweep, not a second convention, buys resolution.
   - `*_lo` / `*_hi` are the smaller / larger of the two edge values, and
     `*_span = *_hi - *_lo`.
 - **Value.** `value` is the single scalar `report` names, graded against
@@ -13008,7 +13078,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `budget_exceeded`  | The corner never started: the sweep's own `options.wall_clock_budget_s` was exceeded first. See "Wall-clock budget, orphan safety, and resume" above. |
 | `orphaned`         | The corner never started: the launching process exited before its turn. See "Wall-clock budget, orphan safety, and resume" above. |
 | `lost_shard`       | The corner's `hosts > 1` shard never returned (Epic #375). A batch capacity refusal also carries `cause_code` (`batch_no_capacity` or `batch_concurrency_cap`), including after shard retry passes are exhausted. See "Fleet sharding" above. |
-| `batch_launch_credentials` | Issue [#9871](https://github.com/2AMLogic/klayout-tools/issues/9871). The corner's sharded `batch` job never started because AWS credential resolution or EC2 IMDS failed during S3 upload or provisioner launch. Distinct from `lost_shard`: the message names the failing stage and remedy without quoting raw credential-bearing stderr (`status: "error"`, `engine_exit_code: null`, `runtime_s: 0.0`), healthy sibling shards finish normally, and affected corners stay outstanding for `--resume`. See "Fleet sharding" above for the `AWS_METADATA_SERVICE_TIMEOUT` / `AWS_METADATA_SERVICE_NUM_ATTEMPTS` defaults (`10` / `10`) and caller override rules. |
+| `batch_launch_credentials` | AWS credential resolution failed during a batch upload, lookup, or provisioner launch. The message identifies the operation and gives recovery guidance. On a sharded run, healthy siblings can finish and affected corners stay outstanding for `--resume`. See “Waiting, job id, and re-attaching” for retry bounds and “Fleet sharding” for metadata settings. |
 | `batch_job_failed` | The corner never started, or its report was never written: the `batch` backend's fleet job reached a terminal `failed` state with an exit code outside `klt sim`'s own `0`/`3`/`4` (see "Batch backend" above). |
 | `batch_job_timeout` | The corner never completed: the `batch` job exceeded its own `timeout_seconds` on the fleet instance and was killed by 2am's harness. |
 | `all_units_at_timeout` | Report-level only (`environment.job_diagnostic`, never on a corner): every unit of a ≥2-unit run hit the time budget — see "Timeout-budget hint". |

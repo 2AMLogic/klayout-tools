@@ -58,6 +58,7 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_pdk,
+    sim_batch_transport,
     sim_decks,
     sim_decks_pool,
     sim_decks_recovery,
@@ -291,6 +292,7 @@ def collect(
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
+    shard_map: str | None = None,
 ) -> dict[str, Any]:
     """Poll and collect a deck job. Transport errors raise ``BatchError``.
     Failed or timed-out jobs return a recovered or synthesized report.
@@ -353,7 +355,10 @@ def collect(
         )
     else:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-            sim_batch.collect_outputs(config, job_id, collected)
+            with sim_batch_transport.collecting_outputs(
+                job_id, status.get("state"), shard_map or job_id
+            ):
+                sim_batch.collect_outputs(config, job_id, collected)
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
