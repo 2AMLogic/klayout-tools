@@ -2953,7 +2953,7 @@ The `inductor` object (present only for this generator):
 | `winding_area_um2`, `underpass_area_um2` | number | Drawn metal area of each (µm²). |
 | `inductance` | object | `method: "modified_wheeler"`, `value_nh`, `k1`, `k2`, `reference`, `assumptions[]`. |
 | `series_resistance` | object | `winding_sheet_resistance_ohm_per_sq`, `underpass_sheet_resistance_ohm_per_sq`, `winding_ohm`, `underpass_ohm`, `total_ohm`, `sheet_resistance_sources[]` (the tech LEFs read), `sheet_resistance_agrees[]`, `note`, `assumptions[]`. |
-| `mom` | object | Whether [`klt mom`](mom.md) with `compute_inductance: true` can solve this winding's L/R — see "Supported `klt mom` range" below. `compatible` (bool); `shortest_leg_um` (the shortest centreline leg, axis or 45°); `max_thickness_um` (`shortest_leg_um / 3`, the thickest film a stackup may give the winding metal); `thickness_um` (the winding metal's tech-LEF `THICKNESS`, the thickest reading, or `null` when the install declares none, in which case only the width enters the bar test); `width_deviation` (the largest relative width difference the solver measures, against its `0.01`); `issues[]` (one actionable sentence per failed test, empty when `compatible`). Each issue is also a top-level `warnings[]` entry. |
+| `mom` | object | Whether [`klt mom`](mom.md) with `compute_inductance: true` can solve this winding's L/R — see "Supported `klt mom` range" below. `compatible` (bool); `shortest_leg_um` (the shortest centreline leg, axis or 45°); `max_thickness_um` (`shortest_leg_um / 3`, the thickest film a stackup may give the winding metal); `thickness_um` (the larger of the curated stackup film thickness and any tech-LEF `THICKNESS` readings for the winding metal); `width_deviation` (the largest relative width difference the solver measures, against its `0.01`); `issues[]` (actionable explanations, empty when `compatible`). Each issue is also a top-level `warnings[]` entry. When the outline has a collapsed corner and can no longer be read as paired legs, `shortest_leg_um`, `max_thickness_um` and `width_deviation` are `null`. |
 
 #### Worked example: `klt mom` on a generated winding
 
@@ -3019,9 +3019,15 @@ DRC-clean and a valid layout) but carries a warning naming what to change:
 - **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
   winding metal as a second shape, which the solver refuses; solve the same
   request without the marker.
+- **Facing sides.** A tight octagon can have a corner whose inner edge
+  collapses to a point on the grid. The cleaned polygon has an unmatched
+  outer edge, so the winding remains drawable but cannot be decomposed into
+  constant-width legs by MoM. Increase `outer_diameter_um`, reduce `turns`
+  or `width_um`, or select `shape: square`.
 
-The tests are applied with the tech LEF's film thickness when the install
-declares one; a caller's stackup with a thicker film than
+The tests use the larger of the curated film thickness used by
+`stackup_from_pdk` and the install's tech-LEF film thickness readings; a
+caller's stackup with a thicker film than
 `inductor.mom.max_thickness_um` is refused even when `compatible` is true.
 
 ### `asap7_finfet` (ASAP7 FinFET nFET/pFET, issue #2762)

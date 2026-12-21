@@ -13,10 +13,16 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from helpers.drc_verdicts import assert_transcribed_rules_pass
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools.cli import main
+from klayout_tools.drc import run_drc
+from klayout_tools.gen import GENERATOR_SPECS
 from klayout_tools.gen_spiral_inductor import SHAPES
 from klayout_tools.gen_spiral_inductor_mom import (
     MIN_BAR_ASPECT_RATIO,
@@ -38,17 +44,23 @@ _BAR_EDGE = [(111.275, False), (111.28, True)]
 _WIDTH_EDGE = [(0.63, False), (0.64, True)]
 
 #: The winding layer and a representative film thickness (um) per level.
-_FILMS = {6: ("72/20", 1.26), 2: ("68/20", 0.36)}
+_FILMS = {
+    ("sky130A", 6): ("72/20", 1.26),
+    ("sky130A", 2): ("68/20", 0.36),
+    ("sky130A", 4): ("70/20", 0.845),
+    ("gf180mcuD", 3): ("42/0", 0.55),
+    ("gf180mcuD", 5): ("81/0", 1.0025),
+}
 
 
-def _solve(tmp_path, gds, level):
+def _solve(tmp_path, gds, level, variant="sky130A"):
     pytest.importorskip(
         "klt_mom_native",
         reason="klt_mom_native is not built -- run `uv sync --extra dev --group mom`",
     )
     from klayout_tools.mom import MomError, run_mom
 
-    layer, thickness = _FILMS[level]
+    layer, thickness = _FILMS[variant, level]
     spec = tmp_path / "winding.mom.json"
     spec.write_text(
         json.dumps(
@@ -153,10 +165,116 @@ def test_recognition_marker_is_outside_the_range(tmp_path, pdk_root):
     assert "recognition_marker false" in report["warnings"][0]
 
 
+@pytest.mark.parametrize(
+    ("variant", "deck", "level", "spacing", "diameter"),
+    [
+        ("sky130A", "sky130", 4, 0.3, 40.755),
+        ("gf180mcuD", "gf180mcu", 3, 0.4, 41.755),
+    ],
+)
+def test_collapsed_octagonal_miters_report_incompatible(
+    tmp_path, pdk_root, capsys, variant, deck, level, spacing, diameter
+):
+    gds = str(tmp_path / "tight.gds")
+    params = {
+        "shape": "octagonal",
+        "winding_metal": level,
+        "width_um": 3.0,
+        "spacing_um": spacing,
+        "turns": 5.5,
+        "outer_diameter_um": diameter,
+    }
+    assert (
+        main(
+            [
+                "gen",
+                "spiral_inductor",
+                "--pdk",
+                variant,
+                "--pdk-root",
+                str(pdk_root),
+                "--params",
+                json.dumps(params),
+                "-o",
+                gds,
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["schema_version"] == 1
+    mom = report["inductor"]["mom"]
+    assert mom["compatible"] is False
+    assert mom["shortest_leg_um"] is None
+    assert mom["max_thickness_um"] is None
+    assert mom["width_deviation"] is None
+    assert "corner collapses" in report["warnings"][0]
+    assert_transcribed_rules_pass(run_drc(gds, deck))
+    _assert_agrees(report, _solve(tmp_path, gds, level, variant))
+
+
+def test_describe_failure_preserves_existing_output(
+    tmp_path, pdk_root, capsys, monkeypatch
+):
+    _, gds = _gen(tmp_path, pdk_root)
+    previous = Path(gds).read_bytes()
+
+    def broken_describe(*args):
+        raise ZeroDivisionError("injected description failure")
+
+    spec = GENERATOR_SPECS["spiral_inductor"]
+    monkeypatch.setitem(
+        GENERATOR_SPECS, spec.name, replace(spec, describe=broken_describe)
+    )
+    assert (
+        main(
+            [
+                "gen",
+                spec.name,
+                "--pdk",
+                "sky130A",
+                "--pdk-root",
+                str(pdk_root),
+                "-o",
+                gds,
+                "--format",
+                "json",
+            ]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)
+    assert error["schema_version"] == 1
+    assert error["error"]["command"] == "gen"
+    assert "injected description failure" in error["error"]["message"]
+    assert Path(gds).read_bytes() == previous
+
+
+def test_bar_test_uses_curated_film_when_lef_is_absent(tmp_path, pdk_root):
+    report, gds = _gen(
+        tmp_path,
+        pdk_root,
+        "gf180mcuD",
+        width_um=0.83,
+        spacing_um=0.3,
+        turns=1.0,
+        outer_diameter_um=4.455,
+    )
+    mom = report["inductor"]["mom"]
+    assert mom["thickness_um"] == pytest.approx(1.0025)
+    assert mom["max_thickness_um"] < mom["thickness_um"]
+    assert mom["compatible"] is False
+    _assert_agrees(report, _solve(tmp_path, gds, 5, "gf180mcuD"))
+
+
 def test_bar_test_reads_the_winding_film_thickness(tmp_path, pdk_root):
     report, _ = _gen(tmp_path, pdk_root, shape="octagonal", turns=2.75)
     mom = report["inductor"]["mom"]
-    assert mom["thickness_um"] is None
+    assert mom["thickness_um"] == pytest.approx(1.26)
     assert mom["max_thickness_um"] == pytest.approx(
         mom["shortest_leg_um"] / MIN_BAR_ASPECT_RATIO
     )

@@ -3180,8 +3180,6 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
         spec, cell_name, resolved_params, pdk_info
     )
 
-    write_layout(layout, output_path, GenError)
-
     dbu = layout.dbu
     bbox = top_cell.bbox()
     bbox_um = {
@@ -3191,11 +3189,11 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
         "y1": bbox.top * dbu,
     }
 
-    described = spec.describe(resolved_params, dbu, pdk_info)
+    described = spec.describe_checked(resolved_params, dbu, pdk_info)
     if length_snap is not None:
         _res_array_apply_snap_report(described, length_snap)
 
-    return {
+    report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generator": generator_name,
         "cell_name": cell_name,
@@ -3220,6 +3218,8 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
         # stream, so `deck`/`input` are both `None` here.
         "provenance": build_provenance(pdk=pdk_info),
     }
+    write_layout(layout, output_path, GenError)
+    return report
 
 
 # --------------------------------------------------------------------------- #

@@ -45,13 +45,22 @@ _MARGIN = 1e-6
 _SQRT2 = math.sqrt(2.0)
 
 
-def _legs(outline: list[Point]) -> list[tuple[float, float, float, bool]]:
+def _legs(outline: list[Point]) -> list[tuple[float, float, float, bool]] | None:
     """``(length, width, width deviation, diagonal)`` of every leg of a
-    constant-width trace outline as the solver decomposes it."""
-    m = len(outline)
+    constant-width trace outline as the solver decomposes it.
+
+    When an inner octagonal miter collapses on the grid, KLayout and the
+    solver remove its coincident vertices. The corresponding outer edge
+    survives, so the two sides no longer have matching legs. The generator
+    still draws a valid polygon, but there is no paired trace to measure.
+    """
+    cleaned = [point for i, point in enumerate(outline) if point != outline[i - 1]]
+    if len(cleaned) != len(outline):
+        return None
+    m = len(cleaned)
     n = (m - 2) // 2
-    p = [outline[k] for k in range(n + 1)]
-    q = [outline[m - 1 - k] for k in range(n + 1)]
+    p = cleaned[: n + 1]
+    q = cleaned[n + 1 :][::-1]
     legs = []
     for k in range(n):
         a0, a1, b0, b1 = p[k], p[k + 1], q[k + 1], q[k]
@@ -60,6 +69,8 @@ def _legs(outline: list[Point]) -> list[tuple[float, float, float, bool]]:
         ux, uy = ex / span, ey / span
         w0 = abs(ux * (b0[1] - a0[1]) - uy * (b0[0] - a0[0]))
         w1 = abs(ux * (b1[1] - a1[1]) - uy * (b1[0] - a1[0]))
+        if min(w0, w1) <= 0.0:
+            return None
         start = ((a0[0] + b1[0]) / 2.0, (a0[1] + b1[1]) / 2.0)
         end = ((a1[0] + b0[0]) / 2.0, (a1[1] + b0[1]) / 2.0)
         legs.append(
@@ -96,15 +107,21 @@ def min_octagonal_width_um(width_um: float, grid_um: float) -> float:
     return round(width / step) * step
 
 
-def film_thickness_um(libs_ref: str | None, lef_layer: str) -> float | None:
-    """The thickest ``THICKNESS`` any of a resolved install's tech LEFs
-    declares for routing layer ``lef_layer`` (the pessimistic reading for
-    the bar test), or ``None`` when none does."""
+def film_thickness_um(pdk_info: dict[str, Any], lef_layer: str) -> float:
+    """The larger of the curated film used by ``stackup_from_pdk`` and any
+    ``THICKNESS`` a resolved install's tech LEFs declare for the layer."""
     from .gen_spiral_inductor_model import tech_lefs
     from .lef_header import parse_lef_header
+    from .pdk_stackup import stackup
 
-    readings: list[float] = []
-    for path in tech_lefs(libs_ref):
+    resolved = stackup(variant=pdk_info["variant"], root=pdk_info["root"])
+    curated = next(
+        layer["curated_thickness_um"]
+        for layer in resolved["conductors"]
+        if layer["lef_layer"] == lef_layer
+    )
+    readings: list[float] = [curated]
+    for path in tech_lefs(pdk_info["assets"].get("libs_ref")):
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
                 text = handle.read()
@@ -115,38 +132,48 @@ def film_thickness_um(libs_ref: str | None, lef_layer: str) -> float | None:
             for layer in parse_lef_header(text)["layers"]
             if layer["name"] == lef_layer and layer["thickness_um"] is not None
         )
-    return max(readings, default=None)
+    return max(readings)
 
 
 def mom_report(
     params: dict[str, Any],
     layout: dict[str, Any],
     grid_um: float,
-    thickness_um: float | None,
+    thickness_um: float,
 ) -> dict[str, Any]:
     """The ``inductor.mom`` block: whether ``klt mom`` can solve this
     winding's L/R, the margins it is judged by, and an actionable ``issues``
-    entry for each test it fails. ``thickness_um`` is the winding metal's
-    film thickness when the install declares one, else ``None`` (the bar
-    test then uses the width alone and ``max_thickness_um`` bounds the
-    thickness a caller's stackup may give the winding)."""
+    entry for each test it fails. ``thickness_um`` is the larger of the
+    curated film and the install's declared film thickness readings."""
     width = float(params["width_um"])
     legs = _legs(layout["winding"])
+    if legs is None:
+        return {
+            "compatible": False,
+            "shortest_leg_um": None,
+            "max_thickness_um": None,
+            "thickness_um": thickness_um,
+            "width_deviation": None,
+            "issues": [
+                "a corner collapses on the manufacturing grid, so the cleaned "
+                "outline does not have two facing sides for klt mom; use a "
+                "larger outer_diameter_um, fewer turns, a narrower width_um "
+                "or shape 'square'"
+            ],
+        }
     shortest = min(length for length, *_ in legs)
     first = legs[0][1]
     deviation = max(
         max(spread / leg_width, abs(leg_width - first) / first)
         for _, leg_width, spread, _ in legs
     )
-    film_um = thickness_um or 0.0
     short, length, leg_width, diagonal = max(
-        (MIN_BAR_ASPECT_RATIO * max(w, film_um) - span, span, w, slanted)
+        (MIN_BAR_ASPECT_RATIO * max(w, thickness_um) - span, span, w, slanted)
         for span, w, _, slanted in legs
     )
     issues = []
     if short > -_MARGIN:
         kind = "45-degree corner leg" if diagonal else "leg"
-        film = f" and film thickness {thickness_um:g} um" if thickness_um else ""
         fix = (
             "a larger outer_diameter_um, fewer turns or a narrower width_um "
             "(the corner legs grow with the innermost turn), or shape 'square'"
@@ -155,7 +182,8 @@ def mom_report(
         )
         issues.append(
             f"a {kind} is {length:.4f} um long, under {MIN_BAR_ASPECT_RATIO:g}x "
-            f"the larger of its width {leg_width:.4f} um{film}, so klt mom refuses "
+            f"the larger of its width {leg_width:.4f} um and film thickness "
+            f"{thickness_um:g} um, so klt mom refuses "
             f"it as not bar-shaped; use {fix}"
         )
     if deviation > WIDTH_TOL - _MARGIN:

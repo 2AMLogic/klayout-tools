@@ -197,7 +197,7 @@ def spiral_inductor_describe(
     inductor = inductor_report(
         params, layout, rules, family, winding, underpass, libs_ref
     )
-    thickness = film_thickness_um(libs_ref, lef_metal_names(family)[winding - 1])
+    thickness = film_thickness_um(pdk_info, lef_metal_names(family)[winding - 1])
     inductor["mom"] = mom_report(params, layout, rules.grid_um, thickness)
     return {
         "device_count": 1,
