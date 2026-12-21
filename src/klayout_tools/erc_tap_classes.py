@@ -34,7 +34,7 @@ from .coverage import work_id
 from .erc_ties import _declared_same_net_pairs, _same_net_group_ids
 
 #: The stable ``erc_coverage.tap_class_coverage[].reason`` for a well whose
-#: tap sites reach two or more declared ``nets[]`` entries that are not
+#: tap sites reach two or more label-resolved ``nets[]`` entries that are not
 #: ``same_net_as`` aliases of one another. On a genuinely single-class tap
 #: layer every tap in a well lands on the one rail that well is tied to, so
 #: two rails in one well mean two tap classes -- or a short through the well;
@@ -109,28 +109,18 @@ def _deck_tap_roles(tie: dict[str, Any], deck: Any) -> dict[str, Any] | None:
     return {"intended": intended, "foreign": foreign}
 
 
-def _selector_region(layout: Any, top_cell: Any, layers: Any, intersect: bool) -> Any:
-    """The region a spec selector's layer list marks: the conjunction for
-    ``tap_requires`` (an implant *and* another marker is one class), the
-    union for ``tap_excludes`` (the whole set the entry keeps out)."""
-    import klayout.db as kdb
-
-    region = kdb.Region()
-    for index, layer in enumerate(sorted(layers)):
-        part = _region(layout, top_cell, layer)
-        if index == 0:
-            region = part
-        elif intersect:
-            region &= part
-        else:
-            region += part
-    return region
-
-
 # A predicate is an unordered set of marker layers and whether all must match.
-# A singleton always uses False because its union and intersection coincide.
-_Predicate = tuple[frozenset[tuple[int, int]], bool]
+_Layer = tuple[int, int]
+_Predicate = tuple[frozenset[_Layer], bool]
 _Descriptors = dict[_Predicate, dict[str, Any]]
+
+
+def _required_region(markers: dict[_Layer, Any], layers: frozenset[_Layer]) -> Any:
+    first, *remaining = sorted(layers)
+    region = markers[first]
+    for layer in remaining:
+        region = region & markers[layer]
+    return region
 
 
 def _spec_tap_classes(
@@ -149,9 +139,31 @@ def _spec_tap_classes(
     return classes
 
 
+def _observed_classes(
+    descriptors: _Descriptors,
+    marker_hits: set[_Layer],
+    required_hits: set[frozenset[_Layer]],
+) -> list[dict[str, Any]]:
+    """Keep one representative per set of markers supporting a match.
+
+    Each matched requirement uses its full intersection. An exclusion can
+    match through any of its layers, so only the observed alternatives
+    distinguish it from another selector.
+    """
+    observed: dict[frozenset[_Layer], dict[str, Any]] = {}
+    for (layers, intersect), descriptor in descriptors.items():
+        if intersect and layers not in required_hits:
+            continue
+        evidence = layers if intersect else layers & marker_hits
+        if evidence:
+            observed.setdefault(evidence, descriptor)
+    return list(observed.values())
+
+
 @dataclass
 class _TapClasses:
-    regions: dict[_Predicate, Any]
+    markers: dict[_Layer, Any]
+    requirements: dict[frozenset[_Layer], Any]
     spec: _Descriptors
     combined: _Descriptors
     roles: dict[str, Any]
@@ -162,18 +174,23 @@ class _TapClasses:
         A polygon intersection excludes edge touches and retains triangles
         whose area in integer database units would round down to zero.
         """
-        hits = {
-            key
-            for key, region in self.regions.items()
+        marker_hits = {
+            layer
+            for layer, region in self.markers.items()
             if not (sites & region).is_empty()
         }
-        combined = [desc for key, desc in self.combined.items() if key in hits]
+        required_hits = {
+            layers
+            for layers, region in self.requirements.items()
+            if not (sites & region).is_empty()
+        }
+        combined = _observed_classes(self.combined, marker_hits, required_hits)
         foreign = self.roles.get("foreign") in combined
         if len(combined) >= 2:
             return combined, foreign
         # Distinct spec predicates can also identify classes on their own,
         # even when both refine the same implant named by the deck.
-        return [desc for key, desc in self.spec.items() if key in hits], foreign
+        return _observed_classes(self.spec, marker_hits, required_hits), foreign
 
 
 def _known_tap_classes(
@@ -202,20 +219,22 @@ def _known_tap_classes(
         if independent and (not intersect or independent == layers):
             combined.setdefault((independent, intersect), descriptor)
 
-    regions = {
-        key: _selector_region(layout, top_cell, *key)
-        for key in spec.keys() | combined.keys()
+    predicates = spec.keys() | combined.keys()
+    layers_used = {layer for layers, _ in predicates for layer in layers}
+    markers = {layer: _region(layout, top_cell, layer) for layer in layers_used}
+    requirements = {
+        layers: _required_region(markers, layers)
+        for layers, intersect in predicates
+        if intersect
     }
-    return _TapClasses(regions, spec, combined, roles)
+    return _TapClasses(markers, requirements, spec, combined, roles)
 
 
 def _tap_nets(
     l2n: Any, circuit: Any, tie: dict[str, Any], groups: dict[str, int]
 ) -> list[tuple[set[str], Any, Any]]:
-    """Per net with polygons on this tie's tap layer: the declared ``nets[]``
-    names it carries, its merged tap polygons and their bbox. A net no
-    declared name labels is left out -- it cannot be evidence of two
-    *declared* nets -- as is one with no tap polygon at all."""
+    """Per labelled net on this tie's tap layer: its eligible declared
+    names, merged tap polygons and bbox."""
     nets: list[tuple[set[str], Any, Any]] = []
     for net in circuit.each_net():
         if net.cluster_id == 0:
@@ -324,7 +343,7 @@ def _tap_class_coverage(
       every ``tap_requires``/``tap_excludes`` set a ``ties[]`` entry declares
       on the same ``tap_layer`` (:func:`_known_tap_classes`). Only layers the
       deck or the spec names as tap-class markers are ever looked at.
-    - ``distinct_nets`` -- the sites reach two or more declared ``nets[]``
+    - ``distinct_nets`` -- the sites reach two or more label-resolved ``nets[]``
       entries that are not ``same_net_as`` aliases of one another.
 
     **What is deliberately not inferred.** Nothing is read from an arbitrary
@@ -339,7 +358,9 @@ def _tap_class_coverage(
     """
     import klayout.db as kdb
 
-    groups = _same_net_group_ids(nets_decl, _declared_same_net_pairs(nets_decl))
+    # Extractor-global declarations are resolved by the extractor itself.
+    label_nets = [decl for decl in nets_decl if not decl["extractor_global"]]
+    groups = _same_net_group_ids(label_nets, _declared_same_net_pairs(label_nets))
     entries: list[dict[str, Any]] = []
     for tie in tie_layers:
         if tie["name"] in degenerate_ties or not _relies_on_dedicated_tap(tie):

@@ -221,3 +221,26 @@ def test_compound_selector_sharing_a_deck_implant(
         ],
     )
     assert _disclosed(report) == ([expected] if disclosed else [])
+
+
+@pytest.mark.parametrize("deck", [None, "gf180mcu"])
+@pytest.mark.parametrize("extra_marker", [False, True])
+def test_selector_union_needs_an_independent_observed_marker(
+    tmp_path, deck, extra_marker
+):
+    stream = _Stream()
+    stream.well(0, 0, 6, 6)
+    implants = (NPLUS, (61, 0)) if extra_marker else (NPLUS,)
+    stream.tap(1, 1, 3, 3, "VDD", implants=implants)
+    ties = [
+        _tie("VDD"),
+        _tie("VDD", name="exclude_either", tap_excludes=["32/0", "61/0"]),
+        _tie("VDD", name="require_nplus", tap_requires=["32/0"]),
+    ]
+
+    report = _run(tmp_path, "selector_union", stream, ties, deck=deck)
+
+    assert report["erc_coverage"]["skipped"] == []
+    assert [
+        entry["reason"] for entry in _disclosed(report) if entry["id"] == TIE_ID
+    ] == (["distinct_tap_classes"] if extra_marker else [])

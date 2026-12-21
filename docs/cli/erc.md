@@ -1513,7 +1513,7 @@ well polygon (`well_bbox`) and the triggering evidence:
 |---|---|---|
 | `foreign_tap_class` | overlap the implant class the extraction deck says is foreign inside a well of this kind | `intended_tap_class`, `foreign_tap_class` |
 | `distinct_tap_classes` | overlap two or more *known* tap classes | `tap_classes` |
-| `distinct_nets` | reach two or more declared `nets[]` entries that are not `same_net_as` aliases of one another | `nets` |
+| `distinct_nets` | reach labels for two or more declared `nets[]` entries, excluding `extractor_global` declarations and counting each `same_net_as` group once | `nets` |
 
 A known class is named by where the tool learned it:
 `{"source": "deck", "marker": "tap_pplus", "layers": ["31/0"]}`, or
@@ -1555,8 +1555,10 @@ is being told which class the well *should* carry.
   `tap_excludes` set the class it keeps out (the union of its layers).
   The check uses these selectors even when a deck names only one implant.
   If the well contains both that implant and an independent spec marker,
-  the disclosure names both. Repeating the same marker in the deck or
-  another selector counts it once.
+  the disclosure names both. A `tap_excludes` union contributes evidence
+  from the layers that overlap the well's tap sites. Selectors supported
+  by the same observed marker set count once, including when a deck
+  names the same marker.
 
 **What is deliberately not inferred.** Nothing is read from an arbitrary
 stream layer or from a tie's *name*. With no applicable deck and no
@@ -4101,8 +4103,9 @@ any other checked, non-degenerate tie:
   `foreign_tap_class` name both, `null` where the deck declares no such
   implant), `distinct_tap_classes` (the sites overlap
   two or more known classes; `tap_classes` lists them) or `distinct_nets`
-  (the sites reach two or more declared `nets[]` entries that are not
-  `same_net_as` aliases; `nets`). A known class is `{"source": "deck",
+  (the sites reach labels for two or more declared `nets[]` entries,
+  excluding `extractor_global` declarations and counting each
+  `same_net_as` group once; `nets`). A known class is `{"source": "deck",
   "marker": "tap_nplus" | "tap_pplus", "layers": [...]}` or `{"source":
   "spec", "marker": "tap_requires" | "tap_excludes", "tie": ...,
   "layers": [...]}`. Pure disclosure, exactly like

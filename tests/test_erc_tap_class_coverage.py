@@ -334,6 +334,24 @@ def test_taps_reaching_two_declared_nets_are_disclosed_without_a_deck(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("extractor_global", [False, True])
+def test_distinct_nets_only_counts_label_resolved_nets(tmp_path, extractor_global):
+    stream = _Stream()
+    stream.well(0, 0, 12, 6)
+    stream.tap(1, 1, 3, 3, "VDD", implants=(NPLUS,))
+    stream.tap(5, 1, 7, 3, "SUB", implants=(NPLUS,))
+    nets = [{"name": "VDD"}, {"name": "SUB", "extractor_global": extractor_global}]
+
+    report = _run(tmp_path, "label_resolution", stream, [_tie("VDD")], nets=nets)
+
+    expected = _entry(WIDE_WELL, "distinct_nets", nets=["SUB", "VDD"])
+    assert _disclosed(report) == ([] if extractor_global else [expected])
+    sub_id = 'erc.net_connectivity:["SUB"]'
+    global_entry = {"id": sub_id, "reason": "extractor_global_net"}
+    assert (global_entry in report["erc_coverage"]["inapplicable"]) == extractor_global
+    assert (sub_id in report["erc_coverage"]["checked"]) == (not extractor_global)
+
+
 @pytest.mark.parametrize(
     ("second", "nets"),
     [
