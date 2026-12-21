@@ -248,29 +248,28 @@ def _in_flight_together(log: Path, run_ids: set[int]) -> None:
     assert max(starts) < min(ends)
 
 
-def test_get_many_keeps_path_order_whatever_order_the_calls_complete(
-    tmp_path: Path,
-) -> None:
-    """Four slow reads go out together and four fast ones follow; the
-    results still come back in request order, with the one unreadable
-    path's `FetchError` in its own slot rather than failing the batch."""
-    slow = [_jobs_path(i) for i in range(4)]
-    fast = [_jobs_path(i) for i in range(4, 8)]
-    gh, _, log = _fake_gh(
-        tmp_path,
-        {path: {"path": path} for path in [*slow, *fast]},
-        slow=slow,
-        fail=[fast[0]],
-        fail_once=[],
-    )
-    results = get_many(GhClient(str(gh), 30, 40, retry_sleep=0), [*slow, *fast])
-    assert [r for r in results if not isinstance(r, FetchError)] == [
-        {"path": path} for path in [*slow, *fast[1:]]
-    ]
-    assert isinstance(results[4], FetchError)
-    assert "HTTP 404" in str(results[4])
-    lines = log.read_text().splitlines()
-    assert [line.split()[0] for line in lines[:4]] == ["start"] * 4
+def test_get_many_keeps_path_order_whatever_order_the_calls_complete() -> None:
+    last_started = threading.Event()
+
+    class FakeGh(GhClient):
+        def _attempt(self, path: str) -> object:
+            if path == "first":
+                # With two workers, the other worker must finish both middle
+                # requests before it can start the last one.
+                assert last_started.wait(timeout=10), "last request never started"
+            elif path == "missing":
+                raise FetchError(f"{path}: HTTP 404")
+            elif path == "last":
+                last_started.set()
+            return {"path": path}
+
+    client = FakeGh("gh", timeout=30, max_calls=40)
+    results = get_many(client, ["first", "second", "missing", "last"], workers=2)
+
+    assert results[:2] == [{"path": "first"}, {"path": "second"}]
+    assert isinstance(results[2], FetchError)
+    assert "HTTP 404" in str(results[2])
+    assert results[3:] == [{"path": "last"}]
 
 
 def test_collect_output_is_identical_to_a_serial_fetch(
