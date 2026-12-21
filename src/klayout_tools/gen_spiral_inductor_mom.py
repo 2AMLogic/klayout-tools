@@ -1,4 +1,5 @@
-"""Whether ``klt mom`` can solve a generated spiral's L/R (issue #10068).
+"""Whether ``klt mom`` can solve a generated spiral's L/R (issues #10068,
+#10069).
 
 ``klt mom`` with ``compute_inductance: true`` reads a winding drawn as one
 polygon as a constant-width trace (``docs/cli/mom.md``, "Windings with
@@ -18,6 +19,12 @@ winding is inside the solver's range and, when it is not, what to change:
 - **one polygon** -- ``recognition_marker`` adds a second shape (the
   ``MINUS`` pad) on the winding metal, which the solver refuses.
 
+A symmetric centre-tapped winding is three polygons on the winding metal
+(two half-windings and the ``CT`` lead) joined through the underpass bridge,
+so the solver refuses the device as drawn; :func:`mom_report` then reports
+each winding-metal segment on its own, and the response names the segment
+each result would describe.
+
 The legs and widths are read from the outline exactly as the solver reads
 them: corner ``k`` pairs outline vertex ``k`` with vertex ``m - 1 - k``, the
 electrical vertex is their midpoint, and a leg's width is the mean distance
@@ -29,7 +36,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .gen_spiral_inductor import Point, snap_up
+from .gen_spiral_inductor import Point, polygon_area, snap_up
 
 #: ``klt mom``'s minimum bar aspect ratio (``MIN_BAR_ASPECT_RATIO``).
 MIN_BAR_ASPECT_RATIO = 3.0
@@ -135,18 +142,18 @@ def film_thickness_um(pdk_info: dict[str, Any], lef_layer: str) -> float:
     return max(readings)
 
 
-def mom_report(
-    params: dict[str, Any],
-    layout: dict[str, Any],
+def trace_report(
+    outline: list[Point],
+    shape: str,
+    width_um: float,
     grid_um: float,
     thickness_um: float,
 ) -> dict[str, Any]:
-    """The ``inductor.mom`` block: whether ``klt mom`` can solve this
-    winding's L/R, the margins it is judged by, and an actionable ``issues``
-    entry for each test it fails. ``thickness_um`` is the larger of the
-    curated film and the install's declared film thickness readings."""
-    width = float(params["width_um"])
-    legs = _legs(layout["winding"])
+    """The solver's tests on one constant-width trace outline: the margins it
+    is judged by and an actionable ``issues`` entry for each test it fails.
+    ``thickness_um`` is the larger of the curated film and the install's
+    declared film thickness readings."""
+    legs = _legs(outline)
     if legs is None:
         return {
             "compatible": False,
@@ -177,7 +184,7 @@ def mom_report(
         fix = (
             "a larger outer_diameter_um, fewer turns or a narrower width_um "
             "(the corner legs grow with the innermost turn), or shape 'square'"
-            if params["shape"] == "octagonal"
+            if shape == "octagonal"
             else "a larger outer_diameter_um or fewer turns"
         )
         issues.append(
@@ -189,16 +196,10 @@ def mom_report(
     if deviation > WIDTH_TOL - _MARGIN:
         issues.append(
             f"the grid-rounded 45-degree legs are "
-            f"{diagonal_width_um(width, grid_um):.4f} um wide against width_um "
-            f"{width:g} um, beyond klt mom's {WIDTH_TOL:.0%} constant-width "
-            f"tolerance; use width_um >= {min_octagonal_width_um(width, grid_um):g} "
+            f"{diagonal_width_um(width_um, grid_um):.4f} um wide against width_um "
+            f"{width_um:g} um, beyond klt mom's {WIDTH_TOL:.0%} constant-width "
+            f"tolerance; use width_um >= {min_octagonal_width_um(width_um, grid_um):g} "
             "um or shape 'square'"
-        )
-    if params.get("recognition_marker"):
-        issues.append(
-            "recognition_marker draws the MINUS pad on the winding metal beside "
-            "the winding, and klt mom reads a winding from one polygon per "
-            "conductor; solve the same request with recognition_marker false"
         )
     return {
         "compatible": not issues,
@@ -210,10 +211,130 @@ def mom_report(
     }
 
 
+def mom_report(
+    params: dict[str, Any],
+    layout: dict[str, Any],
+    grid_um: float,
+    thickness_um: float,
+) -> dict[str, Any]:
+    """The ``inductor.mom`` block: whether ``klt mom`` can solve this
+    winding's L/R, the margins it is judged by, and an actionable ``issues``
+    entry for each test it fails. A single-ended winding is one trace; a
+    symmetric one is reported per winding-metal segment under ``segments``,
+    since the solver takes one polygon per conductor."""
+    if layout.get("topology") == "symmetric_ct":
+        return _tapped_report(params, layout, grid_um, thickness_um)
+    report = trace_report(
+        layout["winding"],
+        params["shape"],
+        float(params["width_um"]),
+        grid_um,
+        thickness_um,
+    )
+    if params.get("recognition_marker"):
+        report["issues"].append(
+            "recognition_marker draws the MINUS pad on the winding metal beside "
+            "the winding, and klt mom reads a winding from one polygon per "
+            "conductor; solve the same request with recognition_marker false"
+        )
+    report["compatible"] = not report["issues"]
+    return report
+
+
+def _tapped_report(
+    params: dict[str, Any],
+    layout: dict[str, Any],
+    grid_um: float,
+    thickness_um: float,
+) -> dict[str, Any]:
+    """The symmetric winding's ``mom`` block: the device is outside the
+    solver's one-polygon-per-conductor model, and each winding-metal segment
+    is reported alone with the length the solver would integrate."""
+    length = layout["winding_length_um"]
+    segments = []
+    for name, describes, outline, length_um in (
+        (
+            "plus_half",
+            "the isolated PLUS half-winding polygon, end cap to end cap",
+            layout["winding_shapes"][0],
+            length,
+        ),
+        (
+            "minus_half",
+            "the isolated MINUS half-winding polygon, end cap to end cap",
+            layout["winding_shapes"][1],
+            length,
+        ),
+        (
+            "ct_lead",
+            "the isolated CT lead polygon, end cap to end cap",
+            layout["winding_shapes"][2],
+            layout["tap_length_um"],
+        ),
+    ):
+        segments.append(
+            {
+                "name": name,
+                "describes": describes,
+                "length_um": length_um,
+                "area_um2": polygon_area(outline),
+                "bbox_um": dict(
+                    zip(
+                        ("x0", "y0", "x1", "y1"),
+                        (
+                            min(p[0] for p in outline),
+                            min(p[1] for p in outline),
+                            max(p[0] for p in outline),
+                            max(p[1] for p in outline),
+                        ),
+                        strict=True,
+                    )
+                ),
+                **trace_report(
+                    outline,
+                    params["shape"],
+                    float(params["width_um"]),
+                    grid_um,
+                    thickness_um,
+                ),
+            }
+        )
+    judged = [segment for segment in segments if segment["shortest_leg_um"] is not None]
+    shortest = min((s["shortest_leg_um"] for s in judged), default=None)
+    return {
+        "compatible": False,
+        "shortest_leg_um": shortest,
+        "max_thickness_um": (
+            None if shortest is None else shortest / MIN_BAR_ASPECT_RATIO
+        ),
+        "thickness_um": thickness_um,
+        "width_deviation": (
+            None if not judged else max(s["width_deviation"] for s in judged)
+        ),
+        "issues": [
+            "the symmetric_ct winding is three polygons on the winding metal "
+            "(the two half-windings and the CT lead) joined through the "
+            "underpass bridge, and klt mom reads one series trace from one "
+            "polygon per conductor; solve a segment alone -- klt clip its "
+            "bbox_um out of the winding, or name only the winding metal after "
+            "removing the other two -- each segments[] entry reports that "
+            "segment's own range"
+        ],
+        "segments": segments,
+    }
+
+
 def mom_warnings(report: dict[str, Any]) -> list[str]:
     """Top-level response warnings for an ``inductor.mom`` block."""
-    return [
+    warnings = [
         "spiral_inductor: klt mom cannot solve this winding's L/R "
         f"(compute_inductance): {issue}"
         for issue in report["issues"]
     ]
+    for segment in report.get("segments", []):
+        warnings.extend(
+            f"spiral_inductor: klt mom cannot solve the {segment['name']} "
+            f"segment's L/R (compute_inductance): {issue}"
+            for issue in segment["issues"]
+        )
+    return warnings

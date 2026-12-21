@@ -1,4 +1,4 @@
-"""Pure geometry for the ``spiral_inductor`` generator (issue #10068).
+"""Pure geometry for the ``spiral_inductor`` generator (issues #10068, #10069).
 
 A single-ended planar spiral on the resolved PDK family's top metal: a
 constant-width winding running from the ``PLUS`` terminal inward, whose
@@ -7,23 +7,16 @@ below, which leaves straight down under the winding to the ``MINUS``
 terminal. Both terminals end on the cell's bottom edge (``y = 0``), so the
 cell's bounding box is exactly ``outer_diameter_um`` square.
 
-The centreline is an inward-wound square spiral -- nested squares inset by
-``width + spacing`` a turn -- starting at the bottom-left corner and heading
-north; the ``octagonal`` shape cuts every corner with a 45-degree leg of one
-uniform size. A cut corner fills in the inner side of its turn, so an
-octagonal winding's innermost leg is shortened just enough to keep
-``spacing`` from the enclosing turn's corner (:func:`innermost_trim`);
-otherwise the innermost end would sit closer than ``spacing`` to it. The
-winding is one closed outline, built here in micrometres with every vertex on
-the manufacturing grid and every edge on a multiple of 45 degrees, which is
-the single constant-width trace ``klt mom``'s PEEC path reads as drawn
-(``docs/cli/mom.md``, "Windings with 45-degree segments"). A 45-degree leg's
-two sides are lines ``x - y = c`` whose intercepts can only be put on grid by
-rounding, so its width differs from an axis leg's by at most one grid step.
+The centreline starts at the bottom left and heads north through nested
+squares inset by ``width + spacing`` per turn. The ``octagonal`` shape cuts
+each corner with a uniform 45-degree leg and shortens the innermost leg to
+maintain clearance from the enclosing corner (:func:`innermost_trim`). The
+closed outline snaps every vertex to the manufacturing grid. Rounding the
+intercepts of 45-degree edges can change their width by at most one grid step.
 
 Everything here is plain Python: no ``klayout`` and no ``gen`` import, so the
-PCell and the describe/validate callbacks share one implementation. Only
-:func:`spiral_inductor_layout` reaches into ``gen_base`` for :class:`GenError`.
+PCell and the describe/validate callbacks share one implementation. Only the
+functions that raise reach into ``gen_base`` for :class:`GenError`.
 """
 
 from __future__ import annotations
@@ -65,6 +58,12 @@ class SpiralRules:
     via_space_um: float
     via_enclosure_um: float
     grid_um: float
+    via_large_array_space_um: float = 0.0
+
+    def via_spacing(self, cuts_per_side: int) -> float:
+        if cuts_per_side >= 4:
+            return max(self.via_space_um, self.via_large_array_space_um)
+        return self.via_space_um
 
 
 def _sub(a: Point, b: Point) -> Point:
@@ -196,8 +195,8 @@ def polygon_area(polygon: list[Point]) -> float:
 
 def via_array_extent(cuts_per_side: int, rules: SpiralRules) -> float:
     """Half the side of an ``n x n`` via array."""
-    count = cuts_per_side
-    return (count * rules.via_cut_um + (count - 1) * rules.via_space_um) / 2.0
+    gaps = (cuts_per_side - 1) * rules.via_spacing(cuts_per_side)
+    return (cuts_per_side * rules.via_cut_um + gaps) / 2.0
 
 
 def via_cuts_per_side(rules: SpiralRules, width_um: float, last_leg_um: float) -> int:
@@ -218,7 +217,8 @@ def via_cuts_per_side(rules: SpiralRules, width_um: float, last_leg_um: float) -
 def via_array(centre: Point, cuts_per_side: int, rules: SpiralRules) -> list[Box]:
     """``n x n`` via cuts centred on ``centre``, the lower-left cut snapped to
     the grid so every cut edge is on grid."""
-    cut, pitch = rules.via_cut_um, rules.via_cut_um + rules.via_space_um
+    cut = rules.via_cut_um
+    pitch = cut + rules.via_spacing(cuts_per_side)
     half = via_array_extent(cuts_per_side, rules)
     x0 = snap_up(centre[0] - half, rules.grid_um)
     y0 = snap_up(centre[1] - half, rules.grid_um)
@@ -353,18 +353,97 @@ def innermost_trim(
     return high * grid
 
 
+def landing_cuts(params: dict[str, Any], rules: SpiralRules, usable_um: float) -> int:
+    """Cuts per side of the via landing in a winding leg ``usable_um`` long;
+    raises :class:`GenError` when not even a multi-cut 2x2 array fits, saying
+    whether the width or the leg is too short."""
+    from .gen_base import GenError
+
+    width = params["width_um"]
+    count = via_cuts_per_side(rules, width, usable_um)
+    if count:
+        return count
+    half_array = via_array_extent(2, rules)
+    min_width = 2 * (half_array + rules.via_enclosure_um)
+    if width + 1e-9 < min_width:
+        raise GenError(
+            f"generator 'spiral_inductor': params.width_um {width:g} cannot "
+            "enclose a 2x2 underpass via; use a width of at least "
+            f"{snap_up(min_width, 2 * rules.grid_um):g} um"
+        )
+    raise GenError(
+        f"generator 'spiral_inductor': params.turns {params['turns']:g} leaves the "
+        f"innermost leg {usable_um:g} um long, too short for the underpass via "
+        f"(2x2 cuts need a leg at least {width + half_array:g} um); use fewer "
+        "turns or a larger outer_diameter_um"
+    )
+
+
+def octagonal_centreline(
+    square: list[Point],
+    lengths: list[float],
+    params: dict[str, Any],
+    rules: SpiralRules,
+) -> tuple[list[Point], float, float, float]:
+    """A winding's octagonal centreline -- ``square`` with every corner cut --
+    with its corner cut, innermost trim and the usable length of its last
+    leg; raises :class:`GenError` when there is no room for 45-degree corners
+    or the innermost end cannot keep ``spacing_um`` from the enclosing turn."""
+    from .gen_base import GenError
+
+    width, grid = params["width_um"], rules.grid_um
+    corner = corner_cut(lengths, width, grid)
+    if corner <= 0.0:
+        raise GenError(
+            "generator 'spiral_inductor': shape 'octagonal' has no room for "
+            f"45-degree corners at turns {params['turns']} and "
+            f"outer_diameter_um {params['outer_diameter_um']:g} (every leg would "
+            "be shorter than width_um); use fewer turns, a larger "
+            "outer_diameter_um or shape 'square'"
+        )
+    trim = innermost_trim(square, corner, params, rules)
+    if trim < 0.0:
+        raise GenError(
+            "generator 'spiral_inductor': shape 'octagonal' cannot keep "
+            f"spacing_um {params['spacing_um']:g} between the innermost leg and "
+            f"the enclosing turn at turns {params['turns']} and "
+            f"outer_diameter_um {params['outer_diameter_um']:g}; use fewer turns, "
+            "a larger outer_diameter_um or shape 'square'"
+        )
+    return (
+        chamfer(shorten_last_leg(square, trim), corner),
+        corner,
+        trim,
+        (lengths[-1] - corner - trim),
+    )
+
+
+def landing_centre(points: list[Point], half_um: float) -> Point:
+    """The centre of a via landing a half width back from ``points``' end."""
+    back = _unit(_sub(points[-2], points[-1]))
+    return (points[-1][0] + back[0] * half_um, points[-1][1] + back[1] * half_um)
+
+
 def spiral_inductor_layout(
     params: dict[str, Any], rules: SpiralRules
 ) -> dict[str, Any]:
     """Draw one spiral in micrometres with its bounding box at the origin.
 
-    Returns the winding outline, the underpass outline, the via cut boxes,
+    ``topology`` ``single`` (the default) draws the single-ended winding and
+    returns the winding outline, the underpass outline, the via cut boxes,
     the winding centreline (all in um), the via count a side, the corner cut,
-    the innermost leg's trim and the two terminals, ``(x, y)`` each. Raises
-    :class:`GenError` when the winding or multi-cut via landing cannot fit, or an
-    octagonal winding has no room for 45-degree corners or for ``spacing_um``
-    at its innermost end.
+    the innermost leg's trim and the two terminals, ``(x, y)`` each.
+    ``symmetric_ct`` (:mod:`.gen_spiral_inductor_symmetric`) returns the same
+    reading for two mirror-image half-windings and their centre tap. Either
+    raises :class:`GenError` when a winding or multi-cut via landing cannot
+    fit, or an octagonal winding has no room for 45-degree corners or for
+    ``spacing_um`` at its innermost end.
     """
+    if params.get("topology", "single") != "single":
+        from .gen_spiral_inductor_symmetric import symmetric_layout
+
+        return symmetric_layout(params, rules)
+
     from .gen_base import GenError
 
     width = float(params["width_um"])
@@ -390,51 +469,12 @@ def spiral_inductor_layout(
     lengths[0] += lead
     square = square_centreline(lengths, (lead, 0.0))
     centreline, corner, trim, usable = square, 0.0, 0.0, lengths[-1]
-
     if params["shape"] == "octagonal":
-        corner = corner_cut(lengths, width, rules.grid_um)
-        if corner <= 0.0:
-            raise GenError(
-                "generator 'spiral_inductor': shape 'octagonal' has no room for "
-                f"45-degree corners at turns {params['turns']} and "
-                f"outer_diameter_um {params['outer_diameter_um']:g} (every leg would "
-                "be shorter than width_um); use fewer turns, a larger "
-                "outer_diameter_um or shape 'square'"
-            )
-        trim = innermost_trim(square, corner, params, rules)
-        if trim < 0.0:
-            raise GenError(
-                "generator 'spiral_inductor': shape 'octagonal' cannot keep "
-                f"spacing_um {params['spacing_um']:g} between the innermost leg and "
-                f"the enclosing turn at turns {params['turns']} and "
-                f"outer_diameter_um {params['outer_diameter_um']:g}; use fewer turns, "
-                "a larger outer_diameter_um or shape 'square'"
-            )
-        centreline = chamfer(shorten_last_leg(square, trim), corner)
-        usable = lengths[-1] - corner - trim
-
-    count = via_cuts_per_side(rules, width, usable)
-    if count == 0:
-        half_array = via_array_extent(2, rules)
-        min_width = 2 * (half_array + rules.via_enclosure_um)
-        if width + 1e-9 < min_width:
-            raise GenError(
-                f"generator 'spiral_inductor': params.width_um {width:g} cannot "
-                "enclose a 2x2 underpass via; use a width of at least "
-                f"{snap_up(min_width, 2 * grid):g} um"
-            )
-        raise GenError(
-            f"generator 'spiral_inductor': params.turns {params['turns']} leaves the "
-            f"innermost leg {usable:g} um long, too short for the underpass via "
-            f"(2x2 cuts need a leg at least {width + half_array:g} um); use fewer "
-            "turns or a larger outer_diameter_um"
+        centreline, corner, trim, usable = octagonal_centreline(
+            square, lengths, params, rules
         )
-
-    d_last = _unit(_sub(centreline[-1], centreline[-2]))
-    via_centre = (
-        centreline[-1][0] - d_last[0] * lead,
-        centreline[-1][1] - d_last[1] * lead,
-    )
+    count = landing_cuts(params, rules, usable)
+    via_centre = landing_centre(centreline, lead)
     cuts_boxes = via_array(via_centre, count, rules)
     top = snap_up(
         max(box[3] for box in cuts_boxes) + rules.via_enclosure_um, rules.grid_um
@@ -457,40 +497,4 @@ def spiral_inductor_layout(
         "innermost_trim_um": trim,
         "plus": centreline[0],
         "minus": (via_centre[0], 0.0),
-    }
-
-
-def recognition_shapes(
-    params: dict[str, Any],
-    layout: dict[str, Any],
-    rules: SpiralRules,
-    port_a_label: str,
-    port_b_label: str,
-) -> dict[str, Any]:
-    """Device-recognition shapes over a drawn spiral, following the PDK
-    rule :class:`~klayout_tools.decks.InductorDevice` transcribes: one
-    marker over the winding and edge pins on its leads. Leave a width of
-    metal below the marker so the MINUS via and pad survive the winding cut."""
-    diameter, width = params["outer_diameter_um"], params["width_um"]
-    half = width / 2.0
-    minus_x = layout["minus"][0]
-    pins = []
-    for terminal, label in (
-        (layout["plus"], port_a_label),
-        (layout["minus"], port_b_label),
-    ):
-        x = terminal[0]
-        pins.append(
-            {
-                "box": (x - half, width, x + half, width + half),
-                "label": label,
-                "label_point": (x, width + half / 2.0),
-            }
-        )
-    return {
-        "marker": (0.0, width, diameter, diameter),
-        "minus_pad": (minus_x - half, 0.0, minus_x + half, width),
-        "minus_vias": via_array((minus_x, half), layout["via_cuts_per_side"], rules),
-        "pins": pins,
-        "device_text_point": (diameter / 2.0, diameter / 2.0),
     }

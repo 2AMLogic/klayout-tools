@@ -176,13 +176,15 @@ def test_gate_faces_share_one_card_terminal_with_independent_pin(
     )
 
 
-def test_two_owned_gate_faces_with_ambiguous_pin_keep_legacy_star(tmp_path):
+@pytest.mark.parametrize("cap", [64, 1])
+def test_two_owned_gate_faces_with_ambiguous_pin_keep_legacy_star(tmp_path, cap):
     layout = _parallel_fingers(split_gates=True, gate_landing=False)
     layout.top_cell().shapes(layout.layer(66, 5)).insert(kdb.Text("G", -400, 500))
     report, path = _run_pex_trunk(
         tmp_path,
         "ambiguous_gate",
         layout,
+        resistance_graph_caps={"max_terminals": cap},
         resistance_graph=True,
         resistance_network=True,
     )
@@ -233,11 +235,17 @@ def test_two_owned_source_contacts_keep_independent_pin(tmp_path):
     assert source != "S" and set(resistor[1:3]) == {source, "S"}
 
 
-def test_grouped_net_with_ambiguous_pin_keeps_star(tmp_path):
+@pytest.mark.parametrize("cap", [64, 3])
+def test_grouped_net_with_ambiguous_pin_keeps_star(tmp_path, cap):
     layout = _parallel_fingers()
     layout.top_cell().shapes(layout.layer(67, 5)).insert(kdb.Text("S", 3000, -900))
     report, path = _run_pex_trunk(
-        tmp_path, "ambiguous", layout, resistance_graph=True, resistance_network=True
+        tmp_path,
+        "ambiguous",
+        layout,
+        resistance_graph=True,
+        resistance_network=True,
+        resistance_graph_caps={"max_terminals": cap},
     )
     result = next(
         n for n in report["extraction"]["resistance_graph"]["nets"] if n["net"] == "S"
@@ -247,17 +255,20 @@ def test_grouped_net_with_ambiguous_pin_keeps_star(tmp_path):
         "resistor_count": None,
         "fallback_reason": "terminal_mismatch",
     }
-    assert any(c[0].startswith("RS_t") for c in _cards(path))
+    legs = [float(c[3]) for c in _cards(path) if c[0].startswith("RS_t")]
+    assert legs == pytest.approx([result["legacy_resistance_ohm"] / 2] * 2, rel=1e-6)
 
 
 def test_grouped_graph_cap_and_scalar_override_coverage(tmp_path):
+    # Four card, pin and landing terminals keep D over a cap of three; the
+    # three-terminal S groups under it (#10135).
     report, _ = _run_pex_trunk(
         tmp_path,
         "override",
         _parallel_fingers(),
         resistance_graph=True,
         resistance_network=True,
-        resistance_graph_caps={"max_terminals": 5},
+        resistance_graph_caps={"max_terminals": 3},
         mom_rlc_net="G",
         mom_rlc_resistance_ohm=250.0,
     )
