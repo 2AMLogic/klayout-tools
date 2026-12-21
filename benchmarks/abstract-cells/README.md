@@ -151,6 +151,25 @@ preserves the original probe count reduction, with 25% less wiring time.
 The original 102,400-instance rectangular data above still records the
 scaling of the dominant netlist-copy phase.
 
+### Recheck with enclosing supply rings
+
+An 80 x 80 `--rail-stubs` block was enclosed by two separate 1 um li1
+rectangular rings, 4 um and 8 um beyond its bounding box. Eight two-pin
+cells (`mylib__fill_0_ringtap`, which sorts ahead of the ordinary fillers)
+land one pad inside each ring, so both rings are cached before the core is
+wired. Kept whole, each ring was entered in every bucket of its empty
+interior, and every core pin then paid a failed containment test against
+both. A rectilinear polygon with holes is now split into its strips, and a
+polygon kept whole enters only the buckets it touches. Four passes ran in
+direct, cached, cached, direct order on one host:
+
+| Code | Direct `wire_abstract_cells` (s) | Cached `wire_abstract_cells` (s) | Probes, direct / cached |
+|---|---:|---:|---:|
+| Rings kept whole | 0.156, 0.156 | 0.310, 0.327 | 20,840 / 6,694 |
+| Rings split into strips | 0.165, 0.160 | 0.139, 0.142 | 20,840 / 6,694 |
+
+All eight passes wrote the same netlist digest with one warning each.
+
 ## What keeps it
 
 `tests/test_abstract_power_only_wiring.py` places a power-only cell on a
@@ -164,4 +183,7 @@ netlist byte for byte, and that a point on a polygon edge is left to the
 probe. The non-box regression exercises cached containment and decomposed
 rail strips with a distinct net in the notch. It also covers an unfilled
 notch, omitted stub geometry, grid boundaries and fallback when a bucket
-is full. A complex angled polygon is excluded from the cache.
+is full. A complex angled polygon is excluded from the cache. The ring
+regression warms two enclosing rings, closed and with a gap, and checks
+that pins inside them resolve to their own pads with no containment test
+and that no bucket inside the core holds a ring piece.

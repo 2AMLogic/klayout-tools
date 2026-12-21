@@ -332,6 +332,87 @@ def test_non_box_rail_keeps_notch_and_edge_probes(monkeypatch, complex_rail):
     assert calls[-1] == kdb.Point(500, 400)
 
 
+@pytest.mark.parametrize("gap", [False, True])
+def test_enclosing_rings_stay_out_of_their_interior_buckets(monkeypatch, gap):
+    """Two warmed supply rings around a core must not make every unrelated
+    pin inside them pay a containment test against each ring (#10077). A
+    closed ring is split into strips; one with a gap has no hole and is kept
+    whole, but only in the buckets it touches."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    li = layout.layer(*_LI)
+    core = kdb.Box(0, 0, 200_000, 200_000)
+    rings = []
+    for gap in (4_000, 8_000):
+        outer = core.enlarged(gap, gap)
+        ring = kdb.Region(outer) - kdb.Region(outer.enlarged(-1_000, -1_000))
+        if gap:
+            ring -= kdb.Region(kdb.Box(150_000, outer.top - 2_000, 160_000, outer.top))
+        (polygon,) = list(ring.each())
+        assert polygon.holes() == int(not gap)
+        assert polygon.num_points() <= pin_join._MAX_PROBE_POLYGON_POINTS
+        top.shapes(li).insert(ring)
+        rings.append(outer)
+    # Unrelated pads, one per interior bucket row, all inside both rings.
+    pads = [kdb.Box(x, x, x + 200, x + 200) for x in range(16_000, 200_000, 32_000)]
+    for pad in pads:
+        top.shapes(li).insert(pad)
+    l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, top, [li]))
+    region = kdb.Region(top.begin_shapes_rec(li))
+    l2n.register(region, "li1")
+    l2n.connect(region)
+    l2n.extract_netlist()
+
+    probe = pin_join.NetPolygons(l2n, layout.dbu)
+    # Warm both rings on their left sides, as a column of ring taps would.
+    ring_nets = []
+    for outer in rings:
+        x = outer.left + 500
+        nets = {
+            probe(region, kdb.Point(x, outer.bottom + 20_000 * step)).cluster_id
+            for step in range(1, pin_join._POPULAR_NET_PROBES + 1)
+        }
+        (net,) = nets
+        ring_nets.append(net)
+    assert ring_nets[0] != ring_nets[1]
+
+    real_probe, real_covering = kdb.LayoutToNetlist.probe_net, kdb.Region.covering
+    calls, covering = [], []
+    monkeypatch.setattr(
+        kdb.LayoutToNetlist,
+        "probe_net",
+        lambda l2n, region, point: _counted(calls, real_probe, l2n, region, point),
+    )
+
+    def counted_covering(shape, other):
+        covering.append(other)
+        return real_covering(shape, other)
+
+    monkeypatch.setattr(kdb.Region, "covering", counted_covering)
+    # Every ring side is answered from the cache.
+    for outer, net in zip(rings, ring_nets, strict=True):
+        for point in (
+            kdb.Point(outer.left + 500, outer.center().y),
+            kdb.Point(outer.right - 500, outer.center().y),
+            kdb.Point(outer.center().x, outer.bottom + 500),
+            kdb.Point(outer.center().x, outer.top - 500),
+        ):
+            assert probe(region, point).cluster_id == net
+    assert not calls
+    covering.clear()
+    # Pins inside the rings resolve to their own pads, with no ring tested.
+    for pad in pads:
+        net = probe(region, pad.center())
+        assert net is not None and net.cluster_id not in ring_nets
+    assert len(calls) == len(pads)
+    assert not covering
+    # No bucket lying wholly inside the core holds a ring piece.
+    last = core.right // probe._cell - 1
+    for (_, cx, cy), bucket in probe._grid.items():
+        assert not (0 <= cx <= last and 0 <= cy <= last and bucket), (cx, cy)
+
+
 def test_complex_angled_polygon_is_left_to_the_probe():
     # Trapezoid decomposition can round angled edges in integer dbu.
     polygon = kdb.Polygon.ellipse(kdb.Box(0, 0, 100_000, 10_000), 32)

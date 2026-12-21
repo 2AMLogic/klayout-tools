@@ -138,8 +138,9 @@ class NetPolygons:
     probe layer, its merged polygons on that layer are read back once
     (:meth:`kdb.LayoutToNetlist.shapes_of_net`). Rectilinear polygons are
     indexed as boxes or decomposed into long rectangles. Small polygons of
-    any shape are retained. The resulting pieces are bucketed by bounding
-    box, with a limit on entries per grid cell, so a lookup never tests the
+    any shape are retained, except that a rectilinear ring is split into
+    its strips. The resulting pieces are bucketed by the grid cells they
+    touch, with a limit on entries per grid cell, so a lookup never tests the
     full geometry of a large notched rail. Short pieces of complex rails,
     complex angled polygons and extra bucket entries are left to the
     direct probe. A point a dbu inside an indexed piece is that net
@@ -213,10 +214,17 @@ class NetPolygons:
                     box.top,
                     None if piece.is_box() else kdb.Region(piece),
                 )
-                for cx in range(box.left // self._cell, box.right // self._cell + 1):
-                    for cy in range(
-                        box.bottom // self._cell, box.top // self._cell + 1
-                    ):
+                cell = self._cell
+                for cx in range(box.left // cell, box.right // cell + 1):
+                    for cy in range(box.bottom // cell, box.top // cell + 1):
+                        # A non-box piece joins only the buckets it reaches:
+                        # one around an empty interior stays out of it.
+                        if not piece.is_box() and not piece.touches(
+                            kdb.Box(
+                                cx * cell, cy * cell, (cx + 1) * cell, (cy + 1) * cell
+                            )
+                        ):
+                            continue
                         bucket = self._grid.setdefault((region, cx, cy), [])
                         if len(bucket) < _MAX_PROBE_BUCKET_ENTRIES:
                             bucket.append(entry)
@@ -232,12 +240,21 @@ def _probe_pieces(
     a grid cell keeps the stubs from filling every bucket with tiny boxes.
     Angled polygons can have rounding at trapezoid edges, so only small
     original polygons are indexed in that case.
+
+    A rectilinear polygon with holes -- a supply ring around the core --
+    is decomposed into its strips even when it is small: kept whole it
+    would need a containment test at every point it encloses (#10077).
+    Every strip of a small ring is kept, and only the long ones otherwise.
+    :meth:`NetPolygons._index` also enters a piece kept whole only in the
+    buckets it touches, which keeps an angled ring or a ring with a gap
+    out of its empty interior.
     """
-    if polygon.num_points() <= _MAX_PROBE_POLYGON_POINTS:
+    box = polygon.bbox()
+    small = polygon.num_points() <= _MAX_PROBE_POLYGON_POINTS
+    if small and (polygon.holes() == 0 or not polygon.is_rectilinear()):
         return [polygon]
     if not polygon.is_rectilinear():
         return []
-    box = polygon.bbox()
     mode = (
         polygon.TD_htrapezoids
         if box.width() >= box.height()
@@ -246,7 +263,7 @@ def _probe_pieces(
     return [
         piece
         for piece in polygon.decompose_trapezoids(mode)
-        if max(piece.bbox().width(), piece.bbox().height()) >= cell
+        if small or max(piece.bbox().width(), piece.bbox().height()) >= cell
     ]
 
 
