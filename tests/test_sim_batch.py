@@ -51,12 +51,9 @@ FAKE_BUCKET = "fake-batch-jobs-000000000000"
 
 
 class _FakeRunner:
-    """Records every argv; returns canned responses keyed by a substring of
-    the joined argv, in call order, falling back to a default success.
-
-    S3 reads serve an uncapped job contract by default and materialize
-    ``outputs`` in the destination directory on a recursive collect.
-    """
+    """Record argv and consume queued responses by substring match. Defaults
+    serve an uncapped job contract, acknowledge queued-only withdrawals and
+    materialize ``outputs`` on recursive collection."""
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
@@ -89,6 +86,8 @@ class _FakeRunner:
                 if isinstance(item, Exception):
                     raise item
                 return item
+        if argv[1:2] == ["cancel-queued"]:
+            return fake_completed(json.dumps({"job_id": argv[2], "state": "cancelled"}))
         if joined.endswith("/job.json -"):
             return read_job_contract(argv, {})
         return self.default

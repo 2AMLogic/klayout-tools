@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+from collections.abc import Callable
 from typing import Any
 
 from . import remote_transport, sim_batch
@@ -40,6 +42,7 @@ from .sim_batch_contract import (
     CANCELLED_STATE,
     BatchError,
 )
+from .sim_batch_observer import INSTANCE_LISTED_STATE
 from .sim_errors import SimError
 
 #: Machine-readable ``error.code`` when the fleet script refuses a cancel
@@ -51,6 +54,14 @@ CANCEL_NOTHING_TO_CANCEL_CODE = "batch_cancel_nothing_to_cancel"
 #: same text-match approach :func:`sim_batch._classify_launch_failure` takes
 #: for ``launch`` refusals (the script exits ``1`` for every one of them).
 _NOTHING_TO_CANCEL_MARKER = "nothing to cancel"
+
+#: Machine-readable ``error.code`` when the provisioner does not know the
+#: queued-only withdrawal verb (``cancel-queued``): its argument parser answers
+#: ``unknown argument: cancel-queued (try --help)`` and exits 2. The fleet
+#: dependency is tracked in issue #10053.
+CANCEL_UNSUPPORTED_CODE = "batch_cancel_unsupported"
+
+_UNSUPPORTED_MARKER = "unknown argument: cancel-queued"
 
 _FAILED_TERMINATION = re.compile(r"\bcould not terminate (i-[a-z0-9]+)(?=\s|[.,:]|$)")
 
@@ -141,13 +152,12 @@ def cancel_job(
     return payload
 
 
-def cancel_job_with_destination(
+def _run_cancel(
     request: dict[str, Any],
     job_id: str,
-    *,
-    runner: remote_transport.CommandRunner | None = None,
-) -> tuple[dict[str, Any], str, str | None]:
-    """Return the cancel envelope and the provisioner's profile and region."""
+    verb: str,
+    runner: remote_transport.CommandRunner | None,
+) -> tuple[sim_batch.BatchConfig, subprocess.CompletedProcess[str]]:
     if not _JOB_ID_RE.match(job_id):
         raise SimError(
             f"invalid batch job id {job_id!r} "
@@ -173,7 +183,7 @@ def cancel_job_with_destination(
         )
     argv = [
         config.provision_script,
-        "cancel",
+        verb,
         job_id,
         "--apply",
         "--profile",
@@ -186,7 +196,7 @@ def cancel_job_with_destination(
             run,
             argv,
             _CANCEL_TIMEOUT_S,
-            "batch-fleet-provision.sh cancel",
+            f"batch-fleet-provision.sh {verb}",
             classify=_classify_cancel_failure,
             redact=config.bucket,
         )
@@ -194,6 +204,17 @@ def cancel_job_with_destination(
         if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
             raise _nothing_to_cancel(config, job_id, run, exc) from exc
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    return config, result
+
+
+def cancel_job_with_destination(
+    request: dict[str, Any],
+    job_id: str,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> tuple[dict[str, Any], str, str | None]:
+    """Return the cancel envelope and the provisioner's profile and region."""
+    config, result = _run_cancel(request, job_id, "cancel", runner)
     payload: dict[str, Any] = {
         "schema_version": CANCEL_SCHEMA_VERSION,
         "job_id": job_id,
@@ -228,12 +249,85 @@ def cancel_job_with_destination(
     return payload, config.profile, region
 
 
+def withdraw_queued_job(request: dict[str, Any], job_id: str) -> None:
+    """Require an acknowledgement from the fleet's atomic cancel-queued verb.
+
+    A provisioner that does not know the verb raises
+    :data:`CANCEL_UNSUPPORTED_CODE`; the manual ``cancel`` verb is never a
+    substitute, because it also terminates a running instance."""
+    _, result = _run_cancel(request, job_id, "cancel-queued", None)
+    if failed := _FAILED_TERMINATION.findall(result.stderr or ""):
+        raise SimError(f"fleet could not terminate {', '.join(failed)}")
+    try:
+        receipt = json.loads(result.stdout or "")
+    except ValueError:
+        receipt = None
+    if not (
+        isinstance(receipt, dict)
+        and receipt.get("job_id") == job_id
+        and receipt.get("state") == CANCELLED_STATE
+    ):
+        raise SimError(f"fleet did not confirm queued-only withdrawal of {job_id}")
+
+
 def _status_object_missing(stderr: str, uri: str) -> bool:
     """Recognize a missing key from the AWS CLI error code for this download."""
     detail = stderr.strip().removeprefix(f"download failed: {uri} to - ")
     detail = detail.removeprefix("fatal error: ")
     error = _S3_READ_ERROR.match(detail)
     return (error[1] if error else detail) in _MISSING_HEAD_CODES
+
+
+def _staged_state(
+    config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
+) -> str | None:
+    """Read status, inferring staging only from a confirmed missing object."""
+    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
+    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
+    try:
+        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
+        if result.returncode == 0:
+            status = json.loads(result.stdout)
+            state = status.get("state") if isinstance(status, dict) else None
+            return state if isinstance(state, str) and state else None
+        if _status_object_missing(result.stderr or "", uri) and sim_batch.job_exists(
+            config, job_id, runner=run
+        ):
+            return PENDING_STATE
+    except Exception:  # Transport or decoding failures leave the state unknown.
+        return None
+    return None
+
+
+def withdrawal_state(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    on_inventory: Callable[[sim_batch.BatchConfig, set[str]], bool] | None = None,
+) -> str | None:
+    """Confirm a queued job has no live instance before authorizing withdrawal.
+
+    A descriptor without status also exists during boot. The fleet inventory
+    covers that window, including pending instances. Record every member job
+    it lists before deciding. A live sibling or an inconclusive inventory
+    prevents the member from withdrawing jobs for a retry.
+    """
+    from .sim_batch_fleet_status import read_fleet_inventory
+
+    state = _staged_state(config, job_id, run)
+    if state != PENDING_STATE:
+        return state
+    try:
+        inventory = read_fleet_inventory(config, runner=run)
+    except Exception:  # A failed inventory read cannot establish absence.
+        return None
+    listed = {job["job_id"] for job in inventory["jobs"]}
+    member_listed = on_inventory(config, listed - {None}) if on_inventory else False
+    if job_id in listed:
+        return INSTANCE_LISTED_STATE
+    if member_listed or None in listed:
+        return None
+    return _staged_state(config, job_id, run)
 
 
 def _nothing_to_cancel(
@@ -245,27 +339,20 @@ def _nothing_to_cancel(
     """Add the hint for an explicit pending state or a confirmed missing
     status object with an existing job.json. An inconclusive read leaves
     the original fleet refusal intact."""
-    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
-    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
-    try:
-        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
-        if result.returncode == 0:
-            status = json.loads(result.stdout)
-            pending = isinstance(status, dict) and status.get("state") == PENDING_STATE
-        else:
-            pending = _status_object_missing(
-                result.stderr or "", uri
-            ) and sim_batch.job_exists(config, job_id, runner=run)
-    except Exception:  # A failed diagnostic must never mask the cancel refusal.
-        pending = False
-    hint = QUEUED_JOB_HINT if pending else None
+    hint = (
+        QUEUED_JOB_HINT if _staged_state(config, job_id, run) == PENDING_STATE else None
+    )
     return BatchCancelNothingToCancel(f"batch backend failed: {exc}", hint=hint)
 
 
 def _classify_cancel_failure(stderr: str, _returncode: int) -> str | None:
     """:data:`CANCEL_NOTHING_TO_CANCEL_CODE` when the failed cancel's stderr
-    is the provisioner's "nothing to cancel" refusal, else ``None`` (every
-    other failure stays unclassified, as with ``launch``)."""
+    is the provisioner's "nothing to cancel" refusal,
+    :data:`CANCEL_UNSUPPORTED_CODE` when its parser rejects ``cancel-queued``,
+    else ``None`` (every other failure stays unclassified, as with
+    ``launch``)."""
     if _NOTHING_TO_CANCEL_MARKER in stderr:
         return CANCEL_NOTHING_TO_CANCEL_CODE
+    if _UNSUPPORTED_MARKER in stderr:
+        return CANCEL_UNSUPPORTED_CODE
     return None
